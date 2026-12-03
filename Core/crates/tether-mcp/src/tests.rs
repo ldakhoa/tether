@@ -1,0 +1,239 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use super::*;
+
+fn scratch_socket() -> PathBuf {
+    let id = uuid_like();
+    PathBuf::from(format!("/tmp/tether-mcp-{id}/mcp.sock"))
+}
+
+fn uuid_like() -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    format!(
+        "{}-{nanos:x}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    )
+}
+
+fn listen(path: &Path) -> std::os::unix::net::UnixListener {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(path);
+    std::os::unix::net::UnixListener::bind(path).unwrap()
+}
+
+struct Fixture {
+    context: Context,
+    launches: Rc<RefCell<Vec<PathBuf>>>,
+    state: Rc<Cell<HostState>>,
+}
+
+fn fixture(state: HostState, on_launch: impl Fn(&Path) + 'static) -> Fixture {
+    let socket_path = scratch_socket();
+    let launches = Rc::new(RefCell::new(Vec::new()));
+    let state = Rc::new(Cell::new(state));
+    let (recorded, current, socket) = (launches.clone(), state.clone(), socket_path.clone());
+    let context = Context {
+        socket_path,
+        executable: PathBuf::from("/Applications/Tether.app/Contents/MacOS/tether-mcp"),
+        launch_disabled: false,
+        host_state: Box::new(move || current.get()),
+        launch: Box::new(move |executable| {
+            recorded.borrow_mut().push(executable.to_path_buf());
+            on_launch(&socket);
+            Ok(())
+        }),
+        grace: Duration::from_millis(300),
+        startup: Duration::from_millis(1500),
+        poll_interval: Duration::from_millis(10),
+    };
+    Fixture {
+        context,
+        launches,
+        state,
+    }
+}
+
+#[test]
+fn connects_straight_away_when_the_server_listens() {
+    let f = fixture(HostState::NotRunning, |_| panic!("no launch"));
+    let _listener = listen(&f.context.socket_path);
+    assert!(connect(&f.context).is_ok());
+    assert!(f.launches.borrow().is_empty());
+}
+
+#[test]
+fn launches_tether_and_waits_for_the_socket() {
+    let f = fixture(HostState::NotRunning, |socket| {
+        // The "app" comes up a moment later.
+        let socket = socket.to_path_buf();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let listener = listen(&socket);
+            std::thread::sleep(Duration::from_secs(2));
+            drop(listener);
+        });
+    });
+    assert!(connect(&f.context).is_ok());
+    assert_eq!(f.launches.borrow().len(), 1);
+}
+
+#[test]
+fn a_running_app_with_its_server_off_fails_fast() {
+    let f = fixture(HostState::ServerOff, |_| panic!("no launch"));
+    let started = Instant::now();
+    assert_eq!(connect(&f.context).unwrap_err(), failure::SERVER_OFF);
+    assert!(started.elapsed() < Duration::from_millis(800));
+    assert!(f.launches.borrow().is_empty());
+}
+
+#[test]
+fn a_launched_app_that_comes_up_with_its_server_off_fails_after_the_grace() {
+    let f = fixture(HostState::NotRunning, |_| {});
+    let state = f.state.clone();
+    // The app writes "off" as soon as it launches.
+    let context = Context {
+        launch: Box::new(move |_| {
+            state.set(HostState::ServerOff);
+            Ok(())
+        }),
+        ..f.context
+    };
+    let started = Instant::now();
+    assert_eq!(connect(&context).unwrap_err(), failure::SERVER_OFF);
+    assert!(
+        started.elapsed() < Duration::from_millis(1000),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn a_starting_app_gets_the_full_startup_wait() {
+    let f = fixture(HostState::Starting, |_| panic!("no launch"));
+    let started = Instant::now();
+    assert_eq!(
+        connect(&f.context).unwrap_err(),
+        failure::startup_timeout(1)
+    );
+    assert!(started.elapsed() >= Duration::from_millis(1400));
+}
+
+#[test]
+fn launching_can_be_disabled_or_fail() {
+    let mut f = fixture(HostState::NotRunning, |_| panic!("no launch"));
+    f.context.launch_disabled = true;
+    assert_eq!(connect(&f.context).unwrap_err(), failure::launch_disabled());
+
+    let f = fixture(HostState::NotRunning, |_| {});
+    let context = Context {
+        launch: Box::new(|_| Err("open exited with exit status: 1".into())),
+        ..f.context
+    };
+    assert_eq!(
+        connect(&context).unwrap_err(),
+        "Tether is not running and could not be started (open exited with exit status: 1). Open Tether, then reconnect."
+    );
+}
+
+#[test]
+fn plans_the_launch() {
+    let folder = std::env::temp_dir().join(format!("tether-mcp-bundle-{}", uuid_like()));
+    let executable = folder.join("Tether.app/Contents/MacOS/tether-mcp");
+    std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    std::fs::write(&executable, b"").unwrap();
+    let bundle = std::fs::canonicalize(folder.join("Tether.app")).unwrap();
+    assert_eq!(
+        open_arguments(&executable),
+        vec![
+            "-g",
+            "-j",
+            bundle.to_str().unwrap(),
+            "--args",
+            "--launched-by-agent"
+        ]
+    );
+    assert_eq!(
+        open_arguments(Path::new("/usr/local/bin/tether-mcp")),
+        vec![
+            "-g",
+            "-j",
+            "-b",
+            "dev.tether.Tether",
+            "--args",
+            "--launched-by-agent"
+        ]
+    );
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn picks_the_socket_path() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |key: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.to_string())
+        }
+    };
+    assert_eq!(
+        socket_path(env(&[
+            ("TETHER_MCP_SOCKET", "/tmp/x.sock"),
+            ("HOME", "/Users/a")
+        ])),
+        PathBuf::from("/tmp/x.sock")
+    );
+    assert_eq!(
+        socket_path(env(&[("TETHER_MCP_SOCKET", ""), ("HOME", "/Users/a")])),
+        PathBuf::from("/Users/a/Library/Application Support/Tether/mcp.sock")
+    );
+}
+
+#[test]
+fn answers_requests_with_errors_when_not_connected() {
+    let input = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
+        "not json\n",
+        "\n",
+        "[{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"tools/list\"},{\"jsonrpc\":\"2.0\",\"method\":\"n\"}]\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"x\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\"}"
+    );
+    let mut output = Vec::new();
+    answer_every_request(input.as_bytes(), &mut output, failure::SERVER_OFF).unwrap();
+    let lines: Vec<Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(
+        lines[0],
+        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": failure::SERVER_OFF}})
+    );
+    assert_eq!(
+        lines[1],
+        json!([{"jsonrpc": "2.0", "id": "a", "error": {"code": -32000, "message": failure::SERVER_OFF}}])
+    );
+    // The last line has no newline yet: no answer until it is complete.
+}
+
+#[test]
+fn splits_lines() {
+    let mut buffer = LineBuffer::default();
+    assert_eq!(buffer.append(b"ab"), Vec::<Vec<u8>>::new());
+    assert_eq!(
+        buffer.append(b"c\n\nde\nf"),
+        vec![b"abc".to_vec(), b"de".to_vec()]
+    );
+    assert_eq!(buffer.append(b"\n"), vec![b"f".to_vec()]);
+}

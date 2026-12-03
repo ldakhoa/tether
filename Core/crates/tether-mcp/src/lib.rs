@@ -1,0 +1,373 @@
+//! The stdio MCP helper agents launch (`claude mcp add tether -- …/tether-mcp`).
+//!
+//! It connects to Tether's socket and copies bytes both ways. When it cannot connect it starts
+//! Tether in the background and waits; when Tether runs with its server off it says so at once.
+//! With no connection every request gets a JSON-RPC error the agent can show the user.
+//! stdout carries protocol bytes only; diagnostics go to stderr.
+
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tether_core::statefile::{HostState, host_state};
+
+pub const SOCKET_ENVIRONMENT_KEY: &str = "TETHER_MCP_SOCKET";
+/// Set to any non-empty value to never start Tether: with no socket the helper fails at once.
+pub const NO_LAUNCH_KEY: &str = "TETHER_MCP_NO_LAUNCH";
+/// Replaces `/usr/bin/open`, for tests that must not start the real app.
+pub const OPEN_COMMAND_KEY: &str = "TETHER_MCP_OPEN_COMMAND";
+pub const BUNDLE_IDENTIFIER: &str = "dev.tether.Tether";
+pub const LAUNCHED_BY_AGENT_ARGUMENT: &str = "--launched-by-agent";
+pub const NOT_CONNECTED_CODE: i64 = -32000;
+
+pub mod failure {
+    use super::NO_LAUNCH_KEY;
+
+    pub const SERVER_OFF: &str =
+        "Tether's MCP server is off. Turn it on in Tether → Settings → MCP, then reconnect.";
+
+    pub fn could_not_start(detail: &str) -> String {
+        format!(
+            "Tether is not running and could not be started ({detail}). Open Tether, then reconnect."
+        )
+    }
+
+    pub fn launch_disabled() -> String {
+        format!(
+            "Tether is not accepting connections and starting it automatically is disabled ({NO_LAUNCH_KEY} is set). Open Tether and turn on Settings → MCP, then reconnect."
+        )
+    }
+
+    pub fn startup_timeout(seconds: u64) -> String {
+        format!(
+            "Tether was started but its MCP server did not come up within {seconds} seconds. Check Tether → Settings → MCP, then reconnect."
+        )
+    }
+}
+
+/// `$TETHER_MCP_SOCKET`, else `~/Library/Application Support/Tether/mcp.sock`.
+pub fn socket_path(environment: impl Fn(&str) -> Option<String>) -> PathBuf {
+    if let Some(path) = environment(SOCKET_ENVIRONMENT_KEY).filter(|p| !p.is_empty()) {
+        return PathBuf::from(path);
+    }
+    let home = environment("HOME").unwrap_or_else(|| "/".into());
+    Path::new(&home).join("Library/Application Support/Tether/mcp.sock")
+}
+
+/// The `.app` that contains `executable` (`Something.app/Contents/MacOS/tether-mcp`).
+pub fn app_bundle(executable: &Path) -> Option<PathBuf> {
+    let resolved = std::fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
+    let mac_os = resolved.parent()?;
+    let contents = mac_os.parent()?;
+    let bundle = contents.parent()?;
+    let is_app = bundle.extension().is_some_and(|e| e == "app");
+    (mac_os.file_name()? == "MacOS" && contents.file_name()? == "Contents" && is_app)
+        .then(|| bundle.to_path_buf())
+}
+
+/// Arguments for `open`: start the containing app hidden, or Tether by bundle id.
+pub fn open_arguments(executable: &Path) -> Vec<String> {
+    let mut arguments: Vec<String> = vec!["-g".into(), "-j".into()];
+    match app_bundle(executable) {
+        Some(bundle) => arguments.push(bundle.to_string_lossy().trim_end_matches('/').to_owned()),
+        None => arguments.extend(["-b".into(), BUNDLE_IDENTIFIER.into()]),
+    }
+    arguments.extend(["--args".into(), LAUNCHED_BY_AGENT_ARGUMENT.into()]);
+    arguments
+}
+
+/// Opens the app bundle at the given path in the background.
+pub type Launcher = Box<dyn Fn(&Path) -> Result<(), String>>;
+
+/// Everything the helper needs from the outside world, so its decisions can be tested.
+pub struct Context {
+    pub socket_path: PathBuf,
+    pub executable: PathBuf,
+    pub launch_disabled: bool,
+    pub host_state: Box<dyn Fn() -> HostState>,
+    pub launch: Launcher,
+    /// How long to wait for the socket of a running app whose server reads as off.
+    pub grace: Duration,
+    pub startup: Duration,
+    pub poll_interval: Duration,
+}
+
+impl Context {
+    pub fn live() -> Self {
+        let environment = |key: &str| std::env::var(key).ok();
+        let socket_path = socket_path(environment);
+        let executable = std::env::current_exe()
+            .unwrap_or_else(|_| PathBuf::from(std::env::args().next().unwrap_or_default()));
+        let open = environment(OPEN_COMMAND_KEY)
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| "/usr/bin/open".into());
+        let state_socket = socket_path.clone();
+        Self {
+            launch_disabled: environment(NO_LAUNCH_KEY).is_some_and(|v| !v.is_empty()),
+            host_state: Box::new(move || host_state(&state_socket)),
+            launch: Box::new(move |executable| {
+                // `open` must not touch the protocol: no stdin, and its stdout goes nowhere.
+                let status = std::process::Command::new(&open)
+                    .args(open_arguments(executable))
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .status()
+                    .map_err(|e| format!("could not run {open}: {e}"))?;
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("open exited with {status}"))
+                }
+            }),
+            socket_path,
+            executable,
+            grace: Duration::from_secs(1),
+            startup: Duration::from_secs(10),
+            poll_interval: Duration::from_millis(50),
+        }
+    }
+}
+
+pub fn try_connect(path: &Path) -> Option<UnixStream> {
+    let stream = UnixStream::connect(path).ok()?;
+    let on: libc::c_int = 1;
+    // SAFETY: setsockopt on a valid fd with a correctly sized int option.
+    unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_NOSIGPIPE,
+            (&on as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+    Some(stream)
+}
+
+/// Connects to Tether's socket, starting Tether first when it is not running.
+pub fn connect(context: &Context) -> Result<UnixStream, String> {
+    if let Some(stream) = try_connect(&context.socket_path) {
+        return Ok(stream);
+    }
+    if context.launch_disabled {
+        return Err(failure::launch_disabled());
+    }
+    match (context.host_state)() {
+        HostState::ServerOff => {
+            // The user may be turning it on right now; otherwise it is off.
+            wait(context, context.grace).ok_or_else(|| failure::SERVER_OFF.to_owned())
+        }
+        HostState::Starting => wait_for_startup(context),
+        HostState::NotRunning => {
+            (context.launch)(&context.executable).map_err(|e| failure::could_not_start(&e))?;
+            wait_for_startup(context)
+        }
+    }
+}
+
+fn wait(context: &Context, duration: Duration) -> Option<UnixStream> {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        std::thread::sleep(context.poll_interval);
+        if let Some(stream) = try_connect(&context.socket_path) {
+            return Some(stream);
+        }
+    }
+    None
+}
+
+/// Waits for the socket of an app that is starting. Once the app reports its server off, the
+/// socket gets only the grace period more.
+fn wait_for_startup(context: &Context) -> Result<UnixStream, String> {
+    let deadline = Instant::now() + context.startup;
+    let mut off_since: Option<Instant> = None;
+    while Instant::now() < deadline {
+        std::thread::sleep(context.poll_interval);
+        if let Some(stream) = try_connect(&context.socket_path) {
+            return Ok(stream);
+        }
+        if (context.host_state)() == HostState::ServerOff {
+            let since = *off_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= context.grace {
+                return Err(failure::SERVER_OFF.to_owned());
+            }
+        } else {
+            off_since = None;
+        }
+    }
+    Err(failure::startup_timeout(context.startup.as_secs()))
+}
+
+// MARK: Copying bytes
+
+fn write_all_fd(fd: i32, mut bytes: &[u8]) -> bool {
+    while !bytes.is_empty() {
+        // SAFETY: writing from a valid buffer to an fd this process owns.
+        let written = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
+        if written < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+        bytes = &bytes[written as usize..];
+    }
+    true
+}
+
+/// Copies `input` to the socket and the socket to `output` until either side closes.
+pub fn pump(socket: UnixStream, input: i32, output: i32) -> io::Result<()> {
+    let socket_fd = socket.as_raw_fd();
+    let mut descriptors = [
+        libc::pollfd {
+            fd: input,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: socket_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        // SAFETY: two valid pollfd entries.
+        if unsafe { libc::poll(descriptors.as_mut_ptr(), 2, -1) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        // Read the socket first so a reply that raced with stdin closing is not lost.
+        for (index, source, destination) in [(1, socket_fd, output), (0, input, socket_fd)] {
+            if descriptors[index].revents == 0 {
+                continue;
+            }
+            // SAFETY: reading into a valid buffer from an fd this process owns.
+            let count = unsafe { libc::read(source, buffer.as_mut_ptr().cast(), buffer.len()) };
+            if count < 0 {
+                let kind = io::Error::last_os_error().kind();
+                if matches!(kind, io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) {
+                    continue;
+                }
+            }
+            if count <= 0 || !write_all_fd(destination, &buffer[..count as usize]) {
+                return Ok(());
+            }
+        }
+    }
+}
+
+// MARK: Fallback
+
+/// Splits bytes into non-empty lines.
+#[derive(Default)]
+pub struct LineBuffer {
+    pending: Vec<u8>,
+}
+
+impl LineBuffer {
+    pub fn append(&mut self, bytes: &[u8]) -> Vec<Vec<u8>> {
+        self.pending.extend_from_slice(bytes);
+        let mut lines = Vec::new();
+        while let Some(newline) = self.pending.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.pending.drain(..=newline).take(newline).collect();
+            if !line.is_empty() {
+                lines.push(line);
+            }
+        }
+        lines
+    }
+}
+
+/// The JSON-RPC error reply for one line, or `None` when the line needs none (notifications,
+/// responses, garbage).
+pub fn error_reply(line: &[u8], message: &str) -> Option<Vec<u8>> {
+    let value: Value = serde_json::from_slice(line).ok()?;
+    let reply = |item: &Value| -> Option<Value> {
+        let request = item.as_object()?;
+        request.get("method")?.as_str()?;
+        let id = request.get("id").filter(|id| !id.is_null())?;
+        Some(
+            json!({"jsonrpc": "2.0", "id": id, "error": {"code": NOT_CONNECTED_CODE, "message": message}}),
+        )
+    };
+    let payload = match &value {
+        Value::Array(batch) => {
+            let replies: Vec<Value> = batch.iter().filter_map(reply).collect();
+            if replies.is_empty() {
+                return None;
+            }
+            Value::Array(replies)
+        }
+        single => reply(single)?,
+    };
+    serde_json::to_vec(&payload).ok()
+}
+
+/// Answers every request with `message` until `input` closes.
+pub fn answer_every_request(
+    input: impl Read,
+    mut output: impl Write,
+    message: &str,
+) -> io::Result<()> {
+    let mut input = input;
+    let mut framer = LineBuffer::default();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let count = match input.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(count) => count,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        for line in framer.append(&buffer[..count]) {
+            if let Some(mut reply) = error_reply(&line, message) {
+                reply.push(b'\n');
+                if output
+                    .write_all(&reply)
+                    .and_then(|()| output.flush())
+                    .is_err()
+                {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+/// The helper's whole life. Returns the exit status.
+pub fn run(context: &Context) -> i32 {
+    // A vanished peer must surface as a failed write, not kill the process.
+    // SAFETY: setting a signal disposition.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+    match connect(context) {
+        Ok(stream) => match pump(stream, libc::STDIN_FILENO, libc::STDOUT_FILENO) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("tether-mcp: {error}");
+                1
+            }
+        },
+        Err(message) => {
+            eprintln!("tether-mcp: {message}");
+            // SAFETY: stdin and stdout stay open for the life of the process; ManuallyDrop keeps
+            // them from being closed here.
+            let input = std::mem::ManuallyDrop::new(unsafe {
+                std::fs::File::from(OwnedFd::from_raw_fd(libc::STDIN_FILENO))
+            });
+            let _ = answer_every_request(&*input, io::stdout().lock(), &message);
+            0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

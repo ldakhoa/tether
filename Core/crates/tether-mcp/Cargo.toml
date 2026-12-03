@@ -1,0 +1,25 @@
+[package]
+name = "tether-mcp"
+description = "The stdio MCP helper agents launch: relays stdio to Tether's socket."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tether-mcp"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+serde_json.workspace = true
+tether-core = { workspace = true }
+
+
+[dev-dependencies]
+tether-core = { workspace = true, features = ["testing"] }
+tokio.workspace = true
+
+[lints]
+workspace = true
