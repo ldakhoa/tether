@@ -1,0 +1,1360 @@
+//! The commands: each one names the tool it calls and works out that tool's arguments from the
+//! words on the command line. The catalog of tools lives in the app; a command here only
+//! spells out the common cases, and `tether call` reaches the rest.
+
+use std::path::Path;
+
+use serde_json::{Map, Value, json};
+
+use crate::spec::{Action, Cmd, Group, Opt, Parsed, Plan};
+
+type Built = Result<Plan, String>;
+
+pub fn find(name: &str) -> Option<&'static Cmd> {
+    COMMANDS.iter().find(|c| c.name == name)
+}
+
+// MARK: Reading arguments
+
+/// `200` rather than `200.0` when the number is whole, so what the tool receives reads as typed.
+pub fn number_value(number: f64) -> Value {
+    if number.fract() == 0.0 && number.abs() < 9.0e15 {
+        json!(number as i64)
+    } else {
+        json!(number)
+    }
+}
+
+fn number(text: &str, what: &str) -> Result<f64, String> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| format!("{what} must be a number, not \"{text}\""))
+}
+
+fn whole(text: &str, what: &str) -> Result<u64, String> {
+    text.trim()
+        .parse::<u64>()
+        .map_err(|_| format!("{what} must be a whole number, not \"{text}\""))
+}
+
+fn opt_number(p: &Parsed, name: &str) -> Result<Option<Value>, String> {
+    p.value(name)
+        .map(|v| number(v, &format!("--{name}")).map(number_value))
+        .transpose()
+}
+
+fn opt_whole(p: &Parsed, name: &str) -> Result<Option<Value>, String> {
+    p.value(name)
+        .map(|v| whole(v, &format!("--{name}")).map(|n| json!(n)))
+        .transpose()
+}
+
+fn set(args: &mut Map<String, Value>, key: &str, value: Option<Value>) {
+    if let Some(value) = value {
+        args.insert(key.into(), value);
+    }
+}
+
+fn set_text(args: &mut Map<String, Value>, key: &str, value: Option<&str>) {
+    set(args, key, value.map(|v| json!(v)));
+}
+
+fn set_flag(args: &mut Map<String, Value>, key: &str, on: bool) {
+    if on {
+        args.insert(key.into(), json!(true));
+    }
+}
+
+/// A path as the tool wants it: absolute. `~` is left for the app to expand.
+pub fn absolute(path: &str) -> String {
+    if path.starts_with('/') || path.starts_with('~') {
+        return path.to_owned();
+    }
+    match std::env::current_dir() {
+        Ok(folder) => folder.join(path).to_string_lossy().into_owned(),
+        Err(_) => path.to_owned(),
+    }
+}
+
+fn positional<'a>(p: &'a Parsed, index: usize, what: &str) -> Result<&'a str, String> {
+    p.positionals
+        .get(index)
+        .map(String::as_str)
+        .ok_or_else(|| format!("missing {what}"))
+}
+
+fn plan(tool: &'static str, args: Map<String, Value>) -> Built {
+    Ok(Plan::of(Action::Tool { tool, args }))
+}
+
+/// `x,y` as a point.
+fn point(text: &str, what: &str) -> Result<Value, String> {
+    let (x, y) = text
+        .split_once(',')
+        .ok_or_else(|| format!("{what} must be x,y, for example 200,600"))?;
+    Ok(json!({"x": number_value(number(x, what)?), "y": number_value(number(y, what)?)}))
+}
+
+/// The words after `--path`: points as `x,y`, separated by spaces or semicolons.
+fn path_points(text: &str) -> Result<Value, String> {
+    let points: Result<Vec<Value>, String> = text
+        .split(|c: char| c.is_whitespace() || c == ';')
+        .filter(|part| !part.is_empty())
+        .map(|part| point(part, "--path"))
+        .collect();
+    Ok(Value::Array(points?))
+}
+
+/// What to touch: a label, an identifier, or a point.
+fn target(p: &Parsed) -> Result<Map<String, Value>, String> {
+    let label = p.positionals.first();
+    let identifier = p.value("id");
+    let (x, y) = (p.value("x"), p.value("y"));
+    let kinds = usize::from(label.is_some())
+        + usize::from(identifier.is_some())
+        + usize::from(x.is_some() || y.is_some());
+    if kinds == 0 {
+        return Err("say what to touch: a label, --id <identifier>, or --x and --y".into());
+    }
+    if kinds > 1 {
+        return Err("give only one of a label, --id <identifier>, or --x and --y".into());
+    }
+    if x.is_some() != y.is_some() {
+        return Err("--x and --y go together".into());
+    }
+    let mut args = Map::new();
+    set_text(&mut args, "label", label.map(String::as_str));
+    set_text(&mut args, "identifier", identifier);
+    set(&mut args, "x", opt_number(p, "x")?);
+    set(&mut args, "y", opt_number(p, "y")?);
+    Ok(args)
+}
+
+/// `volume-up`, `Volume Up` and `volume_up` are the same name.
+fn snake(words: &[String]) -> String {
+    words.join("_").to_lowercase().replace(['-', ' '], "_")
+}
+
+// MARK: Control
+
+fn status(_: &Parsed) -> Built {
+    Ok(Plan::of(Action::Status))
+}
+
+fn tools(_: &Parsed) -> Built {
+    Ok(Plan::of(Action::Tools))
+}
+
+fn call(p: &Parsed) -> Built {
+    let tool = positional(p, 0, "tool name (see `tether tools`)")?.to_owned();
+    let mut args = Map::new();
+    if let Some(json_text) = p.value("args") {
+        let text = if json_text == "-" {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                .map_err(|e| format!("could not read the arguments from stdin: {e}"))?;
+            text
+        } else {
+            json_text.to_owned()
+        };
+        match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Object(object)) => args = object,
+            Ok(_) => {
+                return Err(
+                    "--args must be a JSON object, for example '{\"label\":\"Sign In\"}'".into(),
+                );
+            }
+            Err(e) => return Err(format!("--args is not valid JSON: {e}")),
+        }
+    }
+    let mut pairs = Vec::new();
+    for word in &p.positionals[1..] {
+        let (key, value) = word
+            .split_once('=')
+            .filter(|(key, _)| !key.is_empty())
+            .ok_or_else(|| format!("\"{word}\" is not key=value"))?;
+        pairs.push((key.to_owned(), value.to_owned()));
+    }
+    Ok(Plan {
+        action: Action::Call { tool, args, pairs },
+        save_to: p.value("output").map(str::to_owned),
+        path_only: false,
+    })
+}
+
+// MARK: Devices
+
+fn devices(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    if p.has("booted") {
+        args.insert("state".into(), json!("booted"));
+    }
+    plan("list_devices", args)
+}
+
+fn device_argument(p: &Parsed) -> Result<Map<String, Value>, String> {
+    let name = p
+        .positionals
+        .first()
+        .map(String::as_str)
+        .or_else(|| p.value("device"));
+    let name = name.ok_or("missing device (a name or id from `tether devices`)")?;
+    let mut args = Map::new();
+    args.insert("device".into(), json!(name));
+    Ok(args)
+}
+
+fn boot(p: &Parsed) -> Built {
+    plan("boot_device", device_argument(p)?)
+}
+
+fn shutdown(p: &Parsed) -> Built {
+    plan("shutdown_device", device_argument(p)?)
+}
+
+// MARK: Screen
+
+fn screenshot(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    if p.has("native") {
+        args.insert("resolution".into(), json!("native"));
+    }
+    let output = p.value("output");
+    let format = match p.value("format") {
+        Some(format) => Some(format.to_lowercase()),
+        None => output.and_then(|path| {
+            match Path::new(path)
+                .extension()?
+                .to_string_lossy()
+                .to_lowercase()
+                .as_str()
+            {
+                "jpg" | "jpeg" => Some("jpeg".to_owned()),
+                _ => None,
+            }
+        }),
+    };
+    set_text(&mut args, "format", format.as_deref());
+    Ok(Plan {
+        action: Action::Tool {
+            tool: "screenshot",
+            args,
+        },
+        save_to: output.map(str::to_owned),
+        path_only: true,
+    })
+}
+
+fn elements(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    set_flag(&mut args, "interactive_only", p.has("interactive"));
+    plan("describe_ui", args)
+}
+
+fn record(p: &Parsed) -> Built {
+    match positional(p, 0, "action: start or stop")? {
+        "start" => {
+            let mut args = Map::new();
+            set_text(&mut args, "path", p.value("path").map(absolute).as_deref());
+            plan("start_recording", args)
+        }
+        "stop" => plan("stop_recording", Map::new()),
+        other => Err(format!("record takes start or stop, not \"{other}\"")),
+    }
+}
+
+// MARK: Touch and keys
+
+fn tap(p: &Parsed) -> Built {
+    plan("tap", target(p)?)
+}
+
+fn double_tap(p: &Parsed) -> Built {
+    plan("double_tap", target(p)?)
+}
+
+fn long_press(p: &Parsed) -> Built {
+    let mut args = target(p)?;
+    set(&mut args, "duration_ms", opt_whole(p, "duration")?);
+    plan("long_press", args)
+}
+
+/// The endpoints of a swipe or drag: `--from` and `--to`, or `--path`.
+fn stroke(p: &Parsed) -> Result<Map<String, Value>, String> {
+    let mut args = Map::new();
+    match (p.value("from"), p.value("to"), p.value("path")) {
+        (Some(from), Some(to), None) => {
+            let from = point(from, "--from")?;
+            let to = point(to, "--to")?;
+            args.insert("from_x".into(), from["x"].clone());
+            args.insert("from_y".into(), from["y"].clone());
+            args.insert("to_x".into(), to["x"].clone());
+            args.insert("to_y".into(), to["y"].clone());
+        }
+        (None, None, Some(path)) => {
+            args.insert("path".into(), path_points(path)?);
+        }
+        _ => return Err("give --from x,y and --to x,y, or --path \"x,y x,y …\"".into()),
+    }
+    Ok(args)
+}
+
+fn swipe(p: &Parsed) -> Built {
+    let mut args = stroke(p)?;
+    set(&mut args, "duration_ms", opt_whole(p, "duration")?);
+    plan("swipe", args)
+}
+
+fn drag(p: &Parsed) -> Built {
+    let mut args = stroke(p)?;
+    set(&mut args, "hold_ms", opt_whole(p, "hold")?);
+    set(&mut args, "duration_ms", opt_whole(p, "duration")?);
+    plan("drag", args)
+}
+
+fn scroll(p: &Parsed) -> Built {
+    let direction = positional(p, 0, "direction: up, down, left or right")?;
+    let mut args = Map::new();
+    args.insert("direction".into(), json!(direction.to_lowercase()));
+    set(&mut args, "distance", opt_number(p, "distance")?);
+    plan("scroll", args)
+}
+
+fn pinch(p: &Parsed) -> Built {
+    let scale = match positional(p, 0, "scale (2 zooms in, 0.5 zooms out) or in/out")? {
+        "in" => 2.0,
+        "out" => 0.5,
+        other => number(other, "scale")?,
+    };
+    let mut args = Map::new();
+    args.insert("scale".into(), number_value(scale));
+    if p.value("x").is_some() != p.value("y").is_some() {
+        return Err("--x and --y go together".into());
+    }
+    set(&mut args, "x", opt_number(p, "x")?);
+    set(&mut args, "y", opt_number(p, "y")?);
+    set(&mut args, "duration_ms", opt_whole(p, "duration")?);
+    plan("pinch", args)
+}
+
+fn type_text(p: &Parsed) -> Built {
+    if p.positionals.is_empty() {
+        return Err("missing text to type".into());
+    }
+    let mut args = Map::new();
+    args.insert("text".into(), json!(p.positionals.join(" ")));
+    set_flag(&mut args, "submit", p.has("submit"));
+    plan("type_text", args)
+}
+
+fn press(p: &Parsed) -> Built {
+    if p.positionals.is_empty() {
+        return Err(
+            "missing button: home, lock, volume-up, volume-down, siri or app-switcher".into(),
+        );
+    }
+    let mut args = Map::new();
+    args.insert("button".into(), json!(snake(&p.positionals)));
+    plan("press_button", args)
+}
+
+fn system(p: &Parsed) -> Built {
+    if p.positionals.is_empty() {
+        return Err(
+            "missing action: control-center, notification-center, spotlight, shake or toggle-mute"
+                .into(),
+        );
+    }
+    let mut args = Map::new();
+    args.insert("action".into(), json!(snake(&p.positionals)));
+    plan("system_action", args)
+}
+
+fn modifier_name(name: &str) -> String {
+    match name.to_lowercase().as_str() {
+        "cmd" | "command" | "meta" => "command".into(),
+        "ctrl" | "control" => "control".into(),
+        "alt" | "option" | "opt" => "option".into(),
+        "shift" => "shift".into(),
+        other => other.to_owned(),
+    }
+}
+
+fn key(p: &Parsed) -> Built {
+    let given = positional(p, 0, "key (return, escape, tab, an arrow, a letter, …)")?;
+    let mut modifiers: Vec<String> = p
+        .values("modifiers")
+        .iter()
+        .flat_map(|v| v.split(','))
+        .filter(|m| !m.is_empty())
+        .map(modifier_name)
+        .collect();
+    // `command+a`: everything before the last plus is a modifier. A lone "+" is the key.
+    let name = match given.rfind('+') {
+        Some(at) if at > 0 && at + 1 < given.len() => {
+            modifiers.extend(
+                given[..at]
+                    .split('+')
+                    .filter(|m| !m.is_empty())
+                    .map(modifier_name),
+            );
+            &given[at + 1..]
+        }
+        _ => given,
+    };
+    let mut args = Map::new();
+    args.insert("key".into(), json!(name));
+    if !modifiers.is_empty() {
+        args.insert("modifiers".into(), json!(modifiers));
+    }
+    plan("press_key", args)
+}
+
+fn wait_for(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    set_text(
+        &mut args,
+        "label",
+        p.positionals.first().map(String::as_str),
+    );
+    set_text(&mut args, "identifier", p.value("id"));
+    set_text(&mut args, "value", p.value("value"));
+    set_text(&mut args, "role", p.value("role"));
+    if args.is_empty() {
+        return Err("say what to wait for: a label, --id, --value or --role".into());
+    }
+    if let Some(seconds) = p.value("within") {
+        let seconds = number(seconds, "--within")?;
+        if seconds < 0.0 {
+            return Err("--within must not be negative".into());
+        }
+        args.insert(
+            "timeout_ms".into(),
+            json!((seconds * 1000.0).round() as u64),
+        );
+    }
+    set_flag(&mut args, "gone", p.has("gone"));
+    plan("wait_for", args)
+}
+
+fn fill(p: &Parsed) -> Built {
+    if p.positionals.is_empty() {
+        return Err("missing fields: label=text, or #identifier=text".into());
+    }
+    let mut fields = Vec::new();
+    for word in &p.positionals {
+        let (name, text) = word
+            .split_once('=')
+            .filter(|(name, _)| !name.is_empty() && *name != "#")
+            .ok_or_else(|| format!("\"{word}\" is not label=text or #identifier=text"))?;
+        let mut field = Map::new();
+        match name.strip_prefix('#') {
+            Some(identifier) => field.insert("identifier".into(), json!(identifier)),
+            None => field.insert("label".into(), json!(name)),
+        };
+        field.insert("text".into(), json!(text));
+        if p.has("no-clear") {
+            field.insert("clear".into(), json!(false));
+        }
+        fields.push(Value::Object(field));
+    }
+    let mut args = Map::new();
+    args.insert("fields".into(), Value::Array(fields));
+    set_flag(&mut args, "submit", p.has("submit"));
+    plan("fill", args)
+}
+
+// MARK: Apps
+
+fn apps(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    set_flag(&mut args, "include_system", p.has("system"));
+    plan("list_apps", args)
+}
+
+fn bundle(p: &Parsed) -> Result<Map<String, Value>, String> {
+    let mut args = Map::new();
+    args.insert("bundle_id".into(), json!(positional(p, 0, "bundle id")?));
+    Ok(args)
+}
+
+fn launch(p: &Parsed) -> Built {
+    let mut args = bundle(p)?;
+    if !p.rest.is_empty() {
+        args.insert("arguments".into(), json!(p.rest));
+    }
+    set_flag(&mut args, "terminate_running", p.has("restart"));
+    plan("launch_app", args)
+}
+
+fn terminate(p: &Parsed) -> Built {
+    plan("terminate_app", bundle(p)?)
+}
+
+fn uninstall(p: &Parsed) -> Built {
+    plan("uninstall_app", bundle(p)?)
+}
+
+fn install(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    args.insert(
+        "path".into(),
+        json!(absolute(positional(p, 0, "path to a .app or .ipa")?)),
+    );
+    plan("install_app", args)
+}
+
+fn open_url(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    args.insert("url".into(), json!(positional(p, 0, "URL")?));
+    plan("open_url", args)
+}
+
+fn foreground(_: &Parsed) -> Built {
+    plan("get_foreground_app", Map::new())
+}
+
+fn crashes(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    set_text(&mut args, "kind", p.value("kind"));
+    set_text(&mut args, "app", p.value("app"));
+    set(&mut args, "limit", opt_whole(p, "limit")?);
+    plan("list_crash_reports", args)
+}
+
+fn crash(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    args.insert(
+        "id".into(),
+        json!(positional(p, 0, "report id (see `tether crashes`)")?),
+    );
+    set_flag(&mut args, "raw", p.has("raw"));
+    plan("read_crash_report", args)
+}
+
+fn logs(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    set_text(&mut args, "process", p.value("process"));
+    set_text(&mut args, "subsystem", p.value("subsystem"));
+    set_text(&mut args, "text", p.value("text"));
+    set_text(&mut args, "level", p.value("level"));
+    set(&mut args, "last_seconds", opt_whole(p, "last")?);
+    set(&mut args, "limit", opt_whole(p, "limit")?);
+    plan("read_logs", args)
+}
+
+fn app_data(p: &Parsed) -> Built {
+    let mut args = bundle(p)?;
+    set_text(
+        &mut args,
+        "destination",
+        p.value("to").map(absolute).as_deref(),
+    );
+    plan("download_app_data", args)
+}
+
+// MARK: Build
+
+fn schemes(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    args.insert(
+        "project".into(),
+        json!(absolute(positional(
+            p,
+            0,
+            "project (.xcodeproj, .xcworkspace or a folder)"
+        )?)),
+    );
+    plan("list_schemes", args)
+}
+
+fn build_run(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    args.insert(
+        "project".into(),
+        json!(absolute(positional(
+            p,
+            0,
+            "project (.xcodeproj, .xcworkspace or a folder)"
+        )?)),
+    );
+    set_text(&mut args, "scheme", p.value("scheme"));
+    set_text(&mut args, "configuration", p.value("configuration"));
+    plan("build_and_run", args)
+}
+
+// MARK: The table
+
+const ID: Opt = Opt::value(
+    "id",
+    "identifier",
+    "Touch the element with this accessibility identifier.",
+);
+const X: Opt = Opt::value(
+    "x",
+    "x",
+    "X in display points, from the left edge. With --y.",
+);
+const Y: Opt = Opt::value(
+    "y",
+    "y",
+    "Y in display points, from the top edge. With --x.",
+);
+const DURATION_MS: Opt = Opt::value("duration", "ms", "How long it takes, in milliseconds.");
+const FROM: Opt = Opt::value("from", "x,y", "Where the finger starts, in display points.");
+const TO: Opt = Opt::value("to", "x,y", "Where the finger ends, in display points.");
+const PATH: Opt = Opt::value(
+    "path",
+    "\"x,y x,y …\"",
+    "Points to pass through as one unbroken stroke (2 to 500), instead of --from and --to.",
+);
+const SUBMIT: Opt = Opt::flag("submit", "Press Return afterwards.");
+const OUTPUT: Opt = Opt::value(
+    "output",
+    "file",
+    "Save image content here (a file, or a folder).",
+)
+.short('o');
+
+pub static COMMANDS: &[Cmd] = &[
+    // Control
+    Cmd {
+        name: "status",
+        group: Group::Control,
+        summary: "Is Tether running, is its MCP server on, how many devices.",
+        usage: "",
+        options: &[],
+        max_positionals: 0,
+        notes: "Never starts Tether. Exits 0 when the server answers, 3 when it does not.",
+        example: "tether status --json",
+        build: status,
+    },
+    Cmd {
+        name: "tools",
+        group: Group::Control,
+        summary: "List the tools this Tether offers.",
+        usage: "",
+        options: &[],
+        max_positionals: 0,
+        notes: "With --json, the full tool list with every argument schema.",
+        example: "tether tools",
+        build: tools,
+    },
+    Cmd {
+        name: "call",
+        group: Group::Control,
+        summary: "Call any tool by name, with key=value arguments or JSON.",
+        usage: "<tool> [key=value …] [--args '<json>']",
+        options: &[
+            Opt::value(
+                "args",
+                "json",
+                "Arguments as a JSON object; \"-\" reads it from stdin. key=value words override it.",
+            ),
+            OUTPUT,
+        ],
+        max_positionals: usize::MAX,
+        notes: "Values are typed by the tool's schema: label=123 stays text for a text argument, x=12 is a number. Images in the result are saved to files.",
+        example: "tether call tap label=\"Sign In\"\n  tether call batch --args '{\"steps\":[{\"tool\":\"tap\",\"arguments\":{\"label\":\"Sign In\"}}]}'",
+        build: call,
+    },
+    // Devices
+    Cmd {
+        name: "devices",
+        group: Group::Devices,
+        summary: "List simulators and devices with their state.",
+        usage: "[--booted]",
+        options: &[Opt::flag("booted", "Only devices that are running.")],
+        max_positionals: 0,
+        notes: "",
+        example: "tether devices --booted",
+        build: devices,
+    },
+    Cmd {
+        name: "boot",
+        group: Group::Devices,
+        summary: "Boot a device and wait until it is ready.",
+        usage: "<device>",
+        options: &[],
+        max_positionals: 1,
+        notes: "",
+        example: "tether boot \"iPhone 17\"",
+        build: boot,
+    },
+    Cmd {
+        name: "shutdown",
+        group: Group::Devices,
+        summary: "Shut a device down.",
+        usage: "<device>",
+        options: &[],
+        max_positionals: 1,
+        notes: "",
+        example: "tether shutdown \"iPhone 17\"",
+        build: shutdown,
+    },
+    // Screen
+    Cmd {
+        name: "screenshot",
+        group: Group::Screen,
+        summary: "Save a screenshot; print the file's path.",
+        usage: "[-o file.png]",
+        options: &[
+            OUTPUT,
+            Opt::flag("native", "Every device pixel, not one pixel per point."),
+            Opt::value(
+                "format",
+                "png|jpeg",
+                "Image format. Default png, or jpeg for a .jpg name.",
+            ),
+        ],
+        max_positionals: 0,
+        notes: "Without -o the file is tether-screenshot-<date>-<time>.png in the current folder.",
+        example: "tether screenshot -o home.png",
+        build: screenshot,
+    },
+    Cmd {
+        name: "elements",
+        group: Group::Screen,
+        summary: "Describe the UI on screen: role, label, value, frame.",
+        usage: "[--interactive]",
+        options: &[Opt::flag(
+            "interactive",
+            "Only elements you can act on, as a flat list.",
+        )],
+        max_positionals: 0,
+        notes: "",
+        example: "tether elements --interactive",
+        build: elements,
+    },
+    Cmd {
+        name: "record",
+        group: Group::Screen,
+        summary: "Start or stop recording the screen to a movie.",
+        usage: "start [--path movie.mov] | stop",
+        options: &[Opt::value(
+            "path",
+            "file",
+            "Where to write the movie (.mov or .mp4). Default: Tether's recordings folder.",
+        )],
+        max_positionals: 1,
+        notes: "stop prints where the movie is.",
+        example: "tether record start && tether tap \"Play\" && tether record stop",
+        build: record,
+    },
+    // Touch and keys
+    Cmd {
+        name: "tap",
+        group: Group::Touch,
+        summary: "Tap an element by label, or a point.",
+        usage: "<label> | --x <x> --y <y>",
+        options: &[ID, X, Y],
+        max_positionals: 1,
+        notes: "Prefer a label or identifier to coordinates. A label matches ignoring case, then as a part of the name.",
+        example: "tether tap \"Sign In\"\n  tether tap --x 201 --y 295",
+        build: tap,
+    },
+    Cmd {
+        name: "double-tap",
+        group: Group::Touch,
+        summary: "Double-tap an element or a point.",
+        usage: "<label> | --x <x> --y <y>",
+        options: &[ID, X, Y],
+        max_positionals: 1,
+        notes: "",
+        example: "tether double-tap --x 200 --y 400",
+        build: double_tap,
+    },
+    Cmd {
+        name: "long-press",
+        group: Group::Touch,
+        summary: "Press and hold an element or a point.",
+        usage: "<label> | --x <x> --y <y> [--duration <ms>]",
+        options: &[
+            ID,
+            X,
+            Y,
+            Opt::value("duration", "ms", "How long to hold. Default 800."),
+        ],
+        max_positionals: 1,
+        notes: "",
+        example: "tether long-press \"Photos\" --duration 1200",
+        build: long_press,
+    },
+    Cmd {
+        name: "swipe",
+        group: Group::Touch,
+        summary: "Drag one finger from one point to another, or along a path.",
+        usage: "--from <x,y> --to <x,y> | --path \"x,y x,y …\"",
+        options: &[
+            FROM,
+            TO,
+            PATH,
+            Opt::value("duration", "ms", "How long the swipe takes. Default 300."),
+        ],
+        max_positionals: 0,
+        notes: "",
+        example: "tether swipe --from 200,600 --to 200,200",
+        build: swipe,
+    },
+    Cmd {
+        name: "drag",
+        group: Group::Touch,
+        summary: "Press, hold, move and release: drag and drop, reordering.",
+        usage: "--from <x,y> --to <x,y> | --path \"x,y x,y …\"",
+        options: &[
+            FROM,
+            TO,
+            PATH,
+            Opt::value(
+                "hold",
+                "ms",
+                "How long to hold before moving. Default 600; 0 moves at once.",
+            ),
+            DURATION_MS,
+        ],
+        max_positionals: 0,
+        notes: "",
+        example: "tether drag --from 60,300 --to 60,500",
+        build: drag,
+    },
+    Cmd {
+        name: "scroll",
+        group: Group::Touch,
+        summary: "Scroll so more content comes into view.",
+        usage: "<up|down|left|right> [--distance <0-1>]",
+        options: &[Opt::value(
+            "distance",
+            "fraction",
+            "Fraction of the screen to scroll, 0 to 1. Default 0.5.",
+        )],
+        max_positionals: 1,
+        notes: "The direction is where the content moves into view: down reveals content further down.",
+        example: "tether scroll down --distance 0.8",
+        build: scroll,
+    },
+    Cmd {
+        name: "pinch",
+        group: Group::Touch,
+        summary: "Pinch to zoom: scale above 1 zooms in, below 1 zooms out.",
+        usage: "<scale | in | out> [--x <x> --y <y>]",
+        options: &[X, Y, DURATION_MS],
+        max_positionals: 1,
+        notes: "`in` is 2, `out` is 0.5. The centre defaults to the middle of the screen.",
+        example: "tether pinch 2 --x 200 --y 400",
+        build: pinch,
+    },
+    Cmd {
+        name: "type",
+        group: Group::Touch,
+        summary: "Type text into the field that has keyboard focus.",
+        usage: "<text> [--submit]",
+        options: &[SUBMIT],
+        max_positionals: usize::MAX,
+        notes: "Several words are typed with spaces between them. Put -- before text that starts with a dash.",
+        example: "tether type \"hello@example.com\" --submit",
+        build: type_text,
+    },
+    Cmd {
+        name: "press",
+        group: Group::Touch,
+        summary: "Press a hardware button.",
+        usage: "<home|lock|volume-up|volume-down|siri|app-switcher>",
+        options: &[],
+        max_positionals: 3,
+        notes: "",
+        example: "tether press home",
+        build: press,
+    },
+    Cmd {
+        name: "system",
+        group: Group::Touch,
+        summary: "Open Control Center, Notification Center or Spotlight; shake; ring/silent.",
+        usage: "<control-center|notification-center|spotlight|shake|toggle-mute>",
+        options: &[],
+        max_positionals: 3,
+        notes: "",
+        example: "tether system control-center",
+        build: system,
+    },
+    Cmd {
+        name: "key",
+        group: Group::Touch,
+        summary: "Press a keyboard key, with modifiers held.",
+        usage: "<key> [--modifiers <list>]",
+        options: &[Opt::value(
+            "modifiers",
+            "list",
+            "Modifiers to hold, comma-separated: shift, control, option, command.",
+        )
+        .short('m')],
+        max_positionals: 1,
+        notes: "Keys: return, escape, tab, space, delete, up, down, left, right, home, end, pageup, pagedown or one character. `command+a` is the same as `a --modifiers command`.",
+        example: "tether key return\n  tether key command+a",
+        build: key,
+    },
+    Cmd {
+        name: "wait-for",
+        group: Group::Touch,
+        summary: "Wait until an element appears (or disappears), or fail.",
+        usage: "<label> [--gone] [--within <seconds>]",
+        options: &[
+            ID,
+            Opt::value("value", "text", "Wait for an element holding this value."),
+            Opt::value(
+                "role",
+                "role",
+                "Wait for this kind of element, such as Button.",
+            ),
+            Opt::flag("gone", "Wait for it to disappear instead."),
+            Opt::value("within", "seconds", "Give up after this long. Default 5."),
+        ],
+        max_positionals: 1,
+        notes: "Exits 1 when the element does not show up in time.",
+        example: "tether wait-for \"Welcome\" --within 20",
+        build: wait_for,
+    },
+    Cmd {
+        name: "fill",
+        group: Group::Touch,
+        summary: "Fill several text fields in one go.",
+        usage: "<label=text …> [--submit]",
+        options: &[
+            SUBMIT,
+            Opt::flag("no-clear", "Keep what the fields hold; type after it."),
+        ],
+        max_positionals: usize::MAX,
+        notes: "Each field is a label and its text; #identifier=text finds the field by accessibility identifier.",
+        example: "tether fill Email=me@example.com Password=hunter2 --submit",
+        build: fill,
+    },
+    // Apps
+    Cmd {
+        name: "apps",
+        group: Group::Apps,
+        summary: "List the installed apps with their bundle ids.",
+        usage: "[--system]",
+        options: &[Opt::flag(
+            "system",
+            "Include the apps that ship with the OS.",
+        )],
+        max_positionals: 0,
+        notes: "",
+        example: "tether apps",
+        build: apps,
+    },
+    Cmd {
+        name: "launch",
+        group: Group::Apps,
+        summary: "Launch an app, optionally with launch arguments.",
+        usage: "<bundle id> [--restart] [-- arguments…]",
+        options: &[Opt::flag(
+            "restart",
+            "Quit a running copy first, so the app starts fresh.",
+        )],
+        max_positionals: 1,
+        notes: "Everything after -- goes to the app as launch arguments.",
+        example: "tether launch com.example.Notes --restart -- -ResetData YES",
+        build: launch,
+    },
+    Cmd {
+        name: "terminate",
+        group: Group::Apps,
+        summary: "Quit a running app.",
+        usage: "<bundle id>",
+        options: &[],
+        max_positionals: 1,
+        notes: "",
+        example: "tether terminate com.example.Notes",
+        build: terminate,
+    },
+    Cmd {
+        name: "install",
+        group: Group::Apps,
+        summary: "Install a .app or .ipa from this Mac (asks you in Tether first).",
+        usage: "<path>",
+        options: &[],
+        max_positionals: 1,
+        notes: "Tether asks the person at the Mac to approve; the command waits for the answer. Exits 4 if they decline.",
+        example: "tether install build/Notes.app",
+        build: install,
+    },
+    Cmd {
+        name: "uninstall",
+        group: Group::Apps,
+        summary: "Remove an app and its data (asks you in Tether first).",
+        usage: "<bundle id>",
+        options: &[],
+        max_positionals: 1,
+        notes: "Tether asks the person at the Mac to approve; the command waits for the answer. Exits 4 if they decline.",
+        example: "tether uninstall com.example.Notes",
+        build: uninstall,
+    },
+    Cmd {
+        name: "open-url",
+        group: Group::Apps,
+        summary: "Open a URL or deep link on the device (asks you in Tether first).",
+        usage: "<url>",
+        options: &[],
+        max_positionals: 1,
+        notes: "Tether asks the person at the Mac to approve; the command waits for the answer. Exits 4 if they decline.",
+        example: "tether open-url https://example.com",
+        build: open_url,
+    },
+    Cmd {
+        name: "foreground",
+        group: Group::Apps,
+        summary: "Say which app is in the foreground.",
+        usage: "",
+        options: &[],
+        max_positionals: 0,
+        notes: "",
+        example: "tether foreground",
+        build: foreground,
+    },
+    Cmd {
+        name: "crashes",
+        group: Group::Apps,
+        summary: "List crash reports, hangs and diagnostics, newest first.",
+        usage: "[--kind <kind>] [--app <name>] [--limit <n>]",
+        options: &[
+            Opt::value(
+                "kind",
+                "crash|hang|diagnostic|all",
+                "Which reports. Default all.",
+            ),
+            Opt::value(
+                "app",
+                "name-or-bundle-id",
+                "Only this process or bundle id.",
+            ),
+            Opt::value("limit", "n", "At most this many, 1 to 200. Default 20."),
+        ],
+        max_positionals: 0,
+        notes: "",
+        example: "tether crashes --app com.example.Notes",
+        build: crashes,
+    },
+    Cmd {
+        name: "crash",
+        group: Group::Apps,
+        summary: "Read one crash report: exception, reason, crashed thread.",
+        usage: "<id> [--raw]",
+        options: &[Opt::flag(
+            "raw",
+            "Also the report as the system wrote it, cut at 64 KB.",
+        )],
+        max_positionals: 1,
+        notes: "Ids come from `tether crashes`.",
+        example: "tether crash NotesDemo-2026-12-03-101500.ips",
+        build: crash,
+    },
+    Cmd {
+        name: "logs",
+        group: Group::Apps,
+        summary: "Read recent lines of the device's system log.",
+        usage: "[--process <name>] [--subsystem <id>] [--text <text>] [--level <level>] [--last <seconds>] [--limit <n>]",
+        options: &[
+            Opt::value(
+                "process",
+                "name",
+                "Only lines from this process, as the log shows it.",
+            ),
+            Opt::value(
+                "subsystem",
+                "id",
+                "Only lines from this subsystem, e.g. com.example.app.",
+            ),
+            Opt::value(
+                "text",
+                "text",
+                "Only lines whose message contains this, ignoring case.",
+            ),
+            Opt::value(
+                "level",
+                "debug|info|notice|error|fault",
+                "The lowest level. Default notice.",
+            ),
+            Opt::value(
+                "last",
+                "seconds",
+                "How far back to look, 1 to 86400. Default 300.",
+            ),
+            Opt::value(
+                "limit",
+                "n",
+                "At most this many of the newest lines, 1 to 1000. Default 100.",
+            ),
+        ],
+        max_positionals: 0,
+        notes: "",
+        example: "tether logs --process Notes --level error --last 60",
+        build: logs,
+    },
+    Cmd {
+        name: "app-data",
+        group: Group::Apps,
+        summary: "Copy an app's data container to this Mac (asks you in Tether first).",
+        usage: "<bundle id> [--to <folder>]",
+        options: &[Opt::value(
+            "to",
+            "folder",
+            "Where to put the .xcappdata package. Default ~/Downloads.",
+        )],
+        max_positionals: 1,
+        notes: "Tether asks the person at the Mac to approve; the command waits for the answer. Exits 4 if they decline.",
+        example: "tether app-data com.example.Notes --to ./dump",
+        build: app_data,
+    },
+    // Build
+    Cmd {
+        name: "schemes",
+        group: Group::Build,
+        summary: "List the schemes of an Xcode project or workspace.",
+        usage: "<project>",
+        options: &[],
+        max_positionals: 1,
+        notes: "The project is an .xcodeproj, an .xcworkspace, or a folder holding one.",
+        example: "tether schemes ~/code/Notes",
+        build: schemes,
+    },
+    Cmd {
+        name: "build-run",
+        group: Group::Build,
+        summary: "Build with xcodebuild, install and launch (asks you in Tether first).",
+        usage: "<project> [--scheme <name>] [--configuration <name>]",
+        options: &[
+            Opt::value(
+                "scheme",
+                "name",
+                "Scheme to build. Optional when there is one.",
+            ),
+            Opt::value(
+                "configuration",
+                "name",
+                "Build configuration. Default Debug.",
+            ),
+        ],
+        max_positionals: 1,
+        notes: "Tether asks the person at the Mac to approve; the command waits for the answer (and for the build). On failure the compiler errors are printed and the exit status is 1.",
+        example: "tether build-run ~/code/Notes --scheme Notes",
+        build: build_run,
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::{COMMON, parse};
+
+    fn plan_for(command: &str, args: &[&str]) -> Result<(String, Value), String> {
+        let cmd = find(command).unwrap();
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let options: Vec<&Opt> = cmd.options.iter().chain(COMMON.iter()).collect();
+        let parsed = parse(&args, &options)?;
+        if parsed.positionals.len() > cmd.max_positionals {
+            return Err("too many arguments".into());
+        }
+        match (cmd.build)(&parsed)?.action {
+            Action::Tool { tool, args } => Ok((tool.to_owned(), Value::Object(args))),
+            Action::Call { tool, args, pairs } => Ok((tool, json!({"args": args, "pairs": pairs}))),
+            other => Ok((format!("{other:?}"), Value::Null)),
+        }
+    }
+
+    fn tool_and_args(command: &str, args: &[&str]) -> (String, Value) {
+        plan_for(command, args).unwrap()
+    }
+
+    #[test]
+    fn names_are_unique_and_every_command_has_an_example() {
+        let mut names: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
+        names.sort_unstable();
+        let count = names.len();
+        names.dedup();
+        assert_eq!(names.len(), count);
+        for cmd in COMMANDS {
+            assert!(cmd.example.starts_with("tether "), "{}", cmd.name);
+            assert!(!cmd.summary.is_empty());
+        }
+    }
+
+    #[test]
+    fn touch_commands_name_their_target() {
+        assert_eq!(
+            tool_and_args("tap", &["Sign In"]),
+            ("tap".into(), json!({"label": "Sign In"}))
+        );
+        assert_eq!(
+            tool_and_args("tap", &["--x", "201", "--y", "295.5"]),
+            ("tap".into(), json!({"x": 201, "y": 295.5}))
+        );
+        assert_eq!(
+            tool_and_args("long-press", &["--id", "photos", "--duration", "1200"]),
+            (
+                "long_press".into(),
+                json!({"identifier": "photos", "duration_ms": 1200})
+            )
+        );
+        assert!(plan_for("tap", &[]).is_err());
+        assert!(plan_for("tap", &["Sign In", "--x", "1", "--y", "2"]).is_err());
+        assert!(plan_for("tap", &["--x", "1"]).is_err());
+        assert!(plan_for("tap", &["--x", "left", "--y", "2"]).is_err());
+    }
+
+    #[test]
+    fn strokes_scrolls_and_pinches() {
+        assert_eq!(
+            tool_and_args(
+                "swipe",
+                &["--from", "200,600", "--to", "200,200", "--duration", "500"]
+            ),
+            (
+                "swipe".into(),
+                json!({"from_x": 200, "from_y": 600, "to_x": 200, "to_y": 200, "duration_ms": 500})
+            )
+        );
+        assert_eq!(
+            tool_and_args("swipe", &["--path", "1,2 3,4;5,6"]),
+            (
+                "swipe".into(),
+                json!({"path": [{"x": 1, "y": 2}, {"x": 3, "y": 4}, {"x": 5, "y": 6}]})
+            )
+        );
+        assert!(plan_for("swipe", &["--from", "1,2"]).is_err());
+        assert_eq!(
+            tool_and_args("scroll", &["Down", "--distance", "0.8"]),
+            (
+                "scroll".into(),
+                json!({"direction": "down", "distance": 0.8})
+            )
+        );
+        assert_eq!(
+            tool_and_args("pinch", &["out"]),
+            ("pinch".into(), json!({"scale": 0.5}))
+        );
+    }
+
+    #[test]
+    fn text_and_keys() {
+        assert_eq!(
+            tool_and_args("type", &["hello", "world", "--submit"]),
+            (
+                "type_text".into(),
+                json!({"text": "hello world", "submit": true})
+            )
+        );
+        assert_eq!(
+            tool_and_args("press", &["volume", "up"]),
+            ("press_button".into(), json!({"button": "volume_up"}))
+        );
+        assert_eq!(
+            tool_and_args("press", &["app-switcher"]),
+            ("press_button".into(), json!({"button": "app_switcher"}))
+        );
+        assert_eq!(
+            tool_and_args("key", &["cmd+shift+a"]),
+            (
+                "press_key".into(),
+                json!({"key": "a", "modifiers": ["command", "shift"]})
+            )
+        );
+        assert_eq!(
+            tool_and_args("key", &["tab", "-m", "alt,ctrl"]),
+            (
+                "press_key".into(),
+                json!({"key": "tab", "modifiers": ["option", "control"]})
+            )
+        );
+        assert_eq!(
+            tool_and_args("key", &["+"]),
+            ("press_key".into(), json!({"key": "+"}))
+        );
+    }
+
+    #[test]
+    fn waiting_and_filling() {
+        assert_eq!(
+            tool_and_args("wait-for", &["Welcome", "--within", "2.5", "--gone"]),
+            (
+                "wait_for".into(),
+                json!({"label": "Welcome", "timeout_ms": 2500, "gone": true})
+            )
+        );
+        assert!(plan_for("wait-for", &[]).is_err());
+        assert_eq!(
+            tool_and_args("fill", &["Email=a=b@example.com", "#pw=secret", "--submit"]),
+            (
+                "fill".into(),
+                json!({"fields": [
+                    {"label": "Email", "text": "a=b@example.com"},
+                    {"identifier": "pw", "text": "secret"},
+                ], "submit": true})
+            )
+        );
+        assert!(plan_for("fill", &["no equals sign"]).is_err());
+    }
+
+    #[test]
+    fn apps_and_diagnostics() {
+        assert_eq!(
+            tool_and_args(
+                "launch",
+                &["com.example.Notes", "--restart", "--", "-ResetData", "YES"]
+            ),
+            (
+                "launch_app".into(),
+                json!({"bundle_id": "com.example.Notes", "arguments": ["-ResetData", "YES"], "terminate_running": true})
+            )
+        );
+        assert_eq!(
+            tool_and_args(
+                "logs",
+                &["--process", "Notes", "--last", "60", "--limit", "5"]
+            ),
+            (
+                "read_logs".into(),
+                json!({"process": "Notes", "last_seconds": 60, "limit": 5})
+            )
+        );
+        assert_eq!(
+            tool_and_args("crash", &["a.ips", "--raw"]),
+            (
+                "read_crash_report".into(),
+                json!({"id": "a.ips", "raw": true})
+            )
+        );
+        assert_eq!(
+            tool_and_args("install", &["/tmp/Notes.app"]),
+            ("install_app".into(), json!({"path": "/tmp/Notes.app"}))
+        );
+        assert_eq!(
+            tool_and_args("build-run", &["/p/Notes.xcodeproj", "--scheme", "Notes"]),
+            (
+                "build_and_run".into(),
+                json!({"project": "/p/Notes.xcodeproj", "scheme": "Notes"})
+            )
+        );
+        assert_eq!(
+            tool_and_args("schemes", &["/p"]),
+            ("list_schemes".into(), json!({"project": "/p"}))
+        );
+        assert!(plan_for("terminate", &[]).is_err());
+    }
+
+    #[test]
+    fn calling_by_name() {
+        assert_eq!(
+            tool_and_args("call", &["tap", "label=Sign In", "--args", "{\"x\":1}"]),
+            (
+                "tap".into(),
+                json!({"args": {"x": 1}, "pairs": [["label", "Sign In"]]})
+            )
+        );
+        assert!(plan_for("call", &["tap", "oops"]).is_err());
+        assert!(plan_for("call", &["tap", "--args", "[1]"]).is_err());
+        assert!(plan_for("call", &["tap", "--args", "{"]).is_err());
+        assert!(plan_for("call", &[]).is_err());
+    }
+}

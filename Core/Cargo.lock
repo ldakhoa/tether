@@ -2265,6 +2265,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tether-cli"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64",
+ "chrono",
+ "libc",
+ "serde_json",
+ "tether-core",
+ "tether-mcp",
+ "tokio",
+]
+
+[[package]]
 name = "tether-core"
 version = "0.1.0"
 dependencies = [

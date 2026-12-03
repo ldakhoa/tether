@@ -1,0 +1,268 @@
+//! A connection to Tether: connect (starting the app unless told not to), initialize, read the
+//! tool list, then call tools.
+
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+use tether_mcp::Context;
+
+use crate::client::{Client, RpcError};
+
+pub mod exit {
+    pub const OK: i32 = 0;
+    /// The tool reported an error.
+    pub const FAILED: i32 = 1;
+    pub const USAGE: i32 = 2;
+    /// Tether is not running, not reachable, or its server is off.
+    pub const UNREACHABLE: i32 = 3;
+    /// The person declined an approval in Tether.
+    pub const DECLINED: i32 = 4;
+    /// The running Tether does not have the tool.
+    pub const MISSING_TOOL: i32 = 5;
+}
+
+/// An error that ends the command: what to say on stderr, and the exit code.
+#[derive(Debug)]
+pub struct Failure {
+    pub code: i32,
+    pub message: String,
+}
+
+impl Failure {
+    pub fn new(code: i32, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+pub const PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// The tools that make Tether ask the person first. The server does not say so in `tools/list`,
+/// so this only decides whether to print the "waiting for approval" line.
+pub const ASKS_FIRST: &[&str] = &[
+    "install_app",
+    "uninstall_app",
+    "open_url",
+    "download_app_data",
+    "build_and_run",
+    "lookin_modify_view",
+    "network_start",
+    "request_user",
+];
+
+pub struct Session {
+    client: Client,
+    pub server_info: Value,
+    pub tools: Vec<Value>,
+    pub timeout: Duration,
+}
+
+pub struct Options {
+    pub no_launch: bool,
+    pub timeout: Duration,
+    pub verbose: bool,
+}
+
+/// The context to connect with: the environment's socket and open command, `--no-launch`, and a
+/// line on stderr when it starts the app.
+pub fn context(options: &Options) -> Context {
+    let mut context = Context::live();
+    if options.no_launch {
+        context.launch_disabled = true;
+    }
+    context.startup = Duration::from_secs(20);
+    let launch = std::mem::replace(&mut context.launch, Box::new(|_| Ok(())));
+    context.launch = Box::new(move |executable| {
+        eprintln!("Tether is not running; starting it…");
+        launch(executable)
+    });
+    context
+}
+
+fn failure_of(error: RpcError, what: &str, timeout: Duration) -> Failure {
+    match error {
+        RpcError::Server { code, message } => {
+            // -32602 is "invalid params": the call itself was wrong.
+            let exit = if code == -32602 {
+                exit::USAGE
+            } else {
+                exit::FAILED
+            };
+            Failure::new(exit, message)
+        }
+        RpcError::TimedOut => Failure::new(
+            exit::FAILED,
+            format!(
+                "Tether did not answer {what} within {} seconds; gave up. Raise --timeout to wait longer.",
+                timeout.as_secs()
+            ),
+        ),
+        RpcError::Closed => Failure::new(
+            exit::UNREACHABLE,
+            "Tether closed the connection (did it quit?).",
+        ),
+        RpcError::Io(message) => Failure::new(
+            exit::UNREACHABLE,
+            format!("Connection to Tether failed: {message}."),
+        ),
+        RpcError::Protocol(message) => Failure::new(
+            exit::FAILED,
+            format!("Tether sent something unexpected: {message}."),
+        ),
+    }
+}
+
+impl Session {
+    pub fn open(options: &Options) -> Result<Self, Failure> {
+        let context = context(options);
+        let stream = tether_mcp::connect(&context)
+            .map_err(|message| Failure::new(exit::UNREACHABLE, message))?;
+        Self::start(stream, options)
+    }
+
+    pub fn start(
+        stream: std::os::unix::net::UnixStream,
+        options: &Options,
+    ) -> Result<Self, Failure> {
+        let mut client = Client::new(stream, options.verbose);
+        let timeout = options.timeout;
+        let server_info = client
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "tether-cli", "version": env!("CARGO_PKG_VERSION")},
+                }),
+                timeout,
+            )
+            .map_err(|e| failure_of(e, "the handshake", timeout))?;
+        client
+            .notify("notifications/initialized", json!({}))
+            .map_err(|e| failure_of(e, "the handshake", timeout))?;
+        let mut tools = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let params = match &cursor {
+                Some(cursor) => json!({"cursor": cursor}),
+                None => json!({}),
+            };
+            let page = client
+                .request("tools/list", params, timeout)
+                .map_err(|e| failure_of(e, "the tool list", timeout))?;
+            if let Some(items) = page.get("tools").and_then(Value::as_array) {
+                tools.extend(items.iter().cloned());
+            }
+            match page.get("nextCursor").and_then(Value::as_str) {
+                Some(next) if !next.is_empty() => cursor = Some(next.to_owned()),
+                _ => break,
+            }
+        }
+        Ok(Self {
+            client,
+            server_info,
+            tools,
+            timeout,
+        })
+    }
+
+    pub fn tool(&self, name: &str) -> Option<&Value> {
+        self.tools
+            .iter()
+            .find(|t| t.get("name").and_then(Value::as_str) == Some(name))
+    }
+
+    /// The tool, or the failure that says which tool this Tether lacks.
+    pub fn require(&self, name: &str) -> Result<&Value, Failure> {
+        self.tool(name).ok_or_else(|| {
+            Failure::new(
+                exit::MISSING_TOOL,
+                format!(
+                    "This Tether does not offer the tool \"{name}\". It may be older than this command, or the feature behind it is off. `tether tools` lists what it offers."
+                ),
+            )
+        })
+    }
+
+    /// Calls a tool and returns its result as received (`content`, maybe `isError`).
+    pub fn call(&mut self, name: &str, arguments: Map<String, Value>) -> Result<Value, Failure> {
+        if ASKS_FIRST.contains(&name) {
+            eprintln!("Waiting for approval in Tether…");
+        }
+        let timeout = self.timeout;
+        self.client
+            .request(
+                "tools/call",
+                json!({"name": name, "arguments": arguments}),
+                timeout,
+            )
+            .map_err(|e| failure_of(e, &format!("the call to {name}"), timeout))
+    }
+}
+
+/// Whether the schema of `tool` lists an argument called `name`.
+pub fn has_property(tool: &Value, name: &str) -> bool {
+    tool.pointer("/inputSchema/properties")
+        .and_then(Value::as_object)
+        .is_some_and(|p| p.contains_key(name))
+}
+
+/// Types `raw` by the schema property `key` of `tool`: text stays text for a text argument;
+/// numbers, booleans, arrays and objects are read as JSON. Without a schema entry, JSON when it
+/// parses, else text.
+pub fn typed_value(tool: &Value, key: &str, raw: &str) -> Result<Value, String> {
+    let declared = tool
+        .pointer(&format!("/inputSchema/properties/{key}/type"))
+        .map(|t| match t {
+            Value::Array(types) => types.iter().filter_map(Value::as_str).collect::<Vec<_>>(),
+            Value::String(single) => vec![single.as_str()],
+            _ => Vec::new(),
+        })
+        .unwrap_or_default();
+    if declared.contains(&"string") {
+        return Ok(json!(raw));
+    }
+    match serde_json::from_str::<Value>(raw) {
+        Ok(value) => Ok(value),
+        Err(_) if declared.is_empty() => Ok(json!(raw)),
+        Err(_) => Err(format!(
+            "{key}={raw}: the tool wants {} here",
+            declared.join(" or ")
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tap_tool() -> Value {
+        json!({"name": "tap", "inputSchema": {"type": "object", "properties": {
+            "label": {"type": "string"}, "x": {"type": "number"}, "path": {"type": "array"},
+            "either": {"type": ["boolean", "string"]},
+        }}})
+    }
+
+    #[test]
+    fn values_follow_the_schema() {
+        let tool = tap_tool();
+        assert_eq!(typed_value(&tool, "label", "123").unwrap(), json!("123"));
+        assert_eq!(typed_value(&tool, "x", "12.5").unwrap(), json!(12.5));
+        assert_eq!(
+            typed_value(&tool, "path", "[{\"x\":1,\"y\":2}]").unwrap(),
+            json!([{"x": 1, "y": 2}])
+        );
+        assert_eq!(typed_value(&tool, "either", "true").unwrap(), json!("true"));
+        assert!(typed_value(&tool, "x", "left").is_err());
+        // Unknown to the schema: JSON if it parses.
+        assert_eq!(typed_value(&tool, "other", "7").unwrap(), json!(7));
+        assert_eq!(
+            typed_value(&tool, "other", "seven").unwrap(),
+            json!("seven")
+        );
+        assert!(has_property(&tool, "label"));
+        assert!(!has_property(&tool, "device"));
+    }
+}

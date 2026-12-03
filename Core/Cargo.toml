@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/tether-cli",
     "crates/tether-core",
     "crates/tether-ffi",
     "crates/tether-mcp",

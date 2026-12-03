@@ -1,0 +1,323 @@
+//! `tether`: a command-line client for the MCP socket Tether's app serves, for people, shell
+//! scripts and CI. Each command maps onto one agent tool (`tether tools` lists them all;
+//! `tether call` reaches any of them).
+//!
+//! Results go to stdout, messages to stderr; the exit status says what happened (see
+//! `tether --help`).
+
+pub mod client;
+pub mod commands;
+pub mod help;
+pub mod render;
+pub mod session;
+pub mod spec;
+pub mod status;
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use session::{Failure, Options, Session, exit, has_property, typed_value};
+use spec::{Action, COMMON, Cmd, Opt, Parsed};
+
+const DEFAULT_TIMEOUT_SECONDS: f64 = 300.0;
+
+enum Invocation {
+    Help(Option<&'static Cmd>),
+    Version,
+    Run(&'static Cmd, Parsed),
+}
+
+/// The words before the command may be common options; the first other word is the command.
+fn read_invocation(args: &[String]) -> Result<Invocation, String> {
+    let common: Vec<&Opt> = COMMON.iter().collect();
+    let mut leading: Vec<String> = Vec::new();
+    let mut index = 0;
+    let mut help_asked = false;
+    while index < args.len() {
+        let token = &args[index];
+        if token == "--version" || token == "-V" {
+            return Ok(Invocation::Version);
+        }
+        if !token.starts_with('-') || token == "--" {
+            break;
+        }
+        let (option, attached) = if let Some(long) = token.strip_prefix("--") {
+            let (name, attached) = match long.split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (long, false),
+            };
+            (common.iter().find(|o| o.long == name), attached)
+        } else {
+            let mut chars = token[1..].chars();
+            let short = chars.next();
+            (
+                common.iter().find(|o| o.short == short),
+                !chars.as_str().is_empty(),
+            )
+        };
+        let option = option.ok_or_else(|| format!("unknown option {token}"))?;
+        help_asked |= option.long == "help";
+        leading.push(token.clone());
+        index += 1;
+        if option.value.is_some() && !attached {
+            let value = args
+                .get(index)
+                .ok_or_else(|| format!("{token} needs a value"))?;
+            leading.push(value.clone());
+            index += 1;
+        }
+    }
+    let Some(word) = args.get(index) else {
+        return if help_asked {
+            Ok(Invocation::Help(None))
+        } else {
+            Err("missing command".into())
+        };
+    };
+    if word == "help" {
+        return match args.get(index + 1) {
+            None => Ok(Invocation::Help(None)),
+            Some(name) => commands::find(name)
+                .map(|c| Invocation::Help(Some(c)))
+                .ok_or_else(|| format!("unknown command \"{name}\"")),
+        };
+    }
+    let command = commands::find(word).ok_or_else(|| format!("unknown command \"{word}\""))?;
+    let mut words = leading;
+    words.extend_from_slice(&args[index + 1..]);
+    let options: Vec<&Opt> = command.options.iter().chain(COMMON.iter()).collect();
+    let parsed = spec::parse(&words, &options)?;
+    if parsed.has("help") {
+        return Ok(Invocation::Help(Some(command)));
+    }
+    if let Some(extra) = parsed.positionals.get(command.max_positionals) {
+        return Err(format!("unexpected argument \"{extra}\""));
+    }
+    Ok(Invocation::Run(command, parsed))
+}
+
+struct Globals {
+    device: Option<String>,
+    json: bool,
+    options: Options,
+}
+
+fn globals(parsed: &Parsed) -> Result<Globals, String> {
+    let seconds = match parsed.value("timeout") {
+        Some(text) => text
+            .parse::<f64>()
+            .ok()
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .ok_or_else(|| {
+                format!("--timeout must be a number of seconds above 0, not \"{text}\"")
+            })?,
+        None => DEFAULT_TIMEOUT_SECONDS,
+    };
+    Ok(Globals {
+        device: parsed.value("device").map(str::to_owned),
+        json: parsed.has("json"),
+        options: Options {
+            no_launch: parsed.has("no-launch"),
+            timeout: Duration::from_secs_f64(seconds.min(1.0e7)),
+            verbose: parsed.has("verbose"),
+        },
+    })
+}
+
+fn usage_error(command: Option<&Cmd>, message: &str) -> i32 {
+    eprintln!("tether: {message}");
+    match command {
+        Some(command) => eprintln!(
+            "Usage: tether {} {}\nTry `tether {} --help`.",
+            command.name, command.usage, command.name
+        ),
+        None => eprintln!("Try `tether --help`."),
+    }
+    exit::USAGE
+}
+
+fn fail(failure: &Failure) -> i32 {
+    eprintln!("tether: {}", failure.message);
+    failure.code
+}
+
+/// "name  first sentence", one line per tool.
+fn tool_lines(tools: &[Value]) -> Vec<String> {
+    let width = tools
+        .iter()
+        .filter_map(|t| t.get("name").and_then(Value::as_str))
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    tools
+        .iter()
+        .map(|tool| {
+            let name = tool.get("name").and_then(Value::as_str).unwrap_or("?");
+            let description = tool
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let sentence = description
+                .split_once(". ")
+                .map_or(description, |(first, _)| first)
+                .trim_end_matches('.');
+            let line: String = if sentence.chars().count() > 100 {
+                format!("{}…", sentence.chars().take(99).collect::<String>())
+            } else {
+                sentence.to_owned()
+            };
+            format!("{name:<width$}  {line}")
+        })
+        .collect()
+}
+
+fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
+    let globals = match globals(parsed) {
+        Ok(globals) => globals,
+        Err(message) => return usage_error(Some(command), &message),
+    };
+    let plan = match (command.build)(parsed) {
+        Ok(plan) => plan,
+        Err(message) => return usage_error(Some(command), &message),
+    };
+    if plan.action == Action::Status {
+        return status::run(&globals.options, globals.json);
+    }
+    let mut session = match Session::open(&globals.options) {
+        Ok(session) => session,
+        Err(failure) => return fail(&failure),
+    };
+    let (name, mut arguments, pairs) = match plan.action {
+        Action::Tools => {
+            if globals.json {
+                render::print_json(&json!({"tools": session.tools}));
+            } else {
+                for line in tool_lines(&session.tools) {
+                    println!("{line}");
+                }
+            }
+            return exit::OK;
+        }
+        Action::Call { tool, args, pairs } => (tool, args, pairs),
+        Action::Tool { tool, args } => (tool.to_owned(), args, Vec::new()),
+        Action::Status => unreachable!("handled above"),
+    };
+    let tool = match session.require(&name) {
+        Ok(tool) => tool.clone(),
+        Err(failure) => return fail(&failure),
+    };
+    for (key, raw) in &pairs {
+        match typed_value(&tool, key, raw) {
+            Ok(value) => {
+                arguments.insert(key.clone(), value);
+            }
+            Err(message) => return usage_error(Some(command), &message),
+        }
+    }
+    if let Some(device) = &globals.device
+        && !arguments.contains_key("device")
+        && has_property(&tool, "device")
+    {
+        arguments.insert("device".into(), json!(device));
+    }
+    let result = match session.call(&name, arguments) {
+        Ok(result) => result,
+        Err(failure) => return fail(&failure),
+    };
+    render::show(
+        &result,
+        &render::Output {
+            tool: &name,
+            json: globals.json,
+            save_to: plan.save_to.as_deref(),
+            path_only: plan.path_only,
+        },
+    )
+}
+
+/// Runs the command line (without the program name) and returns the exit status.
+pub fn run(args: &[String]) -> i32 {
+    // A closed pipe (`tether tools | head`) must end the command quietly, not kill it noisily.
+    // SAFETY: setting a signal disposition.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+    match read_invocation(args) {
+        Ok(Invocation::Help(None)) => {
+            print!("{}", help::overview(commands::COMMANDS));
+            exit::OK
+        }
+        Ok(Invocation::Help(Some(command))) => {
+            print!("{}", help::command(command));
+            exit::OK
+        }
+        Ok(Invocation::Version) => {
+            println!("tether {}", env!("CARGO_PKG_VERSION"));
+            exit::OK
+        }
+        Ok(Invocation::Run(command, parsed)) => execute(command, &parsed),
+        Err(message) => usage_error(None, &message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| (*a).to_owned()).collect()
+    }
+
+    #[test]
+    fn options_may_come_before_or_after_the_command() {
+        for args in [
+            ["--json", "-d", "iPhone", "tap", "OK"].as_slice(),
+            ["tap", "OK", "--json", "--device=iPhone"].as_slice(),
+        ] {
+            let Ok(Invocation::Run(command, parsed)) = read_invocation(&words(args)) else {
+                panic!("did not parse {args:?}");
+            };
+            assert_eq!(command.name, "tap");
+            assert_eq!(parsed.positionals, ["OK"]);
+            assert!(parsed.has("json"));
+            assert_eq!(parsed.value("device"), Some("iPhone"));
+        }
+    }
+
+    #[test]
+    fn help_version_and_mistakes() {
+        assert!(matches!(
+            read_invocation(&words(&["--help"])),
+            Ok(Invocation::Help(None))
+        ));
+        assert!(
+            matches!(read_invocation(&words(&["help", "tap"])), Ok(Invocation::Help(Some(c))) if c.name == "tap")
+        );
+        assert!(matches!(
+            read_invocation(&words(&["tap", "-h"])),
+            Ok(Invocation::Help(Some(_)))
+        ));
+        assert!(matches!(
+            read_invocation(&words(&["-V"])),
+            Ok(Invocation::Version)
+        ));
+        assert!(read_invocation(&words(&[])).is_err());
+        assert!(read_invocation(&words(&["fly"])).is_err());
+        assert!(read_invocation(&words(&["tap", "a", "b"])).is_err());
+        assert!(read_invocation(&words(&["tap", "--wat"])).is_err());
+        assert!(read_invocation(&words(&["--wat", "tap"])).is_err());
+    }
+
+    #[test]
+    fn tool_lines_are_one_sentence_each() {
+        let tools = vec![
+            json!({"name": "tap", "description": "Tap a point. Prefer a label."}),
+            json!({"name": "list_devices", "description": "List devices."}),
+        ];
+        assert_eq!(
+            tool_lines(&tools),
+            ["tap           Tap a point", "list_devices  List devices"]
+        );
+    }
+}

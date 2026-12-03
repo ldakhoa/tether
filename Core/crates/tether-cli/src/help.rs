@@ -1,0 +1,91 @@
+//! `--help`: the top-level overview grouped by what the commands do, and one page per command.
+
+use crate::spec::{COMMON, Cmd, Group, Opt};
+
+const COLUMN: usize = 30;
+
+fn option_line(option: &Opt) -> String {
+    let mut left = String::from("  ");
+    match option.short {
+        Some(short) => left.push_str(&format!("-{short}, ")),
+        None => left.push_str("    "),
+    }
+    left.push_str(&format!("--{}", option.long));
+    if let Some(value) = option.value {
+        left.push_str(&format!(" <{value}>"));
+    }
+    if left.len() < COLUMN {
+        format!("{left:<COLUMN$}{}", option.help)
+    } else {
+        format!("{left}\n{:<COLUMN$}{}", "", option.help)
+    }
+}
+
+pub const EXIT_CODES: &str = "\
+Exit codes:
+  0  success
+  1  the tool reported an error, or Tether did not answer within --timeout
+  2  bad usage: an unknown command or option, a missing or wrong argument
+  3  Tether is not running, not reachable, or its MCP server is off
+  4  you declined an approval in Tether
+  5  the running Tether does not have the tool the command needs";
+
+pub fn overview(commands: &[Cmd]) -> String {
+    let mut text = String::new();
+    text.push_str("tether: drive Tether's simulators and devices from the command line.\n\n");
+    text.push_str("Usage:\n  tether [options] <command> [arguments]\n  tether <command> --help\n");
+    for group in Group::ALL {
+        text.push_str(&format!("\n{}:\n", group.title()));
+        for command in commands.iter().filter(|c| c.group == group) {
+            text.push_str(&format!("  {:<13}{}\n", command.name, command.summary));
+        }
+    }
+    text.push_str("\nOptions for every command:\n");
+    for option in COMMON {
+        text.push_str(&option_line(option));
+        text.push('\n');
+    }
+    text.push_str("  -V, --version               Print the version.\n");
+    text.push_str("\nTether asks you in its window before it installs, removes, opens URLs, copies app data\nor builds; the command waits for your answer, up to --timeout.\n");
+    text.push_str("\nImages in a result (screenshots) are saved to files, never printed.\n");
+    text.push('\n');
+    text.push_str(EXIT_CODES);
+    text.push_str("\n\nEnvironment:\n");
+    text.push_str("  TETHER_MCP_SOCKET     The socket to connect to. Default: Tether's own, in\n                        ~/Library/Application Support/Tether.\n");
+    text.push_str(
+        "  TETHER_MCP_NO_LAUNCH  Set to 1 to never start Tether (same as --no-launch).\n",
+    );
+    text.push_str("\nExamples:\n  tether devices\n  tether screenshot -o home.png\n  tether tap \"Sign In\"\n  tether call list_apps include_system=true --json\n");
+    text.push_str("\nEvery command has --help with an example. `tether tools` lists every tool\nTether offers; `tether call <tool>` reaches the ones without a command.\n");
+    text
+}
+
+pub fn command(command: &Cmd) -> String {
+    let mut text = format!("tether {}: {}\n\n", command.name, command.summary);
+    text.push_str(
+        &format!("Usage:\n  tether {} {}\n", command.name, command.usage).replace(" \n", "\n"),
+    );
+    if !command.options.is_empty() {
+        text.push_str("\nOptions:\n");
+        for option in command.options {
+            text.push_str(&option_line(option));
+            text.push('\n');
+        }
+    }
+    text.push_str("\nOptions for every command:\n");
+    for option in COMMON {
+        let mut shortened = *option;
+        // The device option is explained once, in the overview; here it is a reminder.
+        if shortened.long == "device" {
+            shortened.help = "The device to act on. Left out, the one booted device.";
+        }
+        text.push_str(&option_line(&shortened));
+        text.push('\n');
+    }
+    if !command.notes.is_empty() {
+        text.push_str(&format!("\n{}\n", command.notes));
+    }
+    text.push_str(&format!("\nExample:\n  {}\n", command.example));
+    text.push_str("\nSee `tether --help` for the exit codes.\n");
+    text
+}
