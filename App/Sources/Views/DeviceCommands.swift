@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import TetherCore
 
@@ -37,6 +38,10 @@ struct DeviceCommands: Commands {
             Button("Rotate Right") { mirror?.rotateRight() }
                 .keyboardShortcut(.rightArrow, modifiers: .command)
                 .disabled(mirror?.canRotate != true)
+            if let settings = target?.window.deviceSettings, settings.deviceID == device?.id {
+                Divider()
+                DeviceSettingsMenus(settings: settings)
+            }
             Divider()
             Button("Screenshot") { mirror?.saveScreenshot() }
                 .keyboardShortcut("s", modifiers: .command)
@@ -53,9 +58,18 @@ struct DeviceCommands: Commands {
             }
             .keyboardShortcut("n", modifiers: [.command, .option])
             .disabled(device?.isBooted != true)
-            if let device {
+            if let device, model.devices.canManage(device) {
+                Button("Rename…") {
+                    model.devices.selection = device.id
+                    model.devices.renameRequest = device.id
+                }
+                .disabled(model.devices.isTransitioning(device.id))
+            }
+            if let device, device.kind != .physical {
                 Divider()
                 if device.state == .booted {
+                    Button("Restart") { model.devices.restart(device.id) }
+                        .disabled(model.devices.isTransitioning(device.id))
                     Button("Shut Down") { model.devices.shutdown(device.id) }
                         .disabled(model.devices.isTransitioning(device.id))
                 } else {
@@ -69,6 +83,20 @@ struct DeviceCommands: Commands {
                     Button("Swipe") { Task { await demo.simulateTap(on: device) } }
                     Button("Ask for Approval") { Task { await demo.simulateApproval(on: device) } }
                     Button("Start or Stop Recording") { Task { await demo.simulateRecording(on: device) } }
+                }
+            }
+        }
+
+        CommandGroup(after: .newItem) {
+            let platforms = CreateSimulatorForm.platforms(in: model.devices.catalogs)
+            if !platforms.isEmpty {
+                Menu("New Simulator") {
+                    ForEach(platforms, id: \.self) { platform in
+                        Button("\(platform.displayName) Simulator…") {
+                            model.showMainWindow(openWindow)
+                            model.devices.createRequest = platform
+                        }
+                    }
                 }
             }
         }
@@ -96,17 +124,46 @@ struct DeviceCommands: Commands {
             Button("Actual Size") { window?.actualSize() }
                 .keyboardShortcut("0", modifiers: .command)
                 .disabled(!canZoom)
+            Button("Physical Size") {
+                if let device {
+                    window?.physicalSize(scale: PhysicalSize.scale(
+                        for: device, displaySize: mirror?.displayInfo?.pointSize, screen: NSApp.keyWindow?.screen))
+                }
+            }
+            .keyboardShortcut("1", modifiers: .command)
+            .disabled(!canZoom)
             Button("Zoom to Fit") { window?.fitToWindow() }
                 .keyboardShortcut("9", modifiers: .command)
                 .disabled(!canZoom)
             Divider()
             Toggle("Show Device Frame", isOn: $showsDeviceFrame)
             Divider()
+            if let window, window.isCompact {
+                Button("Expand to Show All Controls") {
+                    CompactWindowController.shared.expand { openWindow(id: WindowID.main) }
+                }
+            } else if let window, !window.isDeviceWindow {
+                Button("Switch to Compact Window") {
+                    if let device { CompactWindowController.shared.enter(deviceID: device.id) }
+                }
+                .disabled(device == nil)
+            }
+            Divider()
             Button(window?.showsInspector == true ? "Hide Inspector" : "Show Inspector") {
                 window?.showsInspector.toggle()
             }
-            .keyboardShortcut("0", modifiers: [.command, .option])
-            .disabled(window == nil)
+            .keyboardShortcut("i", modifiers: .command)
+            .disabled(window == nil || window?.isCompact == true)
+            Menu("Inspectors") {
+                ForEach(Array(InspectorTab.allCases.enumerated()), id: \.element) { index, tab in
+                    Button(tab.title) {
+                        window?.inspectorTab = tab
+                        window?.showsInspector = true
+                    }
+                    .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.command, .option])
+                }
+            }
+            .disabled(window == nil || window?.isCompact == true)
             Divider()
         }
     }
