@@ -95,8 +95,11 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 
 shutdown_test_devices
+# A booting simulator needs a few gigabytes, so wait for memory pressure to ease first: up to
+# five minutes while macOS reports a warning (heavy.sh does the waiting).
 for udid in "${wanted[@]}"; do
-    "$here/heavy.sh" xcrun simctl bootstatus "$udid" -b >/dev/null
+    TETHER_HEAVY_WAIT_LEVEL="${TETHER_SIM_WAIT_LEVEL:-2}" TETHER_HEAVY_WAIT_SECONDS="${TETHER_SIM_WAIT_SECONDS:-300}" \
+        "$here/heavy.sh" xcrun simctl bootstatus "$udid" -b >/dev/null
 done
 
 export TETHER_SIM_UDIDS="$devices"

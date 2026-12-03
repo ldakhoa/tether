@@ -5,13 +5,33 @@
 #   Scripts/heavy.sh swift build -j 8
 #   Scripts/heavy.sh cargo test -j 8
 #   Scripts/heavy.sh xcodebuild -jobs 8 ...
-#   Scripts/heavy.sh xcrun simctl bootstatus <udid> -b
 #
-# Wrap builds, test runs and simulator boots. Do not wrap anything that keeps running (a server,
-# the app, a log stream): it would hold the lock and stop everyone else.
+# Wrap builds and test runs. Do not wrap anything that keeps running (a server, the app, a log
+# stream): it would hold the lock and stop everyone else. Simulators are booted through
+# Scripts/with-simulator.sh, which calls this script for the boot.
+#
+# Before the command starts, the script waits while macOS reports memory pressure at or above
+# TETHER_HEAVY_WAIT_LEVEL (2 is warning, 4 is critical; the default is 4), for at most
+# TETHER_HEAVY_WAIT_SECONDS (default 600), then runs the command anyway.
 #
 # A command that is already inside the lock runs directly, so scripts may call this freely.
 set -euo pipefail
+
+if [ "${1:-}" = "--inside-lock" ]; then
+    shift
+    level="${TETHER_HEAVY_WAIT_LEVEL:-4}"
+    limit="${TETHER_HEAVY_WAIT_SECONDS:-600}"
+    waited=0
+    while [ "$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || echo 1)" -ge "$level" ] \
+        && [ "$waited" -lt "$limit" ]; do
+        if [ "$waited" -eq 0 ]; then
+            echo "heavy.sh: the Mac is short of memory; waiting up to ${limit} s before starting." >&2
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+    exec nice -n 10 "$@"
+fi
 
 if [ "$#" -eq 0 ]; then
     echo "usage: Scripts/heavy.sh command [arguments...]" >&2
@@ -22,6 +42,6 @@ if [ "${TETHER_HEAVY_HELD:-}" = "1" ]; then
     exec "$@"
 fi
 
-lock="${TETHER_HEAVY_LOCK:-/tmp/tether-heavy.lock}"
+here="$(cd "$(dirname "$0")" && pwd)"
 export TETHER_HEAVY_HELD=1
-exec /usr/bin/lockf -k "$lock" nice -n 10 "$@"
+exec /usr/bin/lockf -k "${TETHER_HEAVY_LOCK:-/tmp/tether-heavy.lock}" "$here/heavy.sh" --inside-lock "$@"
