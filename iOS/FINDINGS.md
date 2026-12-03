@@ -225,7 +225,16 @@ What ran on the iPhone, over Wi-Fi, with no UI test runner:
 
 ## Still open
 
-- Why the link path takes 20 s longer to show the mirror.
+- Why the link path takes 20 s longer to show the mirror. In the simulators the 20 s was the test's
+  own wait: the system's "Open in Tether?" prompt covers the app, and the test waited the whole
+  `waitForExistence(timeout: 20)` for the Pair button before answering it. The test now looks for
+  both at once; simulator to simulator the link sheet shows 1.0 s after the link and the mirror
+  1.1 s after Pair (testPairByLink 67.2 s → 41.0 s). On the phone (no prompt) the slow part was
+  the wait for the mirror after Pair, which the simulators do not show. Still to time on the
+  phone: the app logs each step (subsystem dev.tether.ios, category flow: link opened, pairing
+  started, paired, devices received, mirror opened, first picture shown); read them with
+  `log stream --predicate 'subsystem == "dev.tether.ios"'` during a run. The link's sheet now also
+  closes itself once connected, in case it was what held the mirror back.
 - ~~The check depends on where the simulator's Home Screen was left; it should reset that first.~~
   Done: the script presses Home twice and requires no app in front before each run, and checks the
   tap and Home from the Mac side.

@@ -77,20 +77,26 @@ final class LiveMirrorTests: XCTestCase {
         print("TETHER-LINK-WAIT")
         fflush(stdout)
         let pair = app.buttons["Pair"]
-        if !pair.waitForExistence(timeout: 20) {
-            // Some systems ask "Open in Tether?" before handing a link to the app; answer that
-            // one prompt, and only when it names Tether.
-            let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
-            if alert.exists {
+        // Some systems ask "Open in Tether?" before handing a link to the app; answer that one
+        // prompt, and only when it names Tether. Look for the prompt and the sheet together: waiting
+        // for the sheet first cost the whole wait whenever the prompt was up.
+        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        let linkStarted = Date()
+        var answered = false
+        while !pair.exists, Date().timeIntervalSince(linkStarted) < 60 {
+            if !answered, alert.exists, alert.label.contains("Tether") {
                 print("TETHER-STATS system-prompt: \(alert.label)")
                 let open = alert.buttons["Open"]
-                if alert.label.contains("Tether"), open.waitForExistence(timeout: 5) {
+                if open.waitForExistence(timeout: 5) {
                     open.tap()
+                    answered = true
                     print("TETHER-STATS system-prompt: tapped Open")
                 }
             }
+            _ = pair.waitForExistence(timeout: 0.5)
         }
-        if !pair.waitForExistence(timeout: 60) { attach(app.screenshot(), "0-no-link-sheet") }
+        print("TETHER-STATS link-sheet-after: \(String(format: "%.1f", Date().timeIntervalSince(linkStarted))) s")
+        if !pair.exists { attach(app.screenshot(), "0-no-link-sheet") }
         XCTAssertTrue(pair.exists, "opening the link did not show the pairing sheet")
         attach(app.screenshot(), "0-link-sheet")
         pair.tap()
@@ -115,7 +121,9 @@ final class LiveMirrorTests: XCTestCase {
     @MainActor
     private func exerciseMirror(_ app: XCUIApplication) throws {
         let mirror = app.descendants(matching: .any).matching(identifier: "mirror").firstMatch
+        let waited = Date()
         XCTAssertTrue(mirror.waitForExistence(timeout: 45), "the mirror did not appear")
+        print("TETHER-STATS mirror-after: \(String(format: "%.1f", Date().timeIntervalSince(waited))) s")
         let stats = app.descendants(matching: .any).matching(identifier: "stats").firstMatch
         XCTAssertTrue(stats.waitForExistence(timeout: 20), "no frame statistics")
         attach(app.screenshot(), "1-mirroring")
