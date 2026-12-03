@@ -1,0 +1,168 @@
+//! What the server needs from its host (the app): people to ask, a recorder, and someone to
+//! tell what is going on. Mirrors `TetherCore`'s `Agent.swift` and `Services.swift`.
+
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use async_trait::async_trait;
+
+use crate::model::Recording;
+
+/// One connected agent (an MCP client such as Claude Code).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AgentClient {
+    /// Identifies the connection, not the product: two Claude Code windows are two clients.
+    pub id: String,
+    pub name: String,
+    pub version: Option<String>,
+}
+
+impl AgentClient {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: name.into(),
+            version: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ActivityOutcome {
+    Running,
+    Succeeded,
+    Failed(String),
+    /// The user refused the approval prompt (or the handoff).
+    Denied,
+}
+
+/// One tool call. Published when the call starts, then again with the same `id` when it ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentActivity {
+    pub id: String,
+    pub client: AgentClient,
+    pub tool: String,
+    /// One line a person can scan, e.g. `Tap "Sign In" at (201, 295)`.
+    pub summary: String,
+    pub device_id: Option<String>,
+    pub started_at: SystemTime,
+    pub finished_at: Option<SystemTime>,
+    pub outcome: ActivityOutcome,
+}
+
+/// A tool call that needs the user's permission before it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalRequest {
+    pub id: String,
+    pub client: AgentClient,
+    pub tool: String,
+    /// The question, e.g. "Install Notes.app on iPhone 17?"
+    pub title: String,
+    pub detail: Option<String>,
+    pub device_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ApprovalDecision {
+    AllowOnce,
+    /// Allow this tool for this client until it disconnects.
+    AllowForSession,
+    /// The provider remembers it; to the server it means the same as `AllowForSession`.
+    AllowAlways,
+    Deny,
+}
+
+/// Asks the user. Dropping the future withdraws the question (the server does that when the
+/// agent goes away or nobody answers in time).
+#[async_trait]
+pub trait ApprovalProvider: Send + Sync {
+    async fn decide(&self, request: ApprovalRequest) -> ApprovalDecision;
+}
+
+/// Answers every request the same way. For tests and headless use.
+pub struct FixedApprovals(pub ApprovalDecision);
+
+#[async_trait]
+impl ApprovalProvider for FixedApprovals {
+    async fn decide(&self, _request: ApprovalRequest) -> ApprovalDecision {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HandoffReason {
+    /// The agent asked for the user.
+    AgentRequest,
+    DeviceLocked,
+    /// Face ID, Touch ID or a passcode prompt.
+    Authentication,
+}
+
+/// A step only a person can do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoffRequest {
+    pub id: String,
+    pub client: Option<AgentClient>,
+    pub device_id: Option<String>,
+    pub reason: HandoffReason,
+    /// What the user is asked to do, e.g. "Approve the purchase with Face ID".
+    pub message: String,
+    pub created_at: SystemTime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HandoffOutcome {
+    Done,
+    Declined,
+    Cancelled,
+}
+
+/// Asks the user to take over. Dropping the future withdraws the request.
+#[async_trait]
+pub trait HandoffProvider: Send + Sync {
+    async fn request_user(&self, request: HandoffRequest) -> HandoffOutcome;
+}
+
+pub struct FixedHandoff(pub HandoffOutcome);
+
+#[async_trait]
+impl HandoffProvider for FixedHandoff {
+    async fn request_user(&self, _request: HandoffRequest) -> HandoffOutcome {
+        self.0
+    }
+}
+
+/// Records a device's display to a movie. The app's service, shared with its window.
+#[async_trait]
+pub trait RecordingService: Send + Sync {
+    /// With no `path` the service picks a file in its default folder. The error is a sentence.
+    async fn start_recording(
+        &self,
+        device_id: &str,
+        path: Option<PathBuf>,
+    ) -> Result<Recording, String>;
+    /// Finishes the movie and returns where it is.
+    async fn stop_recording(&self, device_id: &str) -> Result<PathBuf, String>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ServerStatus {
+    Stopped,
+    Running { client_count: u32 },
+    Failed(String),
+}
+
+/// Told about every status change and every activity, in order, from the server's tasks.
+/// Implementations must return quickly (hand the value to a stream and go).
+pub trait ServerObserver: Send + Sync {
+    fn status_changed(&self, status: ServerStatus);
+    fn activity(&self, activity: AgentActivity);
+}
+
+/// An observer that drops everything.
+pub struct NoObserver;
+
+impl ServerObserver for NoObserver {
+    fn status_changed(&self, _status: ServerStatus) {}
+    fn activity(&self, _activity: AgentActivity) {}
+}
