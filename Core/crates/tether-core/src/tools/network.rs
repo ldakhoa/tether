@@ -818,7 +818,7 @@ pub async fn run(
             }
             if routing == Some(NetworkRouting::Automatic) {
                 text.push_str(
-                    " Apps that were already running keep the route they started with until they are relaunched.",
+                    " Apps launched during the capture keep working without it, and are captured again if it is started again.",
                 );
             }
             Ok(ToolOutput::text(text))
