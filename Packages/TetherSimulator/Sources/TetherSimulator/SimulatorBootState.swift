@@ -2,8 +2,8 @@ import Foundation
 import Synchronization
 import TetherCore
 
-/// Facts about one boot of a simulator that the simulator itself cannot be asked for: whether
-/// it was booted slim, and the location Tether last told it. They are kept in a small file per
+/// Facts about one boot of a simulator that the simulator itself cannot be asked for: the
+/// location Tether last told it. They are kept in a small file per
 /// device so a new process (the app after a restart, `tether-sim`, a second MCP server) sees what
 /// another one set, and are tied to the boot they belong to, so a reboot forgets them, as the
 /// simulator does.
@@ -13,7 +13,6 @@ import TetherCore
 final class SimulatorBootState: Sendable {
     struct Record: Codable, Equatable, Sendable {
         var bootTime: String
-        var slim: Bool = false
         var location: StoredLocation?
     }
 
@@ -124,20 +123,3 @@ final class SimulatorBootState: Sendable {
     }
 }
 
-/// The background services a slim boot leaves off: health and watch pairing, fitness, News,
-/// iCloud mail and Safari sync, Spotlight and Siri knowledge, Maps sync and navigation,
-/// media and photo analysis, account data access, voice banking, the TV remote and trial
-/// experiments. None of them is needed to install, run, test or inspect an app; an app that
-/// talks to one of them sees it unavailable, as on a device without the matching account.
-enum SimulatorSlimBoot {
-    static let disabledJobs: [String] = [
-        "com.apple.healthappd", "com.apple.companionappd", "com.apple.nanotimekitcompaniond", "com.apple.NPKCompanionAgent",
-        "com.apple.appconduitd", "com.apple.eventkitsyncd", "com.apple.nanoprefsyncd.2", "com.apple.activitysharingd",
-        "com.apple.activityawardsd", "com.apple.fitnesscoachingd", "com.apple.fitnessintelligenced", "com.apple.newsd",
-        "com.apple.icloudmailagent", "com.apple.SafariBookmarksSyncAgent", "com.apple.spotlightknowledged",
-        "com.apple.spotlightknowledged.updater", "com.apple.siriknowledged", "com.apple.siriinferenced",
-        "com.apple.ap.promotedcontentd", "com.apple.Maps.mapssyncd", "com.apple.itunescloudd", "com.apple.mediaanalysisd",
-        "com.apple.photoanalysisd", "com.apple.dataaccess.dataaccessd", "com.apple.contacts.postersyncd", "com.apple.biomesyncd",
-        "com.apple.voicebankingd", "com.apple.tvremoted", "com.apple.triald", "com.apple.navd", "com.apple.geoanalyticsd",
-    ]
-}

@@ -188,13 +188,16 @@ struct SimulatedLocationTests {
 }
 
 struct SimulatorBootStateTests {
-    @Test func slimMarkerSurvivesANewStoreAndIsForgottenOnReboot() {
+    @Test func aRecordSurvivesANewStoreAndIsForgottenOnReboot() {
         let directory = temporaryDirectory()
-        SimulatorBootState(directory: directory).update(udid: "A", bootTime: "1") { $0.slim = true }
-        #expect(SimulatorBootState(directory: directory).record(udid: "A", bootTime: "1")?.slim == true)
+        let here = GeoLocation(latitude: 1, longitude: 1)
+        SimulatorBootState(directory: directory).update(udid: "A", bootTime: "1") { $0.location = .fixed(here) }
+        #expect(SimulatorBootState(directory: directory).record(udid: "A", bootTime: "1")?.location == .fixed(here))
         #expect(SimulatorBootState(directory: directory).record(udid: "A", bootTime: "2") == nil)
-        SimulatorBootState(directory: directory).update(udid: "A", bootTime: "2") { $0.location = .fixed(GeoLocation(latitude: 1, longitude: 1)) }
-        #expect(SimulatorBootState(directory: directory).record(udid: "A", bootTime: "2")?.slim == false)
+        SimulatorBootState(directory: directory).update(udid: "A", bootTime: "2") { _ in }
+        #expect(SimulatorBootState(directory: directory).record(udid: "A", bootTime: "2")?.location == nil)
+        SimulatorBootState(directory: directory).forget("A")
+        #expect(SimulatorBootState(directory: directory).record(udid: "A", bootTime: "2") == nil)
     }
 
     @Test func bootTimeIsFoundAnywhereInTheBootstrapPlist() throws {

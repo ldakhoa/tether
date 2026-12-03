@@ -83,37 +83,18 @@ public final class SimulatorBackend: DeviceBackend {
     }
 
     public func boot(_ id: DeviceID) async throws {
-        try await boot(id, options: BootOptions())
-    }
-
-    /// Boots the simulator and waits until its UI can take input.
-    ///
-    /// With `options.slim`, the boot disables the background services in
-    /// `SimulatorSlimBoot.disabledJobs` (`simctl boot --disabledJob`). The choice lasts for this
-    /// boot only, and is recorded per boot so every Tether process reports `isSlim` until the
-    /// device shuts down. A device that is already booted is left as it is, slim or not.
-    public func boot(_ id: DeviceID, options: BootOptions) async throws {
         let (connection, device) = try await bridgeDevice(id)
         let info = device.info()
-        var started = false
         switch SimulatorMapping.state(raw: info.state) {
         case .booted, .booting:
             break
         case .shuttingDown:
             try await waitForState(of: device, timeout: .seconds(120)) { $0 == .shutdown }
-            try await startBoot(device, connection: connection, options: options)
-            started = true
+            try await startBoot(device)
         default:
-            try await startBoot(device, connection: connection, options: options)
-            started = true
+            try await startBoot(device)
         }
         try await waitForState(of: device, timeout: .seconds(300)) { $0 == .booted }
-        if started && options.slim {
-            // launchd_sim writes the boot time as it starts, so it is there once booted.
-            if let bootTime = SimulatorBootState.bootTime(dataPath: device.info().dataPath) {
-                SimulatorBootState.shared.update(udid: id.rawValue, bootTime: bootTime) { $0.slim = true }
-            }
-        }
         // CoreSimulator says "booted" before SpringBoard is up; bootstatus waits for that.
         try await connection.simctl.check(["bootstatus", id.rawValue], timeout: .seconds(300), operation: "waiting for \(info.name) to finish booting")
         try await waitForDisplay(of: device)
@@ -121,6 +102,18 @@ public final class SimulatorBackend: DeviceBackend {
         // logo is still up; SpringBoard answering accessibility means the UI can take input.
         try await waitForUserInterface(of: device)
         scheduleSnapshot(connection.deviceSet)
+    }
+
+    /// Boots normally whatever `options` says: a slim request is ignored, as the contract allows
+    /// for a backend that cannot honour it, and the device reports `isSlim == false`.
+    ///
+    /// Simulators cannot boot slim yet. `simctl boot --disabledJob=<label>` (CoreSimulator's only
+    /// way to leave launchd jobs off at boot) acts on launchd_sim's system domain, but on iOS 26
+    /// the background services a slim boot would leave off (Siri and Spotlight knowledge, News,
+    /// trial experiments, sync agents…) run in the guest's `user/501` domain, where the flag does
+    /// nothing. Measured on Xcode 27.2 with iOS 26.3: with the flag, they all still start.
+    public func boot(_ id: DeviceID, options: BootOptions) async throws {
+        try await boot(id)
     }
 
     public func shutdown(_ id: DeviceID) async throws {
@@ -298,35 +291,13 @@ public final class SimulatorBackend: DeviceBackend {
             deviceTypeName: info.deviceTypeName,
             productFamily: info.productFamily,
             modelIdentifier: info.modelIdentifier,
-            mainScreenScale: info.mainScreenScale,
-            isSlim: isSlim(info)
+            mainScreenScale: info.mainScreenScale
         )
-    }
-
-    /// Whether the device's current boot was a slim one, from the record `boot(_:options:)`
-    /// left; only booting and booted devices have a current boot.
-    static func isSlim(_ info: TSBDeviceInfo, store: SimulatorBootState = .shared) -> Bool {
-        let state = SimulatorMapping.state(raw: info.state)
-        guard state == .booted || state == .booting else { return false }
-        return store.record(udid: info.udid, bootTime: SimulatorBootState.bootTime(dataPath: info.dataPath))?.slim ?? false
     }
 
     // MARK: Boot helpers
 
-    private func startBoot(_ device: TSBDevice, connection: Connection, options: BootOptions) async throws {
-        if options.slim {
-            // CoreSimulator's boot call takes the same options, but only simctl documents them.
-            let udid = device.info().udid
-            let result = try await connection.simctl.run(
-                ["boot", udid] + SimulatorSlimBoot.disabledJobs.map { "--disabledJob=\($0)" }, timeout: .seconds(300))
-            if !result.succeeded {
-                let state = SimulatorMapping.state(raw: device.info().state)
-                if state != .booting && state != .booted {
-                    throw DeviceError.operationFailed("Could not boot the simulator slim: \(result.failureMessage)")
-                }
-            }
-            return
-        }
+    private func startBoot(_ device: TSBDevice) async throws {
         do {
             try await awaitBridge(timeout: .seconds(300), operation: "booting") { resume in
                 device.boot { error in resume(error.map { .failure($0) } ?? .success(())) }
