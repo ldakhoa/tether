@@ -12,11 +12,14 @@ let package = Package(
     products: [
         .library(name: "TetherDiagnostics", targets: ["TetherDiagnostics"]),
         .library(name: "TetherDiagnosticsTesting", targets: ["TetherDiagnosticsTesting"]),
+        .executable(name: "tether-diagnostics", targets: ["tether-diagnostics"]),
     ],
     targets: [
         .target(name: "TetherDiagnostics"),
         // A scripted `CommandRunner` for tests of code that collects diagnostics.
         .target(name: "TetherDiagnosticsTesting", dependencies: ["TetherDiagnostics"]),
+        // Exports the same file from a terminal.
+        .executableTarget(name: "tether-diagnostics", dependencies: ["TetherDiagnostics"]),
         .testTarget(
             name: "TetherDiagnosticsTests",
             dependencies: ["TetherDiagnostics", "TetherDiagnosticsTesting"]
