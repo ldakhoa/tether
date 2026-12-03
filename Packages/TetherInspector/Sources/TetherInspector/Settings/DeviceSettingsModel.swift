@@ -1,0 +1,331 @@
+import Foundation
+import Observation
+import TetherCore
+
+extension ContentSize {
+    /// The name the system's Text Size setting uses.
+    public var title: String {
+        switch self {
+        case .extraSmall: "Extra Small"
+        case .small: "Small"
+        case .medium: "Medium"
+        case .large: "Large (Default)"
+        case .extraLarge: "Extra Large"
+        case .extraExtraLarge: "Extra Extra Large"
+        case .extraExtraExtraLarge: "Extra Extra Extra Large"
+        case .accessibilityMedium: "Accessibility Medium"
+        case .accessibilityLarge: "Accessibility Large"
+        case .accessibilityExtraLarge: "Accessibility Extra Large"
+        case .accessibilityExtraExtraLarge: "Accessibility XX Large"
+        case .accessibilityExtraExtraExtraLarge: "Accessibility XXX Large"
+        }
+    }
+}
+
+/// A named place for the location presets.
+public struct LocationPreset: Identifiable, Hashable, Sendable {
+    public var name: String
+    public var location: GeoLocation
+    public var id: String { name }
+
+    public init(name: String, location: GeoLocation) {
+        self.name = name
+        self.location = location
+    }
+
+    public static let all: [LocationPreset] = [
+        LocationPreset(name: "Cupertino", location: GeoLocation(latitude: 37.3349, longitude: -122.0090)),
+        LocationPreset(name: "New York", location: GeoLocation(latitude: 40.7580, longitude: -73.9855)),
+        LocationPreset(name: "London", location: GeoLocation(latitude: 51.5072, longitude: -0.1276)),
+        LocationPreset(name: "Paris", location: GeoLocation(latitude: 48.8584, longitude: 2.2945)),
+        LocationPreset(name: "Tokyo", location: GeoLocation(latitude: 35.6812, longitude: 139.7671)),
+        LocationPreset(name: "Sydney", location: GeoLocation(latitude: -33.8568, longitude: 151.2153)),
+        LocationPreset(name: "São Paulo", location: GeoLocation(latitude: -23.5505, longitude: -46.6333)),
+        LocationPreset(name: "Cape Town", location: GeoLocation(latitude: -33.9249, longitude: 18.4241)),
+    ]
+}
+
+/// How fast a GPX route is played.
+public struct RouteSpeed: Identifiable, Hashable, Sendable {
+    public var name: String
+    public var kilometresPerHour: Double
+    public var id: String { name }
+
+    public static let walking = RouteSpeed(name: "Walking", kilometresPerHour: 5)
+    public static let cycling = RouteSpeed(name: "Cycling", kilometresPerHour: 18)
+    public static let driving = RouteSpeed(name: "Driving", kilometresPerHour: 50)
+    public static let presets: [RouteSpeed] = [.walking, .cycling, .driving]
+}
+
+/// State and actions behind the Device Settings tab.
+@Observable @MainActor
+public final class DeviceSettingsModel {
+    public let session: any DeviceSession
+
+    /// The settings as last read, with a change shown at once while it is applied.
+    public private(set) var state: DeviceSettingsState?
+    public private(set) var hasLoaded = false
+    /// Settings being applied now.
+    public private(set) var applying: Set<SettingField> = []
+    public var errorMessage: String?
+
+    public var latitudeText = ""
+    public var longitudeText = ""
+    /// Route speed in kilometres per hour, as typed.
+    public var speedText = "5"
+    public private(set) var isChangingLocation = false
+    /// What the last route did, e.g. "Playing Commute.gpx: 120 points at 18 km/h".
+    public private(set) var routeStatus: String?
+
+    /// One field of `DeviceSettingsState` that a control changes.
+    public enum SettingField: Hashable, Sendable, CaseIterable {
+        case appearance, liquidGlass, colorFilter, contentSize, reduceMotion, increaseContrast
+        case showBorders, reduceTransparency, voiceOver, volume, audioOutput, audioInput
+
+        public init(_ setting: DeviceSetting) {
+            switch setting {
+            case .appearance: self = .appearance
+            case .liquidGlass: self = .liquidGlass
+            case .colorFilter: self = .colorFilter
+            case .contentSize: self = .contentSize
+            case .reduceMotion: self = .reduceMotion
+            case .increaseContrast: self = .increaseContrast
+            case .showBorders: self = .showBorders
+            case .reduceTransparency: self = .reduceTransparency
+            case .voiceOver: self = .voiceOver
+            case .volume: self = .volume
+            case .audioOutput: self = .audioOutput
+            case .audioInput: self = .audioInput
+            }
+        }
+
+        /// Whether the device reports this field, so its control can change it.
+        public func isReported(in state: DeviceSettingsState) -> Bool {
+            switch self {
+            case .appearance: state.appearance != nil
+            case .liquidGlass: state.liquidGlass != nil
+            case .colorFilter: state.colorFilter != nil
+            case .contentSize: state.contentSize != nil
+            case .reduceMotion: state.reduceMotion != nil
+            case .increaseContrast: state.increaseContrast != nil
+            case .showBorders: state.showBorders != nil
+            case .reduceTransparency: state.reduceTransparency != nil
+            case .voiceOver: state.voiceOver != nil
+            case .volume: state.volume != nil
+            case .audioOutput: state.audioOutput != nil
+            case .audioInput: state.audioInput != nil
+            }
+        }
+    }
+
+    public let audioDevices: any AudioDeviceProvider
+    /// The Mac's output and input devices, read on `refresh()`.
+    public private(set) var outputDevices: [AudioDevice] = []
+    public private(set) var inputDevices: [AudioDevice] = []
+    /// The name of the GPX file being played, while the device follows it.
+    public private(set) var routeName: String?
+
+    public init(session: any DeviceSession, audioDevices: any AudioDeviceProvider = CoreAudioDeviceProvider()) {
+        self.session = session
+        self.audioDevices = audioDevices
+    }
+
+    /// Whether the control for `field` can be used: the device reports it and it isn't being applied.
+    public func canChange(_ field: SettingField) -> Bool {
+        guard let state else { return false }
+        return field.isReported(in: state)
+    }
+
+    /// What the Location pop-up shows: "None", a preset's name, the route's file name, or "Custom".
+    public var locationSummary: String {
+        guard let location = state?.simulatedLocation else { return "None" }
+        if let routeName { return routeName }
+        if let preset = LocationPreset.all.first(where: { $0.location == location }) { return preset.name }
+        return "Custom"
+    }
+
+    public var supportsSettings: Bool { session.capabilities.contains(.settings) }
+    public var supportsLocation: Bool { session.capabilities.contains(.location) }
+    public var isSupported: Bool { supportsSettings || supportsLocation }
+
+    // MARK: Settings
+
+    public func refresh() async {
+        defer { hasLoaded = true }
+        if outputDevices.isEmpty && inputDevices.isEmpty {
+            let provider = audioDevices
+            (outputDevices, inputDevices) = await Task.detached(priority: .userInitiated) {
+                (provider.outputDevices(), provider.inputDevices())
+            }.value
+        }
+        do {
+            let current = try await session.settings()
+            state = current
+            if latitudeText.isEmpty, longitudeText.isEmpty, let location = current.simulatedLocation {
+                fill(location)
+            }
+        } catch is CancellationError {
+        } catch {
+            if supportsSettings { errorMessage = describe(error) }
+        }
+    }
+
+    /// Shows the change at once, applies it, then reads the settings back. When the device
+    /// refuses, the control goes back to what it was and the error is shown.
+    public func apply(_ setting: DeviceSetting) async {
+        guard let previous = state else { return }
+        let field = SettingField(setting)
+        guard field.isReported(in: previous) else { return }
+        let updated = previous.applying(setting)
+        guard updated != previous else { return }
+        state = updated
+        applying.insert(field)
+        defer { applying.remove(field) }
+        do {
+            try await session.apply(setting)
+        } catch {
+            state = previous
+            errorMessage = describe(error)
+        }
+        await refresh()
+    }
+
+    // MARK: Location
+
+    public enum CoordinateError: Equatable, Sendable {
+        case empty
+        case notANumber
+        case outOfRange
+
+        func message(for axis: String, range: String) -> String {
+            switch self {
+            case .empty: "Enter a \(axis)."
+            case .notANumber: "The \(axis) must be a number."
+            case .outOfRange: "The \(axis) must be between \(range)."
+            }
+        }
+    }
+
+    public var latitudeError: CoordinateError? { Self.validate(latitudeText, limit: 90) }
+    public var longitudeError: CoordinateError? { Self.validate(longitudeText, limit: 180) }
+
+    /// A message for the first problem with the typed coordinates, nil when both are fine.
+    /// Fields left empty are not reported until something is typed in one of them.
+    public var locationValidationMessage: String? {
+        if latitudeText.isEmpty && longitudeText.isEmpty { return nil }
+        if let error = latitudeError { return error.message(for: "latitude", range: "−90 and 90") }
+        if let error = longitudeError { return error.message(for: "longitude", range: "−180 and 180") }
+        return nil
+    }
+
+    /// The typed coordinates, when both are valid.
+    public var enteredLocation: GeoLocation? {
+        guard latitudeError == nil, longitudeError == nil,
+            let latitude = Self.number(latitudeText), let longitude = Self.number(longitudeText)
+        else { return nil }
+        return GeoLocation(latitude: latitude, longitude: longitude)
+    }
+
+    public func fill(_ location: GeoLocation) {
+        latitudeText = Self.format(location.latitude)
+        longitudeText = Self.format(location.longitude)
+    }
+
+    /// Sends the typed coordinates to the device. Does nothing while they are invalid.
+    public func setLocation() async {
+        guard let location = enteredLocation else { return }
+        await changeLocation { try await $0.setSimulatedLocation(location) }
+        if errorMessage == nil {
+            routeStatus = nil
+            routeName = nil
+        }
+    }
+
+    public func setLocation(_ preset: LocationPreset) async {
+        fill(preset.location)
+        await setLocation()
+    }
+
+    /// Gives the device its own location back and stops any route.
+    public func clearLocation() async {
+        await changeLocation { try await $0.setSimulatedLocation(nil) }
+        if errorMessage == nil {
+            routeStatus = nil
+            routeName = nil
+        }
+    }
+
+    // MARK: Routes
+
+    public var speedKilometresPerHour: Double? {
+        guard let value = Self.number(speedText), value > 0, value <= 1_000 else { return nil }
+        return value
+    }
+
+    public var speedValidationMessage: String? {
+        speedKilometresPerHour == nil ? "Enter a speed above 0 km/h." : nil
+    }
+
+    public func useSpeed(_ speed: RouteSpeed) {
+        speedText = Self.format(speed.kilometresPerHour)
+    }
+
+    /// Reads the GPX file and moves the device along its points at the typed speed.
+    public func playGPX(at url: URL) async {
+        guard let speed = speedKilometresPerHour else {
+            errorMessage = speedValidationMessage
+            return
+        }
+        let points: [GeoLocation]
+        do {
+            points = try await Task.detached(priority: .userInitiated) { try GPXParser.points(at: url) }.value
+        } catch {
+            errorMessage = "Couldn’t read \(url.lastPathComponent): \(describe(error))"
+            return
+        }
+        await playRoute(points, speedKilometresPerHour: speed, name: url.lastPathComponent)
+    }
+
+    public func playRoute(_ points: [GeoLocation], speedKilometresPerHour speed: Double, name: String) async {
+        await changeLocation { try await $0.playRoute(points, speed: speed / 3.6) }
+        if errorMessage == nil {
+            routeStatus = "Playing \(name): \(points.count.formatted()) points at \(Self.format(speed)) km/h"
+            routeName = name
+            if let first = points.first { fill(first) }
+        }
+    }
+
+    // MARK: Private
+
+    private func changeLocation(_ action: (any DeviceSession) async throws -> Void) async {
+        isChangingLocation = true
+        errorMessage = nil
+        defer { isChangingLocation = false }
+        do {
+            try await action(session)
+        } catch {
+            errorMessage = describe(error)
+        }
+        await refresh()
+    }
+
+    static func number(_ text: String) -> Double? {
+        var cleaned = text.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "−", with: "-")
+        if !cleaned.contains("."), cleaned.filter({ $0 == "," }).count == 1 {
+            cleaned = cleaned.replacingOccurrences(of: ",", with: ".")
+        }
+        guard let value = Double(cleaned), value.isFinite else { return nil }
+        return value
+    }
+
+    static func validate(_ text: String, limit: Double) -> CoordinateError? {
+        if text.trimmingCharacters(in: .whitespaces).isEmpty { return .empty }
+        guard let value = number(text) else { return .notANumber }
+        return abs(value) <= limit ? nil : .outOfRange
+    }
+
+    static func format(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...6)).grouping(.never).locale(Locale(identifier: "en_US_POSIX")))
+    }
+}
