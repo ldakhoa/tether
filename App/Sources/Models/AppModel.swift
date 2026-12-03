@@ -65,6 +65,10 @@ final class AppModel {
     let devices: DeviceListModel
     let activity: ActivityLog
     let server: ServerModel
+    /// Remote control from paired iPhones and iPads (Settings ▸ Remote).
+    let remote: RemoteModel
+    /// Whether Tether shows an item in the menu bar.
+    let menuBar: MenuBarSetting
     /// Present only when the app runs on the fake agent server.
     let demoAgent: DemoAgent?
     /// Bumped by Find (⌘F) to put the cursor in the sidebar's filter field.
@@ -81,6 +85,12 @@ final class AppModel {
         devices = DeviceListModel(registry: environment.registry)
         activity = ActivityLog()
         server = ServerModel(server: environment.agentServer, address: environment.serverAddress)
+        // The demo and the test host remember neither switch.
+        let options = LaunchOptions.current
+        let store: UserDefaults? = options.usesDemo ? nil : .standard
+        // `-DemoRemote` turns the fake on; it never starts the real server.
+        remote = RemoteModel(service: environment.remoteControl, store: store, enabled: options.usesDemo && options.layout.remoteDemo != nil)
+        menuBar = MenuBarSetting(store: store, shown: options.layout.showsMenuBar ?? false)
         demoAgent = (environment.agentServer as? FakeAgentServer).map {
             DemoAgent(server: $0, registry: environment.registry, approvals: environment.approvals, recorder: environment.recording)
         }
@@ -129,6 +139,7 @@ final class AppModel {
         approvalPanel = panel
         approvals.onCurrentChange = { [weak panel] request in panel?.present(request) }
         server.start()
+        remote.start()
     }
 
     // MARK: Mirrors

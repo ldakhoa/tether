@@ -65,6 +65,12 @@ enum LayoutLaunch {
         }
         // Long enough for a script to run `screencapture -l` on the window it just read.
         try? await Task.sleep(for: .seconds(2))
+        // An open sheet would hold up quitting.
+        model.remote.endPairing()
+        try? await Task.sleep(for: .milliseconds(300))
+        for window in NSApp.windows {
+            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+        }
         // From a run-loop timer, not from this task: quitting can wait for `prepareToQuit`,
         // whose answer is a main-actor task, and that cannot run while this one holds the
         // main queue.
@@ -79,6 +85,7 @@ enum LayoutLaunch {
         case .compact: return visible.first { $0.identifier == CompactWindowController.windowIdentifier }
         case .device: return visible.first { id($0).hasPrefix(WindowID.device) }
         case .settings: return visible.first { id($0).localizedCaseInsensitiveContains("settings") }
+        case .sheet: return NSApp.windows.lazy.compactMap(\.attachedSheet).first { $0.isVisible }
         }
     }
 }
@@ -111,6 +118,8 @@ enum WindowSnapshot {
         var toolbarItems: [Item]
         var overflowed: [String]
         var appearance: String
+        /// Whether the app's menu bar item is in the menu bar.
+        var menuBarItem: Bool
     }
 
     static func write(_ window: NSWindow, to url: URL) throws {
@@ -181,7 +190,11 @@ enum WindowSnapshot {
             splitViews: splitViews,
             toolbarItems: items,
             overflowed: items.filter { !$0.visible && !isSpacer($0.identifier) }.map { $0.label.isEmpty ? $0.identifier : $0.label },
-            appearance: window.effectiveAppearance.name.rawValue
+            appearance: window.effectiveAppearance.name.rawValue,
+            // A removed item keeps a status bar window of no height.
+            menuBarItem: NSApp.windows.contains {
+                String(describing: type(of: $0)).contains("StatusBarWindow") && $0.isVisible && $0.frame.height > 0
+            }
         )
     }
 }

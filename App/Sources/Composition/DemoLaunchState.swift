@@ -74,6 +74,11 @@ enum DemoLaunchState {
         }
         if opensSettings {
             openSettings()
+            // `-DemoRemote pairing`: the pairing sheet, over Settings ▸ Remote. The demo only.
+            if LaunchOptions.current.usesDemo, LaunchOptions.current.layout.remoteDemo == .pairing {
+                try? await Task.sleep(for: .milliseconds(500))
+                model.remote.beginPairing()
+            }
         }
     }
 }

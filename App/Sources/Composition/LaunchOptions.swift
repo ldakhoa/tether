@@ -42,15 +42,24 @@ struct LaunchOptions: Equatable, Sendable {
 /// - `-DemoSidebar hidden` / `-DemoInspector hidden`: start with that pane closed.
 /// - `-DemoCompact YES`: replace the main window with the compact window for the selected device.
 /// - `-DemoTheme <id>`: select a theme (`system` for the default) before any window shows.
-/// - `-DemoSettingsTab general|appearance|capture|mcp`: the tab Settings opens on.
+/// - `-DemoSettingsTab general|appearance|simulators|capture|agents|remote`: the pane Settings
+///   opens on. The old tab names still work (`mcp` opens Agents).
+/// - `-DemoSettingsSearch <text>`: start Settings with this search, to show it narrowing the list.
+/// - `-DemoRemote on|pairing`: in the demo, turn remote control on; `pairing` also opens the
+///   pairing sheet once Settings shows the Remote pane.
+/// - `-DemoMenuBar YES`: show the menu bar item (it is off by default; the demo remembers neither).
 /// - `-DemoSnapshot <path.png>`: once the windows have settled, render one window to a PNG,
 ///   write `<path>.json` beside it with the pane widths and toolbar overflow, then quit.
-/// - `-DemoSnapshotWindow main|compact|device|settings`: the window to render (default `main`,
-///   or `compact` with `-DemoCompact YES`).
+/// - `-DemoSnapshotWindow main|compact|device|settings|sheet`: the window to render (default
+///   `main`, or `compact` with `-DemoCompact YES`); `sheet` is the sheet open on any window.
 /// - `-DemoSnapshotDelay <seconds>`: how long to let the windows settle first (default 2.5).
 struct LayoutLaunchOptions: Equatable, Sendable {
     enum SnapshotWindow: String, Sendable {
-        case main, compact, device, settings
+        case main, compact, device, settings, sheet
+    }
+
+    enum RemoteDemo: String, Sendable {
+        case on, pairing
     }
 
     var windowSize: CGSize?
@@ -59,6 +68,9 @@ struct LayoutLaunchOptions: Equatable, Sendable {
     var opensCompactWindow = false
     var themeID: String?
     var settingsTab: String?
+    var settingsSearch: String?
+    var remoteDemo: RemoteDemo?
+    var showsMenuBar: Bool?
     var snapshotPath: String?
     var snapshotWindow: SnapshotWindow = .main
     var snapshotDelay: Double = 2.5
@@ -84,6 +96,9 @@ struct LayoutLaunchOptions: Equatable, Sendable {
         opensCompactWindow = flag("DemoCompact") ?? false
         themeID = value("DemoTheme")?.lowercased()
         settingsTab = value("DemoSettingsTab")?.lowercased()
+        settingsSearch = value("DemoSettingsSearch")
+        remoteDemo = value("DemoRemote").flatMap { RemoteDemo(rawValue: $0.lowercased()) }
+        showsMenuBar = flag("DemoMenuBar")
         snapshotPath = value("DemoSnapshot")
         snapshotWindow = value("DemoSnapshotWindow").flatMap { SnapshotWindow(rawValue: $0.lowercased()) }
             ?? (opensCompactWindow ? .compact : .main)
