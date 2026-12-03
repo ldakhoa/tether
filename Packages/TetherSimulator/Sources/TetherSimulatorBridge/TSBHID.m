@@ -1,0 +1,585 @@
+// Portions adapted from idb (MIT, Copyright (c) Meta Platforms, Inc. and affiliates). See NOTICE.
+
+#import "TSBPrivate.h"
+
+#import <dlfcn.h>
+#import <mach/mach_time.h>
+#import <malloc/malloc.h>
+#import <objc/runtime.h>
+#import <os/lock.h>
+#import <xpc/xpc.h>
+
+// Indigo is the message format SimulatorKit's HID client sends to the simulated device. The
+// SimulatorKit builder functions allocate a message with malloc and fill it in. Offsets below were
+// taken from the `sendWithMessage:` type encoding (the struct is packed to 4 bytes) and match
+// facebook/idb's Indigo.h; see NOTICE.
+enum {
+    TSBIndigoInnerSizeOffset = 0x18,
+    TSBIndigoEventTypeOffset = 0x1C,
+    TSBIndigoPayloadOffset = 0x20,
+    // Within a payload.
+    TSBIndigoPayloadKindOffset = 0x00,
+    TSBIndigoPayloadTimestampOffset = 0x04,
+    TSBIndigoPayloadEventOffset = 0x10,
+    // Within a touch event.
+    TSBIndigoTouchField1Offset = 0x00,
+    TSBIndigoTouchField2Offset = 0x04,
+    TSBIndigoTouchXRatioOffset = 0x0C,
+    TSBIndigoTouchYRatioOffset = 0x14,
+    // A single-touch message carries the contact twice: two payloads of this stride.
+    TSBIndigoTouchPayloadStride = 0x90,
+    TSBIndigoTouchSize = 0x70,
+};
+
+static const uint32_t TSBIndigoTargetDigitizer = 0x32;
+static const uint32_t TSBIndigoTargetHardware = 0x33;
+static const uint8_t TSBIndigoEventTypeTouch = 2;
+static const uint32_t TSBIndigoPayloadKindTouch = 0xB;
+
+typedef void *(*TSBMessageForMouseNSEvent)(CGPoint *point, CGPoint *_Nullable secondPoint, uint32_t target, NSUInteger eventType, CGSize size, uint32_t edge);
+typedef void *(*TSBMessageForKeyboardArbitrary)(int32_t usage, int32_t direction);
+typedef void *(*TSBMessageForButton)(int32_t source, int32_t direction, int32_t target);
+typedef void *(*TSBMessageForHIDArbitrary)(int32_t target, uint32_t page, uint32_t usage, int32_t operation);
+
+typedef struct {
+    TSBMessageForMouseNSEvent mouse;
+    TSBMessageForKeyboardArbitrary keyboard;
+    TSBMessageForButton button;
+    TSBMessageForHIDArbitrary hidArbitrary;
+} TSBIndigoBuilders;
+
+static BOOL TSBResolveBuilders(TSBIndigoBuilders *builders, NSError **error) {
+    void *handle = TSBSimulatorKitHandle();
+    if (!handle) {
+        if (error) *error = TSBMakeError(TSBErrorFrameworkUnavailable, @"SimulatorKit is not loaded.", nil);
+        return NO;
+    }
+    builders->mouse = (TSBMessageForMouseNSEvent)dlsym(handle, "IndigoHIDMessageForMouseNSEvent");
+    builders->keyboard = (TSBMessageForKeyboardArbitrary)dlsym(handle, "IndigoHIDMessageForKeyboardArbitrary");
+    builders->button = (TSBMessageForButton)dlsym(handle, "IndigoHIDMessageForButton");
+    builders->hidArbitrary = (TSBMessageForHIDArbitrary)dlsym(handle, "IndigoHIDMessageForHIDArbitrary");
+    if (!builders->mouse || !builders->keyboard || !builders->button || !builders->hidArbitrary) {
+        if (error) *error = TSBMakeError(TSBErrorAPIMismatch, @"SimulatorKit no longer exports the IndigoHIDMessageFor* functions Tether uses.", nil);
+        return NO;
+    }
+    return YES;
+}
+
+static Class TSBLegacyHIDClientClass(void) {
+    return NSClassFromString(@"SimulatorKit.SimDeviceLegacyHIDClient") ?: NSClassFromString(@"_TtC12SimulatorKit24SimDeviceLegacyHIDClient");
+}
+
+
+static inline void TSBWrite32(uint8_t *base, size_t offset, uint32_t value) { memcpy(base + offset, &value, sizeof value); }
+static inline void TSBWrite64(uint8_t *base, size_t offset, uint64_t value) { memcpy(base + offset, &value, sizeof value); }
+static inline void TSBWriteDouble(uint8_t *base, size_t offset, double value) { memcpy(base + offset, &value, sizeof value); }
+
+// SimulatorKit has no single-touch builder, so take a valid contact from the mouse builder and
+// wrap it as a single-touch message carrying the contact twice, as idb does.
+static void *TSBBuildTouchMessage(TSBMessageForMouseNSEvent mouse, double x, double y, BOOL down) {
+    CGPoint point = CGPointMake(x, y);
+    // NSEventTypeLeftMouseDown = 1, NSEventTypeLeftMouseUp = 2. A unit size keeps the ratio as is.
+    uint8_t *source = mouse(&point, NULL, TSBIndigoTargetDigitizer, down ? 1 : 2, CGSizeMake(1, 1), 0);
+    if (!source) return NULL;
+    if (malloc_size(source) < TSBIndigoPayloadOffset + TSBIndigoPayloadEventOffset + TSBIndigoTouchSize) {
+        free(source);
+        return NULL;
+    }
+    size_t size = TSBIndigoPayloadOffset + 2 * TSBIndigoTouchPayloadStride;
+    uint8_t *message = calloc(1, size);
+    if (!message) {
+        free(source);
+        return NULL;
+    }
+    TSBWrite32(message, TSBIndigoInnerSizeOffset, TSBIndigoTouchPayloadStride);
+    message[TSBIndigoEventTypeOffset] = TSBIndigoEventTypeTouch;
+    uint8_t *first = message + TSBIndigoPayloadOffset;
+    TSBWrite32(first, TSBIndigoPayloadKindOffset, TSBIndigoPayloadKindTouch);
+    TSBWrite64(first, TSBIndigoPayloadTimestampOffset, mach_absolute_time());
+    memcpy(first + TSBIndigoPayloadEventOffset, source + TSBIndigoPayloadOffset + TSBIndigoPayloadEventOffset, TSBIndigoTouchSize);
+    free(source);
+    TSBWriteDouble(first + TSBIndigoPayloadEventOffset, TSBIndigoTouchXRatioOffset, x);
+    TSBWriteDouble(first + TSBIndigoPayloadEventOffset, TSBIndigoTouchYRatioOffset, y);
+
+    uint8_t *second = first + TSBIndigoTouchPayloadStride;
+    memcpy(second, first, TSBIndigoTouchPayloadStride);
+    TSBWrite32(second + TSBIndigoPayloadEventOffset, TSBIndigoTouchField1Offset, 1);
+    TSBWrite32(second + TSBIndigoPayloadEventOffset, TSBIndigoTouchField2Offset, 2);
+    return message;
+}
+
+// MARK: - dtuhidd
+
+// From CoreSimulator 1155.4 (Xcode 27) the guest drops legacy Indigo keyboard and button input and
+// is unreliable for touch; input goes to the guest's `dtuhidd` daemon instead, as plain XPC
+// dictionaries. The wire format and connection recipe follow facebook/idb's DTUHID transport; see
+// NOTICE.
+static NSString *const TSBDTUHIDDigitizerService = @"com.apple.coredevice.feature.remote.hid.digitizer";
+static NSString *const TSBDTUHIDFirstCoreSimulatorVersion = @"1155.4";
+
+typedef NS_ENUM(uint64_t, TSBDTUHIDContactEvent) {
+    TSBDTUHIDContactStart = 0,
+    TSBDTUHIDContactPosition = 1,
+    TSBDTUHIDContactEnd = 2,
+};
+
+// HIDButtonState is 1-based: 0 is rejected by the daemon.
+static uint64_t TSBDTUHIDState(BOOL down) { return down ? 1 : 2; }
+
+static BOOL TSBPrefersDTUHID(void) {
+    const char *forced = getenv("TETHER_SIM_HID");
+    if (forced && strcmp(forced, "indigo") == 0) return NO;
+    if (forced && strcmp(forced, "dtuhid") == 0) return YES;
+    Class simDevice = NSClassFromString(@"SimDevice");
+    NSString *version = simDevice ? [NSBundle bundleForClass:simDevice].infoDictionary[@"CFBundleVersion"] : nil;
+    return version && [version compare:TSBDTUHIDFirstCoreSimulatorVersion options:NSNumericSearch] != NSOrderedAscending;
+}
+
+static xpc_object_t TSBDTUHIDMessage(const char *type, BOOL barrier, xpc_object_t payload) {
+    xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(message, "messageType", type);
+    xpc_dictionary_set_bool(message, "isBarrier", barrier);
+    xpc_dictionary_set_string(message, "featureIdentifier", TSBDTUHIDDigitizerService.UTF8String);
+    xpc_dictionary_set_value(message, "payload", payload);
+    return message;
+}
+
+static xpc_object_t TSBDTUHIDKeyMessage(uint64_t usage, BOOL down, BOOL barrier) {
+    xpc_object_t payload = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_uint64(payload, "usageCode", usage);
+    xpc_dictionary_set_uint64(payload, "state", TSBDTUHIDState(down));
+    return TSBDTUHIDMessage("IndigoKeyboardButtonEvent", barrier, payload);
+}
+
+static xpc_object_t TSBDTUHIDButtonMessage(uint64_t page, uint64_t usage, BOOL down) {
+    xpc_object_t payload = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_uint64(payload, "usagePage", page);
+    xpc_dictionary_set_uint64(payload, "usageCode", usage);
+    xpc_dictionary_set_uint64(payload, "state", TSBDTUHIDState(down));
+    return TSBDTUHIDMessage("IndigoButtonEvent", NO, payload);
+}
+
+static xpc_object_t TSBDTUHIDPoint(double x, double y) {
+    xpc_object_t point = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_double(point, "x", x);
+    xpc_dictionary_set_double(point, "y", y);
+    return point;
+}
+
+/// dtuhidd tracks at most two contacts: `pointOne` and, while a second finger is down, `pointTwo`.
+static xpc_object_t TSBDTUHIDTwoPointMessage(CGPoint one, CGPoint two, BOOL hasTwo, TSBDTUHIDContactEvent event) {
+    xpc_object_t payload = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_value(payload, "pointOne", TSBDTUHIDPoint(one.x, one.y));
+    if (hasTwo) xpc_dictionary_set_value(payload, "pointTwo", TSBDTUHIDPoint(two.x, two.y));
+    xpc_dictionary_set_uint64(payload, "eventType", event);
+    xpc_dictionary_set_uint64(payload, "edge", 0);
+    xpc_dictionary_set_uint64(payload, "target", 0);
+    return TSBDTUHIDMessage("IndigoDigitizerEvent", NO, payload);
+}
+
+static xpc_object_t TSBDTUHIDTouchMessage(double x, double y, TSBDTUHIDContactEvent event) {
+    xpc_object_t point = TSBDTUHIDPoint(x, y);
+    xpc_object_t payload = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_value(payload, "pointOne", point);
+    xpc_dictionary_set_uint64(payload, "eventType", event);
+    xpc_dictionary_set_uint64(payload, "edge", 0);
+    xpc_dictionary_set_uint64(payload, "target", 0);
+    return TSBDTUHIDMessage("IndigoDigitizerEvent", NO, payload);
+}
+
+typedef void *(*TSBEndpointFromMachPort)(mach_port_t port, uint64_t a, uint64_t b);
+typedef void (*TSBEnableSim2Host)(xpc_connection_t connection);
+
+/// An unresumed connection to a Mach service inside the simulator. The endpoint must be marked
+/// simulator-to-host, or the service sees the peer but never a payload.
+xpc_connection_t TSBConnectToGuestService(id simDevice, NSString *service, NSError **error) {
+    TSBEndpointFromMachPort endpointFromPort = (TSBEndpointFromMachPort)dlsym(RTLD_DEFAULT, "xpc_endpoint_create_mach_port_4sim");
+    TSBEnableSim2Host enableSim2Host = (TSBEnableSim2Host)dlsym(RTLD_DEFAULT, "xpc_connection_enable_sim2host_4sim");
+    if (!endpointFromPort || !enableSim2Host) {
+        if (error) *error = TSBMakeError(TSBErrorAPIMismatch, @"libxpc no longer exports the simulator endpoint functions.", nil);
+        return nil;
+    }
+    if (!TSBRequireObjectResponds(simDevice, @[ @"lookup:error:" ], @"SimDevice", error)) return nil;
+    NSError *lookupError = nil;
+    mach_port_t port = MACH_PORT_NULL;
+    @try {
+        port = [(id<TSBSimDevice>)simDevice lookup:service error:&lookupError];
+    } @catch (NSException *exception) {
+        if (error) *error = TSBErrorFromException(exception, @"Looking up the simulator's HID service");
+        return nil;
+    }
+    if (port == MACH_PORT_NULL) {
+        if (error) *error = TSBMakeError(TSBErrorOperationFailed, lookupError.localizedDescription ?: @"The simulator has no HID service.", lookupError);
+        return nil;
+    }
+    // Both create functions return +1; the endpoint takes over the looked-up send right.
+    xpc_object_t endpoint = (__bridge_transfer xpc_object_t)endpointFromPort(port, 0, 0);
+    if (!endpoint) {
+        if (error) *error = TSBMakeError(TSBErrorOperationFailed, @"Could not create an endpoint for the simulator's HID service.", nil);
+        return nil;
+    }
+    xpc_connection_t connection = xpc_connection_create_from_endpoint((xpc_endpoint_t)endpoint);
+    if (!connection) {
+        if (error) *error = TSBMakeError(TSBErrorOperationFailed, @"Could not connect to the simulator's HID service.", nil);
+        return nil;
+    }
+    enableSim2Host(connection);
+    return connection;
+}
+
+// MARK: - Client
+
+@implementation TSBHIDClient {
+    dispatch_queue_t _queue;      // serializes every send, so input keeps its call order
+    os_unfair_lock _lock;
+    BOOL _invalidated;            // guarded by _lock
+
+    // dtuhidd
+    xpc_connection_t _connection;
+    dispatch_queue_t _xpcQueue;
+    BOOL _contactDown;            // on _queue
+    BOOL _sentSinceDrain;         // on _queue
+
+    // Legacy Indigo
+    TSBIndigoBuilders _builders;
+    id _legacyClient;             // guarded by _lock
+    dispatch_queue_t _ackQueue;
+    dispatch_group_t _pending;    // messages handed over but not yet acknowledged
+    NSError *_deliveryFailure;    // guarded by _lock: first failed acknowledgement since the last send
+}
+
+- (instancetype)initWithDevice:(TSBDevice *)device error:(NSError **)error {
+    self = [super init];
+    if (!self) return nil;
+    _queue = dispatch_queue_create("dev.tether.simulator.hid", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    _lock = OS_UNFAIR_LOCK_INIT;
+
+    if (TSBPrefersDTUHID()) {
+        NSError *dtuhidError = nil;
+        if ([self connectDTUHID:device.simDevice error:&dtuhidError]) {
+            _transportName = @"dtuhid";
+            return self;
+        }
+        // Legacy input is dropped on these guests, so falling back would fail silently.
+        if (error) *error = dtuhidError;
+        return nil;
+    }
+    if (![self connectLegacy:device error:error]) return nil;
+    _transportName = @"indigo";
+    return self;
+}
+
+// MARK: dtuhidd connection
+
+- (BOOL)connectDTUHID:(id)simDevice error:(NSError **)error {
+    _xpcQueue = dispatch_queue_create("dev.tether.simulator.dtuhid", DISPATCH_QUEUE_SERIAL);
+    // dtuhidd is launched on demand and can be briefly throttled by launchd right after a boot, when
+    // the lookup still succeeds but nothing answers; a short retry rides that out.
+    NSError *lastError = nil;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0) [NSThread sleepForTimeInterval:2];
+        xpc_connection_t connection = TSBConnectToGuestService(simDevice, TSBDTUHIDDigitizerService, &lastError);
+        if (!connection) {
+            if (lastError.code == TSBErrorAPIMismatch) break;
+            continue;
+        }
+        __weak TSBHIDClient *weakSelf = self;
+        xpc_connection_set_target_queue(connection, _xpcQueue);
+        xpc_connection_set_event_handler(connection, ^(xpc_object_t event) {
+            // dtuhidd forgets an in-progress contact when the connection drops; XPC reconnects on the
+            // next send, which must then start a new contact.
+            if (event == XPC_ERROR_CONNECTION_INTERRUPTED) [weakSelf connectionInterrupted];
+        });
+        xpc_connection_resume(connection);
+        if ([self confirmLiveness:connection error:&lastError]) {
+            _connection = connection;
+            // The first reply means the daemon activated; give it time to open its device too.
+            [NSThread sleepForTimeInterval:0.2];
+            return YES;
+        }
+        xpc_connection_cancel(connection);
+    }
+    if (error) {
+        *error = TSBMakeError(lastError.code == TSBErrorAPIMismatch ? TSBErrorAPIMismatch : TSBErrorOperationFailed,
+                              [NSString stringWithFormat:@"The simulator's input service (dtuhidd) did not respond: %@", lastError.localizedDescription ?: @"no reply"],
+                              lastError);
+    }
+    return NO;
+}
+
+/// A connection is built even when no daemon can run behind it, and one-way sends report nothing,
+/// so a reply to a barrier (usage 0: "no key") is the only proof input will arrive.
+- (BOOL)confirmLiveness:(xpc_connection_t)connection error:(NSError **)error {
+    dispatch_semaphore_t answered = dispatch_semaphore_create(0);
+    __block NSString *failure = nil;
+    xpc_connection_send_message_with_reply(connection, TSBDTUHIDKeyMessage(0, NO, YES), _xpcQueue, ^(xpc_object_t reply) {
+        if (xpc_get_type(reply) == XPC_TYPE_ERROR) {
+            const char *description = xpc_dictionary_get_string(reply, XPC_ERROR_KEY_DESCRIPTION);
+            failure = description ? @(description) : @"XPC error";
+        }
+        dispatch_semaphore_signal(answered);
+    });
+    if (dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC)) != 0) {
+        if (error) *error = TSBMakeError(TSBErrorTimedOut, @"no reply within 4 seconds", nil);
+        return NO;
+    }
+    if (failure) {
+        if (error) *error = TSBMakeError(TSBErrorOperationFailed, failure, nil);
+        return NO;
+    }
+    return YES;
+}
+
+- (void)connectionInterrupted {
+    dispatch_async(_queue, ^{
+        self->_contactDown = NO;
+    });
+}
+
+// MARK: Legacy connection
+
+- (BOOL)connectLegacy:(TSBDevice *)device error:(NSError **)error {
+    if (!TSBResolveBuilders(&_builders, error)) return NO;
+    Class cls = TSBLegacyHIDClientClass();
+    if (!cls) {
+        if (error) *error = TSBMakeError(TSBErrorAPIMismatch, @"SimulatorKit's SimDeviceLegacyHIDClient is missing.", nil);
+        return NO;
+    }
+    SEL initSelector = @selector(initWithDevice:error:);
+    SEL sendSelector = @selector(sendWithMessage:freeWhenDone:completionQueue:completion:);
+    Method sendMethod = class_getInstanceMethod(cls, sendSelector);
+    if (![cls instancesRespondToSelector:initSelector] || !sendMethod || method_getNumberOfArguments(sendMethod) != 6) {
+        if (error) *error = TSBMakeError(TSBErrorAPIMismatch, @"SimDeviceLegacyHIDClient changed its interface.", nil);
+        return NO;
+    }
+    @try {
+        NSError *underlying = nil;
+        id client = [(id<TSBLegacyHIDClient>)[cls alloc] initWithDevice:device.simDevice error:&underlying];
+        if (!client) {
+            if (error) *error = TSBMakeError(TSBErrorOperationFailed, underlying.localizedDescription ?: @"Could not connect to the simulator's HID service.", underlying);
+            return NO;
+        }
+        _legacyClient = client;
+    } @catch (NSException *exception) {
+        if (error) *error = TSBErrorFromException(exception, @"Connecting to the simulator's HID service");
+        return NO;
+    }
+    _ackQueue = dispatch_queue_create("dev.tether.simulator.hid-ack", DISPATCH_QUEUE_SERIAL);
+    _pending = dispatch_group_create();
+    return YES;
+}
+
+// MARK: Lifecycle
+
+- (void)invalidate {
+    dispatch_sync(_queue, ^{
+        os_unfair_lock_lock(&self->_lock);
+        BOOL already = self->_invalidated;
+        self->_invalidated = YES;
+        id legacy = self->_legacyClient;
+        self->_legacyClient = nil;
+        os_unfair_lock_unlock(&self->_lock);
+        if (already) return;
+
+        // Input sent before invalidating must still arrive: tearing the connection down drops what it
+        // has not delivered. Both waits are bounded so a stalled simulator cannot hang the caller.
+        if (self->_connection) {
+            if (self->_sentSinceDrain) {
+                dispatch_semaphore_t flushed = dispatch_semaphore_create(0);
+                xpc_connection_send_barrier(self->_connection, ^{
+                    dispatch_semaphore_signal(flushed);
+                });
+                dispatch_semaphore_wait(flushed, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
+                // The barrier means sent, not consumed; dtuhidd needs a moment to dispatch.
+                [NSThread sleepForTimeInterval:0.08];
+            }
+            xpc_connection_cancel(self->_connection);
+            self->_connection = nil;
+        }
+        if (legacy) {
+            dispatch_group_wait(self->_pending, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+        }
+    });
+}
+
+- (void)dealloc {
+    if (_connection) xpc_connection_cancel(_connection);
+}
+
+// MARK: Sending
+
+- (BOOL)isInvalidated {
+    os_unfair_lock_lock(&_lock);
+    BOOL invalidated = _invalidated;
+    os_unfair_lock_unlock(&_lock);
+    return invalidated;
+}
+
+static NSError *TSBInvalidatedError(void) {
+    return TSBMakeError(TSBErrorInvalidated, @"The HID connection was closed.", nil);
+}
+
+/// Sends one dtuhidd message built on the send queue, where per-contact state is updated, so the
+/// state and the order on the wire always agree. A nil message means nothing needs sending.
+- (void)enqueueDTUHID:(xpc_object_t _Nullable (^)(void))build completion:(void (^)(NSError *))completion {
+    dispatch_async(_queue, ^{
+        if ([self isInvalidated] || !self->_connection) {
+            completion(TSBInvalidatedError());
+            return;
+        }
+        xpc_object_t message = build();
+        if (message) {
+            xpc_connection_send_message(self->_connection, message);
+            self->_sentSinceDrain = YES;
+        }
+        completion(nil);
+    });
+}
+
+// Hands a malloc'd message to the legacy client in call order. `completion` runs once the client has
+// it; waiting for the device's acknowledgement would turn into hold time on the device (a key
+// would start repeating), so a failed acknowledgement is reported on the next send instead.
+- (void)enqueueLegacy:(void *(^)(void))build completion:(void (^)(NSError *))completion {
+    dispatch_async(_queue, ^{
+        os_unfair_lock_lock(&self->_lock);
+        id client = self->_legacyClient;
+        NSError *failure = self->_deliveryFailure;
+        self->_deliveryFailure = nil;
+        os_unfair_lock_unlock(&self->_lock);
+        if (!client) {
+            completion(TSBInvalidatedError());
+            return;
+        }
+        if (failure) {
+            completion(failure);
+            return;
+        }
+        void *message = build();
+        if (!message) {
+            completion(TSBMakeError(TSBErrorOperationFailed, @"SimulatorKit could not build the HID message.", nil));
+            return;
+        }
+        dispatch_group_t pending = self->_pending;
+        dispatch_group_enter(pending);
+        @try {
+            [(id<TSBLegacyHIDClient>)client sendWithMessage:message
+                                               freeWhenDone:YES
+                                            completionQueue:self->_ackQueue
+                                                 completion:^(NSError *ackError) {
+                                                     dispatch_group_leave(pending);
+                                                     if (!ackError) return;
+                                                     os_unfair_lock_lock(&self->_lock);
+                                                     if (!self->_deliveryFailure) {
+                                                         self->_deliveryFailure = TSBMakeError(TSBErrorOperationFailed, ackError.localizedDescription ?: @"The simulator rejected an input event.", ackError);
+                                                     }
+                                                     os_unfair_lock_unlock(&self->_lock);
+                                                 }];
+            completion(nil);
+        } @catch (NSException *exception) {
+            dispatch_group_leave(pending);
+            completion(TSBErrorFromException(exception, @"Sending an input event"));
+        }
+    });
+}
+
+- (void)sendTouchAtX:(double)x y:(double)y phase:(TSBTouchPhase)phase completion:(void (^)(NSError *))completion {
+    if (_connection) {
+        [self enqueueDTUHID:^xpc_object_t {
+            TSBDTUHIDContactEvent event;
+            switch (phase) {
+                case TSBTouchPhaseBegan:
+                case TSBTouchPhaseMoved:
+                    // A move with no contact down (or after an interruption) starts a new one.
+                    event = self->_contactDown ? TSBDTUHIDContactPosition : TSBDTUHIDContactStart;
+                    self->_contactDown = YES;
+                    break;
+                case TSBTouchPhaseEnded:
+                    if (!self->_contactDown) return nil;
+                    event = TSBDTUHIDContactEnd;
+                    self->_contactDown = NO;
+                    break;
+            }
+            return TSBDTUHIDTouchMessage(x, y, event);
+        }
+                 completion:completion];
+        return;
+    }
+    TSBMessageForMouseNSEvent mouse = _builders.mouse;
+    // Indigo has no move: touching down again at the new point moves the finger.
+    BOOL down = phase != TSBTouchPhaseEnded;
+    [self enqueueLegacy:^void * {
+        return TSBBuildTouchMessage(mouse, x, y, down);
+    }
+             completion:completion];
+}
+
+- (BOOL)supportsMultiTouch {
+    return _connection != nil;
+}
+
+- (void)sendDigitizerFrameWithFirst:(CGPoint)first second:(CGPoint)second hasSecond:(BOOL)hasSecond event:(TSBDigitizerEvent)event completion:(void (^)(NSError *))completion {
+    if (!_connection) {
+        completion(TSBMakeError(TSBErrorAPIMismatch, @"Multi-touch needs the dtuhidd input service (Xcode 27 or later).", nil));
+        return;
+    }
+    [self enqueueDTUHID:^xpc_object_t {
+        TSBDTUHIDContactEvent wire = event == TSBDigitizerEventStart ? TSBDTUHIDContactStart
+                                   : event == TSBDigitizerEventEnd ? TSBDTUHIDContactEnd : TSBDTUHIDContactPosition;
+        // Keep the single-touch state in step, so a later sendTouch starts a fresh contact.
+        self->_contactDown = event != TSBDigitizerEventEnd;
+        return TSBDTUHIDTwoPointMessage(first, second, hasSecond, wire);
+    }
+             completion:completion];
+}
+
+- (void)sendKeyUsage:(uint32_t)usage down:(BOOL)down completion:(void (^)(NSError *))completion {
+    if (_connection) {
+        [self enqueueDTUHID:^xpc_object_t {
+            return TSBDTUHIDKeyMessage(usage, down, NO);
+        }
+                 completion:completion];
+        return;
+    }
+    TSBMessageForKeyboardArbitrary keyboard = _builders.keyboard;
+    [self enqueueLegacy:^void * {
+        return keyboard((int32_t)usage, down ? 1 : 2);
+    }
+             completion:completion];
+}
+
+- (void)sendButton:(TSBButton)button down:(BOOL)down completion:(void (^)(NSError *))completion {
+    if (_connection) {
+        // HID consumer-page usages, as dtuhidd's hardware-button handling expects.
+        uint64_t usage = 0;
+        switch (button) {
+            case TSBButtonHome: usage = 0x40; break;        // Menu
+            case TSBButtonLock: usage = 0x30; break;        // Power
+            case TSBButtonSiri: usage = 0xCF; break;        // Voice Command
+            case TSBButtonVolumeUp: usage = 0xE9; break;    // Volume Increment
+            case TSBButtonVolumeDown: usage = 0xEA; break;  // Volume Decrement
+        }
+        [self enqueueDTUHID:^xpc_object_t {
+            return TSBDTUHIDButtonMessage(0x0C, usage, down);
+        }
+                 completion:completion];
+        return;
+    }
+    TSBMessageForButton buttonBuilder = _builders.button;
+    TSBMessageForHIDArbitrary hidArbitrary = _builders.hidArbitrary;
+    int32_t direction = down ? 1 : 2;
+    [self enqueueLegacy:^void * {
+        switch (button) {
+            // Legacy button sources, sent to the hardware-button service.
+            case TSBButtonHome: return buttonBuilder(0x0, direction, TSBIndigoTargetHardware);
+            case TSBButtonLock: return buttonBuilder(0x1, direction, TSBIndigoTargetHardware);
+            case TSBButtonSiri: return buttonBuilder(0x400002, direction, TSBIndigoTargetHardware);
+            // Volume has no legacy source: send HID consumer-page usages to the digitizer service.
+            case TSBButtonVolumeUp: return hidArbitrary(TSBIndigoTargetDigitizer, 0x0C, 0xE9, direction);
+            case TSBButtonVolumeDown: return hidArbitrary(TSBIndigoTargetDigitizer, 0x0C, 0xEA, direction);
+        }
+        return NULL;
+    }
+             completion:completion];
+}
+
+@end
