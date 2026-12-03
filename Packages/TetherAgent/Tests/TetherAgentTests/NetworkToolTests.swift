@@ -6,152 +6,154 @@ import TetherAgentTesting
 import TetherCore
 import TetherCoreTesting
 
-/// The `network_*` tools over MCP, through the FFI host bridge, against the real
-/// `ProxyNetworkCaptureService` with a fake session that records its routes.
-@Suite("Network tools", .serialized)
-struct NetworkToolTests {
-    static let toolNames = [
-        "network_start", "network_stop", "network_status", "network_requests", "network_request",
-        "network_clear", "network_export_har",
-    ]
+extension ProxySuites {
+    /// The `network_*` tools over MCP, through the FFI host bridge, against the real
+    /// `ProxyNetworkCaptureService` with a fake session that records its routes.
+    @Suite("Network tools")
+    struct NetworkToolTests {
+        static let toolNames = [
+            "network_start", "network_stop", "network_status", "network_requests", "network_request",
+            "network_clear", "network_export_har",
+        ]
 
-    /// Hands out a routing session for the booted iPhone, wrapping the fake backend otherwise.
-    final class RoutingBackend: DeviceBackend {
-        let inner: FakeBackend
-        let session: RoutingSession
+        /// Hands out a routing session for the booted iPhone, wrapping the fake backend otherwise.
+        final class RoutingBackend: DeviceBackend {
+            let inner: FakeBackend
+            let session: RoutingSession
 
-        init(_ inner: FakeBackend) {
-            self.inner = inner
-            let device = FakeBackend.sampleDevices(backendID: inner.id)[0]
-            session = RoutingSession(device: device)
+            init(_ inner: FakeBackend) {
+                self.inner = inner
+                let device = FakeBackend.sampleDevices(backendID: inner.id)[0]
+                session = RoutingSession(device: device)
+            }
+
+            var id: String { inner.id }
+            var displayName: String { inner.displayName }
+            func devices() async throws -> [DeviceDescriptor] { try await inner.devices() }
+            func deviceChanges() -> AsyncStream<[DeviceDescriptor]> { inner.deviceChanges() }
+            func openSession(for id: DeviceID) async throws -> any DeviceSession {
+                id == session.device.id ? session : try await inner.openSession(for: id)
+            }
         }
 
-        var id: String { inner.id }
-        var displayName: String { inner.displayName }
-        func devices() async throws -> [DeviceDescriptor] { try await inner.devices() }
-        func deviceChanges() -> AsyncStream<[DeviceDescriptor]> { inner.deviceChanges() }
-        func openSession(for id: DeviceID) async throws -> any DeviceSession {
-            id == session.device.id ? session : try await inner.openSession(for: id)
+        struct Setup {
+            var fixture: Fixture
+            var service: ProxyNetworkCaptureService
+            var session: RoutingSession
+            var folder: URL
         }
-    }
 
-    struct Setup {
-        var fixture: Fixture
-        var service: ProxyNetworkCaptureService
-        var session: RoutingSession
-        var folder: URL
-    }
-
-    func setup(approvals: [ScriptedApprovals.Answer] = [.decide(.allowOnce)], network: Bool = true) throws -> Setup {
-        let folder = URL(filePath: "/tmp/tether-nettool-\(UUID().uuidString.prefix(8).lowercased())", directoryHint: .isDirectory)
-        let service = try ProxyNetworkCaptureService(dataDirectory: folder.appending(path: "Data"))
-        let holder = Mutex<RoutingBackend?>(nil)
-        let fixture = Fixture(
-            approvals: approvals,
-            options: { if network { $0.network = service } },
-            registryBackends: { fake in
-                let backend = RoutingBackend(fake)
-                holder.withLock { $0 = backend }
-                return [backend]
-            })
-        let session = holder.withLock { $0 }!.session
-        return Setup(fixture: fixture, service: service, session: session, folder: folder)
-    }
-
-    @Test func toolsAreListedOnlyWithAService() async throws {
-        let with = try setup()
-        defer { try? FileManager.default.removeItem(at: with.folder) }
-        let client = try await with.fixture.started()
-        defer { client.close() }
-        let names = try await client.request("tools/list")["tools"]?.array.compactMap { $0["name"]?.string } ?? []
-        for name in Self.toolNames { #expect(names.contains(name), "\(name) missing") }
-
-        let without = Fixture()
-        let other = try await without.started()
-        defer { other.close() }
-        let others = try await other.request("tools/list")["tools"]?.array.compactMap { $0["name"]?.string } ?? []
-        #expect(!others.contains { $0.hasPrefix("network_") })
-        #expect(!others.isEmpty)
-    }
-
-    @Test func captureRecordsTrafficAndTheToolsReadIt() async throws {
-        let setup = try setup()
-        defer { try? FileManager.default.removeItem(at: setup.folder) }
-        let http = try TestHTTPServer()
-        defer { http.stop() }
-        let client = try await setup.fixture.started()
-        defer { client.close() }
-        let device: JSON = "FAKE-IPHONE"
-
-        let started = try await client.call("network_start", ["device": device])
-        #expect(!started.isError, "\(started.text)")
-        let request = try #require(setup.fixture.approvals.requests.first)
-        #expect(request.tool == "network_start")
-        #expect(request.deviceID == "FAKE-IPHONE")
-        let port = try #require(setup.session.routes.first??.proxyPort)
-        #expect(setup.session.routes.count == 1)
-        #expect(portAnswers(port))
-        #expect(await setup.service.status(for: "FAKE-IPHONE").isCapturing)
-
-        let url = try #require(URL(string: "http://127.0.0.1:\(http.port)/v1/items?page=2"))
-        var urlRequest = URLRequest(url: url)
-        urlRequest.httpMethod = "POST"
-        urlRequest.setValue("text/plain", forHTTPHeaderField: "Content-Type")
-        urlRequest.setValue("Tether-Test", forHTTPHeaderField: "X-Probe")
-        urlRequest.httpBody = Data("hello".utf8)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.connectionProxyDictionary = ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": port]
-        let (_, response) = try await URLSession(configuration: configuration).data(for: urlRequest)
-        #expect((response as? HTTPURLResponse)?.statusCode == 200)
-
-        let listed = try await eventually(.seconds(10)) {
-            let result = try await client.call("network_requests", ["device": device])
-            return result.text.contains("/v1/items")
+        func setup(approvals: [ScriptedApprovals.Answer] = [.decide(.allowOnce)], network: Bool = true) throws -> Setup {
+            let folder = URL(filePath: "/tmp/tether-nettool-\(UUID().uuidString.prefix(8).lowercased())", directoryHint: .isDirectory)
+            let service = try ProxyNetworkCaptureService(dataDirectory: folder.appending(path: "Data"))
+            let holder = Mutex<RoutingBackend?>(nil)
+            let fixture = Fixture(
+                approvals: approvals,
+                options: { if network { $0.network = service } },
+                registryBackends: { fake in
+                    let backend = RoutingBackend(fake)
+                    holder.withLock { $0 = backend }
+                    return [backend]
+                })
+            let session = holder.withLock { $0 }!.session
+            return Setup(fixture: fixture, service: service, session: session, folder: folder)
         }
-        #expect(listed)
-        let list = try await client.call("network_requests", ["device": device])
-        #expect(!list.isError, "\(list.text)")
-        #expect(list.text.contains("POST"), "\(list.text)")
 
-        let id = try #require(await setup.service.requests(for: "FAKE-IPHONE").first?.id)
-        let detail = try await client.call("network_request", ["device": device, "id": .number(Double(id))])
-        #expect(!detail.isError, "\(detail.text)")
-        #expect(detail.text.lowercased().contains("x-probe"), "\(detail.text)")
-        #expect(detail.text.contains("hello"), "\(detail.text)")
-        #expect(detail.text.contains(TestHTTPServer.responseBody), "\(detail.text)")
+        @Test func toolsAreListedOnlyWithAService() async throws {
+            let with = try setup()
+            defer { try? FileManager.default.removeItem(at: with.folder) }
+            let client = try await with.fixture.started()
+            defer { client.close() }
+            let names = try await client.request("tools/list")["tools"]?.array.compactMap { $0["name"]?.string } ?? []
+            for name in Self.toolNames { #expect(names.contains(name), "\(name) missing") }
 
-        let har = setup.folder.appending(path: "capture.har")
-        let exported = try await client.call("network_export_har", ["device": device, "path": .string(har.path(percentEncoded: false))])
-        #expect(!exported.isError, "\(exported.text)")
-        let object = try JSONSerialization.jsonObject(with: Data(contentsOf: har)) as? [String: Any]
-        let entries = (object?["log"] as? [String: Any])?["entries"] as? [[String: Any]]
-        #expect(entries?.count == 1)
+            let without = Fixture()
+            let other = try await without.started()
+            defer { other.close() }
+            let others = try await other.request("tools/list")["tools"]?.array.compactMap { $0["name"]?.string } ?? []
+            #expect(!others.contains { $0.hasPrefix("network_") })
+            #expect(!others.isEmpty)
+        }
 
-        let stopped = try await client.call("network_stop", ["device": device])
-        #expect(!stopped.isError, "\(stopped.text)")
-        #expect(setup.session.routes.last == .some(nil))
-        #expect(!(await setup.service.status(for: "FAKE-IPHONE")).isCapturing)
-        #expect(!portAnswers(port))
-        // What was recorded stays until clear.
-        #expect(await setup.service.requests(for: "FAKE-IPHONE").count == 1)
+        @Test func captureRecordsTrafficAndTheToolsReadIt() async throws {
+            let setup = try setup()
+            defer { try? FileManager.default.removeItem(at: setup.folder) }
+            let http = try TestHTTPServer()
+            defer { http.stop() }
+            let client = try await setup.fixture.started()
+            defer { client.close() }
+            let device: JSON = "FAKE-IPHONE"
 
-        let cleared = try await client.call("network_clear", ["device": device])
-        #expect(!cleared.isError, "\(cleared.text)")
-        #expect(await setup.service.requests(for: "FAKE-IPHONE").isEmpty)
-        let empty = try await client.call("network_requests", ["device": device])
-        #expect(!empty.text.contains("/v1/items"), "\(empty.text)")
-    }
+            let started = try await client.call("network_start", ["device": device])
+            #expect(!started.isError, "\(started.text)")
+            let request = try #require(setup.fixture.approvals.requests.first)
+            #expect(request.tool == "network_start")
+            #expect(request.deviceID == "FAKE-IPHONE")
+            let port = try #require(setup.session.routes.first??.proxyPort)
+            #expect(setup.session.routes.count == 1)
+            #expect(portAnswers(port))
+            #expect(await setup.service.status(for: "FAKE-IPHONE").isCapturing)
 
-    @Test func aDeniedStartStartsNothing() async throws {
-        let setup = try setup(approvals: [.decide(.deny)])
-        defer { try? FileManager.default.removeItem(at: setup.folder) }
-        let client = try await setup.fixture.started()
-        defer { client.close() }
+            let url = try #require(URL(string: "http://127.0.0.1:\(http.port)/v1/items?page=2"))
+            var urlRequest = URLRequest(url: url)
+            urlRequest.httpMethod = "POST"
+            urlRequest.setValue("text/plain", forHTTPHeaderField: "Content-Type")
+            urlRequest.setValue("Tether-Test", forHTTPHeaderField: "X-Probe")
+            urlRequest.httpBody = Data("hello".utf8)
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.connectionProxyDictionary = ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": port]
+            let (_, response) = try await URLSession(configuration: configuration).data(for: urlRequest)
+            #expect((response as? HTTPURLResponse)?.statusCode == 200)
 
-        let denied = try await client.call("network_start", ["device": "FAKE-IPHONE"])
-        #expect(denied.isError)
-        #expect(setup.fixture.approvals.requests.count == 1)
-        #expect(setup.session.routes.isEmpty)
-        #expect(!(await setup.service.status(for: "FAKE-IPHONE")).isCapturing)
+            let listed = try await eventually(.seconds(10)) {
+                let result = try await client.call("network_requests", ["device": device])
+                return result.text.contains("/v1/items")
+            }
+            #expect(listed)
+            let list = try await client.call("network_requests", ["device": device])
+            #expect(!list.isError, "\(list.text)")
+            #expect(list.text.contains("POST"), "\(list.text)")
+
+            let id = try #require(await setup.service.requests(for: "FAKE-IPHONE").first?.id)
+            let detail = try await client.call("network_request", ["device": device, "id": .number(Double(id))])
+            #expect(!detail.isError, "\(detail.text)")
+            #expect(detail.text.lowercased().contains("x-probe"), "\(detail.text)")
+            #expect(detail.text.contains("hello"), "\(detail.text)")
+            #expect(detail.text.contains(TestHTTPServer.responseBody), "\(detail.text)")
+
+            let har = setup.folder.appending(path: "capture.har")
+            let exported = try await client.call("network_export_har", ["device": device, "path": .string(har.path(percentEncoded: false))])
+            #expect(!exported.isError, "\(exported.text)")
+            let object = try JSONSerialization.jsonObject(with: Data(contentsOf: har)) as? [String: Any]
+            let entries = (object?["log"] as? [String: Any])?["entries"] as? [[String: Any]]
+            #expect(entries?.count == 1)
+
+            let stopped = try await client.call("network_stop", ["device": device])
+            #expect(!stopped.isError, "\(stopped.text)")
+            #expect(setup.session.routes.last == .some(nil))
+            #expect(!(await setup.service.status(for: "FAKE-IPHONE")).isCapturing)
+            #expect(await portGoesQuiet(port))
+            // What was recorded stays until clear.
+            #expect(await setup.service.requests(for: "FAKE-IPHONE").count == 1)
+
+            let cleared = try await client.call("network_clear", ["device": device])
+            #expect(!cleared.isError, "\(cleared.text)")
+            #expect(await setup.service.requests(for: "FAKE-IPHONE").isEmpty)
+            let empty = try await client.call("network_requests", ["device": device])
+            #expect(!empty.text.contains("/v1/items"), "\(empty.text)")
+        }
+
+        @Test func aDeniedStartStartsNothing() async throws {
+            let setup = try setup(approvals: [.decide(.deny)])
+            defer { try? FileManager.default.removeItem(at: setup.folder) }
+            let client = try await setup.fixture.started()
+            defer { client.close() }
+
+            let denied = try await client.call("network_start", ["device": "FAKE-IPHONE"])
+            #expect(denied.isError)
+            #expect(setup.fixture.approvals.requests.count == 1)
+            #expect(setup.session.routes.isEmpty)
+            #expect(!(await setup.service.status(for: "FAKE-IPHONE")).isCapturing)
+        }
     }
 }

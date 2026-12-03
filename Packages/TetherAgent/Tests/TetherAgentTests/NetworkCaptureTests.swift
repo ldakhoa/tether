@@ -5,213 +5,221 @@ import Testing
 import TetherAgent
 import TetherCore
 
-/// `ProxyNetworkCaptureService` with the real Rust engine behind it. Serialized:
-/// each test has its own engine, and engines in one process do not coordinate ports, so a
-/// loopback listener of one test could shadow the wildcard (LAN) listener of another.
-@Suite("Network capture", .serialized)
-struct NetworkCaptureTests {
-    // MARK: Routing
+/// The suites that start real proxies. They run one test at a time, across all of them: each test
+/// has its own engine, engines in one process do not coordinate ports, and every engine takes the
+/// first free port from 9300. Run in parallel, a loopback listener of one test could shadow the
+/// wildcard (LAN) listener of another, and a test that has just stopped its proxy could find
+/// another test's proxy answering on the port it had.
+@Suite(.serialized)
+enum ProxySuites {}
 
-    @Test func automaticRoutingPutsTheSessionOnTheProxyAndTakesItOff() async throws {
-        let service = try makeService()
-        let session = RoutingSession(id: "net-routed")
-        let status = try await service.startCapture(on: session)
-        #expect(status.isCapturing)
-        #expect(status.routing == .automatic)
-        #expect(status.proxyHost == "127.0.0.1")
-        #expect(status.certificateDownloadURL == nil)
-        let port = try #require(status.proxyPort)
+extension ProxySuites {
+    /// `ProxyNetworkCaptureService` with the real Rust engine behind it.
+    @Suite("Network capture")
+    struct NetworkCaptureTests {
+        // MARK: Routing
 
-        let certificate = try await service.rootCertificateURL()
-        let pem = try String(contentsOf: certificate, encoding: .utf8)
-        #expect(pem.hasPrefix("-----BEGIN CERTIFICATE-----"))
-        #expect(session.routes == [NetworkRoute(proxyHost: "127.0.0.1", proxyPort: port, certificateURL: certificate)])
-        #expect(portAnswers(port))
+        @Test func automaticRoutingPutsTheSessionOnTheProxyAndTakesItOff() async throws {
+            let service = try makeService()
+            let session = RoutingSession(id: "net-routed")
+            let status = try await service.startCapture(on: session)
+            #expect(status.isCapturing)
+            #expect(status.routing == .automatic)
+            #expect(status.proxyHost == "127.0.0.1")
+            #expect(status.certificateDownloadURL == nil)
+            let port = try #require(status.proxyPort)
 
-        // Already capturing: nothing changes, the session is not routed again.
-        let again = try await service.startCapture(on: session)
-        #expect(again == status)
-        #expect(session.routes.count == 1)
+            let certificate = try await service.rootCertificateURL()
+            let pem = try String(contentsOf: certificate, encoding: .utf8)
+            #expect(pem.hasPrefix("-----BEGIN CERTIFICATE-----"))
+            #expect(session.routes == [NetworkRoute(proxyHost: "127.0.0.1", proxyPort: port, certificateURL: certificate)])
+            #expect(portAnswers(port))
 
-        try await service.stopCapture(deviceID: session.device.id)
-        #expect(session.routes.count == 2)
-        #expect(session.routes.last == .some(nil))
-        let stopped = await service.status(for: session.device.id)
-        #expect(!stopped.isCapturing)
-        #expect(stopped.proxyHost == nil && stopped.proxyPort == nil)
-        #expect(!portAnswers(port))
-    }
+            // Already capturing: nothing changes, the session is not routed again.
+            let again = try await service.startCapture(on: session)
+            #expect(again == status)
+            #expect(session.routes.count == 1)
 
-    @Test func aFailedRoutingCallLeavesNothingCapturing() async throws {
-        let service = try makeService()
-        let session = RoutingSession(id: "net-route-fails")
-        session.failure.withLock { $0 = "The simulator refused the proxy." }
-        await #expect(throws: DeviceError.operationFailed("The simulator refused the proxy.")) {
-            try await service.startCapture(on: session)
-        }
-        let port = try #require(session.routes.first??.proxyPort)
-        let status = await service.status(for: session.device.id)
-        #expect(!status.isCapturing)
-        #expect(status.proxyPort == nil)
-        #expect(!portAnswers(port))
-        // Nothing was routed, so stopping does not touch the session.
-        try await service.stopCapture(deviceID: session.device.id)
-        #expect(session.routes.count == 1)
-
-        // And it works once the session does.
-        session.failure.withLock { $0 = nil }
-        #expect(try await service.startCapture(on: session).isCapturing)
-        try await service.stopCapture(deviceID: session.device.id)
-    }
-
-    @Test func aFailedUnroutingStillStopsTheProxy() async throws {
-        let service = try makeService()
-        let session = RoutingSession(id: "net-unroute-fails")
-        let port = try #require(try await service.startCapture(on: session).proxyPort)
-        session.failure.withLock { $0 = "Couldn't reach the simulator." }
-        await #expect(throws: DeviceError.operationFailed("Couldn't reach the simulator.")) {
             try await service.stopCapture(deviceID: session.device.id)
-        }
-        #expect(!(await service.status(for: session.device.id)).isCapturing)
-        #expect(!portAnswers(port))
-    }
-
-    @Test func stopAllCapturesTakesEveryDeviceOffItsProxy() async throws {
-        let service = try makeService()
-        let first = RoutingSession(id: "net-all-1")
-        let second = RoutingSession(id: "net-all-2")
-        try await service.startCapture(on: first)
-        try await service.startCapture(on: second)
-        let failures = await service.stopAllCaptures()
-        #expect(failures.isEmpty)
-        for session in [first, second] {
             #expect(session.routes.count == 2)
             #expect(session.routes.last == .some(nil))
+            let stopped = await service.status(for: session.device.id)
+            #expect(!stopped.isCapturing)
+            #expect(stopped.proxyHost == nil && stopped.proxyPort == nil)
+            #expect(await portGoesQuiet(port))
+        }
+
+        @Test func aFailedRoutingCallLeavesNothingCapturing() async throws {
+            let service = try makeService()
+            let session = RoutingSession(id: "net-route-fails")
+            session.failure.withLock { $0 = "The simulator refused the proxy." }
+            await #expect(throws: DeviceError.operationFailed("The simulator refused the proxy.")) {
+                try await service.startCapture(on: session)
+            }
+            let port = try #require(session.routes.first??.proxyPort)
+            let status = await service.status(for: session.device.id)
+            #expect(!status.isCapturing)
+            #expect(status.proxyPort == nil)
+            #expect(await portGoesQuiet(port))
+            // Nothing was routed, so stopping does not touch the session.
+            try await service.stopCapture(deviceID: session.device.id)
+            #expect(session.routes.count == 1)
+
+            // And it works once the session does.
+            session.failure.withLock { $0 = nil }
+            #expect(try await service.startCapture(on: session).isCapturing)
+            try await service.stopCapture(deviceID: session.device.id)
+        }
+
+        @Test func aFailedUnroutingStillStopsTheProxy() async throws {
+            let service = try makeService()
+            let session = RoutingSession(id: "net-unroute-fails")
+            let port = try #require(try await service.startCapture(on: session).proxyPort)
+            session.failure.withLock { $0 = "Couldn't reach the simulator." }
+            await #expect(throws: DeviceError.operationFailed("Couldn't reach the simulator.")) {
+                try await service.stopCapture(deviceID: session.device.id)
+            }
             #expect(!(await service.status(for: session.device.id)).isCapturing)
+            #expect(await portGoesQuiet(port))
         }
-    }
 
-    @Test func manualRoutingOffersTheLANAddressAndTheCertificate() async throws {
-        let service = try makeService()
-        let session = PlainSession(id: "net-manual")
-        let status: NetworkCaptureStatus
-        do {
-            status = try await service.startCapture(on: session)
-        } catch let DeviceError.operationFailed(message) where message.contains("no address on a local network") {
-            // This machine has no LAN address; there is nothing more to check here.
-            return
+        @Test func stopAllCapturesTakesEveryDeviceOffItsProxy() async throws {
+            let service = try makeService()
+            let first = RoutingSession(id: "net-all-1")
+            let second = RoutingSession(id: "net-all-2")
+            try await service.startCapture(on: first)
+            try await service.startCapture(on: second)
+            let failures = await service.stopAllCaptures()
+            #expect(failures.isEmpty)
+            for session in [first, second] {
+                #expect(session.routes.count == 2)
+                #expect(session.routes.last == .some(nil))
+                #expect(!(await service.status(for: session.device.id)).isCapturing)
+            }
         }
-        defer { Task { try? await service.stopCapture(deviceID: session.device.id) } }
-        #expect(status.routing == .manual)
-        let host = try #require(status.proxyHost)
-        let port = try #require(status.proxyPort)
-        #expect(host != "127.0.0.1")
-        #expect(host.split(separator: ".").count == 4)
-        #expect(!host.hasPrefix("169.254."))
-        #expect(status.certificateDownloadURL == URL(string: "http://\(host):\(port)/"))
-        #expect(!status.hasDownloadedCertificate)
 
-        // The listener is on every interface, loopback included: fetch the certificate there.
-        let updates = StreamRecorder(service.statusUpdates(for: session.device.id))
-        let (data, _) = try await URLSession(configuration: .ephemeral)
-            .data(from: try #require(URL(string: "http://127.0.0.1:\(port)/tether-ca.pem")))
-        #expect(data.starts(with: Data("-----BEGIN CERTIFICATE-----".utf8)))
-        try await updates.wait { $0.contains { $0.hasDownloadedCertificate } }
-        #expect(await service.status(for: session.device.id).hasDownloadedCertificate)
-        try await service.stopCapture(deviceID: session.device.id)
-    }
+        @Test func manualRoutingOffersTheLANAddressAndTheCertificate() async throws {
+            let service = try makeService()
+            let session = PlainSession(id: "net-manual")
+            let status: NetworkCaptureStatus
+            do {
+                status = try await service.startCapture(on: session)
+            } catch let DeviceError.operationFailed(message) where message.contains("no address on a local network") {
+                // This machine has no LAN address; there is nothing more to check here.
+                return
+            }
+            defer { Task { try? await service.stopCapture(deviceID: session.device.id) } }
+            #expect(status.routing == .manual)
+            let host = try #require(status.proxyHost)
+            let port = try #require(status.proxyPort)
+            #expect(host != "127.0.0.1")
+            #expect(host.split(separator: ".").count == 4)
+            #expect(!host.hasPrefix("169.254."))
+            #expect(status.certificateDownloadURL == URL(string: "http://\(host):\(port)/"))
+            #expect(!status.hasDownloadedCertificate)
 
-    // MARK: Traffic
-
-    @Test func trafficThroughTheProxyIsRecordedAndExported() async throws {
-        let server = try TestHTTPServer()
-        defer { server.stop() }
-        let service = try makeService()
-        let session = RoutingSession(id: "net-traffic")
-        let deviceID = session.device.id
-        let statuses = StreamRecorder(service.statusUpdates(for: deviceID))
-        try await statuses.wait { $0.first?.isCapturing == false }
-
-        let status = try await service.startCapture(on: session)
-        let port = try #require(status.proxyPort)
-        try await statuses.wait { $0.contains { $0.isCapturing && $0.proxyHost == "127.0.0.1" && $0.routing == .automatic } }
-        let events = StreamRecorder(service.events(for: deviceID))
-        try await events.wait { $0.first == .snapshot([]) }
-
-        let url = try #require(URL(string: "http://127.0.0.1:\(server.port)/v1/items?page=2"))
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("text/plain", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data("hello".utf8)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.connectionProxyDictionary = [
-            "HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": port,
-        ]
-        let (data, response) = try await URLSession(configuration: configuration).data(for: request)
-        #expect((response as? HTTPURLResponse)?.statusCode == 200)
-        #expect(String(decoding: data, as: UTF8.self) == TestHTTPServer.responseBody)
-
-        // Events: the request, then its changes, ending completed.
-        try await events.wait { events in
-            events.contains { if case .request(let r) = $0 { r.url == url.absoluteString && r.state == .completed } else { false } }
+            // The listener is on every interface, loopback included: fetch the certificate there.
+            let updates = StreamRecorder(service.statusUpdates(for: session.device.id))
+            let (data, _) = try await URLSession(configuration: .ephemeral)
+                .data(from: try #require(URL(string: "http://127.0.0.1:\(port)/tether-ca.pem")))
+            #expect(data.starts(with: Data("-----BEGIN CERTIFICATE-----".utf8)))
+            try await updates.wait { $0.contains { $0.hasDownloadedCertificate } }
+            #expect(await service.status(for: session.device.id).hasDownloadedCertificate)
+            try await service.stopCapture(deviceID: session.device.id)
         }
-        let recorded = await service.requests(for: deviceID)
-        #expect(recorded.count == 1)
-        let entry = try #require(recorded.first)
-        #expect(entry.deviceID == deviceID)
-        #expect(entry.kind == .http)
-        #expect(entry.method == "POST")
-        #expect(entry.host == "127.0.0.1")
-        #expect(entry.pathAndQuery == "/v1/items?page=2")
-        #expect(entry.status == 200)
-        #expect(entry.requestBodySize == 5)
-        #expect(entry.responseBodySize == Int64(TestHTTPServer.responseBody.utf8.count))
-        #expect(entry.responseMediaType == "application/json")
-        #expect(entry.finishedAt != nil && entry.respondedAt != nil)
 
-        let requestBody = try #require(try await service.body(.request, of: entry.id))
-        #expect(requestBody.data == Data("hello".utf8))
-        #expect(requestBody.contentType == "text/plain")
-        let responseBody = try #require(try await service.body(.response, of: entry.id))
-        #expect(responseBody.data == Data(TestHTTPServer.responseBody.utf8))
-        #expect(!responseBody.isTruncated)
-        #expect(server.receivedBodies == ["hello"])
+        // MARK: Traffic
 
-        let har = try JSONSerialization.jsonObject(with: try await service.exportHAR(deviceID: deviceID, requestIDs: nil))
-        let log = try #require((har as? [String: Any])?["log"] as? [String: Any])
-        #expect(log["version"] as? String == "1.2")
-        let entries = try #require(log["entries"] as? [[String: Any]])
-        #expect(entries.count == 1)
-        #expect((entries.first?["request"] as? [String: Any])?["url"] as? String == url.absoluteString)
-        let none = try JSONSerialization.jsonObject(with: try await service.exportHAR(deviceID: deviceID, requestIDs: [entry.id + 1000]))
-        #expect(((none as? [String: Any])?["log"] as? [String: Any])?["entries"] as? [Any] != nil)
+        @Test func trafficThroughTheProxyIsRecordedAndExported() async throws {
+            let server = try TestHTTPServer()
+            defer { server.stop() }
+            let service = try makeService()
+            let session = RoutingSession(id: "net-traffic")
+            let deviceID = session.device.id
+            let statuses = StreamRecorder(service.statusUpdates(for: deviceID))
+            try await statuses.wait { $0.first?.isCapturing == false }
 
-        let curl = try await service.curlCommand(for: entry.id)
-        #expect(curl.hasPrefix("curl"))
-        #expect(curl.contains(url.absoluteString))
-        #expect(curl.contains("--data-binary 'hello'"))
+            let status = try await service.startCapture(on: session)
+            let port = try #require(status.proxyPort)
+            try await statuses.wait { $0.contains { $0.isCapturing && $0.proxyHost == "127.0.0.1" && $0.routing == .automatic } }
+            let events = StreamRecorder(service.events(for: deviceID))
+            try await events.wait { $0.first == .snapshot([]) }
 
-        try await statuses.wait { $0.contains { $0.hasSeenTraffic && $0.isCapturing } }
-        try await service.stopCapture(deviceID: deviceID)
-        try await statuses.wait { $0.last.map { !$0.isCapturing && $0.hasSeenTraffic } ?? false }
-        // Statuses never repeat back to back.
-        let seen = statuses.items
-        #expect(zip(seen, seen.dropFirst()).allSatisfy { $0 != $1 })
+            let url = try #require(URL(string: "http://127.0.0.1:\(server.port)/v1/items?page=2"))
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("text/plain", forHTTPHeaderField: "Content-Type")
+            request.httpBody = Data("hello".utf8)
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.connectionProxyDictionary = [
+                "HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": port,
+            ]
+            let (data, response) = try await URLSession(configuration: configuration).data(for: request)
+            #expect((response as? HTTPURLResponse)?.statusCode == 200)
+            #expect(String(decoding: data, as: UTF8.self) == TestHTTPServer.responseBody)
 
-        // What was recorded stays after stop, until clear.
-        #expect(await service.requests(for: deviceID).count == 1)
-        await service.clear(deviceID: deviceID)
-        #expect(await service.requests(for: deviceID).isEmpty)
-        try await events.wait { $0.last == .snapshot([]) }
-        #expect(try await service.body(.response, of: entry.id) == nil)
-        await #expect(throws: DeviceError.self) { try await service.curlCommand(for: entry.id) }
-    }
+            // Events: the request, then its changes, ending completed.
+            try await events.wait { events in
+                events.contains { if case .request(let r) = $0 { r.url == url.absoluteString && r.state == .completed } else { false } }
+            }
+            let recorded = await service.requests(for: deviceID)
+            #expect(recorded.count == 1)
+            let entry = try #require(recorded.first)
+            #expect(entry.deviceID == deviceID)
+            #expect(entry.kind == .http)
+            #expect(entry.method == "POST")
+            #expect(entry.host == "127.0.0.1")
+            #expect(entry.pathAndQuery == "/v1/items?page=2")
+            #expect(entry.status == 200)
+            #expect(entry.requestBodySize == 5)
+            #expect(entry.responseBodySize == Int64(TestHTTPServer.responseBody.utf8.count))
+            #expect(entry.responseMediaType == "application/json")
+            #expect(entry.finishedAt != nil && entry.respondedAt != nil)
 
-    // MARK: Helpers
+            let requestBody = try #require(try await service.body(.request, of: entry.id))
+            #expect(requestBody.data == Data("hello".utf8))
+            #expect(requestBody.contentType == "text/plain")
+            let responseBody = try #require(try await service.body(.response, of: entry.id))
+            #expect(responseBody.data == Data(TestHTTPServer.responseBody.utf8))
+            #expect(!responseBody.isTruncated)
+            #expect(server.receivedBodies == ["hello"])
 
-    private func makeService() throws -> ProxyNetworkCaptureService {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "tether-net-\(UUID().uuidString)")
-        return try ProxyNetworkCaptureService(dataDirectory: folder)
+            let har = try JSONSerialization.jsonObject(with: try await service.exportHAR(deviceID: deviceID, requestIDs: nil))
+            let log = try #require((har as? [String: Any])?["log"] as? [String: Any])
+            #expect(log["version"] as? String == "1.2")
+            let entries = try #require(log["entries"] as? [[String: Any]])
+            #expect(entries.count == 1)
+            #expect((entries.first?["request"] as? [String: Any])?["url"] as? String == url.absoluteString)
+            let none = try JSONSerialization.jsonObject(with: try await service.exportHAR(deviceID: deviceID, requestIDs: [entry.id + 1000]))
+            #expect(((none as? [String: Any])?["log"] as? [String: Any])?["entries"] as? [Any] != nil)
+
+            let curl = try await service.curlCommand(for: entry.id)
+            #expect(curl.hasPrefix("curl"))
+            #expect(curl.contains(url.absoluteString))
+            #expect(curl.contains("--data-binary 'hello'"))
+
+            try await statuses.wait { $0.contains { $0.hasSeenTraffic && $0.isCapturing } }
+            try await service.stopCapture(deviceID: deviceID)
+            try await statuses.wait { $0.last.map { !$0.isCapturing && $0.hasSeenTraffic } ?? false }
+            // Statuses never repeat back to back.
+            let seen = statuses.items
+            #expect(zip(seen, seen.dropFirst()).allSatisfy { $0 != $1 })
+
+            // What was recorded stays after stop, until clear.
+            #expect(await service.requests(for: deviceID).count == 1)
+            await service.clear(deviceID: deviceID)
+            #expect(await service.requests(for: deviceID).isEmpty)
+            try await events.wait { $0.last == .snapshot([]) }
+            #expect(try await service.body(.response, of: entry.id) == nil)
+            await #expect(throws: DeviceError.self) { try await service.curlCommand(for: entry.id) }
+        }
+
+        // MARK: Helpers
+
+        private func makeService() throws -> ProxyNetworkCaptureService {
+            let folder = FileManager.default.temporaryDirectory.appending(path: "tether-net-\(UUID().uuidString)")
+            return try ProxyNetworkCaptureService(dataDirectory: folder)
+        }
     }
 }
 
@@ -292,6 +300,22 @@ private final class LockedList<Element: Sendable>: Sendable {
 }
 
 // MARK: Sockets
+
+/// True once nothing accepts TCP connections on 127.0.0.1:`port`, waiting up to two seconds.
+///
+/// A proxy closes its listening socket before stopping returns, but for a moment that is not always
+/// the last copy of it. Other suites in this process start child processes while these tests run,
+/// and a child holds a copy of every open socket from the moment it is forked until it starts its
+/// program. A connection made in that moment is still accepted. With every suite running, the port
+/// was seen to answer for up to 40 ms after its proxy had stopped; with these suites alone, never.
+func portGoesQuiet(_ port: Int) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(2)
+    while portAnswers(port) {
+        guard ContinuousClock.now < deadline else { return false }
+        try? await Task.sleep(for: .milliseconds(2))
+    }
+    return true
+}
 
 /// True when something accepts TCP connections on 127.0.0.1:`port`.
 func portAnswers(_ port: Int) -> Bool {
