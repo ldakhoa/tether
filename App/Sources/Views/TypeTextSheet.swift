@@ -1,4 +1,5 @@
 import SwiftUI
+import TetherTheme
 import TetherCore
 
 /// Types a block of text on the device, for text that is awkward to type key by key.
@@ -16,12 +17,12 @@ struct TypeTextSheet: View {
                 .font(.headline)
             Text("Tether types this into whatever has keyboard focus on the device.")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.theme.secondaryText)
             TextEditor(text: $text)
                 .font(.body.monospaced())
                 .scrollContentBackground(.hidden)
                 .padding(6)
-                .background(.background.secondary, in: .rect(cornerRadius: 6))
+                .background(.theme.elevatedBackground, in: .rect(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
                 .frame(minHeight: 120)
                 .focused($isFocused)
@@ -29,7 +30,7 @@ struct TypeTextSheet: View {
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.theme.error)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
@@ -44,7 +45,7 @@ struct TypeTextSheet: View {
                 Button("Type") { send() }
                     .keyboardShortcut(.return, modifiers: .command)
                     .buttonStyle(.borderedProminent)
-                    .tint(Color.tetherAccent)
+                    .tint(ThemeStyle(.accent))
                     .disabled(text.isEmpty || isSending)
             }
         }

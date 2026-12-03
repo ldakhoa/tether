@@ -1,4 +1,5 @@
 import SwiftUI
+import TetherTheme
 
 /// Shown when nothing is selected: a phone, the link to this Mac, and how to connect one.
 struct ConnectDeviceView: View {
@@ -9,7 +10,7 @@ struct ConnectDeviceView: View {
                 Text("Connect an iPhone or iPad")
                     .font(.title2.weight(.semibold))
                 Text("Plug in an iPhone or iPad, unlock it and trust this Mac when it asks.\nTo use a simulator instead, add one with the + button.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.theme.secondaryText)
                     .multilineTextAlignment(.center)
             }
         }
@@ -32,7 +33,7 @@ struct ConnectIllustration: View {
                 VStack(spacing: 14) {
                     Text("iPhone or iPad")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.theme.secondaryText)
                     phone
                     cable
                 }
@@ -42,7 +43,7 @@ struct ConnectIllustration: View {
                     laptop
                     Text("This Mac")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.theme.secondaryText)
                 }
                 .padding(.bottom, 70)
             }
@@ -67,7 +68,7 @@ struct ConnectIllustration: View {
                             .font(.system(size: 19, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.theme.secondaryText)
                 }
             }
             .overlay(alignment: .leading) {
@@ -101,7 +102,7 @@ struct ConnectIllustration: View {
                 Text("Wi-Fi")
             }
             .font(.callout.weight(.medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.theme.secondaryText)
             TimelineView(.animation) { context in
                 let width: CGFloat = 190
                 let progress = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4

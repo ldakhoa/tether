@@ -1,4 +1,5 @@
 import SwiftUI
+import TetherTheme
 import TetherCore
 import TetherInspector
 
@@ -36,7 +37,7 @@ struct InspectorSectionLabel: View {
     var body: some View {
         Text(title)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.theme.secondaryText)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
             .padding(.top, 10)
@@ -58,7 +59,7 @@ struct InspectorCard<Content: View>: View {
             }
         }
         .padding(.horizontal, 12)
-        .background(.fill.quaternary, in: .rect(cornerRadius: 12, style: .continuous))
+        .background(.theme.hoverFill, in: .rect(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -72,7 +73,7 @@ struct InspectorRow<Value: View>: View {
             Text(label)
             Spacer(minLength: 8)
             value
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.theme.secondaryText)
                 .multilineTextAlignment(.trailing)
                 .lineLimit(2)
         }
@@ -163,7 +164,7 @@ struct SlimDetails: View {
                 .font(.headline)
             Text("Started without background services that testing rarely needs, such as Siri, Spotlight indexing, iCloud and analytics. It starts sooner and uses less memory.")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Restart as Full Simulator") {
                 model.devices.restartWithAllServices(device.id)
@@ -273,7 +274,7 @@ struct ActionsCard: View {
             Spacer()
         }
         .padding(10)
-        .background(.fill.quaternary, in: .rect(cornerRadius: 12, style: .continuous))
+        .background(.theme.hoverFill, in: .rect(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -316,12 +317,12 @@ struct AgentPane: View {
                                 .textSelection(.enabled)
                         }
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.theme.secondaryText)
                     }
                     Spacer()
                     Toggle("MCP Server", isOn: Binding(get: { server.isEnabled }, set: { server.setEnabled($0) }))
                         .toggleStyle(.switch)
-                        .tint(Color.tetherAccent)
+                        .tint(ThemeStyle(.accent))
                         .labelsHidden()
                         .controlSize(.small)
                 }
@@ -336,18 +337,18 @@ struct AgentPane: View {
                     Text("Manual").tag(AgentSetup.Client.manual)
                 }
                 .pickerStyle(.segmented)
-                .tint(Color.tetherAccent)
+                .tint(ThemeStyle(.accent))
                 .labelsHidden()
                 Text(AgentSetup.snippet(for: client, executableURL: executableURL))
                     .font(.caption.monospaced())
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
-                    .background(.background.opacity(0.6), in: .rect(cornerRadius: 8))
+                    .background(.theme.windowBackground, in: .rect(cornerRadius: 8))
                 HStack {
                     Text(client == .manual ? "Add it to your client’s MCP settings." : "Run it in Terminal.")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.theme.secondaryText)
                     Spacer()
                     Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
                         NSPasteboard.general.clearContents()
@@ -363,12 +364,12 @@ struct AgentPane: View {
                 }
             }
             .padding(6)
-            .background(.fill.quaternary, in: .rect(cornerRadius: 12, style: .continuous))
+            .background(.theme.hoverFill, in: .rect(cornerRadius: 12, style: .continuous))
             HStack {
                 InspectorSectionLabel(title: "Activity")
                 Button("Clear") { model.activity.clear() }
                     .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.theme.secondaryText)
                     .font(.caption)
                     .padding(.top, 10)
                     .disabled(model.activity.entries.isEmpty)
@@ -376,7 +377,7 @@ struct AgentPane: View {
             if model.activity.entries.isEmpty {
                 Text(server.isEnabled ? "Calls from connected agents appear here." : "Turn on the MCP server to let agents connect.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.theme.secondaryText)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
                 Spacer()
@@ -415,18 +416,18 @@ struct ActivityRow: View {
                     Spacer(minLength: 6)
                     Text(timing)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.theme.secondaryText)
                         .monospacedDigit()
                         .lineLimit(1)
                 }
                 Text(activity.summary)
                     .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.theme.secondaryText)
                     .lineLimit(2)
                 if case .failed(let message) = activity.outcome {
                     Text(message)
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.theme.error)
                         .lineLimit(3)
                 }
             }
@@ -453,13 +454,13 @@ struct ActivityRow: View {
             ProgressView().controlSize(.mini)
                 .accessibilityLabel("Running")
         case .succeeded:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.theme.success)
                 .accessibilityLabel("Succeeded")
         case .failed:
-            Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.theme.error)
                 .accessibilityLabel("Failed")
         case .denied:
-            Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+            Image(systemName: "hand.raised.fill").foregroundStyle(.theme.warning)
                 .accessibilityLabel("Denied")
         }
     }

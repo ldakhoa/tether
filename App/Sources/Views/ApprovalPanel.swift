@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import TetherCore
+import TetherTheme
 
 /// Shows the approval at the front of the queue in its own floating panel, so it appears even
 /// when the main window is closed.
@@ -29,12 +30,19 @@ final class ApprovalPanelController: NSObject, NSWindowDelegate {
             panel.setContentSize(view.fittingSize)
         }
         if !panel.isVisible { panel.center() }
-        NSApp.activate()
-        panel.makeKeyAndOrderFront(nil)
+        // The demo and scripted runs must never take focus from what the person is doing.
+        if LaunchOptions.current.usesDemo {
+            panel.orderFront(nil)
+        } else {
+            NSApp.activate()
+            panel.makeKeyAndOrderFront(nil)
+        }
     }
 
     private func makePanel() -> NSPanel {
-        let hosting = NSHostingController(rootView: ApprovalView(center: center, deviceName: deviceName))
+        let view = ApprovalView(center: center, deviceName: deviceName)
+        let root = AppDelegate.themes.map { AnyView(view.tetherTheme($0, tintsControls: false)) } ?? AnyView(view)
+        let hosting = NSHostingController(rootView: root)
         hosting.sizingOptions = []
         let panel = NSPanel(contentViewController: hosting)
         panel.styleMask = [.titled, .closable]
@@ -66,7 +74,7 @@ struct ApprovalView: View {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: "hand.raised.fill")
                         .font(.system(size: 26))
-                        .foregroundStyle(.tint)
+                        .foregroundStyle(.theme.accent)
                         .frame(width: 34)
                     VStack(alignment: .leading, spacing: 6) {
                         Text(request.title)
@@ -74,12 +82,12 @@ struct ApprovalView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         if let detail = request.detail {
                             Text(detail)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.theme.secondaryText)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         requester(request)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.theme.secondaryText)
                             .padding(.top, 2)
                     }
                 }
@@ -87,14 +95,14 @@ struct ApprovalView: View {
                     if center.pendingCount > 1 {
                         Text("\(center.pendingCount - 1) more waiting")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.theme.secondaryText)
                     }
                     Spacer()
                     Button("Deny", role: .cancel) { center.resolveCurrent(with: .deny) }
                         .keyboardShortcut(.cancelAction)
                     Button("Allow for This Session") { center.resolveCurrent(with: .allowForSession) }
                     Button("Allow Once") { center.resolveCurrent(with: .allowOnce) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.themeProminent)
                 }
                 .controlSize(.large)
             }

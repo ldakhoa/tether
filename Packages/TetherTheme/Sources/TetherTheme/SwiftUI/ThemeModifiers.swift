@@ -48,7 +48,9 @@ private struct ThemeRoot<Content: View>: View {
             .tint(tintsControls && !theme.isSystem ? theme.color(.accent) : nil)
             .containerBackground(for: .window) {
                 if theme.isSystem {
-                    Color.clear
+                    // The window's own background: a clear container background removes it, and
+                    // split-view detail columns then draw white.
+                    Color(nsColor: .windowBackgroundColor)
                 } else {
                     theme.color(.windowBackground)
                 }
