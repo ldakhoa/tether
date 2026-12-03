@@ -13,9 +13,11 @@ let project = Project(
         .package(path: "Packages/TetherAgent"),
         .package(path: "Packages/TetherCore"),
         .package(path: "Packages/TetherInspector"),
+        .package(path: "Packages/TetherLookin"),
         .package(path: "Packages/TetherPhysical"),
         .package(path: "Packages/TetherRecording"),
         .package(path: "Packages/TetherSimulator"),
+        .package(path: "Packages/TetherTheme"),
     ],
     settings: .settings(
         base: [
@@ -83,9 +85,11 @@ let project = Project(
                 .package(product: "TetherInspector"),
                 // The demo's Build & Run.
                 .package(product: "TetherInspectorTesting"),
+                .package(product: "TetherLookin"),
                 .package(product: "TetherPhysical"),
                 .package(product: "TetherRecording"),
                 .package(product: "TetherSimulator"),
+                .package(product: "TetherTheme"),
             ],
             settings: .settings(
                 base: [
