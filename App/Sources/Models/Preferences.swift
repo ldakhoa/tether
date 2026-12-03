@@ -25,6 +25,11 @@ enum Preferences {
     static let keyboardCapturePolicy = "KeyboardCapturePolicy"
     /// Bool, default false: shut down running simulators when Tether quits.
     static let stopSimulatorsOnQuit = "StopSimulatorsOnQuit"
+    /// Bool, default false: serve the devices to paired iPhones and iPads (Settings ▸ Remote).
+    /// Not registered: `RemoteModel` reads it only in the live app, so a missing value means off.
+    static let remoteControlEnabled = "RemoteControlEnabled"
+    /// Bool, default false: show Tether's item in the menu bar (Settings ▸ General).
+    static let showInMenuBar = "ShowInMenuBar"
 
     static var defaultScreenshotFolder: URL { .desktopDirectory }
     static var defaultRecordingFolder: URL { URL.moviesDirectory.appending(path: "Tether", directoryHint: .isDirectory) }
