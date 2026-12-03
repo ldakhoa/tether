@@ -65,7 +65,6 @@ private struct AppsContent: View {
             Divider()
             bottomBar
         }
-        .tint(.orange)
         .task { await model.refresh() }
         .fileImporter(isPresented: $isChoosingInstallFile, allowedContentTypes: Self.installTypes) { result in
             if case .success(let url) = result {

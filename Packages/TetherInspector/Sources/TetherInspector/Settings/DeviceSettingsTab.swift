@@ -69,7 +69,6 @@ private struct DeviceSettingsContent: View {
             }
             .padding(10)
         }
-        .tint(.orange)
         .task { await model.refresh() }
         .fileImporter(isPresented: $isChoosingGPX, allowedContentTypes: [Self.gpxType]) { result in
             if case .success(let url) = result {

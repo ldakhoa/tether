@@ -39,7 +39,6 @@ private struct NetworkContent: View {
                 NetworkRequestList(model: model)
             }
         }
-        .tint(.orange)
         .task { await model.run() }
     }
 }

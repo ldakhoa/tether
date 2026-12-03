@@ -61,7 +61,6 @@ private struct ReportsContent: View {
                 ReportList(model: model)
             }
         }
-        .tint(.orange)
         .task { await model.refresh() }
     }
 
