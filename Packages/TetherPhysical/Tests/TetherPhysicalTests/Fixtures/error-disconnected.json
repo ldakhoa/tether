@@ -1,0 +1,28 @@
+{
+  "error": {
+    "code": 4000,
+    "domain": "com.apple.dt.CoreDeviceError",
+    "userInfo": {
+      "NSLocalizedDescription": {
+        "string": "The device disconnected."
+      },
+      "NSUnderlyingError": {
+        "error": {
+          "code": -1,
+          "domain": "Example",
+          "userInfo": {
+            "NSLocalizedDescription": {
+              "string": "Connection reset."
+            }
+          }
+        }
+      }
+    }
+  },
+  "info": {
+    "commandType": "devicectl.device.info.displays",
+    "jsonVersion": 5,
+    "outcome": "failed",
+    "version": "651.32"
+  }
+}

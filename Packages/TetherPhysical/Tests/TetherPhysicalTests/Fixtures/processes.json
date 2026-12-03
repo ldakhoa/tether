@@ -1,0 +1,33 @@
+{
+  "info": {
+    "arguments": [
+      "devicectl"
+    ],
+    "commandType": "devicectl.device.info.apps",
+    "environment": {},
+    "jsonVersion": 5,
+    "outcome": "success",
+    "version": "651.32"
+  },
+  "result": {
+    "deviceIdentifier": "00000000-0000-0000-0000-00000000A001",
+    "runningProcesses": [
+      {
+        "executable": "file:///sbin/launchd",
+        "processIdentifier": 1
+      },
+      {
+        "executable": "file:///Applications/Preferences.app/Preferences",
+        "processIdentifier": 401
+      },
+      {
+        "executable": "file:///var/containers/Bundle/Application/33333333-3333-3333-3333-333333333333/DevApp.app/DevApp",
+        "processIdentifier": 502
+      },
+      {
+        "executable": "file:///private/var/containers/Bundle/Application/22222222-2222-2222-2222-222222222222/StoreApp.app/StoreApp",
+        "processIdentifier": 603
+      }
+    ]
+  }
+}

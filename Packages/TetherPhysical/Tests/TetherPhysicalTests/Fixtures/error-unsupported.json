@@ -1,0 +1,31 @@
+{
+  "error": {
+    "code": 1001,
+    "domain": "com.apple.dt.CoreDeviceError",
+    "userInfo": {
+      "CapabilityFeatureIdentifier": {
+        "string": "com.apple.coredevice.feature.getlockstate"
+      },
+      "CapabilityName": {
+        "string": "Get Lock State"
+      },
+      "DeviceIdentifier": {
+        "string": "00000000-0000-0000-0000-00000000B001"
+      },
+      "NSLocalizedDescription": {
+        "string": "The capability \u201cGet Lock State\u201d is not supported by this device."
+      }
+    }
+  },
+  "errorSignature": "(com.apple.dt.CoreDeviceError 1001)",
+  "info": {
+    "arguments": [
+      "devicectl"
+    ],
+    "commandType": "devicectl.device.info.lockState",
+    "environment": {},
+    "jsonVersion": 5,
+    "outcome": "failed",
+    "version": "651.32"
+  }
+}

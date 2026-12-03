@@ -1,0 +1,93 @@
+{
+  "info": {
+    "arguments": [
+      "devicectl"
+    ],
+    "commandType": "devicectl.device.info.apps",
+    "environment": {},
+    "jsonVersion": 5,
+    "outcome": "success",
+    "version": "651.32"
+  },
+  "result": {
+    "apps": [
+      {
+        "appClip": false,
+        "builtByDeveloper": false,
+        "bundleIdentifier": "com.apple.Preferences",
+        "bundleVersion": "1",
+        "containerAccessible": false,
+        "defaultApp": true,
+        "hidden": false,
+        "internalApp": false,
+        "name": "Settings",
+        "removable": false,
+        "url": "file:///Applications/Preferences.app/",
+        "version": "1.0"
+      },
+      {
+        "appClip": false,
+        "builtByDeveloper": false,
+        "bundleIdentifier": "com.apple.stocks",
+        "bundleVersion": "1",
+        "containerAccessible": false,
+        "defaultApp": true,
+        "hidden": false,
+        "internalApp": false,
+        "name": "Stocks",
+        "removable": true,
+        "url": "file:///private/var/containers/Bundle/Application/11111111-1111-1111-1111-111111111111/Stocks.app/",
+        "version": "1.0"
+      },
+      {
+        "appClip": false,
+        "builtByDeveloper": false,
+        "bundleIdentifier": "com.example.store-app",
+        "bundleVersion": "1",
+        "containerAccessible": false,
+        "defaultApp": false,
+        "hidden": false,
+        "internalApp": false,
+        "name": "Store App",
+        "removable": true,
+        "url": "file:///private/var/containers/Bundle/Application/22222222-2222-2222-2222-222222222222/StoreApp.app/",
+        "version": "1.0"
+      },
+      {
+        "appClip": false,
+        "builtByDeveloper": true,
+        "bundleIdentifier": "com.example.dev-app",
+        "bundleVersion": "1",
+        "containerAccessible": true,
+        "defaultApp": false,
+        "hidden": false,
+        "internalApp": false,
+        "name": "Dev App",
+        "removable": true,
+        "url": "file:///private/var/containers/Bundle/Application/33333333-3333-3333-3333-333333333333/DevApp.app/",
+        "version": "1.0"
+      },
+      {
+        "appClip": false,
+        "builtByDeveloper": false,
+        "bundleIdentifier": "com.apple.hidden-service",
+        "bundleVersion": "1",
+        "containerAccessible": false,
+        "defaultApp": false,
+        "hidden": true,
+        "internalApp": false,
+        "name": "Hidden",
+        "removable": false,
+        "url": "file:///Applications/Hidden.app/",
+        "version": "1.0"
+      }
+    ],
+    "defaultAppsIncluded": true,
+    "deviceIdentifier": "00000000-0000-0000-0000-00000000A001",
+    "hiddenAppsIncluded": true,
+    "internalAppsIncluded": false,
+    "matchingBundleIdentifier": null,
+    "matchingName": null,
+    "removableAppsIncluded": true
+  }
+}

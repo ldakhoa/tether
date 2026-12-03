@@ -1,0 +1,364 @@
+import CoreGraphics
+import CoreVideo
+import Foundation
+import TetherCore
+import Testing
+
+@testable import TetherPhysical
+
+@Suite("Devices")
+struct DeviceMappingTests {
+    private func devices() throws -> [DCDevice] {
+        try Fixture.result("list-devices", as: DeviceListResult.self).devices
+    }
+
+    private func device(_ id: String) throws -> DCDevice {
+        try #require(devices().first { $0.identifier == id })
+    }
+
+    @Test func phoneOnWiFiIsUsable() throws {
+        let record = try #require(PhysicalMapping.record(for: device(Fixture.phoneID)))
+        let descriptor = record.descriptor
+        #expect(descriptor.id == DeviceID(Fixture.phoneID))
+        #expect(descriptor.name == "Test iPhone")
+        #expect(descriptor.kind == .physical)
+        #expect(descriptor.platform == .iOS)
+        #expect(descriptor.osVersion == "27.2.1")
+        #expect(descriptor.modelName == "iPhone 18 Pro Max")
+        #expect(descriptor.modelIdentifier == "iPhone19,7")
+        #expect(descriptor.state == .booted)
+        #expect(descriptor.unavailabilityReason == nil)
+        #expect(descriptor.connection == .wifi)
+        #expect(descriptor.backendID == "physical")
+        #expect(record.udid == "00000000-000000000000A001")
+        #expect(record.isSimulator == false)
+        #expect(record.transportType == "localNetwork")
+    }
+
+    @Test func unreachableWatchSaysWhatToDo() throws {
+        let record = try #require(PhysicalMapping.record(for: device(Fixture.watchID)))
+        #expect(record.descriptor.platform == .watchOS)
+        #expect(record.descriptor.state == .unavailable)
+        #expect(record.descriptor.unavailabilityReason?.contains("paired iPhone") == true)
+        #expect(record.descriptor.connection == nil)
+    }
+
+    @Test func disconnectedIPad() throws {
+        let record = try #require(PhysicalMapping.record(for: device(Fixture.iPadID)))
+        #expect(record.descriptor.platform == .iPadOS)
+        #expect(record.descriptor.state == .unavailable)
+        #expect(record.descriptor.unavailabilityReason?.hasPrefix("Not connected") == true)
+    }
+
+    @Test func simulatorsOnlyWhenAsked() throws {
+        let simulator = try device(Fixture.simulatorID)
+        #expect(PhysicalMapping.record(for: simulator) == nil)
+        let record = try #require(PhysicalMapping.record(for: simulator, includeSimulators: true))
+        #expect(record.isSimulator)
+        #expect(record.descriptor.kind == .simulator)
+        #expect(record.descriptor.connection == nil)
+        #expect(record.descriptor.state == .booted)
+        #expect(record.udid == Fixture.simulatorID)
+    }
+
+    @Test func lockedSinceRestartIsUnavailable() throws {
+        let lock = LockStateResult(passcodeRequired: true, unlockedSinceBoot: false)
+        let record = try #require(PhysicalMapping.record(for: device(Fixture.phoneID), lockState: lock))
+        #expect(record.descriptor.state == .unavailable)
+        #expect(record.descriptor.unavailabilityReason?.contains("unlock it once") == true)
+        // Locked now but unlocked once since restart is fine: CoreDevice can still reach it.
+        let unlockedOnce = LockStateResult(passcodeRequired: true, unlockedSinceBoot: true)
+        #expect(PhysicalMapping.record(for: try device(Fixture.phoneID), lockState: unlockedOnce)?.descriptor.state == .booted)
+    }
+
+    @Test func developerModeOff() throws {
+        var phone = try device(Fixture.phoneID)
+        phone.properties?.state?.developerModeStatus = .object(["disabled": .object([:])])
+        let record = try #require(PhysicalMapping.record(for: phone))
+        #expect(record.descriptor.state == .unavailable)
+        #expect(record.descriptor.unavailabilityReason?.contains("Developer Mode") == true)
+    }
+
+    @Test func notPaired() throws {
+        var phone = try device(Fixture.phoneID)
+        phone.properties?.connection?.pairingState = "unpaired"
+        #expect(PhysicalMapping.record(for: phone)?.descriptor.unavailabilityReason?.contains("Trust") == true)
+    }
+
+    @Test func legacyFieldsAreAFallback() throws {
+        var phone = try device(Fixture.phoneID)
+        phone.properties = nil
+        let record = try #require(PhysicalMapping.record(for: phone))
+        #expect(record.descriptor.name == "Test iPhone")
+        #expect(record.descriptor.osVersion == "27.2.1")
+        #expect(record.descriptor.connection == .wifi)
+        #expect(record.descriptor.state == .booted)
+    }
+
+    @Test(arguments: [
+        ("iPhone", "iOS", DevicePlatform.iOS),
+        ("iPad", "iOS", .iPadOS),
+        ("appleWatch", "watchOS", .watchOS),
+        ("appleTV", "tvOS", .tvOS),
+        ("realityDevice", "xrOS", .visionOS),
+    ])
+    func platforms(deviceType: String, platform: String, expected: DevicePlatform) {
+        #expect(PhysicalMapping.platform(deviceType: deviceType, platform: platform) == expected)
+    }
+
+    @Test func macsAreLeftOut() {
+        #expect(PhysicalMapping.platform(deviceType: "mac", platform: "macOS") == nil)
+    }
+
+    @Test func connections() {
+        #expect(PhysicalMapping.connectionKind("wired") == .usb)
+        #expect(PhysicalMapping.connectionKind("localNetwork") == .wifi)
+        #expect(PhysicalMapping.connectionKind("sameMachine") == nil)
+        #expect(PhysicalMapping.connectionKind(nil) == nil)
+    }
+
+    @Test func simulatorCapabilities() throws {
+        let capabilities = PhysicalMapping.capabilities(features: try device(Fixture.simulatorID).featureIdentifiers)
+        #expect(capabilities.contains(.display))
+        #expect(capabilities.contains(.apps))
+        #expect(capabilities.contains(.openURL))
+        #expect(capabilities.contains(.rotation))
+        #expect(capabilities.contains(.settings))
+        #expect(capabilities.contains(.location))
+        // The simulator reports no file transfer, so no app data or crash reports.
+        #expect(!capabilities.contains(.appData))
+        #expect(!capabilities.contains(.diagnosticReports))
+        // Input comes from the driver, never from devicectl features.
+        #expect(!capabilities.contains(.touch))
+    }
+
+    @Test func phoneCapabilitiesBeforeTunnel() throws {
+        // A phone on Wi-Fi lists only connection features until CoreDevice opens a tunnel.
+        #expect(PhysicalMapping.capabilities(features: try device(Fixture.phoneID).featureIdentifiers).isEmpty)
+    }
+
+    @Test func fileFeaturesGiveAppDataAndReports() {
+        let features: Set<String> = ["com.apple.coredevice.feature.transferFiles", "com.apple.coredevice.feature.listFiles"]
+        let capabilities = PhysicalMapping.capabilities(features: features)
+        #expect(capabilities.contains(.appData))
+        #expect(capabilities.contains(.diagnosticReports))
+    }
+}
+
+@Suite("Display and orientation")
+struct DisplayMappingTests {
+    @Test func displayInfo() throws {
+        let info = try #require(PhysicalMapping.displayInfo(try Fixture.result("displays", as: DisplaysResult.self)))
+        #expect(info.pixelSize == CGSize(width: 1320, height: 2868))
+        #expect(info.scale == 3)
+        #expect(info.colorSpaceName == CGColorSpace.displayP3 as String)
+    }
+
+    @Test func landscapeNativeSizeIsMadePortrait() {
+        let result = DisplaysResult(displays: [.init(primary: true, nativeSize: [2868, 1320], pointScale: 3)])
+        #expect(PhysicalMapping.displayInfo(result)?.pixelSize == CGSize(width: 1320, height: 2868))
+    }
+
+    @Test func noDisplay() {
+        #expect(PhysicalMapping.displayInfo(DisplaysResult(displays: [])) == nil)
+        #expect(PhysicalMapping.displayInfo(DisplaysResult(displays: [.init(nativeSize: [0, 0])])) == nil)
+    }
+
+    @Test func orientationFromFixture() throws {
+        let result = try Fixture.result("orientation", as: OrientationResult.self)
+        #expect(PhysicalMapping.orientation(from: result) == .portrait)
+    }
+
+    @Test func faceUpKeepsTheUprightOrientation() {
+        let result = OrientationResult(deviceOrientation: "faceUp", deviceOrientationNonFlat: "landscapeLeft")
+        #expect(PhysicalMapping.orientation(from: result) == .landscapeLeft)
+        #expect(PhysicalMapping.orientation("faceDown") == nil)
+    }
+
+    @Test(arguments: DeviceOrientation.allCases)
+    func orientationNamesRoundTrip(orientation: DeviceOrientation) {
+        #expect(PhysicalMapping.orientation(PhysicalMapping.devicectlName(orientation)) == orientation)
+    }
+
+    @Test func displayRotationNames() {
+        #expect(PhysicalMapping.orientation("rot0") == .portrait)
+        #expect(PhysicalMapping.orientation("rot90") == .landscapeLeft)
+        #expect(PhysicalMapping.orientation("rot180") == .portraitUpsideDown)
+        #expect(PhysicalMapping.orientation("rot270") == .landscapeRight)
+    }
+
+    @Test func captureColorSpaces() {
+        #expect(ScreenCaptureDisplay.colorSpaceName(primaries: kCVImageBufferColorPrimaries_P3_D65 as String) == CGColorSpace.displayP3 as String)
+        #expect(ScreenCaptureDisplay.colorSpaceName(primaries: kCVImageBufferColorPrimaries_ITU_R_2020 as String) == CGColorSpace.itur_2020 as String)
+        #expect(ScreenCaptureDisplay.colorSpaceName(primaries: kCVImageBufferColorPrimaries_ITU_R_709_2 as String) == CGColorSpace.sRGB as String)
+    }
+
+    @Test func captureSourceMatchesUDIDForms() {
+        #expect(ScreenCaptureSources.matches(uniqueID: "00000000000000000000A001", udid: "00000000-000000000000A001"))
+        #expect(ScreenCaptureSources.matches(uniqueID: "abcdef", udid: "ABC-DEF"))
+        #expect(!ScreenCaptureSources.matches(uniqueID: "abcdef", udid: "abcdeg"))
+    }
+}
+
+@Suite("Apps")
+struct AppMappingTests {
+    private func apps() throws -> [DCApp] { try Fixture.result("apps", as: AppsResult.self).apps }
+
+    @Test func flags() throws {
+        let apps = try apps()
+        let byID = Dictionary(uniqueKeysWithValues: apps.map { ($0.bundleIdentifier, PhysicalMapping.appInfo($0)) })
+        let settings = try #require(byID["com.apple.Preferences"])
+        #expect(settings.name == "Settings")
+        #expect(settings.isSystemApp)
+        #expect(settings.isRemovable == false)
+        #expect(settings.isDeveloperApp == false)
+
+        // A removable Apple app is still a system app: it ships with the OS.
+        let stocks = try #require(byID["com.apple.stocks"])
+        #expect(stocks.isSystemApp)
+        #expect(stocks.isRemovable == true)
+
+        let store = try #require(byID["com.example.store-app"])
+        #expect(!store.isSystemApp)
+        #expect(store.isDeveloperApp == false)
+
+        let developer = try #require(byID["com.example.dev-app"])
+        #expect(!developer.isSystemApp)
+        #expect(developer.isDeveloperApp == true)
+        #expect(developer.version == "1.0")
+    }
+
+    @Test func runningAppsMatchExecutablesToBundles() throws {
+        let processes = try Fixture.result("processes", as: ProcessesResult.self)
+        let running = PhysicalMapping.runningApps(processes, apps: try apps())
+        #expect(running["com.apple.Preferences"] == 401)
+        // /var and /private/var are the same place.
+        #expect(running["com.example.dev-app"] == 502)
+        #expect(running["com.example.store-app"] == 603)
+        #expect(running["com.apple.stocks"] == nil)
+        #expect(running.count == 3)
+    }
+
+    @Test func extensionsAreNotTheirApp() {
+        let app = DCApp(bundleIdentifier: "com.example.app", url: "file:///var/containers/Bundle/Application/X/App.app/")
+        let processes = ProcessesResult(runningProcesses: [
+            .init(processIdentifier: 7, executable: "file:///var/containers/Bundle/Application/X/App.app/PlugIns/Widget.appex/Widget")
+        ])
+        #expect(PhysicalMapping.runningApps(processes, apps: [app]).isEmpty)
+    }
+
+    @Test func foregroundCandidatesPreferRunningApps() throws {
+        let running = PhysicalMapping.runningApps(try Fixture.result("processes", as: ProcessesResult.self), apps: try apps())
+        let infos = try apps().map { PhysicalMapping.appInfo($0, runningPIDs: running) }
+        #expect(Set(PhysicalDeviceSession.foregroundCandidates(infos)) == ["com.apple.Preferences", "com.example.dev-app", "com.example.store-app"])
+        // Simulators report no executables: every app is a candidate.
+        let notRunning = try apps().map { PhysicalMapping.appInfo($0) }
+        #expect(PhysicalDeviceSession.foregroundCandidates(notRunning).count == notRunning.count)
+        let springboard = AppInfo(bundleID: "com.apple.springboard", name: "SpringBoard", isSystemApp: true)
+        #expect(!PhysicalDeviceSession.foregroundCandidates([springboard]).contains("com.apple.springboard"))
+    }
+}
+
+@Suite("Settings")
+struct SettingsMappingTests {
+    @Test func phoneAppearance() throws {
+        let state = PhysicalMapping.settings(from: try Fixture.result("appearance", as: AppearanceResult.self))
+        #expect(state.appearance == .light)
+        #expect(state.contentSize == .large)
+        #expect(state.increaseContrast == false)
+        #expect(state.reduceMotion == false)
+        #expect(state.reduceTransparency == false)
+        #expect(state.showBorders == false)
+        #expect(state.colorFilter == ColorFilter.none)
+        #expect(state.liquidGlass == 0.5)
+        // devicectl cannot read these: they stay unknown.
+        #expect(state.voiceOver == nil)
+        #expect(state.volume == nil)
+        #expect(state.audioOutput == nil)
+        #expect(state.audioInput == nil)
+        #expect(state.simulatedLocation == nil)
+    }
+
+    @Test func simulatorHasNoLiquidGlassValue() throws {
+        let state = PhysicalMapping.settings(from: try Fixture.result("appearance-simulator", as: AppearanceResult.self))
+        #expect(state.liquidGlass == nil)
+        #expect(state.appearance == .light)
+    }
+
+    @Test func colorFilters() {
+        #expect(PhysicalMapping.colorFilter(.init(enabled: false)) == ColorFilter.none)
+        #expect(PhysicalMapping.colorFilter(.init(enabled: true, type: "grayscale")) == .grayscale)
+        #expect(PhysicalMapping.colorFilter(.init(enabled: true)) == nil)
+        #expect(PhysicalMapping.colorFilter(.init()) == nil)
+    }
+
+    @Test(arguments: [
+        ("Large", ContentSize.large),
+        ("Extra Small", .extraSmall),
+        ("Extra Extra Extra Large", .extraExtraExtraLarge),
+        ("Accessibility Medium", .accessibilityMedium),
+        ("accessibility-extra-large", .accessibilityExtraLarge),
+    ])
+    func contentSizes(name: String, expected: ContentSize) {
+        #expect(PhysicalMapping.contentSize(name) == expected)
+    }
+
+    @Test func unknownContentSize() {
+        #expect(PhysicalMapping.contentSize("Enormous") == nil)
+    }
+
+    @Test func appearanceArguments() {
+        #expect(PhysicalMapping.appearanceArguments(.appearance(.dark)) == ["--mode", "dark"])
+        #expect(PhysicalMapping.appearanceArguments(.contentSize(.large)) == ["--text-size", "large"])
+        #expect(
+            PhysicalMapping.appearanceArguments(.contentSize(.accessibilityLarge))
+                == ["--larger-accessibility-sizes", "on", "--text-size", "accessibility-large"]
+        )
+        #expect(PhysicalMapping.appearanceArguments(.increaseContrast(true)) == ["--increase-contrast", "on"])
+        #expect(PhysicalMapping.appearanceArguments(.reduceMotion(false)) == ["--reduce-motion", "off"])
+        #expect(PhysicalMapping.appearanceArguments(.reduceTransparency(true)) == ["--reduce-transparency", "on"])
+        #expect(PhysicalMapping.appearanceArguments(.showBorders(true)) == ["--show-borders", "on"])
+        #expect(PhysicalMapping.appearanceArguments(.liquidGlass(1.5)) == ["--liquid-glass-opacity", "1.0"])
+        #expect(PhysicalMapping.appearanceArguments(.colorFilter(.none)) == ["--color-filter", "off"])
+        #expect(
+            PhysicalMapping.appearanceArguments(.colorFilter(.tritanopia))
+                == ["--color-filter", "on", "--color-filter-type", "tritanopia"]
+        )
+        #expect(PhysicalMapping.appearanceArguments(.voiceOver(true)).isEmpty)
+        #expect(PhysicalMapping.appearanceArguments(.volume(0.5)).isEmpty)
+    }
+}
+
+@Suite("Crash reports")
+struct ReportMappingTests {
+    @Test func reportsFromListing() throws {
+        let reports = PhysicalMapping.diagnosticReports(try Fixture.result("crash-logs", as: FilesResult.self))
+        // The directory and notes.txt are left out; newest first.
+        #expect(reports.map(\.name) == [
+            "JetsamEvent-2026-11-21-080000.ips",
+            "StoreApp-2026-11-20-101500.ips",
+            "DevApp-2026-11-05-233749.ips",
+            "ExcResource_Example-2026-11-01-120000.ips",
+        ])
+        #expect(reports.map(\.kind) == [.diagnostic, .hang, .crash, .diagnostic])
+        #expect(reports.map(\.processName) == ["JetsamEvent", "StoreApp", "DevApp", "ExcResource_Example"])
+        #expect(reports[2].id == "DevApp-2026-11-05-233749.ips")
+        #expect(reports[2].date == Date(timeIntervalSince1970: 1_793_893_069))
+    }
+
+    @Test func kinds() {
+        #expect(PhysicalMapping.reportKind(bugType: "309", name: "A.ips") == .crash)
+        #expect(PhysicalMapping.reportKind(bugType: "109", name: "A.ips") == .crash)
+        #expect(PhysicalMapping.reportKind(bugType: "288", name: "A.ips") == .hang)
+        #expect(PhysicalMapping.reportKind(bugType: "298", name: "JetsamEvent.ips") == .diagnostic)
+        #expect(PhysicalMapping.reportKind(bugType: "309", name: "A-2026-01-01-000000.hang.ips") == .hang)
+        #expect(PhysicalMapping.reportKind(bugType: nil, name: "A.crash") == .crash)
+        #expect(PhysicalMapping.reportKind(bugType: nil, name: "A.ips") == .diagnostic)
+    }
+
+    @Test func processNames() {
+        #expect(PhysicalMapping.processName(fromReportName: "My App-2026-12-03-101500.ips") == "My App")
+        #expect(PhysicalMapping.processName(fromReportName: "stacks+com.example-2026-12-03-101500.ips") == "stacks+com.example")
+        #expect(PhysicalMapping.processName(fromReportName: "Plain.ips") == "Plain")
+    }
+}

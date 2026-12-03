@@ -1,0 +1,55 @@
+{
+  "info": {
+    "arguments": [
+      "devicectl"
+    ],
+    "commandType": "devicectl.device.info.displays",
+    "environment": {},
+    "jsonVersion": 5,
+    "outcome": "success",
+    "version": "651.32"
+  },
+  "result": {
+    "backlightState": "inactiveOn",
+    "displays": [
+      {
+        "backlightState": "inactiveOn",
+        "bounds": [
+          [
+            0,
+            0
+          ],
+          [
+            1320,
+            2868
+          ]
+        ],
+        "chromeIdentifier": "com.apple.dt.devicekit.chrome.phone12",
+        "currentOrientation": "rot0",
+        "displayId": 1,
+        "framebufferMaskIdentifier": "00000000-0000-0000-0000-000000000000",
+        "name": "LCD",
+        "nativeOrientation": "rot0",
+        "nativeSize": [
+          1320,
+          2868
+        ],
+        "physicalSize": [
+          2.86956524848938,
+          6.234782695770264
+        ],
+        "pointScale": 3,
+        "primary": true,
+        "type": {
+          "integrated": {}
+        },
+        "uniqueId": "000-000-000"
+      }
+    ],
+    "orientation": {
+      "currentDeviceNonFlatOrientation": "portrait",
+      "currentDeviceOrientation": "portrait",
+      "currentDeviceOrientationLocked": false
+    }
+  }
+}

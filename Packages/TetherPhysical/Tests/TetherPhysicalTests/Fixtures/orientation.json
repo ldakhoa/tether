@@ -1,0 +1,18 @@
+{
+  "info": {
+    "arguments": [
+      "devicectl"
+    ],
+    "commandType": "devicectl.device.orientation.get",
+    "environment": {},
+    "jsonVersion": 5,
+    "outcome": "success",
+    "version": "651.32"
+  },
+  "result": {
+    "deviceIdentifier": "00000000-0000-0000-0000-00000000A001",
+    "deviceIsOrientationLocked": false,
+    "deviceOrientation": "portrait",
+    "deviceOrientationNonFlat": "portrait"
+  }
+}

@@ -1,0 +1,144 @@
+{
+  "info": {
+    "arguments": [
+      "devicectl"
+    ],
+    "commandType": "devicectl.device.info.apps",
+    "environment": {},
+    "jsonVersion": 5,
+    "outcome": "success",
+    "version": "651.32"
+  },
+  "result": {
+    "deviceIdentifier": "00000000-0000-0000-0000-00000000A001",
+    "domain": "systemCrashLogs",
+    "files": [
+      {
+        "metadata": {
+          "extendedAttributes": {
+            "LogType": "309",
+            "bug_type": "309"
+          },
+          "lastModDate": "2026-11-05T15:37:49.000Z",
+          "ownerGid": 250,
+          "ownerUid": 0,
+          "permissions": 432,
+          "size": 1000
+        },
+        "name": "DevApp-2026-11-05-233749.ips",
+        "relativePath": "DevApp-2026-11-05-233749.ips",
+        "resources": {
+          "isDirectory": false,
+          "isHidden": false,
+          "isReadable": true,
+          "isSymbolicLink": false,
+          "isWritable": true
+        }
+      },
+      {
+        "metadata": {
+          "extendedAttributes": {
+            "LogType": "288",
+            "bug_type": "288"
+          },
+          "lastModDate": "2026-11-20T10:15:00.000Z",
+          "ownerGid": 250,
+          "ownerUid": 0,
+          "permissions": 432,
+          "size": 1000
+        },
+        "name": "StoreApp-2026-11-20-101500.ips",
+        "relativePath": "StoreApp-2026-11-20-101500.ips",
+        "resources": {
+          "isDirectory": false,
+          "isHidden": false,
+          "isReadable": true,
+          "isSymbolicLink": false,
+          "isWritable": true
+        }
+      },
+      {
+        "metadata": {
+          "extendedAttributes": {
+            "LogType": "298",
+            "bug_type": "298"
+          },
+          "lastModDate": "2026-11-21T08:00:00.000Z",
+          "ownerGid": 250,
+          "ownerUid": 0,
+          "permissions": 432,
+          "size": 1000
+        },
+        "name": "JetsamEvent-2026-11-21-080000.ips",
+        "relativePath": "JetsamEvent-2026-11-21-080000.ips",
+        "resources": {
+          "isDirectory": false,
+          "isHidden": false,
+          "isReadable": true,
+          "isSymbolicLink": false,
+          "isWritable": true
+        }
+      },
+      {
+        "metadata": {
+          "extendedAttributes": {
+            "LogType": "202",
+            "bug_type": "202"
+          },
+          "lastModDate": "2026-11-01T12:00:00.000Z",
+          "ownerGid": 250,
+          "ownerUid": 0,
+          "permissions": 432,
+          "size": 1000
+        },
+        "name": "ExcResource_Example-2026-11-01-120000.ips",
+        "relativePath": "ExcResource_Example-2026-11-01-120000.ips",
+        "resources": {
+          "isDirectory": false,
+          "isHidden": false,
+          "isReadable": true,
+          "isSymbolicLink": false,
+          "isWritable": true
+        }
+      },
+      {
+        "metadata": {
+          "extendedAttributes": {},
+          "lastModDate": "2026-10-01T00:00:00.000Z",
+          "ownerGid": 250,
+          "ownerUid": 0,
+          "permissions": 432,
+          "size": 1000
+        },
+        "name": "Retired",
+        "relativePath": "Retired",
+        "resources": {
+          "isDirectory": true,
+          "isHidden": false,
+          "isReadable": true,
+          "isSymbolicLink": false,
+          "isWritable": true
+        }
+      },
+      {
+        "metadata": {
+          "extendedAttributes": {},
+          "lastModDate": "2026-10-02T00:00:00.000Z",
+          "ownerGid": 250,
+          "ownerUid": 0,
+          "permissions": 432,
+          "size": 1000
+        },
+        "name": "notes.txt",
+        "relativePath": "notes.txt",
+        "resources": {
+          "isDirectory": false,
+          "isHidden": false,
+          "isReadable": true,
+          "isSymbolicLink": false,
+          "isWritable": true
+        }
+      }
+    ]
+  }
+}
