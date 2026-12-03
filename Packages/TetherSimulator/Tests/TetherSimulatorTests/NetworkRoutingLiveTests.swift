@@ -16,10 +16,13 @@ final class LoggingServer: @unchecked Sendable {
     /// Every request line so far, e.g. "GET http://example.com/a HTTP/1.1".
     var lines: [String] { recorded.withLock { $0 } }
 
-    /// Starts listening on a free loopback port and returns it.
-    func start() async throws -> Int {
+    /// Starts listening on loopback, on a free port or on `port` (to come back where a stopped
+    /// server was), and returns the port. Requests recorded before stay recorded.
+    func start(port: Int? = nil) async throws -> Int {
         let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        parameters.allowLocalEndpointReuse = true
+        let endpointPort = port.flatMap { NWEndpoint.Port(rawValue: UInt16($0)) } ?? .any
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: endpointPort)
         let listener = try NWListener(using: parameters)
         listener.newConnectionHandler = { [weak self] connection in
             connection.start(queue: self?.queue ?? .global())
@@ -48,6 +51,20 @@ final class LoggingServer: @unchecked Sendable {
         listener = nil
     }
 
+    /// Stops listening and returns once the port is released, so `start(port:)` can take it again.
+    func stopAndWait() async {
+        guard let listener else { return }
+        self.listener = nil
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let resumed = Mutex(false)
+            listener.stateUpdateHandler = { state in
+                guard case .cancelled = state else { return }
+                if !resumed.withLock({ let was = $0; $0 = true; return was }) { continuation.resume() }
+            }
+            listener.cancel()
+        }
+    }
+
     private func receive(on connection: NWConnection, buffered: Data) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             var buffer = buffered
@@ -73,109 +90,96 @@ private func simctl(_ arguments: [String], timeout: Duration = .seconds(120)) as
     try await Subprocess.run(URL(filePath: "/usr/bin/xcrun"), arguments: ["simctl"] + arguments, timeout: timeout)
 }
 
-/// A simulator made for one test and always removed again. Nothing else is ever touched.
-private struct ThrowawaySimulator {
-    let udid: String
-    let name: String
-
-    static func create() async throws -> ThrowawaySimulator {
-        let name = "tether-net-test-\(UUID().uuidString.prefix(8).lowercased())"
-        // Newest iOS runtime that can be created for an "iPhone 17".
-        let list = try await simctl(["list", "runtimes", "-j"])
-        guard let root = try JSONSerialization.jsonObject(with: Data(list.standardOutput.utf8)) as? [String: Any],
-            let runtimes = root["runtimes"] as? [[String: Any]]
-        else { throw DeviceError.operationFailed("Could not read the simulator runtimes.") }
-        let candidates =
-            runtimes
-            .filter { ($0["isAvailable"] as? Bool) == true && ($0["name"] as? String)?.hasPrefix("iOS") == true }
-            .filter { runtime in
-                (runtime["supportedDeviceTypes"] as? [[String: Any]] ?? []).contains { $0["name"] as? String == "iPhone 17" }
-            }
-            .compactMap { $0["identifier"] as? String }
-            .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
-        var failures: [String] = []
-        for runtime in candidates {
-            let created = try await simctl(["create", name, "com.apple.CoreSimulator.SimDeviceType.iPhone-17", runtime])
-            let udid = created.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-            if created.succeeded && !udid.isEmpty { return ThrowawaySimulator(udid: udid, name: name) }
-            failures.append("\(runtime): \(created.failureMessage)")
-        }
-        throw DeviceError.operationFailed("No iOS runtime could create an iPhone 17. \(failures.joined(separator: " | "))")
-    }
-
-    /// Boots and waits until the system is up. A fresh device migrates its data on first boot,
-    /// which takes minutes on a busy Mac.
-    func boot() async throws {
-        let booted = try await simctl(["bootstatus", udid, "-b"], timeout: .seconds(1200))
-        guard booted.succeeded else { throw DeviceError.operationFailed("Booting \(name) failed: \(booted.failureMessage)") }
-    }
-
-    func remove() async {
-        _ = try? await simctl(["shutdown", udid], timeout: .seconds(180))
-        _ = try? await simctl(["delete", udid], timeout: .seconds(180))
-    }
-}
-
-@Suite(.serialized, .enabled(if: LiveSimulator.enabled, "set TETHER_SIM_TESTS=1 to run against real simulators"))
+/// Runs against the booted simulator in `TETHER_SIM_UDID` and leaves it as it found it: route
+/// off, the variables unset, the fixture app uninstalled. (The test certificate stays trusted;
+/// `simctl` cannot remove a single one.)
+@Suite(
+    .serialized,
+    .enabled(if: LiveSimulator.enabled && LiveSimulator.udid != nil, "set TETHER_SIM_TESTS=1 and TETHER_SIM_UDID to a booted simulator"))
 struct NetworkRoutingLiveTests {
-    /// The whole story on one throwaway simulator (booting is the slow part): route, stale route,
-    /// re-route, route off.
+    /// The whole story on one device (booting is the slow part): routed, the proxy stopping and
+    /// coming back while the app keeps running, an app launched with the proxy down, route off.
     @Test func routesAppsThroughTheProxyAndBackOff() async throws {
-        let simulator = try await ThrowawaySimulator.create()
-        do {
-            try await run(on: simulator)
-        } catch {
-            await simulator.remove()
-            throw error
-        }
-        await simulator.remove()
-    }
-
-    private func run(on simulator: ThrowawaySimulator) async throws {
+        let udid = try #require(LiveSimulator.udid)
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        try await simulator.boot()
-        let session = try await SimulatorBackend().openSimulatorSession(for: DeviceID(simulator.udid))
+        let session = try await SimulatorBackend().openSimulatorSession(for: DeviceID(udid))
+        await restore(session)
         do {
-            try await exercise(session, simulator: simulator, directory: directory)
+            try await exercise(session, udid: udid, directory: directory)
         } catch {
+            await restore(session)
             await session.invalidate()
             throw error
         }
+        await restore(session)
         await session.invalidate()
     }
 
-    private func exercise(_ session: SimulatorSession, simulator: ThrowawaySimulator, directory: URL) async throws {
+    /// Route off, fixture app stopped and uninstalled. Safe when none of it is there.
+    private func restore(_ session: SimulatorSession) async {
+        try? await session.setNetworkRoute(nil)
+        try? await session.terminateApp(bundleID: NetworkFixtureApp.bundleID)
+        try? await session.uninstallApp(bundleID: NetworkFixtureApp.bundleID)
+    }
+
+    private func exercise(_ session: SimulatorSession, udid: String, directory: URL) async throws {
         let app = try await NetworkFixtureApp.build(in: directory)
         try await session.installApp(at: app)
         let certificate = try await makeCertificate(in: directory)
+
+        func launchdValue(_ name: String) async throws -> String {
+            try await simctl(["spawn", udid, "launchctl", "getenv", name]).standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let insertedBefore = try await launchdValue("DYLD_INSERT_LIBRARIES")
 
         let origin = LoggingServer()
         let originPort = try await origin.start()
         defer { origin.stop() }
 
-        /// Launches the app fresh and returns what it reports.
-        func launch(_ label: String) async throws -> (token: String, results: NetworkFixtureApp.Results) {
+        let container = try await simctl(["get_app_container", udid, NetworkFixtureApp.bundleID, "data"])
+        let documents = URL(filePath: container.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)).appending(path: "Documents")
+
+        /// Launches the app fresh and returns its token. The app asks again every second until
+        /// it is terminated, so it can be watched while the proxy changes.
+        func launch(_ label: String) async throws -> String {
             let token = "\(label)-\(UUID().uuidString.prefix(8).lowercased())"
             try await session.launchApp(
                 bundleID: NetworkFixtureApp.bundleID,
-                options: AppLaunchOptions(arguments: ["--token", token, "--local-port", String(originPort)], terminateRunning: true))
-            let container = try await simctl(["get_app_container", simulator.udid, NetworkFixtureApp.bundleID, "data"])
-            let documents = URL(filePath: container.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)).appending(path: "Documents")
-            let file = documents.appending(path: NetworkFixtureApp.resultsFileName(token: token))
-            let deadline = ContinuousClock.now + .seconds(90)
-            while ContinuousClock.now < deadline {
-                if let data = try? Data(contentsOf: file), let results = try? JSONDecoder().decode(NetworkFixtureApp.Results.self, from: data) {
-                    return (token, results)
-                }
-                try await Task.sleep(for: .milliseconds(300))
-            }
-            throw DeviceError.timedOut("the fixture app to report its requests (\(label)); it crashed or hung")
+                options: AppLaunchOptions(arguments: ["--token", token, "--local-port", String(originPort), "--repeat", "1"], terminateRunning: true))
+            return token
         }
 
-        func launchdValue(_ name: String) async throws -> String {
-            try await simctl(["spawn", simulator.udid, "launchctl", "getenv", name]).standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        /// What the app wrote last, nil before its first round is done.
+        func latest(_ token: String) -> NetworkFixtureApp.Results? {
+            let file = documents.appending(path: NetworkFixtureApp.resultsFileName(token: token))
+            return (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(NetworkFixtureApp.Results.self, from: $0) }
+        }
+
+        /// The results of round `round` or a later one.
+        func results(_ token: String, round: Int, _ what: String) async throws -> NetworkFixtureApp.Results {
+            let deadline = ContinuousClock.now + .seconds(90)
+            while ContinuousClock.now < deadline {
+                if let results = latest(token), results.round >= round { return results }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            throw DeviceError.timedOut("the fixture app to report round \(round) (\(what)); it crashed or hung")
+        }
+
+        /// A round whose requests all started after now: the round in flight may have started
+        /// before, so this waits for the one after it. Its number is `results.round`.
+        func nextRound(_ token: String, _ what: String) async throws -> NetworkFixtureApp.Results {
+            let seen = latest(token)?.round ?? 0
+            return try await results(token, round: seen + 2, what)
+        }
+
+        /// A response or a plain network error (this Mac may be offline), never a hang.
+        func expectAnswered(_ results: NetworkFixtureApp.Results, _ what: String) {
+            #expect(results.results.count == 9, "\(what): \(results.results)")
+            for (label, outcome) in results.results {
+                #expect(outcome.first?.isNumber == true || outcome.hasPrefix("error"), "\(what) \(label): \(outcome)")
+            }
         }
 
         // 1. Routed through a live proxy.
@@ -186,75 +190,101 @@ struct NetworkRoutingLiveTests {
         #expect(try await launchdValue("TETHER_PROXY_HOST") == "127.0.0.1")
         #expect(try await launchdValue("TETHER_PROXY_PORT") == String(proxyPort))
         let inserted = try await launchdValue("DYLD_INSERT_LIBRARIES")
-        #expect(inserted.hasSuffix("/libTetherNetworkRoute.dylib"))
-        #expect(!inserted.contains(":"))
+        #expect(inserted.split(separator: ":").filter { NetworkRouteEnvironment.isOurs(String($0)) }.count == 1, Comment(rawValue: inserted))
 
-        let routed = try await launch("routed")
-        #expect(routed.results.proxied)
+        let routedToken = try await launch("routed")
+        let routed = try await results(routedToken, round: 1, "routed")
+        let routedTag = "\(routedToken)-1"
+        #expect(routed.proxied)
         let routedLines = proxy.lines
         for kind in ["shared", "default", "ephemeral"] {
             #expect(
-                routedLines.contains { $0.hasPrefix("GET http://example.com/\(kind)?t=\(routed.token)") },
+                routedLines.contains { $0.hasPrefix("GET http://example.com/\(kind)?t=\(routedTag)") },
                 "the \(kind) session's HTTP request did not reach the proxy: \(routedLines)")
-            #expect(routed.results.results["\(kind)-http"] == "200 ok", "\(routed.results.results)")
+            #expect(routed.results["\(kind)-http"] == "200 ok", "\(routed.results)")
         }
-        #expect(routedLines.contains { $0.hasPrefix("GET http://example.com/callback?t=\(routed.token)") }, "\(routedLines)")
-        #expect(routed.results.results["shared-http-callback"] == "200 ok", "\(routed.results.results)")
-        // Each HTTPS request is a CONNECT, refused here: the app sees an error, not a hang.
+        #expect(routedLines.contains { $0.hasPrefix("GET http://example.com/callback?t=\(routedTag)") }, "\(routedLines)")
+        #expect(routed.results["shared-http-callback"] == "200 ok", "\(routed.results)")
+        // Each session's first HTTPS request asks the proxy for a tunnel. This proxy refuses it,
+        // and a refused tunnel makes the request go directly (the auto-configuration script
+        // ends in DIRECT), so the app gets an answer, not a hang.
         #expect(routedLines.filter { $0.hasPrefix("CONNECT example.org:443") }.count >= 3, "\(routedLines)")
-        for label in ["shared-https", "default-https", "ephemeral-https", "shared-https-callback"] {
-            #expect(routed.results.results[label]?.hasPrefix("error") == true, "\(label): \(routed.results.results)")
-        }
+        expectAnswered(routed, "routed")
 
         // Does a request to a server on this Mac (localhost) go through the proxy? Finding (iOS 26.3,
-        // Xcode 27.2): yes. An explicit connectionProxyDictionary has no bypass list, so the proxy
-        // gets `GET http://localhost:<port>/…` and the Mac's own server never sees the request.
+        // Xcode 27.2): yes. The script has no bypass list, so the proxy gets
+        // `GET http://localhost:<port>/…` and the Mac's own server never sees the request.
         // A capture proxy that wants such requests must forward them itself.
-        let localViaProxy = routedLines.contains { $0.hasPrefix("GET http://localhost:\(originPort)/local?t=\(routed.token)") }
-        let localDirect = origin.lines.contains { $0.hasPrefix("GET /local?t=\(routed.token)") }
-        print("NETWORK-ROUTING FINDING: http://localhost:<port>/ from the app: via proxy = \(localViaProxy), direct to the Mac's server = \(localDirect), app saw \(routed.results.results["local"] ?? "nothing")")
-        #expect(localViaProxy != localDirect, "the localhost request neither reached the proxy nor the server: \(routedLines) \(origin.lines)")
+        let localViaProxy = routedLines.contains { $0.hasPrefix("GET http://localhost:\(originPort)/local?t=\(routedTag)") }
+        let localDirect = origin.lines.contains { $0.hasPrefix("GET /local?t=\(routedTag)") }
+        print("NETWORK-ROUTING FINDING: http://localhost:<port>/ from the app: via proxy = \(localViaProxy), direct to the Mac's server = \(localDirect), app saw \(routed.results["local"] ?? "nothing")")
+        #expect(localViaProxy && !localDirect, "the localhost request did not go through the proxy: \(routedLines) \(origin.lines)")
 
-        // 2. The proxy is gone but the setting stays: the app must start and reach the network
-        // directly, not hang or crash.
-        proxy.stop()
-        let proxyLinesBefore = proxy.lines.count
-        let started = ContinuousClock.now
-        let stale = try await launch("stale")
-        #expect(!stale.results.proxied)
-        #expect(proxy.lines.count == proxyLinesBefore)
-        #expect(stale.results.results.count == 9, "\(stale.results.results)")
-        #expect(ContinuousClock.now - started < .seconds(80))
-        for (label, outcome) in stale.results.results {
-            // Each request got a response or a plain network error; this Mac may be offline.
-            #expect(outcome.first?.isNumber == true || outcome.hasPrefix("error"), "\(label): \(outcome)")
+        // 2. The proxy stops while the app keeps running: its next requests, from the same
+        // process, go directly and are answered.
+        await proxy.stopAndWait()
+        let stopped = try await nextRound(routedToken, "proxy stopped")
+        let stoppedTag = "\(routedToken)-\(stopped.round)"
+        #expect(!proxy.lines.contains { $0.contains("t=\(stoppedTag)") }, "\(proxy.lines)")
+        #expect(origin.lines.contains { $0.hasPrefix("GET /local?t=\(stoppedTag)") }, "the app did not reach the Mac's server directly: \(origin.lines)")
+        expectAnswered(stopped, "proxy stopped")
+        #expect(stopped.results["local"] == "200 ok", "\(stopped.results)")
+
+        // 3. The proxy comes back on the same port: the same process uses it again.
+        _ = try await proxy.start(port: proxyPort)
+        let back = try await nextRound(routedToken, "proxy back")
+        let backTag = "\(routedToken)-\(back.round)"
+        let backLines = proxy.lines
+        for kind in ["shared", "default", "ephemeral"] {
+            #expect(backLines.contains { $0.hasPrefix("GET http://example.com/\(kind)?t=\(backTag)") }, "\(kind) did not return to the proxy: \(backLines)")
         }
+        #expect(back.results["shared-http"] == "200 ok", "\(back.results)")
 
-        // 3. A new proxy, routed again: ours is not inserted twice, and apps are routed again.
+        // 4. An app launched while the variables are set and the proxy is down: it starts, reaches
+        // the network directly, and is captured as soon as the proxy is up.
+        await proxy.stopAndWait()
+        let started = ContinuousClock.now
+        let staleToken = try await launch("stale")
+        let stale = try await results(staleToken, round: 1, "stale")
+        #expect(ContinuousClock.now - started < .seconds(80))
+        #expect(stale.proxied)
+        #expect(!proxy.lines.contains { $0.contains("t=\(staleToken)") }, "\(proxy.lines)")
+        #expect(origin.lines.contains { $0.hasPrefix("GET /local?t=\(staleToken)-1") }, "\(origin.lines)")
+        expectAnswered(stale, "stale")
+        _ = try await proxy.start(port: proxyPort)
+        let revived = try await nextRound(staleToken, "stale app, proxy up")
+        #expect(
+            proxy.lines.contains { $0.hasPrefix("GET http://example.com/shared?t=\(staleToken)-\(revived.round)") },
+            "the app launched with the proxy down was not captured once the proxy was up: \(proxy.lines)")
+
+        // 5. A new proxy on another port, routed again: ours is not inserted twice, and apps are
+        // routed to it.
+        await proxy.stopAndWait()
         let second = LoggingServer()
         let secondPort = try await second.start()
         defer { second.stop() }
         try await session.setNetworkRoute(NetworkRoute(proxyHost: "127.0.0.1", proxyPort: secondPort, certificateURL: certificate))
         #expect(try await launchdValue("DYLD_INSERT_LIBRARIES") == inserted)
         #expect(try await launchdValue("TETHER_PROXY_PORT") == String(secondPort))
-        let again = try await launch("again")
-        #expect(again.results.proxied)
-        #expect(second.lines.contains { $0.hasPrefix("GET http://example.com/shared?t=\(again.token)") }, "\(second.lines)")
+        let againToken = try await launch("again")
+        let again = try await results(againToken, round: 1, "again")
+        #expect(again.proxied)
+        #expect(second.lines.contains { $0.hasPrefix("GET http://example.com/shared?t=\(againToken)-1") }, "\(second.lines)")
 
-        // 4. Off: the variables are gone and a fresh launch no longer reaches a proxy that is up.
+        // 6. Off: the variables are gone and a fresh launch no longer reaches a proxy that is up.
         try await session.setNetworkRoute(nil)
-        #expect(try await launchdValue("DYLD_INSERT_LIBRARIES").isEmpty)
+        #expect(try await launchdValue("DYLD_INSERT_LIBRARIES") == insertedBefore)
         #expect(try await launchdValue("TETHER_PROXY_HOST").isEmpty)
         #expect(try await launchdValue("TETHER_PROXY_PORT").isEmpty)
-        let linesBefore = second.lines.count
-        let off = try await launch("off")
-        #expect(!off.results.proxied)
-        #expect(second.lines.count == linesBefore, "\(Array(second.lines.dropFirst(linesBefore)))")
+        let offToken = try await launch("off")
+        let off = try await results(offToken, round: 1, "off")
+        #expect(!off.proxied)
+        #expect(!second.lines.contains { $0.contains("t=\(offToken)") }, "\(second.lines)")
         // Turning it off twice is fine.
         try await session.setNetworkRoute(nil)
     }
 
-    /// A self-signed certificate, only ever trusted by the throwaway simulator.
+    /// A self-signed certificate, only ever trusted by the test simulator.
     private func makeCertificate(in directory: URL) async throws -> URL {
         let certificate = directory.appending(path: "tether-net-test.pem")
         let key = directory.appending(path: "tether-net-test.key")

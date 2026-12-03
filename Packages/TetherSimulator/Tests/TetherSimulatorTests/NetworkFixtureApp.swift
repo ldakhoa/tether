@@ -9,15 +9,20 @@ import TetherCore
 /// server on the Mac, then writes what each request got to `Documents/results-<token>.json`.
 /// Each launch gets its own token, put in every URL, so the HTTP cache cannot hide a request.
 ///
-/// Launch arguments: `--token <string> --local-port <number>`.
+/// Launch arguments: `--token <string> --local-port <number>` and, to keep the app running and
+/// asking again, `--repeat <seconds>`: a new round of the same requests that many seconds after
+/// the previous one finished, from the same sessions and so the same process, each round
+/// overwriting the results file with a higher `round`.
 enum NetworkFixtureApp {
     static let bundleID = "dev.tether.nettest"
     static let name = "TetherNetFixture"
 
-    /// What the app wrote: whether a default configuration came with a proxy, and one entry per
-    /// request, "200 ok" for a response or "error <code>" for a failure.
+    /// What the app wrote after a round: whether a default configuration came with a proxy, the
+    /// round's number (1 for the first), and one entry per request, "200 ok" for a response or
+    /// "error <code>" for a failure.
     struct Results: Decodable {
         var proxied: Bool
+        var round: Int
         var results: [String: String]
     }
 
@@ -90,38 +95,46 @@ enum NetworkFixtureApp {
                 }
                 let token = value(after: "--token") ?? "none"
                 let localPort = value(after: "--local-port") ?? "1"
-                Task { await run(token: token, localPort: localPort) }
+                let repeatSeconds = value(after: "--repeat").flatMap { Double($0) }
+                Task { await run(token: token, localPort: localPort, repeatSeconds: repeatSeconds) }
                 return true
             }
 
-            func run(token: String, localPort: String) async {
+            func run(token: String, localPort: String, repeatSeconds: Double?) async {
                 let proxied = URLSessionConfiguration.default.connectionProxyDictionary?.isEmpty == false
                 let sessions: [(String, URLSession)] = [
                     ("shared", .shared),
                     ("default", URLSession(configuration: .default)),
                     ("ephemeral", URLSession(configuration: .ephemeral)),
                 ]
-                var jobs: [(String, URLSession, String, Bool)] = []
-                for (name, session) in sessions {
-                    jobs.append(("\(name)-http", session, "http://example.com/\(name)?t=\(token)", false))
-                    jobs.append(("\(name)-https", session, "https://example.org/\(name)?t=\(token)", false))
-                }
-                jobs.append(("shared-http-callback", .shared, "http://example.com/callback?t=\(token)", true))
-                jobs.append(("shared-https-callback", .shared, "https://example.org/callback?t=\(token)", true))
-                jobs.append(("local", .shared, "http://localhost:\(localPort)/local?t=\(token)", false))
-
-                var results: [String: String] = [:]
-                await withTaskGroup(of: (String, String).self) { group in
-                    for (label, session, url, callback) in jobs {
-                        group.addTask { (label, await fetch(session, url, callback: callback)) }
+                var round = 0
+                while true {
+                    round += 1
+                    let tag = "\(token)-\(round)"
+                    var jobs: [(String, URLSession, String, Bool)] = []
+                    for (name, session) in sessions {
+                        jobs.append(("\(name)-http", session, "http://example.com/\(name)?t=\(tag)", false))
+                        jobs.append(("\(name)-https", session, "https://example.org/\(name)?t=\(tag)", false))
                     }
-                    for await (label, outcome) in group { results[label] = outcome }
-                }
+                    jobs.append(("shared-http-callback", .shared, "http://example.com/callback?t=\(tag)", true))
+                    jobs.append(("shared-https-callback", .shared, "https://example.org/callback?t=\(tag)", true))
+                    jobs.append(("local", .shared, "http://localhost:\(localPort)/local?t=\(tag)", false))
 
-                let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                let body: [String: Any] = ["proxied": proxied, "results": results]
-                if let data = try? JSONSerialization.data(withJSONObject: body) {
-                    try? data.write(to: documents.appendingPathComponent("results-\(token).json"), options: .atomic)
+                    var results: [String: String] = [:]
+                    await withTaskGroup(of: (String, String).self) { group in
+                        for (label, session, url, callback) in jobs {
+                            group.addTask { (label, await fetch(session, url, callback: callback)) }
+                        }
+                        for await (label, outcome) in group { results[label] = outcome }
+                    }
+
+                    let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                    let body: [String: Any] = ["proxied": proxied, "round": round, "results": results]
+                    if let data = try? JSONSerialization.data(withJSONObject: body) {
+                        try? data.write(to: documents.appendingPathComponent("results-\(token).json"), options: .atomic)
+                    }
+                    guard let repeatSeconds else { return }
+                    try? await Task.sleep(nanoseconds: UInt64(repeatSeconds * 1_000_000_000))
                 }
             }
         }
