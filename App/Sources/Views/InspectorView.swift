@@ -1,0 +1,559 @@
+import SwiftUI
+import TetherCore
+import TetherInspector
+
+struct InspectorView: View {
+    let deviceID: DeviceID?
+    let window: WindowState
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let device = deviceID.flatMap { model.devices.device($0) }
+        Group {
+            switch window.inspectorTab {
+            case .agent:
+                AgentPane(device: device)
+            case .info:
+                if let device { DeviceInfoPane(device: device) } else { noDevice }
+            case .settings, .apps, .reports, .network, .build:
+                if let device { DeviceSessionTab(device: device, tab: window.inspectorTab) } else { noDevice }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var noDevice: some View {
+        ContentUnavailableView("No Device Selected", systemImage: "iphone")
+    }
+}
+
+// MARK: Cards
+
+/// A small label above a card.
+struct InspectorSectionLabel: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
+            .padding(.top, 10)
+            .padding(.bottom, 2)
+    }
+}
+
+/// Rows on a rounded card, with hairlines between them.
+struct InspectorCard<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Group(subviews: content) { rows in
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                    if index > 0 { Divider() }
+                    row
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .background(.fill.quaternary, in: .rect(cornerRadius: 12, style: .continuous))
+    }
+}
+
+/// Label on the left, value on the right.
+struct InspectorRow<Value: View>: View {
+    let label: String
+    @ViewBuilder let value: Value
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label)
+            Spacer(minLength: 8)
+            value
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(2)
+        }
+        .padding(.vertical, 9)
+    }
+}
+
+extension InspectorRow where Value == Text {
+    init(_ label: String, _ value: String) {
+        self.init(label: label) { Text(value) }
+    }
+}
+
+// MARK: Info
+
+struct DeviceInfoPane: View {
+    let device: DeviceDescriptor
+    @Environment(AppModel.self) private var model
+    @State private var showsSlimDetails = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                InspectorSectionLabel(title: "Device")
+                InspectorCard {
+                    InspectorRow("Name", device.name)
+                    InspectorRow("Model", device.modelIdentifier.map { "\(device.modelName) (\($0))" } ?? device.modelName)
+                    InspectorRow(device.platform.displayName, device.osVersion)
+                    if device.kind != .physical, device.isBooted {
+                        InspectorRow(label: "Version") {
+                            HStack(spacing: 4) {
+                                Text(device.isSlim ? "Slim" : "Full")
+                                if device.isSlim {
+                                    Button {
+                                        showsSlimDetails = true
+                                    } label: {
+                                        Image(systemName: "info.circle")
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help("About Slim Simulators")
+                                    .popover(isPresented: $showsSlimDetails, arrowEdge: .leading) {
+                                        SlimDetails(device: device)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    InspectorRow("Connection", device.connectionName)
+                    InspectorRow(label: "UDID") {
+                        Text(device.id.rawValue)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .truncationMode(.middle)
+                    }
+                }
+                if device.state == .unavailable, let reason = device.unavailabilityReason {
+                    InspectorSectionLabel(title: "Status")
+                    InspectorCard {
+                        InspectorRow("Problem", reason)
+                    }
+                }
+                InspectorSectionLabel(title: "Session")
+                if device.isBooted {
+                    SessionCard(mirror: model.mirror(for: device))
+                } else {
+                    InspectorCard {
+                        InspectorRow("Status", device.state.displayName)
+                    }
+                }
+                ActionsCard(device: device)
+                    .padding(.top, 8)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 16)
+        }
+    }
+}
+
+/// Which services a slim simulator runs without, and the way back to a full one.
+struct SlimDetails: View {
+    let device: DeviceDescriptor
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Slim Simulator")
+                .font(.headline)
+            Text("Started without background services that testing rarely needs, such as Siri, Spotlight indexing, iCloud and analytics. It starts sooner and uses less memory.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Restart as Full Simulator") {
+                model.devices.restartWithAllServices(device.id)
+                dismiss()
+            }
+            .disabled(model.devices.isTransitioning(device.id))
+        }
+        .padding(16)
+        .frame(width: 280)
+    }
+}
+
+/// Engine, picture and input of a running device's session.
+struct SessionCard: View {
+    let mirror: MirrorModel
+    @State private var diagnostics: SessionDiagnostics?
+    @State private var framesPerSecond: Int?
+
+    var body: some View {
+        InspectorCard {
+            if let engine = diagnostics?.engine { InspectorRow("Engine", engine) }
+            if let source = diagnostics?.mirror { InspectorRow("Mirror", source) }
+            if let quality = diagnostics?.quality { InspectorRow("Quality", quality) }
+            if let info = mirror.displayInfo {
+                InspectorRow("Resolution", "\(Int(info.pixelSize.width))×\(Int(info.pixelSize.height))")
+            }
+            if mirror.display != nil {
+                InspectorRow("Frame rate", framesPerSecond.map { "\($0) fps" } ?? "–")
+            }
+            if let reason = mirror.inputUnavailableReason {
+                InspectorRow("Input", reason)
+            } else {
+                InspectorRow("Input", diagnostics?.input ?? (mirror.isConnected ? "Ready" : "–"))
+            }
+            InspectorRow("Status", StatusPill.state(phase: mirror.phase, agentIsDriving: false).title)
+        }
+        .task(id: mirror.isConnected) {
+            diagnostics = await mirror.diagnostics()
+        }
+        .task(id: mirror.display.map(ObjectIdentifier.init)) {
+            await measureFrameRate()
+        }
+    }
+
+    /// Counts frames for a second at a time while the card is showing.
+    private func measureFrameRate() async {
+        guard let display = mirror.display else {
+            framesPerSecond = nil
+            return
+        }
+        let counter = FrameCounter()
+        let counting = Task {
+            for await _ in display.frames() { counter.count += 1 }
+        }
+        defer { counting.cancel() }
+        var last = 0
+        // The first frame is the latest one, replayed: do not count it.
+        try? await Task.sleep(for: .milliseconds(50))
+        last = counter.count
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(1))
+            framesPerSecond = counter.count - last
+            last = counter.count
+        }
+    }
+}
+
+@MainActor
+private final class FrameCounter {
+    var count = 0
+}
+
+/// Reconnect (or Start), with the rest in its menu.
+struct ActionsCard: View {
+    let device: DeviceDescriptor
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let devices = model.devices
+        let busy = devices.isTransitioning(device.id)
+        HStack {
+            if device.isBooted {
+                let mirror = model.mirror(for: device)
+                Menu {
+                    Button(mirror.phase == .stopped ? "Start Mirroring" : "Stop Mirroring") {
+                        if mirror.phase == .stopped { mirror.connect() } else { mirror.stopMirroring() }
+                    }
+                    if device.kind != .physical {
+                        Divider()
+                        Button("Shut Down") { devices.shutdown(device.id) }
+                            .disabled(busy)
+                    }
+                } label: {
+                    Label("Reconnect", systemImage: "arrow.clockwise")
+                } primaryAction: {
+                    mirror.reconnect()
+                }
+                .menuStyle(.button)
+                .fixedSize()
+                .help("Reconnect (⇧⌘R)")
+            } else if device.state == .unavailable {
+                Button("Check Again") { Task { await devices.reload() } }
+            } else {
+                Button("Start") { devices.boot(device.id) }
+                    .disabled(device.state != .shutdown || busy)
+            }
+            Spacer()
+        }
+        .padding(10)
+        .background(.fill.quaternary, in: .rect(cornerRadius: 12, style: .continuous))
+    }
+}
+
+extension DeviceGroup {
+    var singularTitle: String {
+        switch self {
+        case .simulators: "Simulator"
+        case .devices: "Physical device"
+        case .emulators: "Emulator"
+        }
+    }
+}
+
+// MARK: Agent
+
+struct AgentPane: View {
+    let device: DeviceDescriptor?
+    @Environment(AppModel.self) private var model
+    @State private var client: AgentSetup.Client = .claudeCode
+    @State private var copied = false
+
+    private var executableURL: URL {
+        AgentSetup.executableURL(inAppBundle: Bundle.main.bundleURL)
+    }
+
+    var body: some View {
+        let server = model.server
+        VStack(alignment: .leading, spacing: 4) {
+            InspectorCard {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("MCP Server")
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(serverColor(server))
+                                .frame(width: 6, height: 6)
+                            Text(server.statusText)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("MCP Server", isOn: Binding(get: { server.isEnabled }, set: { server.setEnabled($0) }))
+                        .toggleStyle(.switch)
+                        .tint(Color.tetherAccent)
+                        .labelsHidden()
+                        .controlSize(.small)
+                }
+                .padding(.vertical, 9)
+            }
+            .padding(.top, 10)
+            InspectorSectionLabel(title: "Connect an Agent")
+            VStack(alignment: .leading, spacing: 8) {
+                Picker("Client", selection: $client) {
+                    Text("Claude Code").tag(AgentSetup.Client.claudeCode)
+                    Text("Codex").tag(AgentSetup.Client.codex)
+                    Text("Manual").tag(AgentSetup.Client.manual)
+                }
+                .pickerStyle(.segmented)
+                .tint(Color.tetherAccent)
+                .labelsHidden()
+                Text(AgentSetup.snippet(for: client, executableURL: executableURL))
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(.background.opacity(0.6), in: .rect(cornerRadius: 8))
+                HStack {
+                    Text(client == .manual ? "Add it to your client’s MCP settings." : "Run it in Terminal.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(AgentSetup.snippet(for: client, executableURL: executableURL), forType: .string)
+                        copied = true
+                    }
+                    .controlSize(.small)
+                    .task(id: copied) {
+                        guard copied else { return }
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copied = false
+                    }
+                }
+            }
+            .padding(6)
+            .background(.fill.quaternary, in: .rect(cornerRadius: 12, style: .continuous))
+            HStack {
+                InspectorSectionLabel(title: "Activity")
+                Button("Clear") { model.activity.clear() }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .font(.caption)
+                    .padding(.top, 10)
+                    .disabled(model.activity.entries.isEmpty)
+            }
+            if model.activity.entries.isEmpty {
+                Text(server.isEnabled ? "Calls from connected agents appear here." : "Turn on the MCP server to let agents connect.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                Spacer()
+            } else {
+                ScrollView {
+                    InspectorCard {
+                        ForEach(model.activity.entries) { entry in
+                            ActivityRow(activity: entry)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private func serverColor(_ server: ServerModel) -> Color {
+        guard server.isHealthy else { return .red }
+        if case .running = server.status { return .green }
+        return .secondary
+    }
+}
+
+struct ActivityRow: View {
+    let activity: AgentActivity
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            outcomeIcon
+                .frame(width: 14)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(activity.tool)
+                        .font(.body.monospaced().weight(.medium))
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text(timing)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+                Text(activity.summary)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                if case .failed(let message) = activity.outcome {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .lineLimit(3)
+                }
+            }
+        }
+        .padding(.vertical, 7)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// "20:20:42 · 3.5 s".
+    private var timing: String {
+        let time = activity.startedAt.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute().second())
+        guard let finished = activity.finishedAt else { return time }
+        let seconds = finished.timeIntervalSince(activity.startedAt)
+        let duration = seconds < 1
+            ? "\(Int((seconds * 1000).rounded())) ms"
+            : "\(seconds.formatted(.number.precision(.fractionLength(1)))) s"
+        return "\(time) · \(duration)"
+    }
+
+    @ViewBuilder
+    private var outcomeIcon: some View {
+        switch activity.outcome {
+        case .running:
+            ProgressView().controlSize(.mini)
+                .accessibilityLabel("Running")
+        case .succeeded:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                .accessibilityLabel("Succeeded")
+        case .failed:
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+                .accessibilityLabel("Failed")
+        case .denied:
+            Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                .accessibilityLabel("Denied")
+        }
+    }
+}
+
+// MARK: TetherInspector tabs
+
+/// Device Settings, Apps, Reports, Network and Build & Run for a running device. Opens the device's
+/// shared session (the same one the mirror and agents use) and gives each device its own
+/// tab model.
+struct DeviceSessionTab: View {
+    let device: DeviceDescriptor
+    let tab: InspectorTab
+    @Environment(AppModel.self) private var model
+    @State private var loaded: Loaded?
+
+    private struct Loaded {
+        let deviceID: DeviceID
+        let result: Result<any DeviceSession, any Error>
+    }
+
+    var body: some View {
+        Group {
+            if !device.isBooted {
+                ContentUnavailableView(
+                    "\(device.name) Isn’t Running",
+                    systemImage: tab.systemImage,
+                    description: Text("Start it to see its \(tab.title.lowercased(with: nil)).")
+                )
+            } else if let current = loaded, current.deviceID == device.id {
+                switch current.result {
+                case .success(let session):
+                    content(session)
+                        .id(device.id)
+                case .failure(let error):
+                    ContentUnavailableView {
+                        Label("Couldn’t Connect", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(error.localizedDescription)
+                    } actions: {
+                        Button("Try Again") { loaded = nil }
+                    }
+                }
+            } else {
+                ProgressView()
+            }
+        }
+        // A device that shut down gets a new session when it starts again.
+        .onChange(of: device.isBooted) { _, isBooted in
+            if !isBooted { loaded = nil }
+        }
+        .task(id: SessionKey(deviceID: device.id, isBooted: device.isBooted, isLoaded: loaded != nil)) {
+            guard device.isBooted, loaded?.deviceID != device.id else { return }
+            let id = device.id
+            do {
+                let session = try await model.environment.registry.session(for: id)
+                loaded = Loaded(deviceID: id, result: .success(session))
+            } catch {
+                guard !Task.isCancelled else { return }
+                loaded = Loaded(deviceID: id, result: .failure(error))
+            }
+        }
+    }
+
+    private struct SessionKey: Hashable {
+        let deviceID: DeviceID
+        let isBooted: Bool
+        let isLoaded: Bool
+    }
+
+    @ViewBuilder
+    private func content(_ session: any DeviceSession) -> some View {
+        let environment = model.environment
+        switch tab {
+        case .settings:
+            DeviceSettingsTab(session: session)
+        case .apps:
+            AppsTab(session: session)
+        case .reports:
+            ReportsTab(session: session, summarizer: environment.reportSummarizer)
+        case .network:
+            if let service = environment.networkCapture {
+                NetworkTab(session: session, service: service)
+            } else {
+                ContentUnavailableView("Network Capture Unavailable", systemImage: tab.systemImage)
+            }
+        case .build:
+            if let service = environment.buildService {
+                BuildTab(session: session, service: service, store: environment.buildSettings)
+            } else {
+                ContentUnavailableView("Build & Run Unavailable", systemImage: tab.systemImage)
+            }
+        case .info, .agent:
+            EmptyView()
+        }
+    }
+}
