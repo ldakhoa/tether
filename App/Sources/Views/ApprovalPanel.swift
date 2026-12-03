@@ -1,0 +1,117 @@
+import AppKit
+import SwiftUI
+import TetherCore
+
+/// Shows the approval at the front of the queue in its own floating panel, so it appears even
+/// when the main window is closed.
+@MainActor
+final class ApprovalPanelController: NSObject, NSWindowDelegate {
+    private let center: ApprovalCenter
+    private let deviceName: (DeviceID) -> String?
+    private var panel: NSPanel?
+
+    init(center: ApprovalCenter, deviceName: @escaping (DeviceID) -> String?) {
+        self.center = center
+        self.deviceName = deviceName
+    }
+
+    func present(_ request: ApprovalRequest?) {
+        guard request != nil else {
+            panel?.orderOut(nil)
+            return
+        }
+        let panel = panel ?? makePanel()
+        self.panel = panel
+        // Size from the content once per request; letting the hosting view drive the window
+        // size feeds back through the titlebar's safe area and loops Auto Layout.
+        if let view = panel.contentView {
+            view.layoutSubtreeIfNeeded()
+            panel.setContentSize(view.fittingSize)
+        }
+        if !panel.isVisible { panel.center() }
+        NSApp.activate()
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    private func makePanel() -> NSPanel {
+        let hosting = NSHostingController(rootView: ApprovalView(center: center, deviceName: deviceName))
+        hosting.sizingOptions = []
+        let panel = NSPanel(contentViewController: hosting)
+        panel.styleMask = [.titled, .closable]
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isMovableByWindowBackground = true
+        panel.level = .floating
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.title = "Agent Request"
+        panel.delegate = self
+        return panel
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // Closing the prompt is an answer too.
+        center.resolveCurrent(with: .deny)
+        return center.current == nil
+    }
+}
+
+struct ApprovalView: View {
+    let center: ApprovalCenter
+    let deviceName: (DeviceID) -> String?
+
+    var body: some View {
+        if let request = center.current {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 26))
+                        .foregroundStyle(.tint)
+                        .frame(width: 34)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(request.title)
+                            .font(.headline)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let detail = request.detail {
+                            Text(detail)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        requester(request)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 2)
+                    }
+                }
+                HStack {
+                    if center.pendingCount > 1 {
+                        Text("\(center.pendingCount - 1) more waiting")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Deny", role: .cancel) { center.resolveCurrent(with: .deny) }
+                        .keyboardShortcut(.cancelAction)
+                    Button("Allow for This Session") { center.resolveCurrent(with: .allowForSession) }
+                    Button("Allow Once") { center.resolveCurrent(with: .allowOnce) }
+                        .buttonStyle(.borderedProminent)
+                }
+                .controlSize(.large)
+            }
+            .padding([.horizontal, .bottom], 20)
+            .padding(.top, 4)
+            .frame(width: 460)
+            .id(request.id)
+        } else {
+            Color.clear.frame(width: 460, height: 1)
+        }
+    }
+
+    private func requester(_ request: ApprovalRequest) -> Text {
+        var parts = ["\(request.client.name) · \(request.tool)"]
+        if let id = request.deviceID {
+            parts.append(deviceName(id) ?? id.rawValue)
+        }
+        return Text(parts.joined(separator: " · "))
+    }
+}
