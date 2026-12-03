@@ -12,8 +12,7 @@ let usage = """
 
       list                                     every available simulator
       watch-devices [seconds]                  print the device list whenever it changes
-      boot <device> [--slim]                   boot headless and wait until ready; --slim leaves
-                                               background services (Siri, News, sync…) off
+      boot <device>                            boot headless and wait until ready
       shutdown <device>
       screenshot <device> <out.png>            from the live framebuffer
       tap <device> <x> <y>                     display points, origin top-left
@@ -107,7 +106,7 @@ func withSession<T>(_ query: String, _ body: (SimulatorSession) async throws -> 
 
 func describe(_ device: DeviceDescriptor) -> String {
     let model = device.modelIdentifier.map { " \($0)" } ?? ""
-    return "\(device.id)  \(device.state.rawValue.padding(toLength: 12, withPad: " ", startingAt: 0)) \(device.platform.rawValue) \(device.osVersion)  \(device.name) (\(device.modelName)\(model))\(device.isSlim ? "  [slim]" : "")"
+    return "\(device.id)  \(device.state.rawValue.padding(toLength: 12, withPad: " ", startingAt: 0)) \(device.platform.rawValue) \(device.osVersion)  \(device.name) (\(device.modelName)\(model))"
 }
 
 func format(_ rect: CGRect) -> String {
@@ -153,9 +152,8 @@ func run(_ arguments: [String]) async throws {
     case "boot":
         let device = try await resolve(try argument(1, arguments))
         let start = ContinuousClock.now
-        let slim = arguments.contains("--slim")
-        try await backend.boot(device.id, options: BootOptions(slim: slim))
-        print("booted \(device.name)\(slim ? " slim" : "") in \(ContinuousClock.now - start)")
+        try await backend.boot(device.id)
+        print("booted \(device.name) in \(ContinuousClock.now - start)")
 
     case "shutdown":
         let device = try await resolve(try argument(1, arguments))
