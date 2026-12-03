@@ -1,0 +1,745 @@
+//! UniFFI bindings for `tether-remote`. `Scripts/build-remote-core.sh` turns this crate into a
+//! static library and Swift sources for `Packages/TetherRemote`.
+//!
+//! The protocol types are the core crate's own, exposed with `#[uniffi::remote]` (the field lists
+//! below must match the core definitions; the compiler checks they do). The connections are
+//! objects with interior locking, so Swift can call them from any thread, one call at a time.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use tether_remote::bitrate::LinkObservation;
+use tether_remote::connection::{ClientConfig, HostConfig, PairedHost, TrustedClient};
+use tether_remote::geometry::{Point, Rect, Size};
+use tether_remote::latency::{ClockSync, FrameStats, FrameStatsSnapshot};
+use tether_remote::pairing::PairingLink;
+use tether_remote::*;
+
+uniffi::setup_scaffolding!("tether_remote_ffi");
+
+// MARK: - Protocol types
+
+#[uniffi::remote(Record)]
+pub struct VersionRange {
+    pub min: u16,
+    pub max: u16,
+}
+
+#[uniffi::remote(Record)]
+pub struct KeyPair {
+    pub private_key: Vec<u8>,
+    pub public_key: Vec<u8>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum DeviceKind {
+    Simulator,
+    Emulator,
+    Physical,
+}
+
+#[uniffi::remote(Enum)]
+pub enum DevicePlatform {
+    Ios,
+    IpadOs,
+    WatchOs,
+    TvOs,
+    VisionOs,
+    Android,
+}
+
+#[uniffi::remote(Enum)]
+pub enum DeviceState {
+    Shutdown,
+    Booting,
+    Booted,
+    ShuttingDown,
+    Unavailable,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Orientation {
+    Portrait,
+    LandscapeLeft,
+    PortraitUpsideDown,
+    LandscapeRight,
+}
+
+#[uniffi::remote(Enum)]
+pub enum HardwareButton {
+    Home,
+    Lock,
+    VolumeUp,
+    VolumeDown,
+    Siri,
+    AppSwitcher,
+}
+
+#[uniffi::remote(Enum)]
+pub enum TouchPhase {
+    Began,
+    Moved,
+    Ended,
+    Cancelled,
+}
+
+#[uniffi::remote(Record)]
+pub struct TouchPoint {
+    pub finger: u8,
+    pub phase: TouchPhase,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[uniffi::remote(Record)]
+pub struct KeyPress {
+    pub usage: u16,
+    pub modifiers: u8,
+}
+
+#[uniffi::remote(Record)]
+pub struct DeviceCapabilities {
+    pub touch: bool,
+    pub multi_touch: bool,
+    pub keyboard: bool,
+    pub buttons: bool,
+    pub rotation: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct RemoteDevice {
+    pub id: String,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub platform: DevicePlatform,
+    pub os_version: String,
+    pub model_name: String,
+    pub state: DeviceState,
+    pub unavailability_reason: Option<String>,
+    pub can_boot: bool,
+}
+
+#[uniffi::remote(Enum)]
+pub enum VideoCodec {
+    H264,
+    Hevc,
+}
+
+#[uniffi::remote(Record)]
+pub struct StreamRequest {
+    pub device_id: String,
+    pub max_fps: u8,
+    pub max_long_side: u32,
+    pub codecs: Vec<VideoCodec>,
+}
+
+#[uniffi::remote(Record)]
+pub struct StreamInfo {
+    pub stream_id: u32,
+    pub device_id: String,
+    pub codec: VideoCodec,
+    pub width: u32,
+    pub height: u32,
+    pub point_width: f32,
+    pub point_height: f32,
+    pub orientation: Orientation,
+    pub capabilities: DeviceCapabilities,
+}
+
+#[uniffi::remote(Record)]
+pub struct VideoFrame {
+    pub stream_id: u32,
+    pub sequence: u64,
+    pub capture_time_us: u64,
+    pub keyframe: bool,
+    pub parameter_sets: Vec<Vec<u8>>,
+    pub data: Vec<u8>,
+}
+
+#[uniffi::remote(Record)]
+pub struct StreamFeedback {
+    pub stream_id: u32,
+    pub frames_received: u32,
+    pub frames_dropped: u32,
+    pub latency_ms: f32,
+    pub backlog_bytes: u32,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ErrorCode {
+    DeviceNotFound,
+    NotBooted,
+    Unsupported,
+    Failed,
+    Busy,
+}
+
+#[uniffi::remote(Record)]
+pub struct RemoteError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ReplyResult {
+    Done,
+    StreamStarted(StreamInfo),
+    Screenshot {
+        png: Vec<u8>,
+        orientation: Orientation,
+    },
+    Failed(RemoteError),
+}
+
+#[uniffi::remote(Enum)]
+pub enum GoodbyeReason {
+    ServerStopping,
+    Revoked,
+    ClientLeaving,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ClientMessage {
+    SubscribeDevices,
+    Boot {
+        request_id: u32,
+        device_id: String,
+    },
+    Shutdown {
+        request_id: u32,
+        device_id: String,
+    },
+    StartStream {
+        request_id: u32,
+        request: StreamRequest,
+    },
+    StopStream {
+        stream_id: u32,
+    },
+    RequestKeyframe {
+        stream_id: u32,
+    },
+    Feedback(StreamFeedback),
+    Touches {
+        device_id: String,
+        touches: Vec<TouchPoint>,
+    },
+    Button {
+        device_id: String,
+        button: HardwareButton,
+    },
+    Text {
+        device_id: String,
+        text: String,
+    },
+    Key {
+        device_id: String,
+        key: KeyPress,
+    },
+    SetOrientation {
+        request_id: u32,
+        device_id: String,
+        orientation: Orientation,
+    },
+    Screenshot {
+        request_id: u32,
+        device_id: String,
+    },
+    Ping {
+        nonce: u64,
+        client_time_us: u64,
+    },
+    Goodbye {
+        reason: GoodbyeReason,
+    },
+}
+
+#[uniffi::remote(Enum)]
+pub enum HostMessage {
+    Devices {
+        devices: Vec<RemoteDevice>,
+    },
+    Reply {
+        request_id: u32,
+        result: ReplyResult,
+    },
+    StreamFormat(StreamInfo),
+    VideoFrame(VideoFrame),
+    OrientationChanged {
+        stream_id: u32,
+        orientation: Orientation,
+    },
+    StreamEnded {
+        stream_id: u32,
+        reason: String,
+    },
+    Pong {
+        nonce: u64,
+        client_time_us: u64,
+        host_time_us: u64,
+    },
+    Goodbye {
+        reason: GoodbyeReason,
+    },
+}
+
+#[uniffi::remote(Enum)]
+pub enum Rejection {
+    VersionMismatch { min: u16, max: u16 },
+    WrongCode,
+    PairingNotOpen,
+    PairingBusy,
+    RateLimited { retry_after_ms: u64 },
+    NotPaired,
+    AuthenticationFailed,
+    HostMismatch,
+    ProtocolViolation,
+    Unavailable,
+}
+
+#[uniffi::remote(Record)]
+pub struct PairedHost {
+    pub host_id: String,
+    pub host_name: String,
+    pub host_public_key: Vec<u8>,
+}
+
+#[uniffi::remote(Record)]
+pub struct TrustedClient {
+    pub client_id: String,
+    pub client_name: String,
+    pub public_key: Vec<u8>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ClientConfig {
+    pub client_id: String,
+    pub client_name: String,
+    pub identity: KeyPair,
+    pub versions: VersionRange,
+}
+
+#[uniffi::remote(Record)]
+pub struct HostConfig {
+    pub host_id: String,
+    pub host_name: String,
+    pub identity: KeyPair,
+    pub versions: VersionRange,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ClientEvent {
+    Paired(PairedHost),
+    Established {
+        host_id: String,
+        host_name: String,
+        version: u16,
+    },
+    Message(HostMessage),
+    Rejected(Rejection),
+}
+
+#[uniffi::remote(Enum)]
+pub enum HostEvent {
+    ClientPaired(TrustedClient),
+    Established {
+        client_id: String,
+        client_name: String,
+        version: u16,
+    },
+    Message(ClientMessage),
+    Rejected(Rejection),
+}
+
+#[uniffi::remote(Record)]
+pub struct PairingOffer {
+    pub code: String,
+    pub expires_in: Duration,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PairingStatus {
+    Closed,
+    Open {
+        code: String,
+        expires_in: Duration,
+        attempts_left: u32,
+    },
+    CoolingDown {
+        code: String,
+        retry_in: Duration,
+        attempts_left: u32,
+    },
+    Spent,
+}
+
+#[uniffi::remote(Record)]
+pub struct PairingLink {
+    pub host_id: String,
+    pub host_name: String,
+    pub code: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[uniffi::remote(Record)]
+pub struct Size {
+    pub width: f64,
+    pub height: f64,
+}
+
+#[uniffi::remote(Record)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[uniffi::remote(Record)]
+pub struct FrameStatsSnapshot {
+    pub fps: f64,
+    pub latency_median_ms: Option<f64>,
+    pub latency_p95_ms: Option<f64>,
+    pub bitrate_bps: f64,
+}
+
+#[uniffi::remote(Record)]
+pub struct LinkObservation {
+    pub send_queue_bytes: u64,
+    pub client_backlog_bytes: u64,
+    pub client_dropped_frames: u32,
+}
+
+// MARK: - Errors
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum RemoteProtocolError {
+    /// The peer broke the protocol or the data did not decrypt; close the connection.
+    #[error("{message}")]
+    Protocol { message: String },
+    /// The connection is closed or not ready for this call.
+    #[error("{message}")]
+    State { message: String },
+}
+
+impl From<ProtocolError> for RemoteProtocolError {
+    fn from(error: ProtocolError) -> Self {
+        let message = error.to_string();
+        match error {
+            ProtocolError::Closed | ProtocolError::NotEstablished => {
+                RemoteProtocolError::State { message }
+            }
+            _ => RemoteProtocolError::Protocol { message },
+        }
+    }
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+// MARK: - Connections
+
+/// The client side of one connection.
+#[derive(uniffi::Object)]
+pub struct RemoteClientConnection {
+    inner: Mutex<ClientConnection>,
+}
+
+#[uniffi::export]
+impl RemoteClientConnection {
+    /// Starts pairing with the code shown on the Mac.
+    #[uniffi::constructor]
+    pub fn pair(config: ClientConfig, code: String) -> Result<Arc<Self>, RemoteProtocolError> {
+        Ok(Arc::new(Self {
+            inner: Mutex::new(ClientConnection::pair(config, &code)?),
+        }))
+    }
+
+    /// Reconnects to a Mac paired earlier.
+    #[uniffi::constructor]
+    pub fn connect(
+        config: ClientConfig,
+        host: PairedHost,
+    ) -> Result<Arc<Self>, RemoteProtocolError> {
+        Ok(Arc::new(Self {
+            inner: Mutex::new(ClientConnection::connect(config, host)?),
+        }))
+    }
+
+    pub fn receive(&self, bytes: Vec<u8>) -> Result<Vec<ClientEvent>, RemoteProtocolError> {
+        Ok(locked(&self.inner).receive(&bytes)?)
+    }
+
+    pub fn send(&self, message: ClientMessage) -> Result<(), RemoteProtocolError> {
+        Ok(locked(&self.inner).send(&message)?)
+    }
+
+    pub fn take_outgoing(&self) -> Vec<u8> {
+        locked(&self.inner).take_outgoing()
+    }
+
+    pub fn is_established(&self) -> bool {
+        locked(&self.inner).is_established()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        locked(&self.inner).is_closed()
+    }
+}
+
+/// The host side of one connection.
+#[derive(uniffi::Object)]
+pub struct RemoteHostConnection {
+    inner: Mutex<HostConnection>,
+}
+
+#[uniffi::export]
+impl RemoteHostConnection {
+    /// `trusted` is the paired-clients list when the connection arrives.
+    #[uniffi::constructor]
+    pub fn new(
+        config: HostConfig,
+        trusted: Vec<TrustedClient>,
+        gate: Arc<RemotePairingGate>,
+    ) -> Result<Arc<Self>, RemoteProtocolError> {
+        let connection = HostConnection::new(config, trusted, Arc::clone(&gate.inner))?;
+        Ok(Arc::new(Self {
+            inner: Mutex::new(connection),
+        }))
+    }
+
+    pub fn receive(&self, bytes: Vec<u8>) -> Result<Vec<HostEvent>, RemoteProtocolError> {
+        Ok(locked(&self.inner).receive(&bytes)?)
+    }
+
+    pub fn send(&self, message: HostMessage) -> Result<(), RemoteProtocolError> {
+        Ok(locked(&self.inner).send(message)?)
+    }
+
+    pub fn take_outgoing(&self) -> Vec<u8> {
+        locked(&self.inner).take_outgoing()
+    }
+
+    pub fn is_established(&self) -> bool {
+        locked(&self.inner).is_established()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        locked(&self.inner).is_closed()
+    }
+
+    pub fn client_id(&self) -> Option<String> {
+        locked(&self.inner).client_id().map(str::to_owned)
+    }
+}
+
+/// The host's pairing window, shared by every connection.
+#[derive(uniffi::Object, Default)]
+pub struct RemotePairingGate {
+    inner: Arc<PairingGate>,
+}
+
+#[uniffi::export]
+impl RemotePairingGate {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Opens pairing with a fresh code, replacing any earlier one.
+    pub fn open(&self) -> PairingOffer {
+        self.inner.open()
+    }
+
+    pub fn close(&self) {
+        self.inner.close()
+    }
+
+    pub fn status(&self) -> PairingStatus {
+        self.inner.status()
+    }
+}
+
+// MARK: - Measurement
+
+#[derive(uniffi::Object, Default)]
+pub struct RemoteClockSync {
+    inner: Mutex<ClockSync>,
+}
+
+#[uniffi::export]
+impl RemoteClockSync {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn record(&self, sent_us: u64, host_us: u64, received_us: u64) {
+        locked(&self.inner).record(sent_us, host_us, received_us)
+    }
+
+    pub fn offset_us(&self) -> Option<i64> {
+        locked(&self.inner).offset_us()
+    }
+
+    pub fn round_trip_us(&self) -> Option<u64> {
+        locked(&self.inner).round_trip_us()
+    }
+
+    pub fn to_client_time(&self, host_us: u64) -> Option<u64> {
+        locked(&self.inner).to_client_time(host_us)
+    }
+}
+
+#[derive(uniffi::Object, Default)]
+pub struct RemoteFrameStats {
+    inner: Mutex<FrameStats>,
+}
+
+#[uniffi::export]
+impl RemoteFrameStats {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn record_frame(&self, displayed_us: u64, latency_us: Option<u64>, size_bytes: u64) {
+        locked(&self.inner).record_frame(displayed_us, latency_us, size_bytes)
+    }
+
+    pub fn snapshot(&self, now_us: u64) -> FrameStatsSnapshot {
+        locked(&self.inner).snapshot(now_us)
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct RemoteBitrateController {
+    inner: Mutex<BitrateController>,
+}
+
+#[uniffi::export]
+impl RemoteBitrateController {
+    #[uniffi::constructor]
+    pub fn new(width: u32, height: u32, fps: u32) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(BitrateController::new(width, height, fps)),
+        })
+    }
+
+    pub fn bitrate_bps(&self) -> u32 {
+        locked(&self.inner).bitrate_bps()
+    }
+
+    /// The new target when it changed.
+    pub fn observe(&self, now_us: u64, observation: LinkObservation) -> Option<u32> {
+        locked(&self.inner).observe(now_us, observation)
+    }
+}
+
+// MARK: - Functions
+
+#[uniffi::export]
+pub fn remote_protocol_versions() -> VersionRange {
+    VersionRange::CURRENT
+}
+
+#[uniffi::export]
+pub fn remote_generate_keypair() -> KeyPair {
+    generate_keypair()
+}
+
+#[uniffi::export]
+pub fn remote_fingerprint(public_key: Vec<u8>) -> String {
+    fingerprint(&public_key)
+}
+
+#[uniffi::export]
+pub fn remote_random_id() -> String {
+    crypto::random_id()
+}
+
+/// Keeps the digits of a typed code.
+#[uniffi::export]
+pub fn remote_normalize_code(input: String) -> String {
+    pairing::normalize_code(&input)
+}
+
+#[uniffi::export]
+pub fn remote_pairing_uri(link: PairingLink) -> String {
+    link.to_uri()
+}
+
+#[uniffi::export]
+pub fn remote_parse_pairing_uri(uri: String) -> Option<PairingLink> {
+    PairingLink::parse(&uri)
+}
+
+#[uniffi::export]
+pub fn remote_is_local_network_address(address: String) -> bool {
+    network::is_local_network_address(&address)
+}
+
+#[uniffi::export]
+pub fn remote_rejection_message(rejection: Rejection) -> String {
+    rejection.to_string()
+}
+
+#[uniffi::export]
+pub fn mirror_upright_size(native: Size, orientation: Orientation) -> Size {
+    geometry::upright_size(native, orientation)
+}
+
+#[uniffi::export]
+pub fn mirror_aspect_fit(content: Size, container: Size) -> Rect {
+    geometry::aspect_fit(content, container)
+}
+
+/// A point in a view showing the device upright and aspect-fitted, as normalised native
+/// coordinates; nil when the view has no size.
+#[uniffi::export]
+pub fn mirror_view_to_native(
+    point: Point,
+    view: Size,
+    native: Size,
+    orientation: Orientation,
+) -> Option<Point> {
+    geometry::view_to_native(point, view, native, orientation)
+}
+
+#[uniffi::export]
+pub fn mirror_view_point_is_on_picture(
+    point: Point,
+    view: Size,
+    native: Size,
+    orientation: Orientation,
+) -> bool {
+    geometry::view_point_is_on_picture(point, view, native, orientation)
+}
+
+#[uniffi::export]
+pub fn mirror_native_to_upright(native: Point, orientation: Orientation) -> Point {
+    geometry::native_to_upright(native, orientation)
+}
+
+#[uniffi::export]
+pub fn mirror_quarter_turns_to_upright(orientation: Orientation) -> u8 {
+    orientation.quarter_turns_to_upright()
+}
+
+#[uniffi::export]
+pub fn mirror_rotated_left(orientation: Orientation) -> Orientation {
+    orientation.rotated_left()
+}
+
+#[uniffi::export]
+pub fn mirror_rotated_right(orientation: Orientation) -> Orientation {
+    orientation.rotated_right()
+}

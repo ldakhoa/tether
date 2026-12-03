@@ -1,0 +1,25 @@
+# Swift bindings: `Scripts/build-remote-core.sh` puts the Swift file in the `TetherRemoteFFI` target
+# of Packages/TetherRemote and the C header in the `TetherRemoteRust` XCFramework.
+[bindings.swift]
+module_name = "TetherRemoteFFI"
+ffi_module_name = "TetherRemoteRust"
+ffi_module_filename = "TetherRemoteRust"
+generate_immutable_records = true
+
+# The host imports TetherCore too, which has its own DeviceState, HardwareButton and so on.
+[bindings.swift.rename]
+DeviceKind = "RemoteDeviceKind"
+DevicePlatform = "RemoteDevicePlatform"
+DeviceState = "RemoteDeviceState"
+Orientation = "RemoteOrientation"
+HardwareButton = "RemoteButton"
+TouchPhase = "RemoteTouchPhase"
+TouchPoint = "RemoteTouch"
+KeyPress = "RemoteKeyPress"
+DeviceCapabilities = "RemoteCapabilities"
+ErrorCode = "RemoteErrorCode"
+KeyPair = "RemoteKeyPair"
+VersionRange = "RemoteVersionRange"
+Point = "MirrorPoint"
+Size = "MirrorSize"
+Rect = "MirrorRect"

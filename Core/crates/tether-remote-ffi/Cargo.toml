@@ -1,0 +1,20 @@
+[package]
+name = "tether-remote-ffi"
+description = "UniFFI bindings that put tether-remote behind a Swift (and later Kotlin) API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "lib"]
+name = "tether_remote_ffi"
+
+[dependencies]
+tether-remote = { path = "../tether-remote" }
+thiserror.workspace = true
+uniffi.workspace = true
+
+[lints]
+workspace = true
