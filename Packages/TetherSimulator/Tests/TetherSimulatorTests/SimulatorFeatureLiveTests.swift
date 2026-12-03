@@ -326,17 +326,23 @@ struct SimulatorFeatureLiveTests {
         }
     }
 
-    @Test func rotationTurnsTheAppAndBack() async throws {
+    @Test func rotationTurnsTheAppAndTapsStillLand() async throws {
         try await withSession { session in
             try await launchFixture(session)
-            let portrait = try await element(id: "tap-target", in: session)
+            var updates = session.orientationUpdates().makeAsyncIterator()
+            #expect(await updates.next() == .portrait)
             try await session.setOrientation(.landscapeLeft)
             #expect(session.orientation == .landscapeLeft)
-            let turned = try await element(id: "tap-target", in: session) { $0.frame != portrait.frame }
-            #expect(turned.frame != portrait.frame)
+            #expect(await updates.next() == .landscapeLeft)
+            // Frames stay in the display's native (portrait) space, so a tap at the reported
+            // centre must land on the turned button.
+            try await Task.sleep(for: .seconds(1))
+            let button = try await element(id: "tap-target", in: session)
+            let before = text(of: try await element(id: "tap-count", in: session))
+            try await session.tap(at: CGPoint(x: button.frame.midX, y: button.frame.midY))
+            _ = try await element(id: "tap-count", in: session) { text(of: $0) != before }
             try await session.setOrientation(.portrait)
             #expect(session.orientation == .portrait)
-            _ = try await element(id: "tap-target", in: session) { $0.frame == portrait.frame }
         }
     }
 
