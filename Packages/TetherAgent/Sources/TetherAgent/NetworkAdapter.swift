@@ -1,0 +1,127 @@
+import Foundation
+import TetherCore
+internal import TetherCoreFFI
+
+/// A `NetworkCaptureService` (normally the app's shared `ProxyNetworkCaptureService`) as the
+/// core's network host, for the `network_*` tools. The registry gives `startCapture` the
+/// device's session, which decides whether the device is routed automatically.
+final class NetworkAdapter: FfiNetworkHost {
+    private let service: any NetworkCaptureService
+    private let registry: DeviceRegistry
+
+    init(_ service: any NetworkCaptureService, registry: DeviceRegistry) {
+        self.service = service
+        self.registry = registry
+    }
+
+    func status(deviceId: String) async throws -> FfiNetworkCaptureStatus {
+        try await network { FfiNetworkCaptureStatus(await service.status(for: DeviceID(deviceId))) }
+    }
+
+    func startCapture(deviceId: String) async throws -> FfiNetworkCaptureStatus {
+        try await network {
+            let session = try await registry.session(for: DeviceID(deviceId))
+            return FfiNetworkCaptureStatus(try await service.startCapture(on: session))
+        }
+    }
+
+    func stopCapture(deviceId: String) async throws {
+        try await network { try await service.stopCapture(deviceID: DeviceID(deviceId)) }
+    }
+
+    func requests(deviceId: String) async throws -> [FfiNetworkRequest] {
+        try await network { await service.requests(for: DeviceID(deviceId)).map(FfiNetworkRequest.init) }
+    }
+
+    func body(requestId: UInt64, part: FfiNetworkBodyPart) async throws -> FfiNetworkBody? {
+        try await network {
+            let part: NetworkBodyPart =
+                switch part {
+                case .request: .request
+                case .response: .response
+                }
+            return try await service.body(part, of: requestId).map {
+                FfiNetworkBody(data: $0.data, isTruncated: $0.isTruncated, contentType: $0.contentType)
+            }
+        }
+    }
+
+    func clear(deviceId: String) async throws {
+        await service.clear(deviceID: DeviceID(deviceId))
+    }
+
+    func exportHar(deviceId: String, requestIds: [UInt64]?) async throws -> Data {
+        try await network { try await service.exportHAR(deviceID: DeviceID(deviceId), requestIDs: requestIds) }
+    }
+
+    func curlCommand(requestId: UInt64) async throws -> String {
+        try await network { try await service.curlCommand(for: requestId) }
+    }
+}
+
+/// Runs a service call, turning what it throws into the error the core understands.
+private func network<T>(_ body: () async throws -> T) async throws -> T {
+    do {
+        return try await body()
+    } catch is CancellationError {
+        throw FfiNetworkHostError.Cancelled
+    } catch let error as FfiNetworkHostError {
+        throw error
+    } catch let error as DeviceError {
+        let message = error.localizedDescription
+        switch error {
+        case .unsupported, .backendUnavailable: throw FfiNetworkHostError.Unsupported(message: message)
+        case .deviceNotFound: throw FfiNetworkHostError.NotFound(message: message)
+        case .ambiguousDevice, .noDeviceSelected, .notBooted, .timedOut, .operationFailed:
+            throw FfiNetworkHostError.Failed(message: message)
+        }
+    } catch {
+        throw FfiNetworkHostError.Failed(message: error.localizedDescription)
+    }
+}
+
+// MARK: Conversions
+
+extension FfiNetworkCaptureStatus {
+    fileprivate init(_ s: NetworkCaptureStatus) {
+        let trust: FfiNetworkCertificateTrust =
+            switch s.certificateTrust {
+            case .unknown: .unknown
+            case .trusted: .trusted
+            case .rejected: .rejected
+            }
+        self.init(
+            deviceId: s.deviceID.rawValue, isCapturing: s.isCapturing,
+            routing: s.routing == .automatic ? .automatic : .manual, proxyHost: s.proxyHost,
+            proxyPort: s.proxyPort.map { UInt16(clamping: $0) },
+            certificateDownloadUrl: s.certificateDownloadURL?.absoluteString,
+            hasSeenTraffic: s.hasSeenTraffic, hasDownloadedCertificate: s.hasDownloadedCertificate,
+            certificateTrust: trust)
+    }
+}
+
+extension FfiNetworkRequest {
+    fileprivate init(_ r: NetworkRequest) {
+        let kind: FfiNetworkRequestKind =
+            switch r.kind {
+            case .http: .http
+            case .webSocket: .webSocket
+            case .tunnel: .tunnel
+            }
+        let state: FfiNetworkRequestState =
+            switch r.state {
+            case .pending: .pending
+            case .receiving: .receiving
+            case .completed: .completed
+            case .failed(let reason): .failed(reason: reason)
+            }
+        self.init(
+            id: r.id, deviceId: r.deviceID.rawValue, kind: kind, state: state, method: r.method, url: r.url,
+            host: r.host, httpVersion: r.httpVersion,
+            requestHeaders: r.requestHeaders.map { FfiNetworkHeader(name: $0.name, value: $0.value) },
+            requestBodySize: UInt64(clamping: r.requestBodySize), status: r.status.map { UInt16(clamping: $0) },
+            responseHeaders: r.responseHeaders.map { FfiNetworkHeader(name: $0.name, value: $0.value) },
+            responseBodySize: UInt64(clamping: r.responseBodySize), startedAt: r.startedAt,
+            respondedAt: r.respondedAt, finishedAt: r.finishedAt)
+    }
+}
