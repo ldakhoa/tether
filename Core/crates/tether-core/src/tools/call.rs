@@ -1,0 +1,1078 @@
+//! A validated `tools/call` request.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+use super::ToolFailure;
+use super::args::{Args, expand_tilde};
+use super::catalog::Tool;
+use super::lookin::LookinCall;
+use super::network::NetworkCall;
+use crate::host::HandoffReason;
+use crate::model::*;
+use crate::ui::{ElementQuery, format};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl ScrollDirection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
+/// What a tap, double tap or long press aims at.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TapTarget {
+    Point(Point),
+    Element(ElementQuery),
+}
+
+impl TapTarget {
+    fn describe(&self) -> String {
+        match self {
+            Self::Point(point) => format::point(*point),
+            Self::Element(query) => query.short(),
+        }
+    }
+}
+
+/// Where a swipe or drag goes: a straight line, or a path of points as one stroke.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Motion {
+    Line(Point, Point),
+    Path(Vec<Point>),
+}
+
+impl Motion {
+    pub fn start(&self) -> Point {
+        match self {
+            Self::Line(from, _) => *from,
+            Self::Path(points) => points[0],
+        }
+    }
+
+    pub fn end(&self) -> Point {
+        match self {
+            Self::Line(_, to) => *to,
+            Self::Path(points) => *points.last().unwrap_or(&Point::default()),
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Self::Line(from, to) => format!("{} → {}", format::point(*from), format::point(*to)),
+            Self::Path(points) => format!("along {} points", points.len()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FillField {
+    pub query: ElementQuery,
+    pub text: String,
+    pub clear: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatchStep {
+    pub tool: Tool,
+    pub call: ToolCall,
+    pub include_image: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToolCall {
+    ListDevices {
+        booted_only: bool,
+    },
+    BootDevice,
+    ShutdownDevice,
+    Screenshot {
+        resolution: ImageResolution,
+        jpeg: bool,
+    },
+    SaveScreenshot {
+        path: Option<PathBuf>,
+    },
+    DescribeUi {
+        interactive_only: bool,
+    },
+    Tap {
+        target: TapTarget,
+    },
+    DoubleTap {
+        target: TapTarget,
+    },
+    LongPress {
+        target: TapTarget,
+        duration_ms: u64,
+    },
+    Swipe {
+        motion: Motion,
+        duration_ms: u64,
+    },
+    Drag {
+        motion: Motion,
+        hold_ms: u64,
+        duration_ms: u64,
+    },
+    Pinch {
+        center: Option<Point>,
+        scale: f64,
+        duration_ms: u64,
+    },
+    Scroll {
+        direction: ScrollDirection,
+        distance: f64,
+    },
+    TypeText {
+        text: String,
+        submit: bool,
+    },
+    Fill {
+        fields: Vec<FillField>,
+        submit: bool,
+    },
+    PressKey {
+        key: HidKey,
+        name: String,
+        modifiers: Vec<String>,
+    },
+    PressButton {
+        button: HardwareButton,
+        name: &'static str,
+    },
+    SystemAction {
+        action: SystemAction,
+    },
+    WaitFor {
+        query: ElementQuery,
+        timeout_ms: u64,
+        gone: bool,
+    },
+    ListApps {
+        include_system: bool,
+    },
+    LaunchApp {
+        bundle_id: String,
+        arguments: Vec<String>,
+        terminate_running: bool,
+    },
+    TerminateApp {
+        bundle_id: String,
+    },
+    InstallApp {
+        path: String,
+    },
+    UninstallApp {
+        bundle_id: String,
+    },
+    OpenUrl {
+        url: String,
+    },
+    GetForegroundApp,
+    DownloadAppData {
+        bundle_id: String,
+        destination: Option<PathBuf>,
+    },
+    StartRecording {
+        path: Option<PathBuf>,
+    },
+    StopRecording,
+    ListCrashReports {
+        kind: Option<ReportKind>,
+        app: Option<String>,
+        limit: usize,
+    },
+    ReadCrashReport {
+        id: String,
+        raw: bool,
+    },
+    ReadLogs {
+        filter: LogFilter,
+        last_seconds: u64,
+        limit: u32,
+    },
+    ListSchemes {
+        project: PathBuf,
+    },
+    BuildAndRun {
+        project: PathBuf,
+        scheme: Option<String>,
+        configuration: String,
+    },
+    RequestUser {
+        message: String,
+        reason: HandoffReason,
+    },
+    Batch {
+        steps: Vec<BatchStep>,
+    },
+    /// The `lookin_*` tools.
+    Lookin(LookinCall),
+    /// The `network_*` tools.
+    Network(NetworkCall),
+}
+
+pub const BUTTON_NAMES: [(&str, HardwareButton); 6] = [
+    ("app_switcher", HardwareButton::AppSwitcher),
+    ("home", HardwareButton::Home),
+    ("lock", HardwareButton::Lock),
+    ("siri", HardwareButton::Siri),
+    ("volume_down", HardwareButton::VolumeDown),
+    ("volume_up", HardwareButton::VolumeUp),
+];
+
+pub const MODIFIER_NAMES: [(&str, KeyModifiers); 4] = [
+    ("shift", KeyModifiers::SHIFT),
+    ("control", KeyModifiers::CONTROL),
+    ("option", KeyModifiers::OPTION),
+    ("command", KeyModifiers::COMMAND),
+];
+
+/// A call and the device it names, as the agent sent them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedCall {
+    pub tool: Tool,
+    pub call: ToolCall,
+    /// The `device` argument; `None` means "the only booted device".
+    pub device: Option<String>,
+}
+
+impl ParsedCall {
+    pub fn parse(
+        tool: Tool,
+        values: &Map<String, Value>,
+        home: &Path,
+    ) -> Result<Self, ToolFailure> {
+        let args = Args::new(tool.name(), values);
+        let device = args
+            .string("device")?
+            .map(|d| d.trim_matches(' ').to_owned())
+            .filter(|d| !d.is_empty());
+        let call = ToolCall::parse(tool, &args, home)?;
+        Ok(Self { tool, call, device })
+    }
+
+    /// Whether the call runs against a device. `request_user` uses one only when given.
+    pub fn needs_device(&self) -> bool {
+        match self.call {
+            ToolCall::ListDevices { .. } | ToolCall::ListSchemes { .. } => false,
+            ToolCall::RequestUser { .. } => self.device.is_some(),
+            _ => true,
+        }
+    }
+}
+
+impl ToolCall {
+    fn parse(tool: Tool, args: &Args, home: &Path) -> Result<Self, ToolFailure> {
+        let name = tool.name();
+        let invalid = |message: String| ToolFailure::Invalid(message);
+        let path_arg = |key: &str| -> Result<Option<PathBuf>, ToolFailure> {
+            let Some(text) = args.non_empty(key)? else {
+                return Ok(None);
+            };
+            let expanded = expand_tilde(&text, home);
+            if !expanded.starts_with('/') {
+                return Err(invalid(format!(
+                    "{name}: \"{key}\" must be an absolute path on this Mac."
+                )));
+            }
+            Ok(Some(PathBuf::from(expanded)))
+        };
+        let target = || -> Result<TapTarget, ToolFailure> {
+            let x = args.number("x")?;
+            let y = args.number("y")?;
+            let label = args.non_empty("label")?;
+            let identifier = args.non_empty("identifier")?;
+            let given = [
+                x.is_some() || y.is_some(),
+                label.is_some(),
+                identifier.is_some(),
+            ]
+            .iter()
+            .filter(|g| **g)
+            .count();
+            if given != 1 {
+                return Err(invalid(format!(
+                    "{name}: give exactly one of x and y together, label, or identifier."
+                )));
+            }
+            if let Some(label) = label {
+                return Ok(TapTarget::Element(ElementQuery::Label(label)));
+            }
+            if let Some(identifier) = identifier {
+                return Ok(TapTarget::Element(ElementQuery::Identifier(identifier)));
+            }
+            match (x, y) {
+                (Some(x), Some(y)) => Ok(TapTarget::Point(Point::new(x, y))),
+                _ => Err(invalid(format!("{name}: x and y must be given together."))),
+            }
+        };
+        let motion = || -> Result<Motion, ToolFailure> {
+            let endpoints = ["from_x", "from_y", "to_x", "to_y"];
+            if let Some(path) = args.points("path", 2, 500)? {
+                if endpoints.iter().any(|key| args.has(key)) {
+                    return Err(invalid(format!(
+                        "{name}: give either path or from_x, from_y, to_x and to_y, not both."
+                    )));
+                }
+                return Ok(Motion::Path(path));
+            }
+            Ok(Motion::Line(
+                Point::new(
+                    args.required_number("from_x")?,
+                    args.required_number("from_y")?,
+                ),
+                Point::new(args.required_number("to_x")?, args.required_number("to_y")?),
+            ))
+        };
+        let ms = |key: &str, default: u64| -> Result<u64, ToolFailure> {
+            Ok(args
+                .int(key, 1, 60_000)?
+                .map(|v| v as u64)
+                .unwrap_or(default))
+        };
+
+        Ok(match tool {
+            Tool::ListDevices => Self::ListDevices {
+                booted_only: args.choice("state", &["booted", "all"])? == Some("booted"),
+            },
+            Tool::BootDevice => {
+                args.required_string("device")?;
+                Self::BootDevice
+            }
+            Tool::ShutdownDevice => {
+                args.required_string("device")?;
+                Self::ShutdownDevice
+            }
+            Tool::Screenshot => Self::Screenshot {
+                resolution: if args.choice("resolution", &["points", "native"])? == Some("native") {
+                    ImageResolution::Native
+                } else {
+                    ImageResolution::Points
+                },
+                jpeg: args.choice("format", &["png", "jpeg"])? == Some("jpeg"),
+            },
+            Tool::SaveScreenshot => {
+                let path = path_arg("path")?;
+                if let Some(path) = &path
+                    && let Some(ext) = path.extension().and_then(|e| e.to_str())
+                    && !["png", "jpg", "jpeg"].contains(&ext.to_lowercase().as_str())
+                {
+                    return Err(invalid(
+                        "save_screenshot: \"path\" must end in .png, .jpg or .jpeg, or be a folder.".into(),
+                    ));
+                }
+                Self::SaveScreenshot { path }
+            }
+            Tool::DescribeUi => Self::DescribeUi {
+                interactive_only: args.bool("interactive_only")?.unwrap_or(false),
+            },
+            Tool::Tap => Self::Tap { target: target()? },
+            Tool::DoubleTap => Self::DoubleTap { target: target()? },
+            Tool::LongPress => Self::LongPress {
+                target: target()?,
+                duration_ms: ms("duration_ms", 800)?,
+            },
+            Tool::Swipe => Self::Swipe {
+                motion: motion()?,
+                duration_ms: ms("duration_ms", 300)?,
+            },
+            Tool::Drag => Self::Drag {
+                motion: motion()?,
+                hold_ms: args
+                    .int("hold_ms", 0, 10_000)?
+                    .map(|v| v as u64)
+                    .unwrap_or(600),
+                duration_ms: ms("duration_ms", 500)?,
+            },
+            Tool::Pinch => {
+                let center = match (args.number("x")?, args.number("y")?) {
+                    (Some(x), Some(y)) => Some(Point::new(x, y)),
+                    (None, None) => None,
+                    _ => return Err(invalid("pinch: x and y must be given together.".into())),
+                };
+                let scale = args.required_number("scale")?;
+                if !(0.1..=10.0).contains(&scale) {
+                    return Err(args.invalid("scale", "from 0.1 to 10"));
+                }
+                Self::Pinch {
+                    center,
+                    scale,
+                    duration_ms: ms("duration_ms", 500)?,
+                }
+            }
+            Tool::Scroll => {
+                let direction = match args.choice("direction", &["up", "down", "left", "right"])? {
+                    Some("up") => ScrollDirection::Up,
+                    Some("down") => ScrollDirection::Down,
+                    Some("left") => ScrollDirection::Left,
+                    Some("right") => ScrollDirection::Right,
+                    _ => return Err(invalid("scroll: \"direction\" is required.".into())),
+                };
+                let distance = args.number("distance")?.unwrap_or(0.5);
+                if distance <= 0.0 || distance > 1.0 {
+                    return Err(invalid(
+                        "scroll: \"distance\" must be greater than 0 and at most 1.".into(),
+                    ));
+                }
+                Self::Scroll {
+                    direction,
+                    distance,
+                }
+            }
+            Tool::TypeText => {
+                // An empty string is a legal (if pointless) text, so do not use required_string.
+                let Some(text) = args.string("text")? else {
+                    return Err(invalid("type_text: \"text\" is required.".into()));
+                };
+                Self::TypeText {
+                    text,
+                    submit: args.bool("submit")?.unwrap_or(false),
+                }
+            }
+            Tool::Fill => {
+                let Some(items) = args.object_array("fields")? else {
+                    return Err(args.required_error("fields"));
+                };
+                if items.is_empty() || items.len() > 50 {
+                    return Err(args.invalid("fields", "an array of 1 to 50 fields"));
+                }
+                let mut fields = Vec::new();
+                for (index, item) in items.iter().enumerate() {
+                    let number = index + 1;
+                    let object = item.as_object().expect("checked by object_array");
+                    let field = Args::new("fill", object);
+                    let label = field.non_empty("label")?;
+                    let identifier = field.non_empty("identifier")?;
+                    let query = match (label, identifier) {
+                        (Some(label), None) => ElementQuery::Label(label),
+                        (None, Some(identifier)) => ElementQuery::Identifier(identifier),
+                        _ => {
+                            return Err(invalid(format!(
+                                "fill: field {number} needs exactly one of label or identifier."
+                            )));
+                        }
+                    };
+                    let Some(text) = field.string("text")? else {
+                        return Err(invalid(format!("fill: field {number} needs \"text\".")));
+                    };
+                    fields.push(FillField {
+                        query,
+                        text,
+                        clear: field.bool("clear")?.unwrap_or(true),
+                    });
+                }
+                Self::Fill {
+                    fields,
+                    submit: args.bool("submit")?.unwrap_or(false),
+                }
+            }
+            Tool::PressKey => {
+                let key_name = args.required_string("key")?;
+                let Some(key) = HidKey::from_name(&key_name) else {
+                    return Err(invalid(format!(
+                        "press_key: unknown key \"{key_name}\". Use one of {} or a single character.",
+                        HidKey::key_names().join(", ")
+                    )));
+                };
+                let modifiers = args.string_array("modifiers")?.unwrap_or_default();
+                for modifier in &modifiers {
+                    if !MODIFIER_NAMES
+                        .iter()
+                        .any(|(n, _)| *n == modifier.to_lowercase())
+                    {
+                        return Err(invalid(format!(
+                            "press_key: unknown modifier \"{modifier}\". Use shift, control, option or command."
+                        )));
+                    }
+                }
+                Self::PressKey {
+                    key,
+                    name: key_name,
+                    modifiers: modifiers.iter().map(|m| m.to_lowercase()).collect(),
+                }
+            }
+            Tool::PressButton => {
+                let names: Vec<&'static str> = BUTTON_NAMES.iter().map(|(n, _)| *n).collect();
+                let Some(name) = args.choice("button", &names)? else {
+                    return Err(invalid("press_button: \"button\" is required.".into()));
+                };
+                let button = BUTTON_NAMES
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, b)| *b)
+                    .expect("listed");
+                Self::PressButton { button, name }
+            }
+            Tool::SystemAction => {
+                let names: Vec<&'static str> =
+                    SystemAction::ALL.iter().map(|a| a.tool_name()).collect();
+                let Some(name) = args.choice("action", &names)? else {
+                    return Err(args.required_error("action"));
+                };
+                let action = SystemAction::ALL
+                    .into_iter()
+                    .find(|a| a.tool_name() == name)
+                    .expect("listed");
+                Self::SystemAction { action }
+            }
+            Tool::WaitFor => {
+                let query = match (args.non_empty("label")?, args.non_empty("identifier")?) {
+                    (Some(label), None) => ElementQuery::Label(label),
+                    (None, Some(identifier)) => ElementQuery::Identifier(identifier),
+                    _ => {
+                        return Err(invalid(
+                            "wait_for: give exactly one of label or identifier.".into(),
+                        ));
+                    }
+                };
+                Self::WaitFor {
+                    query,
+                    timeout_ms: args
+                        .int("timeout_ms", 0, 600_000)?
+                        .map(|v| v as u64)
+                        .unwrap_or(5000),
+                    gone: args.bool("gone")?.unwrap_or(false),
+                }
+            }
+            Tool::ListApps => Self::ListApps {
+                include_system: args.bool("include_system")?.unwrap_or(false),
+            },
+            Tool::LaunchApp => Self::LaunchApp {
+                bundle_id: args.required_string("bundle_id")?,
+                arguments: args.string_array("arguments")?.unwrap_or_default(),
+                terminate_running: args.bool("terminate_running")?.unwrap_or(false),
+            },
+            Tool::TerminateApp => Self::TerminateApp {
+                bundle_id: args.required_string("bundle_id")?,
+            },
+            Tool::InstallApp => {
+                let path = expand_tilde(&args.required_string("path")?, home);
+                if !path.starts_with('/') {
+                    return Err(invalid(
+                        "install_app: \"path\" must be an absolute path on this Mac.".into(),
+                    ));
+                }
+                Self::InstallApp { path }
+            }
+            Tool::UninstallApp => Self::UninstallApp {
+                bundle_id: args.required_string("bundle_id")?,
+            },
+            Tool::OpenUrl => {
+                let text = args.required_string("url")?;
+                if !is_url_with_scheme(&text) {
+                    return Err(invalid(format!(
+                        "open_url: \"{text}\" is not a valid URL with a scheme."
+                    )));
+                }
+                Self::OpenUrl { url: text }
+            }
+            Tool::GetForegroundApp => Self::GetForegroundApp,
+            Tool::LookinStatus
+            | Tool::LookinHierarchy
+            | Tool::LookinViewAttributes
+            | Tool::LookinViewImage
+            | Tool::LookinFindViews
+            | Tool::LookinModifyView => Self::Lookin(LookinCall::parse(tool, args)?),
+            Tool::NetworkStart
+            | Tool::NetworkStop
+            | Tool::NetworkStatus
+            | Tool::NetworkRequests
+            | Tool::NetworkRequest
+            | Tool::NetworkClear
+            | Tool::NetworkExportHar => Self::Network(NetworkCall::parse(tool, args, home)?),
+            Tool::DownloadAppData => Self::DownloadAppData {
+                bundle_id: args.required_string("bundle_id")?,
+                destination: path_arg("destination")?,
+            },
+            Tool::StartRecording => Self::StartRecording {
+                path: path_arg("path")?,
+            },
+            Tool::StopRecording => Self::StopRecording,
+            Tool::ListCrashReports => Self::ListCrashReports {
+                kind: match args.choice("kind", &["crash", "hang", "diagnostic", "all"])? {
+                    Some("crash") => Some(ReportKind::Crash),
+                    Some("hang") => Some(ReportKind::Hang),
+                    Some("diagnostic") => Some(ReportKind::Diagnostic),
+                    _ => None,
+                },
+                app: args.non_empty("app")?,
+                limit: args.int("limit", 1, 200)?.unwrap_or(20) as usize,
+            },
+            Tool::ReadCrashReport => Self::ReadCrashReport {
+                id: args.required_string("id")?,
+                raw: args.bool("raw")?.unwrap_or(false),
+            },
+            Tool::ReadLogs => {
+                let names: Vec<&'static str> = LogLevel::ALL.iter().map(|l| l.as_str()).collect();
+                let level = args
+                    .choice("level", &names)?
+                    .and_then(|n| LogLevel::ALL.into_iter().find(|l| l.as_str() == n));
+                Self::ReadLogs {
+                    filter: LogFilter {
+                        process: args.non_empty("process")?,
+                        subsystem: args.non_empty("subsystem")?,
+                        message_contains: args.non_empty("text")?,
+                        minimum_level: level.unwrap_or(LogLevel::Notice),
+                    },
+                    last_seconds: args.int("last_seconds", 1, 86_400)?.unwrap_or(300) as u64,
+                    limit: args.int("limit", 1, 1000)?.unwrap_or(100) as u32,
+                }
+            }
+            Tool::ListSchemes => Self::ListSchemes {
+                project: path_arg("project")?.ok_or_else(|| args.required_error("project"))?,
+            },
+            Tool::BuildAndRun => Self::BuildAndRun {
+                project: path_arg("project")?.ok_or_else(|| args.required_error("project"))?,
+                scheme: args.non_empty("scheme")?,
+                configuration: args
+                    .non_empty("configuration")?
+                    .unwrap_or_else(|| "Debug".into()),
+            },
+            Tool::RequestUser => Self::RequestUser {
+                message: args.required_string("message")?,
+                reason: match args
+                    .choice("reason", &["authentication", "device_locked", "other"])?
+                {
+                    Some("authentication") => HandoffReason::Authentication,
+                    Some("device_locked") => HandoffReason::DeviceLocked,
+                    _ => HandoffReason::AgentRequest,
+                },
+            },
+            Tool::Batch => {
+                let Some(items) = args.object_array("steps")? else {
+                    return Err(args.required_error("steps"));
+                };
+                if items.is_empty() || items.len() > 200 {
+                    return Err(args.invalid("steps", "an array of 1 to 200 steps"));
+                }
+                let mut steps = Vec::new();
+                for (index, item) in items.iter().enumerate() {
+                    let number = index + 1;
+                    let object = item.as_object().expect("checked by object_array");
+                    let step = Args::new("batch", object);
+                    let step_error =
+                        |message: String| invalid(format!("batch: step {number}: {message}"));
+                    let tool_name = step
+                        .required_string("tool")
+                        .map_err(|e| step_error(e.to_string()))?;
+                    let Some(step_tool) = Tool::from_name(&tool_name) else {
+                        return Err(step_error(format!("unknown tool \"{tool_name}\".")));
+                    };
+                    if matches!(step_tool, Tool::Batch | Tool::RequestUser) {
+                        return Err(step_error(format!(
+                            "{tool_name} cannot run inside a batch."
+                        )));
+                    }
+                    let empty = Map::new();
+                    let arguments = match step.value("arguments") {
+                        None => &empty,
+                        Some(Value::Object(map)) => map,
+                        Some(_) => {
+                            return Err(step_error("\"arguments\" must be an object.".into()));
+                        }
+                    };
+                    if arguments.contains_key("device") {
+                        return Err(step_error(
+                            "give device once, for the whole batch, not in a step.".into(),
+                        ));
+                    }
+                    let inner = Args::new(step_tool.name(), arguments);
+                    let call = Self::parse(step_tool, &inner, home)
+                        .map_err(|e| step_error(e.to_string()))?;
+                    let include_image = step
+                        .bool("include_image")
+                        .map_err(|e| step_error(e.to_string()))?;
+                    steps.push(BatchStep {
+                        tool: step_tool,
+                        call,
+                        include_image: include_image.unwrap_or(index + 1 == items.len()),
+                    });
+                }
+                Self::Batch { steps }
+            }
+        })
+    }
+
+    /// The line shown in the activity feed while the call runs.
+    pub fn summary(&self) -> String {
+        let abbreviated = |text: &str| format::quoted(text, 40);
+        match self {
+            Self::ListDevices { booted_only } => {
+                if *booted_only {
+                    "List booted devices".into()
+                } else {
+                    "List devices".into()
+                }
+            }
+            Self::BootDevice => "Boot device".into(),
+            Self::ShutdownDevice => "Shut down device".into(),
+            Self::Screenshot { .. } => "Take screenshot".into(),
+            Self::SaveScreenshot { .. } => "Save screenshot".into(),
+            Self::DescribeUi { .. } => "Read UI tree".into(),
+            Self::Tap { target } => format!("Tap {}", target.describe()),
+            Self::DoubleTap { target } => format!("Double tap {}", target.describe()),
+            Self::LongPress { target, .. } => format!("Long press {}", target.describe()),
+            Self::Swipe { motion, .. } => format!("Swipe {}", motion.describe()),
+            Self::Drag { motion, .. } => format!("Drag {}", motion.describe()),
+            Self::Pinch { scale, .. } => format!("Pinch ×{}", format::number(*scale)),
+            Self::Scroll { direction, .. } => format!("Scroll {}", direction.as_str()),
+            Self::TypeText { text, submit } => {
+                format!(
+                    "Type {}{}",
+                    abbreviated(text),
+                    if *submit { " and submit" } else { "" }
+                )
+            }
+            Self::Fill { fields, .. } => {
+                if fields.len() == 1 {
+                    "Fill 1 field".into()
+                } else {
+                    format!("Fill {} fields", fields.len())
+                }
+            }
+            Self::PressKey {
+                name, modifiers, ..
+            } => {
+                let mut keys = modifiers.clone();
+                keys.push(name.clone());
+                format!("Press {}", keys.join("+"))
+            }
+            Self::PressButton { name, .. } => format!("Press {} button", name.replace('_', " ")),
+            Self::SystemAction { action } => match action {
+                SystemAction::Shake => "Shake device".into(),
+                SystemAction::ToggleMute => "Toggle ring/silent".into(),
+                other => format!("Open {}", other.display_name()),
+            },
+            Self::WaitFor { query, gone, .. } => {
+                format!(
+                    "Wait for {}{}",
+                    query.short(),
+                    if *gone { " to disappear" } else { "" }
+                )
+            }
+            Self::ListApps { .. } => "List apps".into(),
+            Self::LaunchApp { bundle_id, .. } => format!("Launch {bundle_id}"),
+            Self::TerminateApp { bundle_id } => format!("Terminate {bundle_id}"),
+            Self::InstallApp { path } => format!("Install {}", last_component(path)),
+            Self::UninstallApp { bundle_id } => format!("Uninstall {bundle_id}"),
+            Self::OpenUrl { url } => format!("Open {url}"),
+            Self::GetForegroundApp => "Read foreground app".into(),
+            Self::DownloadAppData { bundle_id, .. } => format!("Download data of {bundle_id}"),
+            Self::StartRecording { .. } => "Start recording".into(),
+            Self::StopRecording => "Stop recording".into(),
+            Self::ListCrashReports { .. } => "List crash reports".into(),
+            Self::ReadCrashReport { id, .. } => format!("Read crash report {id}"),
+            Self::ReadLogs { .. } => "Read logs".into(),
+            Self::Lookin(call) => call.summary(),
+            Self::Network(call) => call.summary(),
+            Self::ListSchemes { project } => format!(
+                "List schemes of {}",
+                last_component(&project.to_string_lossy())
+            ),
+            Self::BuildAndRun {
+                project, scheme, ..
+            } => {
+                format!(
+                    "Build and run {}",
+                    scheme
+                        .clone()
+                        .unwrap_or_else(|| last_component(&project.to_string_lossy()))
+                )
+            }
+            Self::RequestUser { message, .. } => format!("Ask the user: {}", abbreviated(message)),
+            Self::Batch { steps } => {
+                if steps.len() == 1 {
+                    "Batch of 1 step".into()
+                } else {
+                    format!("Batch of {} steps", steps.len())
+                }
+            }
+        }
+    }
+}
+
+pub fn last_component(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    trimmed
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(trimmed)
+        .to_owned()
+}
+
+/// Roughly what Foundation's `URL(string:)` accepts, with a scheme: no spaces, and a scheme of
+/// a letter followed by letters, digits, `+`, `-` or `.`.
+fn is_url_with_scheme(text: &str) -> bool {
+    if text.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((scheme, _)) = text.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn parse(tool: &str, args: Value) -> Result<ParsedCall, String> {
+        ParsedCall::parse(
+            Tool::from_name(tool).unwrap(),
+            args.as_object().unwrap(),
+            Path::new("/Users/test"),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn targets_need_exactly_one_kind() {
+        assert_eq!(
+            parse("tap", json!({"x": 1, "y": 2})).unwrap().call,
+            ToolCall::Tap {
+                target: TapTarget::Point(Point::new(1.0, 2.0))
+            }
+        );
+        assert_eq!(
+            parse("tap", json!({"x": 1, "label": "a"})).unwrap_err(),
+            "tap: give exactly one of x and y together, label, or identifier."
+        );
+        assert_eq!(
+            parse("tap", json!({"x": 1})).unwrap_err(),
+            "tap: x and y must be given together."
+        );
+        assert_eq!(
+            parse("tap", json!({"device": " A ", "label": "OK"}))
+                .unwrap()
+                .device
+                .as_deref(),
+            Some("A")
+        );
+    }
+
+    #[test]
+    fn swipe_takes_a_line_or_a_path() {
+        let line = parse(
+            "swipe",
+            json!({"from_x": 1, "from_y": 2, "to_x": 3, "to_y": 4}),
+        )
+        .unwrap();
+        assert_eq!(
+            line.call,
+            ToolCall::Swipe {
+                motion: Motion::Line(Point::new(1.0, 2.0), Point::new(3.0, 4.0)),
+                duration_ms: 300
+            }
+        );
+        assert_eq!(
+            parse("swipe", json!({"from_x": 1})).unwrap_err(),
+            "swipe: \"from_y\" is required."
+        );
+        let path = parse(
+            "drag",
+            json!({"path": [{"x": 1, "y": 2}, {"x": 3, "y": 4}, {"x": 5, "y": 6}], "hold_ms": 0}),
+        )
+        .unwrap();
+        assert!(
+            matches!(path.call, ToolCall::Drag { motion: Motion::Path(ref p), hold_ms: 0, duration_ms: 500 } if p.len() == 3)
+        );
+        assert!(parse("swipe", json!({"path": [{"x": 1, "y": 2}]})).is_err());
+        assert_eq!(
+            parse(
+                "swipe",
+                json!({"path": [{"x": 1, "y": 2}, {"x": 1, "y": 3}], "to_x": 4})
+            )
+            .unwrap_err(),
+            "swipe: give either path or from_x, from_y, to_x and to_y, not both."
+        );
+    }
+
+    #[test]
+    fn original_validation_messages() {
+        assert_eq!(
+            parse("scroll", json!({})).unwrap_err(),
+            "scroll: \"direction\" is required."
+        );
+        assert_eq!(
+            parse("scroll", json!({"direction": "down", "distance": 2})).unwrap_err(),
+            "scroll: \"distance\" must be greater than 0 and at most 1."
+        );
+        assert_eq!(
+            parse("type_text", json!({})).unwrap_err(),
+            "type_text: \"text\" is required."
+        );
+        assert!(parse("type_text", json!({"text": ""})).is_ok());
+        assert_eq!(
+            parse("press_key", json!({"key": "banana"})).unwrap_err(),
+            "press_key: unknown key \"banana\". Use one of backspace, delete, down, end, enter, esc, escape, forwarddelete, home, left, pagedown, pageup, return, right, space, tab, up or a single character."
+        );
+        assert_eq!(
+            parse("press_key", json!({"key": "a", "modifiers": ["hyper"]})).unwrap_err(),
+            "press_key: unknown modifier \"hyper\". Use shift, control, option or command."
+        );
+        assert_eq!(
+            parse("press_button", json!({})).unwrap_err(),
+            "press_button: \"button\" is required."
+        );
+        assert_eq!(
+            parse("wait_for", json!({})).unwrap_err(),
+            "wait_for: give exactly one of label or identifier."
+        );
+        assert_eq!(
+            parse("install_app", json!({"path": "relative/x.app"})).unwrap_err(),
+            "install_app: \"path\" must be an absolute path on this Mac."
+        );
+        assert_eq!(
+            parse("install_app", json!({"path": "~/x.app"}))
+                .unwrap()
+                .call,
+            ToolCall::InstallApp {
+                path: "/Users/test/x.app".into()
+            }
+        );
+        assert_eq!(
+            parse("open_url", json!({"url": "not a url"})).unwrap_err(),
+            "open_url: \"not a url\" is not a valid URL with a scheme."
+        );
+        assert!(parse("open_url", json!({"url": "myapp://open?x=1"})).is_ok());
+        assert_eq!(
+            parse("boot_device", json!({})).unwrap_err(),
+            "boot_device: \"device\" is required."
+        );
+        assert_eq!(
+            parse("long_press", json!({"x": 1, "y": 1, "duration_ms": 0})).unwrap_err(),
+            "long_press: \"duration_ms\" must be a whole number from 1 to 60000."
+        );
+    }
+
+    #[test]
+    fn fill_and_batch() {
+        let fill = parse("fill", json!({"fields": [{"label": "Email", "text": "a@b.c"}, {"identifier": "pw", "text": "x", "clear": false}], "submit": true})).unwrap();
+        let ToolCall::Fill {
+            fields,
+            submit: true,
+        } = fill.call
+        else {
+            panic!()
+        };
+        assert_eq!(
+            fields[1],
+            FillField {
+                query: ElementQuery::Identifier("pw".into()),
+                text: "x".into(),
+                clear: false
+            }
+        );
+        assert_eq!(
+            parse(
+                "fill",
+                json!({"fields": [{"label": "a", "identifier": "b", "text": "x"}]})
+            )
+            .unwrap_err(),
+            "fill: field 1 needs exactly one of label or identifier."
+        );
+        assert_eq!(
+            parse("fill", json!({"fields": [{"label": "a"}]})).unwrap_err(),
+            "fill: field 1 needs \"text\"."
+        );
+
+        let batch = parse(
+            "batch",
+            json!({"device": "X", "steps": [
+                {"tool": "tap", "arguments": {"x": 1, "y": 2}},
+                {"tool": "screenshot"},
+            ]}),
+        )
+        .unwrap();
+        let ToolCall::Batch { steps } = batch.call else {
+            panic!()
+        };
+        assert_eq!(
+            (steps[0].include_image, steps[1].include_image),
+            (false, true)
+        );
+        assert_eq!(
+            parse("batch", json!({"steps": [{"tool": "tap", "arguments": {"x": 1, "y": 2}}, {"tool": "tap", "arguments": {"x": 1}}]})).unwrap_err(),
+            "batch: step 2: tap: x and y must be given together."
+        );
+        assert_eq!(
+            parse("batch", json!({"steps": [{"tool": "batch"}]})).unwrap_err(),
+            "batch: step 1: batch cannot run inside a batch."
+        );
+        assert_eq!(
+            parse(
+                "batch",
+                json!({"steps": [{"tool": "tap", "arguments": {"device": "A", "x": 1, "y": 1}}]})
+            )
+            .unwrap_err(),
+            "batch: step 1: give device once, for the whole batch, not in a step."
+        );
+        assert_eq!(
+            parse("batch", json!({"steps": [{"tool": "fly"}]})).unwrap_err(),
+            "batch: step 1: unknown tool \"fly\"."
+        );
+    }
+
+    #[test]
+    fn new_tool_arguments() {
+        assert_eq!(
+            parse("pinch", json!({"scale": 20})).unwrap_err(),
+            "pinch: \"scale\" must be from 0.1 to 10."
+        );
+        assert_eq!(
+            parse("save_screenshot", json!({"path": "/tmp/x.gif"})).unwrap_err(),
+            "save_screenshot: \"path\" must end in .png, .jpg or .jpeg, or be a folder."
+        );
+        assert_eq!(
+            parse("system_action", json!({"action": "Control_Center"}))
+                .unwrap()
+                .call,
+            ToolCall::SystemAction {
+                action: SystemAction::ControlCenter
+            }
+        );
+        let logs = parse(
+            "read_logs",
+            json!({"level": "error", "process": "NotesDemo"}),
+        )
+        .unwrap();
+        let ToolCall::ReadLogs {
+            filter,
+            last_seconds: 300,
+            limit: 100,
+        } = logs.call
+        else {
+            panic!()
+        };
+        assert_eq!(filter.minimum_level, LogLevel::Error);
+        assert!(
+            !parse("request_user", json!({"message": "Unlock"}))
+                .unwrap()
+                .needs_device()
+        );
+        assert!(
+            parse("request_user", json!({"message": "Unlock", "device": "A"}))
+                .unwrap()
+                .needs_device()
+        );
+    }
+}

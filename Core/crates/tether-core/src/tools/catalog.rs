@@ -1,0 +1,1225 @@
+//! Every tool Tether offers, with the metadata `tools/list` reports.
+//!
+//! To add a tool: add a variant here (name, title, description, schema, flags), parse its
+//! arguments in `call.rs`, run it in `exec.rs`, and cover it in the tests.
+
+use serde_json::{Map, Value, json};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tool {
+    ListDevices,
+    BootDevice,
+    ShutdownDevice,
+    Screenshot,
+    SaveScreenshot,
+    DescribeUi,
+    Tap,
+    DoubleTap,
+    LongPress,
+    Swipe,
+    Drag,
+    Pinch,
+    Scroll,
+    TypeText,
+    Fill,
+    PressKey,
+    PressButton,
+    SystemAction,
+    WaitFor,
+    ListApps,
+    LaunchApp,
+    TerminateApp,
+    InstallApp,
+    UninstallApp,
+    OpenUrl,
+    GetForegroundApp,
+    DownloadAppData,
+    StartRecording,
+    StopRecording,
+    ListCrashReports,
+    ReadCrashReport,
+    ReadLogs,
+    ListSchemes,
+    BuildAndRun,
+    RequestUser,
+    Batch,
+    LookinStatus,
+    LookinHierarchy,
+    LookinViewAttributes,
+    LookinViewImage,
+    LookinFindViews,
+    LookinModifyView,
+    NetworkStart,
+    NetworkStop,
+    NetworkStatus,
+    NetworkRequests,
+    NetworkRequest,
+    NetworkClear,
+    NetworkExportHar,
+}
+
+/// Annotations as MCP reports them. Read-only tools leave destructive and idempotent unset,
+/// as the Swift server did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Annotations {
+    pub title: &'static str,
+    pub read_only: bool,
+    pub destructive: Option<bool>,
+    pub idempotent: Option<bool>,
+    pub open_world: bool,
+}
+
+impl Tool {
+    pub const ALL: [Self; 49] = [
+        Self::ListDevices,
+        Self::BootDevice,
+        Self::ShutdownDevice,
+        Self::Screenshot,
+        Self::SaveScreenshot,
+        Self::DescribeUi,
+        Self::Tap,
+        Self::DoubleTap,
+        Self::LongPress,
+        Self::Swipe,
+        Self::Drag,
+        Self::Pinch,
+        Self::Scroll,
+        Self::TypeText,
+        Self::Fill,
+        Self::PressKey,
+        Self::PressButton,
+        Self::SystemAction,
+        Self::WaitFor,
+        Self::ListApps,
+        Self::LaunchApp,
+        Self::TerminateApp,
+        Self::InstallApp,
+        Self::UninstallApp,
+        Self::OpenUrl,
+        Self::GetForegroundApp,
+        Self::DownloadAppData,
+        Self::StartRecording,
+        Self::StopRecording,
+        Self::ListCrashReports,
+        Self::ReadCrashReport,
+        Self::ReadLogs,
+        Self::ListSchemes,
+        Self::BuildAndRun,
+        Self::RequestUser,
+        Self::Batch,
+        Self::LookinStatus,
+        Self::LookinHierarchy,
+        Self::LookinViewAttributes,
+        Self::LookinViewImage,
+        Self::LookinFindViews,
+        Self::LookinModifyView,
+        Self::NetworkStart,
+        Self::NetworkStop,
+        Self::NetworkStatus,
+        Self::NetworkRequests,
+        Self::NetworkRequest,
+        Self::NetworkClear,
+        Self::NetworkExportHar,
+    ];
+
+    /// The view inspection tools, offered only when the host has LookinServer access.
+    pub fn is_lookin(self) -> bool {
+        matches!(
+            self,
+            Self::LookinStatus
+                | Self::LookinHierarchy
+                | Self::LookinViewAttributes
+                | Self::LookinViewImage
+                | Self::LookinFindViews
+                | Self::LookinModifyView
+        )
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tool| tool.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ListDevices => "list_devices",
+            Self::BootDevice => "boot_device",
+            Self::ShutdownDevice => "shutdown_device",
+            Self::Screenshot => "screenshot",
+            Self::SaveScreenshot => "save_screenshot",
+            Self::DescribeUi => "describe_ui",
+            Self::Tap => "tap",
+            Self::DoubleTap => "double_tap",
+            Self::LongPress => "long_press",
+            Self::Swipe => "swipe",
+            Self::Drag => "drag",
+            Self::Pinch => "pinch",
+            Self::Scroll => "scroll",
+            Self::TypeText => "type_text",
+            Self::Fill => "fill",
+            Self::PressKey => "press_key",
+            Self::PressButton => "press_button",
+            Self::SystemAction => "system_action",
+            Self::WaitFor => "wait_for",
+            Self::ListApps => "list_apps",
+            Self::LaunchApp => "launch_app",
+            Self::TerminateApp => "terminate_app",
+            Self::InstallApp => "install_app",
+            Self::UninstallApp => "uninstall_app",
+            Self::OpenUrl => "open_url",
+            Self::GetForegroundApp => "get_foreground_app",
+            Self::DownloadAppData => "download_app_data",
+            Self::StartRecording => "start_recording",
+            Self::StopRecording => "stop_recording",
+            Self::ListCrashReports => "list_crash_reports",
+            Self::ReadCrashReport => "read_crash_report",
+            Self::ReadLogs => "read_logs",
+            Self::ListSchemes => "list_schemes",
+            Self::BuildAndRun => "build_and_run",
+            Self::RequestUser => "request_user",
+            Self::Batch => "batch",
+            Self::LookinStatus => "lookin_status",
+            Self::LookinHierarchy => "lookin_hierarchy",
+            Self::LookinViewAttributes => "lookin_view_attributes",
+            Self::LookinViewImage => "lookin_view_image",
+            Self::LookinFindViews => "lookin_find_views",
+            Self::LookinModifyView => "lookin_modify_view",
+            Self::NetworkStart
+            | Self::NetworkStop
+            | Self::NetworkStatus
+            | Self::NetworkRequests
+            | Self::NetworkRequest
+            | Self::NetworkClear
+            | Self::NetworkExportHar => super::network::name(self),
+        }
+    }
+
+    /// Tools that send input or change app state. Two agents calling these on one device take
+    /// turns. `build_and_run` takes the turn only for installing and launching, and `batch` for
+    /// its whole run.
+    pub fn is_serialized(self) -> bool {
+        matches!(
+            self,
+            Self::BootDevice
+                | Self::ShutdownDevice
+                | Self::Tap
+                | Self::DoubleTap
+                | Self::LongPress
+                | Self::Swipe
+                | Self::Drag
+                | Self::Pinch
+                | Self::Scroll
+                | Self::TypeText
+                | Self::Fill
+                | Self::PressKey
+                | Self::PressButton
+                | Self::SystemAction
+                | Self::LaunchApp
+                | Self::TerminateApp
+                | Self::InstallApp
+                | Self::UninstallApp
+                | Self::OpenUrl
+                | Self::LookinModifyView
+                | Self::NetworkStart
+                | Self::NetworkStop
+        )
+    }
+
+    pub fn needs_approval(self) -> bool {
+        matches!(
+            self,
+            Self::InstallApp
+                | Self::UninstallApp
+                | Self::OpenUrl
+                | Self::DownloadAppData
+                | Self::BuildAndRun
+                | Self::LookinModifyView
+                | Self::NetworkStart
+        )
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::ListDevices => "List devices",
+            Self::BootDevice => "Boot device",
+            Self::ShutdownDevice => "Shut down device",
+            Self::Screenshot => "Screenshot",
+            Self::SaveScreenshot => "Save screenshot",
+            Self::DescribeUi => "Describe UI",
+            Self::Tap => "Tap",
+            Self::DoubleTap => "Double tap",
+            Self::LongPress => "Long press",
+            Self::Swipe => "Swipe",
+            Self::Drag => "Drag",
+            Self::Pinch => "Pinch",
+            Self::Scroll => "Scroll",
+            Self::TypeText => "Type text",
+            Self::Fill => "Fill fields",
+            Self::PressKey => "Press key",
+            Self::PressButton => "Press button",
+            Self::SystemAction => "System action",
+            Self::WaitFor => "Wait for element",
+            Self::ListApps => "List apps",
+            Self::LaunchApp => "Launch app",
+            Self::TerminateApp => "Terminate app",
+            Self::InstallApp => "Install app",
+            Self::UninstallApp => "Uninstall app",
+            Self::OpenUrl => "Open URL",
+            Self::GetForegroundApp => "Get foreground app",
+            Self::DownloadAppData => "Download app data",
+            Self::StartRecording => "Start recording",
+            Self::StopRecording => "Stop recording",
+            Self::ListCrashReports => "List crash reports",
+            Self::ReadCrashReport => "Read crash report",
+            Self::ReadLogs => "Read logs",
+            Self::ListSchemes => "List schemes",
+            Self::BuildAndRun => "Build and run",
+            Self::RequestUser => "Ask the user",
+            Self::Batch => "Batch",
+            Self::LookinStatus => "View inspection status",
+            Self::LookinHierarchy => "View hierarchy",
+            Self::LookinViewAttributes => "View attributes",
+            Self::LookinViewImage => "View image",
+            Self::LookinFindViews => "Find views",
+            Self::LookinModifyView => "Modify view",
+            Self::NetworkStart
+            | Self::NetworkStop
+            | Self::NetworkStatus
+            | Self::NetworkRequests
+            | Self::NetworkRequest
+            | Self::NetworkClear
+            | Self::NetworkExportHar => super::network::title(self),
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::ListDevices => {
+                "List the simulators and devices Tether can control, with each one's id, name, kind, platform, OS version and state."
+            }
+            Self::BootDevice => "Boot a simulator or device and return once it is ready to use.",
+            Self::ShutdownDevice => "Shut down a simulator or device.",
+            Self::Screenshot => {
+                "Take a screenshot of the device; by default one image pixel is one point, so coordinates read from the image can be passed straight to tap."
+            }
+            Self::SaveScreenshot => {
+                "Save a full-resolution screenshot to a file on this Mac (PNG or JPEG by extension, ~/Pictures/Tether by default) and return its path; use it when the user wants the image kept, not to look at the screen."
+            }
+            Self::DescribeUi => {
+                "Read the accessibility tree of the current screen as indented text, one element per line with its role, label, value, identifier and frame in points; use it to find what to tap."
+            }
+            Self::Tap => {
+                "Tap a point in display points, or the centre of the element with the given label or identifier; prefer label or identifier over coordinates."
+            }
+            Self::DoubleTap => {
+                "Double-tap a point, or the centre of the element with the given label or identifier, for example to zoom a map or select a word."
+            }
+            Self::LongPress => {
+                "Press and hold a point, or the centre of the element with the given label or identifier."
+            }
+            Self::Swipe => {
+                "Drag one finger from one point to another, in display points, or along a path of points as one unbroken stroke (to draw a curve)."
+            }
+            Self::Drag => {
+                "Press, hold, move and release one finger, for drag and drop and reordering: from one point to another, or along a path of points."
+            }
+            Self::Pinch => {
+                "Pinch with two fingers around a point (the screen centre by default): scale above 1 zooms in, below 1 zooms out."
+            }
+            Self::Scroll => {
+                "Scroll by swiping through the middle of the screen; direction is where the content moves into view, so \"down\" reveals content further down."
+            }
+            Self::TypeText => {
+                "Type text into the field that currently has keyboard focus, and optionally press Return afterwards."
+            }
+            Self::Fill => {
+                "Fill several text fields in one call: each field is found by label or identifier, tapped, cleared and typed into; optionally press Return after the last one."
+            }
+            Self::PressKey => {
+                "Press one hardware-keyboard key, such as return, escape, tab, delete, an arrow or a letter, with optional modifiers held."
+            }
+            Self::PressButton => {
+                "Press a hardware button such as home, lock, volume up or down, siri or the app switcher."
+            }
+            Self::SystemAction => {
+                "Open Control Center, Notification Center or Spotlight, shake the device, or flip the ring/silent switch."
+            }
+            Self::WaitFor => {
+                "Wait until an element with the given label or identifier appears, or disappears when gone is true, and fail on timeout."
+            }
+            Self::ListApps => "List the apps installed on the device with their bundle ids.",
+            Self::LaunchApp => {
+                "Launch an app by bundle id, optionally with launch arguments and after quitting a running copy."
+            }
+            Self::TerminateApp => "Quit a running app by bundle id.",
+            Self::InstallApp => {
+                "Install a .app bundle or .ipa from a path on this Mac onto the device, after the user approves."
+            }
+            Self::UninstallApp => {
+                "Remove an app and its data from the device by bundle id, after the user approves."
+            }
+            Self::OpenUrl => {
+                "Open a URL on the device, such as a web page, a deep link or a universal link, after the user approves."
+            }
+            Self::GetForegroundApp => "Report which app is in the foreground.",
+            Self::DownloadAppData => {
+                "Copy an app's data container from the device to a folder on this Mac as an .xcappdata package, after the user approves, and return its path."
+            }
+            Self::StartRecording => {
+                "Start recording the device screen to a movie on this Mac; call stop_recording to finish it."
+            }
+            Self::StopRecording => {
+                "Finish the device's screen recording and return where the movie is."
+            }
+            Self::ListCrashReports => {
+                "List crash reports, hangs and other diagnostic reports on the device, newest first; use it after an app quits unexpectedly or freezes."
+            }
+            Self::ReadCrashReport => {
+                "Read one crash report as a summary: process, exception, termination reason and the crashed thread's stack, with the raw report optionally."
+            }
+            Self::ReadLogs => {
+                "Read recent lines of the device's system log, filtered by process, subsystem, text and level; use it to see why an app misbehaves."
+            }
+            Self::ListSchemes => "List the schemes of an Xcode project or workspace on this Mac.",
+            Self::BuildAndRun => {
+                "Build an Xcode project or workspace for the device with xcodebuild, then install and launch the app, after the user approves; on failure it returns the compiler errors."
+            }
+            Self::RequestUser => {
+                "Ask the person at this Mac to do something only a person can (Face ID, a passcode, a sign-in, a purchase, a captcha) and wait until they say it is done or decline."
+            }
+            Self::Batch => {
+                "Run several tool calls in order on one device in a single request, such as a series of strokes or a whole form; it stops at the first failure and reports each step."
+            }
+            Self::LookinStatus => {
+                "Report which running apps on the device expose LookinServer (a debugging framework apps embed in Debug builds), with each one's LookinServer version and whether it is in the foreground; the lookin_ tools inspect those apps' UIKit views."
+            }
+            Self::LookinHierarchy => {
+                "Read an app's live UIKit view hierarchy through LookinServer as indented text: one view per line with its id (#), class, text, accessibility identifier, screen frame, view controller and ivar name; use it to see how a screen is built."
+            }
+            Self::LookinViewAttributes => {
+                "Read every attribute LookinServer reports for one view by id (frame, colours, alpha, fonts, constraints, text and more), and which of them lookin_modify_view can change."
+            }
+            Self::LookinViewImage => {
+                "Render one view by id as LookinServer draws it, with or without its subviews, or the app's whole screen when no id is given; returns a PNG."
+            }
+            Self::LookinFindViews => {
+                "Find views in an app's live hierarchy by class, text, accessibility identifier or label, view controller, hidden state or zero size; returns matching views with ids."
+            }
+            Self::LookinModifyView => {
+                "Change one attribute of a view by id in the running app, such as hidden, alpha, frame, text, colours or corner radius, after the user approves; the change is live and is not saved to code."
+            }
+            Self::NetworkStart
+            | Self::NetworkStop
+            | Self::NetworkStatus
+            | Self::NetworkRequests
+            | Self::NetworkRequest
+            | Self::NetworkClear
+            | Self::NetworkExportHar => super::network::description(self),
+        }
+    }
+
+    pub fn annotations(self) -> Annotations {
+        let read_only = matches!(
+            self,
+            Self::ListDevices
+                | Self::Screenshot
+                | Self::DescribeUi
+                | Self::WaitFor
+                | Self::ListApps
+                | Self::GetForegroundApp
+                | Self::ListCrashReports
+                | Self::ReadCrashReport
+                | Self::ReadLogs
+                | Self::ListSchemes
+                | Self::LookinStatus
+                | Self::LookinHierarchy
+                | Self::LookinViewAttributes
+                | Self::LookinViewImage
+                | Self::LookinFindViews
+                | Self::NetworkStatus
+                | Self::NetworkRequests
+                | Self::NetworkRequest
+        );
+        if read_only {
+            return Annotations {
+                title: self.title(),
+                read_only: true,
+                destructive: None,
+                idempotent: None,
+                open_world: false,
+            };
+        }
+        Annotations {
+            title: self.title(),
+            read_only: false,
+            destructive: Some(matches!(
+                self,
+                Self::UninstallApp | Self::ShutdownDevice | Self::NetworkClear
+            )),
+            idempotent: Some(matches!(
+                self,
+                Self::BootDevice
+                    | Self::ShutdownDevice
+                    | Self::TerminateApp
+                    | Self::LookinModifyView
+                    | Self::NetworkStart
+                    | Self::NetworkStop
+                    | Self::NetworkClear
+            )),
+            open_world: self == Self::OpenUrl,
+        }
+    }
+
+    pub fn input_schema(self) -> Map<String, Value> {
+        let device = string(
+            "Device id or name from list_devices. Optional when exactly one device is booted.",
+        );
+        let required_device = string("Device id or name from list_devices.");
+        let mut target = props(&[
+            (
+                "x",
+                number("X coordinate in display points, from the left edge. Use together with y."),
+            ),
+            (
+                "y",
+                number("Y coordinate in display points, from the top edge. Use together with x."),
+            ),
+            (
+                "label",
+                string(
+                    "Accessibility label of the element; matched ignoring case, then as a substring.",
+                ),
+            ),
+            (
+                "identifier",
+                string("Accessibility identifier of the element; matched ignoring case."),
+            ),
+        ]);
+        let lookin_app = string(
+            "Bundle id of the app to inspect. Default: the foreground app, or the only app exposing LookinServer.",
+        );
+        let view_id =
+            string("View id from lookin_hierarchy or lookin_find_views, such as \"#42\".");
+        let with_device = |mut properties: Map<String, Value>| {
+            properties.insert("device".into(), device.clone());
+            properties
+        };
+        let path = json!({
+            "type": "array",
+            "description": "Points the finger passes through, in order, as one unbroken stroke: 2 to 500 points in display points. Use instead of from_x, from_y, to_x and to_y, for example to draw a curve.",
+            "items": {
+                "type": "object",
+                "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
+                "required": ["x", "y"],
+            },
+            "minItems": 2,
+            "maxItems": 500,
+        });
+        let endpoints = [
+            ("from_x", number("Start x in display points.")),
+            ("from_y", number("Start y in display points.")),
+            ("to_x", number("End x in display points.")),
+            ("to_y", number("End y in display points.")),
+        ];
+
+        match self {
+            Self::ListDevices => object(
+                props(&[(
+                    "state",
+                    choice(
+                        "\"booted\" for running devices only, or \"all\" (default).",
+                        &["booted", "all"],
+                    ),
+                )]),
+                &[],
+            ),
+            Self::BootDevice | Self::ShutdownDevice => {
+                object(props(&[("device", required_device)]), &["device"])
+            }
+            Self::Screenshot => object(
+                with_device(props(&[
+                    (
+                        "resolution",
+                        choice(
+                            "\"points\" (default) gives one image pixel per point; \"native\" gives every device pixel.",
+                            &["points", "native"],
+                        ),
+                    ),
+                    (
+                        "format",
+                        choice("\"png\" (default) or \"jpeg\" (smaller).", &["png", "jpeg"]),
+                    ),
+                ])),
+                &[],
+            ),
+            Self::SaveScreenshot => object(
+                with_device(props(&[(
+                    "path",
+                    string(
+                        "Absolute path of the file to write, ending in .png, .jpg or .jpeg; or a folder. Default: a dated .png in ~/Pictures/Tether.",
+                    ),
+                )])),
+                &[],
+            ),
+            Self::DescribeUi => object(
+                with_device(props(&[(
+                    "interactive_only",
+                    boolean(
+                        "List only elements an agent can act on, as a flat list. Default false.",
+                    ),
+                )])),
+                &[],
+            ),
+            Self::Tap | Self::DoubleTap => object(with_device(target), &[]),
+            Self::LongPress => {
+                target.insert(
+                    "duration_ms".into(),
+                    integer("How long to hold, in milliseconds. Default 800."),
+                );
+                object(with_device(target), &[])
+            }
+            Self::Swipe => {
+                let mut properties = props(&endpoints);
+                properties.insert("path".into(), path);
+                properties.insert(
+                    "duration_ms".into(),
+                    integer("Swipe duration in milliseconds. Default 300."),
+                );
+                object(with_device(properties), &[])
+            }
+            Self::Drag => {
+                let mut properties = props(&endpoints);
+                properties.insert("path".into(), path);
+                properties.insert(
+                    "hold_ms".into(),
+                    integer("How long to hold before moving, in milliseconds. Default 600; 0 moves at once."),
+                );
+                properties.insert(
+                    "duration_ms".into(),
+                    integer("How long the movement takes, in milliseconds. Default 500."),
+                );
+                object(with_device(properties), &[])
+            }
+            Self::Pinch => object(
+                with_device(props(&[
+                    (
+                        "x",
+                        number(
+                            "X of the pinch centre in display points. Default: the screen centre.",
+                        ),
+                    ),
+                    (
+                        "y",
+                        number(
+                            "Y of the pinch centre in display points. Default: the screen centre.",
+                        ),
+                    ),
+                    (
+                        "scale",
+                        number(
+                            "How much to zoom, 0.1 to 10: 2 zooms in to twice the size, 0.5 zooms out to half.",
+                        ),
+                    ),
+                    (
+                        "duration_ms",
+                        integer("How long the pinch takes, in milliseconds. Default 500."),
+                    ),
+                ])),
+                &["scale"],
+            ),
+            Self::Scroll => object(
+                with_device(props(&[
+                    (
+                        "direction",
+                        choice(
+                            "Where the content moves into view: \"down\" reveals content further down.",
+                            &["up", "down", "left", "right"],
+                        ),
+                    ),
+                    (
+                        "distance",
+                        number("Fraction of the screen to scroll, 0 to 1. Default 0.5."),
+                    ),
+                ])),
+                &["direction"],
+            ),
+            Self::TypeText => object(
+                with_device(props(&[
+                    ("text", string("The text to type.")),
+                    (
+                        "submit",
+                        boolean("Press Return after typing. Default false."),
+                    ),
+                ])),
+                &["text"],
+            ),
+            Self::Fill => object(
+                with_device(props(&[
+                    (
+                        "fields",
+                        json!({
+                            "type": "array",
+                            "description": "The fields to fill, in order. Each has label or identifier, and text.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "label": {"type": "string", "description": "Accessibility label of the field."},
+                                    "identifier": {"type": "string", "description": "Accessibility identifier of the field."},
+                                    "text": {"type": "string", "description": "What to type."},
+                                    "clear": {"type": "boolean", "description": "Delete what the field holds first. Default true."},
+                                },
+                                "required": ["text"],
+                            },
+                            "minItems": 1,
+                            "maxItems": 50,
+                        }),
+                    ),
+                    (
+                        "submit",
+                        boolean("Press Return after the last field. Default false."),
+                    ),
+                ])),
+                &["fields"],
+            ),
+            Self::PressKey => object(
+                with_device(props(&[
+                    (
+                        "key",
+                        string(
+                            "Key name: return, escape, tab, space, delete, up, down, left, right, home, end, pageup, pagedown, or a single character.",
+                        ),
+                    ),
+                    (
+                        "modifiers",
+                        array(
+                            choice("A modifier.", &["shift", "control", "option", "command"]),
+                            "Modifier keys to hold while pressing the key.",
+                        ),
+                    ),
+                ])),
+                &["key"],
+            ),
+            Self::PressButton => object(
+                with_device(props(&[(
+                    "button",
+                    choice(
+                        "The hardware button.",
+                        &[
+                            "home",
+                            "lock",
+                            "volume_up",
+                            "volume_down",
+                            "siri",
+                            "app_switcher",
+                        ],
+                    ),
+                )])),
+                &["button"],
+            ),
+            Self::SystemAction => object(
+                with_device(props(&[(
+                    "action",
+                    choice(
+                        "What to do.",
+                        &[
+                            "control_center",
+                            "notification_center",
+                            "spotlight",
+                            "shake",
+                            "toggle_mute",
+                        ],
+                    ),
+                )])),
+                &["action"],
+            ),
+            Self::WaitFor => object(
+                with_device(props(&[
+                    ("label", string("Accessibility label to wait for.")),
+                    (
+                        "identifier",
+                        string("Accessibility identifier to wait for."),
+                    ),
+                    (
+                        "timeout_ms",
+                        integer("Give up after this many milliseconds. Default 5000."),
+                    ),
+                    (
+                        "gone",
+                        boolean("Wait for the element to disappear instead. Default false."),
+                    ),
+                ])),
+                &[],
+            ),
+            Self::ListApps => object(
+                with_device(props(&[(
+                    "include_system",
+                    boolean("Include apps that ship with the OS. Default false."),
+                )])),
+                &[],
+            ),
+            Self::LaunchApp => object(
+                with_device(props(&[
+                    (
+                        "bundle_id",
+                        string("Bundle identifier, for example com.apple.mobilesafari."),
+                    ),
+                    (
+                        "arguments",
+                        array(
+                            string("An argument."),
+                            "Launch arguments passed to the app.",
+                        ),
+                    ),
+                    (
+                        "terminate_running",
+                        boolean("Quit a running copy first so the app starts fresh."),
+                    ),
+                ])),
+                &["bundle_id"],
+            ),
+            Self::TerminateApp | Self::UninstallApp => object(
+                with_device(props(&[(
+                    "bundle_id",
+                    string("Bundle identifier of the app."),
+                )])),
+                &["bundle_id"],
+            ),
+            Self::InstallApp => object(
+                with_device(props(&[(
+                    "path",
+                    string("Absolute path on this Mac to a .app bundle or .ipa."),
+                )])),
+                &["path"],
+            ),
+            Self::OpenUrl => object(
+                with_device(props(&[("url", string("The URL to open."))])),
+                &["url"],
+            ),
+            Self::GetForegroundApp | Self::StopRecording | Self::LookinStatus => {
+                object(with_device(Map::new()), &[])
+            }
+            Self::LookinHierarchy => object(
+                with_device(props(&[
+                    ("bundle_id", lookin_app.clone()),
+                    (
+                        "root",
+                        string("Only this view and the views inside it: an id such as \"#42\"."),
+                    ),
+                    (
+                        "max_depth",
+                        integer("Levels below the root to include, 0 to 200. Default all."),
+                    ),
+                    (
+                        "include_hidden",
+                        boolean("Include hidden and transparent views. Default false."),
+                    ),
+                    (
+                        "include_text",
+                        boolean(
+                            "Read each view's text and accessibility identifier. Default true; false is faster.",
+                        ),
+                    ),
+                    (
+                        "limit",
+                        integer("At most this many views, 1 to 2000. Default 300."),
+                    ),
+                ])),
+                &[],
+            ),
+            Self::LookinViewAttributes => object(
+                with_device(props(&[
+                    ("bundle_id", lookin_app.clone()),
+                    ("id", view_id.clone()),
+                ])),
+                &["id"],
+            ),
+            Self::LookinViewImage => object(
+                with_device(props(&[
+                    ("bundle_id", lookin_app.clone()),
+                    (
+                        "id",
+                        string("View id such as \"#42\". Omit for the whole screen."),
+                    ),
+                    (
+                        "include_subviews",
+                        boolean("Draw the view's subviews too. Default true."),
+                    ),
+                ])),
+                &[],
+            ),
+            Self::LookinFindViews => object(
+                with_device(props(&[
+                    ("bundle_id", lookin_app.clone()),
+                    (
+                        "class",
+                        string(
+                            "Class name, or a class it inherits from, ignoring case; a part of the name also matches.",
+                        ),
+                    ),
+                    (
+                        "text",
+                        string("Text, title or placeholder containing this, ignoring case."),
+                    ),
+                    (
+                        "accessibility",
+                        string("Accessibility identifier or label containing this, ignoring case."),
+                    ),
+                    (
+                        "view_controller",
+                        string("Views of a view controller whose class contains this."),
+                    ),
+                    (
+                        "hidden",
+                        boolean(
+                            "true for hidden or transparent views only, false for visible ones only.",
+                        ),
+                    ),
+                    (
+                        "zero_size",
+                        boolean(
+                            "true for views with no width or no height only, false to leave them out.",
+                        ),
+                    ),
+                    (
+                        "limit",
+                        integer("At most this many views, 1 to 500. Default 50."),
+                    ),
+                ])),
+                &[],
+            ),
+            Self::LookinModifyView => object(
+                with_device(props(&[
+                    ("bundle_id", lookin_app.clone()),
+                    ("id", view_id.clone()),
+                    (
+                        "attribute",
+                        choice(
+                            "The attribute to change; lookin_view_attributes lists the ones a view has.",
+                            &super::lookin::settable_names(),
+                        ),
+                    ),
+                    (
+                        "value",
+                        json!({"description": "The new value: true or false, a number, a string, a colour as \"#RRGGBB\" or \"#RRGGBBAA\", a frame as {\"x\", \"y\", \"width\", \"height\"} or a point as {\"x\", \"y\"}, in points."}),
+                    ),
+                ])),
+                &["id", "attribute", "value"],
+            ),
+            Self::NetworkStart
+            | Self::NetworkStop
+            | Self::NetworkStatus
+            | Self::NetworkRequests
+            | Self::NetworkRequest
+            | Self::NetworkClear
+            | Self::NetworkExportHar => super::network::input_schema(self),
+            Self::DownloadAppData => object(
+                with_device(props(&[
+                    ("bundle_id", string("Bundle identifier of the app.")),
+                    (
+                        "destination",
+                        string("Absolute path of a folder on this Mac. Default ~/Downloads."),
+                    ),
+                ])),
+                &["bundle_id"],
+            ),
+            Self::StartRecording => object(
+                with_device(props(&[(
+                    "path",
+                    string(
+                        "Absolute path of the movie to write (.mov or .mp4). Default: a dated movie in Tether's recordings folder.",
+                    ),
+                )])),
+                &[],
+            ),
+            Self::ListCrashReports => object(
+                with_device(props(&[
+                    (
+                        "kind",
+                        choice(
+                            "\"crash\", \"hang\", \"diagnostic\" or \"all\" (default).",
+                            &["crash", "hang", "diagnostic", "all"],
+                        ),
+                    ),
+                    (
+                        "app",
+                        string("Only reports of this process name or bundle id, ignoring case."),
+                    ),
+                    (
+                        "limit",
+                        integer("At most this many reports, 1 to 200. Default 20."),
+                    ),
+                ])),
+                &[],
+            ),
+            Self::ReadCrashReport => object(
+                with_device(props(&[
+                    ("id", string("Report id from list_crash_reports.")),
+                    (
+                        "raw",
+                        boolean(
+                            "Also return the report as the system wrote it, cut at 64 KB. Default false.",
+                        ),
+                    ),
+                ])),
+                &["id"],
+            ),
+            Self::ReadLogs => object(
+                with_device(props(&[
+                    (
+                        "process",
+                        string("Only lines from this process name, exactly as the log shows it."),
+                    ),
+                    (
+                        "subsystem",
+                        string("Only lines from this subsystem, e.g. com.example.app."),
+                    ),
+                    (
+                        "text",
+                        string("Only lines whose message contains this text, ignoring case."),
+                    ),
+                    (
+                        "level",
+                        choice(
+                            "The lowest level to include. Default \"notice\".",
+                            &["debug", "info", "notice", "error", "fault"],
+                        ),
+                    ),
+                    (
+                        "last_seconds",
+                        integer("How far back to look, 1 to 86400 seconds. Default 300."),
+                    ),
+                    (
+                        "limit",
+                        integer("At most this many of the newest lines, 1 to 1000. Default 100."),
+                    ),
+                ])),
+                &[],
+            ),
+            Self::ListSchemes => object(
+                props(&[(
+                    "project",
+                    string(
+                        "Absolute path to an .xcodeproj, an .xcworkspace, or a folder holding one.",
+                    ),
+                )]),
+                &["project"],
+            ),
+            Self::BuildAndRun => object(
+                with_device(props(&[
+                    (
+                        "project",
+                        string(
+                            "Absolute path to an .xcodeproj, an .xcworkspace, or a folder holding one.",
+                        ),
+                    ),
+                    (
+                        "scheme",
+                        string(
+                            "Scheme to build. Optional when the project has one scheme or one named like the project.",
+                        ),
+                    ),
+                    (
+                        "configuration",
+                        string("Build configuration. Default \"Debug\"."),
+                    ),
+                ])),
+                &["project"],
+            ),
+            Self::RequestUser => object(
+                props(&[
+                    (
+                        "message",
+                        string(
+                            "What the person should do, in one sentence, e.g. \"Approve the purchase with Face ID\".",
+                        ),
+                    ),
+                    (
+                        "device",
+                        string("Device id or name the request is about, if any."),
+                    ),
+                    (
+                        "reason",
+                        choice(
+                            "\"authentication\" for Face ID, Touch ID or a passcode; \"device_locked\"; \"other\" (default).",
+                            &["authentication", "device_locked", "other"],
+                        ),
+                    ),
+                ]),
+                &["message"],
+            ),
+            Self::Batch => object(
+                with_device(props(&[(
+                    "steps",
+                    json!({
+                        "type": "array",
+                        "description": "Tool calls to run in order, 1 to 200. Give device once, for the whole batch, not in the steps.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "tool": {"type": "string", "description": "Tool name, e.g. \"tap\". batch and request_user cannot be steps."},
+                                "arguments": {"type": "object", "description": "The tool's arguments, without device."},
+                                "include_image": {"type": "boolean", "description": "Return this step's screenshot. Only the last step's is returned by default."},
+                            },
+                            "required": ["tool"],
+                        },
+                        "minItems": 1,
+                        "maxItems": 200,
+                    }),
+                )])),
+                &["steps"],
+            ),
+        }
+    }
+}
+
+fn props(entries: &[(&str, Value)]) -> Map<String, Value> {
+    entries
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), value.clone()))
+        .collect()
+}
+
+fn object(properties: Map<String, Value>, required: &[&str]) -> Map<String, Value> {
+    let mut schema = Map::new();
+    schema.insert("type".into(), "object".into());
+    schema.insert("properties".into(), Value::Object(properties));
+    if !required.is_empty() {
+        schema.insert("required".into(), json!(required));
+    }
+    schema
+}
+
+fn string(description: &str) -> Value {
+    json!({"type": "string", "description": description})
+}
+
+fn choice(description: &str, choices: &[&str]) -> Value {
+    json!({"type": "string", "description": description, "enum": choices})
+}
+
+fn number(description: &str) -> Value {
+    json!({"type": "number", "description": description})
+}
+
+fn integer(description: &str) -> Value {
+    json!({"type": "integer", "description": description})
+}
+
+fn boolean(description: &str) -> Value {
+    json!({"type": "boolean", "description": description})
+}
+
+fn array(items: Value, description: &str) -> Value {
+    json!({"type": "array", "items": items, "description": description})
+}
+
+/// The `initialize` instructions: what Tether is and when to use which tool.
+pub fn instructions() -> &'static str {
+    "Tether lets you see and control iOS simulators and devices. \
+     Coordinates are display points with a top-left origin, in the screen as the user sees it (upright). \
+     Call describe_ui to find elements and prefer tapping by label or identifier; \
+     call screenshot to see the screen. \
+     Pass device when more than one device is booted; list_devices shows what is available. \
+     Use batch to send many steps at once (a form, a drawing of several strokes) and fill to complete text fields. \
+     When the app crashes or misbehaves, use list_crash_reports, read_crash_report and read_logs. \
+     To try a code change, use build_and_run with the Xcode project; it returns compiler errors when the build fails. \
+     When you reach something only a person can do (Face ID, a passcode, signing in, a purchase, a captcha), \
+     call request_user and wait for them instead of trying to get around it. \
+     To see how an app's UIKit screens are built (classes, frames, hidden views, view controllers), use the lookin_ tools on apps that embed LookinServer in Debug builds; lookin_status says which do. \
+     To see what an app sends over the network, start a capture with network_start (network_status says what a phone still needs), then read it with network_requests and network_request; captured traffic shows credentials as the app sent them. \
+     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view and starting a network capture ask the user first; if they decline, do not retry."
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_round_trip_and_are_unique() {
+        let mut names: Vec<&str> = Tool::ALL.iter().map(|t| t.name()).collect();
+        for tool in Tool::ALL {
+            assert_eq!(Tool::from_name(tool.name()), Some(tool));
+        }
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), Tool::ALL.len());
+        assert_eq!(Tool::from_name("nope"), None);
+    }
+
+    #[test]
+    fn the_original_twenty_keep_their_wording() {
+        let originals = [
+            "list_devices",
+            "boot_device",
+            "shutdown_device",
+            "screenshot",
+            "describe_ui",
+            "tap",
+            "long_press",
+            "swipe",
+            "scroll",
+            "type_text",
+            "press_key",
+            "press_button",
+            "wait_for",
+            "list_apps",
+            "launch_app",
+            "terminate_app",
+            "install_app",
+            "uninstall_app",
+            "open_url",
+            "get_foreground_app",
+        ];
+        for name in originals {
+            assert!(Tool::from_name(name).is_some(), "{name}");
+        }
+        assert_eq!(
+            Tool::Tap.description(),
+            "Tap a point in display points, or the centre of the element with the given label or identifier; prefer label or identifier over coordinates."
+        );
+        let tap = Tool::Tap.input_schema();
+        assert_eq!(
+            tap["properties"]["label"]["description"],
+            "Accessibility label of the element; matched ignoring case, then as a substring."
+        );
+        assert!(tap.get("required").is_none());
+        assert_eq!(
+            Tool::Scroll.input_schema()["required"],
+            json!(["direction"])
+        );
+    }
+
+    #[test]
+    fn every_schema_is_an_object_whose_required_keys_exist() {
+        for tool in Tool::ALL {
+            let schema = tool.input_schema();
+            assert_eq!(schema["type"], "object", "{}", tool.name());
+            let properties = schema["properties"].as_object().unwrap();
+            for key in schema
+                .get("required")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                assert!(
+                    properties.contains_key(key.as_str().unwrap()),
+                    "{} {key}",
+                    tool.name()
+                );
+            }
+            assert!(!tool.description().is_empty());
+        }
+    }
+
+    #[test]
+    fn annotations_follow_the_swift_rules() {
+        let list = Tool::ListDevices.annotations();
+        assert!(list.read_only && list.destructive.is_none() && !list.open_world);
+        let uninstall = Tool::UninstallApp.annotations();
+        assert_eq!(
+            (uninstall.destructive, uninstall.idempotent),
+            (Some(true), Some(false))
+        );
+        assert!(Tool::OpenUrl.annotations().open_world);
+        assert_eq!(Tool::BootDevice.annotations().idempotent, Some(true));
+    }
+}
