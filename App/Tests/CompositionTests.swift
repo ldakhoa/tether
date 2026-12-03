@@ -1,0 +1,174 @@
+import Foundation
+import Testing
+import TetherCore
+import TetherCoreTesting
+@testable import Tether
+
+private func scratchDefaults() -> UserDefaults {
+    let name = "TetherTests-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: name)!
+    defaults.removePersistentDomain(forName: name)
+    return defaults
+}
+
+@MainActor
+struct ServerAddressTests {
+    @Test func runningStatusShowsTheSocketWithTheHomeFolderShortened() async {
+        let server = FakeAgentServer()
+        let socket = URL.homeDirectory.appending(path: "Library/Application Support/Tether/mcp.sock")
+        let model = ServerModel(server: server, address: socket, defaults: scratchDefaults())
+        model.start()
+        server.setStatus(.running(clientCount: 2))
+        while model.status != .running(clientCount: 2) { await Task.yield() }
+        #expect(model.addressText == "~/Library/Application Support/Tether/mcp.sock")
+        #expect(model.statusText == "Running at ~/Library/Application Support/Tether/mcp.sock · 2 agents connected")
+    }
+
+    @Test func withoutAnAddressTheStatusStaysShort() async {
+        let server = FakeAgentServer()
+        let model = ServerModel(server: server, defaults: scratchDefaults())
+        model.start()
+        server.setStatus(.running(clientCount: 1))
+        while model.status != .running(clientCount: 1) { await Task.yield() }
+        #expect(model.statusText == "Running · 1 agent connected")
+    }
+}
+
+@MainActor
+struct ScreenshotClipboardTests {
+    @Test func onByDefaultWhereAllowed() {
+        let defaults = scratchDefaults()
+        Preferences.register(in: defaults)
+        #expect(Preferences.copiesScreenshotsToClipboard(allowed: true, in: defaults))
+        defaults.set(false, forKey: Preferences.copyScreenshotsToClipboard)
+        #expect(!Preferences.copiesScreenshotsToClipboard(allowed: true, in: defaults))
+    }
+
+    @Test func neverInTheDemoOrUnderTests() {
+        let defaults = scratchDefaults()
+        Preferences.register(in: defaults)
+        defaults.set(true, forKey: Preferences.copyScreenshotsToClipboard)
+        #expect(!Preferences.copiesScreenshotsToClipboard(allowed: false, in: defaults))
+        // The test host runs on the demo environment.
+        let environment = AppEnvironment.make(for: LaunchOptions(arguments: ["Tether"], environment: ["XCTestSessionIdentifier": "1"]))
+        #expect(!environment.allowsAutomaticClipboard)
+        #expect(!environment.copiesScreenshotsToClipboard())
+    }
+}
+
+@MainActor
+struct LaunchSelectionTests {
+    private func device(_ name: String, booted: Bool = true, kind: DeviceKind = .simulator) -> DeviceDescriptor {
+        DeviceDescriptor(
+            id: DeviceID(rawValue: name), name: name, kind: kind, platform: .iOS, osVersion: "27.0", modelName: "iPhone",
+            state: booted ? .booted : .shutdown, backendID: kind == .physical ? "physical" : "simulator"
+        )
+    }
+
+    private func model() -> DeviceListModel {
+        DeviceListModel(registry: DeviceRegistry(backends: []))
+    }
+
+    @Test func parsesTheArgument() {
+        let defaults = scratchDefaults()
+        #expect(DemoLaunchState.launchSelection(from: defaults) == nil)
+        defaults.set("none", forKey: DemoLaunchState.selectKey)
+        #expect(DemoLaunchState.launchSelection(from: defaults) == .nothing)
+        defaults.set("TetherTest", forKey: DemoLaunchState.selectKey)
+        #expect(DemoLaunchState.launchSelection(from: defaults) == .device(named: "TetherTest"))
+    }
+
+    @Test func waitsForTheNamedDeviceInsteadOfPickingAnother() {
+        let list = model()
+        list.selectAtLaunch(.device(named: "TetherTest"))
+        // A phone listed first must not be selected (that would open a session on it).
+        list.apply([device("Phone", kind: .physical)])
+        #expect(list.selection == nil)
+        list.apply([device("Phone", kind: .physical), device("TetherTest")])
+        #expect(list.selection == DeviceID(rawValue: "TetherTest"))
+        // After that the usual rules apply again.
+        list.apply([device("Phone", kind: .physical)])
+        #expect(list.selection == DeviceID(rawValue: "Phone"))
+    }
+
+    @Test func noneKeepsTheSelectionEmptyUntilTheUserPicks() {
+        let list = model()
+        list.selectAtLaunch(.nothing)
+        list.apply([device("A"), device("B")])
+        #expect(list.selection == nil)
+        list.apply([device("A"), device("B"), device("C")])
+        #expect(list.selection == nil)
+        list.selection = DeviceID(rawValue: "B")
+        list.apply([device("A")])
+        #expect(list.selection == DeviceID(rawValue: "A"))
+    }
+
+    @Test func withoutAnArgumentTheFirstRunningDeviceIsSelected() {
+        let list = model()
+        list.apply([device("Off", booted: false), device("On")])
+        #expect(list.selection == DeviceID(rawValue: "On"))
+    }
+}
+
+@MainActor
+struct LiveCompositionTests {
+    @Test func realDevicesNeverGetTheDriverAndMirrorByScreenshots() {
+        let options = LiveServices.physicalOptions
+        #expect(options.driverPolicy == .never)
+        #expect(options.mirror == .screenshots)
+        #expect(!options.includeSimulators)
+    }
+
+    @Test func recordingOptionsFollowTheCaptureSettings() {
+        let defaults = scratchDefaults()
+        Preferences.register(in: defaults)
+        #expect(LiveServices.recordingOptions(defaults: defaults).container == .mp4)
+        #expect(LiveServices.recordingOptions(defaults: defaults).directory == Preferences.defaultRecordingFolder)
+        defaults.set(MovieFormat.mov.rawValue, forKey: Preferences.recordingFormat)
+        defaults.set("/tmp/TetherRecordings", forKey: Preferences.recordingFolder)
+        let options = LiveServices.recordingOptions(defaults: defaults)
+        #expect(options.container == .mov)
+        #expect(options.directory.path(percentEncoded: false).hasPrefix("/tmp/TetherRecordings"))
+    }
+
+    @Test func inputReasonOnlyWhenTouchIsMissing() {
+        #expect(MirrorModel.inputUnavailableReason(kind: .physical, capabilities: [.touch, .display]) == nil)
+        let physical = MirrorModel.inputUnavailableReason(kind: .physical, capabilities: [.display])
+        #expect(physical?.contains("test runner") == true)
+        #expect(MirrorModel.inputUnavailableReason(kind: .simulator, capabilities: [.display]) == "This device doesn’t accept input.")
+    }
+
+    @Test func deviceTabsNeedASession() {
+        #expect(InspectorTab.allCases.filter(\.needsSession) == [.settings, .apps, .reports, .network, .build])
+    }
+}
+
+@MainActor
+struct InspectorTabArgumentTests {
+    @Test func namesATabOutsideTheTestHost() {
+        let defaults = scratchDefaults()
+        let live = LaunchOptions(arguments: ["Tether"], environment: [:])
+        #expect(DemoLaunchState.initialInspectorTab(options: live, defaults: defaults) == nil)
+        defaults.set("reports", forKey: DemoLaunchState.inspectorTabKey)
+        #expect(DemoLaunchState.initialInspectorTab(options: live, defaults: defaults) == .reports)
+        let testHost = LaunchOptions(arguments: ["Tether"], environment: ["XCTestSessionIdentifier": "1"])
+        #expect(DemoLaunchState.initialInspectorTab(options: testHost, defaults: defaults) == nil)
+        defaults.set("nonsense", forKey: DemoLaunchState.inspectorTabKey)
+        #expect(DemoLaunchState.initialInspectorTab(options: live, defaults: defaults) == nil)
+    }
+}
+
+@MainActor
+struct AppearanceArgumentTests {
+    @Test func lightOrDarkOutsideTheTestHost() {
+        let defaults = scratchDefaults()
+        let live = LaunchOptions(arguments: ["Tether"], environment: [:])
+        #expect(DemoLaunchState.appearanceName(options: live, defaults: defaults) == nil)
+        defaults.set("Light", forKey: DemoLaunchState.appearanceKey)
+        #expect(DemoLaunchState.appearanceName(options: live, defaults: defaults) == .aqua)
+        defaults.set("dark", forKey: DemoLaunchState.appearanceKey)
+        #expect(DemoLaunchState.appearanceName(options: live, defaults: defaults) == .darkAqua)
+        let testHost = LaunchOptions(arguments: ["Tether"], environment: ["XCTestSessionIdentifier": "1"])
+        #expect(DemoLaunchState.appearanceName(options: testHost, defaults: defaults) == nil)
+    }
+}

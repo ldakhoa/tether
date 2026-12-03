@@ -1,0 +1,79 @@
+import Foundation
+import TetherCore
+import TetherCoreTesting
+import TetherInspector
+import TetherInspectorTesting
+
+/// The services the UI talks to. Built once at launch.
+@MainActor
+final class AppEnvironment {
+    let registry: DeviceRegistry
+    let agentServer: any AgentServer
+    /// Where agents reach the server: its Unix socket. Shown in the UI.
+    let serverAddress: URL?
+    let approvals: ApprovalCenter
+    /// Screen recording, shared with the agent server.
+    let recording: (any RecordingService)?
+    /// Build & Run, for the inspector's Build tab. Nil hides nothing: the tab says it is unavailable.
+    let buildService: (any BuildService)?
+    let buildSettings: any BuildSettingsStore
+    /// Explains crash reports in the inspector's Reports tab.
+    let reportSummarizer: (any ReportSummarizer)?
+    /// Records devices' HTTP and HTTPS traffic, for the inspector's Network tab and the agent
+    /// tools. Nil: the tab says capture is unavailable.
+    let networkCapture: (any NetworkCaptureService)?
+    /// Run before the app quits, e.g. to take simulators off the capture proxy.
+    let prepareToQuit: (@Sendable () async -> Void)?
+    /// False in the demo and under tests: nothing they do may reach the Mac's clipboard on its own.
+    let allowsAutomaticClipboard: Bool
+
+    init(
+        registry: DeviceRegistry,
+        agentServer: any AgentServer,
+        serverAddress: URL? = nil,
+        approvals: ApprovalCenter,
+        recording: (any RecordingService)? = nil,
+        buildService: (any BuildService)? = nil,
+        buildSettings: (any BuildSettingsStore)? = nil,
+        reportSummarizer: (any ReportSummarizer)? = nil,
+        networkCapture: (any NetworkCaptureService)? = nil,
+        prepareToQuit: (@Sendable () async -> Void)? = nil,
+        allowsAutomaticClipboard: Bool = false
+    ) {
+        self.registry = registry
+        self.agentServer = agentServer
+        self.serverAddress = serverAddress
+        self.approvals = approvals
+        self.recording = recording
+        self.buildService = buildService
+        self.buildSettings = buildSettings ?? InMemoryBuildSettingsStore()
+        self.reportSummarizer = reportSummarizer
+        self.networkCapture = networkCapture
+        self.prepareToQuit = prepareToQuit
+        self.allowsAutomaticClipboard = allowsAutomaticClipboard
+    }
+
+    /// Whether saving a screenshot copies it too, from the setting and `allowsAutomaticClipboard`.
+    func copiesScreenshotsToClipboard() -> Bool {
+        Preferences.copiesScreenshotsToClipboard(allowed: allowsAutomaticClipboard)
+    }
+
+    /// In-memory devices and a server that only reports what it is told.
+    static func demo() -> AppEnvironment {
+        AppEnvironment(
+            registry: DeviceRegistry(backends: [FakeBackend()]),
+            agentServer: FakeAgentServer(),
+            serverAddress: Tether.mcpSocketURL,
+            approvals: ApprovalCenter(),
+            recording: DemoRecordingService(),
+            buildService: FakeBuildService(),
+            buildSettings: InMemoryBuildSettingsStore(),
+            networkCapture: FakeNetworkCaptureService(),
+            allowsAutomaticClipboard: false
+        )
+    }
+
+    static func make(for options: LaunchOptions) -> AppEnvironment {
+        options.usesDemo ? demo() : makeLiveEnvironment()
+    }
+}

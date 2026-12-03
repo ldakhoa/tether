@@ -1,0 +1,135 @@
+import AppKit
+import SwiftUI
+import TetherCore
+
+@main
+struct TetherApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var model: AppModel
+    private let startsHidden: Bool
+
+    init() {
+        Preferences.register()
+        let options = LaunchOptions.current
+        let model = AppModel(environment: .make(for: options))
+        // Read before `start()` so the launch and the server agree on the saved choice.
+        startsHidden = options.startsHidden(serverEnabled: model.server.isEnabled)
+        AppDelegate.startsHidden = startsHidden
+        AppDelegate.prepareToQuit = model.environment.prepareToQuit
+        DemoLaunchState.applySelection(to: model)
+        model.start()
+        _model = State(initialValue: model)
+    }
+
+    var body: some Scene {
+        Window("Tether", id: WindowID.main) {
+            MainView()
+                .environment(model)
+        }
+        .defaultSize(width: 1360, height: 850)
+        .defaultLaunchBehavior(startsHidden ? .suppressed : .presented)
+        // With restoration on, quitting while the window is closed (the app lives on in the menu
+        // bar) makes the next launch come up with no window at all.
+        .restorationBehavior(.disabled)
+        .commands {
+            SidebarCommands()
+            DeviceCommands(model: model)
+        }
+
+        // "Open in New Window": one window per device, each with its own zoom and inspector.
+        WindowGroup("Device", id: WindowID.device, for: DeviceID.self) { $deviceID in
+            if let deviceID {
+                DeviceWindowView(deviceID: deviceID)
+                    .environment(model)
+            }
+        }
+        .windowResizability(.contentMinSize)
+        .restorationBehavior(.disabled)
+
+        Settings {
+            SettingsView()
+                .environment(model)
+        }
+
+        MenuBarExtra {
+            MenuBarContent()
+                .environment(model)
+        } label: {
+            MenuBarLabel()
+                .environment(model)
+        }
+    }
+}
+
+extension Color {
+    /// The app's orange. The asset catalog's accent only reaches controls when the system
+    /// accent is set to Multicolor, so the controls that carry the accent use it directly.
+    /// Not applied to whole windows: there it would also colour every push button's title.
+    static let tetherAccent = Color("AccentColor")
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Set by `TetherApp` before the application finishes launching.
+    @MainActor static var startsHidden = false
+    /// Set by `TetherApp`: what must finish before the app quits. Run once.
+    @MainActor static var prepareToQuit: (@Sendable () async -> Void)?
+
+    @MainActor private static var checkedLaunchWindow = false
+
+    /// Opens the main window once after launch if SwiftUI did not present it. With more than one
+    /// window scene, SwiftUI sometimes launches with no window at all.
+    @MainActor static func presentMainWindowIfMissing(_ open: () -> Void) async {
+        guard !checkedLaunchWindow else { return }
+        checkedLaunchWindow = true
+        try? await Task.sleep(for: .milliseconds(500))
+        guard !startsHidden,
+              !NSApp.windows.contains(where: { $0.isVisible && $0.identifier?.rawValue.hasPrefix(WindowID.main) == true })
+        else { return }
+        open()
+    }
+
+    // The menu bar item and the MCP server outlive the window.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    /// Lets `prepareToQuit` run first, for at most three seconds.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let prepare = Self.prepareToQuit else { return .terminateNow }
+        Self.prepareToQuit = nil
+        let (finished, signal) = AsyncStream<Void>.makeStream()
+        Task {
+            await prepare()
+            signal.yield()
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            signal.yield()
+        }
+        Task { @MainActor in
+            for await _ in finished { break }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if let name = DemoLaunchState.appearanceName() {
+            NSApp.appearance = NSAppearance(named: name)
+        }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard Self.startsHidden else {
+            // An agent launches the app hidden; with the server off the user needs to see it.
+            if LaunchOptions.current.launchedByAgent { NSApp.unhide(nil) }
+            return
+        }
+        // SwiftUI still presents the only window scene despite `.suppressed`; close it before
+        // it is seen. It reopens from the menu bar item.
+        for window in NSApp.windows where window.identifier?.rawValue.hasPrefix(WindowID.main) == true {
+            window.orderOut(nil)
+            window.close()
+        }
+    }
+}
