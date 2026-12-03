@@ -133,10 +133,29 @@ Calculator. State at handover:
   `DriverManager` now turns this output into advice (enter the passcode when asked; the switch
   is usually in Settings › Developer › Enable UI Automation, which was not checked on this
   phone). The start was not repeated, because each attempt shows the prompt again.
-- Still to do when the phone is unlocked: the procedure under "Trying the driver on a phone",
-  limited to `driver button … home`, launching Calculator with
-  `xcrun devicectl device process launch --device <id> com.apple.calculator`, a few `driver tap`s
-  and timing them, then stopping the driver.
+- **Third attempt (23:07, phone unlocked, on Wi-Fi): the driver works.** `driver start
+  --allow-install-on-device` was ready after 21 s and reported `440×956 pt @3.0x, faceUp,
+  iOS 27.2.1`. Whether iOS asked for the passcode this time could not be seen from the Mac.
+  What was done, each as one CLI call:
+
+  | Step | Result | Time for the call |
+  | --- | --- | --- |
+  | `driver button … home` | went to the Home Screen | 2.9 s, later 1.8 s |
+  | `devicectl device process launch … com.apple.calculator` | Calculator opened | 0.5 s |
+  | `driver foreground` | `com.apple.calculator` | 3.1 s |
+  | `driver tree --app com.apple.calculator` | 56 elements' lines: the 20 keys with labels, identifiers and frames, the navigation bar's two buttons, the two display fields | 3.1 s |
+  | `driver tap … 42 84` (the History button's centre) | the history sheet opened; the tree grew to 107 lines with a Close button | 4.2 s, later 2.0 s |
+  | `driver tap … 391 491` (Close) | the sheet closed; the tree was identical to the one before the taps | 3.0 s, later 2.8 s |
+  | `driver screenshot` | 1320×2868 PNG, 252 KB | 0.22 s in the driver, 1.9 s for the call |
+  | `driver stop` | xcodebuild's test session ended and the CLI printed "Stopped." | 1.5 s |
+
+  Taps landed where the tree said the buttons were, so tree frames and tap coordinates share one
+  space in portrait. The screenshot shows what a call costs on its own: 0.22 s of work took 1.9 s,
+  because the CLI finds the device through devicectl every time. About 1.7 s of every figure
+  above is that, not the driver; an app that keeps one `DriverClient` does not pay it. Only keys
+  that change nothing were tapped, so Calculator's numbers were left as they were.
+- Not tried on the phone: typing, swipes, long press, pinch, landscape, a locked phone while the
+  driver runs, and anything over USB.
 
 ## Still to verify
 
