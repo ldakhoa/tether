@@ -1,0 +1,883 @@
+//! Runs validated tool calls against the registry's devices.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use chrono::{DateTime, Local, SecondsFormat, Utc};
+
+use super::call::{FillField, Motion, ScrollDirection, TapTarget, ToolCall, last_component};
+use super::{Content, ToolFailure, ToolHost, ToolOutput};
+use crate::build::{BuildEvent, BuildRequest, install_and_launch};
+use crate::crash;
+use crate::device::{DeviceSession, pause};
+use crate::model::*;
+use crate::ui::{self, ElementQuery, format};
+use crate::upright::UprightSession;
+
+/// Told about a long call's progress, e.g. a build moving to its next step.
+pub type Progress<'a> = &'a (dyn Fn(String) + Send + Sync);
+
+/// Raw crash reports are cut here.
+pub const RAW_REPORT_LIMIT: usize = 64 * 1024;
+
+pub struct Executor<'a> {
+    pub host: &'a ToolHost,
+}
+
+impl Executor<'_> {
+    /// `holds_turn` is true when the caller already holds the device's lock (a batch), so the
+    /// executor must not take it again.
+    pub async fn execute(
+        &self,
+        call: &ToolCall,
+        device: Option<&DeviceDescriptor>,
+        holds_turn: bool,
+        progress: Progress<'_>,
+    ) -> Result<ToolOutput, ToolFailure> {
+        match call {
+            ToolCall::ListDevices { booted_only } => {
+                return Ok(self.list_devices(*booted_only).await);
+            }
+            ToolCall::ListSchemes { project } => {
+                let schemes = self
+                    .host
+                    .builder
+                    .schemes(project)
+                    .await
+                    .map_err(|f| ToolFailure::Failed(f.report()))?;
+                if schemes.is_empty() {
+                    return Ok(ToolOutput::text(format!(
+                        "{} has no schemes.",
+                        last_component(&project.to_string_lossy())
+                    )));
+                }
+                return Ok(ToolOutput::text(schemes.join("\n")));
+            }
+            ToolCall::BootDevice => {
+                let device = require(device)?;
+                self.host.registry.boot(&device.id).await?;
+                return Ok(ToolOutput::text(format!("Booted {}.", device.name))
+                    .with_summary(format!("Boot {}", device.name)));
+            }
+            ToolCall::ShutdownDevice => {
+                let device = require(device)?;
+                self.host.registry.shutdown(&device.id).await?;
+                return Ok(ToolOutput::text(format!("Shut down {}.", device.name))
+                    .with_summary(format!("Shut down {}", device.name)));
+            }
+            ToolCall::RequestUser { .. } | ToolCall::Batch { .. } => {
+                return Err(ToolFailure::Failed("This tool runs in the session.".into()));
+            }
+            ToolCall::Lookin(call) => {
+                return super::lookin::run(self.host, require(device)?, call).await;
+            }
+            ToolCall::Network(call) => {
+                return super::network::run(self.host, require(device)?, call).await;
+            }
+            _ => {}
+        }
+
+        let device = require(device)?;
+        let session = UprightSession::wrap(self.host.registry.session(&device.id).await?).await;
+        let session = session.as_ref();
+        match call {
+            ToolCall::Screenshot { resolution, jpeg } => {
+                let format = if *jpeg {
+                    ImageFormat::Jpeg { quality: 0.8 }
+                } else {
+                    ImageFormat::Png
+                };
+                screenshot(session, format, *resolution).await
+            }
+            ToolCall::SaveScreenshot { path } => {
+                self.save_screenshot(session, device, path.as_deref()).await
+            }
+            ToolCall::DescribeUi { interactive_only } => Ok(ToolOutput::text(ui::describe(
+                &session.ui_tree().await?,
+                *interactive_only,
+            ))),
+            ToolCall::Tap { target } => {
+                let (point, at, note) = resolve(session, target).await?;
+                session.tap(point).await?;
+                Ok(ToolOutput::text(format!("Tapped {at}.{note}"))
+                    .with_summary(format!("Tap {at}")))
+            }
+            ToolCall::DoubleTap { target } => {
+                let (point, at, note) = resolve(session, target).await?;
+                session.double_tap(point).await?;
+                Ok(ToolOutput::text(format!("Double-tapped {at}.{note}"))
+                    .with_summary(format!("Double tap {at}")))
+            }
+            ToolCall::LongPress {
+                target,
+                duration_ms,
+            } => {
+                let (point, at, note) = resolve(session, target).await?;
+                session
+                    .long_press(point, Duration::from_millis(*duration_ms))
+                    .await?;
+                Ok(
+                    ToolOutput::text(format!("Long-pressed {at} for {duration_ms} ms.{note}"))
+                        .with_summary(format!("Long press {at}")),
+                )
+            }
+            ToolCall::Swipe {
+                motion,
+                duration_ms,
+            } => {
+                let duration = Duration::from_millis(*duration_ms);
+                match motion {
+                    Motion::Line(from, to) => {
+                        session.swipe(*from, *to, duration).await?;
+                        Ok(ToolOutput::text(format!(
+                            "Swiped from {} to {} in {duration_ms} ms.",
+                            format::point(*from),
+                            format::point(*to)
+                        )))
+                    }
+                    Motion::Path(points) => {
+                        session.stroke(points, duration).await?;
+                        Ok(ToolOutput::text(format!(
+                            "Swiped along a {}-point path from {} to {} in {duration_ms} ms.",
+                            points.len(),
+                            format::point(motion.start()),
+                            format::point(motion.end())
+                        )))
+                    }
+                }
+            }
+            ToolCall::Drag {
+                motion,
+                hold_ms,
+                duration_ms,
+            } => {
+                let path = match motion {
+                    Motion::Line(from, to) => vec![*from, *to],
+                    Motion::Path(points) => points.clone(),
+                };
+                session
+                    .drag(
+                        &path,
+                        Duration::from_millis(*hold_ms),
+                        Duration::from_millis(*duration_ms),
+                    )
+                    .await?;
+                let route = match motion {
+                    Motion::Line(..) => format!(
+                        "from {} to {}",
+                        format::point(motion.start()),
+                        format::point(motion.end())
+                    ),
+                    Motion::Path(points) => format!(
+                        "along a {}-point path from {} to {}",
+                        points.len(),
+                        format::point(motion.start()),
+                        format::point(motion.end())
+                    ),
+                };
+                let hold = if *hold_ms == 0 {
+                    String::new()
+                } else {
+                    format!(" after holding {hold_ms} ms")
+                };
+                Ok(ToolOutput::text(format!(
+                    "Dragged {route} in {duration_ms} ms{hold}."
+                )))
+            }
+            ToolCall::Pinch {
+                center,
+                scale,
+                duration_ms,
+            } => {
+                let center = match center {
+                    Some(center) => *center,
+                    None => {
+                        let size = screen_size(session).await?;
+                        Point::new(size.width / 2.0, size.height / 2.0)
+                    }
+                };
+                session
+                    .pinch(center, *scale, Duration::from_millis(*duration_ms))
+                    .await?;
+                let direction = if *scale >= 1.0 { "zoom in" } else { "zoom out" };
+                Ok(ToolOutput::text(format!(
+                    "Pinched at {} to {direction} ×{} in {duration_ms} ms.",
+                    format::point(center),
+                    format::number(*scale)
+                ))
+                .with_summary(format!(
+                    "Pinch ×{} at {}",
+                    format::number(*scale),
+                    format::point(center)
+                )))
+            }
+            ToolCall::Scroll {
+                direction,
+                distance,
+            } => scroll(session, *direction, *distance).await,
+            ToolCall::TypeText { text, submit } => {
+                session.type_text(text).await?;
+                if *submit {
+                    session.press(Keystroke::plain(HidKey::RETURN)).await?;
+                }
+                let shown = format::quoted(text, 60);
+                Ok(ToolOutput::text(format!(
+                    "Typed {shown}{}.",
+                    if *submit { " and pressed Return" } else { "" }
+                )))
+            }
+            ToolCall::Fill { fields, submit } => fill(session, fields, *submit).await,
+            ToolCall::PressKey {
+                key,
+                name,
+                modifiers,
+            } => {
+                let mut flags = KeyModifiers::NONE;
+                for modifier in modifiers {
+                    if let Some((_, flag)) = super::call::MODIFIER_NAMES
+                        .iter()
+                        .find(|(n, _)| n == modifier)
+                    {
+                        flags.insert(*flag);
+                    }
+                }
+                session.press(Keystroke::new(*key, flags)).await?;
+                let mut keys = modifiers.clone();
+                keys.push(name.clone());
+                Ok(ToolOutput::text(format!("Pressed {}.", keys.join("+"))))
+            }
+            ToolCall::PressButton { button, name } => {
+                session.press_button(*button).await?;
+                Ok(ToolOutput::text(format!(
+                    "Pressed the {} button.",
+                    name.replace('_', " ")
+                )))
+            }
+            ToolCall::SystemAction { action } => {
+                session.perform(*action).await?;
+                Ok(ToolOutput::text(match action {
+                    SystemAction::Shake => "Shook the device.".to_owned(),
+                    SystemAction::ToggleMute => "Flipped the ring/silent switch.".to_owned(),
+                    other => format!("Opened {}.", other.display_name()),
+                }))
+            }
+            ToolCall::WaitFor {
+                query,
+                timeout_ms,
+                gone,
+            } => wait_for(session, query, *timeout_ms, *gone).await,
+            ToolCall::ListApps { include_system } => list_apps(session, *include_system).await,
+            ToolCall::LaunchApp {
+                bundle_id,
+                arguments,
+                terminate_running,
+            } => {
+                let options = AppLaunchOptions {
+                    arguments: arguments.clone(),
+                    environment: Vec::new(),
+                    terminate_running: *terminate_running,
+                };
+                let pid = session.launch_app(bundle_id, &options).await?;
+                let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
+                Ok(ToolOutput::text(format!("Launched {bundle_id}{pid}.")))
+            }
+            ToolCall::TerminateApp { bundle_id } => {
+                session.terminate_app(bundle_id).await?;
+                Ok(ToolOutput::text(format!("Terminated {bundle_id}.")))
+            }
+            ToolCall::InstallApp { path } => {
+                session.install_app(Path::new(path)).await?;
+                Ok(ToolOutput::text(format!(
+                    "Installed {} on {}.",
+                    last_component(path),
+                    device.name
+                )))
+            }
+            ToolCall::UninstallApp { bundle_id } => {
+                session.uninstall_app(bundle_id).await?;
+                Ok(ToolOutput::text(format!(
+                    "Uninstalled {bundle_id} from {}.",
+                    device.name
+                )))
+            }
+            ToolCall::OpenUrl { url } => {
+                session.open_url(url).await?;
+                Ok(ToolOutput::text(format!("Opened {url}.")))
+            }
+            ToolCall::GetForegroundApp => match session.foreground_app().await? {
+                Some(app) => Ok(ToolOutput::text(format!(
+                    "Foreground app: {} ({}).",
+                    app.name, app.bundle_id
+                ))),
+                None => Ok(ToolOutput::text(
+                    "No app is in the foreground (the Home Screen, or the device cannot tell).",
+                )),
+            },
+            ToolCall::DownloadAppData {
+                bundle_id,
+                destination,
+            } => {
+                let folder = destination
+                    .clone()
+                    .unwrap_or_else(|| self.host.paths.downloads.clone());
+                std::fs::create_dir_all(&folder).map_err(|e| {
+                    ToolFailure::Failed(format!("Could not create {}: {e}.", folder.display()))
+                })?;
+                let package = session.download_app_data(bundle_id, &folder).await?;
+                Ok(ToolOutput::text(format!(
+                    "Downloaded the data of {bundle_id} to {}.",
+                    package.display()
+                )))
+            }
+            ToolCall::StartRecording { path } => {
+                let service = self.recording()?;
+                let recording = service
+                    .start_recording(&device.id, path.clone())
+                    .await
+                    .map_err(ToolFailure::Failed)?;
+                Ok(ToolOutput::text(format!(
+                    "Recording {} to {}. Call stop_recording to finish the movie.",
+                    device.name, recording.path
+                )))
+            }
+            ToolCall::StopRecording => {
+                let service = self.recording()?;
+                let path = service
+                    .stop_recording(&device.id)
+                    .await
+                    .map_err(ToolFailure::Failed)?;
+                Ok(ToolOutput::text(format!(
+                    "Saved the recording of {} to {}.",
+                    device.name,
+                    path.display()
+                )))
+            }
+            ToolCall::ListCrashReports { kind, app, limit } => {
+                list_reports(session, *kind, app.as_deref(), *limit).await
+            }
+            ToolCall::ReadCrashReport { id, raw } => read_report(session, id, *raw).await,
+            ToolCall::ReadLogs {
+                filter,
+                last_seconds,
+                limit,
+            } => {
+                let entries = session
+                    .recent_logs(filter, Duration::from_secs(*last_seconds), *limit)
+                    .await?;
+                if entries.is_empty() {
+                    return Ok(ToolOutput::text(format!(
+                        "No log lines match in the last {last_seconds} seconds."
+                    )));
+                }
+                Ok(ToolOutput::text(
+                    entries.iter().map(log_line).collect::<Vec<_>>().join("\n"),
+                ))
+            }
+            ToolCall::BuildAndRun {
+                project,
+                scheme,
+                configuration,
+            } => {
+                let request = BuildRequest {
+                    project: project.clone(),
+                    scheme: scheme.clone(),
+                    configuration: configuration.clone(),
+                };
+                let started = Instant::now();
+                let observer = |event: BuildEvent| {
+                    if let BuildEvent::Step(step) = event {
+                        progress(format!("Build and run: {}", step.describe()));
+                    }
+                };
+                let failed = |f: crate::build::BuildFailure| ToolFailure::Failed(f.report());
+                let product = self
+                    .host
+                    .builder
+                    .build(&request, device, &observer)
+                    .await
+                    .map_err(failed)?;
+                let turn = if holds_turn {
+                    None
+                } else {
+                    Some(self.host.locks.lock(&device.id).await)
+                };
+                let pid = install_and_launch(session, &product, &observer)
+                    .await
+                    .map_err(failed)?;
+                drop(turn);
+                let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
+                Ok(ToolOutput::text(format!(
+                    "Built {} and launched {}{pid} on {} in {:.1} s.",
+                    product.scheme,
+                    product.bundle_id,
+                    device.name,
+                    started.elapsed().as_secs_f64()
+                ))
+                .with_summary(format!("Build and run {}", product.scheme)))
+            }
+            ToolCall::ListDevices { .. }
+            | ToolCall::ListSchemes { .. }
+            | ToolCall::BootDevice
+            | ToolCall::ShutdownDevice
+            | ToolCall::RequestUser { .. }
+            | ToolCall::Batch { .. }
+            | ToolCall::Lookin(_)
+            | ToolCall::Network(_) => Err(ToolFailure::Failed("Unreachable".into())),
+        }
+    }
+
+    fn recording(&self) -> Result<&Arc<dyn crate::host::RecordingService>, ToolFailure> {
+        self.host.recording.as_ref().ok_or_else(|| {
+            ToolFailure::Failed(
+                "Screen recording is not available: this host has no recording service.".into(),
+            )
+        })
+    }
+
+    async fn list_devices(&self, booted_only: bool) -> ToolOutput {
+        let all = self.host.registry.devices(true).await;
+        let devices: Vec<&DeviceDescriptor> = all
+            .iter()
+            .filter(|d| !booted_only || d.is_booted())
+            .collect();
+        if devices.is_empty() {
+            return ToolOutput::text(if booted_only {
+                "No device is booted."
+            } else {
+                "No devices found."
+            });
+        }
+        let mut lines = vec!["id | name | kind | platform | os | state".to_owned()];
+        for device in devices {
+            let mut state = device.state.as_str().to_owned();
+            if let Some(reason) = &device.unavailability_reason {
+                state.push_str(&format!(" ({reason})"));
+            }
+            lines.push(format!(
+                "{} | {} | {} | {} | {} | {state}",
+                device.id,
+                device.name,
+                device.kind.as_str(),
+                device.platform.as_str(),
+                device.os_version
+            ));
+        }
+        ToolOutput::text(lines.join("\n"))
+    }
+
+    async fn save_screenshot(
+        &self,
+        session: &dyn DeviceSession,
+        device: &DeviceDescriptor,
+        path: Option<&Path>,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let explicit_file = path.filter(|p| p.extension().is_some() && !p.is_dir());
+        let destination = match explicit_file {
+            Some(file) => file.to_path_buf(),
+            None => {
+                let folder = path
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| self.host.paths.screenshots.clone());
+                unused_name(
+                    &folder,
+                    &default_screenshot_name(&device.name, Local::now()),
+                )
+            }
+        };
+        let jpeg = destination
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
+        let format = if jpeg {
+            ImageFormat::Jpeg { quality: 0.9 }
+        } else {
+            ImageFormat::Png
+        };
+        let shot = session
+            .screenshot(ScreenshotRequest::new(format, ImageResolution::Native))
+            .await?;
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                ToolFailure::Failed(format!("Could not create {}: {e}.", parent.display()))
+            })?;
+        }
+        std::fs::write(&destination, &shot.data).map_err(|e| {
+            ToolFailure::Failed(format!("Could not write {}: {e}.", destination.display()))
+        })?;
+        Ok(ToolOutput::text(format!(
+            "Saved a {}×{} {} screenshot of {} to {}.",
+            shot.image_width,
+            shot.image_height,
+            if jpeg { "JPEG" } else { "PNG" },
+            device.name,
+            destination.display()
+        ))
+        .with_summary(format!(
+            "Save screenshot to {}",
+            last_component(&destination.to_string_lossy())
+        )))
+    }
+}
+
+fn require(device: Option<&DeviceDescriptor>) -> Result<&DeviceDescriptor, ToolFailure> {
+    device.ok_or_else(|| ToolFailure::Failed("This tool needs a device.".into()))
+}
+
+/// "Fake iPhone 2026-12-03 at 10.15.00.png", like the macOS screenshot names.
+pub fn default_screenshot_name(device_name: &str, now: DateTime<Local>) -> String {
+    let safe: String = device_name
+        .chars()
+        .map(|c| if c == '/' || c == ':' { '-' } else { c })
+        .collect();
+    format!("{safe} {}.png", now.format("%Y-%m-%d at %H.%M.%S"))
+}
+
+/// `folder/name`, or `folder/name (2)` and so on when that exists.
+pub fn unused_name(folder: &Path, name: &str) -> PathBuf {
+    let candidate = folder.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = Path::new(name);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let extension = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (2..)
+        .map(|n| folder.join(format!("{stem} ({n}){extension}")))
+        .find(|p| !p.exists())
+        .expect("some number is free")
+}
+
+async fn screen_size(session: &dyn DeviceSession) -> Result<Size, ToolFailure> {
+    match session.display_info() {
+        Some(info) => Ok(info.point_size()),
+        None => Ok(session.ui_tree().await?.frame.size()),
+    }
+}
+
+async fn screenshot(
+    session: &dyn DeviceSession,
+    format_choice: ImageFormat,
+    resolution: ImageResolution,
+) -> Result<ToolOutput, ToolFailure> {
+    let shot = session
+        .screenshot(ScreenshotRequest::new(format_choice, resolution))
+        .await?;
+    let points = shot.point_size;
+    let scale = format::number(shot.scale);
+    let text = match resolution {
+        ImageResolution::Points => {
+            let width = (points.width.round() as i64).max(1);
+            let height = (points.height.round() as i64).max(1);
+            format!(
+                "Screen is {} points at {scale}x. The image is {width}×{height} pixels, one per point, so image coordinates are point coordinates.",
+                format::size(points)
+            )
+        }
+        ImageResolution::Native => format!(
+            "Screen is {} points at {scale}x. The image is {}×{} native pixels; divide image coordinates by {scale} to get points.",
+            format::size(points),
+            shot.image_width,
+            shot.image_height
+        ),
+    };
+    Ok(ToolOutput {
+        content: vec![
+            Content::Image {
+                data: shot.data,
+                mime_type: shot.format.mime_type(),
+            },
+            Content::Text(text),
+        ],
+        summary: None,
+        is_error: false,
+    })
+}
+
+/// The point to touch, how to name it ("\"Sign In\" at (201, 295)"), and a note to append.
+async fn resolve(
+    session: &dyn DeviceSession,
+    target: &TapTarget,
+) -> Result<(Point, String, String), ToolFailure> {
+    match target {
+        TapTarget::Point(point) => Ok((*point, format::point(*point), String::new())),
+        TapTarget::Element(query) => {
+            let tree = session.ui_tree().await?;
+            let element = ui::resolve(query, &tree).map_err(ToolFailure::Failed)?;
+            let note = if element.is_enabled {
+                String::new()
+            } else {
+                " Note: the element is disabled.".to_owned()
+            };
+            let center = element.center();
+            Ok((
+                center,
+                format!("{} at {}", ui::display_name(element), format::point(center)),
+                note,
+            ))
+        }
+    }
+}
+
+async fn scroll(
+    session: &dyn DeviceSession,
+    direction: ScrollDirection,
+    distance: f64,
+) -> Result<ToolOutput, ToolFailure> {
+    let screen = screen_size(session).await?;
+    let center = Point::new(screen.width / 2.0, screen.height / 2.0);
+    let dx = screen.width * distance / 2.0;
+    let dy = screen.height * distance / 2.0;
+    // The finger moves opposite to the way the content is revealed.
+    let (from, to) = match direction {
+        ScrollDirection::Down => (
+            Point::new(center.x, center.y + dy),
+            Point::new(center.x, center.y - dy),
+        ),
+        ScrollDirection::Up => (
+            Point::new(center.x, center.y - dy),
+            Point::new(center.x, center.y + dy),
+        ),
+        ScrollDirection::Right => (
+            Point::new(center.x + dx, center.y),
+            Point::new(center.x - dx, center.y),
+        ),
+        ScrollDirection::Left => (
+            Point::new(center.x - dx, center.y),
+            Point::new(center.x + dx, center.y),
+        ),
+    };
+    session.swipe(from, to, Duration::from_millis(400)).await?;
+    Ok(ToolOutput::text(format!(
+        "Scrolled {} (swiped from {} to {}).",
+        direction.as_str(),
+        format::point(from),
+        format::point(to)
+    )))
+}
+
+async fn fill(
+    session: &dyn DeviceSession,
+    fields: &[FillField],
+    submit: bool,
+) -> Result<ToolOutput, ToolFailure> {
+    let mut lines = Vec::new();
+    for (index, field) in fields.iter().enumerate() {
+        let result: Result<String, ToolFailure> = async {
+            let tree = session.ui_tree().await?;
+            let element = ui::resolve(&field.query, &tree).map_err(ToolFailure::Failed)?;
+            let name = ui::display_name(element);
+            let had_text = element.value.as_deref().is_some_and(|v| !v.is_empty());
+            session.tap(element.center()).await?;
+            // Give the field a moment to take keyboard focus.
+            pause(Duration::from_millis(250)).await?;
+            if field.clear && had_text {
+                session
+                    .press(Keystroke::new(HidKey(0x04), KeyModifiers::COMMAND))
+                    .await?;
+                session
+                    .press(Keystroke::plain(HidKey::DELETE_BACKWARD))
+                    .await?;
+            }
+            session.type_text(&field.text).await?;
+            Ok(format!(
+                "Filled {name} with {}.",
+                format::quoted(&field.text, 60)
+            ))
+        }
+        .await;
+        match result {
+            Ok(line) => lines.push(line),
+            Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
+            Err(error) => {
+                let mut text = format!(
+                    "Could not fill field {} ({}): {error}",
+                    index + 1,
+                    field.query.description()
+                );
+                if !lines.is_empty() {
+                    text.push_str(&format!("\nFilled before it:\n{}", lines.join("\n")));
+                }
+                return Err(ToolFailure::Failed(text));
+            }
+        }
+    }
+    if submit {
+        session.press(Keystroke::plain(HidKey::RETURN)).await?;
+        lines.push("Pressed Return.".into());
+    }
+    Ok(ToolOutput::text(lines.join("\n")))
+}
+
+async fn wait_for(
+    session: &dyn DeviceSession,
+    query: &ElementQuery,
+    timeout_ms: u64,
+    gone: bool,
+) -> Result<ToolOutput, ToolFailure> {
+    let start = tokio::time::Instant::now();
+    let deadline = start + Duration::from_millis(timeout_ms);
+    loop {
+        let tree = session.ui_tree().await?;
+        let present = !ui::matches(query, &tree).is_empty();
+        if present != gone {
+            let elapsed = start.elapsed().as_millis();
+            let what = if gone { "is gone" } else { "appeared" };
+            return Ok(ToolOutput::text(format!(
+                "Element with {} {what} after {elapsed} ms.",
+                query.description()
+            )));
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        pause((deadline - now).min(Duration::from_millis(250))).await?;
+    }
+    let what = if gone { "to disappear" } else { "to appear" };
+    Err(ToolFailure::Failed(format!(
+        "Timed out after {timeout_ms} ms waiting for the element with {} {what}.",
+        query.description()
+    )))
+}
+
+async fn list_apps(
+    session: &dyn DeviceSession,
+    include_system: bool,
+) -> Result<ToolOutput, ToolFailure> {
+    let mut apps: Vec<AppInfo> = session
+        .installed_apps()
+        .await?
+        .into_iter()
+        .filter(|a| include_system || !a.is_system_app)
+        .collect();
+    apps.sort_by_key(|a| a.name.to_lowercase());
+    if apps.is_empty() {
+        return Ok(ToolOutput::text(if include_system {
+            "No apps are installed."
+        } else {
+            "No user apps are installed. Pass include_system to see system apps."
+        }));
+    }
+    let lines: Vec<String> = apps
+        .iter()
+        .map(|app| {
+            let mut line = format!("{} ({})", app.name, app.bundle_id);
+            if let Some(version) = &app.version {
+                line.push_str(&format!(" {version}"));
+            }
+            if app.is_system_app {
+                line.push_str(" [system]");
+            }
+            if let Some(pid) = app.process_id {
+                line.push_str(&format!(" [running, pid {pid}]"));
+            }
+            line
+        })
+        .collect();
+    Ok(ToolOutput::text(lines.join("\n")))
+}
+
+pub fn utc(date: SystemTime) -> String {
+    DateTime::<Utc>::from(date).to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+async fn list_reports(
+    session: &dyn DeviceSession,
+    kind: Option<ReportKind>,
+    app: Option<&str>,
+    limit: usize,
+) -> Result<ToolOutput, ToolFailure> {
+    let mut reports = session.diagnostic_reports().await?;
+    reports.sort_by_key(|r| std::cmp::Reverse(r.date));
+    let matching: Vec<&DiagnosticReport> = reports
+        .iter()
+        .filter(|r| kind.is_none_or(|k| r.kind == k))
+        .filter(|r| {
+            app.is_none_or(|app| {
+                r.process_name.eq_ignore_ascii_case(app)
+                    || r.bundle_id
+                        .as_deref()
+                        .is_some_and(|b| b.eq_ignore_ascii_case(app))
+            })
+        })
+        .take(limit)
+        .collect();
+    if matching.is_empty() {
+        let what = kind
+            .map(|k| format!("{} reports", k.as_str()))
+            .unwrap_or_else(|| "reports".into());
+        let of = app.map(|a| format!(" for {a}")).unwrap_or_default();
+        return Ok(ToolOutput::text(format!("No {what}{of} on this device.")));
+    }
+    let mut lines = vec!["id | kind | process | bundle id | date".to_owned()];
+    lines.extend(matching.iter().map(|r| {
+        format!(
+            "{} | {} | {} | {} | {}",
+            r.id,
+            r.kind.as_str(),
+            r.process_name,
+            r.bundle_id.as_deref().unwrap_or("-"),
+            utc(r.date)
+        )
+    }));
+    Ok(ToolOutput::text(lines.join("\n")))
+}
+
+async fn read_report(
+    session: &dyn DeviceSession,
+    id: &str,
+    raw: bool,
+) -> Result<ToolOutput, ToolFailure> {
+    let data = session.read_diagnostic_report(id).await?;
+    let mut text = match crash::summarize(&data) {
+        Some(summary) => summary.text(),
+        None if raw => "Tether cannot summarise this report; here it is as written.".to_owned(),
+        None => {
+            "Tether cannot summarise this report. Pass raw: true to read it as written.".to_owned()
+        }
+    };
+    if raw {
+        let full = String::from_utf8_lossy(&data);
+        let mut cut = full.len().min(RAW_REPORT_LIMIT);
+        while !full.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.push_str("\n\nRaw report:\n");
+        text.push_str(&full[..cut]);
+        if cut < full.len() {
+            text.push_str(&format!(
+                "\n… cut at 64 KB of {} KB.",
+                full.len().div_ceil(1024)
+            ));
+        }
+    }
+    Ok(ToolOutput::text(text))
+}
+
+/// `2026-12-03T02:14:50.000Z error NotesDemo[4242] (com.example.Notes/sync) Sync failed`
+pub fn log_line(entry: &LogEntry) -> String {
+    let mut line = format!(
+        "{} {} {}",
+        DateTime::<Utc>::from(entry.date).to_rfc3339_opts(SecondsFormat::Millis, true),
+        entry.level.as_str(),
+        entry.process
+    );
+    if let Some(pid) = entry.process_id {
+        line.push_str(&format!("[{pid}]"));
+    }
+    match (&entry.subsystem, &entry.category) {
+        (Some(subsystem), Some(category)) => line.push_str(&format!(" ({subsystem}/{category})")),
+        (Some(subsystem), None) => line.push_str(&format!(" ({subsystem})")),
+        _ => {}
+    }
+    line.push(' ');
+    line.push_str(&entry.message);
+    line
+}

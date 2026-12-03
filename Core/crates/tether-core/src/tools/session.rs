@@ -1,0 +1,429 @@
+//! One agent's view of the tools: who it is, what it may do without asking again, and the
+//! call pipeline (validate → resolve device → approve → take the device's turn → run → report).
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime};
+
+use serde_json::{Map, Value};
+
+use super::call::{BatchStep, ParsedCall, ToolCall, last_component};
+use super::exec::Executor;
+use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput};
+use crate::activity::ActivityRecorder;
+use crate::device::current_cancellation;
+use crate::host::{
+    ActivityOutcome, AgentClient, ApprovalDecision, ApprovalRequest, HandoffOutcome, HandoffReason,
+    HandoffRequest,
+};
+use crate::model::DeviceDescriptor;
+
+pub struct ToolSession {
+    host: Arc<ToolHost>,
+    client: Mutex<AgentClient>,
+    /// Tools the user allowed for the rest of this connection.
+    approved: Mutex<HashSet<Tool>>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Awaits `future` unless the current call is cancelled first.
+async fn unless_cancelled<F: Future>(future: F) -> Result<F::Output, ToolFailure> {
+    match current_cancellation() {
+        Some(token) => tokio::select! {
+            output = future => Ok(output),
+            _ = token.cancelled() => Err(ToolFailure::Cancelled),
+        },
+        None => Ok(future.await),
+    }
+}
+
+/// "2 minutes", "90 seconds", "250 ms".
+pub fn describe_duration(duration: Duration) -> String {
+    if duration < Duration::from_secs(1) {
+        return format!("{} ms", duration.as_millis());
+    }
+    let seconds = duration.as_secs();
+    match seconds {
+        60 => "1 minute".into(),
+        s if s >= 60 && s % 60 == 0 => format!("{} minutes", s / 60),
+        1 => "1 second".into(),
+        s => format!("{s} seconds"),
+    }
+}
+
+/// A question to put to the user before a call runs.
+struct Approval {
+    title: String,
+    detail: String,
+    /// Completes "The user declined to …".
+    what: String,
+}
+
+impl ToolSession {
+    /// Whether `tools/list` should show `tool` to this agent.
+    pub fn offers(&self, tool: Tool) -> bool {
+        self.host.offers(tool)
+    }
+
+    pub fn new(host: Arc<ToolHost>, client: AgentClient) -> Self {
+        Self {
+            host,
+            client: Mutex::new(client),
+            approved: Mutex::new(HashSet::new()),
+        }
+    }
+
+    pub fn client(&self) -> AgentClient {
+        locked(&self.client).clone()
+    }
+
+    /// Records who is on the other end, from the MCP `initialize` request.
+    pub fn identify(&self, name: &str, version: Option<&str>) {
+        let mut client = locked(&self.client);
+        client.name = name.to_owned();
+        client.version = version.map(str::to_owned);
+    }
+
+    /// Runs one `tools/call`. Run it inside [`crate::device::with_cancellation`] so that
+    /// cancelling the request stops gestures and withdraws questions to the user.
+    pub async fn call(
+        &self,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let mut recorder = ActivityRecorder::new(self.host.observer.clone(), self.client(), name);
+        let Some(tool) = Tool::from_name(name) else {
+            recorder.begin(format!("Unknown tool {name}"), None);
+            recorder.finish(ActivityOutcome::Failed("Unknown tool".into()), None);
+            return Err(ToolFailure::Invalid(format!("Unknown tool \"{name}\".")));
+        };
+        let parsed = match ParsedCall::parse(tool, arguments, &self.host.paths.home) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                recorder.begin(format!("{name} (invalid arguments)"), None);
+                recorder.finish(ActivityOutcome::Failed(error.to_string()), None);
+                return Err(error);
+            }
+        };
+        let device = if parsed.needs_device() {
+            match self.host.registry.resolve(parsed.device.as_deref()).await {
+                Ok(device) => Some(device),
+                Err(error) => {
+                    recorder.begin(parsed.call.summary(), None);
+                    let failure = ToolFailure::from(error);
+                    return Err(Self::finish_failure(&mut recorder, failure));
+                }
+            }
+        } else {
+            None
+        };
+        recorder.begin(parsed.call.summary(), device.as_ref().map(|d| d.id.clone()));
+
+        let result = match &parsed.call {
+            ToolCall::RequestUser { message, reason } => {
+                self.request_user(message, *reason, device.as_ref()).await
+            }
+            ToolCall::Batch { steps } => self.batch(steps, device.as_ref()).await,
+            call => {
+                let recorder = Mutex::new(&mut recorder);
+                let progress = |line: String| locked(&recorder).progress(line);
+                self.run_one(tool, call, device.as_ref(), false, &progress)
+                    .await
+            }
+        };
+        match result {
+            Ok(output) => {
+                let outcome = if output.is_error {
+                    ActivityOutcome::Failed(
+                        output.summary.clone().unwrap_or_else(|| "Failed".into()),
+                    )
+                } else {
+                    ActivityOutcome::Succeeded
+                };
+                recorder.finish(outcome, output.summary.clone());
+                Ok(output)
+            }
+            Err(failure) => Err(Self::finish_failure(&mut recorder, failure)),
+        }
+    }
+
+    fn finish_failure(recorder: &mut ActivityRecorder, failure: ToolFailure) -> ToolFailure {
+        let outcome = match &failure {
+            ToolFailure::Denied(_) => ActivityOutcome::Denied,
+            ToolFailure::Cancelled => ActivityOutcome::Failed("Cancelled".into()),
+            ToolFailure::Invalid(message) | ToolFailure::Failed(message) => {
+                ActivityOutcome::Failed(message.clone())
+            }
+        };
+        recorder.finish(outcome, None);
+        failure
+    }
+
+    /// Approval, the device's turn when the tool needs it, then the tool.
+    async fn run_one(
+        &self,
+        tool: Tool,
+        call: &ToolCall,
+        device: Option<&DeviceDescriptor>,
+        holds_turn: bool,
+        progress: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<ToolOutput, ToolFailure> {
+        self.require_approval(tool, call, device).await?;
+        if current_cancellation().is_some_and(|t| t.is_cancelled()) {
+            return Err(ToolFailure::Cancelled);
+        }
+        let executor = Executor { host: &self.host };
+        match device {
+            Some(device) if tool.is_serialized() && !holds_turn => {
+                let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
+                executor.execute(call, Some(device), true, progress).await
+            }
+            _ => executor.execute(call, device, holds_turn, progress).await,
+        }
+    }
+
+    // MARK: Approval
+
+    fn approval(
+        &self,
+        call: &ToolCall,
+        device: &DeviceDescriptor,
+    ) -> Result<Option<Approval>, ToolFailure> {
+        let client = locked(&self.client).name.clone();
+        let device = &device.name;
+        Ok(Some(match call {
+            ToolCall::InstallApp { path } => {
+                if !Path::new(path).exists() {
+                    return Err(ToolFailure::Failed(format!(
+                        "There is no file or folder at {path}."
+                    )));
+                }
+                let name = last_component(path);
+                Approval {
+                    title: format!("Install {name} on {device}?"),
+                    detail: format!("{client} wants to install {path}."),
+                    what: format!("install {name}"),
+                }
+            }
+            ToolCall::UninstallApp { bundle_id } => Approval {
+                title: format!("Uninstall {bundle_id} from {device}?"),
+                detail: format!("{client} wants to remove the app and its data."),
+                what: format!("uninstall {bundle_id}"),
+            },
+            ToolCall::OpenUrl { url } => Approval {
+                title: format!("Open {url} on {device}?"),
+                detail: format!("{client} wants to open this URL."),
+                what: format!("open {url}"),
+            },
+            ToolCall::DownloadAppData { bundle_id, .. } => Approval {
+                title: format!("Download the data of {bundle_id} from {device}?"),
+                detail: format!(
+                    "{client} wants a copy of the app's documents, preferences and caches on this Mac."
+                ),
+                what: format!("download the data of {bundle_id}"),
+            },
+            ToolCall::BuildAndRun {
+                project, scheme, ..
+            } => {
+                let path = project.to_string_lossy();
+                let name = scheme.clone().unwrap_or_else(|| last_component(&path));
+                Approval {
+                    title: format!("Build and run {name} on {device}?"),
+                    detail: format!(
+                        "{client} wants to build {path} with Xcode and run it on the device."
+                    ),
+                    what: format!("build and run {name}"),
+                }
+            }
+            ToolCall::Lookin(call) => {
+                let Some((title, detail, what)) = call.approval(&client, device) else {
+                    return Ok(None);
+                };
+                Approval {
+                    title,
+                    detail,
+                    what,
+                }
+            }
+            ToolCall::Network(call) => {
+                let Some((title, detail, what)) = call.approval(&client, device) else {
+                    return Ok(None);
+                };
+                Approval {
+                    title,
+                    detail,
+                    what,
+                }
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    async fn require_approval(
+        &self,
+        tool: Tool,
+        call: &ToolCall,
+        device: Option<&DeviceDescriptor>,
+    ) -> Result<(), ToolFailure> {
+        let Some(device) = device else { return Ok(()) };
+        if !tool.needs_approval() {
+            return Ok(());
+        }
+        let Some(approval) = self.approval(call, device)? else {
+            return Ok(());
+        };
+        if locked(&self.approved).contains(&tool) {
+            return Ok(());
+        }
+        let request = ApprovalRequest {
+            id: uuid::Uuid::new_v4().to_string(),
+            client: self.client(),
+            tool: tool.name().to_owned(),
+            title: approval.title,
+            detail: Some(approval.detail),
+            device_id: Some(device.id.clone()),
+        };
+        let timeout = self.host.approval_timeout;
+        // Dropping the provider's future withdraws the question, on timeout and on cancel alike.
+        let answer = unless_cancelled(tokio::time::timeout(
+            timeout,
+            self.host.approvals.decide(request),
+        ))
+        .await?;
+        match answer {
+            Err(_) => Err(ToolFailure::Failed(format!(
+                "Nobody answered the request to {} within {}, so it did not run.",
+                approval.what,
+                describe_duration(timeout)
+            ))),
+            Ok(ApprovalDecision::Deny) => Err(ToolFailure::Denied(format!(
+                "The user declined to {}.",
+                approval.what
+            ))),
+            Ok(ApprovalDecision::AllowForSession | ApprovalDecision::AllowAlways) => {
+                locked(&self.approved).insert(tool);
+                Ok(())
+            }
+            Ok(ApprovalDecision::AllowOnce) => Ok(()),
+        }
+    }
+
+    // MARK: Handoff
+
+    async fn request_user(
+        &self,
+        message: &str,
+        reason: HandoffReason,
+        device: Option<&DeviceDescriptor>,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let Some(handoff) = self.host.handoff.as_ref() else {
+            return Err(ToolFailure::Failed(
+                "Tether cannot hand over to the user here: no one is watching.".into(),
+            ));
+        };
+        let request = HandoffRequest {
+            id: uuid::Uuid::new_v4().to_string(),
+            client: Some(self.client()),
+            device_id: device.map(|d| d.id.clone()),
+            reason,
+            message: message.to_owned(),
+            created_at: SystemTime::now(),
+        };
+        // No timeout: a person may take a while. The agent cancels the call to withdraw it.
+        match unless_cancelled(handoff.request_user(request)).await? {
+            HandoffOutcome::Done => Ok(ToolOutput::text(
+                "The user says it is done. Take a screenshot or read the UI to see where things are now.",
+            )
+            .with_summary("The user took over")),
+            HandoffOutcome::Declined => Err(ToolFailure::Denied(
+                "The user declined to do this. Ask them how they want to continue before trying again.".into(),
+            )),
+            HandoffOutcome::Cancelled => {
+                Err(ToolFailure::Failed("The request was withdrawn before the user answered.".into()))
+            }
+        }
+    }
+
+    // MARK: Batch
+
+    /// Runs the steps in order on one device, holding its turn throughout, and stops at the
+    /// first step that fails. Each step asks for approval and shows in the feed on its own.
+    async fn batch(
+        &self,
+        steps: &[BatchStep],
+        device: Option<&DeviceDescriptor>,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let _turn = match device {
+            Some(device) => Some(unless_cancelled(self.host.locks.lock(&device.id)).await?),
+            None => None,
+        };
+        let total = steps.len();
+        let mut content = Vec::new();
+        for (index, step) in steps.iter().enumerate() {
+            let number = index + 1;
+            let mut recorder =
+                ActivityRecorder::new(self.host.observer.clone(), self.client(), step.tool.name());
+            recorder.begin(step.call.summary(), device.map(|d| d.id.clone()));
+            let result = {
+                let recorder = Mutex::new(&mut recorder);
+                let progress = |line: String| locked(&recorder).progress(line);
+                self.run_one(step.tool, &step.call, device, true, &progress)
+                    .await
+            };
+            match result {
+                Ok(output) => {
+                    recorder.finish(ActivityOutcome::Succeeded, output.summary.clone());
+                    let text = output.joined_text();
+                    content.push(Content::Text(format!(
+                        "Step {number} ({}): {text}",
+                        step.tool.name()
+                    )));
+                    if step.include_image {
+                        content.extend(
+                            output
+                                .content
+                                .into_iter()
+                                .filter(|c| matches!(c, Content::Image { .. })),
+                        );
+                    }
+                }
+                Err(ToolFailure::Cancelled) => {
+                    Self::finish_failure(&mut recorder, ToolFailure::Cancelled);
+                    return Err(ToolFailure::Cancelled);
+                }
+                Err(failure) => {
+                    let message = failure.to_string();
+                    Self::finish_failure(&mut recorder, failure);
+                    content.push(Content::Text(format!(
+                        "Stopped at step {number} of {total} ({}): {message}",
+                        step.tool.name()
+                    )));
+                    return Ok(ToolOutput {
+                        content,
+                        summary: Some(format!("Batch stopped at step {number} of {total}")),
+                        is_error: true,
+                    });
+                }
+            }
+        }
+        content.insert(
+            0,
+            Content::Text(if total == 1 {
+                "Ran 1 step.".into()
+            } else {
+                format!("Ran all {total} steps.")
+            }),
+        );
+        Ok(ToolOutput {
+            content,
+            summary: None,
+            is_error: false,
+        })
+    }
+}

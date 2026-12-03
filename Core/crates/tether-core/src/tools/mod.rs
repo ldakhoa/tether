@@ -1,0 +1,187 @@
+//! The tools agents call: catalog, argument validation, execution and the per-agent pipeline
+//! (validate → resolve device → approve → take the device's turn → run → report).
+
+pub mod args;
+pub mod call;
+pub mod catalog;
+pub mod exec;
+pub mod locks;
+pub mod lookin;
+pub mod network;
+pub mod session;
+
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::build::XcodeBuilder;
+use crate::device::DeviceRegistry;
+use crate::host::{ApprovalProvider, HandoffProvider, RecordingService, ServerObserver};
+use crate::lookin::LookinHost;
+use crate::model::DeviceError;
+use crate::network::NetworkHost;
+
+pub use catalog::Tool;
+pub use session::ToolSession;
+
+/// Why a call did not produce a normal result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolFailure {
+    /// Malformed call: a JSON-RPC "invalid params" error.
+    Invalid(String),
+    /// The tool ran and failed: a result with `isError: true` the agent should read.
+    Failed(String),
+    /// The user declined: an `isError` result, recorded as denied.
+    Denied(String),
+    /// The call was cancelled.
+    Cancelled,
+}
+
+impl fmt::Display for ToolFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(message) | Self::Failed(message) | Self::Denied(message) => {
+                f.write_str(message)
+            }
+            Self::Cancelled => f.write_str("Cancelled."),
+        }
+    }
+}
+
+impl From<DeviceError> for ToolFailure {
+    fn from(error: DeviceError) -> Self {
+        match error {
+            DeviceError::Cancelled => Self::Cancelled,
+            other => Self::Failed(other.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Content {
+    Text(String),
+    Image {
+        data: Vec<u8>,
+        mime_type: &'static str,
+    },
+}
+
+/// What a tool produced: content for the agent and, optionally, a more specific activity line
+/// than the one shown while the call was running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolOutput {
+    pub content: Vec<Content>,
+    pub summary: Option<String>,
+    /// Set by `batch` when a step failed: the result carries the steps that ran.
+    pub is_error: bool,
+}
+
+impl ToolOutput {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            content: vec![Content::Text(text.into())],
+            summary: None,
+            is_error: false,
+        }
+    }
+
+    pub fn with_summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = Some(summary.into());
+        self
+    }
+
+    /// All text content, joined by newlines.
+    pub fn joined_text(&self) -> String {
+        self.content
+            .iter()
+            .filter_map(|c| {
+                if let Content::Text(text) = c {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// Folders the tools write to on this Mac.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostPaths {
+    pub home: PathBuf,
+    /// Where `save_screenshot` writes without a path.
+    pub screenshots: PathBuf,
+    /// Where `download_app_data` writes without a destination.
+    pub downloads: PathBuf,
+}
+
+impl HostPaths {
+    pub fn for_home(home: PathBuf) -> Self {
+        Self {
+            screenshots: home.join("Pictures/Tether"),
+            downloads: home.join("Downloads"),
+            home,
+        }
+    }
+
+    /// From `$HOME`.
+    pub fn from_environment() -> Self {
+        Self::for_home(
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("/")),
+        )
+    }
+}
+
+/// What every connection of one server shares.
+pub struct ToolHost {
+    pub registry: DeviceRegistry,
+    pub approvals: Arc<dyn ApprovalProvider>,
+    pub handoff: Option<Arc<dyn HandoffProvider>>,
+    pub recording: Option<Arc<dyn RecordingService>>,
+    /// Reads and changes views of apps that embed LookinServer; `None` disables the `lookin_*` tools.
+    pub lookin: Option<Arc<dyn LookinHost>>,
+    /// Records a device's HTTP and HTTPS traffic; `None` disables the `network_*` tools.
+    pub network: Option<Arc<dyn NetworkHost>>,
+    pub builder: XcodeBuilder,
+    pub observer: Arc<dyn ServerObserver>,
+    pub locks: locks::DeviceLocks,
+    /// How long an approval question waits for an answer before the call gives up.
+    pub approval_timeout: Duration,
+    pub paths: HostPaths,
+}
+
+impl ToolHost {
+    pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+
+    /// Whether `tools/list` offers `tool`: the `lookin_*` tools need a Lookin host and the
+    /// `network_*` tools a network host.
+    pub fn offers(&self, tool: Tool) -> bool {
+        (self.lookin.is_some() || !tool.is_lookin())
+            && (self.network.is_some() || !tool.is_network())
+    }
+
+    pub fn new(
+        registry: DeviceRegistry,
+        approvals: Arc<dyn ApprovalProvider>,
+        observer: Arc<dyn ServerObserver>,
+    ) -> Self {
+        let paths = HostPaths::from_environment();
+        Self {
+            registry,
+            approvals,
+            handoff: None,
+            recording: None,
+            lookin: None,
+            network: None,
+            builder: XcodeBuilder::new(&paths.home),
+            observer,
+            locks: locks::DeviceLocks::default(),
+            approval_timeout: Self::DEFAULT_APPROVAL_TIMEOUT,
+            paths,
+        }
+    }
+}
