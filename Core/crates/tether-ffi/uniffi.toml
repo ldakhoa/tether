@@ -1,0 +1,7 @@
+# Swift bindings: `Scripts/build-core.sh` puts the Swift file in the `TetherCoreFFI` target of
+# Packages/TetherAgent and the C header in the `TetherCoreRust` XCFramework.
+[bindings.swift]
+module_name = "TetherCoreFFI"
+ffi_module_name = "TetherCoreRust"
+ffi_module_filename = "TetherCoreRust"
+generate_immutable_records = true

@@ -1,0 +1,24 @@
+[package]
+name = "tether-ffi"
+description = "UniFFI bindings that put tether-core behind a Swift API."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "lib"]
+name = "tether_ffi"
+
+[dependencies]
+async-trait.workspace = true
+tether-core = { workspace = true }
+tether-net = { workspace = true }
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uniffi.workspace = true
+
+[lints]
+workspace = true
