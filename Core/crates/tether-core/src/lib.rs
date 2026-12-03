@@ -8,6 +8,7 @@
 //! - [`crash`], [`build`]: crash summaries and Build & Run.
 //! - [`lookin`]: view inspection through LookinServer, for the `lookin_*` tools.
 //! - [`network`]: a device's recorded HTTP and HTTPS traffic, for the `network_*` tools.
+//! - [`settings`]: device settings and the simulated location.
 
 pub mod activity;
 pub mod build;
@@ -20,6 +21,7 @@ pub mod model;
 pub mod network;
 pub mod orientation;
 pub mod server;
+pub mod settings;
 pub mod statefile;
 pub mod tools;
 pub mod ui;

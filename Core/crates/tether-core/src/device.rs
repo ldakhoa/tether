@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::keyboard::keystrokes_for;
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
+use crate::settings::*;
 
 tokio::task_local! {
     /// The cancellation token of the tool call running on this task, if any. Gestures watch it
@@ -400,6 +401,55 @@ pub trait DeviceSession: Send + Sync {
         _limit: u32,
     ) -> DeviceResult<Vec<LogEntry>> {
         Err(DeviceError::Unsupported("device logs".into()))
+    }
+
+    // MARK: Settings and location
+
+    /// What the device's settings are now; a field it cannot report is `None`.
+    async fn settings(&self) -> DeviceResult<DeviceSettingsState> {
+        Err(DeviceError::Unsupported("reading settings".into()))
+    }
+
+    /// Which settings and location calls this device can do, and why not for the others. The
+    /// default infers it from `settings()` and the capabilities: a field with a value is
+    /// supported, a missing one is not.
+    async fn settings_support(&self) -> DeviceSettingsSupport {
+        let supports_location = self.capabilities().contains(Capabilities::LOCATION);
+        if !self.capabilities().contains(Capabilities::SETTINGS) {
+            let mut support = DeviceSettingsSupport::none("This device cannot change settings.");
+            if supports_location {
+                support.set(SettingKey::SimulatedLocation, SettingSupport::Supported);
+            }
+            return support;
+        }
+        match self.settings().await {
+            Ok(state) => DeviceSettingsSupport::inferred(&state, supports_location),
+            Err(error) => {
+                let mut support = DeviceSettingsSupport::none(format!(
+                    "The device's settings could not be read: {error}"
+                ));
+                if supports_location {
+                    support.set(SettingKey::SimulatedLocation, SettingSupport::Supported);
+                }
+                support
+            }
+        }
+    }
+
+    async fn apply_setting(&self, _setting: DeviceSetting) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("changing settings".into()))
+    }
+
+    /// Tells the device it is at `location`; `None` gives it its own location back and stops a
+    /// route.
+    async fn set_simulated_location(&self, _location: Option<GeoLocation>) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("simulating a location".into()))
+    }
+
+    /// Moves the device along `route` at `speed` metres per second, until it is replaced or
+    /// cleared.
+    async fn play_route(&self, _route: &[GeoLocation], _speed: f64) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("simulating a location".into()))
     }
 }
 

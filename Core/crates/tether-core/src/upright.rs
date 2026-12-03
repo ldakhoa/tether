@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use crate::device::DeviceSession;
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
+use crate::settings::*;
 
 pub struct UprightSession {
     inner: Arc<dyn DeviceSession>,
@@ -228,5 +229,25 @@ impl DeviceSession for UprightSession {
         limit: u32,
     ) -> DeviceResult<Vec<LogEntry>> {
         self.inner.recent_logs(filter, interval, limit).await
+    }
+
+    async fn settings(&self) -> DeviceResult<DeviceSettingsState> {
+        self.inner.settings().await
+    }
+
+    async fn settings_support(&self) -> DeviceSettingsSupport {
+        self.inner.settings_support().await
+    }
+
+    async fn apply_setting(&self, setting: DeviceSetting) -> DeviceResult<()> {
+        self.inner.apply_setting(setting).await
+    }
+
+    async fn set_simulated_location(&self, location: Option<GeoLocation>) -> DeviceResult<()> {
+        self.inner.set_simulated_location(location).await
+    }
+
+    async fn play_route(&self, route: &[GeoLocation], speed: f64) -> DeviceResult<()> {
+        self.inner.play_route(route, speed).await
     }
 }

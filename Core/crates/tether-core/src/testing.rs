@@ -8,8 +8,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 
 use crate::device::{DeviceBackend, DeviceSession};
+use crate::keyboard::keystrokes_for;
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
+use crate::settings::*;
 
 /// A 1×1 PNG. The fake reports the sizes a real screenshot would have.
 pub const TINY_PNG: [u8; 68] = [
@@ -186,6 +188,82 @@ pub fn sample_tree(size: Size) -> UiElement {
         ])
 }
 
+/// A device in its factory state: everything reported, the location not simulated.
+pub fn sample_settings() -> DeviceSettingsState {
+    DeviceSettingsState {
+        appearance: Some(Appearance::Light),
+        content_size: Some(ContentSize::Large),
+        increase_contrast: Some(false),
+        reduce_motion: Some(false),
+        reduce_transparency: Some(false),
+        show_borders: Some(false),
+        voice_over: Some(false),
+        color_filter: Some(ColorFilter::None),
+        liquid_glass: Some(0.0),
+        volume: Some(0.5),
+        simulated_location: None,
+    }
+}
+
+fn apply_to(state: &mut DeviceSettingsState, setting: DeviceSetting) {
+    match setting {
+        DeviceSetting::Appearance(v) => state.appearance = Some(v),
+        DeviceSetting::ContentSize(v) => state.content_size = Some(v),
+        DeviceSetting::IncreaseContrast(v) => state.increase_contrast = Some(v),
+        DeviceSetting::ReduceMotion(v) => state.reduce_motion = Some(v),
+        DeviceSetting::ReduceTransparency(v) => state.reduce_transparency = Some(v),
+        DeviceSetting::ShowBorders(v) => state.show_borders = Some(v),
+        DeviceSetting::VoiceOver(v) => state.voice_over = Some(v),
+        DeviceSetting::ColorFilter(v) => state.color_filter = Some(v),
+        DeviceSetting::LiquidGlass(v) => state.liquid_glass = Some(v.clamp(0.0, 1.0)),
+        DeviceSetting::Volume(v) => state.volume = Some(v.clamp(0.0, 1.0)),
+    }
+}
+
+fn clear_setting(state: &mut DeviceSettingsState, key: SettingKey) {
+    match key {
+        SettingKey::Appearance => state.appearance = None,
+        SettingKey::ContentSize => state.content_size = None,
+        SettingKey::IncreaseContrast => state.increase_contrast = None,
+        SettingKey::ReduceMotion => state.reduce_motion = None,
+        SettingKey::ReduceTransparency => state.reduce_transparency = None,
+        SettingKey::ShowBorders => state.show_borders = None,
+        SettingKey::VoiceOver => state.voice_over = None,
+        SettingKey::ColorFilter => state.color_filter = None,
+        SettingKey::LiquidGlass => state.liquid_glass = None,
+        SettingKey::Volume => state.volume = None,
+        SettingKey::SimulatedLocation => state.simulated_location = None,
+    }
+}
+
+/// Appends `text` to the value of the first element that has the `focused` trait, or else the
+/// one whose identifier is `hidden_focus`. Does nothing when there is none.
+fn append_to_focused(root: &mut UiElement, text: &str, hidden_focus: Option<&str>) {
+    fn find<'a>(
+        element: &'a mut UiElement,
+        wanted: &dyn Fn(&UiElement) -> bool,
+    ) -> Option<&'a mut UiElement> {
+        if wanted(element) {
+            return Some(element);
+        }
+        element
+            .children
+            .iter_mut()
+            .find_map(|child| find(child, wanted))
+    }
+    let focused = |e: &UiElement| e.traits.iter().any(|t| t == "focused");
+    let hidden = |e: &UiElement| hidden_focus.is_some_and(|id| e.identifier.as_deref() == Some(id));
+    let target = match find(root, &focused) {
+        Some(element) => Some(element),
+        None => find(root, &hidden),
+    };
+    if let Some(element) = target {
+        let mut value = element.value.take().unwrap_or_default();
+        value.push_str(text);
+        element.value = Some(value);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum FakeEvent {
     Touch(TouchPhase, Point),
@@ -201,6 +279,10 @@ pub enum FakeEvent {
     Uninstall(String),
     OpenUrl(String),
     DownloadAppData(String),
+    Setting(DeviceSetting),
+    /// `None` clears the simulated location.
+    Location(Option<GeoLocation>),
+    Route(Vec<GeoLocation>, f64),
 }
 
 struct SessionState {
@@ -210,7 +292,17 @@ struct SessionState {
     foreground: Option<String>,
     orientation: DeviceOrientation,
     reports: Vec<DiagnosticReport>,
+    /// What `read_diagnostic_report` returns for every report.
+    report_data: Vec<u8>,
     logs: Vec<LogEntry>,
+    settings: DeviceSettingsState,
+    /// Settings this device cannot change, with the reason.
+    unsupported_settings: HashMap<SettingKey, String>,
+    /// An element (by identifier) that receives typed text without saying it has focus, like a
+    /// backend that cannot report focus.
+    hidden_focus: Option<String>,
+    /// Typing with no `focused` element fails, as the physical driver does.
+    refuse_unfocused: bool,
     /// Every touch waits this long, so tests can catch a gesture in the middle.
     touch_delay: Duration,
 }
@@ -245,7 +337,12 @@ impl FakeSession {
                 foreground: None,
                 orientation: DeviceOrientation::Portrait,
                 reports: sample_reports(),
+                report_data: SAMPLE_CRASH_REPORT.as_bytes().to_vec(),
                 logs: sample_logs(),
+                settings: sample_settings(),
+                unsupported_settings: HashMap::new(),
+                hidden_focus: None,
+                refuse_unfocused: false,
                 touch_delay: Duration::ZERO,
             }),
         }
@@ -293,6 +390,36 @@ impl FakeSession {
 
     pub fn set_reports(&self, reports: Vec<DiagnosticReport>) {
         self.state().reports = reports;
+    }
+
+    /// What every report reads as.
+    pub fn set_report_data(&self, data: Vec<u8>) {
+        self.state().report_data = data;
+    }
+
+    pub fn set_logs(&self, logs: Vec<LogEntry>) {
+        self.state().logs = logs;
+    }
+
+    pub fn settings_now(&self) -> DeviceSettingsState {
+        self.state().settings
+    }
+
+    /// Makes these settings unsupported, as a simulator is for VoiceOver or the volume: their
+    /// fields read `None`, `settings_support` gives the reason and `apply_setting` fails.
+    pub fn set_unsupported_settings(&self, reasons: HashMap<SettingKey, String>) {
+        self.state().unsupported_settings = reasons;
+    }
+
+    /// Typed text goes to the element with this identifier, though the tree never says it has
+    /// focus: what a backend that cannot report focus looks like.
+    /// Makes `type_text` fail when no element has the `focused` trait, like a physical device.
+    pub fn set_refuse_unfocused(&self, refuse: bool) {
+        self.state().refuse_unfocused = refuse;
+    }
+
+    pub fn set_hidden_focus(&self, identifier: Option<&str>) {
+        self.state().hidden_focus = identifier.map(str::to_owned);
     }
 
     fn record(&self, event: FakeEvent) {
@@ -483,6 +610,95 @@ impl DeviceSession for FakeSession {
         Ok(package)
     }
 
+    async fn type_text(&self, text: &str) -> DeviceResult<()> {
+        let Some(strokes) = keystrokes_for(text) else {
+            return Err(DeviceError::Unsupported(
+                "typing characters outside the US keyboard layout".into(),
+            ));
+        };
+        {
+            let state = self.state();
+            if state.refuse_unfocused
+                && !state
+                    .tree
+                    .flattened()
+                    .iter()
+                    .any(|e| e.traits.iter().any(|t| t == "focused"))
+            {
+                return Err(DeviceError::OperationFailed(
+                    "Nothing has keyboard focus. Tap a text field first.".into(),
+                ));
+            }
+        }
+        for stroke in strokes {
+            self.press(stroke).await?;
+        }
+        // Like a real field: the text lands in whatever has focus.
+        let mut state = self.state();
+        let hidden = state.hidden_focus.clone();
+        append_to_focused(&mut state.tree, text, hidden.as_deref());
+        Ok(())
+    }
+
+    async fn settings(&self) -> DeviceResult<DeviceSettingsState> {
+        let state = self.state();
+        let mut settings = state.settings;
+        for key in state.unsupported_settings.keys() {
+            clear_setting(&mut settings, *key);
+        }
+        Ok(settings)
+    }
+
+    async fn settings_support(&self) -> DeviceSettingsSupport {
+        let reasons = self.state().unsupported_settings.clone();
+        let mut support = DeviceSettingsSupport::all();
+        for (key, reason) in reasons {
+            support.set(key, SettingSupport::Unsupported(reason));
+        }
+        support
+    }
+
+    async fn apply_setting(&self, setting: DeviceSetting) -> DeviceResult<()> {
+        let mut state = self.state();
+        if let Some(reason) = state.unsupported_settings.get(&setting.key()) {
+            return Err(DeviceError::Unsupported(reason.clone()));
+        }
+        state.events.push(FakeEvent::Setting(setting));
+        apply_to(&mut state.settings, setting);
+        Ok(())
+    }
+
+    async fn set_simulated_location(&self, location: Option<GeoLocation>) -> DeviceResult<()> {
+        let mut state = self.state();
+        if let Some(reason) = state
+            .unsupported_settings
+            .get(&SettingKey::SimulatedLocation)
+        {
+            return Err(DeviceError::Unsupported(reason.clone()));
+        }
+        state.events.push(FakeEvent::Location(location));
+        state.settings.simulated_location = location;
+        Ok(())
+    }
+
+    async fn play_route(&self, route: &[GeoLocation], speed: f64) -> DeviceResult<()> {
+        let mut state = self.state();
+        if let Some(reason) = state
+            .unsupported_settings
+            .get(&SettingKey::SimulatedLocation)
+        {
+            return Err(DeviceError::Unsupported(reason.clone()));
+        }
+        let Some(first) = route.first().copied() else {
+            return Err(DeviceError::OperationFailed(
+                "A route needs at least one point.".into(),
+            ));
+        };
+        state.events.push(FakeEvent::Route(route.to_vec(), speed));
+        state.settings.simulated_location = Some(first);
+        Ok(())
+    }
+
     async fn diagnostic_reports(&self) -> DeviceResult<Vec<DiagnosticReport>> {
         let mut reports = self.state().reports.clone();
         reports.sort_by_key(|r| std::cmp::Reverse(r.date));
@@ -495,7 +711,7 @@ impl DeviceSession for FakeSession {
                 "There is no report named {id}."
             )));
         }
-        Ok(SAMPLE_CRASH_REPORT.as_bytes().to_vec())
+        Ok(self.state().report_data.clone())
     }
 
     async fn recent_logs(
