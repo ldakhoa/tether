@@ -1,11 +1,13 @@
 import AppKit
 import SwiftUI
 import TetherCore
+import TetherTheme
 
 @main
 struct TetherApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model: AppModel
+    @State private var themes: ThemeStore
     private let startsHidden: Bool
 
     init() {
@@ -18,13 +20,21 @@ struct TetherApp: App {
         AppDelegate.prepareToQuit = model.environment.prepareToQuit
         DemoLaunchState.applySelection(to: model)
         model.start()
+        let themes = AppThemes.makeStore(options: options)
+        CompactWindowController.shared.configure(model: model, themes: themes)
+        AppDelegate.themes = themes
         _model = State(initialValue: model)
+        _themes = State(initialValue: themes)
     }
 
     var body: some Scene {
         Window("Tether", id: WindowID.main) {
             MainView()
                 .environment(model)
+                .tetherTheme(themes, tintsControls: false)
+                .onChange(of: themes.forcedScheme) {
+                    AppThemes.applyAppearance(of: themes, demoAppearance: DemoLaunchState.appearanceName())
+                }
         }
         .defaultSize(width: 1360, height: 850)
         .defaultLaunchBehavior(startsHidden ? .suppressed : .presented)
@@ -41,19 +51,22 @@ struct TetherApp: App {
             if let deviceID {
                 DeviceWindowView(deviceID: deviceID)
                     .environment(model)
+                    .tetherTheme(themes, tintsControls: false)
             }
         }
         .windowResizability(.contentMinSize)
         .restorationBehavior(.disabled)
 
         Settings {
-            SettingsView()
+            SettingsView(themes: themes)
                 .environment(model)
+                .tetherTheme(themes, tintsControls: false)
         }
 
         MenuBarExtra {
             MenuBarContent()
                 .environment(model)
+                .tetherTheme(themes, tintsControls: false)
         } label: {
             MenuBarLabel()
                 .environment(model)
@@ -61,18 +74,13 @@ struct TetherApp: App {
     }
 }
 
-extension Color {
-    /// The app's orange. The asset catalog's accent only reaches controls when the system
-    /// accent is set to Multicolor, so the controls that carry the accent use it directly.
-    /// Not applied to whole windows: there it would also colour every push button's title.
-    static let tetherAccent = Color("AccentColor")
-}
-
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set by `TetherApp` before the application finishes launching.
     @MainActor static var startsHidden = false
     /// Set by `TetherApp`: what must finish before the app quits. Run once.
     @MainActor static var prepareToQuit: (@Sendable () async -> Void)?
+    /// Set by `TetherApp`: the theme store, for the appearance of alerts, menus and panels.
+    @MainActor static var themes: ThemeStore?
 
     @MainActor private static var checkedLaunchWindow = false
 
@@ -114,7 +122,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        if let name = DemoLaunchState.appearanceName() {
+        if let themes = Self.themes {
+            AppThemes.applyAppearance(of: themes, demoAppearance: DemoLaunchState.appearanceName())
+        } else if let name = DemoLaunchState.appearanceName() {
             NSApp.appearance = NSAppearance(named: name)
         }
     }
