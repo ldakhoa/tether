@@ -56,6 +56,11 @@ pub enum Tool {
     NetworkRequest,
     NetworkClear,
     NetworkExportHar,
+    GetDeviceSettings,
+    SetDeviceSetting,
+    SetLocation,
+    ClearLocation,
+    PlayRoute,
 }
 
 /// Annotations as MCP reports them. Read-only tools leave destructive and idempotent unset,
@@ -70,7 +75,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 54] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -120,6 +125,11 @@ impl Tool {
         Self::NetworkRequest,
         Self::NetworkClear,
         Self::NetworkExportHar,
+        Self::GetDeviceSettings,
+        Self::SetDeviceSetting,
+        Self::SetLocation,
+        Self::ClearLocation,
+        Self::PlayRoute,
     ];
 
     /// The view inspection tools, offered only when the host has LookinServer access.
@@ -190,6 +200,11 @@ impl Tool {
             | Self::NetworkRequest
             | Self::NetworkClear
             | Self::NetworkExportHar => super::network::name(self),
+            Self::GetDeviceSettings
+            | Self::SetDeviceSetting
+            | Self::SetLocation
+            | Self::ClearLocation
+            | Self::PlayRoute => super::settings::name(self),
         }
     }
 
@@ -221,6 +236,10 @@ impl Tool {
                 | Self::LookinModifyView
                 | Self::NetworkStart
                 | Self::NetworkStop
+                | Self::SetDeviceSetting
+                | Self::SetLocation
+                | Self::ClearLocation
+                | Self::PlayRoute
         )
     }
 
@@ -288,6 +307,11 @@ impl Tool {
             | Self::NetworkRequest
             | Self::NetworkClear
             | Self::NetworkExportHar => super::network::title(self),
+            Self::GetDeviceSettings
+            | Self::SetDeviceSetting
+            | Self::SetLocation
+            | Self::ClearLocation
+            | Self::PlayRoute => super::settings::title(self),
         }
     }
 
@@ -344,7 +368,7 @@ impl Tool {
                 "Open Control Center, Notification Center or Spotlight, shake the device, or flip the ring/silent switch."
             }
             Self::WaitFor => {
-                "Wait until an element with the given label or identifier appears, or disappears when gone is true, and fail on timeout."
+                "Wait until an element with the given label, identifier, value or role appears, or disappears when gone is true, and fail on timeout; value is what a field or control holds (a text field's text, a switch's state) and role is the kind of element, such as Button."
             }
             Self::ListApps => "List the apps installed on the device with their bundle ids.",
             Self::LaunchApp => {
@@ -414,6 +438,11 @@ impl Tool {
             | Self::NetworkRequest
             | Self::NetworkClear
             | Self::NetworkExportHar => super::network::description(self),
+            Self::GetDeviceSettings
+            | Self::SetDeviceSetting
+            | Self::SetLocation
+            | Self::ClearLocation
+            | Self::PlayRoute => super::settings::description(self),
         }
     }
 
@@ -438,6 +467,7 @@ impl Tool {
                 | Self::NetworkStatus
                 | Self::NetworkRequests
                 | Self::NetworkRequest
+                | Self::GetDeviceSettings
         );
         if read_only {
             return Annotations {
@@ -464,6 +494,9 @@ impl Tool {
                     | Self::NetworkStart
                     | Self::NetworkStop
                     | Self::NetworkClear
+                    | Self::SetDeviceSetting
+                    | Self::SetLocation
+                    | Self::ClearLocation
             )),
             open_world: self == Self::OpenUrl,
         }
@@ -733,10 +766,27 @@ impl Tool {
             ),
             Self::WaitFor => object(
                 with_device(props(&[
-                    ("label", string("Accessibility label to wait for.")),
+                    (
+                        "label",
+                        string(
+                            "Accessibility label to wait for; matched ignoring case, then as a substring.",
+                        ),
+                    ),
                     (
                         "identifier",
-                        string("Accessibility identifier to wait for."),
+                        string("Accessibility identifier to wait for; matched ignoring case."),
+                    ),
+                    (
+                        "value",
+                        string(
+                            "Value to wait for, such as the text a field holds; matched ignoring case, then as a substring.",
+                        ),
+                    ),
+                    (
+                        "role",
+                        string(
+                            "Kind of element to wait for, such as Button, TextField or Switch; matched ignoring case.",
+                        ),
                     ),
                     (
                         "timeout_ms",
@@ -911,6 +961,11 @@ impl Tool {
             | Self::NetworkRequest
             | Self::NetworkClear
             | Self::NetworkExportHar => super::network::input_schema(self),
+            Self::GetDeviceSettings
+            | Self::SetDeviceSetting
+            | Self::SetLocation
+            | Self::ClearLocation
+            | Self::PlayRoute => super::settings::input_schema(self),
             Self::DownloadAppData => object(
                 with_device(props(&[
                     ("bundle_id", string("Bundle identifier of the app.")),
@@ -1126,6 +1181,7 @@ pub fn instructions() -> &'static str {
      call request_user and wait for them instead of trying to get around it. \
      To see how an app's UIKit screens are built (classes, frames, hidden views, view controllers), use the lookin_ tools on apps that embed LookinServer in Debug builds; lookin_status says which do. \
      To see what an app sends over the network, start a capture with network_start (network_status says what a phone still needs), then read it with network_requests and network_request; captured traffic shows credentials as the app sent them. \
+     To check an app in Dark Mode, at large text or with an accessibility option on, use get_device_settings and set_device_setting; set_location, clear_location and play_route simulate where the device is. \
      Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view and starting a network capture ask the user first; if they decline, do not retry."
 }
 

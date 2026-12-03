@@ -1,6 +1,6 @@
 # Tether core (Rust)
 
-The part of Tether that does not need Apple frameworks: the device model, gestures, the 36 MCP
+The part of Tether that does not need Apple frameworks: the device model, gestures, the 41 MCP
 tools, approvals and handoff, the MCP server on a Unix socket, the crash summariser and Build &
 Run. Platform code (simulator and device backends, screenshots, recording, UI) stays in Swift and
 plugs in through UniFFI foreign traits.

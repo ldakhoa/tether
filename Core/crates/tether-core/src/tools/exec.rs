@@ -21,6 +21,11 @@ pub type Progress<'a> = &'a (dyn Fn(String) + Send + Sync);
 /// Raw crash reports are cut here.
 pub const RAW_REPORT_LIMIT: usize = 64 * 1024;
 
+/// `read_logs` returns at most this many bytes of text, and no line is longer than
+/// `LOG_LINE_LIMIT` characters.
+pub const LOG_OUTPUT_LIMIT: usize = 64 * 1024;
+pub const LOG_LINE_LIMIT: usize = 1000;
+
 pub struct Executor<'a> {
     pub host: &'a ToolHost,
 }
@@ -82,6 +87,7 @@ impl Executor<'_> {
         let session = UprightSession::wrap(self.host.registry.session(&device.id).await?).await;
         let session = session.as_ref();
         match call {
+            ToolCall::Settings(call) => super::settings::run(session, device, call).await,
             ToolCall::Screenshot { resolution, jpeg } => {
                 let format = if *jpeg {
                     ImageFormat::Jpeg { quality: 0.8 }
@@ -216,17 +222,7 @@ impl Executor<'_> {
                 direction,
                 distance,
             } => scroll(session, *direction, *distance).await,
-            ToolCall::TypeText { text, submit } => {
-                session.type_text(text).await?;
-                if *submit {
-                    session.press(Keystroke::plain(HidKey::RETURN)).await?;
-                }
-                let shown = format::quoted(text, 60);
-                Ok(ToolOutput::text(format!(
-                    "Typed {shown}{}.",
-                    if *submit { " and pressed Return" } else { "" }
-                )))
-            }
+            ToolCall::TypeText { text, submit } => type_text(session, text, *submit).await,
             ToolCall::Fill { fields, submit } => fill(session, fields, *submit).await,
             ToolCall::PressKey {
                 key,
@@ -370,9 +366,7 @@ impl Executor<'_> {
                         "No log lines match in the last {last_seconds} seconds."
                     )));
                 }
-                Ok(ToolOutput::text(
-                    entries.iter().map(log_line).collect::<Vec<_>>().join("\n"),
-                ))
+                Ok(ToolOutput::text(capped_logs(&entries, *limit as usize)))
             }
             ToolCall::BuildAndRun {
                 project,
@@ -715,6 +709,55 @@ async fn fill(
     Ok(ToolOutput::text(lines.join("\n")))
 }
 
+/// Types into the focused field and says what the device could tell about where it went.
+///
+/// A physical device marks the focused element in its tree and refuses to type when none is, so
+/// its answer is trusted. The simulator cannot report focus, so the tree is read before and after,
+/// and the text is only called typed when a field's value changed; otherwise the result says the
+/// device could not tell.
+async fn type_text(
+    session: &dyn DeviceSession,
+    text: &str,
+    submit: bool,
+) -> Result<ToolOutput, ToolFailure> {
+    let before = session.ui_tree().await.ok();
+    session.type_text(text).await?;
+    let shown = format::quoted(text, 60);
+    let after = match (&before, text.is_empty()) {
+        (Some(_), false) => session.ui_tree().await.ok(),
+        _ => None,
+    };
+    let focused_name = before
+        .as_ref()
+        .and_then(ui::focused)
+        .map(ui::display_name_with_role);
+    let sentence = if let Some(name) = focused_name {
+        format!("Typed {shown} into {name}.")
+    } else if text.is_empty() {
+        "Typed nothing: the text was empty.".to_owned()
+    } else if let (Some(before), Some(after)) = (&before, &after) {
+        match ui::changed_value(before, after) {
+            Some((element, value)) => format!(
+                "Typed {shown}: {} now holds {}.",
+                ui::display_name_with_role(element),
+                format::q(&value)
+            ),
+            None => format!(
+                "Sent the keystrokes for {shown}, but no field's value changed and this device cannot report which element has keyboard focus, so the text may not have been typed. If no text field was focused, nothing received it: tap a field first, then check with describe_ui or a screenshot."
+            ),
+        }
+    } else {
+        format!(
+            "Sent the keystrokes for {shown}. This device cannot report which element has keyboard focus and the screen could not be read to check, so it is not confirmed that any field received the text."
+        )
+    };
+    if submit {
+        session.press(Keystroke::plain(HidKey::RETURN)).await?;
+        return Ok(ToolOutput::text(format!("{sentence} Pressed Return.")));
+    }
+    Ok(ToolOutput::text(sentence))
+}
+
 async fn wait_for(
     session: &dyn DeviceSession,
     query: &ElementQuery,
@@ -859,6 +902,42 @@ async fn read_report(
         }
     }
     Ok(ToolOutput::text(text))
+}
+
+/// The newest `limit` entries, as lines, within `LOG_OUTPUT_LIMIT` bytes. Older lines are the
+/// ones dropped, and the text says how many and how to ask for less.
+fn capped_logs(entries: &[LogEntry], limit: usize) -> String {
+    let skipped_by_count = entries.len().saturating_sub(limit);
+    let mut lines: Vec<String> = entries[skipped_by_count..]
+        .iter()
+        .map(|entry| {
+            let line = log_line(entry);
+            if line.chars().count() > LOG_LINE_LIMIT {
+                let cut: String = line.chars().take(LOG_LINE_LIMIT).collect();
+                format!("{cut}…")
+            } else {
+                line
+            }
+        })
+        .collect();
+    let mut size: usize = lines.iter().map(|l| l.len() + 1).sum();
+    let mut skipped_by_size = 0;
+    while size > LOG_OUTPUT_LIMIT && lines.len() > 1 {
+        size -= lines.remove(0).len() + 1;
+        skipped_by_size += 1;
+    }
+    let skipped = skipped_by_count + skipped_by_size;
+    let mut text = lines.join("\n");
+    if skipped > 0 {
+        text = format!(
+            "… {skipped} older lines left out (at most {limit} lines and 64 KB are returned). Narrow with process, subsystem, text, level or a smaller last_seconds to see them.\n{text}"
+        );
+    } else if entries.len() >= limit {
+        text = format!(
+            "… Showing the newest {limit} lines, the limit; older ones may exist. Raise limit (up to 1000) or narrow with process, subsystem, text, level or a smaller last_seconds.\n{text}"
+        );
+    }
+    text
 }
 
 /// `2026-12-03T02:14:50.000Z error NotesDemo[4242] (com.example.Notes/sync) Sync failed`

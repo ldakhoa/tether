@@ -9,6 +9,7 @@ use super::args::{Args, expand_tilde};
 use super::catalog::Tool;
 use super::lookin::LookinCall;
 use super::network::NetworkCall;
+use super::settings::SettingsCall;
 use crate::host::HandoffReason;
 use crate::model::*;
 use crate::ui::{ElementQuery, format};
@@ -224,6 +225,8 @@ pub enum ToolCall {
     Lookin(LookinCall),
     /// The `network_*` tools.
     Network(NetworkCall),
+    /// `get_device_settings`, `set_device_setting` and the location tools.
+    Settings(SettingsCall),
 }
 
 pub const BUTTON_NAMES: [(&str, HardwareButton); 6] = [
@@ -531,12 +534,21 @@ impl ToolCall {
                 Self::SystemAction { action }
             }
             Tool::WaitFor => {
-                let query = match (args.non_empty("label")?, args.non_empty("identifier")?) {
-                    (Some(label), None) => ElementQuery::Label(label),
-                    (None, Some(identifier)) => ElementQuery::Identifier(identifier),
+                let given = (
+                    args.non_empty("label")?,
+                    args.non_empty("identifier")?,
+                    args.non_empty("value")?,
+                    args.non_empty("role")?,
+                );
+                let query = match given {
+                    (Some(label), None, None, None) => ElementQuery::Label(label),
+                    (None, Some(identifier), None, None) => ElementQuery::Identifier(identifier),
+                    (None, None, Some(value), None) => ElementQuery::Value(value),
+                    (None, None, None, Some(role)) => ElementQuery::Role(role),
                     _ => {
                         return Err(invalid(
-                            "wait_for: give exactly one of label or identifier.".into(),
+                            "wait_for: give exactly one of label, identifier, value or role."
+                                .into(),
                         ));
                     }
                 };
@@ -595,6 +607,11 @@ impl ToolCall {
             | Tool::NetworkRequest
             | Tool::NetworkClear
             | Tool::NetworkExportHar => Self::Network(NetworkCall::parse(tool, args, home)?),
+            Tool::GetDeviceSettings
+            | Tool::SetDeviceSetting
+            | Tool::SetLocation
+            | Tool::ClearLocation
+            | Tool::PlayRoute => Self::Settings(SettingsCall::parse(tool, args)?),
             Tool::DownloadAppData => Self::DownloadAppData {
                 bundle_id: args.required_string("bundle_id")?,
                 destination: path_arg("destination")?,
@@ -780,6 +797,7 @@ impl ToolCall {
             Self::ReadLogs { .. } => "Read logs".into(),
             Self::Lookin(call) => call.summary(),
             Self::Network(call) => call.summary(),
+            Self::Settings(call) => call.summary(),
             Self::ListSchemes { project } => format!(
                 "List schemes of {}",
                 last_component(&project.to_string_lossy())
@@ -935,7 +953,7 @@ mod tests {
         );
         assert_eq!(
             parse("wait_for", json!({})).unwrap_err(),
-            "wait_for: give exactly one of label or identifier."
+            "wait_for: give exactly one of label, identifier, value or role."
         );
         assert_eq!(
             parse("install_app", json!({"path": "relative/x.app"})).unwrap_err(),
