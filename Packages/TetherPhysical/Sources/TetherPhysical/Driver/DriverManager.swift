@@ -182,6 +182,21 @@ public actor DriverManager {
         return chosen.joined(separator: "\n")
     }
 
+    /// What the person has to do on the device when the driver could not start for a reason
+    /// Tether recognises in xcodebuild's output, or nil.
+    static func startFailureAdvice(_ output: String) -> String? {
+        let text = output.lowercased()
+        // Seen on a real iPhone: the first UI test on a device makes iOS ask for the passcode
+        // to enable UI automation, and nobody answered.
+        if text.contains("authentication cancelled") || text.contains("authentication canceled") {
+            return "iOS asked for the device passcode to allow UI automation and the request was cancelled. Unlock the device, start again, and enter the passcode when it asks. The switch is also in Settings › Developer › Enable UI Automation."
+        }
+        if text.contains("explicitly trusted") {
+            return "The device does not trust this developer yet. On the device, open Settings › General › VPN & Device Management, choose the developer, tap Trust, and start again."
+        }
+        return nil
+    }
+
     // MARK: Running
 
     /// A client to a running driver, starting (and building, when there is no build yet) as
@@ -276,10 +291,13 @@ public actor DriverManager {
                 )
             }
             if !child.isRunning {
-                let message = Self.lastErrorLines(String(decoding: child.standardOutput + child.standardError, as: UTF8.self))
+                let output = String(decoding: child.standardOutput + child.standardError, as: UTF8.self)
                 process = nil
                 status = .failed("exited")
-                throw DeviceError.operationFailed("The input driver exited before it was ready: \(message)")
+                if let advice = Self.startFailureAdvice(output) {
+                    throw DeviceError.operationFailed("The input driver could not start. \(advice)")
+                }
+                throw DeviceError.operationFailed("The input driver exited before it was ready: \(Self.lastErrorLines(output))")
             }
             try await Task.sleep(for: .milliseconds(200))
         }

@@ -122,8 +122,17 @@ Calculator. State at handover:
   team's existing wildcard profile "iOS Team Provisioning Profile: *" (App ID "XC Wildcard",
   created before this work, already listing the phone). No new certificate, App ID, profile or
   device registration was found afterwards.
-- **Not installed, nothing pressed.** The phone reported *locked* (`passcodeRequired: true`)
-  from 21:34 to 21:38 and the test stops on a locked phone. Nothing on the phone was changed.
+- **First attempt: not installed, nothing pressed.** The phone reported *locked*
+  (`passcodeRequired: true`) from 21:34 to 21:38 and the test stops on a locked phone.
+- **Second attempt (22:39, phone unlocked, on Wi-Fi): installed, not yet running.**
+  `driver build` took 4 s and `driver start --allow-install-on-device` installed the runner
+  (`devicectl device info apps` lists it, version 1.0) and launched it. After 10 s xcodebuild
+  reported `The test runner failed to initialize for UI testing. (Underlying Error:
+  Authentication cancelled.)`: the first UI test on a device makes iOS ask for the passcode to
+  enable UI automation, and nobody answered on the phone. Nothing was pressed or tapped.
+  `DriverManager` now turns this output into advice (enter the passcode when asked; the switch
+  is usually in Settings › Developer › Enable UI Automation, which was not checked on this
+  phone). The start was not repeated, because each attempt shows the prompt again.
 - Still to do when the phone is unlocked: the procedure under "Trying the driver on a phone",
   limited to `driver button … home`, launching Calculator with
   `xcrun devicectl device process launch --device <id> com.apple.calculator`, a few `driver tap`s

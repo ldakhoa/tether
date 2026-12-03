@@ -84,6 +84,19 @@ struct DriverProtocolTests {
         #expect(DriverManager.lastErrorLines(log) == "foo.swift:3: error: bad\nerror: also bad")
         #expect(DriverManager.lastErrorLines("a\nb\nc\nd\ne\nf") == "b\nc\nd\ne\nf")
     }
+
+    @Test func startFailuresSayWhatToDo() {
+        // What xcodebuild printed on a real iPhone when the passcode request went unanswered.
+        let cancelled = """
+            Testing failed:
+            \tTetherDriverUITests-Runner (61037) encountered an error (The test runner failed to initialize for UI testing. (Underlying Error: Authentication cancelled.))
+            ** TEST EXECUTE FAILED **
+            """
+        #expect(DriverManager.startFailureAdvice(cancelled)?.contains("Enable UI Automation") == true)
+        let untrusted = "its profile has not been explicitly trusted by the user"
+        #expect(DriverManager.startFailureAdvice(untrusted)?.contains("Trust") == true)
+        #expect(DriverManager.startFailureAdvice("error: build input file cannot be found") == nil)
+    }
 }
 
 @Suite("Driver configuration")
