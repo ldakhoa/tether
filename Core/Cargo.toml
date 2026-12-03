@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/tether-core",
+    "crates/tether-ffi",
+    "crates/tether-mcp",
+    "crates/tether-net",
+    "crates/tether-remote",
+    "crates/tether-remote-ffi",
+    "crates/uniffi-bindgen-swift",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "UNLICENSED"
+publish = false
+
+# Exact versions: the generated Swift bindings must match the uniffi runtime, and the MCP SDK
+# is young enough that minor releases change behaviour.
+[workspace.dependencies]
+async-trait = "=0.1.92"
+base64 = "=0.23.1"
+chrono = { version = "=0.4.45", default-features = false, features = ["std", "clock"] }
+libc = "=0.2.191"
+plist = "=1.10.5"
+rmcp = { version = "=3.12.1", default-features = false, features = ["server"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+socket2 = { version = "=0.6.5", features = ["all"] }
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "process", "fs"] }
+tokio-util = "=0.7.20"
+unicode-normalization = "=0.1.26"
+uniffi = "=0.33.0"
+uuid = { version = "=1.29.3", features = ["v4"] }
+
+tether-core = { path = "crates/tether-core" }
+tether-net = { path = "crates/tether-net" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+
+[profile.release]
+# The static library ends up inside the app; keep it lean and debuggable.
+lto = "thin"
+codegen-units = 4
+debug = "line-tables-only"

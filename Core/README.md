@@ -1,0 +1,72 @@
+# Tether core (Rust)
+
+The part of Tether that does not need Apple frameworks: the device model, gestures, the 36 MCP
+tools, approvals and handoff, the MCP server on a Unix socket, the crash summariser and Build &
+Run. Platform code (simulator and device backends, screenshots, recording, UI) stays in Swift and
+plugs in through UniFFI foreign traits.
+
+```
+Core/
+  crates/tether-core            the library; no Apple or FFI code
+  crates/tether-ffi             UniFFI bindings (staticlib) used by Packages/TetherAgent
+  crates/tether-mcp             `tether-mcp`, the stdio helper agents launch
+  crates/uniffi-bindgen-swift   build-time tool that writes the Swift bindings
+```
+
+## Building
+
+```sh
+Scripts/build-core.sh          # release: what the app ships
+Scripts/build-core.sh --debug  # faster to compile
+```
+
+It needs rustup's toolchain in `~/.cargo/bin` with the `aarch64-apple-darwin` target, and Xcode.
+It writes, and only rewrites when inputs changed:
+
+| Output | What |
+| --- | --- |
+| `Packages/TetherAgent/Frameworks/TetherCoreRust.xcframework` | `libtether_ffi.a` and its C header |
+| `Packages/TetherAgent/Sources/TetherCoreFFI/TetherCoreFFI.swift` | generated Swift bindings |
+| `Core/build/tether-mcp` | the helper, to copy to `Tether.app/Contents/MacOS/tether-mcp` |
+
+All three are gitignored. Run the script before `swift build` in `Packages/TetherAgent` and as an
+Xcode pre-build step.
+
+## Checks
+
+```sh
+cd Core
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+TETHER_BUILD_TESTS=1 cargo test -p tether-core --test build   # also builds a real fixture app
+```
+
+The opt-in build test generates a tiny iOS app with `/usr/local/bin/tuist` (override with
+`TUIST`) and builds it for a simulator destination. It never boots, installs or launches.
+
+## How the pieces fit
+
+- **Server.** `tether_core::server::AgentServer` listens on a Unix socket (`rmcp` 3.12.1, one
+  task per connection). Each `tools/call` runs inside a cancellation scope: a
+  `notifications/cancelled` or a hang-up stops the gesture in flight and withdraws any question
+  to the user.
+- **State file.** Next to the socket, `<socket>.state` (mode 0600) records the app's pid, its start
+  time and whether the server is on. The helper reads it to tell "app not running" from "server
+  switched off".
+- **Helper.** `tether-mcp` relays stdio to the socket. `TETHER_MCP_SOCKET` overrides the socket
+  path; `TETHER_MCP_NO_LAUNCH=1` stops it launching the app (`open -g -j -b dev.tether.Tether
+  --args --launched-by-agent`). Without a connection every request gets a -32000 error.
+- **Orientation.** `DeviceOrientation` maps between native and upright points. Screenshots and
+  `describe_ui` frames are upright; points from agents are mapped back to native before input.
+- **FFI.** Swift implements `FfiDeviceHost`, `FfiSessionHost`, `FfiApprovalHost`,
+  `FfiHandoffHost`, `FfiRecordingHost` and `FfiServerObserver`. Rust futures run on one
+  multi-thread Tokio runtime. Dropping a Rust future that awaits Swift cancels the Swift task;
+  Swift cancellation reaches Rust through explicit `cancel()` calls.
+- **Optional tool groups.** Some tools exist only when the host supplies what they need, and
+  `tools/list` leaves them out otherwise. `ToolHost.network` (`NetworkHost`) enables the seven
+  `network_*` tools: `network_start` and `network_stop` turn a device's traffic capture on and off
+  (starting asks the user first), `network_status` says what is still needed (on a phone, the
+  steps a person must do), `network_requests` and `network_request` read what was recorded,
+  `network_clear` forgets it and `network_export_har` writes a HAR file. Captured traffic is shown
+  as recorded, credentials included. `ToolHost.lookin` does the same for the `lookin_*` tools.

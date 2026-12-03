@@ -1,0 +1,17 @@
+[package]
+name = "uniffi-bindgen-swift"
+description = "The workspace's own uniffi Swift binding generator, so no global tool is needed."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "uniffi-bindgen-swift"
+path = "src/main.rs"
+
+[dependencies]
+uniffi = { workspace = true, features = ["cli"] }
+
+[lints]
+workspace = true
