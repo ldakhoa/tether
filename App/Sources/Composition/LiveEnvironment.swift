@@ -2,6 +2,7 @@ import Foundation
 import TetherAgent
 import TetherCore
 import TetherInspector
+import TetherLookin
 import TetherPhysical
 import TetherRecording
 import TetherSimulator
@@ -18,10 +19,23 @@ func makeLiveEnvironment() -> AppEnvironment {
     // One capture service for the Network tab and the agent's network tools, so either side
     // sees what the other captured. Nil when the proxy engine cannot start.
     let network = try? ProxyNetworkCaptureService()
-    var prepareToQuit: (@Sendable () async -> Void)?
-    if let network {
+    // One Lookin client for the agent's view inspection tools and any inspector in the UI:
+    // LookinServer serves a single client per app.
+    let lookin = LookinClient()
+    let prepareToQuit: @Sendable () async -> Void = {
         // Takes simulators off the proxy, so none is left pointing at a port that is gone.
-        prepareToQuit = { _ = await network.stopAllCaptures() }
+        if let network { _ = await network.stopAllCaptures() }
+        // Frees the apps for the Lookin app or another client.
+        await lookin.disconnectAll()
+        // Settings ▸ General ▸ Shut Down Simulators When Tether Quits.
+        if Preferences.stopsSimulatorsOnQuit() {
+            let running = await registry.refresh().filter { $0.kind == .simulator && $0.isBooted }
+            await withTaskGroup(of: Void.self) { group in
+                for device in running {
+                    group.addTask { try? await registry.shutdown(device.id) }
+                }
+            }
+        }
     }
     let server = TetherAgentServer(
         registry: registry,
@@ -31,7 +45,11 @@ func makeLiveEnvironment() -> AppEnvironment {
         handoff: nil,
         recording: recording,
         serverVersion: version ?? "0",
-        options: TetherAgentServer.Options(network: network)
+        options: TetherAgentServer.Options(
+            // Settings ▸ MCP can turn the lookin_* tools off; read once, at launch.
+            lookin: Preferences.offersLookinTools() ? lookin : nil,
+            network: network
+        )
     )
     return AppEnvironment(
         registry: registry,
@@ -43,6 +61,7 @@ func makeLiveEnvironment() -> AppEnvironment {
         buildSettings: UserDefaultsBuildSettingsStore(),
         reportSummarizer: CrashReportSummarizer(),
         networkCapture: network,
+        lookin: lookin,
         prepareToQuit: prepareToQuit,
         allowsAutomaticClipboard: true
     )

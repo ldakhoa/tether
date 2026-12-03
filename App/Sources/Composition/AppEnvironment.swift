@@ -3,6 +3,7 @@ import TetherCore
 import TetherCoreTesting
 import TetherInspector
 import TetherInspectorTesting
+import TetherLookin
 
 /// The services the UI talks to. Built once at launch.
 @MainActor
@@ -22,6 +23,10 @@ final class AppEnvironment {
     /// Records devices' HTTP and HTTPS traffic, for the inspector's Network tab and the agent
     /// tools. Nil: the tab says capture is unavailable.
     let networkCapture: (any NetworkCaptureService)?
+    /// The app's one connection to LookinServer in running apps, shared by the agent's
+    /// `lookin_*` tools and any view inspector in the UI (LookinServer serves one client at a
+    /// time). Nil in the demo and under tests.
+    let lookin: LookinClient?
     /// Run before the app quits, e.g. to take simulators off the capture proxy.
     let prepareToQuit: (@Sendable () async -> Void)?
     /// False in the demo and under tests: nothing they do may reach the Mac's clipboard on its own.
@@ -37,6 +42,7 @@ final class AppEnvironment {
         buildSettings: (any BuildSettingsStore)? = nil,
         reportSummarizer: (any ReportSummarizer)? = nil,
         networkCapture: (any NetworkCaptureService)? = nil,
+        lookin: LookinClient? = nil,
         prepareToQuit: (@Sendable () async -> Void)? = nil,
         allowsAutomaticClipboard: Bool = false
     ) {
@@ -49,6 +55,7 @@ final class AppEnvironment {
         self.buildSettings = buildSettings ?? InMemoryBuildSettingsStore()
         self.reportSummarizer = reportSummarizer
         self.networkCapture = networkCapture
+        self.lookin = lookin
         self.prepareToQuit = prepareToQuit
         self.allowsAutomaticClipboard = allowsAutomaticClipboard
     }
@@ -68,9 +75,18 @@ final class AppEnvironment {
             recording: DemoRecordingService(),
             buildService: FakeBuildService(),
             buildSettings: InMemoryBuildSettingsStore(),
-            networkCapture: FakeNetworkCaptureService(),
+            networkCapture: demoNetworkCapture(),
             allowsAutomaticClipboard: false
         )
+    }
+
+    /// A capture service that already holds sample traffic for the demo's running devices.
+    private static func demoNetworkCapture() -> FakeNetworkCaptureService {
+        let service = FakeNetworkCaptureService()
+        for device in FakeBackend.sampleDevices() where device.isBooted {
+            service.loadSampleTraffic(for: device.id)
+        }
+        return service
     }
 
     static func make(for options: LaunchOptions) -> AppEnvironment {
