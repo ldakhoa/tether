@@ -1,0 +1,643 @@
+import AppKit
+import IOSurface
+import QuartzCore
+import TetherCore
+
+/// Draws a device's framebuffer inside a drawn model of the device and turns mouse, trackpad and
+/// keyboard input into device input. Coordinates are flipped (top-left origin), like the
+/// device's.
+final class MirrorNSView: NSView {
+    struct Configuration: Equatable {
+        var device: DeviceDescriptor?
+        var orientation: DeviceOrientation = .portrait
+        var showsFrame = true
+        var showsTouches = true
+        var zoom: ZoomMode = .fit
+        var canMultiTouch = false
+        /// Bumped to ask for the window to be resized around the device at `zoom`.
+        var resizeRequest = 0
+        /// Size the window to the device the first time it is shown (device windows).
+        var sizesWindowToDevice = false
+        /// Screen size to draw the device at while there is no display (shut down, starting).
+        var placeholderDisplaySize: CGSize?
+    }
+
+    var onInput: ((InputEvent) -> Void)?
+    var onControl: ((FrameControl) -> Void)?
+    var onPaste: ((String) -> Void)?
+    var onCopy: (() -> Void)?
+    var onScaleChange: ((CGFloat) -> Void)?
+    var onResizedByHand: (() -> Void)?
+
+    private let frameLayers = DeviceFrameLayers()
+    private var display: (any DeviceDisplay)?
+    private var frameTask: Task<Void, Never>?
+    private var currentSurface: IOSurface?
+    private var alignedCopy: AlignedSurfaceCopy?
+    private var configuration = Configuration()
+    private var shape: DeviceShape?
+    private var geometry: MirrorGeometry?
+    private var angle: CGFloat = 0
+    private var hasSizedWindow = false
+
+    private enum Pointer {
+        case none
+        /// The left button is down on the screen (or started the Home gesture).
+        case touch
+        /// The right button is down: a long press.
+        case longPress(since: ContinuousClock.Instant)
+        case control(FrameControl)
+    }
+
+    private var pointer = Pointer.none
+    private var lastTouchPoint = CGPoint.zero
+    private var longPressRelease: Task<Void, Never>?
+    private var scroll = ScrollSynthesizer(area: .zero)
+    private var scrollGeneration = 0
+    private var scrollStartedOffScreen = false
+    private var pinch = PinchSynthesizer(area: .zero)
+    /// Fingers down now, in native display points, for the touch indicators.
+    private var fingers: [Int: CGPoint] = [:]
+    private var dotLayers: [Int: CALayer] = [:]
+    private var heldKeys: Set<HIDKey> = []
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        layer?.addSublayer(frameLayers.container)
+        updateColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    // MARK: Configuration
+
+    func configure(_ new: Configuration) {
+        let old = configuration
+        guard new != old else { return }
+        configuration = new
+        if new.device != old.device || new.showsFrame != old.showsFrame { shape = nil }
+        if !new.showsTouches { clearDots() }
+        needsLayout = true
+        // A new zoom, a turn or the frame going on or off changes the device's size: the
+        // window follows. A turn keeps the scale the device is drawn at now. Zoomed to fit in
+        // the main window, the device refits instead and the window stays as it is.
+        if new.resizeRequest != old.resizeRequest, case .scale(let scale) = new.zoom {
+            scheduleWindowResize(scale: scale)
+        } else if new.orientation != old.orientation || new.showsFrame != old.showsFrame,
+                  new.sizesWindowToDevice || new.zoom != .fit {
+            if let scale = geometry?.scale, scale > 0 { scheduleWindowResize(scale: scale) }
+        }
+    }
+
+    // MARK: Display
+
+    func show(_ display: (any DeviceDisplay)?) {
+        if let display, let current = self.display, display === current { return }
+        frameTask?.cancel()
+        frameTask = nil
+        self.display = display
+        currentSurface = nil
+        alignedCopy = nil
+        shape = nil
+        frameLayers.screenLayer.contents = nil
+        needsLayout = true
+        guard let display else { return }
+        let frames = display.frames()
+        frameTask = Task { @MainActor [weak self] in
+            for await frame in frames {
+                self?.present(frame)
+            }
+        }
+    }
+
+    func stop() {
+        releaseHeldInput()
+        show(nil)
+    }
+
+    // `-[CALayer setContentsChanged]` exists but is not in the public headers.
+    private static let contentsChangedSelector = NSSelectorFromString("setContentsChanged")
+
+    private func present(_ frame: DisplayFrame) {
+        let screenLayer = frameLayers.screenLayer
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let currentSurface, currentSurface === frame.surface {
+            if let alignedCopy { alignedCopy.update(from: frame.surface) }
+            // Same surface drawn into in place: tell Core Animation to re-read it.
+            if screenLayer.responds(to: Self.contentsChangedSelector) {
+                screenLayer.perform(Self.contentsChangedSelector)
+            } else {
+                screenLayer.contents = nil
+                screenLayer.contents = frame.surface
+            }
+        } else {
+            screenLayer.contents = displayableSurface(for: frame.surface)
+            currentSurface = frame.surface
+        }
+        CATransaction.commit()
+    }
+
+    /// Core Animation shows nothing for a surface whose rows are not 64-byte aligned, so such
+    /// surfaces are copied into an aligned one first. Simulator framebuffers are aligned.
+    private func displayableSurface(for surface: IOSurface) -> IOSurface {
+        guard surface.bytesPerRow % AlignedSurfaceCopy.rowAlignment != 0,
+              let copy = AlignedSurfaceCopy(matching: surface)
+        else {
+            alignedCopy = nil
+            return surface
+        }
+        copy.update(from: surface)
+        alignedCopy = copy
+        return copy.surface
+    }
+
+    // MARK: Layout
+
+    /// The screen size the device is drawn at: the display's, or the placeholder's.
+    private var displaySize: CGSize? {
+        display?.info.pointSize ?? configuration.placeholderDisplaySize
+    }
+
+    private func currentShape(for size: CGSize) -> DeviceShape {
+        if let shape { return shape }
+        let base = configuration.device.map { DeviceShapeCatalog.shape(for: $0, screenSize: size) }
+            ?? DeviceShape.make(.generic, screenSize: size)
+        let shape = configuration.showsFrame ? base : base.withoutFrame
+        self.shape = shape
+        return shape
+    }
+
+    override func layout() {
+        super.layout()
+        guard let size = displaySize else {
+            geometry = nil
+            frameLayers.container.isHidden = true
+            return
+        }
+        let shape = currentShape(for: size)
+        let geometry = MirrorGeometry(
+            displaySize: size,
+            shape: shape,
+            orientation: configuration.orientation,
+            bounds: bounds,
+            zoom: configuration.zoom
+        )
+        let previous = self.geometry
+        self.geometry = geometry
+        scroll.area = geometry.uprightDisplaySize
+        pinch.area = geometry.uprightDisplaySize
+        frameLayers.container.isHidden = geometry.isEmpty
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        frameLayers.layout(geometry)
+        frameLayers.container.position = CGPoint(x: geometry.canvasRect.midX, y: geometry.canvasRect.midY)
+        let target = CGFloat(configuration.orientation.quarterTurnsToUpright) * .pi / 2
+        // Turn the short way round: from 270° to 0° is a quarter turn, not three.
+        var delta = (target - angle).truncatingRemainder(dividingBy: 2 * .pi)
+        if delta > .pi { delta -= 2 * .pi }
+        if delta < -.pi { delta += 2 * .pi }
+        let from = angle
+        angle += delta
+        frameLayers.container.transform = CATransform3DMakeRotation(angle, 0, 0, 1)
+        if delta != 0, previous != nil, window != nil {
+            let animation = CABasicAnimation(keyPath: "transform.rotation.z")
+            animation.fromValue = from
+            animation.toValue = angle
+            animation.duration = 0.3
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            frameLayers.container.add(animation, forKey: "rotation")
+        }
+        layoutDots()
+        CATransaction.commit()
+
+        if previous?.scale != geometry.scale { onScaleChange?(geometry.scale) }
+        if configuration.sizesWindowToDevice, !hasSizedWindow, window != nil, !geometry.isEmpty {
+            hasSizedWindow = true
+            sizeWindowToDevice(size: size, shape: shape)
+        }
+    }
+
+    // MARK: Window size
+
+    private func scheduleWindowResize(scale: CGFloat) {
+        // After SwiftUI finishes the update that asked for it.
+        DispatchQueue.main.async { [weak self] in
+            self?.resizeWindow(scale: scale)
+        }
+    }
+
+    /// Grows or shrinks the window so the device fits it at `scale`.
+    private func resizeWindow(scale: CGFloat) {
+        guard let window, let size = displaySize, let shape, !window.styleMask.contains(.fullScreen),
+              let visible = (window.screen ?? NSScreen.main)?.visibleFrame
+        else { return }
+        let needed = MirrorGeometry.viewSize(displaySize: size, shape: shape, orientation: configuration.orientation, scale: scale)
+        let frame = WindowSizing.frame(window: window.frame, currentMirrorSize: bounds.size, neededMirrorSize: needed, visible: visible)
+        if frame != window.frame { window.setFrame(frame, display: true, animate: false) }
+    }
+
+    private func sizeWindowToDevice(size: CGSize, shape: DeviceShape) {
+        // SwiftUI gives a new window its default size after the first layout pass; measure
+        // the window's chrome and resize once that has settled.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, let window = self.window, !self.bounds.isEmpty,
+                  let visible = (window.screen ?? NSScreen.main)?.visibleFrame
+            else { return }
+            let upright = MirrorGeometry.uprightCanvasSize(displaySize: size, shape: shape, orientation: self.configuration.orientation)
+            let chrome = CGSize(width: window.frame.width - self.bounds.width, height: window.frame.height - self.bounds.height)
+            let scale = WindowSizing.initialScale(uprightCanvas: upright, visible: visible.size, chrome: chrome)
+            self.resizeWindow(scale: scale)
+        }
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        if window?.inLiveResize == false { onResizedByHand?() }
+    }
+
+    // MARK: Appearance
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        frameLayers.setAppearance(dark: isDark)
+    }
+
+    // MARK: Touch indicators
+
+    private func setFinger(_ finger: Int, _ phase: TouchPhase, at point: CGPoint) {
+        if phase == .ended || phase == .cancelled {
+            fingers[finger] = nil
+        } else {
+            fingers[finger] = point
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layoutDots()
+        CATransaction.commit()
+    }
+
+    private func layoutDots() {
+        let scale = geometry?.scale ?? 0
+        let visible = configuration.showsTouches && scale > 0 ? fingers : [:]
+        for (finger, layer) in dotLayers where visible[finger] == nil {
+            layer.removeFromSuperlayer()
+            dotLayers[finger] = nil
+        }
+        let diameter = min(max(30 * scale, 14), 48)
+        for (finger, point) in visible {
+            let layer = dotLayers[finger] ?? makeDot()
+            dotLayers[finger] = layer
+            layer.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+            layer.cornerRadius = diameter / 2
+            layer.position = CGPoint(x: point.x * scale, y: point.y * scale)
+        }
+    }
+
+    private func makeDot() -> CALayer {
+        let dot = CALayer()
+        // A ring, so what is under the finger stays visible.
+        dot.backgroundColor = NSColor(white: 1, alpha: 0.18).cgColor
+        dot.borderColor = NSColor(white: 1, alpha: 0.9).cgColor
+        dot.borderWidth = 2
+        dot.shadowColor = NSColor.black.cgColor
+        dot.shadowOpacity = 0.25
+        dot.shadowRadius = 3
+        dot.shadowOffset = .zero
+        frameLayers.touchesLayer.addSublayer(dot)
+        return dot
+    }
+
+    private func clearDots() {
+        fingers.removeAll()
+        layoutDots()
+    }
+
+    // MARK: Sending touches
+
+    private func sendTouch(_ phase: TouchPhase, at point: CGPoint) {
+        lastTouchPoint = point
+        setFinger(0, phase, at: point)
+        onInput?(.touch(phase, point))
+    }
+
+    /// Sends fingers worked out in upright points (scroll, pinch).
+    private func sendUpright(_ touches: [TouchPoint]) {
+        guard let geometry, !touches.isEmpty else { return }
+        let native = touches.map { touch in
+            TouchPoint(finger: touch.finger, phase: touch.phase, location: geometry.nativeDisplayPoint(forUpright: touch.location))
+        }
+        if native.allSatisfy({ $0.finger == 0 }) {
+            for touch in native { sendTouch(touch.phase, at: touch.location) }
+        } else {
+            for touch in native { setFinger(touch.finger, touch.phase, at: touch.location) }
+            onInput?(.touches(native))
+        }
+    }
+
+    // MARK: Mouse
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        endOtherGestures()
+        guard let geometry else { return }
+        let location = location(of: event)
+        if let control = geometry.control(at: location) {
+            pointer = .control(control)
+            frameLayers.setPressed(control)
+        } else if let point = geometry.displayPoint(for: location) ?? geometry.homeGestureStart(at: location) {
+            pointer = .touch
+            sendTouch(.began, at: point)
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let geometry else { return }
+        let location = location(of: event)
+        switch pointer {
+        case .touch:
+            if let point = geometry.clampedDisplayPoint(for: location) { sendTouch(.moved, at: point) }
+        case .control(let control):
+            // Like a button: dragging off it lets go, dragging back presses it again.
+            frameLayers.setPressed(geometry.control(at: location) == control ? control : nil)
+        case .none, .longPress:
+            break
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let location = location(of: event)
+        switch pointer {
+        case .touch:
+            let point = geometry?.clampedDisplayPoint(for: location) ?? lastTouchPoint
+            sendTouch(.ended, at: point)
+        case .control(let control):
+            frameLayers.setPressed(nil)
+            if geometry?.control(at: location) == control { onControl?(control) }
+        case .none, .longPress:
+            break
+        }
+        pointer = .none
+    }
+
+    /// A right-click is a long press where it lands; dragging with the right button held moves
+    /// the finger, as when choosing from a context menu on the device.
+    override func rightMouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        endOtherGestures()
+        guard let point = geometry?.displayPoint(for: location(of: event)) else { return }
+        pointer = .longPress(since: .now)
+        sendTouch(.began, at: point)
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        guard case .longPress = pointer, let point = geometry?.clampedDisplayPoint(for: location(of: event)) else { return }
+        sendTouch(.moved, at: point)
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        guard case .longPress(let since) = pointer else { return }
+        pointer = .none
+        let point = geometry?.clampedDisplayPoint(for: location(of: event)) ?? lastTouchPoint
+        let remaining = LongPress.minimumDuration - (ContinuousClock.now - since)
+        guard remaining > .zero else {
+            sendTouch(.ended, at: point)
+            return
+        }
+        // Hold the finger down long enough to count as a long press.
+        longPressRelease = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: remaining)
+            guard !Task.isCancelled, let self else { return }
+            self.longPressRelease = nil
+            self.sendTouch(.ended, at: point)
+        }
+    }
+
+    /// Finishes a long press still waiting to lift, a scroll or a pinch, before a new gesture.
+    private func endOtherGestures() {
+        if let release = longPressRelease {
+            release.cancel()
+            longPressRelease = nil
+            sendTouch(.ended, at: lastTouchPoint)
+        }
+        finishScroll()
+        sendUpright(pinch.finish())
+    }
+
+    private func location(of event: NSEvent) -> CGPoint {
+        convert(event.locationInWindow, from: nil)
+    }
+
+    // MARK: Scrolling
+
+    /// Two-finger scrolling and the scroll wheel drag the content with one finger.
+    override func scrollWheel(with event: NSEvent) {
+        guard let geometry, !geometry.isEmpty, pinch.isActive == false, case .none = pointer, longPressRelease == nil else { return }
+        let location = location(of: event)
+        let phase = GesturePhase(event.phase)
+        let momentum = GesturePhase(event.momentumPhase)
+        // Only a scroll that starts over the screen drives the device.
+        if !scroll.isActive, phase == .began || (phase == .none && momentum == .none) {
+            scrollStartedOffScreen = geometry.displayPoint(for: location) == nil
+        }
+        if scrollStartedOffScreen { return }
+        // A wheel reports lines, not points.
+        let lineHeight: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 12
+        let delta = CGVector(
+            dx: event.scrollingDeltaX * lineHeight / geometry.scale,
+            dy: event.scrollingDeltaY * lineHeight / geometry.scale
+        )
+        let output = scroll.handle(ScrollSynthesizer.Input(
+            delta: delta, phase: phase, momentumPhase: momentum, location: geometry.uprightDisplayPoint(for: location)))
+        sendUpright(output.touches)
+        scrollGeneration += 1
+        if let wait = output.finishAfter {
+            let generation = scrollGeneration
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: wait)
+                guard let self, self.scrollGeneration == generation else { return }
+                self.finishScroll()
+            }
+        }
+    }
+
+    private func finishScroll() {
+        scrollGeneration += 1
+        sendUpright(scroll.finish())
+    }
+
+    // MARK: Pinch and rotate
+
+    override func magnify(with event: NSEvent) {
+        guard configuration.canMultiTouch, let geometry, !geometry.isEmpty, case .none = pointer else { return }
+        if !pinch.isActive {
+            guard geometry.displayPoint(for: location(of: event)) != nil else { return }
+            finishScroll()
+        }
+        sendUpright(pinch.magnify(
+            by: event.magnification, phase: GesturePhase(event.phase), at: geometry.uprightDisplayPoint(for: location(of: event))))
+    }
+
+    override func rotate(with event: NSEvent) {
+        guard configuration.canMultiTouch, let geometry, !geometry.isEmpty, case .none = pointer else { return }
+        if !pinch.isActive {
+            guard geometry.displayPoint(for: location(of: event)) != nil else { return }
+            finishScroll()
+        }
+        sendUpright(pinch.rotate(
+            byDegrees: CGFloat(event.rotation), phase: GesturePhase(event.phase), at: geometry.uprightDisplayPoint(for: location(of: event))))
+    }
+
+    // MARK: Keyboard
+
+    override func keyDown(with event: NSEvent) {
+        let command = event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
+        if command, event.charactersIgnoringModifiers?.lowercased() == "v" {
+            paste(nil)
+            return
+        }
+        if command, event.charactersIgnoringModifiers?.lowercased() == "c" {
+            copy(nil)
+            return
+        }
+        // The device repeats held keys itself.
+        guard !event.isARepeat, let key = KeyCodeMap.hidKey(forKeyCode: event.keyCode) else { return }
+        heldKeys.insert(key)
+        onInput?(.key(key, .down))
+    }
+
+    override func keyUp(with event: NSEvent) {
+        guard let key = KeyCodeMap.hidKey(forKeyCode: event.keyCode), heldKeys.remove(key) != nil else { return }
+        onInput?(.key(key, .up))
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        guard let key = KeyCodeMap.modifierKey(forKeyCode: event.keyCode) else { return }
+        if key == HIDKey(0x39) {
+            // Caps Lock reports a toggle, not a press and a release.
+            onInput?(.key(key, .down))
+            onInput?(.key(key, .up))
+        } else if heldKeys.remove(key) != nil {
+            onInput?(.key(key, .up))
+        } else {
+            heldKeys.insert(key)
+            onInput?(.key(key, .down))
+        }
+    }
+
+    /// Edit ▸ Paste (⌘V) types the Mac clipboard's text on the device.
+    @objc func paste(_ sender: Any?) {
+        guard let text = NSPasteboard.general.string(forType: .string) else { return }
+        onPaste?(text)
+    }
+
+    /// Edit ▸ Copy (⌘C) copies the screen as an image.
+    @objc func copy(_ sender: Any?) {
+        onCopy?()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        releaseHeldInput()
+        return super.resignFirstResponder()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { releaseHeldInput() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // SwiftUI can lay the view out before it is in a window; a device window sizes itself
+        // to the device on the first layout that has one.
+        if window != nil { needsLayout = true }
+    }
+
+    /// Lifts anything still pressed so the device is not left with a stuck key or finger.
+    private func releaseHeldInput() {
+        for key in heldKeys { onInput?(.key(key, .up)) }
+        heldKeys.removeAll()
+        if let release = longPressRelease {
+            release.cancel()
+            longPressRelease = nil
+            sendTouch(.ended, at: lastTouchPoint)
+        }
+        switch pointer {
+        case .touch, .longPress:
+            sendTouch(.cancelled, at: lastTouchPoint)
+        case .control:
+            frameLayers.setPressed(nil)
+        case .none:
+            break
+        }
+        pointer = .none
+        finishScroll()
+        sendUpright(pinch.finish())
+    }
+}
+
+extension GesturePhase {
+    init(_ phase: NSEvent.Phase) {
+        if phase.contains(.began) {
+            self = .began
+        } else if phase.contains(.changed) || phase.contains(.stationary) {
+            self = .changed
+        } else if phase.contains(.ended) {
+            self = .ended
+        } else if phase.contains(.cancelled) {
+            self = .cancelled
+        } else if phase.contains(.mayBegin) {
+            self = .mayBegin
+        } else {
+            self = .none
+        }
+    }
+}
+
+/// A row-aligned copy of a 32-bit-per-pixel surface.
+private final class AlignedSurfaceCopy {
+    static let rowAlignment = 64
+
+    let surface: IOSurface
+
+    init?(matching source: IOSurface) {
+        guard source.bytesPerElement == 4 else { return nil }
+        let rowBytes = (source.width * 4 + Self.rowAlignment - 1) / Self.rowAlignment * Self.rowAlignment
+        guard let surface = IOSurface(properties: [
+            .width: source.width,
+            .height: source.height,
+            .bytesPerElement: 4,
+            .bytesPerRow: rowBytes,
+            .pixelFormat: source.pixelFormat,
+        ]) else { return nil }
+        self.surface = surface
+    }
+
+    func update(from source: IOSurface) {
+        source.lock(options: .readOnly, seed: nil)
+        surface.lock(options: [], seed: nil)
+        let rowLength = min(source.bytesPerRow, surface.bytesPerRow)
+        for row in 0..<min(source.height, surface.height) {
+            memcpy(
+                surface.baseAddress + row * surface.bytesPerRow,
+                source.baseAddress + row * source.bytesPerRow,
+                rowLength
+            )
+        }
+        surface.unlock(options: [], seed: nil)
+        source.unlock(options: .readOnly, seed: nil)
+    }
+}

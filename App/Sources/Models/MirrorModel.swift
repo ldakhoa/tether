@@ -1,0 +1,405 @@
+import AppKit
+import Foundation
+import Observation
+import OSLog
+import TetherCore
+
+/// One booted device's live connection: display, input, buttons, rotation, screenshots,
+/// and recording. Shared by every window that shows the device.
+@MainActor
+@Observable
+final class MirrorModel {
+    enum Phase: Equatable, Sendable {
+        /// Not connected yet.
+        case idle
+        case connecting
+        case live
+        case failed(String)
+        /// The person chose Stop Mirroring.
+        case stopped
+    }
+
+    struct Notice: Equatable, Identifiable {
+        let id = UUID()
+        var title: String
+        var message: String?
+        var fileURL: URL?
+        var isError = false
+    }
+
+    let deviceID: DeviceID
+    private(set) var device: DeviceDescriptor
+    private(set) var phase: Phase = .idle
+    private(set) var session: (any DeviceSession)?
+    private(set) var display: (any DeviceDisplay)?
+    private(set) var capabilities: DeviceCapabilities = []
+    private(set) var orientation: DeviceOrientation = .portrait
+    /// The recording in progress, whoever started it.
+    private(set) var recording: Recording?
+    /// How many windows show this device now.
+    private(set) var viewerCount = 0
+    var errorMessage: String?
+    var notice: Notice?
+
+    private let registry: DeviceRegistry
+    private let recorder: (any RecordingService)?
+    @ObservationIgnored private var connectTask: Task<Void, Never>?
+    @ObservationIgnored private var orientationTask: Task<Void, Never>?
+    @ObservationIgnored private var input: InputPipeline?
+    @ObservationIgnored private var noticeTask: Task<Void, Never>?
+    private nonisolated static let logger = Logger(subsystem: "dev.tether.Tether", category: "Mirror")
+
+    /// Read each time a screenshot is saved.
+    private let copiesScreenshotsToClipboard: @MainActor () -> Bool
+
+    init(
+        device: DeviceDescriptor,
+        registry: DeviceRegistry,
+        recorder: (any RecordingService)? = nil,
+        copiesScreenshotsToClipboard: @escaping @MainActor () -> Bool = { false }
+    ) {
+        self.deviceID = device.id
+        self.device = device
+        self.registry = registry
+        self.recorder = recorder
+        self.copiesScreenshotsToClipboard = copiesScreenshotsToClipboard
+    }
+
+    isolated deinit {
+        connectTask?.cancel()
+        orientationTask?.cancel()
+        noticeTask?.cancel()
+        input?.stop()
+    }
+
+    var displayInfo: DisplayInfo? { display?.info }
+    var isConnected: Bool { session != nil }
+    var isShown: Bool { viewerCount > 0 }
+
+    var connectionError: String? {
+        if case .failed(let message) = phase { message } else { nil }
+    }
+
+    func update(_ device: DeviceDescriptor) {
+        if device != self.device { self.device = device }
+    }
+
+    // MARK: Connection
+
+    /// A window started showing the device. The first one connects.
+    func addViewer() {
+        viewerCount += 1
+        if phase == .idle { connect() }
+    }
+
+    func removeViewer() {
+        viewerCount = max(0, viewerCount - 1)
+    }
+
+    func connect() {
+        guard session == nil, connectTask == nil else { return }
+        phase = .connecting
+        let registry = registry
+        let id = deviceID
+        connectTask = Task { [weak self] in
+            do {
+                let session = try await registry.session(for: id)
+                guard !Task.isCancelled else { return }
+                self?.attach(session)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.phase = .failed(error.localizedDescription)
+            }
+            self?.connectTask = nil
+        }
+    }
+
+    func retry() {
+        connectTask?.cancel()
+        connectTask = nil
+        connect()
+    }
+
+    /// Drops the connection and opens a fresh one, for a mirror that stopped updating.
+    func reconnect() {
+        detach()
+        phase = .connecting
+        let registry = registry
+        let id = deviceID
+        connectTask = Task { [weak self] in
+            await registry.closeSession(for: id)
+            self?.connectTask = nil
+            self?.connect()
+        }
+    }
+
+    /// Stops showing the device. The session stays open for agents.
+    func stopMirroring() {
+        detach()
+        phase = .stopped
+    }
+
+    private func attach(_ session: any DeviceSession) {
+        self.session = session
+        display = session.display
+        capabilities = session.capabilities
+        orientation = session.orientation
+        phase = .live
+        let updates = session.orientationUpdates()
+        orientationTask?.cancel()
+        orientationTask = Task { [weak self] in
+            for await orientation in updates {
+                self?.orientation = orientation
+            }
+        }
+        input = InputPipeline { [weak self] event in
+            do {
+                switch event {
+                case .touch(let phase, let point): try await session.sendTouch(phase, at: point)
+                case .touches(let touches): try await session.sendTouches(touches)
+                case .key(let key, let phase): try await session.sendKey(key, phase: phase)
+                case .text(let text): try await session.typeText(text)
+                case .button(let button): try await session.pressButton(button)
+                case .action(let action): try await session.perform(action)
+                }
+                Self.logger.debug("Delivered \(String(describing: event), privacy: .public)")
+            } catch {
+                Self.logger.error("Input \(String(describing: event), privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                await self?.inputFailed(event, error)
+            }
+        }
+    }
+
+    private func detach() {
+        connectTask?.cancel()
+        connectTask = nil
+        orientationTask?.cancel()
+        orientationTask = nil
+        input?.stop()
+        input = nil
+        session = nil
+        display = nil
+        capabilities = []
+    }
+
+    /// Touches and keys are fire-and-forget; text, buttons and actions tell the person why
+    /// nothing happened.
+    private func inputFailed(_ event: InputEvent, _ error: any Error) {
+        let what: String
+        switch event {
+        case .touch, .touches, .key: return
+        case .text: what = "Could not type the text"
+        case .button(let button): what = "Could not press \(FrameControl.button(button).title)"
+        case .action(let action): what = "Could not open \(action.title)"
+        }
+        show(Notice(title: what, message: error.localizedDescription, isError: true))
+    }
+
+    // MARK: Input
+
+    func send(_ event: InputEvent) {
+        if let reason = inputUnavailableReason {
+            // Say why once per click rather than dropping it silently.
+            switch event {
+            case .touch(.began, _): show(Notice(title: "Input Unavailable", message: reason, isError: true))
+            case .touches(let touches) where touches.contains(where: { $0.phase == .began }):
+                show(Notice(title: "Input Unavailable", message: reason, isError: true))
+            default: break
+            }
+            return
+        }
+        input?.send(event)
+    }
+
+    /// Why clicks and keys cannot reach the device, while connected.
+    var inputUnavailableReason: String? {
+        guard session != nil else { return nil }
+        return Self.inputUnavailableReason(kind: device.kind, capabilities: capabilities)
+    }
+
+    /// A real device needs an XCUITest runner on it for input, and Tether never installs one
+    /// without being asked; there is no way to ask yet.
+    static func inputUnavailableReason(kind: DeviceKind, capabilities: DeviceCapabilities) -> String? {
+        guard !capabilities.contains(.touch) else { return nil }
+        return kind == .physical
+            ? "Input on a real device needs Tether’s test runner installed on it, which this version doesn’t do."
+            : "This device doesn’t accept input."
+    }
+
+    /// Types the Mac clipboard's text.
+    func pasteText(_ text: String) {
+        guard !text.isEmpty, capabilities.contains(.keyboard) else { return }
+        input?.send(.text(text))
+    }
+
+    /// Types `text` and returns why it failed, if it did.
+    func typeText(_ text: String) async -> String? {
+        guard let session else { return "\(device.name) is not connected." }
+        do {
+            try await session.typeText(text)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func press(_ button: HardwareButton) {
+        guard canPressButtons else { return }
+        input?.send(.button(button))
+    }
+
+    func perform(_ action: SystemAction) {
+        guard canPerform(action) else { return }
+        input?.send(.action(action))
+    }
+
+    func trigger(_ control: FrameControl) {
+        switch control {
+        case .button(let button): press(button)
+        case .action(let action): perform(action)
+        }
+    }
+
+    func rotateLeft() { rotate(to: orientation.rotatedLeft) }
+    func rotateRight() { rotate(to: orientation.rotatedRight) }
+
+    /// Turns the device to `orientation` (the Rotate menu).
+    func rotate(to orientation: DeviceOrientation) {
+        guard let session, canRotate else { return }
+        Task {
+            do {
+                try await session.setOrientation(orientation)
+            } catch {
+                show(Notice(title: "Could not rotate", message: error.localizedDescription, isError: true))
+            }
+        }
+    }
+
+    /// Diagnostics of the current session, for the Info tab.
+    func diagnostics() async -> SessionDiagnostics? {
+        guard let session else { return nil }
+        return await session.diagnostics()
+    }
+
+    var canPressButtons: Bool { session != nil && capabilities.contains(.hardwareButtons) }
+    var canRotate: Bool { session != nil && capabilities.contains(.rotation) }
+    var canType: Bool { session != nil && capabilities.contains(.keyboard) }
+    var canMultiTouch: Bool { capabilities.contains(.multiTouch) }
+    var canCaptureScreen: Bool { session != nil && (capabilities.contains(.display) || display != nil) }
+    var canRecord: Bool { recorder != nil && display != nil && session != nil }
+
+    func canPerform(_ action: SystemAction) -> Bool {
+        guard session != nil else { return false }
+        switch action {
+        // Ring/silent is a switch on the device; a backend reports it with the buttons.
+        case .toggleMute: return capabilities.contains(.systemActions) || capabilities.contains(.hardwareButtons)
+        default: return capabilities.contains(.systemActions)
+        }
+    }
+
+    // MARK: Screenshots
+
+    /// Saves a PNG to the screenshot folder, copies it to the clipboard when that setting is on,
+    /// and says where it went.
+    func saveScreenshot() {
+        guard let session else { return }
+        let name = device.name
+        let orientation = orientation
+        let folder = Preferences.screenshotFolder()
+        Task {
+            do {
+                let screenshot = CaptureFiles.upright(try await session.screenshot(), orientation: orientation)
+                let data = try screenshot.encoded(.png)
+                let url = try CaptureFiles.saveScreenshot(data, deviceName: name, in: folder)
+                if copiesScreenshotsToClipboard() {
+                    CaptureFiles.copyToPasteboard(screenshot, png: data)
+                }
+                show(Notice(title: "Screenshot Saved", message: url.lastPathComponent, fileURL: url))
+            } catch {
+                show(Notice(title: "Could not save the screenshot", message: error.localizedDescription, isError: true))
+            }
+        }
+    }
+
+    /// Copies the screen, upright, to the clipboard.
+    func copyScreen() {
+        guard let session else { return }
+        let orientation = orientation
+        Task {
+            do {
+                CaptureFiles.copyToPasteboard(CaptureFiles.upright(try await session.screenshot(), orientation: orientation))
+                show(Notice(title: "Screen Copied"))
+            } catch {
+                show(Notice(title: "Could not copy the screen", message: error.localizedDescription, isError: true))
+            }
+        }
+    }
+
+    func show(_ notice: Notice) {
+        self.notice = notice
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(notice.fileURL == nil ? 3 : 6))
+            guard !Task.isCancelled else { return }
+            self?.notice = nil
+        }
+    }
+
+    // MARK: Recording
+
+    func toggleRecording() {
+        if recording == nil { startRecording() } else { stopRecording() }
+    }
+
+    func startRecording() {
+        guard let recorder, let session, recording == nil else { return }
+        let folder = Preferences.recordingFolder()
+        let name = CaptureFiles.recordingName(deviceName: device.name, date: .now, format: Preferences.recordingFormat())
+        Task {
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let url = CaptureFiles.uniqueURL(in: folder, name: name)
+                let recording = try await recorder.startRecording(of: session, to: url)
+                // Updates from the service normally get here first.
+                if self.recording == nil { self.recording = recording }
+            } catch {
+                show(Notice(title: "Could not start recording", message: error.localizedDescription, isError: true))
+            }
+        }
+    }
+
+    func stopRecording() {
+        guard let recorder else { return }
+        let id = deviceID
+        Task {
+            do {
+                try await recorder.stopRecording(deviceID: id)
+            } catch {
+                show(Notice(title: "Could not stop recording", message: error.localizedDescription, isError: true))
+            }
+        }
+    }
+
+    /// The recording service's view of this device. A recording that ends, whoever stops it,
+    /// shows where the movie went.
+    func recordingDidChange(_ recording: Recording?) {
+        guard recording != self.recording else { return }
+        let finished = self.recording
+        self.recording = recording
+        if let finished, recording == nil {
+            show(Notice(title: "Recording Saved", message: finished.url.lastPathComponent, fileURL: finished.url))
+        }
+    }
+}
+
+extension SystemAction {
+    var title: String {
+        switch self {
+        case .controlCenter: "Control Center"
+        case .notificationCenter: "Notification Center"
+        case .spotlight: "Spotlight"
+        case .shake: "Shake"
+        case .toggleMute: "Mute"
+        }
+    }
+}
