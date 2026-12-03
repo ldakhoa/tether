@@ -50,6 +50,7 @@ struct MenuBarLabel: View {
             .task {
                 await AppDelegate.presentMainWindowIfMissing { openWindow(id: WindowID.main) }
                 await DemoLaunchState.openWindows(for: model, openWindow: openWindow, openSettings: openSettings)
+                await LayoutLaunch.run(model: model)
             }
     }
 }
