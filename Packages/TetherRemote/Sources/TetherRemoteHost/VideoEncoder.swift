@@ -1,0 +1,191 @@
+#if os(macOS)
+import CoreMedia
+import CoreVideo
+import Foundation
+import IOSurface
+import Synchronization
+import TetherCore
+import VideoToolbox
+
+/// One encoded picture, ready for a `VideoFrame` message.
+struct EncodedFrame: Sendable {
+    var keyframe: Bool
+    /// SPS and PPS on keyframes.
+    var parameterSets: [Data]
+    /// AVCC: NAL units with 4-byte big-endian lengths.
+    var data: Data
+    var captureMicros: UInt64
+}
+
+/// Hardware H.264 in low-latency mode: no frame reordering, real-time rate control, keyframes
+/// only when asked for (and every 10 s as a safety net).
+///
+/// Frames come from an `IOSurface` the device keeps drawing into, so each one is first copied
+/// (and scaled, and converted to 4:2:0) into a buffer of the encoder's own pool.
+final class VideoEncoder: @unchecked Sendable {
+    let width: Int32
+    let height: Int32
+    private let session: VTCompressionSession
+    private let transfer: VTPixelTransferSession
+    private let output: @Sendable (EncodedFrame) -> Void
+    /// The session is used from the pipeline actor only; this guards against invalidation races.
+    private let lock = Mutex(false)
+
+    init(width: Int32, height: Int32, fps: Int, bitrate: Int, output: @escaping @Sendable (EncodedFrame) -> Void) throws {
+        self.width = width
+        self.height = height
+        self.output = output
+
+        let specification: [CFString: Any] = [
+            kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true,
+            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
+        ]
+        let sourceAttributes: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferWidthKey: width,
+            kCVPixelBufferHeightKey: height,
+            kCVPixelBufferIOSurfacePropertiesKey: [CFString: Any](),
+        ]
+        var created: VTCompressionSession?
+        let status = VTCompressionSessionCreate(
+            allocator: nil, width: width, height: height, codecType: kCMVideoCodecType_H264,
+            encoderSpecification: specification as CFDictionary,
+            imageBufferAttributes: sourceAttributes as CFDictionary,
+            compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &created
+        )
+        guard status == noErr, let created else {
+            throw DeviceError.operationFailed("The video encoder could not start (\(status)).")
+        }
+        session = created
+        let properties: [CFString: Any] = [
+            kVTCompressionPropertyKey_RealTime: true,
+            kVTCompressionPropertyKey_AllowFrameReordering: false,
+            kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_H264_ConstrainedHigh_AutoLevel,
+            kVTCompressionPropertyKey_ExpectedFrameRate: fps,
+            kVTCompressionPropertyKey_AverageBitRate: bitrate,
+            kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration: 10,
+            kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality: true,
+            kVTCompressionPropertyKey_ColorPrimaries: kCVImageBufferColorPrimaries_ITU_R_709_2,
+            kVTCompressionPropertyKey_TransferFunction: kCVImageBufferTransferFunction_ITU_R_709_2,
+            kVTCompressionPropertyKey_YCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+        ]
+        for (key, value) in properties {
+            // Some keys are not supported by every encoder; the defaults are fine then.
+            _ = VTSessionSetProperty(session, key: key, value: value as CFTypeRef)
+        }
+        VTCompressionSessionPrepareToEncodeFrames(session)
+
+        var transferSession: VTPixelTransferSession?
+        guard VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transferSession) == noErr, let transferSession else {
+            VTCompressionSessionInvalidate(session)
+            throw DeviceError.operationFailed("The video scaler could not start.")
+        }
+        VTSessionSetProperty(transferSession, key: kVTPixelTransferPropertyKey_ScalingMode, value: kVTScalingMode_Normal)
+        transfer = transferSession
+    }
+
+    deinit {
+        invalidate()
+    }
+
+    func invalidate() {
+        let wasInvalid = lock.withLock { invalid -> Bool in
+            defer { invalid = true }
+            return invalid
+        }
+        guard !wasInvalid else { return }
+        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+        VTCompressionSessionInvalidate(session)
+        VTPixelTransferSessionInvalidate(transfer)
+    }
+
+    func setBitrate(_ bitrate: Int) {
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
+    }
+
+    func encode(_ surface: IOSurface, captureMicros: UInt64, forceKeyframe: Bool) throws {
+        guard !lock.withLock({ $0 }) else { return }
+        var source: Unmanaged<CVPixelBuffer>?
+        let surfaceRef = unsafeBitCast(surface, to: IOSurfaceRef.self)
+        guard CVPixelBufferCreateWithIOSurface(nil, surfaceRef, nil, &source) == kCVReturnSuccess, let source = source?.takeRetainedValue() else {
+            throw DeviceError.operationFailed("Could not read the display surface.")
+        }
+        guard let pool = VTCompressionSessionGetPixelBufferPool(session) else {
+            throw DeviceError.operationFailed("The video encoder has no buffers.")
+        }
+        var destination: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &destination) == kCVReturnSuccess, let destination else {
+            throw DeviceError.operationFailed("The video encoder ran out of buffers.")
+        }
+        let copied = VTPixelTransferSessionTransferImage(transfer, from: source, to: destination)
+        guard copied == noErr else {
+            throw DeviceError.operationFailed("Could not copy the display surface (\(copied)).")
+        }
+        let options: CFDictionary? = forceKeyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
+        let output = self.output
+        let status = VTCompressionSessionEncodeFrame(
+            session,
+            imageBuffer: destination,
+            presentationTimeStamp: CMTime(value: CMTimeValue(captureMicros), timescale: 1_000_000),
+            duration: .invalid,
+            frameProperties: options,
+            infoFlagsOut: nil
+        ) { status, _, sample in
+            guard status == noErr, let sample, let frame = Self.extract(sample, captureMicros: captureMicros) else { return }
+            output(frame)
+        }
+        guard status == noErr else {
+            throw DeviceError.operationFailed("The video encoder failed (\(status)).")
+        }
+    }
+
+    private static func extract(_ sample: CMSampleBuffer, captureMicros: UInt64) -> EncodedFrame? {
+        guard let block = CMSampleBufferGetDataBuffer(sample) else { return nil }
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]]
+        let notSync = attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false
+        let keyframe = !notSync
+
+        var parameterSets: [Data] = []
+        if keyframe, let format = CMSampleBufferGetFormatDescription(sample) {
+            var count = 0
+            CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                format, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil,
+                parameterSetCountOut: &count, nalUnitHeaderLengthOut: nil
+            )
+            for index in 0..<count {
+                var pointer: UnsafePointer<UInt8>?
+                var size = 0
+                if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                    format, parameterSetIndex: index, parameterSetPointerOut: &pointer, parameterSetSizeOut: &size,
+                    parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil
+                ) == noErr, let pointer {
+                    parameterSets.append(Data(bytes: pointer, count: size))
+                }
+            }
+        }
+
+        let length = CMBlockBufferGetDataLength(block)
+        var data = Data(count: length)
+        let copied = data.withUnsafeMutableBytes { buffer in
+            CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: buffer.baseAddress!)
+        }
+        guard copied == kCMBlockBufferNoErr else { return nil }
+        return EncodedFrame(keyframe: keyframe, parameterSets: parameterSets, data: data, captureMicros: captureMicros)
+    }
+
+    /// The encoded size for a source of `pixelSize` whose longer side may not exceed `maxLongSide`
+    /// (0: no limit). Both sides even, as the encoder needs.
+    static func encodedSize(for pixelSize: CGSize, maxLongSide: Int) -> (width: Int32, height: Int32) {
+        var width = Double(pixelSize.width)
+        var height = Double(pixelSize.height)
+        let longSide = max(width, height)
+        if maxLongSide > 0, longSide > Double(maxLongSide) {
+            let scale = Double(maxLongSide) / longSide
+            width *= scale
+            height *= scale
+        }
+        let even = { (value: Double) -> Int32 in max(2, Int32((value / 2).rounded()) * 2) }
+        return (even(width), even(height))
+    }
+}
+#endif
