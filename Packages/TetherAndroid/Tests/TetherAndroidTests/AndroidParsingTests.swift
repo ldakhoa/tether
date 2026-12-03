@@ -1,0 +1,357 @@
+import CoreGraphics
+import Foundation
+import IOSurface
+import Testing
+import TetherCore
+
+@testable import TetherAndroid
+
+/// The parsers, from what an API 29 emulator printed (captured, with home folders and tokens
+/// replaced).
+enum Fixture {
+    static var folder: URL {
+        Bundle.module.resourceURL!.appending(path: "Fixtures", directoryHint: .isDirectory)
+    }
+
+    static func url(_ name: String) -> URL { folder.appending(path: name) }
+
+    static func text(_ name: String) throws -> String {
+        try String(contentsOf: url(name), encoding: .utf8)
+    }
+
+    static func data(_ name: String) throws -> Data {
+        try Data(contentsOf: url(name))
+    }
+}
+
+struct AVDTests {
+    @Test func loadsAnAVDThroughItsRelativePath() throws {
+        let avdHome = Fixture.url("avd")
+        let sdk = AndroidSDK(root: Fixture.url("no-sdk"), avdHome: avdHome)
+        let avds = sdk.avds()
+        #expect(avds.map(\.name) == ["TetherTest-Android"])
+        let avd = try #require(sdk.avd(named: "TetherTest-Android"))
+        #expect(avd.folderURL.lastPathComponent == "TetherTest-Android.avd")
+        #expect(avd.displayName == "TetherTest-Android")
+        #expect(avd.apiLevel == 29)
+        #expect(avd.abi == "arm64-v8a")
+        #expect(avd.modelName == "Pixel 5")
+        // No SDK there, so the system image is missing.
+        #expect(avd.systemImageURL == nil)
+    }
+
+    @Test func aMissingImageMakesTheDeviceUnavailable() throws {
+        let sdk = AndroidSDK(root: Fixture.url("no-sdk"), avdHome: Fixture.url("avd"))
+        let avd = try #require(sdk.avd(named: "TetherTest-Android"))
+        let descriptor = AndroidBackend.descriptor(for: avd, emulator: nil, isBooted: false, isStarting: false)
+        #expect(descriptor.state == .unavailable)
+        #expect(descriptor.platform == .android)
+        #expect(descriptor.kind == .emulator)
+        #expect(descriptor.osVersion == "10")
+    }
+
+    @Test func readsARunningEmulatorsAnnouncement() throws {
+        let emulator = try #require(RunningEmulator(fileName: "pid_4242.ini", contents: try Fixture.text("running/pid_4242.ini")))
+        #expect(emulator.processID == 4242)
+        #expect(emulator.avdName == "TetherTest-Android")
+        #expect(emulator.consolePort == 5600)
+        #expect(emulator.adbPort == 5601)
+        #expect(emulator.grpcPort == 8600)
+        #expect(emulator.grpcToken == "dGVzdC10b2tlbi1ub3QtYS1yZWFsLW9uZQ==")
+        #expect(emulator.serial == "emulator-5600")
+    }
+
+    @Test func findsTheSDKInTheDocumentedOrder() {
+        let home = URL(filePath: "/nonexistent-home", directoryHint: .isDirectory)
+        if case .success = AndroidSDK.locate(environment: [:], home: home) { Issue.record("found an SDK where there is none") }
+        #expect(AndroidSDK.avdHome(environment: [:], home: home).path(percentEncoded: false) == "/nonexistent-home/.android/avd/")
+        #expect(AndroidSDK.avdHome(environment: ["ANDROID_AVD_HOME": "/a"], home: home).path(percentEncoded: false) == "/a/")
+        #expect(AndroidSDK.avdHome(environment: ["ANDROID_USER_HOME": "/u"], home: home).path(percentEncoded: false) == "/u/avd/")
+    }
+
+    @Test func systemProperties() throws {
+        let properties = AndroidParsing.systemProperties(try Fixture.text("getprop.txt"))
+        #expect(properties["ro.build.version.release"] == "10")
+        #expect(properties["ro.build.version.sdk"] == "29")
+        #expect(properties["sys.boot_completed"] == "1")
+        #expect(AndroidParsing.androidVersion(apiLevel: 29) == "10")
+        #expect(AndroidParsing.androidVersion(apiLevel: 99) == "API 99")
+    }
+}
+
+struct DisplayParsingTests {
+    @Test func screenSizeAndDensity() throws {
+        let text = try Fixture.text("wm-size-density.txt")
+        #expect(AndroidParsing.screenSize(text) == CGSize(width: 1080, height: 2340))
+        #expect(AndroidParsing.density(text) == 440)
+        #expect(AndroidParsing.scale(density: 440) == 2.75)
+        // An override is what the screen shows.
+        let overridden = "Physical size: 1080x2340\nOverride size: 720x1560\nPhysical density: 440\nOverride density: 320"
+        #expect(AndroidParsing.screenSize(overridden) == CGSize(width: 720, height: 1560))
+        #expect(AndroidParsing.density(overridden) == 320)
+    }
+
+    @Test func rotation() throws {
+        #expect(AndroidParsing.displayRotation(try Fixture.text("window-displays-rotation-90.txt")) == 1)
+        #expect(AndroidParsing.displayRotation("mRotation=3") == 3)
+        #expect(AndroidParsing.displayRotation("SurfaceOrientation: 1") == nil)
+        for orientation in [DeviceOrientation.portrait, .landscapeLeft, .portraitUpsideDown, .landscapeRight] {
+            #expect(AndroidParsing.orientation(rotation: AndroidParsing.rotation(for: orientation)) == orientation)
+        }
+        #expect(AndroidParsing.orientation(rotation: 1) == .landscapeLeft)
+    }
+
+    @Test func framesAreTurnedBackToNative() {
+        #expect(AndroidDisplay.clockwiseTurnsToNative(emulatorRotation: 0) == 0)
+        #expect(AndroidDisplay.clockwiseTurnsToNative(emulatorRotation: 2) == 2)
+        let left = AndroidDisplay.clockwiseTurnsToNative(emulatorRotation: 1)
+        let right = AndroidDisplay.clockwiseTurnsToNative(emulatorRotation: 3)
+        #expect((left + right) % 4 == 0 && left != right)
+    }
+
+    @Test func convertsRGBAToBGRAAndTurns() throws {
+        // Two pixels side by side: red, then green.
+        let rgba: [UInt8] = [255, 0, 0, 255, 0, 255, 0, 255]
+        let scratch = UnsafeMutableRawPointer.allocate(byteCount: 64, alignment: 64)
+        defer { scratch.deallocate() }
+
+        let wide = try AndroidDisplay.makeSurface(width: 2, height: 1)
+        #expect(rgba.withUnsafeBytes { AndroidDisplay.convert($0.baseAddress!, width: 2, height: 1, clockwiseTurns: 0, into: wide, scratch: scratch) })
+        #expect(pixels(wide) == [[0, 0, 255, 255], [0, 255, 0, 255]])
+
+        // A quarter turn clockwise puts the left pixel on top.
+        let tall = try AndroidDisplay.makeSurface(width: 1, height: 2)
+        #expect(rgba.withUnsafeBytes { AndroidDisplay.convert($0.baseAddress!, width: 2, height: 1, clockwiseTurns: 1, into: tall, scratch: scratch) })
+        #expect(pixels(tall) == [[0, 0, 255, 255], [0, 255, 0, 255]])
+        #expect(rgba.withUnsafeBytes { AndroidDisplay.convert($0.baseAddress!, width: 2, height: 1, clockwiseTurns: 3, into: tall, scratch: scratch) })
+        #expect(pixels(tall) == [[0, 255, 0, 255], [0, 0, 255, 255]])
+
+        // A picture of the wrong size is refused.
+        #expect(!rgba.withUnsafeBytes { AndroidDisplay.convert($0.baseAddress!, width: 2, height: 1, clockwiseTurns: 0, into: tall, scratch: scratch) })
+    }
+
+    private func pixels(_ surface: IOSurface) -> [[UInt8]] {
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        var result: [[UInt8]] = []
+        for y in 0..<surface.height {
+            for x in 0..<surface.width {
+                let pointer = surface.baseAddress.advanced(by: y * surface.bytesPerRow + x * 4).assumingMemoryBound(to: UInt8.self)
+                result.append([pointer[0], pointer[1], pointer[2], pointer[3]])
+            }
+        }
+        return result
+    }
+}
+
+struct AccessibilityTests {
+    let portrait = AndroidAccessibility.Geometry(nativePixelSize: CGSize(width: 1080, height: 2340), scale: 2.75, orientation: .portrait)
+
+    @Test func mapsTheSettingsScreen() throws {
+        let tree = try AndroidAccessibility.tree(fromDump: try Fixture.data("uiautomator-settings.xml"), geometry: portrait)
+        #expect(tree.role == "Application")
+        #expect(abs(tree.frame.width - 392.7) < 0.1 && abs(tree.frame.height - 850.9) < 0.1)
+        let display = try #require(tree.first { $0.label == "Display" })
+        #expect(display.role == "StaticText")
+        #expect(display.identifier == "android:id/title")
+        #expect(abs(display.frame.minX - 72) < 1 && abs(display.frame.minY - 531) < 1)
+        let search = try #require(tree.first { $0.label == "Search settings" })
+        #expect(search.frame.width > search.frame.height)
+        // Every element sits inside the display.
+        let bounds = tree.frame.insetBy(dx: -1, dy: -1)
+        #expect(tree.flattened().allSatisfy { bounds.contains($0.frame) })
+    }
+
+    @Test func aLandscapeDumpIsTurnedBackToNativePoints() throws {
+        // The caller still thinks the screen is portrait; the dump's rotation="1" wins.
+        let tree = try AndroidAccessibility.tree(fromDump: try Fixture.data("uiautomator-settings-landscape.xml"), geometry: portrait)
+        let search = try #require(tree.first { $0.label == "Search settings" })
+        #expect(search.frame.height > search.frame.width)
+        let bounds = tree.frame.insetBy(dx: -1, dy: -1)
+        #expect(tree.flattened().allSatisfy { bounds.contains($0.frame) })
+        // Turned back, the shown top-left corner (status bar side) is at the native right edge.
+        let shownTopLeft = AndroidAccessibility.Geometry(
+            nativePixelSize: portrait.nativePixelSize, scale: 2.75, orientation: .landscapeLeft
+        ).nativePoints(forShownPixels: CGRect(x: 0, y: 0, width: 10, height: 10))
+        #expect(shownTopLeft.maxX > 380 || shownTopLeft.minY > 840)
+    }
+
+    @Test func xmlFromDumpOutput() throws {
+        let xml = try Fixture.text("uiautomator-settings.xml")
+        let output = "      mCurrentRotation=ROTATION_0\n" + xml + "\nUI hierchary dumped to: /dev/tty\n"
+        let data = try #require(AndroidAccessibility.xml(fromDumpOutput: output))
+        #expect(String(decoding: data, as: UTF8.self).hasSuffix("</hierarchy>"))
+        #expect(AndroidAccessibility.xml(fromDumpOutput: "ERROR: null root node") == nil)
+    }
+
+    @Test func roles() {
+        #expect(AndroidAccessibility.role(forClass: "android.widget.Button") == "Button")
+        #expect(AndroidAccessibility.role(forClass: "android.widget.TextView") == "StaticText")
+        #expect(AndroidAccessibility.role(forClass: "android.widget.TextView", attributes: ["clickable": "true"]) == "Button")
+        #expect(AndroidAccessibility.role(forClass: "android.widget.EditText") == "TextField")
+        #expect(AndroidAccessibility.role(forClass: "android.widget.EditText", attributes: ["password": "true"]) == "SecureTextField")
+        #expect(AndroidAccessibility.role(forClass: "android.widget.Switch") == "Switch")
+        #expect(AndroidAccessibility.bounds("[0,63][1080,210]") == CGRect(x: 0, y: 63, width: 1080, height: 147))
+    }
+}
+
+struct AppParsingTests {
+    @Test func packageList() throws {
+        let apps = AndroidParsing.packages(try Fixture.text("packages.txt"))
+        #expect(apps.count == 174)
+        #expect(apps.allSatisfy { $0.isSystemApp })
+        let settings = try #require(apps.first { $0.bundleID == "com.android.settings" })
+        #expect(settings.version == "29")
+        let installed = AndroidParsing.packages("package:/data/app/dev.tether.testapp-1/base.apk=dev.tether.testapp versionCode:1 uid:10123")
+        #expect(installed.first?.bundleID == "dev.tether.testapp")
+        #expect(installed.first?.version == "1")
+        #expect(installed.first?.isSystemApp == false)
+    }
+
+    @Test func foregroundAndLaunchActivity() throws {
+        #expect(AndroidParsing.foregroundPackage(try Fixture.text("activity-resumed.txt")) == "com.android.settings")
+        #expect(AndroidParsing.launchableActivity(try Fixture.text("resolve-activity.txt")) == "com.android.settings/.Settings")
+        #expect(AndroidParsing.installFailure("Success\n") == nil)
+        #expect(AndroidParsing.installFailure("Failure [INSTALL_FAILED_NO_CERTIFICATES: no signature]") == "INSTALL_FAILED_NO_CERTIFICATES: no signature")
+    }
+}
+
+struct LogParsingTests {
+    @Test func epochLines() throws {
+        let lines = try Fixture.text("logcat-epoch.txt").split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("---------") }
+        let entries = lines.compactMap { AndroidParsing.logEntry($0) }
+        #expect(entries.count == lines.count)
+        let first = try #require(entries.first)
+        #expect(first.process == "AccessibilityNodeInfoDumper")
+        #expect(first.processID == 2961)
+        #expect(first.level == .info)
+        #expect(abs(first.date.timeIntervalSince1970 - 1_796_328_033.430) < 0.001)
+        // "adbd    : text": the padding before the colon is not part of the tag.
+        #expect(entries.last?.process == "adbd")
+        #expect(entries.filter { $0.level == .notice }.count == 2)
+        #expect(entries.filter { $0.level == .debug }.count == 2)
+    }
+
+    @Test func threadtimeLines() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 12)))
+        let lines = try Fixture.text("logcat-threadtime.txt").split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("---------") }
+        let entries = lines.compactMap { AndroidParsing.logEntry($0, now: now, calendar: calendar) }
+        #expect(entries.count == lines.count)
+        let first = try #require(entries.first)
+        #expect(first.process == "Conscrypt")
+        #expect(first.processID == 820)
+        #expect(first.level == .notice)
+        #expect(calendar.dateComponents([.year, .month, .day, .hour, .minute], from: first.date)
+            == DateComponents(year: 2026, month: 12, day: 4, hour: 4, minute: 0))
+        // A December line read on 1 January belongs to the year before.
+        let january = try #require(calendar.date(from: DateComponents(year: 2027, month: 1, day: 1)))
+        let old = try #require(AndroidParsing.logEntry(lines[0], now: january, calendar: calendar))
+        #expect(calendar.component(.year, from: old.date) == 2026)
+    }
+
+    @Test func priorities() {
+        #expect(AndroidParsing.logcatPriority(.debug) == "V")
+        #expect(AndroidParsing.logcatPriority(.error) == "E")
+        #expect(AndroidParsing.logLevel("F") == .fault)
+    }
+
+    @Test func dropBox() throws {
+        let entries = AndroidParsing.dropboxEntries(try Fixture.text("dropbox.txt"))
+        #expect(entries.count == 16)
+        #expect(entries.allSatisfy { AndroidParsing.reportKind(dropboxTag: $0.tag) == nil })
+        #expect(AndroidParsing.reportKind(dropboxTag: "data_app_crash") == .crash)
+        #expect(AndroidParsing.reportKind(dropboxTag: "data_app_native_crash") == .crash)
+        #expect(AndroidParsing.reportKind(dropboxTag: "data_app_anr") == .hang)
+        #expect(AndroidParsing.crashProcess("Process: dev.tether.testapp\nPID: 3846\n") == "dev.tether.testapp")
+    }
+}
+
+struct SettingsAndInputTests {
+    @Test func settings() throws {
+        let text = try Fixture.text("uimode-fontscale.txt")
+        #expect(AndroidParsing.nightMode(text) == .light)
+        #expect(AndroidParsing.nightMode("Night mode: yes") == .dark)
+        #expect(AndroidParsing.contentSize(fontScale: 1.0) == .large)
+        #expect(AndroidParsing.contentSize(fontScale: 1.15) == .extraLarge)
+        for size in ContentSize.allCases {
+            #expect(AndroidParsing.contentSize(fontScale: AndroidParsing.fontScale(for: size)) == size)
+        }
+    }
+
+    @Test func keys() {
+        #expect(AndroidKey(.home) == .home)
+        #expect(AndroidKey(.lock) == .power)
+        #expect(AndroidKey(.siri) == .assist)
+        #expect(AndroidKey(.appSwitcher) == .appSwitch)
+        #expect(AndroidKey(.volumeUp).keyCode == 24)
+        #expect(AndroidKey(.volumeDown).keyCode == 25)
+        #expect(AndroidKey.back.keyCode == 4)
+        #expect(AndroidKey.appSwitch.keyCode == 187)
+        #expect(AndroidParsing.grpcKeyName(for: .home) == "GoHome")
+        #expect(AndroidParsing.grpcKeyName(for: .back) == "GoBack")
+        #expect(AndroidParsing.grpcKeyName(for: .assist) == nil)
+        // Every HardwareButton has an Android key.
+        #expect(Set(HardwareButton.allCases.map { AndroidKey($0) }).count == HardwareButton.allCases.count)
+    }
+
+    @Test func textEscaping() {
+        #expect(AndroidParsing.inputTextArgument("a b&c") == "a%sb\\&c")
+        #expect(AndroidParsing.shellQuoted("it's") == "'it'\\''s'")
+    }
+}
+
+struct WireFormatTests {
+    @Test func adbMessageRoundTrip() throws {
+        let message = AdbMessage(command: AdbMessage.open, arg0: 7, arg1: 0, payload: Data("shell:ls\0".utf8))
+        let data = message.encoded()
+        #expect(data.count == 24 + 9)
+        let (header, length) = try AdbMessage.header(data.prefix(24))
+        #expect(header.command == AdbMessage.open)
+        #expect(header.arg0 == 7)
+        #expect(length == 9)
+        var damaged = data.prefix(24)
+        damaged[20] ^= 0xFF
+        #expect(throws: (any Error).self) { try AdbMessage.header(damaged) }
+    }
+
+    @Test func shellV2Packets() {
+        let collector = ShellV2Collector()
+        var stream = Data()
+        for (id, payload) in [(UInt8(1), Data("out".utf8)), (2, Data("err".utf8)), (3, Data([4]))] {
+            stream.append(id)
+            stream.appendLE(UInt32(payload.count))
+            stream.append(payload)
+        }
+        // Delivered in awkward pieces.
+        collector.consume(stream.prefix(3))
+        collector.consume(stream.dropFirst(3).prefix(6))
+        collector.consume(stream.dropFirst(9))
+        let result = collector.result()
+        #expect(result.output == "out")
+        #expect(result.errorText == "err")
+        #expect(result.exitStatus == 4)
+    }
+
+    @Test func protobufImage() {
+        var format = ProtoWriter()
+        format.varint(1, 1)
+        format.message(2) { $0.varint(1, 1) }
+        format.varint(3, 2)
+        format.varint(4, 1)
+        var image = ProtoWriter()
+        image.bytes(1, format.data)
+        image.bytes(4, Data([1, 2, 3, 4, 5, 6, 7, 8]))
+        image.varint(5, 300)
+        image.varint(6, 1_796_328_033_430_000)
+        let parsed = EmulatorController.Image(image.data)
+        #expect(parsed.format == .rgba8888)
+        #expect(parsed.rotation == 1)
+        #expect(parsed.width == 2 && parsed.height == 1)
+        #expect(parsed.pixels.count == 8)
+        #expect(parsed.sequence == 300)
+        #expect(parsed.timestampMicroseconds == 1_796_328_033_430_000)
+        #expect(EmulatorController.imageFormatRequest(.rgba8888) == Data([0x08, 0x01]))
+    }
+}

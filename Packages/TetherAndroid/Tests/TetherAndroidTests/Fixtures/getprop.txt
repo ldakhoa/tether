@@ -1,0 +1,7 @@
+[ro.build.version.release]: [10]
+[ro.build.version.sdk]: [29]
+[ro.kernel.qemu]: [1]
+[ro.kernel.qemu.avd_name]: [TetherTest-Android]
+[ro.product.manufacturer]: [Google]
+[ro.product.model]: [Android SDK built for arm64]
+[sys.boot_completed]: [1]

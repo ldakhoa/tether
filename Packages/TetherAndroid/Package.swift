@@ -32,6 +32,14 @@ let package = Package(
                 .product(name: "TetherCore", package: "TetherCore"),
             ]
         ),
+        .testTarget(
+            name: "TetherAndroidTests",
+            dependencies: [
+                "TetherAndroid",
+                .product(name: "TetherCore", package: "TetherCore"),
+            ],
+            resources: [.copy("Fixtures")]
+        ),
     ],
     swiftLanguageModes: [.v6]
 )

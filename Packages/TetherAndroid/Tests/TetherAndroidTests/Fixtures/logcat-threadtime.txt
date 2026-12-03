@@ -1,0 +1,16 @@
+--------- beginning of main
+12-04 04:00:33.033   820  2018 W Conscrypt: 	at com.google.android.gms.org.conscrypt.ConscryptFileDescriptorSocket.setSoWriteTimeout(:com.google.android.gms@202414019@20.24.14 (040400-319035315):0)
+12-04 04:00:33.044   820  2018 W Conscrypt: Could not set socket write timeout: java.net.SocketException: Socket closed
+12-04 04:00:33.044   820  2018 W Conscrypt: 	at com.google.android.gms.org.conscrypt.Platform.setSocketWriteTimeout(:com.google.android.gms@202414019@20.24.14 (040400-319035315):2)
+12-04 04:00:33.044   820  2018 W Conscrypt: 	at com.google.android.gms.org.conscrypt.ConscryptFileDescriptorSocket.setSoWriteTimeout(:com.google.android.gms@202414019@20.24.14 (040400-319035315):0)
+12-04 04:00:33.108   967  1556 I TelephonySpam: TelephonySpamChimeraService - Running Telephony Spam Chimera Service
+12-04 04:00:33.119   967  1449 I GCM-GMS : Registering GMS for direct boot.
+12-04 04:00:33.128   967   981 W System  : A resource failed to call close. 
+12-04 04:00:33.129   967  3062 I LT_StubFactory: tachyonHostName = instantmessaging-pa.googleapis.com and tachyonPortNumber = 443
+12-04 04:00:33.129   967  3062 D LT_OkHttpChannelBuilder: Using Spatula header keyless authentication.
+12-04 04:00:33.131   820  1480 W GLSUser : [DeviceKeyStore] Cannot load key: Device key file not found.
+12-04 04:00:33.131   820  1480 W GLSUser : [DeviceKeyStore] Cannot load key: Device key file not found.
+12-04 04:00:33.131   967   967 D LT_ClntIntrcptrFctryV12: Spatula header: CjYKFmNvbS5nb29nbGUuYW5kcm9pZC5nbXMaHFdPSEVFejkwUWV3OUxDY0NjS0ZJQXRwSHVnND0YibTctoL2vpc+
+12-04 04:00:33.132   967  3062 D LT_Lighter: finalizing
+12-04 04:00:33.132   967  3062 D LT_LiMsgController: No accounts with open bind channel
+12-04 04:00:33.132   967  3064 I LT_PhenotypeApiImplV12: Retrieve experiment configurations for: 
