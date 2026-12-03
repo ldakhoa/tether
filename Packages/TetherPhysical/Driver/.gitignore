@@ -1,0 +1,3 @@
+# The repository ignores *.xcodeproj because Tuist generates the app project. The driver project
+# is hand-written and checked in.
+!TetherDriver.xcodeproj/
