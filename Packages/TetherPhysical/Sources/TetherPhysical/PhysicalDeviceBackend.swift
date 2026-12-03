@@ -1,0 +1,275 @@
+import Foundation
+import Synchronization
+import TetherCore
+
+/// Options for the physical-device backend.
+public struct PhysicalBackendOptions: Sendable {
+    /// List simulators too (devicectl sees them), to exercise the devicectl paths without a
+    /// phone. Off in the app.
+    public var includeSimulators: Bool
+    /// When the XCUITest driver may be built, installed and started on a device. Starting it on
+    /// a physical device installs a test runner there, so the app should ask first.
+    public var driverPolicy: DriverPolicy
+    public var driverConfiguration: DriverConfiguration
+    /// How often to look for Wi-Fi devices coming and going. USB changes arrive at once through
+    /// IOKit notifications; devicectl has no notification for network devices.
+    public var pollInterval: Duration
+    /// How the mirror gets its picture.
+    public var mirror: MirrorPolicy
+    /// Extra environment for every `xcrun` call, e.g. `DEVELOPER_DIR`.
+    public var environment: [String: String]
+
+    public enum DriverPolicy: Sendable, Hashable {
+        /// Never: input and the UI tree throw `.unsupported`.
+        case never
+        /// On simulators only (the default, because installing on a phone needs consent).
+        case simulatorsOnly
+        /// Start it the first time input or the UI tree is asked for.
+        case onDemand
+    }
+
+    public enum MirrorPolicy: Sendable, Hashable {
+        /// The USB screen-capture stream when it can be opened, else screenshots.
+        case automatic
+        /// Only screenshots, from the driver when it is running, else devicectl.
+        case screenshots
+    }
+
+    public init(
+        includeSimulators: Bool = false,
+        driverPolicy: DriverPolicy = .simulatorsOnly,
+        driverConfiguration: DriverConfiguration = .fromEnvironment(),
+        pollInterval: Duration = .seconds(30),
+        mirror: MirrorPolicy = .automatic,
+        environment: [String: String] = [:]
+    ) {
+        self.includeSimulators = includeSimulators
+        self.driverPolicy = driverPolicy
+        self.driverConfiguration = driverConfiguration
+        self.pollInterval = pollInterval
+        self.mirror = mirror
+        self.environment = environment
+    }
+}
+
+/// Physical iPhones and iPads, through `xcrun devicectl` and an XCUITest driver.
+public final class PhysicalDeviceBackend: DeviceBackend {
+    public let id = PhysicalMapping.backendID
+    public let displayName = "Devices"
+    public let options: PhysicalBackendOptions
+
+    let deviceCtl: DeviceCtl
+    private let broadcaster = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
+
+    private struct State {
+        var records: [DeviceID: PhysicalMapping.DeviceRecord] = [:]
+        /// Lock state per device, refreshed at most every `lockStateLifetime`.
+        var lockStates: [DeviceID: (value: LockStateResult, at: ContinuousClock.Instant)] = [:]
+        var watcher: Task<Void, Never>?
+        var monitor: USBDeviceMonitor?
+        var subscribers = 0
+        var refreshRequested = false
+    }
+
+    private let state = Mutex(State())
+    private static let lockStateLifetime = Duration.seconds(30)
+
+    public init(options: PhysicalBackendOptions = PhysicalBackendOptions()) {
+        self.options = options
+        self.deviceCtl = DeviceCtl(environment: options.environment)
+    }
+
+    deinit {
+        state.withLock { state in
+            state.watcher?.cancel()
+            state.monitor?.stop()
+        }
+        broadcaster.finish()
+    }
+
+    // MARK: Availability
+
+    public func availability() async -> BackendAvailability {
+        do {
+            let output = try await Subprocess.run(
+                Subprocess.xcrun, arguments: ["--find", "devicectl"], environment: options.environment, timeout: .seconds(20)
+            )
+            if output.succeeded { return .available }
+            return .unavailable(reason: "Xcode is not installed or not selected.", recovery: DeviceCtlErrors.xcodeMissing)
+        } catch {
+            return .unavailable(reason: "Could not run xcrun.", recovery: DeviceCtlErrors.xcodeMissing)
+        }
+    }
+
+    // MARK: Devices
+
+    public func devices() async throws -> [DeviceDescriptor] {
+        try await refreshRecords().map(\.descriptor)
+    }
+
+    func refreshRecords() async throws -> [PhysicalMapping.DeviceRecord] {
+        let list = try await deviceCtl.run(["list", "devices"], as: DeviceListResult.self, operation: "list devices", timeout: .seconds(30))
+        var records: [PhysicalMapping.DeviceRecord] = []
+        for device in list.devices {
+            guard var record = PhysicalMapping.record(for: device, includeSimulators: options.includeSimulators) else { continue }
+            // A device that is otherwise usable is unusable while locked since its restart:
+            // CoreDevice cannot reach its services until the passcode is entered once.
+            if record.descriptor.state == .booted && !record.isSimulator,
+                let lock = await lockState(for: record.descriptor.id),
+                let remapped = PhysicalMapping.record(for: device, includeSimulators: options.includeSimulators, lockState: lock)
+            {
+                record = remapped
+            }
+            records.append(record)
+        }
+        let sorted = records.sorted { $0.descriptor.name.localizedStandardCompare($1.descriptor.name) == .orderedAscending }
+        state.withLock { state in
+            state.records = Dictionary(sorted.map { ($0.descriptor.id, $0) }, uniquingKeysWith: { $1 })
+        }
+        return sorted
+    }
+
+    /// The device's lock state, cached for a while; nil when it cannot be read (simulators,
+    /// devices that are not reachable).
+    private func lockState(for id: DeviceID) async -> LockStateResult? {
+        let cached = state.withLock { state -> LockStateResult? in
+            guard let entry = state.lockStates[id], ContinuousClock.now - entry.at < Self.lockStateLifetime else { return nil }
+            return entry.value
+        }
+        if let cached { return cached }
+        guard
+            let value = try? await deviceCtl.run(
+                ["device", "info", "lockState", "--device", id.rawValue],
+                as: LockStateResult.self, operation: "read the lock state", timeout: .seconds(15)
+            )
+        else { return nil }
+        state.withLock { $0.lockStates[id] = (value, .now) }
+        return value
+    }
+
+    func record(for id: DeviceID) async throws -> PhysicalMapping.DeviceRecord {
+        if let record = state.withLock({ $0.records[id] }) { return record }
+        _ = try await refreshRecords()
+        guard let record = state.withLock({ $0.records[id] }) else {
+            throw DeviceError.deviceNotFound(id.rawValue)
+        }
+        return record
+    }
+
+    /// The current list now, then a new list whenever it changes. A USB device arriving or
+    /// leaving is noticed at once through IOKit; Wi-Fi devices and state changes are found by
+    /// listing again every `pollInterval` (30 s by default) while someone is subscribed.
+    public func deviceChanges() -> AsyncStream<[DeviceDescriptor]> {
+        let upstream = broadcaster.stream()
+        startWatching()
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let forward = Task {
+                for await devices in upstream { continuation.yield(devices) }
+                continuation.finish()
+            }
+            continuation.onTermination = { [weak self] _ in
+                forward.cancel()
+                self?.stopWatching()
+            }
+        }
+    }
+
+    private func startWatching() {
+        state.withLock { state in
+            state.subscribers += 1
+            guard state.watcher == nil else { return }
+            let monitor = USBDeviceMonitor { [weak self] in self?.requestRefresh() }
+            monitor.start()
+            state.monitor = monitor
+            state.watcher = Task { [weak self] in await self?.watch() }
+        }
+    }
+
+    private func stopWatching() {
+        state.withLock { state in
+            state.subscribers = max(0, state.subscribers - 1)
+            guard state.subscribers == 0 else { return }
+            state.watcher?.cancel()
+            state.watcher = nil
+            state.monitor?.stop()
+            state.monitor = nil
+        }
+    }
+
+    private func requestRefresh() {
+        state.withLock { $0.refreshRequested = true }
+    }
+
+    private func watch() async {
+        var last: [DeviceDescriptor]?
+        var lastList = ContinuousClock.now - options.pollInterval
+        while !Task.isCancelled {
+            let requested = state.withLock { state -> Bool in
+                defer { state.refreshRequested = false }
+                return state.refreshRequested
+            }
+            if requested || ContinuousClock.now - lastList >= options.pollInterval {
+                if requested {
+                    // A USB device takes a moment to show up in CoreDevice after it is plugged in.
+                    try? await Task.sleep(for: .seconds(2))
+                    state.withLock { $0.lockStates.removeAll() }
+                }
+                lastList = .now
+                if let devices = try? await devices(), devices != last {
+                    last = devices
+                    broadcaster.send(devices)
+                }
+            }
+            // Checks for a USB notification twice a second; devicectl runs only on a change or
+            // when the poll interval has passed.
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
+    // MARK: Sessions
+
+    public func openSession(for id: DeviceID) async throws -> any DeviceSession {
+        let record = try await record(for: id)
+        guard record.descriptor.state == .booted else {
+            throw DeviceError.notBooted("\(record.descriptor.name) (\(record.descriptor.unavailabilityReason ?? "not available"))")
+        }
+        if !record.isSimulator, let lock = await lockState(for: id), lock.unlockedSinceBoot == false {
+            throw DeviceError.operationFailed("\(record.descriptor.name) has not been unlocked since it restarted. Unlock it once, then try again.")
+        }
+        return try await PhysicalDeviceSession.open(record: record, backend: self)
+    }
+
+    // MARK: Lookups for tools
+
+    /// The hardware UDID (what `xcodebuild -destination id=` takes) of a listed device.
+    public func hardwareUDID(for id: DeviceID) async -> String? {
+        try? await record(for: id).udid
+    }
+
+    /// The listed device whose hardware UDID is `udid`.
+    public func device(withUDID udid: String) async -> DeviceDescriptor? {
+        state.withLock { state in
+            state.records.values.first { $0.udid?.caseInsensitiveCompare(udid) == .orderedSame }?.descriptor
+        }
+    }
+
+    /// "passcode set, unlocked since restart" and the like; nil when it cannot be read.
+    public func lockSummary(for id: DeviceID) async -> String? {
+        guard let lock = await lockState(for: id) else { return nil }
+        // `passcodeRequired` is true while the device is locked: it was false on an unlocked
+        // phone that has a passcode.
+        let passcode = lock.passcodeRequired.map { $0 ? "locked" : "unlocked" } ?? "lock state unknown"
+        let unlocked = lock.unlockedSinceBoot.map { $0 ? "unlocked since restart" : "not unlocked since restart" } ?? ""
+        return [passcode, unlocked].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    /// Whether a driver may run on this device under the options.
+    func allowsDriver(on record: PhysicalMapping.DeviceRecord) -> Bool {
+        guard record.udid != nil else { return false }
+        switch options.driverPolicy {
+        case .never: return false
+        case .simulatorsOnly: return record.isSimulator
+        case .onDemand: return record.isSimulator || options.driverConfiguration.developmentTeam != nil
+        }
+    }
+}

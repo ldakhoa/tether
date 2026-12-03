@@ -1,0 +1,736 @@
+import CoreGraphics
+import Foundation
+import Synchronization
+import TetherCore
+
+/// An open connection to one physical device (or, for testing, a simulator that devicectl sees).
+///
+/// - devicectl: apps, files, crash reports, orientation, appearance settings, simulated location,
+///   screenshots.
+/// - The XCUITest driver: touches, typing, hardware buttons, the UI tree, the foreground app.
+/// - AVFoundation (USB) or repeated screenshots: the mirror.
+public final class PhysicalDeviceSession: DeviceSession {
+    public let device: DeviceDescriptor
+    public let capabilities: DeviceCapabilities
+    /// The USB screen-capture stream, when it could be opened.
+    private let captureDisplay: ScreenCaptureDisplay?
+
+    let record: PhysicalMapping.DeviceRecord
+    let deviceCtl: DeviceCtl
+    /// Nil when the options do not allow a driver on this device.
+    public let driver: DriverManager?
+    let displayInfo: DisplayInfo
+    private let mirrorDescription: String
+    private let orientations: Broadcaster<DeviceOrientation>
+
+    private struct State {
+        var touches: [Int: DriverInput.Track] = [:]
+        var orientationSubscribers = 0
+        var orientationPoll: Task<Void, Never>?
+        var simulatedLocation: GeoLocation?
+        var invalidated = false
+    }
+
+    private let state = Mutex(State())
+
+    /// devicectl names the device by its CoreDevice identifier.
+    private var deviceArguments: [String] { ["--device", device.id.rawValue] }
+
+    private init(
+        record: PhysicalMapping.DeviceRecord,
+        deviceCtl: DeviceCtl,
+        driver: DriverManager?,
+        displayInfo: DisplayInfo,
+        orientation: DeviceOrientation,
+        captureDisplay: ScreenCaptureDisplay?,
+        mirrorDescription: String,
+        capabilities: DeviceCapabilities
+    ) {
+        self.record = record
+        self.device = record.descriptor
+        self.deviceCtl = deviceCtl
+        self.driver = driver
+        self.displayInfo = displayInfo
+        self.orientations = Broadcaster(delivery: .latestOnly, replaysLatest: true, initial: orientation)
+        self.captureDisplay = captureDisplay
+        self.mirrorDescription = mirrorDescription
+        self.capabilities = capabilities
+    }
+
+    static func open(record: PhysicalMapping.DeviceRecord, backend: PhysicalDeviceBackend) async throws -> PhysicalDeviceSession {
+        let deviceCtl = backend.deviceCtl
+        let id = record.descriptor.id.rawValue
+        let name = record.descriptor.name
+        let displays = try await deviceCtl.run(
+            ["device", "info", "displays", "--device", id], as: DisplaysResult.self,
+            operation: "read the display", deviceName: name, timeout: .seconds(30)
+        )
+        let info = PhysicalMapping.displayInfo(displays) ?? DisplayInfo(pixelSize: CGSize(width: 1179, height: 2556), scale: 3)
+        let orientation = PhysicalMapping.orientation(displays.orientation?.currentDeviceNonFlatOrientation) ?? .portrait
+
+        let driver: DriverManager? =
+            backend.allowsDriver(on: record)
+            ? record.udid.map {
+                DriverManager(destination: DriverDestination(udid: $0, isSimulator: record.isSimulator), configuration: backend.options.driverConfiguration)
+            }
+            : nil
+
+        var capabilities = PhysicalMapping.capabilities(features: record.features)
+        if driver != nil {
+            capabilities.formUnion([.touch, .keyboard, .hardwareButtons, .uiTree, .multiTouch, .systemActions])
+        }
+
+        // The live stream needs USB and camera access; anything else falls back to screenshots.
+        var capture: ScreenCaptureDisplay?
+        var mirror = "Screenshots"
+        if backend.options.mirror == .automatic, !record.isSimulator, record.descriptor.connection == .usb, let udid = record.udid {
+            capture = try? ScreenCaptureDisplay(udid: udid, fallbackInfo: info)
+            if capture != nil { mirror = "Screen capture · USB" }
+        }
+
+        let session = PhysicalDeviceSession(
+            record: record,
+            deviceCtl: deviceCtl,
+            driver: driver,
+            displayInfo: info,
+            orientation: orientation,
+            captureDisplay: capture,
+            mirrorDescription: mirror,
+            capabilities: capabilities
+        )
+        if capture == nil, capabilities.contains(.display) {
+            let polling = PollingDisplay(info: info, interval: .milliseconds(250)) { [weak session] in
+                guard let session else { throw CancellationError() }
+                return try await session.screenshotImage()
+            }
+            session.pollingDisplay.withLock { $0 = polling }
+        }
+        return session
+    }
+
+    // The polling display needs the session to exist first, so it is set after `init`.
+    private let pollingDisplay = Mutex<PollingDisplay?>(nil)
+
+    /// The live stream on USB, else a display built from screenshots.
+    public var display: (any DeviceDisplay)? {
+        if let captureDisplay { return captureDisplay }
+        return pollingDisplay.withLock { $0 }
+    }
+
+    // MARK: Screenshots
+
+    public func screenshot() async throws -> Screenshot {
+        Screenshot(image: try await screenshotImage(), scale: displayInfo.scale)
+    }
+
+    /// From the driver when it is already running (about 0.1 s on a simulator), else devicectl
+    /// (3–12 s over Wi-Fi). Both are lossless and at native resolution.
+    func screenshotImage() async throws -> CGImage {
+        if let client = await driver?.runningClient,
+            let data = try? await client.screenshot(DriverWire.Screenshot(format: "png", quality: 1, scale: 1))
+        {
+            return try SurfaceRenderer.image(from: data)
+        }
+        return try await deviceCtlScreenshot()
+    }
+
+    func deviceCtlScreenshot() async throws -> CGImage {
+        let file = Self.temporaryFile("screenshot", extension: "png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await deviceCtl.check(
+            ["device", "capture", "screenshot"] + deviceArguments + ["--destination", file.path],
+            operation: "take a screenshot", deviceName: device.name, timeout: .seconds(60)
+        )
+        return try SurfaceRenderer.image(from: try Data(contentsOf: file))
+    }
+
+    // MARK: Orientation
+
+    public var orientation: DeviceOrientation { orientations.latest ?? .portrait }
+
+    public func setOrientation(_ orientation: DeviceOrientation) async throws {
+        if record.features.contains("com.apple.coredevice.feature.remote.devicecontrol.orientation") {
+            try await deviceCtl.check(
+                ["device", "orientation", "set"] + deviceArguments + [PhysicalMapping.devicectlName(orientation)],
+                operation: "rotate the device", deviceName: device.name
+            )
+        } else if let driver {
+            let name = PhysicalMapping.devicectlName(orientation)
+            let _: DriverWire.Orientation = try await driver.withClient { try await $0.call(.orientation, DriverWire.Orientation(orientation: name)) }
+        } else {
+            throw DeviceError.unsupported("rotation")
+        }
+        orientations.send(orientation)
+    }
+
+    /// Polls `devicectl device orientation get` every two seconds while someone listens:
+    /// `info displays --stream` writes nothing until it is cancelled, so it cannot be followed.
+    public func orientationUpdates() -> AsyncStream<DeviceOrientation> {
+        let upstream = orientations.stream()
+        state.withLock { state in
+            state.orientationSubscribers += 1
+            guard state.orientationPoll == nil else { return }
+            state.orientationPoll = Task { [weak self] in await self?.pollOrientation() }
+        }
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let forward = Task {
+                for await value in upstream { continuation.yield(value) }
+                continuation.finish()
+            }
+            continuation.onTermination = { [weak self] _ in
+                forward.cancel()
+                self?.state.withLock { state in
+                    state.orientationSubscribers = max(0, state.orientationSubscribers - 1)
+                    if state.orientationSubscribers == 0 {
+                        state.orientationPoll?.cancel()
+                        state.orientationPoll = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private func pollOrientation() async {
+        while !Task.isCancelled {
+            if let value = try? await currentOrientation(), value != orientations.latest {
+                orientations.send(value)
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    func currentOrientation() async throws -> DeviceOrientation? {
+        let result = try await deviceCtl.run(
+            ["device", "orientation", "get"] + deviceArguments, as: OrientationResult.self,
+            operation: "read the orientation", deviceName: device.name, timeout: .seconds(15)
+        )
+        return PhysicalMapping.orientation(from: result)
+    }
+
+    // MARK: Touch
+
+    private func requireDriver(_ operation: String) throws -> DriverManager {
+        guard let driver else {
+            throw DeviceError.unsupported(
+                record.isSimulator
+                    ? operation
+                    : "\(operation) (it needs the Tether input driver installed on the device; set \(DriverConfiguration.teamVariable) and allow the driver)"
+            )
+        }
+        return driver
+    }
+
+    public func sendTouch(_ phase: TouchPhase, at point: CGPoint) async throws {
+        try await sendTouches([TouchPoint(finger: 0, phase: phase, location: point)])
+    }
+
+    /// Collects the touches and replays them as one XCUITest gesture when every finger has
+    /// lifted. A gesture therefore plays out on the device after it ends here.
+    public func sendTouches(_ touches: [TouchPoint]) async throws {
+        let driver = try requireDriver("touch input")
+        let now = ContinuousClock.now
+        let finished = state.withLock { state -> [Int: DriverInput.Track]? in
+            for touch in touches {
+                if touch.phase == .began { state.touches[touch.finger] = DriverInput.Track() }
+                var track = state.touches[touch.finger] ?? DriverInput.Track()
+                track.points.append(touch.location)
+                track.times.append(now)
+                if touch.phase == .ended { track.ended = true }
+                if touch.phase == .cancelled { track.cancelled = true }
+                state.touches[touch.finger] = track
+            }
+            guard !state.touches.isEmpty, state.touches.values.allSatisfy({ $0.ended || $0.cancelled }) else { return nil }
+            defer { state.touches.removeAll() }
+            return state.touches
+        }
+        guard let finished, let gesture = DriverInput.gesture(for: finished) else { return }
+        try await perform(gesture, with: driver)
+    }
+
+    private func perform(_ gesture: DriverInput.Gesture, with driver: DriverManager) async throws {
+        try await driver.withClient { client in
+            switch gesture {
+            case .tap(let point):
+                try await client.perform(.tap, DriverWire.Tap(point: DriverInput.wire(point), count: 1))
+            case .press(let point, let seconds):
+                try await client.perform(.press, DriverWire.Press(point: DriverInput.wire(point), seconds: seconds))
+            case .drag(let drag):
+                try await client.perform(.drag, drag)
+            case .pinch(let pinch):
+                try await client.perform(.pinch, pinch)
+            }
+        }
+    }
+
+    public func tap(at point: CGPoint) async throws {
+        try await perform(.tap(point), with: try requireDriver("touch input"))
+    }
+
+    public func longPress(at point: CGPoint, duration: Duration) async throws {
+        try await perform(.press(point, seconds: DriverInput.seconds(of: duration)), with: try requireDriver("touch input"))
+    }
+
+    public func swipe(from start: CGPoint, to end: CGPoint, duration: Duration) async throws {
+        let seconds = max(0.05, DriverInput.seconds(of: duration))
+        let drag = DriverWire.Drag(
+            points: [DriverInput.wire(start), DriverInput.wire(end)],
+            pressSeconds: 0,
+            velocity: max(1, hypot(end.x - start.x, end.y - start.y) / seconds),
+            holdSeconds: 0
+        )
+        try await perform(.drag(drag), with: try requireDriver("touch input"))
+    }
+
+    // MARK: Keyboard and buttons
+
+    public func sendKey(_ key: HIDKey, phase: KeyPhase) async throws {
+        // XCUITest presses whole keystrokes; there is no separate key-down and key-up.
+        guard phase == .down else { return }
+        try await press(Keystroke(key: key))
+    }
+
+    public func press(_ keystroke: Keystroke) async throws {
+        let driver = try requireDriver("keyboard input")
+        guard let name = DriverInput.keyName(keystroke.key) else {
+            throw DeviceError.unsupported("the key with HID usage \(keystroke.key.rawValue)")
+        }
+        let request = DriverWire.Key(key: name, modifiers: DriverInput.modifierNames(keystroke.modifiers), bundleID: nil)
+        try await driver.withClient { try await $0.perform(.key, request) }
+    }
+
+    /// XCUITest types any text the focused field accepts, not only the US layout.
+    public func typeText(_ text: String) async throws {
+        let driver = try requireDriver("typing")
+        try await driver.withClient { try await $0.perform(.typeText, DriverWire.TypeText(text: text, bundleID: nil)) }
+    }
+
+    public func pressButton(_ button: HardwareButton) async throws {
+        let driver = try requireDriver("the \(button.rawValue) button")
+        switch button {
+        case .home, .volumeUp, .volumeDown:
+            try await driver.withClient { try await $0.perform(.button, DriverWire.Button(button: button.rawValue)) }
+        case .siri:
+            // XCUITest can start Siri only with a spoken request; an empty one just opens it.
+            try await driver.withClient { try await $0.perform(.siri, DriverWire.Siri(text: "")) }
+        case .appSwitcher:
+            // The edge gesture: a slow swipe up from the bottom edge that stops mid-screen.
+            let size = displayInfo.pointSize
+            let drag = DriverWire.Drag(
+                points: [DriverWire.Point(x: size.width / 2, y: size.height - 2), DriverWire.Point(x: size.width / 2, y: size.height * 0.55)],
+                pressSeconds: 0, velocity: 600, holdSeconds: 0.8
+            )
+            try await perform(.drag(drag), with: driver)
+        case .lock:
+            throw DeviceError.unsupported("the lock button (XCUITest has no public way to press it)")
+        }
+    }
+
+    // MARK: UI tree
+
+    public func uiTree() async throws -> UIElement {
+        let driver = try requireDriver("reading the UI tree")
+        let candidates = await foregroundCandidates()
+        let result: DriverWire.TreeResult = try await driver.withClient {
+            try await $0.call(.tree, DriverWire.Tree(bundleID: nil, candidates: candidates))
+        }
+        return DriverInput.element(from: result.root)
+    }
+
+    // MARK: Apps
+
+    public func installedApps() async throws -> [AppInfo] {
+        try await installedAppsFromDeviceCtl(includeAll: true)
+    }
+
+    func installedAppsFromDeviceCtl(includeAll: Bool) async throws -> [AppInfo] {
+        let apps = try await deviceCtl.run(
+            ["device", "info", "apps"] + deviceArguments + (includeAll ? ["--include-all-apps"] : []),
+            as: AppsResult.self, operation: "list apps", deviceName: device.name
+        )
+        let processes = try? await deviceCtl.run(
+            ["device", "info", "processes"] + deviceArguments, as: ProcessesResult.self,
+            operation: "list processes", deviceName: device.name
+        )
+        let running = processes.map { PhysicalMapping.runningApps($0, apps: apps.apps) } ?? [:]
+        return apps.apps
+            .filter { $0.hidden != true }
+            .map { PhysicalMapping.appInfo($0, runningPIDs: running) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Apps that may be in front, for the driver to check: XCUITest cannot list running apps.
+    /// The running ones when devicectl says which (devices); every app otherwise (simulators,
+    /// whose process list has no executable paths).
+    public func foregroundCandidates() async -> [String] {
+        Self.foregroundCandidates((try? await installedAppsFromDeviceCtl(includeAll: true)) ?? [])
+    }
+
+    static func foregroundCandidates(_ apps: [AppInfo]) -> [String] {
+        let running = apps.filter { $0.processID != nil }
+        return (running.isEmpty ? apps : running).map(\.bundleID).filter { $0 != "com.apple.springboard" }
+    }
+
+    /// The driver names the foreground app; devicectl has no way to.
+    public func foregroundApp() async throws -> AppInfo? {
+        let driver = try requireDriver("reading the foreground app")
+        let apps = try await installedAppsFromDeviceCtl(includeAll: true)
+        let candidates = Self.foregroundCandidates(apps)
+        let result: DriverWire.ForegroundResult = try await driver.withClient {
+            try await $0.call(.foreground, DriverWire.Foreground(candidates: candidates))
+        }
+        guard let bundleID = result.bundleID else { return nil }
+        return apps.first { $0.bundleID == bundleID } ?? AppInfo(bundleID: bundleID, name: bundleID, isSystemApp: true)
+    }
+
+    @discardableResult
+    public func launchApp(bundleID: String, options: AppLaunchOptions) async throws -> Int32? {
+        var arguments = ["device", "process", "launch"] + deviceArguments
+        if options.terminateRunning { arguments.append("--terminate-existing") }
+        if !options.environment.isEmpty {
+            let data = try JSONEncoder().encode(options.environment)
+            arguments += ["--environment-variables", String(decoding: data, as: UTF8.self)]
+        }
+        arguments.append(bundleID)
+        if !options.arguments.isEmpty {
+            arguments.append("--")
+            arguments += options.arguments
+        }
+        let result = try await deviceCtl.run(arguments, as: LaunchResult.self, operation: "launch \(bundleID)", deviceName: device.name)
+        return result.process?.processIdentifier
+    }
+
+    public func terminateApp(bundleID: String) async throws {
+        let apps = try await installedAppsFromDeviceCtl(includeAll: true)
+        guard let app = apps.first(where: { $0.bundleID == bundleID }) else {
+            throw DeviceError.operationFailed("\(bundleID) is not installed on \(device.name).")
+        }
+        guard let pid = app.processID else { return }  // Not running: nothing to do.
+        try await deviceCtl.check(
+            ["device", "process", "terminate"] + deviceArguments + ["--pid", String(pid)],
+            operation: "quit \(bundleID)", deviceName: device.name
+        )
+    }
+
+    public func installApp(at url: URL) async throws {
+        guard ["app", "ipa"].contains(url.pathExtension.lowercased()) else {
+            throw DeviceError.operationFailed("Only .app bundles and .ipa files can be installed on \(device.name).")
+        }
+        try await deviceCtl.check(
+            ["device", "install", "app"] + deviceArguments + [url.path],
+            operation: "install \(url.lastPathComponent)", deviceName: device.name, timeout: .seconds(600)
+        )
+    }
+
+    public func uninstallApp(bundleID: String) async throws {
+        try await deviceCtl.check(
+            ["device", "uninstall", "app"] + deviceArguments + [bundleID],
+            operation: "remove \(bundleID)", deviceName: device.name, timeout: .seconds(120)
+        )
+    }
+
+    public func openURL(_ url: URL) async throws {
+        try await deviceCtl.check(
+            ["device", "process", "openURL"] + deviceArguments + [url.absoluteString],
+            operation: "open \(url.absoluteString)", deviceName: device.name
+        )
+    }
+
+    /// Copies the app's data container with `devicectl device copy from` into an `.xcappdata`
+    /// package: `AppData/` plus an `AppDataInfo.plist`, the layout Xcode writes.
+    public func downloadAppData(bundleID: String, to directory: URL) async throws -> URL {
+        let stamp = Self.stampFormatter.string(from: Date())
+        let package = directory.appending(path: "\(bundleID) \(stamp).xcappdata", directoryHint: .isDirectory)
+        let appData = package.appending(path: "AppData", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: appData, withIntermediateDirectories: true)
+        do {
+            try await deviceCtl.check(
+                ["device", "copy", "from"] + deviceArguments + [
+                    "--domain-type", "appDataContainer", "--domain-identifier", bundleID,
+                    "--source", "/", "--destination", appData.path,
+                ],
+                operation: "copy the data of \(bundleID)", deviceName: device.name, timeout: .seconds(900)
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: package)
+            throw error
+        }
+        let info: [String: Any] = [
+            "DeviceIdentifier": device.id.rawValue,
+            "DeviceName": device.name,
+            "Product": device.modelName,
+            "ProductVersion": device.osVersion,
+            "AppIdentifier": bundleID,
+            "DateCreated": Date(),
+        ]
+        let plist = try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+        try plist.write(to: package.appending(path: "AppDataInfo.plist"))
+        return package
+    }
+
+    /// Replaces the app's data container with the `AppData` folder of an `.xcappdata` package
+    /// through `devicectl device copy to`, quitting the app first. Only development apps allow it.
+    public func replaceAppData(bundleID: String, with package: URL) async throws {
+        let appData = package.appending(path: "AppData", directoryHint: .isDirectory)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: appData.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw DeviceError.operationFailed("\(package.lastPathComponent) has no AppData folder; choose an .xcappdata package.")
+        }
+        try await terminateApp(bundleID: bundleID)
+        let items = try FileManager.default.contentsOfDirectory(at: appData, includingPropertiesForKeys: nil)
+        guard !items.isEmpty else {
+            throw DeviceError.operationFailed("\(package.lastPathComponent) has an empty AppData folder.")
+        }
+        try await deviceCtl.check(
+            ["device", "copy", "to"] + deviceArguments
+                + ["--domain-type", "appDataContainer", "--domain-identifier", bundleID]
+                + items.flatMap { ["--source", $0.path] }
+                + ["--destination", "/", "--remove-existing-content", "true"],
+            operation: "replace the data of \(bundleID)", deviceName: device.name, timeout: .seconds(900)
+        )
+    }
+
+    /// The icon devicectl renders for the app, as PNG.
+    /// A 180 px PNG (60 pt at 3x). devicectl ignores `--width/--height` given in pixels and
+    /// returns the 1024 px icon (about 1 MB) unless they are points with a `--scale`.
+    public func appIcon(bundleID: String) async throws -> Data? {
+        let file = Self.temporaryFile("icon", extension: "png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        do {
+            try await deviceCtl.check(
+                ["device", "info", "appIcon"] + deviceArguments
+                    + ["--app-bundle-id", bundleID, "--width", "60", "--height", "60", "--scale", "3", "--destination", file.path],
+                operation: "read the icon of \(bundleID)", deviceName: device.name
+            )
+        } catch DeviceError.unsupported {
+            return nil
+        }
+        return try? Data(contentsOf: file)
+    }
+
+    // MARK: Diagnostics
+
+    public func diagnosticReports() async throws -> [DiagnosticReport] {
+        let files = try await deviceCtl.run(
+            ["device", "info", "files"] + deviceArguments + ["--domain-type", "systemCrashLogs"],
+            as: FilesResult.self, operation: "list crash reports", deviceName: device.name, timeout: .seconds(120)
+        )
+        return PhysicalMapping.diagnosticReports(files)
+    }
+
+    public func readDiagnosticReport(_ id: DiagnosticReport.ID) async throws -> Data {
+        let file = Self.temporaryFile("report", extension: (id as NSString).pathExtension)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await deviceCtl.check(
+            ["device", "copy", "from"] + deviceArguments + ["--domain-type", "systemCrashLogs", "--source", id, "--destination", file.path],
+            operation: "read the crash report", deviceName: device.name, timeout: .seconds(120)
+        )
+        return try Data(contentsOf: file)
+    }
+
+    /// Log lines through `log collect --device-udid` and `log show --style ndjson`. Implemented
+    /// but not verified on a phone (it reads the whole system log, which holds personal data),
+    /// so `.logs` stays out of `capabilities`.
+    public func recentLogs(matching filter: LogFilter, last interval: Duration, limit: Int) async throws -> [LogEntry] {
+        guard !record.isSimulator, let udid = record.udid else {
+            throw DeviceError.unsupported("device logs")
+        }
+        let archive = Self.temporaryFile("logs", extension: "logarchive")
+        defer { try? FileManager.default.removeItem(at: archive) }
+        let seconds = max(1, Int(DriverInput.seconds(of: interval).rounded(.up)))
+        let collect = try await Subprocess.run(
+            URL(filePath: "/usr/bin/log"),
+            arguments: ["collect", "--device-udid", udid, "--last", "\(seconds)s", "--output", archive.path],
+            timeout: .seconds(300)
+        )
+        guard collect.succeeded else {
+            throw DeviceError.operationFailed("Could not collect the log from \(device.name): \(collect.failureMessage)")
+        }
+        let show = try await Subprocess.run(
+            URL(filePath: "/usr/bin/log"),
+            arguments: ["show", "--style", "ndjson", "--info", "--debug", archive.path],
+            timeout: .seconds(300)
+        )
+        guard show.succeeded else {
+            throw DeviceError.operationFailed("Could not read the collected log: \(show.failureMessage)")
+        }
+        let entries = LogParsing.entries(fromNDJSON: show.standardOutput).filter(filter.matches)
+        return Array(entries.suffix(max(0, limit)))
+    }
+
+    public func diagnostics() async -> SessionDiagnostics {
+        var input = "Not available"
+        if let driver {
+            switch await driver.status {
+            case .running: input = "Ready · XCUITest driver"
+            case .building: input = "Building the input driver"
+            case .starting: input = "Starting the input driver"
+            case .stopped: input = "The input driver starts on first use"
+            case .failed(let reason): input = "Input driver failed: \(reason)"
+            }
+        }
+        return SessionDiagnostics(
+            engine: record.isSimulator ? "devicectl (simulator)" : "devicectl · \(device.connection == .usb ? "USB" : "Wi-Fi")",
+            mirror: mirrorDescription,
+            quality: "Native resolution · \(displayInfo.colorSpaceName == (CGColorSpace.displayP3 as String) ? "Display P3" : "sRGB")",
+            input: input
+        )
+    }
+
+    // MARK: Settings
+
+    public func settings() async throws -> DeviceSettingsState {
+        let appearance = try await deviceCtl.run(
+            ["device", "info", "appearance"] + deviceArguments, as: AppearanceResult.self,
+            operation: "read the settings", deviceName: device.name
+        )
+        var result = PhysicalMapping.settings(from: appearance)
+        result.simulatedLocation = state.withLock { $0.simulatedLocation }
+        return result
+    }
+
+    public func apply(_ setting: DeviceSetting) async throws {
+        let arguments = PhysicalMapping.appearanceArguments(setting)
+        guard !arguments.isEmpty else {
+            throw DeviceError.unsupported("changing this setting on a physical device")
+        }
+        try await deviceCtl.check(
+            ["device", "settings", "appearance"] + deviceArguments + arguments,
+            operation: "change the setting", deviceName: device.name
+        )
+    }
+
+    public func setSimulatedLocation(_ location: GeoLocation?) async throws {
+        if let location {
+            guard location.isValid else { throw DeviceError.operationFailed("\(location.latitude), \(location.longitude) is not a place on Earth.") }
+            try await deviceCtl.check(
+                ["device", "simulate", "location", "coordinate"] + deviceArguments
+                    + ["--latitude=\(location.latitude)", "--longitude=\(location.longitude)"],
+                operation: "set the location", deviceName: device.name
+            )
+        } else {
+            try await deviceCtl.check(
+                ["device", "simulate", "location", "clear"] + deviceArguments,
+                operation: "clear the simulated location", deviceName: device.name
+            )
+        }
+        state.withLock { $0.simulatedLocation = location }
+    }
+
+    /// Writes the route as the JSON file `simulate location route --route-file` takes.
+    public func playRoute(_ route: [GeoLocation], speed: Double) async throws {
+        guard route.count >= 2 else { throw DeviceError.operationFailed("A route needs at least two points.") }
+        guard speed > 0 else { throw DeviceError.operationFailed("The speed must be above zero.") }
+        let file = Self.temporaryFile("route", extension: "json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try LocationRoute(waypoints: route, speed: speed).encoded().write(to: file)
+        try await deviceCtl.check(
+            ["device", "simulate", "location", "route"] + deviceArguments + ["--route-file", file.path],
+            operation: "play the route", deviceName: device.name
+        )
+        state.withLock { $0.simulatedLocation = route.first }
+    }
+
+    // MARK: Lifetime
+
+    public func invalidate() async {
+        let poll = state.withLock { state -> Task<Void, Never>? in
+            state.invalidated = true
+            defer { state.orientationPoll = nil }
+            return state.orientationPoll
+        }
+        poll?.cancel()
+        orientations.finish()
+        await driver?.stop()
+    }
+
+    // MARK: Helpers
+
+    static func temporaryFile(_ prefix: String, extension pathExtension: String) -> URL {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "tether-physical", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let name = pathExtension.isEmpty ? "\(prefix)-\(UUID().uuidString)" : "\(prefix)-\(UUID().uuidString).\(pathExtension)"
+        return directory.appending(path: name)
+    }
+
+    private static let stampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        return formatter
+    }()
+}
+
+/// The JSON `devicectl device simulate location route --route-file` reads.
+struct LocationRoute: Encodable, Hashable {
+    struct Waypoint: Encodable, Hashable {
+        var latitude: Double
+        var longitude: Double
+    }
+
+    var mode = "interval"
+    var interval = 1.0
+    var speed: Double
+    var waypoints: [Waypoint]
+
+    init(waypoints: [GeoLocation], speed: Double) {
+        self.speed = speed
+        self.waypoints = waypoints.map { Waypoint(latitude: $0.latitude, longitude: $0.longitude) }
+    }
+
+    func encoded() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(self)
+    }
+}
+
+/// Reads `log show --style ndjson` output.
+enum LogParsing {
+    private struct Line: Decodable {
+        var timestamp: String?
+        var messageType: String?
+        var eventMessage: String?
+        var processImagePath: String?
+        var processID: Int32?
+        var subsystem: String?
+        var category: String?
+    }
+
+    static func entries(fromNDJSON data: Data) -> [LogEntry] {
+        let decoder = JSONDecoder()
+        var entries: [LogEntry] = []
+        for line in data.split(separator: UInt8(ascii: "\n")) where line.first == UInt8(ascii: "{") {
+            guard let parsed = try? decoder.decode(Line.self, from: Data(line)), let message = parsed.eventMessage else { continue }
+            entries.append(
+                LogEntry(
+                    date: parsed.timestamp.flatMap(date(from:)) ?? .distantPast,
+                    level: level(parsed.messageType),
+                    process: parsed.processImagePath.map { ($0 as NSString).lastPathComponent } ?? "",
+                    processID: parsed.processID,
+                    subsystem: parsed.subsystem.flatMap { $0.isEmpty ? nil : $0 },
+                    category: parsed.category.flatMap { $0.isEmpty ? nil : $0 },
+                    message: message
+                )
+            )
+        }
+        return entries
+    }
+
+    static func level(_ messageType: String?) -> LogLevel {
+        switch messageType?.lowercased() {
+        case "debug": .debug
+        case "info": .info
+        case "error": .error
+        case "fault": .fault
+        default: .notice
+        }
+    }
+
+    /// `log show` timestamps look like "2026-12-03 20:55:44.531234-0800".
+    static func date(from text: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSSSSSZ"
+        return formatter.date(from: text)
+    }
+}
