@@ -1,0 +1,185 @@
+import Foundation
+import Testing
+import TetherCore
+import TetherCoreTesting
+import TetherInspector
+import TetherInspectorTesting
+
+@MainActor
+@Suite struct BuildModelTests {
+    let session = makeFakeSession()
+    let service = FakeBuildService(stepDelay: .milliseconds(10), linesPerStep: 2)
+    let store = InMemoryBuildSettingsStore()
+    let project = URL(filePath: "/Projects/NotesDemo/NotesDemo.xcodeproj")
+
+    private func makeModel() -> BuildModel {
+        BuildModel(session: session, service: service, store: store)
+    }
+
+    @Test func cannotBuildWithoutAProject() async {
+        let model = makeModel()
+        #expect(!model.canBuild)
+        await model.buildAndRun()
+        #expect(model.phase == .idle)
+        #expect(service.requests.isEmpty)
+    }
+
+    @Test func choosingAProjectLoadsItsSchemes() async {
+        let model = makeModel()
+        await model.chooseProject(project)
+        #expect(model.projectURL == project)
+        #expect(model.schemes == ["NotesDemo", "NotesDemoWidgets"])
+        #expect(model.scheme == nil)
+        #expect(model.canBuild)
+    }
+
+    @Test func rejectsFilesThatAreNotProjects() async {
+        let model = makeModel()
+        await model.chooseProject(URL(filePath: "/Projects/Package.swift"))
+        #expect(model.projectURL == nil)
+        #expect(model.schemesError != nil)
+    }
+
+    @Test func findsTheProjectInAFolder() async throws {
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manager = FileManager.default
+        try manager.createDirectory(at: folder.appending(path: "App.xcodeproj"), withIntermediateDirectories: true)
+        #expect(BuildModel.project(at: folder)?.lastPathComponent == "App.xcodeproj")
+        try manager.createDirectory(at: folder.appending(path: "App.xcworkspace"), withIntermediateDirectories: true)
+        let model = makeModel()
+        await model.chooseProject(folder)
+        #expect(model.projectURL?.lastPathComponent == "App.xcworkspace")
+        #expect(model.schemesError == nil)
+
+        let empty = try makeTemporaryFolder()
+        defer { try? manager.removeItem(at: empty) }
+        await model.chooseProject(empty)
+        #expect(model.projectURL?.lastPathComponent == "App.xcworkspace")
+        #expect(model.schemesError != nil)
+    }
+
+    @Test func showsWhenSchemesCannotBeRead() async {
+        service.failSchemes(with: "xcodebuild isn’t installed.")
+        let model = makeModel()
+        await model.chooseProject(project)
+        #expect(model.schemes.isEmpty)
+        #expect(model.schemesError == "xcodebuild isn’t installed.")
+    }
+
+    @Test func succeedsAndReportsEveryStep() async {
+        let model = makeModel()
+        await model.chooseProject(project)
+        model.scheme = "NotesDemoWidgets"
+        model.configuration = .release
+        await model.buildAndRun()
+        guard case .succeeded(let result) = model.phase else {
+            Issue.record("Expected success, got \(model.phase)")
+            return
+        }
+        #expect(result.scheme == "NotesDemoWidgets")
+        #expect(model.completedSteps == Set(BuildStep.allCases))
+        #expect(model.log.count == BuildStep.allCases.count * 2)
+        #expect(model.lastLogLine?.hasPrefix("Launching") == true)
+        #expect(model.elapsed != nil)
+        #expect(service.requests == [BuildRequest(projectURL: project, scheme: "NotesDemoWidgets", configuration: "Release")])
+    }
+
+    @Test func automaticSchemeSendsNoScheme() async {
+        let model = makeModel()
+        await model.chooseProject(project)
+        await model.buildAndRun()
+        #expect(service.requests.first?.scheme == nil)
+        #expect(service.requests.first?.configuration == "Debug")
+    }
+
+    @Test func showsTheFailureAndItsDetails() async {
+        service.fail(with: FakeBuildService.sampleFailure)
+        let model = makeModel()
+        await model.chooseProject(project)
+        await model.buildAndRun()
+        #expect(model.phase == .failed(FakeBuildService.sampleFailure))
+        #expect(model.currentStep == .building)
+        #expect(model.completedSteps == [.openingProject])
+        #expect(model.fullLog.contains("cannot find 'loadCache' in scope"))
+        #expect(model.canBuild)
+    }
+
+    @Test func otherErrorsBecomeAFailureAtTheCurrentStep() async {
+        let model = BuildModel(session: session, service: ThrowingBuildService(), store: store)
+        await model.chooseProject(project)
+        await model.buildAndRun()
+        #expect(model.phase == .failed(BuildFailure(step: .installing, message: "No space left.")))
+    }
+
+    @Test func stopCancelsTheRun() async {
+        service.hold(at: .building)
+        let model = makeModel()
+        await model.chooseProject(project)
+        model.start()
+        await waitUntil { model.currentStep == .building }
+        #expect(model.isRunning)
+        #expect(model.completedSteps == [.openingProject])
+        model.stop()
+        await waitUntil { model.phase == .cancelled }
+        #expect(!model.isRunning)
+        #expect(model.currentStep == .building)
+    }
+
+    @Test func remembersProjectSchemeAndConfigurationPerDevice() async {
+        let model = makeModel()
+        await model.chooseProject(project)
+        model.scheme = "NotesDemo"
+        model.configuration = .release
+        #expect(store.settings(for: session.device.id) == RememberedBuildSettings(
+            projectURL: project, scheme: "NotesDemo", configuration: .release
+        ))
+
+        let restored = makeModel()
+        #expect(restored.projectURL == project)
+        #expect(restored.scheme == "NotesDemo")
+        #expect(restored.configuration == .release)
+
+        let otherDevice = FakeSession(device: FakeBackend.sampleDevices()[1])
+        let other = BuildModel(session: otherDevice, service: service, store: store)
+        #expect(other.projectURL == nil)
+        #expect(other.configuration == .debug)
+    }
+
+    @Test func aRememberedSchemeTheProjectLostGoesBackToAutomatic() async {
+        store.save(RememberedBuildSettings(projectURL: project, scheme: "Removed", configuration: .debug), for: session.device.id)
+        let model = makeModel()
+        #expect(model.scheme == "Removed")
+        await model.loadSchemes()
+        #expect(model.scheme == nil)
+        #expect(store.settings(for: session.device.id)?.scheme == nil)
+    }
+
+    @Test func userDefaultsStoreRoundTrips() throws {
+        let suite = "TetherInspectorTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = UserDefaultsBuildSettingsStore(defaults: defaults)
+        let settings = RememberedBuildSettings(projectURL: project, scheme: "NotesDemo", configuration: .release)
+        #expect(store.settings(for: "A") == nil)
+        store.save(settings, for: "A")
+        #expect(UserDefaultsBuildSettingsStore(defaults: defaults).settings(for: "A") == settings)
+        #expect(store.settings(for: "B") == nil)
+    }
+}
+
+/// Reaches Installing, then throws an error that isn't a `BuildFailure`.
+private final class ThrowingBuildService: BuildService {
+    func schemes(for projectURL: URL) async throws -> [String] { [] }
+
+    func buildAndRun(
+        _ request: BuildRequest,
+        on session: any DeviceSession,
+        events: @escaping @Sendable (BuildEvent) -> Void
+    ) async throws -> BuildResult {
+        events(.step(.openingProject))
+        events(.step(.building))
+        events(.step(.installing))
+        throw DeviceError.operationFailed("No space left.")
+    }
+}
