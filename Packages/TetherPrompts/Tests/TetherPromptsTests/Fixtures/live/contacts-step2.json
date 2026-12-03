@@ -1,0 +1,210 @@
+{
+ "children": [
+  {
+   "children": [],
+   "frame": [
+    [
+     55.33333333333333,
+     22.333333333333314
+    ],
+    [
+     37.33333333333333,
+     20.33333333333333
+    ]
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "isEnabled": true,
+   "label": "6:20\u202fAM",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     288.3333333333333,
+     26.333333333333314
+    ],
+    [
+     19.333333333333314,
+     12.333333333333336
+    ]
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "isEnabled": true,
+   "label": "Cellular",
+   "role": "GenericElement",
+   "traits": [],
+   "value": "No signal"
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     315,
+     26.333333333333314
+    ],
+    [
+     17,
+     12.333333333333336
+    ]
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "identifier": "3 of 3 Wi-Fi bars",
+   "isEnabled": true,
+   "role": "GenericElement",
+   "traits": [],
+   "value": "SSID, 3 of 3 Wi-Fi bars"
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     339.3333333333333,
+     26
+    ],
+    [
+     27.333333333333314,
+     13
+    ]
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "isEnabled": true,
+   "label": "100% battery power",
+   "role": "GenericElement",
+   "traits": [],
+   "value": "Not charging"
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     138.33333333333334,
+     13.999999999999996
+    ],
+    [
+     125.33333333333334,
+     36.66666666666666
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Dynamic Island, Empty",
+   "role": "GenericElement",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     44,
+     142.6666717529297
+    ],
+    [
+     314,
+     177.00001525878906
+    ]
+   ],
+   "isEnabled": true,
+   "role": "Group",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     40.5,
+     422.3333333333333
+    ],
+    [
+     321,
+     31.333333333333314
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Contact information includes names, emails, photos, phone numbers, addresses, and more.",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     42,
+     501.6666666666667
+    ],
+    [
+     205.66666666666666,
+     58.333333333333314
+    ]
+   ],
+   "isEnabled": true,
+   "label": "How do you want to share contacts?",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     42,
+     562
+    ],
+    [
+     318,
+     148.33333333333326
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Selecting contacts lets you pick the ones you want to add right now. You can always add more later. Allowing full access will add all of your contacts.",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     35,
+     711.6666666666666
+    ],
+    [
+     332,
+     51
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Select Contacts",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     35,
+     778.6666666666666
+    ],
+    [
+     332,
+     51
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Share All 6 Contacts",
+   "role": "Button",
+   "traits": []
+  }
+ ],
+ "frame": [
+  [
+   0,
+   0
+  ],
+  [
+   402,
+   874
+  ]
+ ],
+ "isEnabled": true,
+ "role": "Application",
+ "traits": []
+}

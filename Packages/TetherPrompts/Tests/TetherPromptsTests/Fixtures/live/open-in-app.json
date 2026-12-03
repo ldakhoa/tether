@@ -1,0 +1,85 @@
+{
+ "children": [
+  {
+   "children": [],
+   "frame": [
+    [
+     71,
+     410
+    ],
+    [
+     260,
+     22.333333333333314
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Open in \u201cPrompts Fixture\u201d?",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     57,
+     451
+    ],
+    [
+     140,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Cancel",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     205,
+     451
+    ],
+    [
+     140,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Open",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     138.33333333333334,
+     13.999999999999996
+    ],
+    [
+     125.33333333333334,
+     36.66666666666666
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Dynamic Island, Empty",
+   "role": "GenericElement",
+   "traits": []
+  }
+ ],
+ "frame": [
+  [
+   0,
+   0
+  ],
+  [
+   402,
+   874
+  ]
+ ],
+ "isEnabled": true,
+ "role": "Application",
+ "traits": []
+}

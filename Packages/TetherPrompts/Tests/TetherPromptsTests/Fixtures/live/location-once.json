@@ -1,0 +1,119 @@
+{
+ "children": [
+  {
+   "children": [],
+   "frame": [
+    [
+     71,
+     317.6666666666667
+    ],
+    [
+     260,
+     46.333333333333314
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Allow \u201cPrompts Fixture\u201d to use your location?",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     71,
+     371
+    ],
+    [
+     260,
+     42
+    ]
+   ],
+   "isEnabled": true,
+   "label": "The fixture asks for your location to test the location prompt.",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     57,
+     432
+    ],
+    [
+     288,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Allow Once",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     57,
+     488
+    ],
+    [
+     288,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Allow While Using App",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     57,
+     544
+    ],
+    [
+     288,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Don\u2019t Allow",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     138.33333333333334,
+     13.999999999999996
+    ],
+    [
+     125.33333333333334,
+     36.66666666666666
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Dynamic Island, Empty",
+   "role": "GenericElement",
+   "traits": []
+  }
+ ],
+ "frame": [
+  [
+   0,
+   0
+  ],
+  [
+   402,
+   874
+  ]
+ ],
+ "isEnabled": true,
+ "role": "Application",
+ "traits": []
+}

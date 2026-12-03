@@ -10,12 +10,20 @@ let package = Package(
     platforms: [.macOS(.v26)],
     products: [
         .library(name: "TetherPrompts", targets: ["TetherPrompts"]),
+        .library(name: "TetherPromptsTesting", targets: ["TetherPromptsTesting"]),
     ],
     dependencies: [
         .package(path: "../TetherCore"),
     ],
     targets: [
         .target(name: "TetherPrompts", dependencies: ["TetherCore"]),
+        // A scripted `DeviceSession` whose screen changes when a button is tapped.
+        .target(name: "TetherPromptsTesting", dependencies: ["TetherPrompts", "TetherCore"]),
+        .testTarget(
+            name: "TetherPromptsTests",
+            dependencies: ["TetherPrompts", "TetherPromptsTesting", "TetherCore"],
+            resources: [.copy("Fixtures")]
+        ),
     ],
     swiftLanguageModes: [.v6]
 )

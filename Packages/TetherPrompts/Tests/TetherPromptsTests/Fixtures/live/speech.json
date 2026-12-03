@@ -1,0 +1,102 @@
+{
+ "children": [
+  {
+   "children": [],
+   "frame": [
+    [
+     71,
+     352
+    ],
+    [
+     260,
+     46.333333333333314
+    ]
+   ],
+   "isEnabled": true,
+   "label": "\u201cPrompts Fixture\u201d would like to access Speech Recognition.",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     71,
+     405.6666666666667
+    ],
+    [
+     260,
+     174.00000000000006
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Speech data from this app will be sent to Apple to process your requests. This will also help Apple improve its speech recognition technology.\n\nThe fixture asks for speech recognition to test its prompt.",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     57,
+     598.6666666666666
+    ],
+    [
+     140,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Don\u2019t Allow",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     205,
+     598.6666666666666
+    ],
+    [
+     140,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Allow",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     138.33333333333334,
+     13.999999999999996
+    ],
+    [
+     125.33333333333334,
+     36.66666666666666
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Dynamic Island, Empty",
+   "role": "GenericElement",
+   "traits": []
+  }
+ ],
+ "frame": [
+  [
+   0,
+   0
+  ],
+  [
+   402,
+   874
+  ]
+ ],
+ "isEnabled": true,
+ "role": "Application",
+ "traits": []
+}

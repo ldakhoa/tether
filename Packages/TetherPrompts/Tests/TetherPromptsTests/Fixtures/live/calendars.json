@@ -1,0 +1,136 @@
+{
+ "children": [
+  {
+   "children": [],
+   "frame": [
+    [
+     71,
+     272.6666666666667
+    ],
+    [
+     260,
+     46.333333333333314
+    ]
+   ],
+   "isEnabled": true,
+   "label": "\u201cPrompts Fixture\u201d would like full access to your Calendar.",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     71,
+     326
+    ],
+    [
+     260,
+     42
+    ]
+   ],
+   "isEnabled": true,
+   "label": "The fixture asks for your calendars to test the calendars prompt.",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     57,
+     622
+    ],
+    [
+     288,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Allow Full Access",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     57,
+     678
+    ],
+    [
+     288,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Don\u2019t Allow",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     138.33333333333334,
+     13.999999999999996
+    ],
+    [
+     125.33333333333334,
+     36.66666666666666
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Dynamic Island, Empty",
+   "role": "GenericElement",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     16,
+     119.66666666666667
+    ],
+    [
+     256,
+     19.66666666666667
+    ]
+   ],
+   "isEnabled": true,
+   "label": "21 events in the next year",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     16,
+     143.33333333333334
+    ],
+    [
+     256,
+     59.66666666666666
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Calendar events may include additional data, such as locations, email addresses, or notes.",
+   "role": "StaticText",
+   "traits": []
+  }
+ ],
+ "frame": [
+  [
+   0,
+   0
+  ],
+  [
+   402,
+   874
+  ]
+ ],
+ "isEnabled": true,
+ "role": "Application",
+ "traits": []
+}

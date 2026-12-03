@@ -1,0 +1,361 @@
+{
+ "children": [
+  {
+   "children": [],
+   "frame": [
+    [
+     55.66666666666667,
+     22.333333333333314
+    ],
+    [
+     36.66666666666667,
+     20.33333333333333
+    ]
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "isEnabled": true,
+   "label": "6:22\u202fAM",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     288.3333333333333,
+     26.333333333333314
+    ],
+    [
+     19.333333333333314,
+     12.333333333333336
+    ]
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "isEnabled": true,
+   "label": "Cellular",
+   "role": "GenericElement",
+   "traits": [],
+   "value": "No signal"
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     315,
+     26.333333333333314
+    ],
+    [
+     17,
+     12.333333333333336
+    ]
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "identifier": "3 of 3 Wi-Fi bars",
+   "isEnabled": true,
+   "role": "GenericElement",
+   "traits": [],
+   "value": "SSID, 3 of 3 Wi-Fi bars"
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     339.3333333333333,
+     26
+    ],
+    [
+     27.333333333333314,
+     13
+    ]
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "isEnabled": true,
+   "label": "100% battery power",
+   "role": "GenericElement",
+   "traits": [],
+   "value": "Not charging"
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     138.33333333333334,
+     13.999999999999996
+    ],
+    [
+     125.33333333333334,
+     36.66666666666666
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Dynamic Island, Empty",
+   "role": "GenericElement",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     154,
+     192.49999999999997
+    ],
+    [
+     169.66666666666663,
+     17.666666666666657
+    ]
+   ],
+   "identifier": "status-microphone",
+   "isEnabled": true,
+   "label": "microphone: notDetermined",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     154,
+     224.49999999999997
+    ],
+    [
+     140,
+     17.666666666666657
+    ]
+   ],
+   "identifier": "status-photos",
+   "isEnabled": true,
+   "label": "photos: notDetermined",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     154,
+     256.5
+    ],
+    [
+     164,
+     17.666666666666686
+    ]
+   ],
+   "identifier": "status-photosAdd",
+   "isEnabled": true,
+   "label": "photosAdd: notDetermined",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     16,
+     256.66666666666663
+    ],
+    [
+     66,
+     17.666666666666686
+    ]
+   ],
+   "identifier": "request-photosAdd",
+   "isEnabled": true,
+   "label": "photosAdd",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     154,
+     288.5
+    ],
+    [
+     150.66666666666663,
+     17.666666666666686
+    ]
+   ],
+   "identifier": "status-contacts",
+   "isEnabled": true,
+   "label": "contacts: notDetermined",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     16,
+     288.66666666666663
+    ],
+    [
+     52.66666666666666,
+     17.666666666666686
+    ]
+   ],
+   "identifier": "request-contacts",
+   "isEnabled": true,
+   "label": "contacts",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     154,
+     320.5
+    ],
+    [
+     157,
+     17.666666666666686
+    ]
+   ],
+   "identifier": "status-calendars",
+   "isEnabled": true,
+   "label": "calendars: notDetermined",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     16,
+     320.66666666666663
+    ],
+    [
+     59,
+     17.666666666666686
+    ]
+   ],
+   "identifier": "request-calendars",
+   "isEnabled": true,
+   "label": "calendars",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     16,
+     352.66666666666663
+    ],
+    [
+     60.66666666666666,
+     17.666666666666686
+    ]
+   ],
+   "identifier": "request-reminders",
+   "isEnabled": true,
+   "label": "reminders",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     16,
+     384.66666666666663
+    ],
+    [
+     49.33333333333333,
+     17.666666666666686
+    ]
+   ],
+   "identifier": "request-tracking",
+   "isEnabled": true,
+   "label": "tracking",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     16,
+     416.66666666666663
+    ],
+    [
+     79.33333333333333,
+     17.666666666666686
+    ]
+   ],
+   "identifier": "request-localNetwork",
+   "isEnabled": true,
+   "label": "localNetwork",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     16,
+     448.66666666666663
+    ],
+    [
+     58,
+     17.666666666666686
+    ]
+   ],
+   "identifier": "request-bluetooth",
+   "isEnabled": true,
+   "label": "bluetooth",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     16,
+     602.3333333333333
+    ],
+    [
+     88.66666666666666,
+     17.66666666666663
+    ]
+   ],
+   "identifier": "status-appAlert",
+   "isEnabled": true,
+   "label": "appAlert: none",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     16,
+     621.9999999999999
+    ],
+    [
+     108.33333333333333,
+     17.66666666666663
+    ]
+   ],
+   "identifier": "status-openedURL",
+   "isEnabled": true,
+   "label": "openedURL: none",
+   "role": "StaticText",
+   "traits": []
+  }
+ ],
+ "frame": [
+  [
+   0,
+   0
+  ],
+  [
+   402,
+   874
+  ]
+ ],
+ "isEnabled": true,
+ "role": "Application",
+ "traits": []
+}

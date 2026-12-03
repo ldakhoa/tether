@@ -1,0 +1,153 @@
+{
+ "children": [
+  {
+   "children": [],
+   "frame": [
+    [
+     71,
+     261.99999999999994
+    ],
+    [
+     260,
+     46.333333333333314
+    ]
+   ],
+   "isEnabled": true,
+   "label": "\u201cPrompts Fixture\u201d would like full access to your Photo Library.",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     71,
+     315.33333333333326
+    ],
+    [
+     260,
+     42
+    ]
+   ],
+   "isEnabled": true,
+   "label": "The fixture asks for your photos to test the photos prompt.",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     57,
+     576.6666666666665
+    ],
+    [
+     288,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Limit Access\u2026",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     57,
+     632.6666666666665
+    ],
+    [
+     288,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Allow Full Access",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     57,
+     688.6666666666665
+    ],
+    [
+     288,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Don\u2019t Allow",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     138.33333333333334,
+     13.999999999999996
+    ],
+    [
+     125.33333333333334,
+     36.66666666666666
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Dynamic Island, Empty",
+   "role": "GenericElement",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     8,
+     73
+    ],
+    [
+     272,
+     19.66666666666667
+    ]
+   ],
+   "isEnabled": true,
+   "label": "6 Photos",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     8,
+     100.66666666666666
+    ],
+    [
+     272,
+     59.66666666666666
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Photos may contain data associated with location, depth information, captions, and audio.",
+   "role": "StaticText",
+   "traits": []
+  }
+ ],
+ "frame": [
+  [
+   0,
+   0
+  ],
+  [
+   402,
+   874
+  ]
+ ],
+ "isEnabled": true,
+ "role": "Application",
+ "traits": []
+}

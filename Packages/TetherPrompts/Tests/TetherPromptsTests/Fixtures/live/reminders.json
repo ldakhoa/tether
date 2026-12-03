@@ -1,0 +1,102 @@
+{
+ "children": [
+  {
+   "children": [],
+   "frame": [
+    [
+     71,
+     418.00000000000006
+    ],
+    [
+     260,
+     46.333333333333314
+    ]
+   ],
+   "isEnabled": true,
+   "label": "\u201cPrompts Fixture\u201d would like to access your Reminders.",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     71,
+     471.66666666666674
+    ],
+    [
+     260,
+     42
+    ]
+   ],
+   "isEnabled": true,
+   "label": "The fixture asks for your reminders to test the reminders prompt.",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     57,
+     532.6666666666667
+    ],
+    [
+     140,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Don\u2019t Allow",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     205,
+     532.6666666666667
+    ],
+    [
+     140,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Allow",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     138.33333333333334,
+     13.999999999999996
+    ],
+    [
+     125.33333333333334,
+     36.66666666666666
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Dynamic Island, Empty",
+   "role": "GenericElement",
+   "traits": []
+  }
+ ],
+ "frame": [
+  [
+   0,
+   0
+  ],
+  [
+   402,
+   874
+  ]
+ ],
+ "isEnabled": true,
+ "role": "Application",
+ "traits": []
+}

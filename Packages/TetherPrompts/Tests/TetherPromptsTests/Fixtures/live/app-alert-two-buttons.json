@@ -1,0 +1,178 @@
+{
+ "children": [
+  {
+   "children": [],
+   "frame": [
+    [
+     71,
+     385.6666666666667
+    ],
+    [
+     260,
+     22.333333333333314
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Delete Draft?",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     71,
+     415
+    ],
+    [
+     260,
+     42
+    ]
+   ],
+   "isEnabled": true,
+   "label": "This draft will be removed from this device.",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     57,
+     476
+    ],
+    [
+     140,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Cancel",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     205,
+     476
+    ],
+    [
+     140,
+     48
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Delete",
+   "role": "Button",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     138.33333333333334,
+     13.999999999999996
+    ],
+    [
+     125.33333333333334,
+     36.66666666666666
+    ]
+   ],
+   "isEnabled": true,
+   "label": "Dynamic Island, Empty",
+   "role": "GenericElement",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     56.66666666666667,
+     22.333333333333314
+    ],
+    [
+     34.66666666666667,
+     20.33333333333333
+    ]
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "isEnabled": true,
+   "label": "6:21\u202fAM",
+   "role": "StaticText",
+   "traits": []
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     339.3333333333333,
+     26
+    ],
+    [
+     27.333333333333314,
+     13
+    ]
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "isEnabled": true,
+   "label": "100% battery power",
+   "role": "GenericElement",
+   "traits": [],
+   "value": "Not charging"
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     288.3333333333333,
+     26.333333333333314
+    ],
+    [
+     19.333333333333314,
+     12.333333333333336
+    ]
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "isEnabled": true,
+   "label": "Cellular",
+   "role": "GenericElement",
+   "traits": [],
+   "value": "No signal"
+  },
+  {
+   "children": [],
+   "frame": [
+    [
+     315,
+     26.333333333333314
+    ],
+    [
+     17,
+     12.333333333333336
+    ]
+   ],
+   "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+   "identifier": "3 of 3 Wi-Fi bars",
+   "isEnabled": true,
+   "role": "GenericElement",
+   "traits": [],
+   "value": "SSID, 3 of 3 Wi-Fi bars"
+  }
+ ],
+ "frame": [
+  [
+   0,
+   0
+  ],
+  [
+   402,
+   874
+  ]
+ ],
+ "isEnabled": true,
+ "label": "Prompts Fixture",
+ "role": "Application",
+ "traits": []
+}
