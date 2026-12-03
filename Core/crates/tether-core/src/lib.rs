@@ -1,0 +1,29 @@
+//! Tether's platform-neutral core.
+//!
+//! - [`model`], [`device`]: devices, sessions and the gestures built on their primitives.
+//! - [`orientation`], [`upright`]: what a turned device looks like to an agent.
+//! - [`tools`]: the MCP tools, from argument validation to execution.
+//! - [`server`]: the MCP server on a Unix socket, one session per connection.
+//! - [`statefile`]: tells the stdio helper whether the server is off or not running.
+//! - [`crash`], [`build`]: crash summaries and Build & Run.
+//! - [`lookin`]: view inspection through LookinServer, for the `lookin_*` tools.
+//! - [`network`]: a device's recorded HTTP and HTTPS traffic, for the `network_*` tools.
+
+pub mod activity;
+pub mod build;
+pub mod crash;
+pub mod device;
+pub mod host;
+pub mod keyboard;
+pub mod lookin;
+pub mod model;
+pub mod network;
+pub mod orientation;
+pub mod server;
+pub mod statefile;
+pub mod tools;
+pub mod ui;
+pub mod upright;
+
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
