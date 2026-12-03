@@ -116,7 +116,7 @@ public enum AgentServerStatus: Hashable, Sendable {
     case failed(String)
 }
 
-/// The server agents connect to. `TetherMCP` implements it; the app turns it on and off and
+/// The server agents connect to. `TetherAgent` implements it; the app turns it on and off and
 /// renders its activity.
 public protocol AgentServer: AnyObject, Sendable {
     var status: AgentServerStatus { get }
