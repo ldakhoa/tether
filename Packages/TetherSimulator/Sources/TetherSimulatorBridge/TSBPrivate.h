@@ -1,0 +1,171 @@
+// Declarations of the private Apple interfaces the bridge calls. They are protocols applied to
+// `id`, never class references, so nothing private is linked. Signatures were read from the
+// Objective-C runtime of Xcode 27.2 with Tools/objc-probe.
+
+#import "TetherSimulatorBridge.h"
+
+#import <xpc/xpc.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+// MARK: CoreSimulator
+
+@protocol TSBSimServiceContextClass <NSObject>
++ (nullable id)sharedServiceContextForDeveloperDir:(NSString *)developerDir error:(NSError **)error;
+@end
+
+@protocol TSBSimServiceContext <NSObject>
+- (nullable id)defaultDeviceSetWithError:(NSError **)error;
+@end
+
+@protocol TSBSimDeviceSet <NSObject>
+- (NSArray *)devices;
+- (unsigned long long)registerNotificationHandlerOnQueue:(dispatch_queue_t)queue handler:(void (^)(NSDictionary *notification))handler;
+- (BOOL)unregisterNotificationHandler:(unsigned long long)registration error:(NSError **)error;
+@end
+
+@protocol TSBSimDeviceType <NSObject>
+- (NSString *)name;
+- (NSString *)identifier;
+- (NSString *)productFamily;
+- (NSString *)modelIdentifier;
+- (float)mainScreenScale;
+@end
+
+@protocol TSBSimRuntime <NSObject>
+- (NSString *)identifier;
+- (NSString *)versionString;
+- (NSString *)platformIdentifier;
+@end
+
+@protocol TSBSimDevice <NSObject>
+- (NSUUID *)UDID;
+- (NSString *)name;
+- (unsigned long long)state;
+- (BOOL)available;
+- (id)deviceType;
+- (id)runtime;
+- (nullable id)io;
+- (void)bootAsyncWithOptions:(NSDictionary *)options completionQueue:(dispatch_queue_t)queue completionHandler:(void (^)(NSError *_Nullable error))handler;
+- (void)shutdownAsyncWithCompletionQueue:(dispatch_queue_t)queue completionHandler:(void (^)(NSError *_Nullable error))handler;
+- (unsigned long long)registerNotificationHandlerOnQueue:(dispatch_queue_t)queue handler:(void (^)(NSDictionary *notification))handler;
+- (BOOL)unregisterNotificationHandler:(unsigned long long)registration error:(NSError **)error;
+- (nullable NSDictionary *)installedAppsWithError:(NSError **)error;
+/// NSString or NSURL, depending on the CoreSimulator version.
+- (nullable id)dataPath;
+- (void)sendAccessibilityRequestAsync:(id)request completionQueue:(dispatch_queue_t)queue completionHandler:(void (^)(id _Nullable response))handler;
+/// A send right to a Mach service in the simulator's bootstrap namespace.
+- (mach_port_t)lookup:(NSString *)serviceName error:(NSError **)error;
+@end
+
+@protocol TSBSimDeviceIO <NSObject>
+- (NSArray *)ioPorts;
+@end
+
+@protocol TSBSimDeviceIOPort <NSObject>
+- (id)descriptor;
+@end
+
+@protocol TSBSimDisplayDescriptor <NSObject>
+- (id)state;
+@end
+
+@protocol TSBSimDisplayDescriptorState <NSObject>
+- (unsigned short)displayClass;
+@end
+
+@protocol TSBSimDisplayIOSurfaceRenderable <NSObject>
+- (nullable id)framebufferSurface;
+- (void)registerCallbackWithUUID:(NSUUID *)uuid ioSurfacesChangeCallback:(void (^)(id _Nullable surface))callback;
+- (void)unregisterIOSurfacesChangeCallbackWithUUID:(NSUUID *)uuid;
+@end
+
+@protocol TSBSimDisplayRenderable <NSObject>
+- (void)registerCallbackWithUUID:(NSUUID *)uuid damageRectanglesCallback:(void (^)(NSArray *rects))callback;
+- (void)unregisterDamageRectanglesCallbackWithUUID:(NSUUID *)uuid;
+@end
+
+/// What CoreSimulator knows about one screen, e.g. deviceName "primary", screenID 1.
+@protocol TSBSimScreenProperties <NSObject>
+- (nullable NSString *)deviceName;
+- (unsigned int)screenID;
+@end
+
+@protocol TSBSimScreen <NSObject>
+- (void)registerScreenCallbacksWithUUID:(NSUUID *)uuid
+                          callbackQueue:(dispatch_queue_t)queue
+                          frameCallback:(void (^)(void))frameCallback
+                surfacesChangedCallback:(void (^)(id _Nullable framebuffer, id _Nullable masked))surfacesCallback
+              propertiesChangedCallback:(void (^)(id _Nullable properties))propertiesCallback;
+- (void)unregisterScreenCallbacksWithUUID:(NSUUID *)uuid;
+- (nullable id)screenProperties;
+@end
+
+// MARK: SimulatorKit
+
+@protocol TSBLegacyHIDClient <NSObject>
+- (nullable id)initWithDevice:(id)device error:(NSError **)error;
+- (void)sendWithMessage:(void *)message freeWhenDone:(BOOL)freeWhenDone completionQueue:(dispatch_queue_t)queue completion:(void (^)(NSError *_Nullable error))completion;
+@end
+
+// MARK: AccessibilityPlatformTranslation
+
+@protocol TSBAXPTranslatorClass <NSObject>
++ (nullable id)sharedInstance;
+@end
+
+@protocol TSBAXPTranslator <NSObject>
+- (void)setBridgeTokenDelegate:(id)delegate;
+- (void)setSupportsDelegateTokens:(BOOL)supports;
+- (nullable id)frontmostApplicationWithDisplayId:(unsigned int)displayId bridgeDelegateToken:(NSString *)token;
+- (nullable id)macPlatformElementFromTranslation:(id)translation;
+- (nullable id)objectAtPoint:(CGPoint)point displayId:(unsigned int)displayId bridgeDelegateToken:(NSString *)token;
+- (nullable id)translationApplicationObjectForPid:(int)pid;
+@end
+
+@protocol TSBAXPTranslationObject <NSObject>
+- (void)setBridgeDelegateToken:(nullable NSString *)token;
+- (int)pid;
+@end
+
+@protocol TSBAXPMacPlatformElement <NSObject>
+- (nullable id)translation;
+@end
+
+@protocol TSBAXPTranslatorResponseClass <NSObject>
++ (id)emptyResponse;
+@end
+
+// MARK: Helpers
+
+/// CoreSimulator's audio port (SimAudioHostRoutable): which Mac audio device the guest plays
+/// through and records from.
+@protocol TSBSimAudioHostRoutable <NSObject>
+- (nullable NSString *)guestOutputHostDeviceUID;
+- (nullable NSString *)guestInputHostDeviceUID;
+- (void)routeGuestDeviceScope:(unsigned long long)scope toHostDeviceUID:(NSString *)uid completionQueue:(dispatch_queue_t)queue completionHandler:(void (^)(NSError *_Nullable error))handler;
+@end
+
+FOUNDATION_EXPORT NSError *TSBMakeError(TSBErrorCode code, NSString *description, NSError *_Nullable underlying);
+FOUNDATION_EXPORT NSError *TSBErrorFromException(NSException *exception, NSString *context);
+/// Sets `*error` and returns NO unless `cls` exists and its instances respond to every selector.
+FOUNDATION_EXPORT BOOL TSBRequireInstanceMethods(NSString *className, NSArray<NSString *> *selectors, NSError **error);
+FOUNDATION_EXPORT BOOL TSBRequireObjectResponds(id object, NSArray<NSString *> *selectors, NSString *context, NSError **error);
+
+/// The SimDevice behind a TSBDevice.
+@interface TSBDevice ()
+@property (nonatomic, readonly) id simDevice;
+- (instancetype)initWithSimDevice:(id)simDevice;
+@end
+
+@interface TSBDeviceInfo ()
+- (instancetype)initWithSimDevice:(id)simDevice;
+@end
+
+/// An unresumed XPC connection to a Mach service inside the simulator (TSBHID.m).
+FOUNDATION_EXPORT xpc_connection_t _Nullable TSBConnectToGuestService(id simDevice, NSString *service, NSError **error);
+
+/// Path of the loaded SimulatorKit image, for dlsym.
+FOUNDATION_EXPORT void *_Nullable TSBSimulatorKitHandle(void);
+
+NS_ASSUME_NONNULL_END

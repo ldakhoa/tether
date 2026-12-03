@@ -1,0 +1,231 @@
+// The only interface to Apple's private simulator frameworks. Everything here checks that the
+// classes, selectors and functions it needs exist before calling them, catches Objective-C
+// exceptions, and reports problems as NSError in TSBErrorDomain instead of crashing.
+
+#import <CoreGraphics/CoreGraphics.h>
+#import <Foundation/Foundation.h>
+#import <IOSurface/IOSurfaceObjC.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+FOUNDATION_EXPORT NSErrorDomain const TSBErrorDomain;
+
+typedef NS_ERROR_ENUM(TSBErrorDomain, TSBErrorCode) {
+    /// A private framework could not be found or loaded.
+    TSBErrorFrameworkUnavailable = 1,
+    /// A class, selector or function Tether relies on is missing or has an unexpected signature.
+    TSBErrorAPIMismatch = 2,
+    /// The simulator reported a failure. The cause is under NSUnderlyingErrorKey when known.
+    TSBErrorOperationFailed = 3,
+    TSBErrorTimedOut = 4,
+    /// An Objective-C exception was raised inside a private framework and caught.
+    TSBErrorException = 5,
+    /// The object was invalidated and cannot be used any more.
+    TSBErrorInvalidated = 6,
+};
+
+/// Loads CoreSimulator, SimulatorKit and AccessibilityPlatformTranslation with dlopen. Safe to
+/// call repeatedly and from any thread; only the first call does work.
+FOUNDATION_EXPORT BOOL TSBLoadFrameworks(NSString *developerDirectory, NSError **error);
+
+/// Immutable snapshot of one simulator.
+NS_SWIFT_SENDABLE
+@interface TSBDeviceInfo : NSObject
+@property (nonatomic, readonly, copy) NSString *udid;
+@property (nonatomic, readonly, copy) NSString *name;
+/// SimDeviceState: 0 creating, 1 shutdown, 2 booting, 3 booted, 4 shutting down.
+@property (nonatomic, readonly) NSUInteger state;
+@property (nonatomic, readonly) BOOL available;
+@property (nonatomic, readonly, copy, nullable) NSString *runtimeIdentifier;
+@property (nonatomic, readonly, copy, nullable) NSString *runtimeVersion;
+@property (nonatomic, readonly, copy, nullable) NSString *runtimePlatformIdentifier;
+@property (nonatomic, readonly, copy, nullable) NSString *deviceTypeIdentifier;
+@property (nonatomic, readonly, copy, nullable) NSString *deviceTypeName;
+@property (nonatomic, readonly, copy, nullable) NSString *productFamily;
+@property (nonatomic, readonly, copy, nullable) NSString *modelIdentifier;
+/// Points-to-pixels scale of the main screen, or 0 when unknown.
+@property (nonatomic, readonly) double mainScreenScale;
+/// The device's data folder on the Mac (…/CoreSimulator/Devices/<UDID>/data), when known.
+@property (nonatomic, readonly, copy, nullable) NSString *dataPath;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+@class TSBDevice;
+
+/// The default simulator device set of one developer directory.
+NS_SWIFT_SENDABLE
+@interface TSBDeviceSet : NSObject
++ (nullable instancetype)defaultSetWithDeveloperDirectory:(NSString *)developerDirectory error:(NSError **)error NS_SWIFT_NAME(defaultSet(developerDirectory:));
+- (instancetype)init NS_UNAVAILABLE;
+
+- (NSArray<TSBDeviceInfo *> *)deviceInfos;
+- (nullable TSBDevice *)deviceWithUDID:(NSString *)udid;
+
+/// Calls `handler` on a private serial queue whenever a device is added, removed or changes
+/// state. One observer at a time; a second call replaces the first.
+- (BOOL)startObservingWithHandler:(void (NS_SWIFT_SENDABLE ^)(void))handler error:(NSError **)error;
+- (void)stopObserving;
+@end
+
+/// One simulator.
+NS_SWIFT_SENDABLE
+@interface TSBDevice : NSObject
+@property (nonatomic, readonly, copy) NSString *udid;
+- (instancetype)init NS_UNAVAILABLE;
+- (TSBDeviceInfo *)info;
+
+/// Boots headless and outliving this process. `completion` runs when CoreSimulator reports the
+/// device booted, which is earlier than "ready to use".
+- (void)bootWithCompletion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
+- (void)shutdownWithCompletion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
+
+/// Bundle identifier to the installed app's info dictionary. Blocks while CoreSimulator answers.
+- (nullable NSDictionary<NSString *, NSDictionary<NSString *, id> *> *)installedAppsWithError:(NSError **)error;
+@end
+
+/// The main screen of a booted simulator (not CarPlay or external displays).
+NS_SWIFT_SENDABLE
+@interface TSBDisplay : NSObject
++ (nullable instancetype)mainDisplayOfDevice:(TSBDevice *)device error:(NSError **)error;
+- (instancetype)init NS_UNAVAILABLE;
+
+/// Current framebuffer surface. The simulator renders into it in place.
+@property (nonatomic, readonly, nullable) IOSurface *framebufferSurface;
+/// Which callback API the display uses, for diagnostics: "screen" or "legacy".
+@property (nonatomic, readonly, copy) NSString *callbackKind;
+
+/// Registers for frame and surface-replacement callbacks. Handlers run on a private serial queue.
+- (BOOL)startWithFrameHandler:(void (NS_SWIFT_SENDABLE ^)(void))frameHandler
+               surfaceHandler:(void (NS_SWIFT_SENDABLE ^)(IOSurface *_Nullable surface))surfaceHandler
+                        error:(NSError **)error;
+/// Unregisters every callback. Safe to call more than once.
+- (void)stop;
+@end
+
+typedef NS_ENUM(NSInteger, TSBButton) {
+    TSBButtonHome,
+    TSBButtonLock,
+    TSBButtonSiri,
+    TSBButtonVolumeUp,
+    TSBButtonVolumeDown,
+};
+
+typedef NS_ENUM(NSInteger, TSBTouchPhase) {
+    TSBTouchPhaseBegan,
+    TSBTouchPhaseMoved,
+    TSBTouchPhaseEnded,
+};
+
+typedef NS_ENUM(NSInteger, TSBDigitizerEvent) {
+    TSBDigitizerEventStart,
+    TSBDigitizerEventPosition,
+    TSBDigitizerEventEnd,
+};
+
+/// Sends touch, keyboard and button input to a booted simulator.
+///
+/// Uses the guest's `dtuhidd` service when CoreSimulator has it (Xcode 27 and later), because
+/// those guests drop SimulatorKit's legacy Indigo input; older toolchains use the legacy client.
+/// Input reaches the device in the order the send methods are called, from any thread.
+NS_SWIFT_SENDABLE
+@interface TSBHIDClient : NSObject
+- (nullable instancetype)initWithDevice:(TSBDevice *)device error:(NSError **)error;
+- (instancetype)init NS_UNAVAILABLE;
+
+/// "dtuhid" or "indigo".
+@property (nonatomic, readonly, copy) NSString *transportName;
+
+/// A single-finger contact at a position given as a fraction (0…1) of the main display, from
+/// its top-left corner.
+- (void)sendTouchAtX:(double)x y:(double)y phase:(TSBTouchPhase)phase completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
+/// YES when two-finger frames can be sent (the dtuhidd transport).
+@property (nonatomic, readonly) BOOL supportsMultiTouch;
+/// One digitizer frame with one or two contacts, positions as fractions of the main display.
+/// The caller tracks the gesture: `start` when the first finger lands, `end` when the last lifts.
+- (void)sendDigitizerFrameWithFirst:(CGPoint)first second:(CGPoint)second hasSecond:(BOOL)hasSecond event:(TSBDigitizerEvent)event completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
+/// A USB HID keyboard usage (page 0x07).
+- (void)sendKeyUsage:(uint32_t)usage down:(BOOL)down completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
+- (void)sendButton:(TSBButton)button down:(BOOL)down completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
+/// Waits briefly for input already sent to be delivered, then releases the connection. Later
+/// sends fail with TSBErrorInvalidated.
+- (void)invalidate;
+@end
+
+/// The guest's device-orientation service (`dthidd`, Xcode 27 and later): the orientation the
+/// simulated accelerometer reports, as UIDeviceOrientation names ("portrait", "landscapeLeft",
+/// "landscapeRight", "portraitUpsideDown", "faceUp", "faceDown", "unknown").
+NS_SWIFT_SENDABLE
+@interface TSBOrientationClient : NSObject
+- (nullable instancetype)initWithDevice:(TSBDevice *)device error:(NSError **)error;
+- (instancetype)init NS_UNAVAILABLE;
+/// `completion` runs on a private queue with the current orientation, or an error.
+- (void)currentOrientationWithTimeout:(NSTimeInterval)timeout completion:(void (NS_SWIFT_SENDABLE ^)(NSString *_Nullable orientation, NSError *_Nullable error))completion;
+/// Turns the device; `completion` gets the orientation the service reports afterwards.
+- (void)setOrientation:(NSString *)orientation timeout:(NSTimeInterval)timeout completion:(void (NS_SWIFT_SENDABLE ^)(NSString *_Nullable orientation, NSError *_Nullable error))completion;
+- (void)invalidate;
+@end
+
+/// One accessibility element.
+NS_SWIFT_SENDABLE
+/// The Mac audio devices a simulator plays through and records from (Simulator.app's I/O >
+/// Audio Output and Audio Input menus). Device UIDs are Core Audio UIDs; `TSBAudioSystemDefaultUID`
+/// means "follow the Mac's default device".
+FOUNDATION_EXPORT NSString *const TSBAudioSystemDefaultUID;
+
+NS_SWIFT_SENDABLE
+@interface TSBAudioRoutes : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+/// Fails with TSBErrorAPIMismatch when this CoreSimulator has no audio routing port.
++ (nullable instancetype)routesOfDevice:(TSBDevice *)device error:(NSError **)error NS_SWIFT_NAME(init(device:));
+/// The UID the device's output (or input) is routed to.
+- (nullable NSString *)hostDeviceUIDForInput:(BOOL)input error:(NSError **)error;
+/// Routes output (or input) to a Mac device. An unknown UID makes CoreSimulator fall back to the
+/// Mac's current default device, so callers check the UID first.
+- (void)routeInput:(BOOL)input toHostDeviceUID:(NSString *)uid timeout:(NSTimeInterval)timeout completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
+@end
+
+@interface TSBAXNode : NSObject
+@property (nonatomic, readonly, copy, nullable) NSString *role;
+@property (nonatomic, readonly, copy, nullable) NSString *subrole;
+@property (nonatomic, readonly, copy, nullable) NSString *label;
+@property (nonatomic, readonly, copy, nullable) NSString *value;
+@property (nonatomic, readonly, copy, nullable) NSString *identifier;
+@property (nonatomic, readonly, copy, nullable) NSString *help;
+@property (nonatomic, readonly) CGRect frame;
+@property (nonatomic, readonly) BOOL enabled;
+@property (nonatomic, readonly) BOOL selected;
+@property (nonatomic, readonly) BOOL focused;
+/// Process of the application the element belongs to, or 0.
+@property (nonatomic, readonly) int pid;
+@property (nonatomic, readonly, copy) NSArray<TSBAXNode *> *children;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+/// Reads the iOS accessibility tree through AccessibilityPlatformTranslation and CoreSimulator.
+NS_SWIFT_SENDABLE
+@interface TSBAccessibility : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+
+/// Reads the frontmost application's tree on the main display. Reads run one at a time on a
+/// private queue; every request to the simulator is bounded by what is left of `timeout`, after
+/// which the read finishes with whatever it has and `truncated` set. `maxElements` bounds the
+/// size. `completion` runs on an arbitrary queue.
+///
+/// With a non-zero `sampleSize` (the screen in the translator's points, upright), parts of the
+/// screen that no element of the tree covers are hit-tested on a grid, and elements found that
+/// way and missing from the tree come back in `extras` without children: web content, remote
+/// views and other processes' elements the tree walk cannot reach.
++ (void)readTreeOfDevice:(TSBDevice *)device
+                 timeout:(NSTimeInterval)timeout
+             maxElements:(NSUInteger)maxElements
+                maxDepth:(NSUInteger)maxDepth
+              sampleSize:(CGSize)sampleSize
+              completion:(void (NS_SWIFT_SENDABLE ^)(TSBAXNode *_Nullable root, NSArray<TSBAXNode *> *extras, BOOL truncated, NSError *_Nullable error))completion;
+
+/// Process identifier of the frontmost application, without reading its tree.
++ (void)frontmostApplicationPIDOfDevice:(TSBDevice *)device
+                                timeout:(NSTimeInterval)timeout
+                             completion:(void (NS_SWIFT_SENDABLE ^)(int pid, NSError *_Nullable error))completion;
+@end
+
+NS_ASSUME_NONNULL_END
