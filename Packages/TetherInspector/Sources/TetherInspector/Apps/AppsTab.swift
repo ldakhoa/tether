@@ -1,0 +1,352 @@
+import AppKit
+import SwiftUI
+import TetherCore
+import UniformTypeIdentifiers
+
+/// The Apps tab: installed apps with launch, terminate, uninstall, app data download and install.
+///
+/// Give it a model you keep for the session (`init(model:)`), or let it make one (`init(session:)`);
+/// with the second form, put `.id(session.device.id)` on the view so a new device gets a new model.
+public struct AppsTab: View {
+    @State private var model: AppsModel
+
+    public init(model: AppsModel) {
+        _model = State(initialValue: model)
+    }
+
+    public init(session: any DeviceSession) {
+        self.init(model: AppsModel(session: session))
+    }
+
+    public var body: some View {
+        if model.isSupported {
+            AppsContent(model: model)
+        } else {
+            UnsupportedView(
+                title: "Apps Unavailable",
+                systemImage: "square.grid.2x2",
+                message: "Tether can’t list or manage the apps on \(model.session.device.kindPhrase)."
+            )
+        }
+    }
+}
+
+private struct AppsContent: View {
+    @Bindable var model: AppsModel
+    @State private var appToRemove: AppInfo?
+    @State private var appForDataDownload: AppInfo?
+    @State private var downloadedData: URL?
+    @State private var appForDataReplace: AppInfo?
+    @State private var replacement: DataReplacement?
+    @State private var isChoosingInstallFile = false
+    @State private var isDropTargeted = false
+
+    /// A package chosen for an app, waiting for the person to confirm.
+    private struct DataReplacement: Identifiable {
+        let app: AppInfo
+        let package: URL
+        var id: String { app.bundleID }
+    }
+
+    private static let installTypes: [UTType] = [
+        .applicationBundle,
+        Files.type(forExtension: "ipa", conformingTo: .archive),
+        Files.type(forExtension: "apk", conformingTo: .archive),
+    ]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            controls
+            if let message = model.errorMessage {
+                ErrorBanner(message: message) { model.errorMessage = nil }
+            }
+            installStatus
+            list
+            Divider()
+            bottomBar
+        }
+        .tint(.orange)
+        .task { await model.refresh() }
+        .fileImporter(isPresented: $isChoosingInstallFile, allowedContentTypes: Self.installTypes) { result in
+            if case .success(let url) = result {
+                Task { await model.install(from: url) }
+            }
+        }
+        .fileImporter(
+            isPresented: Binding(
+                get: { appForDataDownload != nil },
+                set: { if !$0 { appForDataDownload = nil } }
+            ),
+            allowedContentTypes: [.folder]
+        ) { result in
+            guard let app = appForDataDownload, case .success(let folder) = result else { return }
+            Task {
+                let accessing = folder.startAccessingSecurityScopedResource()
+                defer { if accessing { folder.stopAccessingSecurityScopedResource() } }
+                downloadedData = await model.downloadAppData(app, to: folder)
+            }
+        }
+        .fileDialogMessage("Choose where to save the app’s data.")
+        .fileImporter(
+            isPresented: Binding(
+                get: { appForDataReplace != nil },
+                set: { if !$0 { appForDataReplace = nil } }
+            ),
+            allowedContentTypes: [Files.type(forExtension: "xcappdata", conformingTo: .package), .package, .folder]
+        ) { result in
+            guard let app = appForDataReplace, case .success(let package) = result else { return }
+            Task {
+                // Let the chooser finish closing before the confirmation opens.
+                await Task.yield()
+                replacement = DataReplacement(app: app, package: package)
+            }
+        }
+        .fileDialogDefaultDirectory(appForDataReplace.flatMap { model.replaceStartDirectory(for: $0) })
+        .confirmationDialog(
+            "Replace the data of \(replacement?.app.name ?? "App")?",
+            isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } }),
+            presenting: replacement
+        ) { replacement in
+            Button("Replace", role: .destructive) {
+                Task { await model.replaceAppData(replacement.app, with: replacement.package) }
+            }
+        } message: { _ in
+            Text("Its current data on the device is deleted.")
+        }
+        .confirmationDialog(
+            "Uninstall \(appToRemove?.name ?? "App")?",
+            isPresented: Binding(get: { appToRemove != nil }, set: { if !$0 { appToRemove = nil } }),
+            presenting: appToRemove
+        ) { app in
+            Button("Uninstall", role: .destructive) {
+                Task { await model.uninstall(app) }
+            }
+        } message: { app in
+            Text("\(app.name) and its data will be deleted from \(model.session.device.name).")
+        }
+        .alert(
+            "App Data Downloaded",
+            isPresented: Binding(get: { downloadedData != nil }, set: { if !$0 { downloadedData = nil } }),
+            presenting: downloadedData
+        ) { url in
+            Button("Show in Finder") { Files.showInFinder(url) }
+            Button("OK", role: .cancel) {}
+        } message: { url in
+            Text("Saved as \(url.lastPathComponent).")
+        }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 8) {
+            Picker("Show", selection: $model.filter) {
+                ForEach(AppsModel.Filter.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            SearchField("Filter", text: $model.searchText)
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+    }
+
+    /// The + button under the list, as in the system's list editors.
+    private var bottomBar: some View {
+        HStack(spacing: 2) {
+            Button("Install App…", systemImage: "plus") { isChoosingInstallFile = true }
+                .help("Install an .app, .ipa or .apk")
+                .disabled(isInstalling)
+            Spacer()
+            if model.isLoading && model.hasLoaded {
+                ProgressView().controlSize(.mini)
+            }
+            Button("Refresh", systemImage: "arrow.clockwise") {
+                Task { await model.refresh() }
+            }
+            .help("Reload the list of apps")
+            .disabled(model.isLoading)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+    }
+
+    private var isInstalling: Bool {
+        if case .installing = model.installState { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private var installStatus: some View {
+        switch model.installState {
+        case .idle:
+            EmptyView()
+        case .installing(let name):
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Installing \(name)…")
+                    .font(.callout)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+        case .failed(let message):
+            ErrorBanner(message: message) { model.dismissInstallError() }
+        }
+    }
+
+    @ViewBuilder
+    private var list: some View {
+        let apps = model.visibleApps
+        Group {
+            if !model.hasLoaded && model.apps.isEmpty {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if apps.isEmpty {
+                ContentUnavailableView(
+                    model.searchText.isEmpty ? "No Apps" : "No Results",
+                    systemImage: model.searchText.isEmpty ? "square.grid.2x2" : "magnifyingglass",
+                    description: Text(model.searchText.isEmpty
+                        ? "Drop an .app, .ipa or .apk here to install it."
+                        : "No app matches “\(model.searchText)”.")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    InspectorCard {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
+                                if index > 0 { RowDivider() }
+                                AppRow(
+                                    app: app,
+                                    icon: model.icons[app.bundleID],
+                                    isBusy: model.busyBundleIDs.contains(app.bundleID)
+                                )
+                                    .task(id: app.version) { await model.loadIcon(for: app) }
+                                    .contentShape(.rect)
+                                    .contextMenu { menuItems(for: app) }
+                                    .accessibilityActions { menuItems(for: app) }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                }
+            }
+        }
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .background(Color.accentColor.opacity(0.08), in: .rect(cornerRadius: 8))
+                    .overlay {
+                        Label("Drop to Install", systemImage: "square.and.arrow.down")
+                            .font(.headline)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .padding(6)
+                    .allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            let installable = urls.filter(AppsModel.isInstallable)
+            guard let url = installable.first else { return false }
+            Task {
+                for url in installable {
+                    guard await model.install(from: url) else { break }
+                }
+            }
+            return url.isFileURL
+        } isTargeted: { isDropTargeted = $0 }
+    }
+
+    @ViewBuilder
+    private func menuItems(for app: AppInfo) -> some View {
+        Button("Launch") { Task { await model.launch(app) } }
+        Button("Terminate") { Task { await model.terminate(app) } }
+        Divider()
+        Button("Copy Bundle Identifier") { Pasteboard.copy(app.bundleID) }
+        if model.hasAppDataContainer(app) {
+            Menu("App Data Container") {
+                Button("Download…") { appForDataDownload = app }
+                Button("Replace…") { appForDataReplace = app }
+                Divider()
+                Button("Show in Finder") {
+                    if let url = model.lastDownloads[app.bundleID] { Files.showInFinder(url) }
+                }
+                .disabled(model.lastDownloads[app.bundleID] == nil)
+            }
+        }
+        if !app.isSystemApp {
+            Divider()
+            Button("Uninstall…", role: .destructive) { appToRemove = app }
+        }
+    }
+}
+
+private struct AppRow: View {
+    let app: AppInfo
+    /// The app's own icon; nil while loading or when the device has none.
+    let icon: NSImage?
+    let isBusy: Bool
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            if let icon {
+                let side: CGFloat = 20
+                let shape = RoundedRectangle(cornerRadius: side * 0.225, style: .continuous)
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: side, height: side)
+                    .clipShape(shape)
+                    .overlay { shape.strokeBorder(.primary.opacity(0.15), lineWidth: 0.5) }
+                    .accessibilityHidden(true)
+            } else {
+                Image(systemName: app.isSystemApp ? "gearshape" : "app")
+                    .font(.title3)
+                    .foregroundStyle(.primary)
+                    .frame(width: 20)
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text(app.name)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if app.processID != nil {
+                        Image(systemName: "circle.fill")
+                            .font(.system(size: 6))
+                            .foregroundStyle(.green)
+                            .help("Running")
+                            .accessibilityLabel("Running")
+                    }
+                }
+                Text(app.bundleID)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 4)
+            if isBusy {
+                ProgressView().controlSize(.mini)
+            } else if let version = app.version {
+                Text(version)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+        .frame(minHeight: 44)
+        .accessibilityElement(children: .combine)
+    }
+}
