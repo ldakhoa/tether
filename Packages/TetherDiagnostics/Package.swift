@@ -11,9 +11,16 @@ let package = Package(
     platforms: [.macOS(.v26)],
     products: [
         .library(name: "TetherDiagnostics", targets: ["TetherDiagnostics"]),
+        .library(name: "TetherDiagnosticsTesting", targets: ["TetherDiagnosticsTesting"]),
     ],
     targets: [
         .target(name: "TetherDiagnostics"),
+        // A scripted `CommandRunner` for tests of code that collects diagnostics.
+        .target(name: "TetherDiagnosticsTesting", dependencies: ["TetherDiagnostics"]),
+        .testTarget(
+            name: "TetherDiagnosticsTests",
+            dependencies: ["TetherDiagnostics", "TetherDiagnosticsTesting"]
+        ),
     ],
     swiftLanguageModes: [.v6]
 )
