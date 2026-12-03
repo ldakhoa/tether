@@ -191,6 +191,11 @@ public actor DriverManager {
         if text.contains("authentication cancelled") || text.contains("authentication canceled") {
             return "iOS asked for the device passcode to allow UI automation and the request was cancelled. Unlock the device, start again, and enter the passcode when it asks. The switch is also in Settings › Developer › Enable UI Automation."
         }
+        // Also seen on a real iPhone: the same request, left unanswered for a minute. This Mac
+        // can neither read nor change that switch, so the person has to be told.
+        if text.contains("timed out while enabling automation mode") {
+            return "iOS did not allow UI automation. On the device, turn on Settings › Developer › Enable UI Automation, keep the device unlocked, and start again. Without that switch, iOS asks for the passcode each time and gives up after a minute."
+        }
         if text.contains("explicitly trusted") {
             return "The device does not trust this developer yet. On the device, open Settings › General › VPN & Device Management, choose the developer, tap Trust, and start again."
         }
@@ -264,11 +269,16 @@ public actor DriverManager {
             // Keep logs and results out of the user's Xcode DerivedData; deleted on stop.
             "-derivedDataPath", configuration.derivedDataURL.path,
             "-resultBundlePath", resultBundle.path,
+            // A runner that fails to start would otherwise make xcodebuild collect a sysdiagnose
+            // from the device, which takes up to ten minutes and can ask for this Mac's password.
+            "-collect-test-diagnostics", "never",
         ]
         // xcodebuild hands `TEST_RUNNER_*` variables to the runner without the prefix.
         let environment = ["TEST_RUNNER_\(DriverWire.tokenVariable)": token]
+        let failure = StartFailureLine()
         let child = ChildProcess(Subprocess.xcrun, arguments: arguments, environment: environment, outputLimit: 1024 * 1024) { line in
             ready.consider(line)
+            failure.consider(line)
         }
         try child.start()
         process = child
@@ -289,6 +299,13 @@ public actor DriverManager {
                 throw DeviceError.operationFailed(
                     "The input driver started on the device but this Mac cannot reach it at \(line.addresses.joined(separator: ", ")) port \(line.port). Keep the device on the same network as the Mac (or on USB), and allow Local Network access if the device asks."
                 )
+            }
+            // A failure Tether recognises is reported as soon as xcodebuild prints it; xcodebuild
+            // itself can take minutes more to give up.
+            if let advice = failure.advice {
+                await stopProcess()
+                status = .failed("could not start")
+                throw DeviceError.operationFailed("The input driver could not start. \(advice)")
             }
             if !child.isRunning {
                 let output = String(decoding: child.standardOutput + child.standardError, as: UTF8.self)
@@ -343,6 +360,18 @@ public actor DriverManager {
     static func makeToken() -> String {
         var generator = SystemRandomNumberGenerator()
         return (0..<4).map { _ in String(generator.next() as UInt64, radix: 16) }.joined()
+    }
+}
+
+/// Watches xcodebuild's output for a start failure Tether has advice for, and keeps the first.
+final class StartFailureLine: Sendable {
+    private let state = Mutex<String?>(nil)
+
+    var advice: String? { state.withLock { $0 } }
+
+    func consider(_ line: String) {
+        guard let advice = DriverManager.startFailureAdvice(line) else { return }
+        state.withLock { if $0 == nil { $0 = advice } }
     }
 }
 

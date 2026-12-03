@@ -93,6 +93,18 @@ struct DriverProtocolTests {
             ** TEST EXECUTE FAILED **
             """
         #expect(DriverManager.startFailureAdvice(cancelled)?.contains("Enable UI Automation") == true)
+        // The same request left unanswered: what the runner logged on a real iPhone a minute in.
+        let unanswered = """
+            TetherDriverUITests-Runner[62017:12832280] [Default] Failed to initialize for UI testing: Error Domain=com.apple.dt.XCTest.XCTFuture Code=1000 "Timed out while enabling automation mode."
+            """
+        #expect(DriverManager.startFailureAdvice(unanswered)?.contains("Enable UI Automation") == true)
+        // The watcher keeps the first failure it sees and ignores ordinary lines.
+        let watcher = StartFailureLine()
+        watcher.consider("Testing started")
+        #expect(watcher.advice == nil)
+        watcher.consider(unanswered)
+        watcher.consider("its profile has not been explicitly trusted by the user")
+        #expect(watcher.advice?.contains("Enable UI Automation") == true)
         let untrusted = "its profile has not been explicitly trusted by the user"
         #expect(DriverManager.startFailureAdvice(untrusted)?.contains("Trust") == true)
         #expect(DriverManager.startFailureAdvice("error: build input file cannot be found") == nil)
