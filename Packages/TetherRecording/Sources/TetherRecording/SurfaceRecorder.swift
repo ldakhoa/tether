@@ -1,0 +1,190 @@
+import AVFoundation
+import Foundation
+import Synchronization
+import TetherCore
+
+/// Records device displays to movie files with `AVAssetWriter`.
+///
+/// One recording per device; recordings of different devices run side by side. All work happens
+/// off the main actor: each recording has its own `RecordingEngine` actor, and the recorder only
+/// keeps the list of recordings under a lock.
+public final class SurfaceRecorder: RecordingService {
+    private struct Slot {
+        var token: UUID
+        var url: URL
+        /// Nil while the recording is being set up.
+        var active: (recording: Recording, engine: RecordingEngine)?
+    }
+
+    private struct Outcome {
+        var token: UUID
+        var result: Result<URL, DeviceError>
+    }
+
+    private struct State {
+        var slots: [DeviceID: Slot] = [:]
+        /// How recordings that ended on their own ended, until `stopRecording` collects it.
+        var outcomes: [DeviceID: Outcome] = [:]
+    }
+
+    private let options: @Sendable () -> RecordingOptions
+    private let now: @Sendable () -> Date
+    private let state = Mutex(State())
+    private let updates = Broadcaster<[Recording]>(delivery: .latestOnly, replaysLatest: true, initial: [])
+
+    /// - Parameter options: Read each time a recording starts.
+    public convenience init(options: @escaping @Sendable () -> RecordingOptions = { RecordingOptions() }) {
+        self.init(options: options, now: { Date() })
+    }
+
+    /// Tests pass a fixed clock to get predictable file names.
+    init(options: @escaping @Sendable () -> RecordingOptions, now: @escaping @Sendable () -> Date) {
+        self.options = options
+        self.now = now
+    }
+
+    // MARK: RecordingService
+
+    @discardableResult
+    public func startRecording(of session: any DeviceSession, to url: URL?) async throws -> Recording {
+        guard let display = session.display else {
+            throw DeviceError.operationFailed("\(session.device.name) has no screen that can be recorded.")
+        }
+        return try await start(
+            deviceID: session.device.id,
+            deviceName: session.device.name,
+            display: display,
+            orientation: session.orientation,
+            to: url
+        )
+    }
+
+    @discardableResult
+    public func stopRecording(deviceID: DeviceID) async throws -> URL {
+        let stoppedAt = ContinuousClock.now
+        enum Found {
+            case running(RecordingEngine, UUID)
+            case ended(Outcome)
+            case none
+        }
+        let found = state.withLock { state -> Found in
+            if let slot = state.slots[deviceID], let active = slot.active {
+                return .running(active.engine, slot.token)
+            }
+            if let outcome = state.outcomes.removeValue(forKey: deviceID) {
+                return .ended(outcome)
+            }
+            return .none
+        }
+        switch found {
+        case .none:
+            throw DeviceError.operationFailed("Device \(deviceID) is not being recorded.")
+        case .ended(let outcome):
+            return try outcome.result.get()
+        case .running(let engine, let token):
+            let result = await engine.stop(at: stoppedAt)
+            // The engine already reported the end; this caller has the answer, so drop the copy.
+            state.withLock { state in
+                if state.outcomes[deviceID]?.token == token { state.outcomes[deviceID] = nil }
+            }
+            return try result.get()
+        }
+    }
+
+    public func activeRecordings() async -> [Recording] {
+        state.withLock { Self.recordings(in: $0) }
+    }
+
+    public func recordingUpdates() -> AsyncStream<[Recording]> {
+        updates.stream()
+    }
+
+    /// Finishes every recording. Call when the app is about to quit.
+    public func stopAll() async {
+        let ids = state.withLock { state in
+            state.slots.compactMap { $0.value.active == nil ? nil : $0.key }
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for id in ids {
+                group.addTask { _ = try? await self.stopRecording(deviceID: id) }
+            }
+        }
+    }
+
+    // MARK: Starting
+
+    /// The part of `startRecording` that does not need a session, so tests can use any display.
+    func start(
+        deviceID: DeviceID,
+        deviceName: String,
+        display: any DeviceDisplay,
+        orientation: DeviceOrientation,
+        to url: URL?
+    ) async throws -> Recording {
+        let options = options()
+        let location = try OutputLocation.plan(requested: url, options: options)
+        let token = UUID()
+        let startedAt = now()
+
+        let target = try state.withLock { state -> URL in
+            guard state.slots[deviceID] == nil else {
+                throw DeviceError.operationFailed("\(deviceName) is already being recorded.")
+            }
+            let reserved = Set(state.slots.values.map { OutputLocation.key(for: $0.url) })
+            let target = try location.resolve(deviceName: deviceName, reserved: reserved, date: startedAt)
+            state.slots[deviceID] = Slot(token: token, url: target, active: nil)
+            state.outcomes[deviceID] = nil
+            return target
+        }
+
+        let pixelSize = display.latestFrame?.pixelSize ?? display.info.pixelSize
+        let size = RecordingEngine.encodedSize(forPixelWidth: Int(pixelSize.width), height: Int(pixelSize.height))
+        let configuration = RecordingEngine.Configuration(
+            outputURL: target,
+            container: location.container,
+            codec: options.codec,
+            width: size.width,
+            height: size.height,
+            maximumFramesPerSecond: options.maximumFramesPerSecond,
+            quarterTurnsToUpright: orientation.quarterTurnsToUpright,
+            isWideGamut: display.info.colorSpaceName == CGColorSpace.displayP3 as String
+        )
+
+        let engine: RecordingEngine
+        do {
+            engine = try RecordingEngine(display: display, configuration: configuration) { [weak self] result in
+                self?.recordingEnded(deviceID: deviceID, token: token, result: result)
+            }
+        } catch {
+            state.withLock { state in
+                if state.slots[deviceID]?.token == token { state.slots[deviceID] = nil }
+            }
+            throw error
+        }
+
+        let recording = Recording(deviceID: deviceID, url: target, startedAt: startedAt)
+        state.withLock { state in
+            state.slots[deviceID]?.active = (recording, engine)
+            updates.send(Self.recordings(in: state))
+        }
+        await engine.run()
+        return recording
+    }
+
+    /// Called by an engine when its file is finished, whether `stopRecording` asked for it or the
+    /// display went away or writing failed.
+    private func recordingEnded(deviceID: DeviceID, token: UUID, result: Result<URL, DeviceError>) {
+        state.withLock { state in
+            guard state.slots[deviceID]?.token == token else { return }
+            state.slots[deviceID] = nil
+            state.outcomes[deviceID] = Outcome(token: token, result: result)
+            updates.send(Self.recordings(in: state))
+        }
+    }
+
+    private static func recordings(in state: State) -> [Recording] {
+        state.slots.values.compactMap(\.active?.recording).sorted {
+            ($0.startedAt, $0.deviceID.rawValue) < ($1.startedAt, $1.deviceID.rawValue)
+        }
+    }
+}
