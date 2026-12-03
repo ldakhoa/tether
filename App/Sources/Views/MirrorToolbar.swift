@@ -1,8 +1,9 @@
+import AppKit
 import SwiftUI
+import TetherTheme
 import TetherCore
 
-// The controls around the mirror: glass capsules under the device, and a column of them on
-// the window's right edge.
+// The controls under the mirror: glass capsules.
 
 /// A round icon button inside a glass capsule.
 struct CapsuleIconButtonStyle: ButtonStyle {
@@ -17,7 +18,7 @@ struct CapsuleIconButtonStyle: ButtonStyle {
             .frame(width: 30, height: 30)
             .background {
                 if isOn {
-                    Circle().fill(Color.tetherAccent)
+                    Circle().fill(.theme.accent)
                 } else if configuration.isPressed {
                     Circle().fill(.primary.opacity(0.12))
                 }
@@ -45,24 +46,17 @@ struct GlassCapsule<Content: View>: View {
     }
 }
 
-/// Under the device: status, Home and App Switcher, capture, rotation and more, Inspect, MCP.
+/// Under the device: status, Home and App Switcher, capture, rotation and more, MCP. It keeps its
+/// natural size at every window width.
 struct MirrorBottomBar: View {
     let mirror: MirrorModel
     let window: WindowState
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        // In a narrow window the status pill drops its title, then Inspect goes.
-        ViewThatFits(in: .horizontal) {
-            bar(compact: false)
-            bar(compact: true)
-        }
-    }
-
-    private func bar(compact: Bool) -> some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                StatusPill(mirror: mirror, showsTitle: !compact)
+                StatusPill(mirror: mirror)
                 GlassCapsule {
                     iconButton("Home", "house", enabled: mirror.canPressButtons) { mirror.press(.home) }
                     iconButton("App Switcher", "square.3.layers.3d", enabled: mirror.canPressButtons) { mirror.press(.appSwitcher) }
@@ -72,15 +66,10 @@ struct MirrorBottomBar: View {
                     RecordButton(mirror: mirror)
                 }
                 GlassCapsule {
-                    iconButton("Rotate", "rotate.left", enabled: mirror.canRotate) { mirror.rotateLeft() }
+                    RotateButton(mirror: mirror)
                     RotateMenu(mirror: mirror)
                     // Foldable devices add their posture buttons here.
                     MoreMenu(mirror: mirror, window: window)
-                }
-                if !compact {
-                    GlassCapsule {
-                        InspectMenu()
-                    }
                 }
                 if model.server.isEnabled {
                     MCPPill(window: window)
@@ -173,7 +162,7 @@ struct RecordButton: View {
                 TimelineView(.periodic(from: recording.startedAt, by: 1)) { context in
                     HStack(spacing: 5) {
                         Image(systemName: "stop.circle.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(.theme.error)
                             .symbolEffect(.pulse)
                         Text(Self.elapsed(from: recording.startedAt, to: context.date))
                             .monospacedDigit()
@@ -204,6 +193,35 @@ struct RecordButton: View {
         return seconds >= 3600
             ? String(format: "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
             : String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+/// Turns the device a quarter turn left; Option-click turns it right.
+struct RotateButton: View {
+    let mirror: MirrorModel
+
+    var body: some View {
+        Button {
+            if RotationDirection.current(optionKeyDown: NSEvent.modifierFlags.contains(.option)) == .right {
+                mirror.rotateRight()
+            } else {
+                mirror.rotateLeft()
+            }
+        } label: {
+            Label("Rotate Left", systemImage: "rotate.left")
+        }
+        .buttonStyle(CapsuleIconButtonStyle())
+        .disabled(!mirror.canRotate)
+        .help("Rotate Left (Option-click to Rotate Right)")
+    }
+}
+
+/// Which way the Rotate button turns the device.
+enum RotationDirection: Equatable {
+    case left, right
+
+    static func current(optionKeyDown: Bool) -> RotationDirection {
+        optionKeyDown ? .right : .left
     }
 }
 
@@ -273,28 +291,6 @@ struct MoreMenu: View {
     }
 }
 
-/// The view and web inspectors. Not built yet, so the button stays disabled.
-struct InspectMenu: View {
-    var body: some View {
-        Menu {
-            Button("View Inspector") {}
-            Button("Web Inspector") {}
-        } label: {
-            Label("Inspect", systemImage: "cube.transparent")
-                .labelStyle(.iconOnly)
-                .font(.system(size: 14, weight: .medium))
-                .frame(width: 30, height: 30)
-        }
-        .menuIndicator(.hidden)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .fixedSize()
-        .disabled(true)
-        .opacity(0.35)
-        .help("Inspect")
-    }
-}
-
 /// Shown while the MCP server is on; opens the Agent tab.
 struct MCPPill: View {
     let window: WindowState
@@ -317,82 +313,6 @@ struct MCPPill: View {
         }
         .buttonStyle(.plain)
         .help("Show Agent Activity")
-    }
-}
-
-/// The column on the right edge: keyboard and frame, zoom, window and more.
-struct MirrorSideControls: View {
-    static let width: CGFloat = 38
-
-    let mirror: MirrorModel
-    let window: WindowState
-    @Environment(AppModel.self) private var model
-    @Environment(\.openWindow) private var openWindow
-    @AppStorage(Preferences.showDeviceFrame) private var showsFrame = true
-    @AppStorage(Preferences.showTouches) private var showsTouches = true
-
-    var body: some View {
-        let hasPicture = mirror.display != nil
-        GlassEffectContainer(spacing: 10) {
-            VStack(spacing: 10) {
-                GlassCapsule(axis: .vertical) {
-                    button("Type Text", "keyboard", enabled: mirror.canType) { window.isTypingText = true }
-                    Button {
-                        showsFrame.toggle()
-                    } label: {
-                        Label(showsFrame ? "Hide Device Frame" : "Show Device Frame", systemImage: "iphone")
-                    }
-                    .buttonStyle(CapsuleIconButtonStyle(isOn: showsFrame))
-                    .help("Device Frame")
-                }
-                GlassCapsule(axis: .vertical) {
-                    button("Zoom In", "plus.magnifyingglass", enabled: hasPicture && window.canZoomIn) { window.zoomIn() }
-                    button("Actual Size", "1.magnifyingglass", enabled: hasPicture) { window.actualSize() }
-                    button("Zoom to Fit", "arrow.up.left.and.down.right.magnifyingglass", enabled: hasPicture && window.zoom != .fit) {
-                        window.fitToWindow()
-                    }
-                    button("Zoom Out", "minus.magnifyingglass", enabled: hasPicture && window.canZoomOut) { window.zoomOut() }
-                }
-                GlassCapsule(axis: .vertical) {
-                    if !window.isDeviceWindow {
-                        button("Open in New Window", "macwindow.on.rectangle", enabled: true) {
-                            model.openDeviceWindow(mirror.deviceID, openWindow)
-                        }
-                    }
-                    Menu {
-                        Toggle("Show Device Frame", isOn: $showsFrame)
-                        Toggle("Show Touches", isOn: $showsTouches)
-                        Divider()
-                        Button("Copy Screen") { mirror.copyScreen() }
-                            .disabled(!mirror.canCaptureScreen)
-                        Button("Reconnect") { mirror.reconnect() }
-                        Button("Stop Mirroring") { mirror.stopMirroring() }
-                            .disabled(mirror.phase == .stopped)
-                    } label: {
-                        Label("More", systemImage: "ellipsis")
-                            .labelStyle(.iconOnly)
-                            .font(.system(size: 14, weight: .medium))
-                            .frame(width: 30, height: 30)
-                            .contentShape(.circle)
-                    }
-                    .menuIndicator(.hidden)
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .fixedSize()
-                    .help("More")
-                }
-            }
-        }
-        .frame(width: Self.width)
-    }
-
-    private func button(_ title: String, _ systemImage: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-        }
-        .buttonStyle(CapsuleIconButtonStyle())
-        .disabled(!enabled)
-        .help(title)
     }
 }
 

@@ -39,10 +39,9 @@ struct DeviceContentView: View {
                 .environment(\.colorScheme, .dark)
                 .frame(maxWidth: 240)
             }
-            .padding(.horizontal, MirrorSideControls.width + 20)
             // Same space under the device as the mirror's bar, so it does not jump on start.
-            .padding(.bottom, 60)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.bottom, CompactWindowSizing.actionBarHeight)
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
@@ -109,14 +108,20 @@ struct DeviceWindowView: View {
         }
         .navigationTitle(device?.name ?? "Device")
         .navigationSubtitle(device?.titleSubtitle ?? "")
+        .frame(minWidth: WindowLayout.minimumCanvasWidth, maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .toolbar {
+            CanvasToolbar(window: window, device: device, offersCompactWindow: false)
+        }
         .inspector(isPresented: $window.showsInspector) {
             InspectorView(deviceID: deviceID, window: window)
-                .inspectorColumnWidth(min: 270, ideal: 280, max: 420)
-        }
-        .toolbar {
-            InspectorToolbar(window: window, device: device)
+                .inspectorColumnWidth(WindowLayout.inspectorWidth)
+                .toolbar {
+                    InspectorTabsToolbar(window: window)
+                }
         }
         .focusedSceneValue(\.commandTarget, CommandTarget(deviceID: deviceID, window: window))
+        .tracksDevice(device, in: window)
         .frame(minWidth: 300, minHeight: 360)
     }
 }

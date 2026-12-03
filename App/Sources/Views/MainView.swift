@@ -1,21 +1,33 @@
+import AppKit
 import SwiftUI
 import TetherCore
 
 struct MainView: View {
     @Environment(AppModel.self) private var model
-    @State private var window = WindowState(isDeviceWindow: false, showsInspector: true)
+    @State private var window = WindowState(
+        isDeviceWindow: false,
+        showsInspector: LaunchOptions.current.layout.showsInspector ?? true
+    )
+    @State private var columns: NavigationSplitViewVisibility =
+        LaunchOptions.current.layout.showsSidebar == false ? .detailOnly : .all
 
     var body: some View {
-        @Bindable var window = window
         @Bindable var devices = model.devices
         let device = model.selectedDevice
-        NavigationSplitView {
+        // The sidebar and the inspector keep their widths; the canvas between them takes every
+        // change of window width, down to a sliver. Neither pane closes on its own.
+        NavigationSplitView(columnVisibility: $columns) {
             DeviceSidebar()
-                .navigationSplitViewColumnWidth(min: 220, ideal: 236, max: 340)
+                .navigationSplitViewColumnWidth(WindowLayout.sidebarWidth)
         } detail: {
             DeviceDetailView(window: window)
+                .frame(minWidth: WindowLayout.minimumCanvasWidth, maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
                 .navigationTitle(device?.name ?? "Tether")
                 .navigationSubtitle(device?.titleSubtitle ?? "")
+                .toolbar {
+                    CanvasToolbar(window: window, device: device)
+                }
         }
         // With nothing selected the Inspector has nothing to show; it comes back with a device.
         .inspector(isPresented: Binding(
@@ -23,14 +35,13 @@ struct MainView: View {
             set: { if device != nil { window.showsInspector = $0 } }
         )) {
             InspectorView(deviceID: device?.id, window: window)
-                .inspectorColumnWidth(min: 270, ideal: 280, max: 420)
-        }
-        .toolbar {
-            InspectorToolbar(window: window, device: device)
+                .inspectorColumnWidth(WindowLayout.inspectorWidth)
+                .toolbar {
+                    InspectorTabsToolbar(window: window)
+                }
         }
         .focusedSceneValue(\.commandTarget, CommandTarget(deviceID: device?.id, window: window))
-        // A zoom chosen for one device does not carry over to the next.
-        .onChange(of: devices.selection) { window.fitToWindow() }
+        .tracksDevice(device, in: window)
         .alert(
             "Something Went Wrong",
             isPresented: Binding(
@@ -43,58 +54,61 @@ struct MainView: View {
         } message: { message in
             Text(message)
         }
-        .frame(minWidth: 700, minHeight: 600)
+        .frame(minHeight: WindowLayout.minimumWindowHeight)
+        .background {
+            WindowAccessor { LayoutLaunch.mainWindowDidAppear($0) }
+        }
     }
 }
 
-/// The right end of the title bar: the Inspector button and the Inspector's tabs.
-struct InspectorToolbar: ToolbarContent {
-    let window: WindowState
+extension View {
+    /// Keeps `window` on `device`: its remembered zoom, and its settings for the Device menu.
+    func tracksDevice(_ device: DeviceDescriptor?, in window: WindowState) -> some View {
+        modifier(DeviceTracking(device: device, window: window))
+    }
+}
+
+private struct DeviceTracking: ViewModifier {
     let device: DeviceDescriptor?
+    let window: WindowState
+    @Environment(AppModel.self) private var model
 
-    var body: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            InspectorToggle(window: window)
-        }
-        ToolbarSpacer(.fixed, placement: .primaryAction)
-        ToolbarItemGroup(placement: .primaryAction) {
-            ForEach(InspectorTab.allCases) { tab in
-                InspectorTabButton(tab: tab, window: window)
+    private struct Key: Hashable {
+        let id: DeviceID?
+        let isBooted: Bool
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: device?.id, initial: true) { window.show(device?.id) }
+            .task(id: Key(id: device?.id, isBooted: device?.isBooted == true)) {
+                await window.deviceSettings.show(
+                    device?.id, isBooted: device?.isBooted == true, registry: model.environment.registry)
             }
-        }
     }
 }
 
-struct InspectorToggle: View {
-    let window: WindowState
+/// Hands the hosting `NSWindow` to `action` once, when the view joins it.
+struct WindowAccessor: NSViewRepresentable {
+    let action: @MainActor (NSWindow) -> Void
 
-    var body: some View {
-        Button {
-            window.showsInspector.toggle()
-        } label: {
-            Label(window.showsInspector ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.right")
-        }
-        .help(window.showsInspector ? "Hide Inspector (⌥⌘0)" : "Show Inspector (⌥⌘0)")
+    func makeNSView(context: Context) -> AccessorView {
+        let view = AccessorView()
+        view.action = action
+        return view
     }
-}
 
-struct InspectorTabButton: View {
-    let tab: InspectorTab
-    let window: WindowState
+    func updateNSView(_ view: AccessorView, context: Context) {}
 
-    var body: some View {
-        let isSelected = window.showsInspector && window.inspectorTab == tab
-        Button {
-            window.inspectorTab = tab
-            window.showsInspector = true
-        } label: {
-            Label(tab.title, systemImage: tab.systemImage)
-                .labelStyle(.iconOnly)
-                .frame(width: 28, height: 28)
-                .background(isSelected ? AnyShapeStyle(.primary.opacity(0.14)) : AnyShapeStyle(.clear), in: .circle)
+    final class AccessorView: NSView {
+        var action: (@MainActor (NSWindow) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, let action else { return }
+            self.action = nil
+            action(window)
         }
-        .help(tab.title)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -103,9 +117,11 @@ extension DeviceDescriptor {
         "\(modelName) · \(platform.displayName) \(osVersion)"
     }
 
-    /// The title bar's second line: "iOS 27.1 · Simulator", "iOS 27.0.1 · USB".
+    /// The title bar's second line: "iOS 27.1". How the device is reached is in the sidebar
+    /// and the Info tab; leaving it out keeps the title short so the canvas's controls stay out
+    /// of the overflow menu longer.
     var titleSubtitle: String {
-        "\(platform.displayName) \(osVersion) · \(connectionName)"
+        "\(platform.displayName) \(osVersion)"
     }
 
     /// How the device is reached: "Simulator", "USB", "Wi-Fi"…
