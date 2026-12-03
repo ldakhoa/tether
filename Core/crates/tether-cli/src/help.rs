@@ -55,7 +55,7 @@ pub fn overview(commands: &[Cmd]) -> String {
     text.push_str(
         "  TETHER_MCP_NO_LAUNCH  Set to 1 to never start Tether (same as --no-launch).\n",
     );
-    text.push_str("\nExamples:\n  tether devices\n  tether screenshot -o home.png\n  tether tap \"Sign In\"\n  tether call list_apps include_system=true --json\n");
+    text.push_str("\nExamples:\n  tether devices\n  tether screenshot -o home.png\n  tether tap \"Sign In\"\n  tether call list_apps include_system=true --json\n  tether skill install\n");
     text.push_str("\nEvery command has --help with an example. `tether tools` lists every tool\nTether offers; `tether call <tool>` reaches the ones without a command.\n");
     text
 }
@@ -73,7 +73,11 @@ pub fn command(command: &Cmd) -> String {
         }
     }
     text.push_str("\nOptions for every command:\n");
-    for option in COMMON {
+    // The agent setup commands only read and write files: the connection options mean nothing.
+    let common = COMMON
+        .iter()
+        .filter(|option| command.group != Group::Agents || option.long == "help");
+    for option in common {
         let mut shortened = *option;
         // The device option is explained once, in the overview; here it is a reminder.
         if shortened.long == "device" {

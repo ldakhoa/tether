@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
+use crate::skill::{Agent, Request, Verb};
 use crate::spec::{Action, Cmd, Group, Opt, Parsed, Plan};
 
 type Built = Result<Plan, String>;
@@ -135,6 +136,31 @@ fn target(p: &Parsed) -> Result<Map<String, Value>, String> {
 /// `volume-up`, `Volume Up` and `volume_up` are the same name.
 fn snake(words: &[String]) -> String {
     words.join("_").to_lowercase().replace(['-', ' '], "_")
+}
+
+// MARK: Agent setup
+
+fn skill(p: &Parsed) -> Built {
+    let word = positional(p, 0, "action: install, uninstall, show or path")?;
+    let verb = Verb::parse(word).ok_or_else(|| {
+        format!("unknown action \"{word}\"; use install, uninstall, show or path")
+    })?;
+    if p.has("force") && verb != Verb::Install {
+        return Err("--force only applies to install".into());
+    }
+    let mut agents = Vec::new();
+    if p.has("claude") {
+        agents.push(Agent::Claude);
+    }
+    if p.has("codex") {
+        agents.push(Agent::Codex);
+    }
+    Ok(Plan::of(Action::Skill(Request {
+        verb,
+        agents,
+        project: p.value("project").map(str::to_owned),
+        force: p.has("force"),
+    })))
 }
 
 // MARK: Control
@@ -1140,6 +1166,44 @@ pub static COMMANDS: &[Cmd] = &[
         notes: "Tether asks the person at the Mac to approve; the command waits for the answer (and for the build). On failure the compiler errors are printed and the exit status is 1.",
         example: "tether build-run ~/code/Notes --scheme Notes",
         build: build_run,
+    },
+    // Agent setup
+    Cmd {
+        name: "skill",
+        group: Group::Agents,
+        summary: "Install the Tether agent skill for Claude Code and Codex.",
+        usage: "install|uninstall|show|path [--claude] [--codex] [--project <dir>] [--force]",
+        options: &[
+            Opt::flag("claude", "Claude Code only."),
+            Opt::flag("codex", "Codex only."),
+            Opt::value(
+                "project",
+                "dir",
+                "Use that project's folders instead of the home folder.",
+            ),
+            Opt::flag(
+                "force",
+                "install: write into a folder that holds files Tether did not write.",
+            ),
+        ],
+        max_positionals: 1,
+        notes: "\
+The skill teaches an agent to use Tether's tools well: look before acting, act by label, check
+each result, wait instead of sleeping, hand over to you for Face ID and sign-ins.
+
+  install    Write the skill where the agent reads it: Claude Code in .claude/skills/tether,
+             Codex in .agents/skills/tether, under your home folder (or --project's folder).
+             With no agent option: each agent whose folder (~/.claude, ~/.codex) exists.
+             Files are written atomically. A skill folder that holds files Tether did not
+             write is left alone unless you pass --force, which replaces only the files of
+             the skill's own names.
+  uninstall  Remove what install wrote, and nothing else. With no agent option: both.
+  show       Print SKILL.md.
+  path       Print where each agent reads the skill, and whether it is installed.
+
+This command reads and writes files only; it does not need Tether to be running.",
+        example: "tether skill install --claude --project .",
+        build: skill,
     },
 ];
 

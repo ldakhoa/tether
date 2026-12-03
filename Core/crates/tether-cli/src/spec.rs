@@ -72,16 +72,18 @@ pub enum Group {
     Touch,
     Apps,
     Build,
+    Agents,
 }
 
 impl Group {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Control,
         Self::Devices,
         Self::Screen,
         Self::Touch,
         Self::Apps,
         Self::Build,
+        Self::Agents,
     ];
 
     pub fn title(self) -> &'static str {
@@ -92,6 +94,7 @@ impl Group {
             Self::Touch => "Touch and keys",
             Self::Apps => "Apps",
             Self::Build => "Build",
+            Self::Agents => "Agent setup",
         }
     }
 }
@@ -100,6 +103,8 @@ impl Group {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Status,
+    /// `tether skill`: works on local files and never connects to Tether.
+    Skill(crate::skill::Request),
     Tools,
     /// Any tool, by name: `key=value` pairs are typed by the tool's own schema.
     Call {

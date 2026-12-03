@@ -10,6 +10,7 @@ pub mod commands;
 pub mod help;
 pub mod render;
 pub mod session;
+pub mod skill;
 pub mod spec;
 pub mod status;
 
@@ -184,6 +185,9 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
     if plan.action == Action::Status {
         return status::run(&globals.options, globals.json);
     }
+    if let Action::Skill(request) = &plan.action {
+        return skill::run(request);
+    }
     let mut session = match Session::open(&globals.options) {
         Ok(session) => session,
         Err(failure) => return fail(&failure),
@@ -201,7 +205,7 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
         }
         Action::Call { tool, args, pairs } => (tool, args, pairs),
         Action::Tool { tool, args } => (tool.to_owned(), args, Vec::new()),
-        Action::Status => unreachable!("handled above"),
+        Action::Status | Action::Skill(_) => unreachable!("handled above"),
     };
     let tool = match session.require(&name) {
         Ok(tool) => tool.clone(),
