@@ -15,13 +15,10 @@ struct RootView: View {
                 MacsView()
             }
         }
-        .alert("Tether", isPresented: Binding(get: { model.alert != nil }, set: { if !$0 { model.alert = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.alert ?? "")
-        }
-        .sheet(item: $model.pendingPairing) { request in
-            PairingLinkSheet(request: request)
+        // Problems are shown where they happen (the pairing sheet, a Mac's row, a device, the
+        // banner); an alert is only for a question with real choices.
+        .sheet(item: $model.pendingLink) { link in
+            PairingLinkSheet(link: link)
         }
     }
 
@@ -35,31 +32,25 @@ struct RootView: View {
     }
 }
 
-/// Shown above the devices while the connection is down or coming back.
+/// Shown above the devices while the connection is down and coming back: a quiet line, not an
+/// alert, because a Mac going away is a normal state.
 struct ConnectionBanner: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        switch model.connection {
-        case .lost(let message):
-            HStack(spacing: 12) {
-                ProgressView()
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Reconnecting…").font(.headline)
-                    Text(message).font(.footnote).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                Button("Reconnect") { model.reconnect() }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("reconnect")
-            }
-            .padding(12)
-            .glassEffect(in: RoundedRectangle(cornerRadius: 16))
-            .padding(.horizontal)
-            .accessibilityElement(children: .combine)
+        if case .lost(let message) = model.connection {
+            let name = model.currentMac?.name ?? "the Mac"
+            ErrorBanner(
+                "Reconnecting to \(name)…",
+                message: "\(message) Tether keeps trying while the Mac is on this network.",
+                inProgress: true,
+                actionTitle: "Try Now",
+                actionIdentifier: "reconnect",
+                action: { model.reconnect() }
+            )
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("connectionBanner")
-        default:
-            EmptyView()
+            .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 }

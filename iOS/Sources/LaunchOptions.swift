@@ -9,6 +9,8 @@ import Network
 ///   -TetherDevice <name or id>   open this device once connected
 ///   -TetherResetPairings         forget every paired Mac and this device's key first
 ///   -TetherShowStats             show frame rate and latency over the mirror
+///   -TetherDemoDeviceFailure     make every boot and shutdown fail after a second, without asking
+///                                the Mac, to show how a failure looks (pictures, UI tests)
 ///
 /// The self-check (`SelfCheck.swift`) is for Scripts/live-check-ios.sh and starts only with
 /// `-TetherSelfCheck`. It pairs with -TetherPairCode (or reconnects when there is none), opens
@@ -26,6 +28,7 @@ struct LaunchOptions: Sendable {
     var device: String?
     var resetPairings = false
     var showStats = false
+    var demoDeviceFailure = false
     var selfCheck = false
     var selfCheckMac: String?
     var selfCheckTap = CGPoint(x: 0.846, y: 0.497)
@@ -46,6 +49,7 @@ struct LaunchOptions: Sendable {
         device = value("-TetherDevice")
         resetPairings = arguments.contains("-TetherResetPairings")
         showStats = arguments.contains("-TetherShowStats")
+        demoDeviceFailure = arguments.contains("-TetherDemoDeviceFailure")
         selfCheck = arguments.contains("-TetherSelfCheck")
         selfCheckMac = value("-TetherSelfCheckMac")
         if let tap = value("-TetherSelfCheckTap") {

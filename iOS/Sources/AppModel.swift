@@ -34,10 +34,20 @@ final class AppModel {
     var selectedDeviceID: String?
     /// Devices with a boot or shutdown on its way.
     private(set) var busyDevices: Set<String> = []
-    /// Something went wrong that the person should read.
-    var alert: String?
-    /// A Mac to pair with, from a scanned or opened pairing link.
-    var pendingPairing: PairingRequest?
+    /// The last boot or shutdown that failed, per device, shown next to that device.
+    private(set) var deviceFailures: [String: DeviceFailure] = [:]
+    /// Changes with each boot or shutdown that ends, for haptic feedback.
+    private(set) var deviceActionResult: DeviceActionResult?
+
+    /// Why the last pairing failed, shown in the pairing sheet that asked for it.
+    var pairingError: String?
+    /// Something about the Macs to read, shown at the top of the list of Macs: a pairing that
+    /// ended, a link that was not a pairing link, a Mac that was not found.
+    var macsNotice: String?
+    /// Why connecting to a paired Mac did not work, shown in that Mac's row.
+    private(set) var macProblems: [String: String] = [:]
+    /// A pairing link that was scanned or opened, shown in a sheet over everything.
+    var pendingLink: PairingLink?
 
     private var sessionTasks: [Task<Void, Never>] = []
     private var reconnectTask: Task<Void, Never>?
@@ -98,11 +108,15 @@ final class AppModel {
         for _ in 0..<100 {
             if let mac = discovered.first {
                 await pair(code: code, at: mac.endpoint, name: mac.name)
+                if let pairingError {
+                    macsNotice = pairingError
+                    self.pairingError = nil
+                }
                 return
             }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        alert = "No Mac with Tether was found on the local network."
+        macsNotice = "No Mac with Tether was found on this network. Open Tether on the Mac and turn on Remote Control."
     }
 
     /// The address of a paired Mac when it is on the network now.
@@ -119,6 +133,7 @@ final class AppModel {
     }
 
     private func discoveredChanged() {
+        macProblems = macProblems.filter { id, _ in !discovered.contains { $0.id == id } }
         // Reconnect as soon as the Mac we lost shows up again.
         if case .lost = connection, let mac = currentMac, let endpoint = endpoint(for: mac) {
             Task { await connect(to: mac, at: endpoint) }
@@ -130,30 +145,33 @@ final class AppModel {
     func pair(code: String, at endpoint: NWEndpoint, name: String) async {
         guard let credentials else { return }
         let normalized = remoteNormalizeCode(input: code)
+        pairingError = nil
+        macsNotice = nil
         connection = .connecting(name)
+        flowLog.log("pairing started")
         do {
             let session = try await RemoteSession.pair(code: normalized, at: endpoint, credentials: credentials)
+            flowLog.log("paired")
             adopt(session)
         } catch {
+            flowLog.log("pairing failed")
             connection = .disconnected
-            alert = error.localizedDescription
+            pairingError = error.localizedDescription
         }
     }
 
     /// Pairs from a `tether-remote://pair?…` link (the Mac's QR code).
     func handle(url: URL) {
-        guard let link = remoteParsePairingUri(uri: url.absoluteString) else {
-            alert = "That is not a Tether pairing code."
-            return
-        }
-        pendingPairing = PairingRequest(hostID: link.hostId, name: link.hostName, code: link.code)
+        flowLog.log("pairing link opened")
+        pairingError = nil
+        pendingLink = PairingRequest(url: url).map(PairingLink.pair) ?? .notTether
     }
 
     /// Finishes a pairing request once its Mac is on the network.
     func pair(_ request: PairingRequest) async {
         let endpoint = launch.host ?? discovered.first { $0.id == request.hostID }?.endpoint
         guard let endpoint else {
-            alert = "\(request.name) is not on this network. Make sure both are on the same Wi-Fi."
+            pairingError = "\(request.name) is not on this network. Make sure \(Self.thisDevice) and the Mac are on the same Wi-Fi, and that Remote Control is on in Tether on the Mac."
             return
         }
         await pair(code: request.code, at: endpoint, name: request.name)
@@ -161,7 +179,7 @@ final class AppModel {
 
     func connect(to mac: PairedMac) async {
         guard let endpoint = endpoint(for: mac) else {
-            alert = "\(mac.name) is not on this network. Open Tether on the Mac and turn on Remote."
+            macProblems[mac.id] = "Not found. Open Tether on the Mac and turn on Remote Control."
             return
         }
         await connect(to: mac, at: endpoint)
@@ -171,13 +189,15 @@ final class AppModel {
         guard let credentials, session == nil else { return }
         if case .connecting = connection { return }
         currentMac = mac
+        macProblems[mac.id] = nil
+        macsNotice = nil
         connection = .connecting(mac.name)
         do {
             adopt(try await RemoteSession.connect(to: mac, at: endpoint, credentials: credentials))
         } catch let rejection as Rejection where rejection == .notPaired || rejection == .authenticationFailed {
             try? credentials.forget(mac.id)
             connection = .disconnected
-            alert = rejection.localizedDescription
+            macsNotice = "\(mac.name) no longer knows \(Self.thisDevice). \(rejection.localizedDescription) To connect again, pair with a new code."
         } catch {
             connection = .lost(error.localizedDescription)
             scheduleReconnect()
@@ -189,6 +209,8 @@ final class AppModel {
         self.session = session
         currentMac = session.mac
         connection = .connected
+        // A pairing link's sheet has done its job: close it now rather than over the devices.
+        if case .pair = pendingLink { pendingLink = nil }
         sessionTasks.forEach { $0.cancel() }
         sessionTasks = [
             Task { [weak self] in
@@ -205,7 +227,9 @@ final class AppModel {
     }
 
     private func devicesChanged(_ devices: [RemoteDevice]) {
+        if self.devices.isEmpty, !devices.isEmpty { flowLog.log("devices received") }
         self.devices = devices
+        deviceFailures = deviceFailures.filter { id, _ in devices.contains { $0.id == id } }
         if selectedDeviceID == nil, let wanted = launch.device {
             selectedDeviceID = devices.first { $0.id == wanted || $0.name == wanted }?.id
         }
@@ -225,7 +249,7 @@ final class AppModel {
             connection = .disconnected
             devices = []
             selectedDeviceID = nil
-            alert = reason.message
+            macsNotice = reason.message
         case .hostStopped, .connectionLost:
             connection = .lost(reason.message)
             scheduleReconnect()
@@ -269,21 +293,70 @@ final class AppModel {
 
     var selectedDevice: RemoteDevice? { devices.first { $0.id == selectedDeviceID } }
 
-    func boot(_ device: RemoteDevice) { run(device, "boot") { try await $0.boot(device.id) } }
-    func shutdown(_ device: RemoteDevice) { run(device, "shut down") { try await $0.shutdown(device.id) } }
+    func boot(_ device: RemoteDevice) { run(device, .boot) { try await $0.boot(device.id) } }
+    func shutdown(_ device: RemoteDevice) { run(device, .shutDown) { try await $0.shutdown(device.id) } }
 
-    private func run(_ device: RemoteDevice, _ verb: String, _ operation: @escaping (RemoteSession) async throws -> Void) {
+    /// Does the action again after it failed.
+    func retry(_ failure: DeviceFailure, on device: RemoteDevice) {
+        switch failure.action {
+        case .boot: boot(device)
+        case .shutDown: shutdown(device)
+        }
+    }
+
+    func dismissFailure(of device: RemoteDevice) { deviceFailures[device.id] = nil }
+
+    private func run(_ device: RemoteDevice, _ action: DeviceAction, _ operation: @escaping (RemoteSession) async throws -> Void) {
         guard let session else { return }
         busyDevices.insert(device.id)
+        deviceFailures[device.id] = nil
         Task {
             defer { busyDevices.remove(device.id) }
             do {
+                if launch.demoDeviceFailure {
+                    try await Task.sleep(for: .seconds(1))
+                    throw DemoFailure()
+                }
                 try await operation(session)
+                deviceActionResult = DeviceActionResult(succeeded: true)
             } catch {
-                alert = "Could not \(verb) \(device.name). \(error.localizedDescription)"
+                deviceFailures[device.id] = DeviceFailure(action: action, message: error.localizedDescription)
+                deviceActionResult = DeviceActionResult(succeeded: false)
             }
         }
     }
+
+    /// "this iPhone" or "this iPad", for sentences about the device the app runs on.
+    static var thisDevice: String { "this \(UIDevice.current.model)" }
+    /// "This iPhone" or "This iPad", to start a sentence.
+    static var thisDeviceAtStart: String { "This \(UIDevice.current.model)" }
+}
+
+/// Only with -TetherDemoDeviceFailure: lets a person or a test see how a failed boot looks.
+private struct DemoFailure: LocalizedError {
+    var errorDescription: String? { "The Mac reported that the simulator runtime is not installed. (A failure shown on purpose by -TetherDemoDeviceFailure.)" }
+}
+
+enum DeviceAction: Equatable {
+    case boot, shutDown
+}
+
+/// A boot or shutdown that did not work, kept until the person dismisses it or tries again.
+struct DeviceFailure: Equatable {
+    let action: DeviceAction
+    let message: String
+
+    var title: String {
+        switch action {
+        case .boot: "Couldn’t Boot"
+        case .shutDown: "Couldn’t Shut Down"
+        }
+    }
+}
+
+struct DeviceActionResult: Equatable {
+    let id = UUID()
+    let succeeded: Bool
 }
 
 /// A Mac and code to pair with, from a QR code or link.
@@ -292,4 +365,26 @@ struct PairingRequest: Identifiable, Equatable {
     let name: String
     let code: String
     var id: String { hostID + code }
+
+    /// Nil when the link is not a Tether pairing link.
+    init?(url: URL) {
+        guard let link = remoteParsePairingUri(uri: url.absoluteString) else { return nil }
+        hostID = link.hostId
+        name = link.hostName
+        code = link.code
+    }
+}
+
+/// What an opened or scanned link asks for.
+enum PairingLink: Identifiable, Equatable {
+    case pair(PairingRequest)
+    /// A link or code that is not Tether's.
+    case notTether
+
+    var id: String {
+        switch self {
+        case .pair(let request): request.id
+        case .notTether: "not-tether"
+        }
+    }
 }

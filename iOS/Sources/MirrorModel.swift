@@ -92,7 +92,11 @@ final class MirrorModel {
         stream?.requestKeyframe()
     }
 
-    private func markLive() { if status != .live { status = .live } }
+    private func markLive() {
+        guard status != .live else { return }
+        flowLog.log("first picture shown")
+        status = .live
+    }
     private func update(info: StreamInfo) { self.info = info; orientation = info.orientation }
     private func update(orientation: RemoteOrientation) { self.orientation = orientation }
     private func ended(_ reason: String) { status = .ended(reason); stream = nil }
