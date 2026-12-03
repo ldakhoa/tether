@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web Fixture</title>
+<style>
+  body { margin: 0; font: 17px -apple-system, sans-serif; background: #fff; }
+  h1 { font-size: 22px; margin: 16px; }
+  /* A pure red box at a known place, so a screenshot can find it. */
+  #target { position: absolute; left: 40px; top: 200px; width: 120px; height: 60px;
+            background: #ff0000; color: #fff; border: 0; border-radius: 0; font-size: 15px; }
+  #far { position: absolute; top: 3000px; left: 16px; }
+</style>
+</head>
+<body>
+<h1 id="title">Hello from the web fixture</h1>
+<p class="note">Two notes, <span class="note">one nested</span>.</p>
+<button id="target" class="primary" data-role="go">Tap me</button>
+<p id="far">Far below the fold</p>
+<script>
+  console.log('fixture loaded');
+  document.getElementById('target').addEventListener('click', () => console.log('target tapped'));
+</script>
+</body>
+</html>
