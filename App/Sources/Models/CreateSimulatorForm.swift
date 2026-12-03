@@ -16,9 +16,17 @@ struct CreateSimulatorForm: Equatable {
     private(set) var name = ""
     private var nameWasEdited = false
 
-    init(catalogs: [BackendCatalog]) {
+    /// Starts on the first device type of `platform` when given (File ▸ New Simulator ▸ …).
+    init(catalogs: [BackendCatalog], platform: DevicePlatform? = nil) {
         self.catalogs = catalogs
-        if let first = choices.first { select(first.id) }
+        let first = choices.first { platform == nil || $0.template.platform == platform } ?? choices.first
+        if let first { select(first.id) }
+    }
+
+    /// The platforms the catalogs can create devices for, in `DevicePlatform` order.
+    static func platforms(in catalogs: [BackendCatalog]) -> [DevicePlatform] {
+        let offered = Set(catalogs.flatMap { $0.catalog.templates.map(\.platform) })
+        return DevicePlatform.allCases.filter(offered.contains)
     }
 
     /// Every device type of every backend, in catalog order.

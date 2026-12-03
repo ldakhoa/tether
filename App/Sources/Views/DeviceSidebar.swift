@@ -1,4 +1,5 @@
 import SwiftUI
+import TetherTheme
 import TetherCore
 
 extension DeviceID {
@@ -17,16 +18,19 @@ struct DeviceSidebar: View {
     @State private var deleting: DeviceDescriptor?
     @State private var shuttingDown: DeviceDescriptor?
     @State private var isCreating = false
+    @State private var creatingPlatform: DevicePlatform?
     @State private var showsAllSimulators = false
     @FocusState private var isFilterFocused: Bool
 
     var body: some View {
         @Bindable var devices = model.devices
-        let sections = devices.filteredSections
+        let arrangement = devices.arrangement
+        let sections = arrangement.available
         let filtering = !devices.filterText.trimmingCharacters(in: .whitespaces).isEmpty
         List(selection: $devices.selection) {
-            if !filtering || sections.contains(where: { $0.group == .devices }) {
-                Section(DeviceGroup.devices.title) {
+            if devices.groupFilter.includes(.devices),
+               !filtering || sections.contains(where: { $0.group == .devices }) {
+                Section(DeviceGroup.devices.title, isExpanded: expansion(DeviceGroup.devices.sectionKey)) {
                     if let physical = sections.first(where: { $0.group == .devices }) {
                         ForEach(physical.devices) { device in
                             DeviceRow(device: device).tag(device.id)
@@ -37,7 +41,7 @@ struct DeviceSidebar: View {
                 }
             }
             ForEach(sections.filter { $0.group != .devices }) { section in
-                Section(section.group.title) {
+                Section(section.group.title, isExpanded: expansion(section.group.sectionKey)) {
                     let limited = section.group == .simulators && !filtering && !showsAllSimulators
                         && section.devices.count > Self.simulatorLimit
                     let shown = limited ? Array(section.devices.prefix(Self.simulatorLimit)) : section.devices
@@ -48,8 +52,15 @@ struct DeviceSidebar: View {
                         Button("Show \(section.devices.count - Self.simulatorLimit) More") { showsAllSimulators = true }
                             .buttonStyle(.borderless)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.theme.secondaryText)
                             .selectionDisabled()
+                    }
+                }
+            }
+            if !arrangement.unavailable.isEmpty {
+                Section("Unavailable", isExpanded: expansion(SidebarArrangement.unavailableKey)) {
+                    ForEach(arrangement.unavailable) { device in
+                        DeviceRow(device: device).tag(device.id)
                     }
                 }
             }
@@ -60,6 +71,7 @@ struct DeviceSidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .themedSidebar()
         .contextMenu(forSelectionType: DeviceID.self) { ids in
             if let id = ids.first, let device = devices.device(id) {
                 contextMenu(for: device)
@@ -76,12 +88,14 @@ struct DeviceSidebar: View {
         .overlay {
             if !devices.hasLoaded {
                 ProgressView()
-            } else if filtering && sections.isEmpty {
+            } else if filtering && sections.isEmpty && arrangement.unavailable.isEmpty {
                 ContentUnavailableView.search(text: devices.filterText)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            FilterField(text: $devices.filterText, isFocused: $isFilterFocused)
+            FilterField(text: $devices.filterText, isFocused: $isFilterFocused) {
+                SidebarOptionsMenu()
+            }
         }
         .toolbar {
             ToolbarItem {
@@ -89,8 +103,23 @@ struct DeviceSidebar: View {
             }
         }
         .onChange(of: model.filterFocusRequest) { isFilterFocused = true }
-        .sheet(isPresented: $isCreating) {
-            CreateSimulatorSheet(catalogs: devices.catalogs)
+        // Rename… and New Simulator in the menu bar.
+        .onChange(of: devices.renameRequest) {
+            guard let id = devices.renameRequest else { return }
+            devices.renameRequest = nil
+            if let device = devices.device(id), devices.canManage(device) {
+                newName = device.name
+                renaming = device
+            }
+        }
+        .onChange(of: devices.createRequest) {
+            guard let platform = devices.createRequest else { return }
+            devices.createRequest = nil
+            creatingPlatform = platform
+            isCreating = true
+        }
+        .sheet(isPresented: $isCreating, onDismiss: { creatingPlatform = nil }) {
+            CreateSimulatorSheet(catalogs: devices.catalogs, platform: creatingPlatform)
         }
         .alert("Rename Device", isPresented: isPresented($renaming), presenting: renaming) { device in
             TextField("Name", text: $newName)
@@ -154,6 +183,17 @@ struct DeviceSidebar: View {
         }
     }
 
+    /// A section's disclosure, remembered between launches.
+    private func expansion(_ key: String) -> Binding<Bool> {
+        let devices = model.devices
+        return Binding(
+            get: { !devices.collapsedSections.contains(key) },
+            set: { expanded in
+                if expanded { devices.collapsedSections.remove(key) } else { devices.collapsedSections.insert(key) }
+            }
+        )
+    }
+
     private func isPresented(_ item: Binding<DeviceDescriptor?>) -> Binding<Bool> {
         Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
     }
@@ -188,16 +228,44 @@ struct AddDeviceMenu: View {
 }
 
 /// The rounded filter field at the bottom of the sidebar.
-struct FilterField: View {
+/// Sort By and Show, beside the filter field.
+struct SidebarOptionsMenu: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var devices = model.devices
+        Menu {
+            Picker("Sort By", selection: $devices.sortOrder) {
+                ForEach(DeviceSortOrder.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.inline)
+            Picker("Show", selection: $devices.groupFilter) {
+                ForEach(DeviceGroupFilter.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: devices.groupFilter == .all ? "arrow.up.arrow.down" : "arrow.up.arrow.down.circle.fill")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .foregroundStyle(.theme.secondaryText)
+        .help("Sort and Show")
+        .accessibilityLabel("Sort and Show")
+    }
+}
+
+struct FilterField<Accessory: View>: View {
     @Binding var text: String
     var isFocused: FocusState<Bool>.Binding
+    @ViewBuilder var accessory: () -> Accessory
 
     var body: some View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 6) {
                 Image(systemName: "line.3.horizontal.decrease")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.theme.secondaryText)
                     .font(.system(size: 12, weight: .medium))
                 TextField("Filter (⌘F)", text: $text)
                     .textFieldStyle(.plain)
@@ -210,13 +278,14 @@ struct FilterField: View {
                         Image(systemName: "xmark.circle.fill")
                     }
                     .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.theme.secondaryText)
                     .accessibilityLabel("Clear Filter")
                 }
+                accessory()
             }
             .padding(.horizontal, 10)
             .frame(height: 28)
-            .background(.fill.tertiary, in: .capsule)
+            .background(.theme.controlFill, in: .capsule)
             .padding(.horizontal, 10)
             .padding(.vertical, 10)
         }
@@ -231,12 +300,12 @@ struct DeviceTile: View {
 
     var body: some View {
         RoundedRectangle(cornerRadius: 9, style: .continuous)
-            .fill(.fill.tertiary)
+            .fill(.theme.controlFill)
             .frame(width: 36, height: 36)
             .overlay {
                 Image(systemName: systemImage)
                     .font(.system(size: 17, weight: .light))
-                    .foregroundStyle(isActive ? AnyShapeStyle(Color.tetherAccent) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(isActive ? AnyShapeStyle(.theme.accent) : AnyShapeStyle(.theme.secondaryText))
             }
             .overlay(alignment: .bottomLeading) {
                 if let status {
@@ -276,19 +345,19 @@ struct DeviceRow: View {
                 }
                 Text(device.kind == .physical ? device.modelName : DeviceGroup(kind: device.kind).singularTitle)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.theme.secondaryText)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 2) {
                 Text(device.osVersion)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.theme.secondaryText)
                     .monospacedDigit()
                 if device.kind == .physical, let connection = device.connection {
                     Image(systemName: connection == .usb ? "cable.connector" : "wifi")
                         .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.theme.secondaryText)
                         .help(device.connectionName)
                 }
             }
@@ -309,7 +378,7 @@ struct NoDevicesRow: View {
                 Text("No devices")
                 Text("Connect an iPhone or iPad")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.theme.secondaryText)
             }
         }
         .padding(.vertical, 3)
@@ -342,7 +411,7 @@ struct BackendUnavailableRow: View {
                     .font(.caption.weight(.semibold))
                 Text(recovery.map { "\(reason) \($0)" } ?? reason)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.theme.secondaryText)
             }
             .padding(.vertical, 4)
             .selectionDisabled()

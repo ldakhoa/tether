@@ -18,7 +18,14 @@ final class DeviceListModel {
     /// Devices this window asked to boot or shut down and that have not settled yet.
     private(set) var transitioning: Set<DeviceID> = []
     var selection: DeviceID? {
-        didSet { if selection != nil { pinsEmptySelection = false } }
+        didSet {
+            if selection != nil { pinsEmptySelection = false }
+            // Choosing a device by hand forgets the one from the last launch.
+            if !isApplying { rememberedSelection = nil }
+            if selection != oldValue, let selection, selection != .noDevicesRow {
+                store?.set(selection.rawValue, forKey: Keys.selection)
+            }
+        }
     }
     /// Keeps the selection empty when the list changes, until something is selected.
     private var pinsEmptySelection = false
@@ -26,14 +33,57 @@ final class DeviceListModel {
     private var pendingSelectionName: String?
     var errorMessage: String?
     /// The sidebar's filter text.
-    var filterText = ""
+    var filterText = "" {
+        didSet { store?.set(filterText, forKey: Keys.filter) }
+    }
+    var sortOrder = DeviceSortOrder.name {
+        didSet { store?.set(sortOrder.rawValue, forKey: Keys.sort) }
+    }
+    var groupFilter = DeviceGroupFilter.all {
+        didSet { store?.set(groupFilter.rawValue, forKey: Keys.groups) }
+    }
+    /// Sidebar sections the person collapsed, by `DeviceGroup.sectionKey` or
+    /// `SidebarArrangement.unavailableKey`.
+    var collapsedSections: Set<String> = [] {
+        didSet { store?.set(collapsedSections.sorted(), forKey: Keys.collapsed) }
+    }
+    /// The device a Rename… menu command asked the sidebar to rename.
+    var renameRequest: DeviceID?
+    /// The platform a File ▸ New Simulator command asked the sidebar to create a device for.
+    var createRequest: DevicePlatform?
     /// What each backend that can create devices offers. Empty until loaded.
     private(set) var catalogs: [BackendCatalog] = []
 
     private let registry: DeviceRegistry
+    /// Keeps the selection, filter, sort order and collapsed sections between launches. Nil in
+    /// the demo and under tests, which always start the same way.
+    @ObservationIgnored private let store: UserDefaults?
+    /// The device selected when the app last quit, selected again once it is listed.
+    @ObservationIgnored private var rememberedSelection: DeviceID?
+    @ObservationIgnored private var isApplying = false
 
-    init(registry: DeviceRegistry) {
+    enum Keys {
+        static let selection = "SidebarSelection"
+        static let filter = "SidebarFilter"
+        static let sort = "SidebarSort"
+        static let groups = "SidebarGroups"
+        static let collapsed = "SidebarCollapsedSections"
+    }
+
+    init(registry: DeviceRegistry, store: UserDefaults? = LaunchOptions.current.usesDemo ? nil : .standard) {
         self.registry = registry
+        self.store = store
+        guard let store else { return }
+        rememberedSelection = store.string(forKey: Keys.selection).map(DeviceID.init(rawValue:))
+        filterText = store.string(forKey: Keys.filter) ?? ""
+        sortOrder = store.string(forKey: Keys.sort).flatMap(DeviceSortOrder.init(rawValue:)) ?? .name
+        groupFilter = store.string(forKey: Keys.groups).flatMap(DeviceGroupFilter.init(rawValue:)) ?? .all
+        collapsedSections = Set(store.stringArray(forKey: Keys.collapsed) ?? [])
+    }
+
+    /// The sections as the sidebar shows them: filtered, sorted, unavailable devices apart.
+    var arrangement: SidebarArrangement {
+        SidebarArrangement.arrange(sections, query: filterText, groups: groupFilter, order: sortOrder)
     }
 
     var selectedDevice: DeviceDescriptor? {
@@ -59,6 +109,8 @@ final class DeviceListModel {
     }
 
     func apply(_ devices: [DeviceDescriptor]) {
+        isApplying = true
+        defer { isApplying = false }
         self.devices = devices
         sections = DeviceSection.sections(for: devices)
         hasLoaded = true
@@ -71,6 +123,11 @@ final class DeviceListModel {
             return
         }
         if pinsEmptySelection { return }
+        if let remembered = rememberedSelection, device(remembered) != nil {
+            rememberedSelection = nil
+            selection = remembered
+            return
+        }
         if selection == nil || (selection != .noDevicesRow && device(selection!) == nil) {
             selection = bootedDevices.first?.id ?? sections.first?.devices.first?.id
         }
@@ -118,6 +175,15 @@ final class DeviceListModel {
 
     func shutdown(_ id: DeviceID) {
         perform(on: id, failure: "Could not shut down the device") { try await $0.shutdown(id) }
+    }
+
+    /// Shuts the device down and starts it again, slim when the setting says so.
+    func restart(_ id: DeviceID, slim: Bool = UserDefaults.standard.bool(forKey: Preferences.startSimulatorsSlim)) {
+        let options = BootOptions(slim: slim)
+        perform(on: id, failure: "Could not restart the device") { registry in
+            try await registry.shutdown(id)
+            try await registry.boot(id, options: options)
+        }
     }
 
     /// Shuts a slim device down and starts it again with every service.

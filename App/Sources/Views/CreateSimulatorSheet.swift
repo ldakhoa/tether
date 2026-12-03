@@ -1,4 +1,5 @@
 import SwiftUI
+import TetherTheme
 import TetherCore
 
 /// Creates a simulator from a device type and an OS version.
@@ -9,8 +10,8 @@ struct CreateSimulatorSheet: View {
     @State private var error: String?
     @State private var isCreating = false
 
-    init(catalogs: [BackendCatalog]) {
-        _form = State(initialValue: CreateSimulatorForm(catalogs: catalogs))
+    init(catalogs: [BackendCatalog], platform: DevicePlatform? = nil) {
+        _form = State(initialValue: CreateSimulatorForm(catalogs: catalogs, platform: platform))
     }
 
     var body: some View {
@@ -39,11 +40,11 @@ struct CreateSimulatorSheet: View {
                 if form.selectedChoice != nil && form.runtimes.isEmpty {
                     Text("No installed OS can run this device type.")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.theme.secondaryText)
                 }
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
+                        .foregroundStyle(.theme.error)
                 }
             }
             .formStyle(.grouped)
@@ -55,7 +56,7 @@ struct CreateSimulatorSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Create") { create() }
                     .keyboardShortcut(.defaultAction)
-                    .tint(Color.tetherAccent)
+                    .tint(ThemeStyle(.accent))
                     .disabled(!form.canCreate || isCreating)
             }
             .padding([.horizontal, .bottom], 20)
