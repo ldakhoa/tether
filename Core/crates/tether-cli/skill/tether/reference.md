@@ -1,0 +1,108 @@
+# Tether tool reference
+
+Most tools take an optional `device` (an id or name from `list_devices`; leave it out when
+exactly one device is booted). `list_devices` and `list_schemes` take none, and `boot_device`
+and `shutdown_device` require it. Arguments marked * are required. Ask `tools/list` (or
+`tether tools --json`) for the exact schema of the Tether you are talking to: a newer
+Tether may offer more tools than this file lists.
+
+## Devices
+
+- `list_devices`: `state` (`booted` | `all`).
+- `boot_device`, `shutdown_device`: `device`*.
+
+## Looking
+
+- `screenshot`: `resolution` (`points` | `native`), `format` (`png` | `jpeg`).
+- `save_screenshot`: `path` (a file ending .png/.jpg/.jpeg, or a folder).
+- `describe_ui`: `interactive_only`.
+- `wait_for`: `label`, `identifier`, `value`, `role`, `timeout_ms`, `gone`.
+- `get_foreground_app`.
+
+## Touch and keys
+
+- `tap`, `double_tap`: `label`, `identifier`, or `x` with `y`.
+- `long_press`: the same, and `duration_ms`.
+- `swipe`: `from_x`, `from_y`, `to_x`, `to_y`, or `path` (2 to 500 points of `x`,`y`), and `duration_ms`.
+- `drag`: the same as `swipe`, and `hold_ms`.
+- `pinch`: `scale`*, `x`, `y`, `duration_ms`.
+- `scroll`: `direction`* (`up` | `down` | `left` | `right`), `distance` (0 to 1).
+- `type_text`: `text`*, `submit`.
+- `fill`: `fields`* (each `label` or `identifier`, `text`*, `clear`), `submit`.
+- `press_key`: `key`* (return, escape, tab, space, delete, an arrow, home, end, pageup,
+  pagedown or one character), `modifiers` (`shift`, `control`, `option`, `command`).
+- `press_button`: `button`* (`home`, `lock`, `volume_up`, `volume_down`, `siri`, `app_switcher`).
+- `system_action`: `action`* (`control_center`, `notification_center`, `spotlight`, `shake`,
+  `toggle_mute`).
+- `batch`: `steps`* (each `tool`*, `arguments`, `include_image`); up to 200 steps;
+  `batch` and `request_user` cannot be steps.
+
+## Apps
+
+- `list_apps`: `include_system`.
+- `launch_app`: `bundle_id`*, `arguments`, `terminate_running`.
+- `terminate_app`, `uninstall_app`: `bundle_id`*.
+- `install_app`: `path`* (absolute, a `.app` or `.ipa`).
+- `open_url`: `url`*.
+- `download_app_data`: `bundle_id`*, `destination` (an absolute folder).
+- `start_recording`: `path` (.mov or .mp4).
+- `stop_recording`.
+
+## Diagnostics
+
+- `read_logs`: `process`, `subsystem`, `text`, `level` (`debug` | `info` | `notice` | `error` |
+  `fault`), `last_seconds`, `limit`.
+- `list_crash_reports`: `kind` (`crash` | `hang` | `diagnostic` | `all`), `app`, `limit`.
+- `read_crash_report`: `id`*, `raw`.
+
+## Build
+
+- `list_schemes`: `project`* (absolute path; takes no device).
+- `build_and_run`: `project`*, `scheme`, `configuration`.
+
+## Asking the person
+
+- `request_user`: `message`*, `device`, `reason` (`authentication` | `device_locked` | `other`).
+
+## Network capture (offered when Tether can record traffic)
+
+- `network_start`, `network_stop`, `network_status`, `network_clear`.
+- `network_requests`: `url_contains`, `method`, `status`, `after_id`, `limit`.
+- `network_request`: `id`*, `body` (`none` | `request` | `response` | `both`),
+  `max_body_bytes`, `curl`.
+- `network_export_har`: `path` (a file ending .har, or a folder).
+
+## View inspection (offered when Tether has LookinServer access)
+
+- `lookin_status`.
+- `lookin_hierarchy`: `bundle_id`, `root`, `max_depth`, `include_hidden`, `include_text`, `limit`.
+- `lookin_view_attributes`: `bundle_id`, `id`*.
+- `lookin_view_image`: `bundle_id`, `id`, `include_subviews`.
+- `lookin_find_views`: `bundle_id`, `class`, `text`, `accessibility`, `view_controller`,
+  `hidden`, `zero_size`, `limit`.
+- `lookin_modify_view`: `bundle_id`, `id`*, `attribute`*, `value`*.
+
+## Settings and location
+
+- `get_device_settings`.
+- `set_device_setting`: `setting`* (`appearance`, `text_size`, `increase_contrast`,
+  `reduce_motion`, `reduce_transparency`, `show_borders`, `voice_over`, `color_filter`,
+  `liquid_glass`, `volume`), `value`* (its description lists what each takes).
+- `set_location`: `latitude`*, `longitude`*.
+- `clear_location`.
+- `play_route`: `points`* (each `latitude`, `longitude`), `speed` (metres per second).
+
+## The `tether` command for each tool
+
+| Command | Tool |
+| --- | --- |
+| `tether devices [--booted]`, `tether boot <device>`, `tether shutdown <device>` | `list_devices`, `boot_device`, `shutdown_device` |
+| `tether screenshot [-o file]`, `tether elements [--interactive]` | `screenshot`, `describe_ui` |
+| `tether tap`, `tether double-tap`, `tether long-press`, `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `scroll`, `pinch` |
+| `tether type`, `tether fill`, `tether key`, `tether press`, `tether system` | `type_text`, `fill`, `press_key`, `press_button`, `system_action` |
+| `tether wait-for <label> [--gone] [--within s]` | `wait_for` |
+| `tether apps`, `tether launch`, `tether terminate`, `tether install`, `tether uninstall`, `tether open-url`, `tether foreground` | `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `open_url`, `get_foreground_app` |
+| `tether crashes`, `tether crash <id>`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |
+| `tether record start`, `tether record stop` | `start_recording`, `stop_recording` |
+| `tether schemes <project>`, `tether build-run <project>` | `list_schemes`, `build_and_run` |
+| `tether call <tool> key=value …` | any tool, including the network, view inspection and settings tools |

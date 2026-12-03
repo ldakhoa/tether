@@ -1,0 +1,198 @@
+---
+name: tether
+description: Drive iOS simulators and real iPhones through Tether's tools (list_devices, describe_ui, tap, wait_for, build_and_run, read_logs and more). Use when the task needs an iOS app to run on a device, to be looked at, tapped through, tested, debugged from its logs, crash reports or network traffic, or built and launched from an Xcode project.
+---
+
+# Working with devices through Tether
+
+Tether is a Mac app that mirrors iOS simulators and iPhones and gives you their screen, touch,
+apps, logs and builds as tools. The person sees the same device in the Tether window, so work
+as if they were watching: small steps, no surprises.
+
+The tools are the ones named below, exactly. In Claude Code they appear as
+`mcp__tether__<name>`; elsewhere as the `tether` server's tools. If none are present, Tether's
+MCP server is not set up or the app is not running: tell the person; do not look for another
+way to reach the device. Argument lists for every tool are in `reference.md` next to this file.
+
+## 1. Find a device and boot it
+
+1. `list_devices` shows every id, name, kind, platform, OS version and state. With
+   `state="booted"` it shows only what is running.
+2. If exactly one device is booted, every tool uses it and you can leave out `device`. If more
+   than one is booted, pass `device` (an id or a name; an id is never ambiguous) on every call.
+3. If the device you need is shut down, `boot_device` it; it returns when the device is ready.
+   Boot only what the task needs and leave a device the person already had running as it was.
+   `shutdown_device` is for a device you booted and are done with, and only if the task is over.
+4. A real iPhone must be paired and unlocked. If it is locked, use `request_user` (section 9).
+
+## 2. Look before you act
+
+- `describe_ui` reads the accessibility tree as text: one element per line with its role,
+  label, value, identifier and frame in points. It is small, exact and cheap. **Start with it.**
+  `interactive_only=true` lists just the things you can act on, as a flat list; use it on busy
+  screens.
+- `screenshot` returns an image, which costs far more to read and gives you pixels, not labels.
+  Use it when the question is how something looks (layout, colour, an icon, a map, an image,
+  a game) or when `describe_ui` shows nothing useful (a custom-drawn or remote view).
+- A `screenshot` has one pixel per point by default (`resolution="points"`), so a position
+  you read from the image can go straight into `tap`. `resolution="native"` is for detail;
+  divide by the scale the result reports. Use `format="jpeg"` when size matters.
+- `save_screenshot` writes a full-resolution file to disk for the person to keep. It is not
+  how you look at the screen.
+- `get_foreground_app` says which app is in front, which settles "did that open Safari?".
+
+## 3. Act by label first
+
+- `tap`, `double_tap` and `long_press` take `label` or `identifier`; coordinates (`x` with
+  `y`) are the fallback. Labels match ignoring case, then as a part of the name. Prefer
+  `identifier` when the app sets one: labels change with language and copy.
+- If a label matches several elements, the tool lists them. Use the identifier or a more
+  specific label. Do not fall back to coordinates just because a label was ambiguous.
+- Use coordinates only for things the tree does not show: a canvas, a map, a drawn control.
+  Take them from a fresh `screenshot`, never from memory of an earlier one.
+- Text: `fill` completes several fields at once (`fields` holds `label` or `identifier`
+  and `text` for each; `submit=true` presses Return after the last). `type_text` types into
+  the field that already has focus. `press_key` sends one key (return, tab, escape,
+  a letter) with `modifiers` held.
+- Movement: `scroll` (`direction` is where the content moves into view, so `down` reveals
+  what is further down; `distance` is a fraction of the screen), `swipe` for a precise
+  stroke (give `from_x`, `from_y`, `to_x`, `to_y`, or `path` for a curve), `drag` for
+  drag-and-drop and reordering, `pinch` (`scale` above 1 zooms in).
+- `press_button` is the hardware (`home`, `lock`, `volume_up`, `volume_down`, `siri`,
+  `app_switcher`); `system_action` opens Control Center, Notification Center or Spotlight,
+  shakes the device, or toggles the silent switch.
+- Use `batch` when you already know a whole sequence (a form, a drawing of several strokes):
+  `steps` is a list of `tool` and `arguments`, run in order on one device, stopping at the
+  first failure and reporting each step. Do not put `device` in the steps. Do not use
+  it to explore: you cannot react between steps.
+
+## 4. Check the result of every action
+
+A tool that reports success only says the input was sent. It does not say the screen changed.
+After each step that matters, read the screen again with `describe_ui`, or with `wait_for` if
+something should appear. Confirm what you expected: a new title, a changed value, a dialog
+gone. Do not queue the next action on an assumption.
+
+When the screen is not what you expected, say so and look closer: a system alert may be in
+front (permission, notification, sign-in), the keyboard may cover a button, the app may have
+crashed (section 6), or the screen may still be loading. Fix the cause. Do not repeat the same
+tap and hope.
+
+## 5. Wait for elements, never sleep
+
+Do not pause for a fixed time. `wait_for` returns as soon as an element with the given
+`label`, `identifier`, `value` or `role` appears, and fails at `timeout_ms` (default 5000).
+Set `gone=true` to wait for a spinner or a dialog to disappear. Use `value` to wait for a field
+or switch to hold something. Raise `timeout_ms` for slow things such as a network load; a
+timeout is information, so read the screen and the logs before retrying.
+
+## 6. Apps, logs and crashes
+
+- `list_apps` gives bundle ids (`include_system=true` adds the OS's own apps).
+- `launch_app` takes a `bundle_id`, optional `arguments`, and `terminate_running=true` to start
+  from a clean launch. `terminate_app` quits one.
+- `install_app` takes the absolute `path` of a `.app` or `.ipa` and `uninstall_app` removes an
+  app and its data. Both ask the person first (section 8).
+- `open_url` opens a web page or deep link, after the person approves.
+- `read_logs` reads the system log. Filter hard: `process`, `subsystem`, `text`, `level`
+  (default `notice`; use `error` or `fault` to find trouble), `last_seconds` and `limit`. An
+  unfiltered read is mostly noise.
+- When an app quits or freezes: `list_crash_reports` (filter by `app`, newest first), then
+  `read_crash_report` with its `id` for the exception, reason and crashed thread's stack. Read
+  the crash before you change code. Pass `raw=true` only if the summary is not enough.
+- `download_app_data` copies an app's data container to a folder on the Mac, after approval.
+- `start_recording` and `stop_recording` capture a movie of the screen; `stop_recording`
+  returns where it is.
+
+## 7. Build and run a project
+
+1. `list_schemes` with the `project` path (an `.xcodeproj`, `.xcworkspace` or the folder that
+   holds one). Paths are absolute.
+2. `build_and_run` with `project`, `scheme` and optionally `configuration` (default Debug)
+   builds with `xcodebuild`, installs on the device and launches. It asks the person first. On a
+   build failure it returns the compiler errors: fix those in the source, then call it again.
+3. After it launches, look (section 2) and check the change on the device. A successful build
+   is not a working feature.
+
+## 8. When a tool needs the person's approval
+
+`install_app`, `uninstall_app`, `open_url`, `download_app_data`, `build_and_run`,
+`lookin_modify_view` and `network_start` make Tether ask the person in its window, and wait for
+their answer. That wait is normal; a prompt can take a while.
+
+If the result starts with "The user declined to ", the person said no. **Stop.** Do not retry,
+do not reword the request, and do not do the same thing another way (another tool, a shell
+`xcrun simctl`, a different path). Tell the person what you wanted to do and why, and ask how
+they want to continue. If nobody answered at all, the tool says so and nothing ran; tell
+the person and ask whether to try again.
+
+## 9. Hand the device to the person
+
+Some things only a person can do: Face ID or Touch ID, a passcode, entering or approving a
+sign-in, a purchase, a captcha, unlocking a phone. Do not try to defeat or guess them.
+Call `request_user` with `message` (one sentence: what they should do, such as "Approve the
+purchase with Face ID"), the `device`, and `reason` (`authentication`, `device_locked` or
+`other`). It waits until they say it is done, however long that takes. After "done", read the
+screen again (section 4) before you go on. If they decline, stop and ask how to continue.
+
+## 10. Capture network traffic
+
+1. `network_start` asks the person first, then records the device's HTTP and HTTPS traffic.
+   Simulators are routed automatically. For a phone, `network_status` says what is still
+   missing (a Wi-Fi proxy, a trusted certificate): relay those steps to the person.
+2. Do the thing in the app, then `network_requests` lists what was recorded, oldest first.
+   Narrow it with `url_contains`, `method` or `status` (`"404"`, `"4xx"` or `"error"`). Pass
+   `after_id` to see only what is new since your last look.
+3. `network_request` with an `id` shows one request in full: headers and bodies. Add
+   `curl=true` for a command that repeats it.
+4. `network_stop` when done; `network_clear` forgets the recording; `network_export_har` saves
+   a file for the person.
+
+Captured traffic contains credentials exactly as the app sent them (Authorization headers,
+cookies, tokens). Do not repeat them in your answers or put them in files or commits; say which
+header carries one without printing it.
+
+## 11. Inspect views
+
+For UIKit apps built with LookinServer in Debug builds: `lookin_status` says which running apps
+expose it. `lookin_hierarchy` reads the live view tree (ids like `#42`, classes, frames, view
+controllers), `lookin_find_views` finds views by class, text, accessibility or view controller,
+`lookin_view_attributes` reads one view fully, `lookin_view_image` renders one view or the
+screen. `lookin_modify_view` changes an attribute live, asks the person first, and is not saved
+to code: use it to try a value, then make the change in the source.
+
+## 12. Settings and location
+
+`get_device_settings` first (devices differ in what they can change), then `set_device_setting`
+with `setting` and `value` to check Dark Mode, large text or an accessibility option.
+`set_location`, `clear_location` and `play_route` simulate where the device is. Settings stay
+until changed back: restore what you changed when the task ends.
+
+## 13. Several agents, one device
+
+Tools that send input take turns per device, so two agents will not tap at once, but they can
+still step on each other's work. Do not boot, shut down, reinstall or terminate on a device
+you did not start the task with unless the person asked.
+
+## 14. From a shell, a script or CI: the `tether` command
+
+The `tether` command reaches the same tools: `tether devices`, `tether elements`,
+`tether tap "Sign In"`, `tether wait-for "Welcome" --within 20`, `tether screenshot -o shot.png`,
+`tether logs --level error --last 60`, `tether build-run <project> --scheme <name>`. Anything
+without its own command: `tether call <tool> key=value …` (or `--args '<json>'`). `tether tools`
+lists what this Tether offers and `tether <command> --help` shows an example. Results go to
+stdout; images are saved to files and the path is printed.
+
+Exit status: 0 success; 1 the tool failed or timed out; 2 bad usage; 3 Tether is not running
+or its server is off; 4 the person declined an approval (stop, as in section 8); 5 this Tether
+lacks the tool. In a script, treat 4 as final, not as something to retry. The command
+starts Tether if it is not running unless `--no-launch` is given. Use `--device` when more than one
+device is booted.
+
+## Habits that save time
+
+- `describe_ui` before `screenshot`; label before coordinates; `wait_for` before sleeping.
+- Re-read the screen after every action that matters.
+- One short plan, then act; do not narrate every tap.
+- Filter logs; read the crash report before editing code.
+- Hand off to the person for anything personal, and stop when they say no.
