@@ -1,0 +1,179 @@
+import Foundation
+import Observation
+import TetherCore
+
+struct BackendStatus: Identifiable, Equatable, Sendable {
+    let name: String
+    let availability: BackendAvailability
+    var id: String { name }
+}
+
+@MainActor
+@Observable
+final class DeviceListModel {
+    private(set) var devices: [DeviceDescriptor] = []
+    private(set) var sections: [DeviceSection] = []
+    private(set) var backends: [BackendStatus] = []
+    private(set) var hasLoaded = false
+    /// Devices this window asked to boot or shut down and that have not settled yet.
+    private(set) var transitioning: Set<DeviceID> = []
+    var selection: DeviceID? {
+        didSet { if selection != nil { pinsEmptySelection = false } }
+    }
+    /// Keeps the selection empty when the list changes, until something is selected.
+    private var pinsEmptySelection = false
+    /// A device to select by name once it is listed, from a launch argument.
+    private var pendingSelectionName: String?
+    var errorMessage: String?
+    /// The sidebar's filter text.
+    var filterText = ""
+    /// What each backend that can create devices offers. Empty until loaded.
+    private(set) var catalogs: [BackendCatalog] = []
+
+    private let registry: DeviceRegistry
+
+    init(registry: DeviceRegistry) {
+        self.registry = registry
+    }
+
+    var selectedDevice: DeviceDescriptor? {
+        guard let selection else { return nil }
+        return devices.first { $0.id == selection }
+    }
+
+    /// The sections narrowed by the filter field.
+    var filteredSections: [DeviceSection] {
+        DeviceFilter.filter(sections, query: filterText)
+    }
+
+    var bootedDevices: [DeviceDescriptor] {
+        sections.flatMap(\.devices).filter(\.isBooted)
+    }
+
+    var unavailableBackends: [BackendStatus] {
+        backends.filter { if case .unavailable = $0.availability { true } else { false } }
+    }
+
+    func device(_ id: DeviceID) -> DeviceDescriptor? {
+        devices.first { $0.id == id }
+    }
+
+    func apply(_ devices: [DeviceDescriptor]) {
+        self.devices = devices
+        sections = DeviceSection.sections(for: devices)
+        hasLoaded = true
+        if let name = pendingSelectionName {
+            // Wait for the named device: backends list their devices at different times, and
+            // picking another one meanwhile would open a session on it.
+            guard let match = devices.first(where: { $0.name == name }) else { return }
+            pendingSelectionName = nil
+            selection = match.id
+            return
+        }
+        if pinsEmptySelection { return }
+        if selection == nil || (selection != .noDevicesRow && device(selection!) == nil) {
+            selection = bootedDevices.first?.id ?? sections.first?.devices.first?.id
+        }
+    }
+
+    /// What a launch argument asked to select instead of the first running device.
+    enum LaunchSelection: Equatable {
+        case device(named: String)
+        case nothing
+    }
+
+    /// Call before the first list arrives.
+    func selectAtLaunch(_ choice: LaunchSelection) {
+        switch choice {
+        case .device(let name):
+            pendingSelectionName = name
+            if hasLoaded { apply(devices) }
+        case .nothing:
+            pendingSelectionName = nil
+            selection = nil
+            pinsEmptySelection = true
+        }
+    }
+
+    func refreshAvailability() async {
+        backends = await registry.availability().map { BackendStatus(name: $0.backend, availability: $0.availability) }
+    }
+
+    func reload() async {
+        await refreshAvailability()
+        apply(await registry.refresh())
+    }
+
+    func isTransitioning(_ id: DeviceID) -> Bool {
+        if transitioning.contains(id) { return true }
+        guard let state = device(id)?.state else { return false }
+        return state == .booting || state == .shuttingDown
+    }
+
+    /// Starts a device, slim when the setting says so.
+    func boot(_ id: DeviceID, slim: Bool = UserDefaults.standard.bool(forKey: Preferences.startSimulatorsSlim)) {
+        let options = BootOptions(slim: slim)
+        perform(on: id, failure: "Could not start the device") { try await $0.boot(id, options: options) }
+    }
+
+    func shutdown(_ id: DeviceID) {
+        perform(on: id, failure: "Could not shut down the device") { try await $0.shutdown(id) }
+    }
+
+    /// Shuts a slim device down and starts it again with every service.
+    func restartWithAllServices(_ id: DeviceID) {
+        perform(on: id, failure: "Could not restart the device") { registry in
+            try await registry.shutdown(id)
+            try await registry.boot(id, options: BootOptions(slim: false))
+        }
+    }
+
+    // MARK: Creating and removing devices
+
+    func loadCatalogs() async {
+        catalogs = await registry.catalogs()
+    }
+
+    /// True when the device's backend can create, rename and delete devices.
+    func canManage(_ device: DeviceDescriptor) -> Bool {
+        catalogs.contains { $0.backendID == device.backendID }
+    }
+
+    var canCreateDevices: Bool { !catalogs.isEmpty }
+
+    func createDevice(backendID: String, name: String, templateID: String, runtimeID: String) async -> String? {
+        do {
+            let device = try await registry.createDevice(backendID: backendID, name: name, templateID: templateID, runtimeID: runtimeID)
+            selection = device.id
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func rename(_ id: DeviceID, to name: String) {
+        perform(on: id, failure: "Could not rename the device") { try await $0.renameDevice(id, to: name) }
+    }
+
+    func delete(_ id: DeviceID) {
+        perform(on: id, failure: "Could not delete the device") { try await $0.deleteDevice(id) }
+    }
+
+    private func perform(
+        on id: DeviceID,
+        failure: String,
+        _ operation: @escaping @Sendable (DeviceRegistry) async throws -> Void
+    ) {
+        guard !transitioning.contains(id) else { return }
+        transitioning.insert(id)
+        let registry = registry
+        Task {
+            do {
+                try await operation(registry)
+            } catch {
+                errorMessage = "\(failure): \(error.localizedDescription)"
+            }
+            transitioning.remove(id)
+        }
+    }
+}
