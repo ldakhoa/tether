@@ -67,14 +67,19 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for FfiNetworkHostError {
 #[uniffi::export(with_foreign)]
 #[async_trait]
 pub trait FfiNetworkHost: Send + Sync {
-    async fn status(&self, device_id: String) -> Result<FfiNetworkCaptureStatus, FfiNetworkHostError>;
+    async fn status(
+        &self,
+        device_id: String,
+    ) -> Result<FfiNetworkCaptureStatus, FfiNetworkHostError>;
     async fn start_capture(
         &self,
         device_id: String,
     ) -> Result<FfiNetworkCaptureStatus, FfiNetworkHostError>;
     async fn stop_capture(&self, device_id: String) -> Result<(), FfiNetworkHostError>;
-    async fn requests(&self, device_id: String)
-    -> Result<Vec<FfiNetworkRequest>, FfiNetworkHostError>;
+    async fn requests(
+        &self,
+        device_id: String,
+    ) -> Result<Vec<FfiNetworkRequest>, FfiNetworkHostError>;
     async fn body(
         &self,
         request_id: u64,

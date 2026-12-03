@@ -21,7 +21,11 @@ use tether_core::host::{
 };
 use tether_core::model::*;
 use tether_core::orientation::DeviceOrientation;
+use tether_core::settings::{
+    DeviceSetting, DeviceSettingsState, DeviceSettingsSupport, GeoLocation,
+};
 
+use crate::settings::*;
 use crate::types::*;
 
 // MARK: Devices
@@ -105,6 +109,23 @@ pub trait FfiSessionHost: Send + Sync {
         interval: Duration,
         limit: u32,
     ) -> Result<Vec<FfiLogEntry>, FfiDeviceError>;
+
+    /// The device's settings; a field the device cannot report is `None`.
+    async fn settings(&self) -> Result<FfiSettingsState, FfiDeviceError>;
+    /// Which settings (and the simulated location) the device can change, and why not.
+    async fn settings_support(&self) -> FfiSettingsSupport;
+    async fn apply_setting(&self, setting: FfiDeviceSetting) -> Result<(), FfiDeviceError>;
+    /// `None` gives the device its own location back and stops a route.
+    async fn set_simulated_location(
+        &self,
+        location: Option<FfiGeoLocation>,
+    ) -> Result<(), FfiDeviceError>;
+    /// Moves the device along `route` at `speed` metres per second.
+    async fn play_route(
+        &self,
+        route: Vec<FfiGeoLocation>,
+        speed: f64,
+    ) -> Result<(), FfiDeviceError>;
 }
 
 pub struct DeviceHostBackend(pub Arc<dyn FfiDeviceHost>);
@@ -291,6 +312,32 @@ impl DeviceSession for SessionAdapter {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+
+    async fn settings(&self) -> DeviceResult<DeviceSettingsState> {
+        Ok(self.0.settings().await?.into())
+    }
+
+    async fn settings_support(&self) -> DeviceSettingsSupport {
+        self.0.settings_support().await.into()
+    }
+
+    async fn apply_setting(&self, setting: DeviceSetting) -> DeviceResult<()> {
+        Ok(self.0.apply_setting(setting.into()).await?)
+    }
+
+    async fn set_simulated_location(&self, location: Option<GeoLocation>) -> DeviceResult<()> {
+        Ok(self
+            .0
+            .set_simulated_location(location.map(Into::into))
+            .await?)
+    }
+
+    async fn play_route(&self, route: &[GeoLocation], speed: f64) -> DeviceResult<()> {
+        Ok(self
+            .0
+            .play_route(route.iter().copied().map(Into::into).collect(), speed)
+            .await?)
     }
 }
 

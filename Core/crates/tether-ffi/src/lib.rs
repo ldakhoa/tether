@@ -20,6 +20,7 @@ pub mod lookin;
 pub mod net;
 pub mod network;
 pub mod server;
+pub mod settings;
 pub mod types;
 
 use std::sync::OnceLock;
