@@ -1,0 +1,777 @@
+import CoreGraphics
+import Foundation
+import Synchronization
+import TetherCore
+import TetherSimulatorBridge
+
+/// An open connection to one booted simulator.
+///
+/// Safe to use from several tasks at once. Touch, key and button events are handed to the
+/// device's HID client in the order the calls start, through one serial queue in the bridge.
+public final class SimulatorSession: DeviceSession {
+    public let device: DeviceDescriptor
+    public let capabilities: DeviceCapabilities
+
+    /// How long a UI tree read may take before it fails.
+    public static let uiTreeTimeout: Duration = .seconds(5)
+
+    private let bridgeDevice: TSBDevice
+    private let simulatorDisplay: SimulatorDisplay?
+    private let hid: TSBHIDClient?
+    private let orientationMonitor: OrientationMonitor?
+    let simctl: Simctl
+    private let isInvalidated = Mutex(false)
+    private let touchTracker = Mutex(TouchTracker())
+    private let logChildren = LogChildren()
+    /// Identifies the boot this session talks to (see `SimulatorBootState`).
+    let bootTime: String?
+    /// Where crash reports are looked for; tests point it at a folder of their own.
+    let crashReportsDirectory: URL
+    private var guest: SimulatorGuest { SimulatorGuest(simctl: simctl, udid: device.id.rawValue) }
+
+    init(device: DeviceDescriptor, bridgeDevice: TSBDevice, display: SimulatorDisplay?, hid: TSBHIDClient?, orientation: OrientationMonitor?, simctl: Simctl, crashReportsDirectory: URL = SimulatorCrashReports.defaultDirectory) {
+        self.device = device
+        self.orientationMonitor = orientation
+        self.bridgeDevice = bridgeDevice
+        self.simulatorDisplay = display
+        self.hid = hid
+        self.simctl = simctl
+        self.crashReportsDirectory = crashReportsDirectory
+        self.bootTime = SimulatorBootState.bootTime(dataPath: bridgeDevice.info().dataPath)
+
+        var capabilities: DeviceCapabilities = [.uiTree, .apps, .openURL, .systemActions, .settings, .appData, .diagnosticReports, .logs]
+        if device.platform != .tvOS { capabilities.insert(.location) }
+        if orientation != nil && device.platform != .tvOS && device.platform != .watchOS { capabilities.insert(.rotation) }
+        if display != nil { capabilities.insert(.display) }
+        if hid != nil {
+            capabilities.insert(.keyboard)
+            if display != nil && device.platform != .tvOS {
+                capabilities.insert(.touch)
+                if hid?.supportsMultiTouch == true { capabilities.insert(.multiTouch) }
+            }
+            if Self.platformsWithButtons.contains(device.platform) { capabilities.insert(.hardwareButtons) }
+        }
+        self.capabilities = capabilities
+    }
+
+    private static let platformsWithButtons: Set<DevicePlatform> = [.iOS, .iPadOS]
+
+    public var display: (any DeviceDisplay)? { simulatorDisplay }
+
+    /// How input reaches the device: "dtuhid" (Xcode 27 and later) or "indigo"; nil without input.
+    public var inputTransport: String? { hid?.transportName }
+
+    // MARK: Orientation
+
+    public var orientation: DeviceOrientation { orientationMonitor?.current ?? .portrait }
+
+    public func setOrientation(_ orientation: DeviceOrientation) async throws {
+        guard let orientationMonitor, capabilities.contains(.rotation) else { throw DeviceError.unsupported("rotation") }
+        try checkOpen()
+        let before = orientationMonitor.current
+        let now = try await orientationMonitor.set(orientation)
+        guard now == orientation else {
+            throw DeviceError.operationFailed("The simulator stayed \(now.rawValue) instead of turning \(orientation.rawValue).")
+        }
+        // The service answers once the device turned; the interface then animates for a moment.
+        if before != orientation { await simulatorDisplay?.waitForChangeToSettle() }
+    }
+
+    public func orientationUpdates() -> AsyncStream<DeviceOrientation> {
+        guard let orientationMonitor else {
+            return AsyncStream { $0.yield(.portrait); $0.finish() }
+        }
+        return orientationMonitor.updates()
+    }
+
+    // MARK: Input
+
+    public func sendTouch(_ phase: TouchPhase, at point: CGPoint) async throws {
+        try await sendTouches([TouchPoint(finger: 0, phase: phase, location: point)])
+    }
+
+    public func sendTouches(_ touches: [TouchPoint]) async throws {
+        guard let hid, let simulatorDisplay, capabilities.contains(.touch) else {
+            throw DeviceError.unsupported("touch input")
+        }
+        try checkOpen()
+        guard !touches.isEmpty else { return }
+        let pointSize = simulatorDisplay.info.pointSize
+        guard hid.supportsMultiTouch else {
+            // The legacy Indigo transport carries one finger.
+            guard !touches.contains(where: { $0.finger != 0 }) else { throw DeviceError.unsupported("multi-touch input on this Xcode") }
+            for touch in touches {
+                let ratio = SimulatorMapping.ratio(for: touch.location, in: pointSize)
+                try await send("sending a touch") { completion in
+                    hid.sendTouchAt(x: ratio.x, y: ratio.y, phase: SimulatorMapping.touchPhase(touch.phase), completion: completion)
+                }
+            }
+            return
+        }
+        try await send("sending touches") { completion in
+            // Updating the finger state and enqueueing the frame under one lock keeps frames from
+            // concurrent callers in the same order as the state they were computed from.
+            self.touchTracker.withLock { tracker in
+                let frame: DigitizerFrame?
+                do {
+                    frame = try tracker.apply(touches)
+                } catch {
+                    completion(error)
+                    return
+                }
+                guard let frame else {
+                    completion(nil)
+                    return
+                }
+                let first = SimulatorMapping.ratio(for: frame.first, in: pointSize)
+                let second = frame.second.map { SimulatorMapping.ratio(for: $0, in: pointSize) } ?? .zero
+                hid.sendDigitizerFrame(withFirst: first, second: second, hasSecond: frame.second != nil, event: SimulatorMapping.digitizerEvent(frame.event), completion: completion)
+            }
+        }
+    }
+
+    public func sendKey(_ key: HIDKey, phase: KeyPhase) async throws {
+        guard let hid else { throw DeviceError.unsupported("keyboard input") }
+        try checkOpen()
+        try await send("sending a key") { completion in
+            hid.sendKeyUsage(UInt32(key.rawValue), down: phase == .down, completion: completion)
+        }
+    }
+
+    /// Types with the hardware keyboard, one keystroke per character, so it works for any text
+    /// the US layout can produce, at any length, with newlines and tabs.
+    ///
+    /// Text outside the US layout (accents, emoji, CJK) is refused rather than pasted. Pasting
+    /// would mean writing the simulator's pasteboard, and with Xcode 27.2 CoreSimulatorService
+    /// copies a simulator's pasteboard to the Mac's clipboard whenever Simulator.app's "Automatically
+    /// Sync Pasteboard" preference is on (the default), even when Simulator.app is not running:
+    /// text put on an iOS 26.3 simulator's pasteboard appeared on the Mac clipboard. `simctl
+    /// pbcopy` also silently stores nothing on that runtime. Tether never touches the Mac clipboard,
+    /// so it does not paste.
+    public func typeText(_ text: String) async throws {
+        guard capabilities.contains(.keyboard) else { throw DeviceError.unsupported("keyboard input") }
+        guard let strokes = USKeyboardLayout.keystrokes(for: text) else {
+            let sample = text.first { USKeyboardLayout.keystroke(for: $0) == nil }.map { " (\"\($0)\")" } ?? ""
+            throw DeviceError.unsupported(
+                "typing characters outside the US keyboard layout\(sample) on a simulator: pasting them would go through the simulator pasteboard, which Xcode syncs to the Mac clipboard")
+        }
+        try checkOpen()
+        for stroke in strokes {
+            try await press(stroke)
+        }
+    }
+
+    public func pressButton(_ button: HardwareButton) async throws {
+        guard let hid, capabilities.contains(.hardwareButtons) else {
+            throw DeviceError.unsupported("the \(button.rawValue) button")
+        }
+        try checkOpen()
+        switch button {
+        case .home: try await click(.home, on: hid)
+        case .lock: try await click(.lock, on: hid)
+        case .siri: try await click(.siri, on: hid, hold: .milliseconds(800))
+        case .volumeUp: try await click(.volumeUp, on: hid)
+        case .volumeDown: try await click(.volumeDown, on: hid)
+        case .appSwitcher:
+            // Simulator.app's App Switcher command is a double press of home.
+            try await click(.home, on: hid)
+            try await Task.sleep(for: .milliseconds(120))
+            try await click(.home, on: hid)
+        }
+    }
+
+    private func click(_ button: TSBButton, on hid: TSBHIDClient, hold: Duration = .milliseconds(60)) async throws {
+        try await send("pressing a button") { completion in
+            hid.send(button, down: true, completion: completion)
+        }
+        try? await Task.sleep(for: hold)
+        try await send("releasing a button") { completion in
+            hid.send(button, down: false, completion: completion)
+        }
+    }
+
+    /// Hands one message to the bridge. The bridge enqueues it before this call suspends, which
+    /// is what keeps events from concurrent callers in call order.
+    private func send(_ operation: String, _ body: (@escaping @Sendable ((any Error)?) -> Void) -> Void) async throws {
+        try await awaitBridge(timeout: .seconds(5), operation: operation) { (resume: @escaping @Sendable (Result<Void, any Error>) -> Void) in
+            body { error in
+                resume(error.map { .failure(DeviceError.from($0, operation: operation)) } ?? .success(()))
+            }
+        }
+    }
+
+    // MARK: System actions
+
+    public func perform(_ action: SystemAction) async throws {
+        try checkOpen()
+        switch action {
+        case .controlCenter, .notificationCenter:
+            guard let simulatorDisplay, capabilities.contains(.touch) else { throw DeviceError.unsupported(action.rawValue) }
+            // Both are edge swipes from the top of the screen as the user sees it, so they are
+            // laid out upright for the interface and turned into native points.
+            let nativeSize = simulatorDisplay.info.pointSize
+            let interface = await currentInterfaceOrientation()
+            let upright = interface.uprightSize(for: nativeSize)
+            let x = action == .controlCenter ? upright.width - 24 : upright.width * 0.3
+            let from = interface.nativePoint(for: CGPoint(x: x, y: 1), in: nativeSize)
+            let to = interface.nativePoint(for: CGPoint(x: x, y: upright.height * (action == .controlCenter ? 0.45 : 0.6)), in: nativeSize)
+            try await swipe(from: from, to: to, duration: .milliseconds(300))
+        case .spotlight:
+            // On iPhone, Spotlight belongs to the Home Screen: Command-Space opens it there (and
+            // from any page) but not inside an app, so go home first, as a person would.
+            guard capabilities.contains(.keyboard), capabilities.contains(.hardwareButtons) else { throw DeviceError.unsupported(action.rawValue) }
+            try await pressButton(.home)
+            try await Task.sleep(for: .milliseconds(700))  // the app-to-home animation
+            try await press(Keystroke(key: .space, modifiers: .command))
+        case .shake:
+            // What Simulator.app's Device > Shake does: UIKit in every simulator app listens for it.
+            try await guest.post(["com.apple.UIKit.SimulatorShake"])
+        case .toggleMute:
+            // The simulator has no ring/silent switch: neither the HID mute and ringer usages nor
+            // SpringBoard's ringer notifications change the ringer state, and iPhone 15 and later
+            // have an Action button instead.
+            throw DeviceError.unsupported("the ring/silent switch (the simulator does not have one)")
+        }
+    }
+
+    /// The orientation the frontmost app's interface is in: the device's, unless the app does not
+    /// turn with it (the iPhone Home Screen stays portrait).
+    private func currentInterfaceOrientation() async -> DeviceOrientation {
+        guard let orientationMonitor else { return .portrait }
+        let device = (try? await orientationMonitor.refresh()) ?? orientationMonitor.current
+        guard device != .portrait else { return .portrait }
+        let bridgeDevice = self.bridgeDevice
+        let frame: CGRect? = try? await awaitBridge(timeout: .seconds(4), operation: "the frontmost application") { resume in
+            TSBAccessibility.readTree(of: bridgeDevice, timeout: 2, maxElements: 1, maxDepth: 0, sampleSize: .zero) { root, _, _, error in
+                if let root { resume(.success(root.frame)) } else { resume(.failure(DeviceError.from(error ?? DeviceError.operationFailed("No application."), operation: "reading the frontmost application"))) }
+            }
+        }
+        guard let frame else { return device }
+        return SimulatorOrientation.interfaceOrientation(device: device, applicationFrame: frame, platform: self.device.platform)
+    }
+
+    // MARK: Inspection
+
+    public func uiTree() async throws -> UIElement {
+        try checkOpen()
+        let enabledNow = await prepareAccessibility()
+        var tree = try await readTree()
+        // Apps answer once they have reloaded their accessibility settings, about a second after
+        // the notification. Nothing tells the host when that happened, so retry briefly.
+        var waited = Duration.zero
+        while enabledNow && tree.applicationWasEmpty && waited < .seconds(3) {
+            try await Task.sleep(for: .milliseconds(250))
+            waited += .milliseconds(250)
+            tree = try await readTree()
+        }
+        return tree.root
+    }
+
+    /// iOS apps serve accessibility to the host only when the guest's application accessibility
+    /// preference is on: apps read it at launch and on `com.apple.accessibility.cache.ax`, and
+    /// WebKit gives a web content process accessibility only if it was on when the process
+    /// started. Simulator.app and XCTest turn it on; without them a fresh simulator has it off and
+    /// every app reports an empty tree. Turned on once per device and left on, like they do,
+    /// since another client may rely on it. Returns true when this call turned it on.
+    private func prepareAccessibility() async -> Bool {
+        await Self.accessibilityPreparation.prepare(guest)
+    }
+
+    /// Shared by every session in the process: the preference lives in the device's data and
+    /// survives reboots, so it is checked once per device and process.
+    static let accessibilityPreparation = AccessibilityPreparation()
+
+    private func readTree() async throws -> AccessibilitySnapshot {
+        let bridgeDevice = self.bridgeDevice
+        let timeout = Self.uiTreeTimeout
+        let seconds = Double(timeout.components.seconds)
+        // TETHER_SIM_AX_SAMPLING=0 turns hit-test sampling off, to compare against the plain walk.
+        let sampling = ProcessInfo.processInfo.environment["TETHER_SIM_AX_SAMPLING"] != "0"
+        let sampleSize = sampling ? (simulatorDisplay?.info.pointSize ?? .zero) : .zero
+        let tree: AccessibilitySnapshot = try await awaitBridge(timeout: timeout + .seconds(4), operation: "the accessibility tree") { resume in
+            TSBAccessibility.readTree(of: bridgeDevice, timeout: seconds, maxElements: 3000, maxDepth: 60, sampleSize: sampleSize) { root, extras, truncated, error in
+                if let root {
+                    let merged = AccessibilityConversion.merge(extras.map(AccessibilityConversion.element(from:)), into: AccessibilityConversion.element(from: root))
+                    let empty = root.children.isEmpty && root.label == nil
+                    resume(.success(AccessibilitySnapshot(root: merged, truncated: truncated, applicationWasEmpty: empty, applicationFrame: root.frame)))
+                } else {
+                    resume(.failure(DeviceError.from(error ?? DeviceError.operationFailed("The accessibility tree was empty."), operation: "reading the UI tree")))
+                }
+            }
+        }
+        var snapshot = tree
+        if let info = simulatorDisplay?.info {
+            // Accessibility frames are upright for the app's interface; the contract keeps them in
+            // the display's native space, like touches and the framebuffer.
+            let device = (try? await orientationMonitor?.refresh()) ?? .portrait
+            let interface = SimulatorOrientation.interfaceOrientation(device: device, applicationFrame: tree.applicationFrame, platform: self.device.platform)
+            snapshot.root = SimulatorOrientation.nativeTree(snapshot.root, orientation: interface, nativeSize: info.pointSize)
+            // The contract promises a root that covers the whole display.
+            snapshot.root.frame = CGRect(origin: .zero, size: info.pointSize)
+        }
+        return snapshot
+    }
+
+    // MARK: Apps
+
+    public func installedApps() async throws -> [AppInfo] {
+        SimulatorMapping.appInfos(from: try await rawInstalledApps())
+    }
+
+    /// CoreSimulator's installed-apps dictionary, keyed by bundle identifier.
+    private func rawInstalledApps() async throws -> [String: [String: Any]] {
+        try checkOpen()
+        let bridgeDevice = self.bridgeDevice
+        let apps = try await runBlocking { () throws -> InstalledApps in
+            do {
+                return InstalledApps(apps: try bridgeDevice.installedApps())
+            } catch {
+                throw DeviceError.from(error, operation: "listing apps")
+            }
+        }
+        return apps.apps
+    }
+
+    /// The app's installed-apps entry, or a clear error when it is not installed.
+    private func installedApp(_ bundleID: String) async throws -> [String: Any] {
+        guard let properties = try await rawInstalledApps()[bundleID] else {
+            throw DeviceError.operationFailed("\(bundleID) is not installed on \(device.name).")
+        }
+        return properties
+    }
+
+    /// The app in front, or nil when the home screen or lock screen is showing.
+    public func foregroundApp() async throws -> AppInfo? {
+        try checkOpen()
+        let bridgeDevice = self.bridgeDevice
+        let pid: Int32 = try await awaitBridge(timeout: .seconds(7), operation: "the frontmost application") { resume in
+            TSBAccessibility.frontmostApplicationPID(of: bridgeDevice, timeout: 5) { pid, error in
+                if pid > 0 {
+                    resume(.success(pid))
+                } else {
+                    resume(.failure(DeviceError.from(error ?? DeviceError.operationFailed("No frontmost application."), operation: "reading the foreground app")))
+                }
+            }
+        }
+        let list = try await simctl.check(["spawn", device.id.rawValue, "launchctl", "list"], operation: "listing running apps")
+        guard let bundleID = SimulatorMapping.runningApps(fromLaunchctlList: list.standardOutput)[pid] else {
+            return nil  // SpringBoard and other system processes are not app jobs
+        }
+        var app = try await installedApps().first { $0.bundleID == bundleID }
+            ?? AppInfo(bundleID: bundleID, name: bundleID, isSystemApp: bundleID.hasPrefix("com.apple."))
+        app.processID = pid
+        return app
+    }
+
+    @discardableResult
+    public func launchApp(bundleID: String, options: AppLaunchOptions) async throws -> Int32? {
+        try checkOpen()
+        var arguments = ["launch"]
+        if options.terminateRunning { arguments.append("--terminate-running-process") }
+        arguments += [device.id.rawValue, bundleID] + options.arguments
+        let output = try await simctl.check(
+            arguments, environment: SimulatorMapping.launchEnvironment(options.environment), operation: "to launch \(bundleID)")
+        return SimulatorMapping.processID(fromLaunchOutput: output.standardOutput)
+    }
+
+    public func terminateApp(bundleID: String) async throws {
+        try checkOpen()
+        let output = try await simctl.run(["terminate", device.id.rawValue, bundleID])
+        // Terminating an app that is not running is not an error for callers.
+        if !output.succeeded && !output.failureMessage.localizedCaseInsensitiveContains("found nothing to terminate") {
+            throw DeviceError.operationFailed("Failed to terminate \(bundleID): \(output.failureMessage)")
+        }
+    }
+
+    /// Installs an `.app` or `.ipa` built for the simulator, then checks CoreSimulator lists it.
+    public func installApp(at url: URL) async throws {
+        try checkOpen()
+        let bundle = try await AppBundleInfo.read(at: url)
+        if let mismatch = bundle.simulatorMismatch { throw DeviceError.operationFailed(mismatch) }
+        try await simctl.check(["install", device.id.rawValue, url.path], timeout: .seconds(300), operation: "to install \(url.lastPathComponent)")
+        guard let installed = try await rawInstalledApps()[bundle.bundleID],
+            let path = SimulatorMapping.bundleURL(fromProperties: installed), FileManager.default.fileExists(atPath: path.path)
+        else {
+            throw DeviceError.operationFailed("simctl reported \(bundle.bundleID) installed, but \(device.name) does not list it.")
+        }
+    }
+
+    /// Removes an app the user could remove, then checks it is gone.
+    public func uninstallApp(bundleID: String) async throws {
+        let properties = try await installedApp(bundleID)
+        let app = SimulatorMapping.appInfo(bundleID: bundleID, properties: properties)
+        guard app.isRemovable else {
+            throw DeviceError.operationFailed("\(app.name) is part of the system and cannot be removed.")
+        }
+        try await simctl.check(["uninstall", device.id.rawValue, bundleID], timeout: .seconds(120), operation: "to uninstall \(bundleID)")
+        if try await rawInstalledApps()[bundleID] != nil {
+            throw DeviceError.operationFailed("simctl reported \(bundleID) removed, but \(device.name) still lists it.")
+        }
+    }
+
+    /// The icon from the app's bundle on the Mac; nil when it ships none as a loose PNG.
+    public func appIcon(bundleID: String) async throws -> Data? {
+        guard let properties = try await rawInstalledApps()[bundleID],
+            let bundle = SimulatorMapping.bundleURL(fromProperties: properties)
+        else { return nil }
+        return try await runBlocking(on: .global(qos: .utility)) { AppIcon.png(forBundleAt: bundle) }
+    }
+
+    /// Copies the app's data container into `directory` as an `.xcappdata` package.
+    public func downloadAppData(bundleID: String, to directory: URL) async throws -> URL {
+        let container = try await dataContainer(of: bundleID)
+        let device = self.device
+        return try await runBlocking(on: .global(qos: .utility)) {
+            try AppDataPackage.write(container: container, bundleID: bundleID, device: device, to: directory)
+        }
+    }
+
+    /// Replaces a developer app's data with a package's AppData, with the app stopped. The guest's
+    /// preferences daemon notices the replaced plist files by itself (checked on iOS 26.3: a read
+    /// right after the swap returns the new values), so nothing needs restarting.
+    public func replaceAppData(bundleID: String, with package: URL) async throws {
+        let app = SimulatorMapping.appInfo(bundleID: bundleID, properties: try await installedApp(bundleID))
+        guard app.isDeveloperApp else {
+            throw DeviceError.operationFailed("\(app.name) was not installed for development, so its data cannot be replaced.")
+        }
+        _ = try AppDataPackage.appData(in: package)
+        try await terminateApp(bundleID: bundleID)
+        let container = try await dataContainer(of: bundleID)
+        try await runBlocking(on: .global(qos: .utility)) { try AppDataPackage.replace(container: container, with: package) }
+    }
+
+    private func dataContainer(of bundleID: String) async throws -> URL {
+        try checkOpen()
+        let output = try await simctl.check(
+            ["get_app_container", device.id.rawValue, bundleID, "data"], timeout: .seconds(30), operation: "to find \(bundleID)'s data container")
+        let path = output.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else {
+            throw DeviceError.operationFailed("\(bundleID) has no data container on \(device.name).")
+        }
+        return URL(filePath: path, directoryHint: .isDirectory)
+    }
+
+    public func openURL(_ url: URL) async throws {
+        try checkOpen()
+        try await simctl.check(["openurl", device.id.rawValue, url.absoluteString], operation: "to open \(url.absoluteString)")
+    }
+
+    // MARK: Crash reports and logs
+
+    /// This simulator's reports in the Mac's DiagnosticReports folder, newest first.
+    public func diagnosticReports() async throws -> [DiagnosticReport] {
+        try checkOpen()
+        let udid = device.id.rawValue
+        let directory = crashReportsDirectory
+        return try await runBlocking(on: .global(qos: .utility)) { SimulatorCrashReports.reports(for: udid, in: directory) }
+    }
+
+    public func readDiagnosticReport(_ id: DiagnosticReport.ID) async throws -> Data {
+        let url = try await ownReport(id)
+        do {
+            return try Data(contentsOf: url)
+        } catch {
+            throw DeviceError.operationFailed("Could not read \(url.lastPathComponent): \(error.localizedDescription)")
+        }
+    }
+
+    public func deleteDiagnosticReport(_ id: DiagnosticReport.ID) async throws {
+        let url = try await ownReport(id)
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            throw DeviceError.operationFailed("Could not delete \(url.lastPathComponent): \(error.localizedDescription)")
+        }
+    }
+
+    /// The report's file, only when it is one of this simulator's: a session never reads or
+    /// deletes another device's (or the Mac's own) reports.
+    private func ownReport(_ id: DiagnosticReport.ID) async throws -> URL {
+        guard let report = try await diagnosticReports().first(where: { $0.id == id }), let url = report.localURL else {
+            throw DeviceError.operationFailed("\(device.name) has no report \((id as NSString).lastPathComponent).")
+        }
+        return url
+    }
+
+    /// The guest's `log stream`, parsed. The child process ends when the consumer stops
+    /// iterating, the task is cancelled, or the session is invalidated.
+    public func logStream(matching filter: LogFilter) -> AsyncThrowingStream<LogEntry, any Error> {
+        let (stream, continuation) = AsyncThrowingStream<LogEntry, any Error>.makeStream(bufferingPolicy: .bufferingNewest(10_000))
+        do {
+            try checkOpen()
+            let children = logChildren
+            let child = try spawnLines(SimulatorLog.streamArguments(for: filter)) { line in
+                if let entry = SimulatorLog.entry(fromLine: line), filter.matches(entry) { continuation.yield(entry) }
+            } exit: { status, errors in
+                // Ended by the consumer or invalidate(): a normal end. Otherwise say why.
+                if status == 0 || status == SIGTERM || status == 128 + SIGTERM {
+                    continuation.finish()
+                } else {
+                    continuation.finish(throwing: DeviceError.operationFailed("The device log stopped: \(Self.meaningfulError(errors) ?? "exit status \(status)")"))
+                }
+            }
+            guard children.add(child) else {
+                continuation.finish()
+                return stream
+            }
+            continuation.onTermination = { _ in
+                children.remove(child)
+                child.terminate()
+            }
+        } catch {
+            continuation.finish(throwing: DeviceError.from(error, operation: "streaming the device log"))
+        }
+        return stream
+    }
+
+    /// The guest's `log show` for the last `interval`, keeping the newest `limit` matching lines.
+    public func recentLogs(matching filter: LogFilter, last interval: Duration, limit: Int) async throws -> [LogEntry] {
+        try checkOpen()
+        let seconds = Int((Double(interval.components.seconds) + Double(interval.components.attoseconds) / 1e18).rounded(.up))
+        let collected = Mutex(RingBuffer<LogEntry>(limit: limit))
+        let children = logChildren
+        let running = Locked<LineProcess?>(nil)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[LogEntry], any Error>) in
+                do {
+                    let child = try spawnLines(SimulatorLog.showArguments(for: filter, seconds: seconds)) { line in
+                        if let entry = SimulatorLog.entry(fromLine: line), filter.matches(entry) {
+                            collected.withLock { $0.append(entry) }
+                        }
+                    } exit: { status, errors in
+                        if let child = running.withLock({ $0 }) { children.remove(child) }
+                        if status == 0 {
+                            continuation.resume(returning: collected.withLock { $0.ordered })
+                        } else {
+                            continuation.resume(throwing: DeviceError.operationFailed("Could not read the device log: \(Self.meaningfulError(errors) ?? "exit status \(status)")"))
+                        }
+                    }
+                    _ = children.add(child)
+                    running.withLock { $0 = child }
+                } catch {
+                    continuation.resume(throwing: DeviceError.from(error, operation: "reading the device log"))
+                }
+            }
+        } onCancel: {
+            running.withLock { $0 }?.terminate()
+        }
+    }
+
+    /// Runs a command in the guest with `simctl spawn`, line by line.
+    private func spawnLines(_ command: [String], line: @escaping @Sendable (Substring) -> Void, exit: @escaping @Sendable (Int32, String) -> Void) throws -> LineProcess {
+        try LineProcess(
+            executable: URL(filePath: "/usr/bin/xcrun"),
+            arguments: ["simctl", "spawn", device.id.rawValue] + command,
+            environment: ["DEVELOPER_DIR": simctl.developerDirectory.path],
+            line: line, exit: exit)
+    }
+
+    /// stderr without the guest's harmless "getpwuid_r did not find a match" noise.
+    static func meaningfulError(_ text: String) -> String? {
+        let lines = text.split(whereSeparator: \.isNewline).filter { !$0.contains("getpwuid_r") }
+        return lines.isEmpty ? nil : lines.joined(separator: " ")
+    }
+
+    /// Log children still running, for tests.
+    var runningLogChildren: Int { logChildren.count }
+
+    // MARK: Settings
+
+    public func settings() async throws -> DeviceSettingsState {
+        try checkOpen()
+        let audio = try? await audioRoutes()
+        return try await SimulatorSettings.read(
+            simctl: simctl, guest: guest, audio: audio, location: SimulatedLocations.shared.location(for: device.id.rawValue, bootTime: bootTime))
+    }
+
+    public func settingsSupport() async -> DeviceSettingsSupport {
+        let locationReason = capabilities.contains(.location) ? nil : "This simulator cannot simulate a location."
+        guard (try? checkOpen()) != nil else { return .none(reason: "The session for \(device.name) was closed.") }
+        let audio = try? await audioRoutes()
+        do {
+            let state = try await SimulatorSettings.read(simctl: simctl, guest: guest, audio: audio, location: nil)
+            return SimulatorSettings.support(state: state, audioAvailable: audio != nil, locationReason: locationReason)
+        } catch {
+            var support = DeviceSettingsSupport.none(reason: "The simulator's settings could not be read: \(error.localizedDescription)")
+            support[.simulatedLocation] = locationReason.map { .unsupported(reason: $0) } ?? .supported
+            return support
+        }
+    }
+
+    public func apply(_ setting: DeviceSetting) async throws {
+        try checkOpen()
+        try await SimulatorSettings.apply(setting, simctl: simctl, guest: guest) { try await self.audioRoutes() }
+    }
+
+    private func audioRoutes() async throws -> TSBAudioRoutes {
+        let bridgeDevice = self.bridgeDevice
+        return try await runBlocking {
+            do {
+                return try TSBAudioRoutes(device: bridgeDevice)
+            } catch {
+                throw DeviceError.from(error, operation: "audio routing")
+            }
+        }
+    }
+
+    // MARK: Location
+
+    public func setSimulatedLocation(_ location: GeoLocation?) async throws {
+        guard capabilities.contains(.location) else { throw DeviceError.unsupported("simulated locations") }
+        try checkOpen()
+        let udid = device.id.rawValue
+        if let location {
+            try SimulatorLocation.validate(location)
+            try await simctl.check(["location", udid, "set", SimulatorLocation.argument(location)], timeout: .seconds(20), operation: "to set the location")
+            SimulatedLocations.shared.set(.fixed(location), for: udid, bootTime: bootTime)
+        } else {
+            try await simctl.check(["location", udid, "clear"], timeout: .seconds(20), operation: "to clear the simulated location")
+            SimulatedLocations.shared.set(nil, for: udid, bootTime: bootTime)
+        }
+    }
+
+    /// Moves along the waypoints at `speed` metres per second and returns once the simulator has
+    /// started; the device keeps moving on its own and stays at the last waypoint.
+    public func playRoute(_ route: [GeoLocation], speed: Double) async throws {
+        guard capabilities.contains(.location) else { throw DeviceError.unsupported("simulated locations") }
+        try checkOpen()
+        guard let first = route.first else { throw DeviceError.operationFailed("A route needs at least one waypoint.") }
+        guard speed > 0, speed.isFinite else { throw DeviceError.operationFailed("The route speed must be more than 0 metres per second.") }
+        for waypoint in route { try SimulatorLocation.validate(waypoint) }
+        guard route.count > 1 else { return try await setSimulatedLocation(first) }
+        let udid = device.id.rawValue
+        try await simctl.check(
+            ["location", udid, "start", "--speed=\(speed)"] + route.map(SimulatorLocation.argument),
+            timeout: .seconds(20), operation: "to start the route")
+        SimulatedLocations.shared.set(.route(LocationRoute(waypoints: route, speed: speed, start: Date())), for: udid, bootTime: bootTime)
+    }
+
+    // MARK: Diagnostics
+
+    public func diagnostics() async -> SessionDiagnostics {
+        let input: String
+        if isInvalidated.withLock({ $0 }) {
+            input = "Session closed"
+        } else if hid == nil {
+            input = "No input connection to the simulator"
+        } else {
+            input = "Ready"
+        }
+        return SessionDiagnostics(
+            engine: "iOS Simulator",
+            mirror: simulatorDisplay == nil ? nil : "CoreSimulator framebuffer",
+            quality: simulatorDisplay == nil ? nil : "Lossless · native resolution",
+            input: input)
+    }
+
+    // MARK: Lifecycle
+
+    public func invalidate() async {
+        let wasOpen = isInvalidated.withLock { invalidated -> Bool in
+            defer { invalidated = true }
+            return !invalidated
+        }
+        guard wasOpen else { return }
+        logChildren.terminateAll()
+        simulatorDisplay?.stop()
+        orientationMonitor?.invalidate()
+        if let hid {
+            try? await runBlocking { hid.invalidate() }
+        }
+    }
+
+    private func checkOpen() throws {
+        if isInvalidated.withLock({ $0 }) {
+            throw DeviceError.operationFailed("The session for \(device.name) was closed.")
+        }
+    }
+}
+
+/// Turns the guest's application accessibility preference on, once per device.
+final class AccessibilityPreparation: Sendable {
+    private let tasks = Mutex<[String: Task<Bool, Never>]>([:])
+
+    /// Returns true when this call is the one that turned it on.
+    func prepare(_ guest: SimulatorGuest) async -> Bool {
+        let (task, created) = tasks.withLock { tasks -> (Task<Bool, Never>, Bool) in
+            if let existing = tasks[guest.udid] { return (existing, false) }
+            let task = Task<Bool, Never> {
+                do {
+                    let domain = SimulatorGuest.accessibilityDomain
+                    if try await guest.readBool(domain: domain, key: "ApplicationAccessibilityEnabled") == true { return false }
+                    try await guest.writeBool(true, domain: domain, key: "ApplicationAccessibilityEnabled")
+                    try await guest.post(["com.apple.accessibility.cache.ax", "com.apple.accessibility.cache.app.ax"])
+                    return true
+                } catch {
+                    return false  // reading still works for apps launched while it was on
+                }
+            }
+            tasks[guest.udid] = task
+            return (task, true)
+        }
+        let enabled = await task.value
+        return created && enabled
+    }
+
+    /// Forgets a device, so the next read checks again (after the preference was reset).
+    func forget(_ udid: String) {
+        tasks.withLock { _ = $0.removeValue(forKey: udid) }
+    }
+}
+
+/// CoreSimulator's app dictionaries hold only property-list values, which are immutable here.
+struct InstalledApps: @unchecked Sendable {
+    var apps: [String: [String: Any]]
+}
+
+struct AccessibilitySnapshot: Sendable {
+    var root: UIElement
+    var truncated: Bool
+    /// The frontmost app answered with neither a name nor children: it is not serving
+    /// accessibility (yet).
+    var applicationWasEmpty: Bool
+    /// The application element's own frame, in its interface's upright space.
+    var applicationFrame: CGRect
+}
+
+enum AccessibilityConversion {
+    static func element(from node: TSBAXNode) -> UIElement {
+        UIElement(
+            role: SimulatorMapping.role(fromAX: node.role),
+            label: node.label,
+            value: node.value,
+            identifier: node.identifier,
+            hint: node.help,
+            frame: node.frame,
+            isEnabled: node.enabled,
+            traits: SimulatorMapping.traits(subrole: node.subrole, selected: node.selected),
+            children: node.children.map(element(from:))
+        )
+    }
+
+    /// Puts elements found by hit-testing into the tree: each goes under the smallest element
+    /// with children whose frame contains its centre, after that element's own children, in
+    /// reading order (top to bottom, then left to right).
+    static func merge(_ extras: [UIElement], into root: UIElement) -> UIElement {
+        guard !extras.isEmpty else { return root }
+        var root = root
+        let ordered = extras.sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
+        for extra in ordered {
+            let centre = CGPoint(x: extra.frame.midX, y: extra.frame.midY)
+            insert(extra, at: centre, into: &root)
+        }
+        return root
+    }
+
+    private static func insert(_ extra: UIElement, at centre: CGPoint, into node: inout UIElement) {
+        if let index = node.children.indices
+            .filter({ !node.children[$0].children.isEmpty && node.children[$0].frame.contains(centre) })
+            .min(by: { area(node.children[$0].frame) < area(node.children[$1].frame) }) {
+            insert(extra, at: centre, into: &node.children[index])
+        } else {
+            node.children.append(extra)
+        }
+    }
+
+    private static func area(_ rect: CGRect) -> CGFloat { rect.width * rect.height }
+}
