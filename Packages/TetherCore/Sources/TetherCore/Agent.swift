@@ -1,0 +1,133 @@
+import Foundation
+
+/// One connected agent (an MCP client such as Claude Code).
+public struct AgentClient: Identifiable, Hashable, Sendable, Codable {
+    /// Identifies the connection, not the product: two Claude Code windows are two clients.
+    public let id: UUID
+    public var name: String
+    public var version: String?
+
+    public init(id: UUID = UUID(), name: String, version: String? = nil) {
+        self.id = id
+        self.name = name
+        self.version = version
+    }
+}
+
+/// One tool call made by an agent. The server publishes it when the call starts, then again
+/// with the same `id` when it finishes.
+public struct AgentActivity: Identifiable, Hashable, Sendable, Codable {
+    public enum Outcome: Hashable, Sendable, Codable {
+        case running
+        case succeeded
+        case failed(String)
+        /// The user refused the approval prompt.
+        case denied
+    }
+
+    public let id: UUID
+    public var client: AgentClient
+    /// Tool name as the agent called it, e.g. "tap".
+    public var tool: String
+    /// One line a person can scan, e.g. "Tap “Sign In” at (196, 540)".
+    public var summary: String
+    public var deviceID: DeviceID?
+    public var startedAt: Date
+    public var finishedAt: Date?
+    public var outcome: Outcome
+
+    public init(
+        id: UUID = UUID(),
+        client: AgentClient,
+        tool: String,
+        summary: String,
+        deviceID: DeviceID? = nil,
+        startedAt: Date = .now,
+        finishedAt: Date? = nil,
+        outcome: Outcome = .running
+    ) {
+        self.id = id
+        self.client = client
+        self.tool = tool
+        self.summary = summary
+        self.deviceID = deviceID
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.outcome = outcome
+    }
+}
+
+/// A tool call that needs the user's permission before it runs (installs, removals…).
+public struct ApprovalRequest: Identifiable, Hashable, Sendable, Codable {
+    public let id: UUID
+    public var client: AgentClient
+    public var tool: String
+    /// The question, e.g. "Install Notes.app on iPhone 17?"
+    public var title: String
+    public var detail: String?
+    public var deviceID: DeviceID?
+
+    public init(
+        id: UUID = UUID(),
+        client: AgentClient,
+        tool: String,
+        title: String,
+        detail: String? = nil,
+        deviceID: DeviceID? = nil
+    ) {
+        self.id = id
+        self.client = client
+        self.tool = tool
+        self.title = title
+        self.detail = detail
+        self.deviceID = deviceID
+    }
+}
+
+public enum ApprovalDecision: String, Sendable, Codable {
+    case allowOnce
+    /// Allow this tool for this client until it disconnects.
+    case allowForSession
+    /// Allow this kind of action from now on. The provider remembers it and stops asking; to
+    /// the server it means the same as `allowForSession`.
+    case allowAlways
+    case deny
+}
+
+/// Asks the user. The app implements this with a dialog; headless hosts supply a fixed policy.
+public protocol ApprovalProvider: Sendable {
+    func decide(_ request: ApprovalRequest) async -> ApprovalDecision
+}
+
+/// Fixed approval policy for tests and headless use.
+public struct FixedApprovalProvider: ApprovalProvider {
+    public let decision: ApprovalDecision
+
+    public init(_ decision: ApprovalDecision) {
+        self.decision = decision
+    }
+
+    public func decide(_ request: ApprovalRequest) async -> ApprovalDecision { decision }
+}
+
+public enum AgentServerStatus: Hashable, Sendable {
+    case stopped
+    case running(clientCount: Int)
+    case failed(String)
+}
+
+/// The server agents connect to. `TetherMCP` implements it; the app turns it on and off and
+/// renders its activity.
+public protocol AgentServer: AnyObject, Sendable {
+    var status: AgentServerStatus { get }
+
+    func start() async throws
+    func stop() async
+
+    /// Yields the current status immediately, then every change.
+    func statusUpdates() -> AsyncStream<AgentServerStatus>
+
+    /// Yields every `AgentActivity` from now on (no replay), once when a call starts and once
+    /// when it finishes.
+    func activity() -> AsyncStream<AgentActivity>
+}
