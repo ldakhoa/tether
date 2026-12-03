@@ -5,6 +5,7 @@ import TetherInspector
 import TetherLookin
 import TetherPhysical
 import TetherRecording
+import TetherRemoteHost
 import TetherSimulator
 
 /// Builds the environment the shipping app runs against.
@@ -22,7 +23,12 @@ func makeLiveEnvironment() -> AppEnvironment {
     // One Lookin client for the agent's view inspection tools and any inspector in the UI:
     // LookinServer serves a single client per app.
     let lookin = LookinClient()
+    // Settings ▸ Remote: serves the same devices to paired iPhones and iPads. Off until the person
+    // turns it on; the Keychain is read only then.
+    let remote = LiveRemoteControl(registry: registry)
     let prepareToQuit: @Sendable () async -> Void = {
+        // Disconnects paired devices and stops advertising.
+        remote.stop()
         // Takes simulators off the proxy, so none is left pointing at a port that is gone.
         if let network { _ = await network.stopAllCaptures() }
         // Frees the apps for the Lookin app or another client.
@@ -62,6 +68,7 @@ func makeLiveEnvironment() -> AppEnvironment {
         reportSummarizer: CrashReportSummarizer(),
         networkCapture: network,
         lookin: lookin,
+        remoteControl: remote,
         prepareToQuit: prepareToQuit,
         allowsAutomaticClipboard: true
     )

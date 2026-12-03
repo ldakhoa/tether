@@ -4,6 +4,7 @@ import TetherCoreTesting
 import TetherInspector
 import TetherInspectorTesting
 import TetherLookin
+import TetherRemoteHost
 
 /// The services the UI talks to. Built once at launch.
 @MainActor
@@ -27,6 +28,9 @@ final class AppEnvironment {
     /// `lookin_*` tools and any view inspector in the UI (LookinServer serves one client at a
     /// time). Nil in the demo and under tests.
     let lookin: LookinClient?
+    /// Serves the devices to paired iPhones and iPads (Settings ▸ Remote). A fake in the demo and
+    /// under tests, which never touch the network or the Keychain.
+    let remoteControl: any RemoteControlService
     /// Run before the app quits, e.g. to take simulators off the capture proxy.
     let prepareToQuit: (@Sendable () async -> Void)?
     /// False in the demo and under tests: nothing they do may reach the Mac's clipboard on its own.
@@ -43,6 +47,7 @@ final class AppEnvironment {
         reportSummarizer: (any ReportSummarizer)? = nil,
         networkCapture: (any NetworkCaptureService)? = nil,
         lookin: LookinClient? = nil,
+        remoteControl: (any RemoteControlService)? = nil,
         prepareToQuit: (@Sendable () async -> Void)? = nil,
         allowsAutomaticClipboard: Bool = false
     ) {
@@ -56,6 +61,7 @@ final class AppEnvironment {
         self.reportSummarizer = reportSummarizer
         self.networkCapture = networkCapture
         self.lookin = lookin
+        self.remoteControl = remoteControl ?? FakeRemoteControl()
         self.prepareToQuit = prepareToQuit
         self.allowsAutomaticClipboard = allowsAutomaticClipboard
     }
@@ -76,6 +82,7 @@ final class AppEnvironment {
             buildService: FakeBuildService(),
             buildSettings: InMemoryBuildSettingsStore(),
             networkCapture: demoNetworkCapture(),
+            remoteControl: FakeRemoteControl.demo(),
             allowsAutomaticClipboard: false
         )
     }
