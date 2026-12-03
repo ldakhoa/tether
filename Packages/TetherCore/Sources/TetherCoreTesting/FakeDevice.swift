@@ -1,0 +1,720 @@
+import CoreGraphics
+import CoreText
+import Foundation
+import ImageIO
+import IOSurface
+import Synchronization
+import TetherCore
+
+/// An in-memory backend for tests and SwiftUI previews. No Xcode or device needed.
+public final class FakeBackend: DeviceBackend {
+    public let id: String
+    public let displayName: String
+
+    private struct State {
+        var devices: [DeviceDescriptor]
+        var sessions: [DeviceID: FakeSession] = [:]
+        var createdCount = 0
+    }
+
+    private let state: Mutex<State>
+    private let changes: Broadcaster<[DeviceDescriptor]>
+
+    public init(id: String = "fake", displayName: String = "Fake Devices", devices: [DeviceDescriptor]? = nil) {
+        let devices = devices ?? Self.sampleDevices(backendID: id)
+        self.id = id
+        self.displayName = displayName
+        self.state = Mutex(State(devices: devices))
+        self.changes = Broadcaster(delivery: .latestOnly, replaysLatest: true, initial: devices)
+    }
+
+    /// One booted iPhone, one shut-down iPad and one unavailable physical phone.
+    public static func sampleDevices(backendID: String = "fake") -> [DeviceDescriptor] {
+        [
+            DeviceDescriptor(
+                id: "FAKE-IPHONE", name: "Fake iPhone", kind: .simulator, platform: .iOS, osVersion: "26.3",
+                modelName: "iPhone 17", modelIdentifier: "iPhone18,3", state: .booted, backendID: backendID
+            ),
+            DeviceDescriptor(
+                id: "FAKE-IPAD", name: "Fake iPad", kind: .simulator, platform: .iPadOS, osVersion: "26.3",
+                modelName: "iPad (A16)", modelIdentifier: "iPad15,7", state: .shutdown, backendID: backendID
+            ),
+            DeviceDescriptor(
+                id: "FAKE-PHONE", name: "Fake Phone", kind: .physical, platform: .iOS, osVersion: "27.1",
+                modelName: "iPhone 18 Pro", modelIdentifier: "iPhone19,2", state: .unavailable, backendID: backendID,
+                unavailabilityReason: "Locked"
+            ),
+        ]
+    }
+
+    public func devices() async throws -> [DeviceDescriptor] {
+        state.withLock { $0.devices }
+    }
+
+    public func deviceChanges() -> AsyncStream<[DeviceDescriptor]> {
+        changes.stream()
+    }
+
+    public func boot(_ id: DeviceID) async throws {
+        try await boot(id, options: BootOptions())
+    }
+
+    public func boot(_ id: DeviceID, options: BootOptions) async throws {
+        try update(id) { device in
+            device.state = .booted
+            device.unavailabilityReason = nil
+            device.isSlim = options.slim
+        }
+    }
+
+    public func shutdown(_ id: DeviceID) async throws {
+        try update(id) { device in
+            device.state = .shutdown
+            device.unavailabilityReason = nil
+            device.isSlim = false
+        }
+        state.withLock { _ = $0.sessions.removeValue(forKey: id) }
+    }
+
+    public var supportsDeviceManagement: Bool { true }
+
+    public static let sampleCatalog = DeviceCatalog(
+        templates: [
+            DeviceTemplate(id: "fake.iphone-17", name: "iPhone 17", platform: .iOS, modelIdentifier: "iPhone18,3"),
+            DeviceTemplate(id: "fake.iphone-18-pro", name: "iPhone 18 Pro", platform: .iOS, modelIdentifier: "iPhone19,2"),
+            DeviceTemplate(id: "fake.ipad-a16", name: "iPad (A16)", platform: .iPadOS, modelIdentifier: "iPad15,7"),
+        ],
+        runtimes: [
+            OSRuntime(id: "fake.ios-27-0", name: "iOS 27.0", platform: .iOS, version: "27.0"),
+            OSRuntime(
+                id: "fake.ios-26-3", name: "iOS 26.3", platform: .iOS, version: "26.3",
+                supportedTemplateIDs: ["fake.iphone-17", "fake.ipad-a16"]
+            ),
+        ]
+    )
+
+    public func catalog() async throws -> DeviceCatalog { Self.sampleCatalog }
+
+    public func createDevice(name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID) async throws -> DeviceDescriptor {
+        let catalog = Self.sampleCatalog
+        guard let template = catalog.templates.first(where: { $0.id == templateID }) else {
+            throw DeviceError.operationFailed("There is no device type \(templateID).")
+        }
+        guard let runtime = catalog.runtimes.first(where: { $0.id == runtimeID }) else {
+            throw DeviceError.operationFailed("There is no OS \(runtimeID).")
+        }
+        let (device, devices) = state.withLock { state -> (DeviceDescriptor, [DeviceDescriptor]) in
+            state.createdCount += 1
+            let device = DeviceDescriptor(
+                id: DeviceID("FAKE-NEW-\(state.createdCount)"), name: name, kind: .simulator, platform: template.platform,
+                osVersion: runtime.version, modelName: template.name, modelIdentifier: template.modelIdentifier,
+                state: .shutdown, backendID: id
+            )
+            state.devices.append(device)
+            return (device, state.devices)
+        }
+        changes.send(devices)
+        return device
+    }
+
+    public func renameDevice(_ id: DeviceID, to name: String) async throws {
+        try update(id) { $0.name = name }
+    }
+
+    public func deleteDevice(_ id: DeviceID) async throws {
+        let devices = try state.withLock { state -> [DeviceDescriptor] in
+            guard state.devices.contains(where: { $0.id == id }) else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+            state.devices.removeAll { $0.id == id }
+            state.sessions[id] = nil
+            return state.devices
+        }
+        changes.send(devices)
+    }
+
+    public func openSession(for id: DeviceID) async throws -> any DeviceSession {
+        try state.withLock { state in
+            guard let device = state.devices.first(where: { $0.id == id }) else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+            guard device.isBooted else { throw DeviceError.notBooted(device.name) }
+            if let existing = state.sessions[id] { return existing }
+            // Tablets get a tablet-shaped screen.
+            let session =
+                device.platform == .iPadOS
+                ? FakeSession(device: device, pixelSize: CGSize(width: 1640, height: 2360), scale: 2)
+                : FakeSession(device: device)
+            state.sessions[id] = session
+            return session
+        }
+    }
+
+    /// The session handed out for `id`, for assertions on what it received.
+    public func fakeSession(for id: DeviceID) -> FakeSession? {
+        state.withLock { $0.sessions[id] }
+    }
+
+    /// Replaces the device list, as if devices were plugged in or removed.
+    public func setDevices(_ devices: [DeviceDescriptor]) {
+        state.withLock { $0.devices = devices }
+        changes.send(devices)
+    }
+
+    private func update(_ id: DeviceID, _ change: (inout DeviceDescriptor) -> Void) throws {
+        let devices = try state.withLock { state -> [DeviceDescriptor] in
+            guard let index = state.devices.firstIndex(where: { $0.id == id }) else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+            change(&state.devices[index])
+            return state.devices
+        }
+        changes.send(devices)
+    }
+}
+
+/// Records everything it is asked to do and draws touches on its fake screen.
+public final class FakeSession: DeviceSession {
+    public enum Event: Hashable, Sendable {
+        case touch(TouchPhase, CGPoint)
+        /// A touch from any finger but the first.
+        case extraTouch(TouchPoint)
+        case key(HIDKey, KeyPhase)
+        case button(HardwareButton)
+        case systemAction(SystemAction)
+        case downloadAppData(String)
+        case replaceAppData(String)
+        case deleteReport(String)
+        case orientation(DeviceOrientation)
+        case setting(DeviceSetting)
+        /// Nil clears the simulated location.
+        case location(GeoLocation?)
+        case route([GeoLocation], speed: Double)
+        case launch(String)
+        case terminate(String)
+        case install(URL)
+        case uninstall(String)
+        case openURL(URL)
+    }
+
+    private struct State {
+        var events: [Event] = []
+        var uiTree: UIElement
+        var apps: [AppInfo]
+        var foregroundBundleID: String?
+        var isInvalidated = false
+        var reports: [DiagnosticReport] = FakeSession.sampleReports
+        var logs: [LogEntry] = FakeSession.sampleLogs
+        var orientation: DeviceOrientation = .portrait
+        var unsupportedSettings: [DeviceSettingKey: String] = [:]
+        var settings = DeviceSettingsState(
+            appearance: .light, contentSize: .large, increaseContrast: false, reduceMotion: false,
+            reduceTransparency: false, showBorders: false, voiceOver: false, colorFilter: ColorFilter.none,
+            liquidGlass: 0, volume: 0.5, audioOutput: .system, audioInput: .system
+        )
+    }
+
+    public let device: DeviceDescriptor
+    public let capabilities: DeviceCapabilities = [
+        .display, .touch, .multiTouch, .keyboard, .hardwareButtons, .systemActions, .uiTree, .apps, .openURL,
+        .appData, .diagnosticReports, .logs, .rotation, .settings, .location,
+    ]
+    public let fakeDisplay: FakeDisplay
+    private let state: Mutex<State>
+    private let liveLogs = Broadcaster<LogEntry>(delivery: .everyValue, replaysLatest: false)
+    private let orientations = Broadcaster<DeviceOrientation>(delivery: .latestOnly, replaysLatest: true, initial: .portrait)
+
+    public var display: (any DeviceDisplay)? { fakeDisplay }
+
+    public init(device: DeviceDescriptor, pixelSize: CGSize = CGSize(width: 1206, height: 2622), scale: Double = 3) {
+        self.device = device
+        self.fakeDisplay = FakeDisplay(pixelSize: pixelSize, scale: scale)
+        let pointSize = CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
+        self.state = Mutex(State(uiTree: Self.sampleTree(pointSize: pointSize), apps: Self.sampleApps))
+    }
+
+    // MARK: Test access
+
+    public var events: [Event] { state.withLock { $0.events } }
+    public var isInvalidated: Bool { state.withLock { $0.isInvalidated } }
+
+    public func setUITree(_ tree: UIElement) { state.withLock { $0.uiTree = tree } }
+    public func setApps(_ apps: [AppInfo]) { state.withLock { $0.apps = apps } }
+    public func setReports(_ reports: [DiagnosticReport]) { state.withLock { $0.reports = reports } }
+    /// Adds a line to the log; open `logStream`s deliver it.
+    public func appendLog(_ entry: LogEntry) {
+        state.withLock { $0.logs.append(entry) }
+        liveLogs.send(entry)
+    }
+
+    public static let sampleReports: [DiagnosticReport] = [
+        DiagnosticReport(
+            id: "NotesDemo-2026-12-03-101500.ips", kind: .crash, name: "NotesDemo-2026-12-03-101500.ips",
+            processName: "NotesDemo", bundleID: "com.example.Notes", date: Date(timeIntervalSince1970: 1_796_292_900)
+        ),
+        DiagnosticReport(
+            id: "NotesDemo-2026-12-02-180210.hang", kind: .hang, name: "NotesDemo-2026-12-02-180210.hang",
+            processName: "NotesDemo", bundleID: "com.example.Notes", date: Date(timeIntervalSince1970: 1_796_234_530)
+        ),
+        DiagnosticReport(
+            id: "JetsamEvent-2026-12-01-090000.ips", kind: .diagnostic, name: "JetsamEvent-2026-12-01-090000.ips",
+            processName: "JetsamEvent", date: Date(timeIntervalSince1970: 1_796_115_600)
+        ),
+    ]
+
+    /// A small `.ips` crash report: a one-line JSON header, then the JSON body.
+    public static let sampleCrashReport = """
+        {"app_name":"NotesDemo","timestamp":"2026-12-03 10:15:00.00 +0800","app_version":"1.2","bundleID":"com.example.Notes","bug_type":"309","os_version":"iPhone OS 26.3 (23D127)","name":"NotesDemo"}
+        {"procName":"NotesDemo","bundleInfo":{"CFBundleIdentifier":"com.example.Notes","CFBundleShortVersionString":"1.2"},"exception":{"type":"EXC_BREAKPOINT","signal":"SIGTRAP","codes":"0x0000000000000001, 0x0000000100a3c2f4"},"termination":{"indicator":"Trace/BPT trap: 5"},"faultingThread":0,"threads":[{"triggered":true,"queue":"com.apple.main-thread","frames":[{"imageIndex":0,"symbol":"NoteStore.load(id:)","symbolLocation":212,"sourceFile":"NoteStore.swift","sourceLine":42},{"imageIndex":0,"symbol":"NoteListView.body.getter","symbolLocation":96,"sourceFile":"NoteListView.swift","sourceLine":17},{"imageIndex":1,"symbol":"UIApplicationMain","symbolLocation":148}]}],"usedImages":[{"name":"NotesDemo","arch":"arm64"},{"name":"UIKitCore","arch":"arm64"}]}
+        """
+
+    public static let sampleLogs: [LogEntry] = [
+        LogEntry(
+            date: Date(timeIntervalSince1970: 1_796_292_880), level: .notice, process: "NotesDemo", processID: 4242,
+            subsystem: "com.example.Notes", category: "sync", message: "Sync started"
+        ),
+        LogEntry(
+            date: Date(timeIntervalSince1970: 1_796_292_890), level: .error, process: "NotesDemo", processID: 4242,
+            subsystem: "com.example.Notes", category: "sync", message: "Sync failed: the server returned 503"
+        ),
+        LogEntry(
+            date: Date(timeIntervalSince1970: 1_796_292_895), level: .info, process: "SpringBoard", processID: 60,
+            message: "Application com.example.Notes did become active"
+        ),
+    ]
+
+    public static let sampleApps: [AppInfo] = [
+        AppInfo(bundleID: "com.apple.mobilesafari", name: "Safari", version: "26.3", isSystemApp: true),
+        AppInfo(bundleID: "com.apple.Preferences", name: "Settings", version: "26.3", isSystemApp: true),
+        AppInfo(bundleID: "com.example.Notes", name: "Notes Demo", version: "1.2", isDeveloperApp: true),
+    ]
+
+    public static func sampleTree(pointSize: CGSize) -> UIElement {
+        UIElement(
+            role: "Application", label: "Notes Demo", frame: CGRect(origin: .zero, size: pointSize),
+            children: [
+                UIElement(role: "StaticText", label: "Welcome", frame: CGRect(x: 24, y: 120, width: 200, height: 34), traits: ["header"]),
+                UIElement(role: "TextField", label: "Email", value: "", identifier: "email-field", frame: CGRect(x: 24, y: 200, width: pointSize.width - 48, height: 44)),
+                UIElement(role: "Button", label: "Sign In", identifier: "sign-in", frame: CGRect(x: 24, y: 270, width: pointSize.width - 48, height: 50)),
+                UIElement(role: "Button", label: "Help", frame: CGRect(x: 24, y: 340, width: 80, height: 44), isEnabled: false),
+            ]
+        )
+    }
+
+    // MARK: DeviceSession
+
+    public var orientation: DeviceOrientation { state.withLock { $0.orientation } }
+
+    public func setOrientation(_ orientation: DeviceOrientation) async throws {
+        state.withLock { state in
+            state.events.append(.orientation(orientation))
+            state.orientation = orientation
+        }
+        orientations.send(orientation)
+    }
+
+    public func orientationUpdates() -> AsyncStream<DeviceOrientation> {
+        orientations.stream()
+    }
+
+    public func diagnostics() async -> SessionDiagnostics {
+        SessionDiagnostics(engine: "Demo device", mirror: "Generated frames", quality: "Lossless · native resolution", input: "Ready")
+    }
+
+    /// Makes these settings unsupported, as a simulator is for VoiceOver or the volume: their
+    /// fields read nil, `settingsSupport()` gives the reason, and `apply` throws it.
+    public func setUnsupportedSettings(_ reasons: [DeviceSettingKey: String]) {
+        state.withLock { $0.unsupportedSettings = reasons }
+    }
+
+    public func settings() async throws -> DeviceSettingsState {
+        state.withLock { state in
+            var settings = state.settings
+            for key in state.unsupportedSettings.keys {
+                settings = settings.clearing(key)
+            }
+            return settings
+        }
+    }
+
+    public func settingsSupport() async -> DeviceSettingsSupport {
+        let reasons = state.withLock { $0.unsupportedSettings }
+        var support = DeviceSettingsSupport()
+        for key in DeviceSettingKey.allCases {
+            support[key] = reasons[key].map { .unsupported(reason: $0) } ?? .supported
+        }
+        return support
+    }
+
+    public func apply(_ setting: DeviceSetting) async throws {
+        if let reason = state.withLock({ $0.unsupportedSettings[setting.key] }) {
+            throw DeviceError.unsupported(reason)
+        }
+        state.withLock { state in
+            state.events.append(.setting(setting))
+            state.settings = state.settings.applying(setting)
+        }
+    }
+
+    public func setSimulatedLocation(_ location: GeoLocation?) async throws {
+        if let reason = state.withLock({ $0.unsupportedSettings[.simulatedLocation] }) {
+            throw DeviceError.unsupported(reason)
+        }
+        if let location, !location.isValid {
+            throw DeviceError.operationFailed("That is not a place on the map.")
+        }
+        state.withLock { state in
+            state.events.append(.location(location))
+            state.settings.simulatedLocation = location
+        }
+    }
+
+    public func playRoute(_ route: [GeoLocation], speed: Double) async throws {
+        guard let first = route.first else {
+            throw DeviceError.operationFailed("A route needs at least one point.")
+        }
+        state.withLock { state in
+            state.events.append(.route(route, speed: speed))
+            state.settings.simulatedLocation = first
+        }
+    }
+
+    public func sendTouch(_ phase: TouchPhase, at point: CGPoint) async throws {
+        record(.touch(phase, point))
+        fakeDisplay.render(touch: phase == .ended || phase == .cancelled ? nil : point)
+    }
+
+    public func sendTouches(_ touches: [TouchPoint]) async throws {
+        for touch in touches {
+            if touch.finger == 0 {
+                try await sendTouch(touch.phase, at: touch.location)
+            } else {
+                record(.extraTouch(touch))
+            }
+        }
+    }
+
+    public func sendKey(_ key: HIDKey, phase: KeyPhase) async throws {
+        record(.key(key, phase))
+    }
+
+    public func perform(_ action: SystemAction) async throws {
+        record(.systemAction(action))
+    }
+
+    public func pressButton(_ button: HardwareButton) async throws {
+        record(.button(button))
+    }
+
+    public func uiTree() async throws -> UIElement {
+        state.withLock { $0.uiTree }
+    }
+
+    public func installedApps() async throws -> [AppInfo] {
+        state.withLock { $0.apps }
+    }
+
+    public func foregroundApp() async throws -> AppInfo? {
+        state.withLock { state in
+            state.apps.first { $0.bundleID == state.foregroundBundleID }
+        }
+    }
+
+    @discardableResult
+    public func launchApp(bundleID: String, options: AppLaunchOptions) async throws -> Int32? {
+        try state.withLock { state in
+            guard state.apps.contains(where: { $0.bundleID == bundleID }) else {
+                throw DeviceError.operationFailed("\(bundleID) is not installed.")
+            }
+            state.events.append(.launch(bundleID))
+            state.foregroundBundleID = bundleID
+        }
+        return 4242
+    }
+
+    public func terminateApp(bundleID: String) async throws {
+        state.withLock { state in
+            state.events.append(.terminate(bundleID))
+            if state.foregroundBundleID == bundleID { state.foregroundBundleID = nil }
+        }
+    }
+
+    public func installApp(at url: URL) async throws {
+        state.withLock { state in
+            state.events.append(.install(url))
+            let name = url.deletingPathExtension().lastPathComponent
+            state.apps.append(AppInfo(bundleID: "com.example.\(name)", name: name, version: "1.0", isDeveloperApp: true))
+        }
+    }
+
+    public func uninstallApp(bundleID: String) async throws {
+        state.withLock { state in
+            state.events.append(.uninstall(bundleID))
+            state.apps.removeAll { $0.bundleID == bundleID }
+        }
+    }
+
+    public func openURL(_ url: URL) async throws {
+        record(.openURL(url))
+    }
+
+    public func downloadAppData(bundleID: String, to directory: URL) async throws -> URL {
+        let app = try state.withLock { state -> AppInfo in
+            guard let app = state.apps.first(where: { $0.bundleID == bundleID }) else {
+                throw DeviceError.operationFailed("\(bundleID) is not installed.")
+            }
+            state.events.append(.downloadAppData(bundleID))
+            return app
+        }
+        let package = directory.appending(path: "\(app.name).xcappdata", directoryHint: .isDirectory)
+        let documents = package.appending(path: "AppData/Documents", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        try Data("Fake data for \(bundleID)\n".utf8).write(to: documents.appending(path: "notes.txt"))
+        return package
+    }
+
+    public func replaceAppData(bundleID: String, with package: URL) async throws {
+        guard FileManager.default.fileExists(atPath: package.appending(path: "AppData").path) else {
+            throw DeviceError.operationFailed("\(package.lastPathComponent) is not an app data package.")
+        }
+        try state.withLock { state in
+            guard let app = state.apps.first(where: { $0.bundleID == bundleID }) else {
+                throw DeviceError.operationFailed("\(bundleID) is not installed.")
+            }
+            guard app.isDeveloperApp else {
+                throw DeviceError.operationFailed("\(app.name) was not installed for development, so its data cannot be replaced.")
+            }
+            state.events.append(.replaceAppData(bundleID))
+        }
+    }
+
+    /// A flat tile in a colour picked from the bundle identifier, with the app's first letter.
+    public func appIcon(bundleID: String) async throws -> Data? {
+        guard let app = state.withLock({ $0.apps.first { $0.bundleID == bundleID } }) else { return nil }
+        return FakeAppIcon.png(letter: app.name.first.map(String.init) ?? "?", seed: bundleID)
+    }
+
+    public func diagnosticReports() async throws -> [DiagnosticReport] {
+        state.withLock { $0.reports.sorted { $0.date > $1.date } }
+    }
+
+    public func readDiagnosticReport(_ id: DiagnosticReport.ID) async throws -> Data {
+        guard state.withLock({ $0.reports.contains { $0.id == id } }) else {
+            throw DeviceError.operationFailed("There is no report named \(id).")
+        }
+        return Data(Self.sampleCrashReport.utf8)
+    }
+
+    public func deleteDiagnosticReport(_ id: DiagnosticReport.ID) async throws {
+        state.withLock { state in
+            state.events.append(.deleteReport(id))
+            state.reports.removeAll { $0.id == id }
+        }
+    }
+
+    public func logStream(matching filter: LogFilter) -> AsyncThrowingStream<LogEntry, any Error> {
+        let entries = liveLogs.stream()
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                for await entry in entries where filter.matches(entry) {
+                    continuation.yield(entry)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    public func recentLogs(matching filter: LogFilter, last interval: Duration, limit: Int) async throws -> [LogEntry] {
+        // The fake ignores `interval`: its sample lines have fixed dates.
+        Array(state.withLock { $0.logs }.filter(filter.matches).suffix(max(0, limit)))
+    }
+
+    public func invalidate() async {
+        state.withLock { $0.isInvalidated = true }
+        liveLogs.finish()
+        orientations.finish()
+    }
+
+    private func record(_ event: Event) {
+        state.withLock { $0.events.append(event) }
+    }
+}
+
+/// A display backed by a real `IOSurface` with a drawn test pattern.
+public final class FakeDisplay: DeviceDisplay {
+    public let info: DisplayInfo
+    private let surface: IOSurface
+    private let sequence = Mutex<UInt64>(0)
+    private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
+
+    public init(pixelSize: CGSize, scale: Double) {
+        self.info = DisplayInfo(pixelSize: pixelSize, scale: scale)
+        let width = Int(pixelSize.width)
+        let height = Int(pixelSize.height)
+        guard
+            let surface = IOSurface(properties: [
+                .width: width,
+                .height: height,
+                .bytesPerElement: 4,
+                // Core Animation shows nothing for a surface whose rows are not aligned.
+                .bytesPerRow: IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, width * 4),
+                .pixelFormat: UInt32(0x4247_5241),  // 'BGRA'
+            ])
+        else {
+            preconditionFailure("Could not allocate a \(width)x\(height) IOSurface")
+        }
+        self.surface = surface
+        render(touch: nil)
+    }
+
+    public var latestFrame: DisplayFrame? { broadcaster.latest }
+
+    public func frames() -> AsyncStream<DisplayFrame> {
+        broadcaster.stream()
+    }
+
+    /// Redraws the test pattern, with a touch indicator at `touch` (display points) when set.
+    public func render(touch: CGPoint?) {
+        surface.lock(options: [], seed: nil)
+        let width = surface.width
+        let height = surface.height
+        if let context = CGContext(
+            data: surface.baseAddress,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: surface.bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) {
+            // Draw in display points with a top-left origin, like the device does.
+            context.translateBy(x: 0, y: CGFloat(height))
+            context.scaleBy(x: info.scale, y: -info.scale)
+            let size = info.pointSize
+
+            let colors = [CGColor(red: 0.11, green: 0.13, blue: 0.22, alpha: 1), CGColor(red: 0.20, green: 0.33, blue: 0.55, alpha: 1)] as CFArray
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+                context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+            }
+            // A light band at the top makes an upside-down image obvious.
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.9))
+            context.fill(CGRect(x: 0, y: 0, width: size.width, height: 54))
+
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.16))
+            for row in 0..<3 {
+                let rect = CGRect(x: 24, y: 200 + CGFloat(row) * 70, width: size.width - 48, height: 50)
+                context.addPath(CGPath(roundedRect: rect, cornerWidth: 12, cornerHeight: 12, transform: nil))
+            }
+            context.fillPath()
+
+            if let touch {
+                context.setFillColor(CGColor(red: 1, green: 0.62, blue: 0.04, alpha: 0.9))
+                context.fillEllipse(in: CGRect(x: touch.x - 18, y: touch.y - 18, width: 36, height: 36))
+            }
+        }
+        surface.unlock(options: [], seed: nil)
+
+        let next = sequence.withLock { value -> UInt64 in
+            value += 1
+            return value
+        }
+        broadcaster.send(DisplayFrame(surface: surface, sequence: next))
+    }
+}
+
+/// An `AgentServer` that does nothing but report what it is told to, for previews and UI tests.
+public final class FakeAgentServer: AgentServer {
+    private let statusBroadcaster = Broadcaster<AgentServerStatus>(delivery: .latestOnly, replaysLatest: true, initial: .stopped)
+    private let activityBroadcaster = Broadcaster<AgentActivity>(delivery: .everyValue, replaysLatest: false)
+
+    public init() {}
+
+    public var status: AgentServerStatus { statusBroadcaster.latest ?? .stopped }
+
+    public func start() async throws { statusBroadcaster.send(.running(clientCount: 0)) }
+    public func stop() async { statusBroadcaster.send(.stopped) }
+    public func statusUpdates() -> AsyncStream<AgentServerStatus> { statusBroadcaster.stream() }
+    public func activity() -> AsyncStream<AgentActivity> { activityBroadcaster.stream() }
+
+    /// Publishes an activity as if an agent had made a tool call.
+    public func emit(_ activity: AgentActivity) { activityBroadcaster.send(activity) }
+    public func setStatus(_ status: AgentServerStatus) { statusBroadcaster.send(status) }
+}
+
+// MARK: - Fake app icons
+
+enum FakeAppIcon {
+    static func png(letter: String, seed: String, side: Int = 120) -> Data? {
+        // A stable hue per bundle identifier (not `hashValue`, which changes every launch).
+        let hue = CGFloat(seed.utf8.reduce(UInt32(7)) { ($0 &* 31) &+ UInt32($1) } % 360) / 360
+        let colour = CGColor(colorSpace: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(), components: Self.rgb(hue: hue) + [1])
+        guard
+            let colour,
+            let context = CGContext(
+                data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        else { return nil }
+        context.setFillColor(colour)
+        context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+
+        let font = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, CGFloat(side) * 0.56, nil)
+        let text = NSAttributedString(string: letter.uppercased(), attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1),
+        ])
+        let line = CTLineCreateWithAttributedString(text)
+        let bounds = CTLineGetBoundsWithOptions(line, .useOpticalBounds)
+        context.textPosition = CGPoint(x: (CGFloat(side) - bounds.width) / 2 - bounds.minX, y: (CGFloat(side) - bounds.height) / 2 - bounds.minY)
+        CTLineDraw(line, context)
+
+        guard let image = context.makeImage() else { return nil }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
+    }
+
+    /// A mid-bright, fairly saturated colour of `hue` (0 to 1) as red, green, blue.
+    private static func rgb(hue: CGFloat) -> [CGFloat] {
+        let saturation: CGFloat = 0.62, brightness: CGFloat = 0.82
+        let sector = hue * 6
+        let chroma = brightness * saturation
+        let x = chroma * (1 - abs(sector.truncatingRemainder(dividingBy: 2) - 1))
+        let m = brightness - chroma
+        let (r, g, b): (CGFloat, CGFloat, CGFloat) = switch Int(sector) % 6 {
+        case 0: (chroma, x, 0)
+        case 1: (x, chroma, 0)
+        case 2: (0, chroma, x)
+        case 3: (0, x, chroma)
+        case 4: (x, 0, chroma)
+        default: (chroma, 0, x)
+        }
+        return [r + m, g + m, b + m]
+    }
+}
+
+
+extension DeviceSettingsState {
+    fileprivate func clearing(_ key: DeviceSettingKey) -> DeviceSettingsState {
+        var copy = self
+        switch key {
+        case .appearance: copy.appearance = nil
+        case .contentSize: copy.contentSize = nil
+        case .increaseContrast: copy.increaseContrast = nil
+        case .reduceMotion: copy.reduceMotion = nil
+        case .reduceTransparency: copy.reduceTransparency = nil
+        case .showBorders: copy.showBorders = nil
+        case .voiceOver: copy.voiceOver = nil
+        case .colorFilter: copy.colorFilter = nil
+        case .liquidGlass: copy.liquidGlass = nil
+        case .volume: copy.volume = nil
+        case .audioOutput: copy.audioOutput = nil
+        case .audioInput: copy.audioInput = nil
+        case .simulatedLocation: copy.simulatedLocation = nil
+        }
+        return copy
+    }
+}

@@ -1,0 +1,581 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import Synchronization
+import Testing
+import TetherCore
+import TetherCoreTesting
+
+@Suite struct KeyboardLayoutTests {
+    @Test func mapsLettersDigitsAndShiftedSymbols() throws {
+        #expect(USKeyboardLayout.keystroke(for: "a") == Keystroke(key: HIDKey(0x04)))
+        #expect(USKeyboardLayout.keystroke(for: "Z") == Keystroke(key: HIDKey(0x1D), modifiers: .shift))
+        #expect(USKeyboardLayout.keystroke(for: "0") == Keystroke(key: HIDKey(0x27)))
+        #expect(USKeyboardLayout.keystroke(for: "@") == Keystroke(key: HIDKey(0x1F), modifiers: .shift))
+        #expect(USKeyboardLayout.keystroke(for: "?") == Keystroke(key: HIDKey(0x38), modifiers: .shift))
+        #expect(USKeyboardLayout.keystrokes(for: "héllo") == nil)
+    }
+
+    @Test func resolvesKeyNames() {
+        #expect(HIDKey(name: "Return") == .returnKey)
+        #expect(HIDKey(name: "backspace") == .deleteBackward)
+        #expect(HIDKey(name: "v") == HIDKey(0x19))
+        #expect(HIDKey(name: "nonsense") == nil)
+    }
+}
+
+@Suite struct SessionDefaultsTests {
+    private func makeSession() -> FakeSession {
+        FakeSession(device: FakeBackend.sampleDevices()[0])
+    }
+
+    @Test func tapIsBeganThenEndedAtTheSamePoint() async throws {
+        let session = makeSession()
+        try await session.tap(at: CGPoint(x: 40, y: 80))
+        #expect(session.events == [.touch(.began, CGPoint(x: 40, y: 80)), .touch(.ended, CGPoint(x: 40, y: 80))])
+    }
+
+    @Test func swipeInterpolatesAndEndsAtTheTarget() async throws {
+        let session = makeSession()
+        try await session.swipe(from: CGPoint(x: 0, y: 0), to: CGPoint(x: 0, y: 100), duration: .milliseconds(80))
+        let events = session.events
+        #expect(events.first == .touch(.began, .zero))
+        #expect(events.last == .touch(.ended, CGPoint(x: 0, y: 100)))
+        let moves = events.compactMap { event -> CGFloat? in
+            if case .touch(.moved, let point) = event { return point.y }
+            return nil
+        }
+        #expect(moves.count >= 2)
+        #expect(moves == moves.sorted())
+        #expect(moves.last == 100)
+    }
+
+    @Test func typingHoldsShiftAroundCapitals() async throws {
+        let session = makeSession()
+        try await session.typeText("Hi")
+        #expect(session.events == [
+            .key(.leftShift, .down), .key(HIDKey(0x0B), .down), .key(HIDKey(0x0B), .up), .key(.leftShift, .up),
+            .key(HIDKey(0x0C), .down), .key(HIDKey(0x0C), .up),
+        ])
+    }
+
+    @Test func typingUnmappableTextFailsBeforeSendingAnyKey() async {
+        let session = makeSession()
+        await #expect(throws: DeviceError.self) { try await session.typeText("naïve") }
+        #expect(session.events.isEmpty)
+    }
+}
+
+@Suite struct ScreenshotTests {
+    @Test func surfaceSnapshotIsUprightAndScalesToPoints() async throws {
+        let session = FakeSession(device: FakeBackend.sampleDevices()[0], pixelSize: CGSize(width: 300, height: 600), scale: 3)
+        let screenshot = try await session.screenshot()
+        #expect(screenshot.pixelSize == CGSize(width: 300, height: 600))
+        #expect(screenshot.pointSize == CGSize(width: 100, height: 200))
+
+        // FakeDisplay paints a near-white band across the top and a dark gradient below it.
+        let top = try pixel(in: screenshot.image, x: 150, y: 10)
+        let bottom = try pixel(in: screenshot.image, x: 150, y: 590)
+        #expect(top.red > 200 && top.green > 200 && top.blue > 200)
+        #expect(bottom.red < 120)
+
+        let png = try screenshot.encoded(.png, resolution: .points)
+        let decoded = try #require(CGImageSourceCreateWithData(png as CFData, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        #expect(decoded.width == 100 && decoded.height == 200)
+
+        let jpeg = try screenshot.encoded(.jpeg(quality: 0.7), resolution: .native)
+        #expect(jpeg.starts(with: [0xFF, 0xD8]))
+    }
+
+    /// Reads one pixel with `y` measured from the top of the image.
+    private func pixel(in image: CGImage, x: Int, y: Int) throws -> (red: UInt8, green: UInt8, blue: UInt8) {
+        var bytes = [UInt8](repeating: 0, count: 4)
+        let context = try #require(
+            CGContext(
+                data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        // Core Graphics draws with a bottom-left origin, so flip `y`.
+        context.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
+        return (bytes[0], bytes[1], bytes[2])
+    }
+}
+
+@Suite struct DeviceRegistryTests {
+    @Test func resolvesByIDNameAndSoleBootedDevice() async throws {
+        let registry = DeviceRegistry(backends: [FakeBackend()])
+        await registry.refresh()
+
+        #expect(try await registry.resolve(nil).id == "FAKE-IPHONE")
+        #expect(try await registry.resolve("fake-ipad").id == "FAKE-IPAD")
+        #expect(try await registry.resolve("Fake Phone").id == "FAKE-PHONE")
+        await #expect(throws: DeviceError.deviceNotFound("Pixel")) { try await registry.resolve("Pixel") }
+    }
+
+    @Test func refusesToGuessBetweenTwoBootedDevices() async throws {
+        let backend = FakeBackend()
+        let registry = DeviceRegistry(backends: [backend])
+        try await registry.boot("FAKE-IPAD")
+        await #expect(throws: DeviceError.noDeviceSelected(booted: ["Fake iPhone", "Fake iPad"])) {
+            try await registry.resolve(nil)
+        }
+    }
+
+    @Test func sharesOneSessionPerDeviceAndRequiresBoot() async throws {
+        let backend = FakeBackend()
+        let registry = DeviceRegistry(backends: [backend])
+        await registry.refresh()
+
+        let first = try await registry.session(for: "FAKE-IPHONE")
+        let second = try await registry.session(for: "FAKE-IPHONE")
+        #expect(first === second)
+        await #expect(throws: DeviceError.notBooted("Fake iPad")) { try await registry.session(for: "FAKE-IPAD") }
+    }
+
+    @Test func publishesStateChangesAndClosesSessionsOnShutdown() async throws {
+        let backend = FakeBackend()
+        let registry = DeviceRegistry(backends: [backend])
+        await registry.start()
+        await registry.refresh()
+
+        let session = try await registry.session(for: "FAKE-IPHONE")
+        let fake = try #require(backend.fakeSession(for: "FAKE-IPHONE"))
+        #expect(session === fake)
+
+        try await registry.shutdown("FAKE-IPHONE")
+        #expect(fake.isInvalidated)
+
+        var iterator = registry.deviceUpdates().makeAsyncIterator()
+        let latest = try #require(await iterator.next())
+        #expect(latest.first { $0.id == "FAKE-IPHONE" }?.state == .shutdown)
+    }
+}
+
+@Suite struct AgentSetupTests {
+    @Test func quotesTheBundledExecutablePath() throws {
+        let executable = AgentSetup.executableURL(inAppBundle: URL(filePath: "/Applications/My Apps/Tether.app"))
+        #expect(executable.path(percentEncoded: false) == "/Applications/My Apps/Tether.app/Contents/MacOS/tether-mcp")
+        #expect(
+            AgentSetup.snippet(for: .claudeCode, executableURL: executable)
+                == #"claude mcp add --scope user tether -- "/Applications/My Apps/Tether.app/Contents/MacOS/tether-mcp""#
+        )
+
+        let json = AgentSetup.snippet(for: .manual, executableURL: executable)
+        let decoded = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: [String: [String: Any]]]
+        #expect(decoded?["mcpServers"]?["tether"]?["command"] as? String == executable.path(percentEncoded: false))
+    }
+}
+
+@Suite struct BroadcasterTests {
+    @Test func replaysLatestToNewSubscribersAndDeliversEveryEvent() async {
+        let snapshots = Broadcaster<Int>(delivery: .latestOnly, replaysLatest: true)
+        snapshots.send(1)
+        snapshots.send(2)
+        var snapshotIterator = snapshots.stream().makeAsyncIterator()
+        #expect(await snapshotIterator.next() == 2)
+
+        let events = Broadcaster<Int>(delivery: .everyValue, replaysLatest: false)
+        events.send(0)
+        let stream = events.stream()
+        events.send(1)
+        events.send(2)
+        events.finish()
+        var received: [Int] = []
+        for await value in stream { received.append(value) }
+        #expect(received == [1, 2])
+    }
+}
+
+/// A session with one finger and a display, and nothing else overridden.
+private final class OneFingerSession: DeviceSession, @unchecked Sendable {
+    let device = FakeBackend.sampleDevices()[0]
+    let capabilities: DeviceCapabilities = [.display, .touch]
+    let screen = FakeDisplay(pixelSize: CGSize(width: 800, height: 1600), scale: 2)
+    private let recorded = Mutex<[TouchPoint]>([])
+
+    var display: (any DeviceDisplay)? { screen }
+    var touches: [TouchPoint] { recorded.withLock { $0 } }
+
+    func sendTouch(_ phase: TouchPhase, at point: CGPoint) async throws {
+        recorded.withLock { $0.append(TouchPoint(phase: phase, location: point)) }
+    }
+}
+
+@Suite struct NewSessionDefaultsTests {
+    @Test func oneFingerUpdatesGoThroughSendTouchAndASecondFingerIsRefused() async throws {
+        let session = OneFingerSession()
+        try await session.sendTouches([TouchPoint(phase: .began, location: CGPoint(x: 5, y: 6))])
+        #expect(session.touches == [TouchPoint(phase: .began, location: CGPoint(x: 5, y: 6))])
+
+        await #expect(throws: DeviceError.self) {
+            try await session.sendTouches([
+                TouchPoint(finger: 0, phase: .moved, location: .zero),
+                TouchPoint(finger: 1, phase: .began, location: .zero),
+            ])
+        }
+        #expect(session.touches.count == 1, "nothing is sent when any finger is unsupported")
+    }
+
+    @Test func controlCenterIsASwipeDownFromTheTopRightCorner() async throws {
+        let session = OneFingerSession()
+        try await session.perform(.controlCenter)
+        let touches = session.touches
+        let first = try #require(touches.first)
+        let last = try #require(touches.last)
+        #expect(first.phase == .began && last.phase == .ended)
+        // The screen is 400×800 points.
+        #expect(first.location.x > 350 && first.location.y < 5)
+        #expect(last.location.x == first.location.x && last.location.y > 250)
+    }
+
+    @Test func actionsWithNoGestureAreUnsupported() async {
+        let session = OneFingerSession()
+        await #expect(throws: DeviceError.self) { try await session.perform(.shake) }
+        await #expect(throws: DeviceError.self) { _ = try await session.diagnosticReports() }
+        await #expect(throws: DeviceError.self) {
+            for try await _ in session.logStream(matching: .everything) {}
+        }
+        #expect(session.touches.isEmpty)
+    }
+}
+
+@Suite struct DiagnosticsTests {
+    private let entry = LogEntry(
+        date: .now, level: .error, process: "NotesDemo", subsystem: "com.example.Notes", message: "Sync failed: 503"
+    )
+
+    @Test func logFiltersCombine() {
+        #expect(LogFilter.everything.matches(entry))
+        #expect(LogFilter(process: "NotesDemo", messageContains: "SYNC FAILED").matches(entry))
+        #expect(!LogFilter(process: "SpringBoard").matches(entry))
+        #expect(!LogFilter(subsystem: "com.apple.UIKit").matches(entry))
+        #expect(!LogFilter(minimumLevel: .fault).matches(entry))
+        #expect(!LogFilter(messageContains: "started").matches(entry))
+    }
+
+    @Test func fakeSessionServesReportsLogsAndAppData() async throws {
+        let session = FakeSession(device: FakeBackend.sampleDevices()[0])
+        let reports = try await session.diagnosticReports()
+        #expect(reports.map(\.kind) == [.crash, .hang, .diagnostic], "newest first")
+        let body = try await session.readDiagnosticReport(reports[0].id)
+        #expect(String(decoding: body, as: UTF8.self).contains("EXC_BREAKPOINT"))
+        try await session.deleteDiagnosticReport(reports[0].id)
+        #expect(try await session.diagnosticReports().count == 2)
+
+        let errors = try await session.recentLogs(
+            matching: LogFilter(minimumLevel: .error), last: .seconds(60), limit: 10
+        )
+        #expect(errors.map(\.message) == ["Sync failed: the server returned 503"])
+
+        let stream = session.logStream(matching: LogFilter(process: "NotesDemo"))
+        async let firstLive = stream.first { _ in true }
+        try await Task.sleep(for: .milliseconds(50))
+        session.appendLog(LogEntry(date: .now, process: "SpringBoard", message: "ignored"))
+        session.appendLog(LogEntry(date: .now, process: "NotesDemo", message: "live line"))
+        #expect(try await firstLive?.message == "live line")
+
+        let directory = FileManager.default.temporaryDirectory.appending(path: "tether-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let package = try await session.downloadAppData(bundleID: "com.example.Notes", to: directory)
+        #expect(package.lastPathComponent == "Notes Demo.xcappdata")
+        #expect(FileManager.default.fileExists(atPath: package.appending(path: "AppData/Documents/notes.txt").path))
+    }
+
+    @Test func aSecondFingerReachesTheFakeSession() async throws {
+        let session = FakeSession(device: FakeBackend.sampleDevices()[0])
+        let second = TouchPoint(finger: 1, phase: .began, location: CGPoint(x: 9, y: 9))
+        try await session.sendTouches([TouchPoint(phase: .began, location: CGPoint(x: 1, y: 1)), second])
+        #expect(session.events == [.touch(.began, CGPoint(x: 1, y: 1)), .extraTouch(second)])
+    }
+}
+
+@Suite struct OrientationTests {
+    private let native = CGSize(width: 400, height: 800)
+
+    @Test func uprightSizeSwapsOnlyInLandscape() {
+        #expect(DeviceOrientation.portrait.uprightSize(for: native) == native)
+        #expect(DeviceOrientation.portraitUpsideDown.uprightSize(for: native) == native)
+        #expect(DeviceOrientation.landscapeLeft.uprightSize(for: native) == CGSize(width: 800, height: 400))
+        #expect(DeviceOrientation.landscapeRight.uprightSize(for: native) == CGSize(width: 800, height: 400))
+    }
+
+    /// The native top-left corner is where the device's top-left is; turning the device moves it.
+    @Test func theNativeTopLeftCornerLandsWhereTheDeviceCornerIs() {
+        let corner = CGPoint.zero
+        #expect(DeviceOrientation.portrait.uprightPoint(for: corner, in: native) == CGPoint(x: 0, y: 0))
+        // Top edge points left: the device's top-left corner is at the viewer's bottom-left.
+        #expect(DeviceOrientation.landscapeLeft.uprightPoint(for: corner, in: native) == CGPoint(x: 0, y: 400))
+        #expect(DeviceOrientation.portraitUpsideDown.uprightPoint(for: corner, in: native) == CGPoint(x: 400, y: 800))
+        // Top edge points right: the device's top-left corner is at the viewer's top-right.
+        #expect(DeviceOrientation.landscapeRight.uprightPoint(for: corner, in: native) == CGPoint(x: 800, y: 0))
+    }
+
+    @Test(arguments: DeviceOrientation.allCases)
+    func nativeAndUprightPointsRoundTrip(_ orientation: DeviceOrientation) {
+        for point in [CGPoint(x: 0, y: 0), CGPoint(x: 37, y: 512), CGPoint(x: 400, y: 800)] {
+            let upright = orientation.uprightPoint(for: point, in: native)
+            let size = orientation.uprightSize(for: native)
+            #expect((0...size.width).contains(upright.x) && (0...size.height).contains(upright.y))
+            #expect(orientation.nativePoint(for: upright, in: native) == point)
+        }
+    }
+
+    @Test func rectanglesKeepTheirAreaAndStayInside() {
+        let rect = CGRect(x: 20, y: 100, width: 60, height: 30)
+        for orientation in DeviceOrientation.allCases {
+            let upright = orientation.uprightRect(for: rect, in: native)
+            #expect(upright.width * upright.height == rect.width * rect.height)
+            #expect(CGRect(origin: .zero, size: orientation.uprightSize(for: native)).contains(upright))
+            #expect((upright.width == rect.width) == !orientation.isLandscape)
+        }
+    }
+
+    @Test func fourQuarterTurnsComeBackAround() {
+        for start in DeviceOrientation.allCases {
+            #expect(start.rotatedLeft.rotatedLeft.rotatedLeft.rotatedLeft == start)
+            #expect(start.rotatedLeft.rotatedRight == start)
+            #expect(start.rotatedRight.quarterTurnsToUpright == (start.quarterTurnsToUpright + 1) % 4)
+        }
+        #expect(DeviceOrientation.portrait.rotatedLeft == .landscapeLeft)
+    }
+}
+
+@Suite struct DeviceManagementTests {
+    @Test func aRuntimeWithoutAListSupportsItsWholePlatform() {
+        let catalog = FakeBackend.sampleCatalog
+        let pro = catalog.templates[1]
+        let pad = catalog.templates[2]
+        #expect(catalog.runtimes[0].supports(pro))
+        #expect(!catalog.runtimes[0].supports(pad))
+        #expect(!catalog.runtimes[1].supports(pro))
+        #expect(catalog.runtimes[1].supports(pad))
+        #expect(catalog.newestRuntime(for: pro)?.id == "fake.ios-27-0")
+        #expect(catalog.newestRuntime(for: pad)?.id == "fake.ios-26-3")
+    }
+
+    @Test func theRegistryCreatesRenamesAndDeletesDevices() async throws {
+        let backend = FakeBackend()
+        let registry = DeviceRegistry(backends: [backend])
+        let catalogs = await registry.catalogs()
+        #expect(catalogs.map(\.backendID) == ["fake"])
+
+        let created = try await registry.createDevice(
+            backendID: "fake", name: "  Test Phone ", templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3"
+        )
+        #expect(created.name == "Test Phone")
+        #expect(created.state == .shutdown)
+        #expect(await registry.devices().contains { $0.id == created.id })
+
+        try await registry.renameDevice(created.id, to: "Renamed")
+        #expect(await registry.devices().first { $0.id == created.id }?.name == "Renamed")
+        await #expect(throws: DeviceError.self) { try await registry.renameDevice(created.id, to: "   ") }
+
+        try await registry.deleteDevice(created.id)
+        #expect(await registry.devices().contains { $0.id == created.id } == false)
+        await #expect(throws: DeviceError.self) { try await registry.deleteDevice(created.id) }
+    }
+
+    @Test func slimIsRememberedWhileTheDeviceRuns() async throws {
+        let registry = DeviceRegistry(backends: [FakeBackend()])
+        try await registry.boot("FAKE-IPAD", options: BootOptions(slim: true))
+        #expect(await registry.devices().first { $0.id == "FAKE-IPAD" }?.isSlim == true)
+        try await registry.shutdown("FAKE-IPAD")
+        #expect(await registry.devices().first { $0.id == "FAKE-IPAD" }?.isSlim == false)
+        try await registry.boot("FAKE-IPAD")
+        #expect(await registry.devices().first { $0.id == "FAKE-IPAD" }?.isSlim == false)
+    }
+}
+
+@Suite struct DeviceSettingsTests {
+    @Test func contentSizesAreOrdered() {
+        #expect(ContentSize.extraSmall < .large)
+        #expect(ContentSize.extraExtraExtraLarge < .accessibilityMedium)
+        #expect(!ContentSize.large.isAccessibilitySize)
+        #expect(ContentSize.accessibilityLarge.isAccessibilitySize)
+        #expect(ContentSize(rawValue: "extra-extra-large") == .extraExtraLarge)
+    }
+
+    @Test func theFakeKeepsSettingsOrientationAndLocation() async throws {
+        let session = FakeSession(device: FakeBackend.sampleDevices()[0])
+        try await session.apply(.appearance(.dark))
+        try await session.apply(.contentSize(.accessibilityLarge))
+        try await session.setSimulatedLocation(GeoLocation(latitude: 10.77, longitude: 106.7))
+        let settings = try await session.settings()
+        #expect(settings.appearance == .dark)
+        #expect(settings.contentSize == .accessibilityLarge)
+        #expect(settings.simulatedLocation == GeoLocation(latitude: 10.77, longitude: 106.7))
+        await #expect(throws: DeviceError.self) {
+            try await session.setSimulatedLocation(GeoLocation(latitude: 120, longitude: 0))
+        }
+
+        var updates = session.orientationUpdates().makeAsyncIterator()
+        #expect(await updates.next() == .portrait)
+        try await session.setOrientation(.landscapeLeft)
+        #expect(session.orientation == .landscapeLeft)
+        #expect(await updates.next() == .landscapeLeft)
+    }
+
+    @Test func aPlainSessionDoesNotRotateOrChangeSettings() async throws {
+        let session = OneFingerSession()
+        #expect(session.orientation == .portrait)
+        var updates = session.orientationUpdates().makeAsyncIterator()
+        #expect(await updates.next() == .portrait)
+        #expect(await updates.next() == nil)
+        await #expect(throws: DeviceError.self) { try await session.setOrientation(.landscapeLeft) }
+        await #expect(throws: DeviceError.self) { _ = try await session.settings() }
+    }
+}
+
+@Suite struct DisplayColorTests {
+    @Test func aScreenshotKeepsTheDisplaysColourSpace() throws {
+        let display = FakeDisplay(pixelSize: CGSize(width: 40, height: 80), scale: 2)
+        let frame = try #require(display.latestFrame)
+        let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+
+        let plain = try Screenshot(surface: frame.surface, scale: 2)
+        #expect(plain.image.colorSpace?.name == CGColorSpace.sRGB)
+        let wide = try Screenshot(surface: frame.surface, scale: 2, colorSpace: p3)
+        #expect(wide.image.colorSpace?.name == CGColorSpace.displayP3)
+        // Tagging changes how the numbers are read, not the numbers.
+        #expect(try pixel(of: plain.image, x: 20, y: 2) == pixel(of: wide.image, x: 20, y: 2))
+        #expect(DisplayInfo(pixelSize: .zero, scale: 1, colorSpaceName: CGColorSpace.displayP3 as String).colorSpace?.name == CGColorSpace.displayP3)
+        #expect(DisplayInfo(pixelSize: .zero, scale: 1).colorSpace == nil)
+    }
+
+    /// The stored RGBA bytes of one pixel, row 0 at the top.
+    private func pixel(of image: CGImage, x: Int, y: Int) throws -> [UInt8] {
+        let data = try #require(image.dataProvider?.data as Data?)
+        let offset = y * image.bytesPerRow + x * 4
+        return Array(data[offset..<offset + 4])
+    }
+}
+
+@Suite struct ExtendedSettingsTests {
+    @Test func everySettingRoundTripsThroughASession() async throws {
+        let session = FakeSession(device: FakeBackend.sampleDevices(backendID: "fake")[0])
+        let changes: [DeviceSetting] = [
+            .appearance(.dark), .contentSize(.accessibilityLarge), .increaseContrast(true), .reduceMotion(true),
+            .reduceTransparency(true), .showBorders(true), .voiceOver(true), .colorFilter(.deuteranopia),
+            .liquidGlass(0.75), .volume(0.25), .audioOutput(.device(uid: "speaker")), .audioInput(.device(uid: "mic")),
+        ]
+        for change in changes { try await session.apply(change) }
+
+        let expected = DeviceSettingsState(
+            appearance: .dark, contentSize: .accessibilityLarge, increaseContrast: true, reduceMotion: true,
+            reduceTransparency: true, showBorders: true, voiceOver: true, colorFilter: .deuteranopia,
+            liquidGlass: 0.75, volume: 0.25, audioOutput: .device(uid: "speaker"), audioInput: .device(uid: "mic")
+        )
+        #expect(try await session.settings() == expected)
+    }
+
+    @Test func slidersAreClampedToTheirRange() {
+        let state = DeviceSettingsState().applying(.volume(1.5)).applying(.liquidGlass(-2))
+        #expect(state.volume == 1)
+        #expect(state.liquidGlass == 0)
+    }
+
+    @Test func aSessionSaysHowItReachesItsDevice() async {
+        let session = FakeSession(device: FakeBackend.sampleDevices(backendID: "fake")[0])
+        let diagnostics = await session.diagnostics()
+        #expect(diagnostics.engine == "Demo device")
+        #expect(diagnostics.input == "Ready")
+    }
+}
+
+@Suite struct AppManagementTests {
+    @Test func appsSayWhetherTheyCanBeRemovedAndWhetherTheirDataIsReadable() {
+        let system = AppInfo(bundleID: "com.apple.Maps", name: "Maps", isSystemApp: true)
+        #expect(!system.isRemovable && !system.isDeveloperApp)
+        let store = AppInfo(bundleID: "com.shop.app", name: "Shop")
+        #expect(store.isRemovable && !store.isDeveloperApp)
+        let removableSystem = AppInfo(bundleID: "com.apple.news", name: "News", isSystemApp: true, isRemovable: true)
+        #expect(removableSystem.isRemovable)
+    }
+
+    @Test func appDataCanBePutBackOnlyForDevelopmentApps() async throws {
+        let session = FakeSession(device: FakeBackend.sampleDevices(backendID: "fake")[0])
+        let directory = FileManager.default.temporaryDirectory.appending(path: "tether-appdata-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let package = try await session.downloadAppData(bundleID: "com.example.Notes", to: directory)
+        try await session.replaceAppData(bundleID: "com.example.Notes", with: package)
+        #expect(session.events.contains(.replaceAppData("com.example.Notes")))
+
+        await #expect(throws: DeviceError.self) {
+            try await session.replaceAppData(bundleID: "com.apple.mobilesafari", with: package)
+        }
+        await #expect(throws: DeviceError.self) {
+            try await session.replaceAppData(bundleID: "com.example.Notes", with: directory)
+        }
+    }
+
+    @Test func aFakeAppHasAnIconAndAnUnknownAppHasNone() async throws {
+        let session = FakeSession(device: FakeBackend.sampleDevices(backendID: "fake")[0])
+        let data = try #require(try await session.appIcon(bundleID: "com.example.Notes"))
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(image.width == 120 && image.height == 120)
+        #expect(try await session.appIcon(bundleID: "com.example.Notes") == data)
+        #expect(try await session.appIcon(bundleID: "no.such.app") == nil)
+    }
+}
+
+@Suite struct SettingsSupportTests {
+    final class MinimalSession: DeviceSession {
+        let device = FakeBackend.sampleDevices()[0]
+        let capabilities: DeviceCapabilities
+        let state: DeviceSettingsState?
+        init(capabilities: DeviceCapabilities, state: DeviceSettingsState?) {
+            self.capabilities = capabilities
+            self.state = state
+        }
+        func settings() async throws -> DeviceSettingsState {
+            guard let state else { throw DeviceError.operationFailed("unreadable") }
+            return state
+        }
+    }
+
+    @Test func defaultInfersSupportFromReportedFields() async {
+        let session = MinimalSession(capabilities: [.settings], state: DeviceSettingsState(appearance: .dark, reduceMotion: false))
+        let support = await session.settingsSupport()
+        #expect(support.isSupported(.appearance))
+        #expect(support.isSupported(.reduceMotion))
+        #expect(!support.isSupported(.volume))
+        #expect(support.reason(for: .volume) != nil)
+        #expect(support.reason(for: .simulatedLocation) == "This device cannot simulate a location.")
+        #expect(support.supportedKeys == [.appearance, .reduceMotion])
+    }
+
+    @Test func withoutTheCapabilityNothingIsSupportedButLocationCanBe() async {
+        let session = MinimalSession(capabilities: [.location], state: nil)
+        let support = await session.settingsSupport()
+        #expect(support.supportedKeys == [.simulatedLocation])
+        #expect(support.reason(for: .appearance) == "This device cannot change settings.")
+    }
+
+    @Test func aFailedReadExplainsItself() async {
+        let session = MinimalSession(capabilities: [.settings], state: nil)
+        let support = await session.settingsSupport()
+        #expect(support.reason(for: .appearance)?.contains("unreadable") == true)
+    }
+
+    @Test func fakeReportsAndEnforcesUnsupportedSettings() async throws {
+        let session = FakeSession(device: FakeBackend.sampleDevices()[0])
+        #expect(await session.settingsSupport().supportedKeys.count == DeviceSettingKey.allCases.count)
+        session.setUnsupportedSettings([.volume: "No volume here."])
+        #expect(try await session.settings().volume == nil)
+        #expect(await session.settingsSupport().reason(for: .volume) == "No volume here.")
+        await #expect(throws: DeviceError.unsupported("No volume here.")) { try await session.apply(.volume(0.3)) }
+        try await session.apply(.appearance(.dark))
+    }
+
+    @Test func everySettingNamesItsKeyAndSupportRoundTripsThroughJSON() throws {
+        #expect(DeviceSetting.audioInput(.system).key == .audioInput)
+        let support = DeviceSettingsSupport([.appearance: .supported, .volume: .unsupported(reason: "no")], fallbackReason: "fallback")
+        let decoded = try JSONDecoder().decode(DeviceSettingsSupport.self, from: JSONEncoder().encode(support))
+        #expect(decoded == support)
+        #expect(decoded.reason(for: .voiceOver) == "fallback")
+    }
+}
