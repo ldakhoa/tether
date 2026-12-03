@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v26)],
     products: [
         .library(name: "TetherAndroid", targets: ["TetherAndroid"]),
+        .executable(name: "tether-android", targets: ["tether-android"]),
     ],
     dependencies: [
         .package(path: "../TetherCore"),
@@ -22,6 +23,13 @@ let package = Package(
                 .linkedFramework("Security"),
                 .linkedFramework("IOSurface"),
                 .linkedFramework("Accelerate"),
+            ]
+        ),
+        .executableTarget(
+            name: "tether-android",
+            dependencies: [
+                "TetherAndroid",
+                .product(name: "TetherCore", package: "TetherCore"),
             ]
         ),
     ],

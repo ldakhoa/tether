@@ -1,0 +1,399 @@
+// tether-android: thin command-line wrappers over TetherAndroid, for checking the backend by hand.
+
+import CoreGraphics
+import Foundation
+import TetherAndroid
+import TetherCore
+
+let usage = """
+    usage: tether-android <command> [arguments]
+
+      list                                     every AVD and whether it runs
+      images                                   installed system images and device profiles
+      create <name> [profile] [image]          a new AVD (profile: phone, small-phone, tablet;
+                                               image: a path from `images`, newest native by default)
+      delete <avd>                             stops it first; removes exactly that AVD
+      boot <avd> [console-port]                start without a window and wait until booted
+      shutdown <avd>
+      display <avd>                            framebuffer size, scale and how frames arrive
+      screenshot <avd> <out.png>
+      tap <avd> <x> <y>                        display points, origin top-left, native orientation
+      swipe <avd> <x1> <y1> <x2> <y2> [ms]
+      long-press <avd> <x> <y> [ms]
+      pinch <avd> <cx> <cy> <from> <to> [ms]   two fingers, spread from→to points
+      type <avd> <text>
+      key <avd> <name>                         return, escape, delete, tab, up, a…
+      button <avd> <name>                      home, back, appSwitch, power, volumeUp, volumeDown,
+                                               assist, menu
+      action <avd> <name>                      notificationCenter, controlCenter
+      rotate <avd> <orientation>               portrait, landscapeLeft, portraitUpsideDown, landscapeRight
+      orientation <avd>
+      ui <avd> [--json]                        accessibility tree of the screen
+      find <avd> <label>                       the first element with that label, text or id
+      tap-label <avd> <label>                  tap the centre of that element
+      apps <avd>
+      foreground <avd>
+      launch <avd> <package>
+      terminate <avd> <package>
+      install <avd> <path.apk>
+      uninstall <avd> <package>
+      open-url <avd> <url>
+      logs <avd> recent|stream [--contains t] [--level debug|info|notice|error|fault] [--seconds n]
+      reports <avd>                            crash and ANR reports from DropBox
+      report <avd> <id>
+      settings <avd>
+      set <avd> appearance light|dark
+      set <avd> contentSize <size>             extra-small … accessibility-extra-extra-extra-large
+      location <avd> set <lat> <lon>
+      watch-frames <avd> [seconds]
+      measure <avd> [seconds]                  frame rate and input latency of every mechanism
+      diagnostics <avd>
+      shell <avd> <command…>                   run a command in the emulator's shell
+
+    <avd> is an AVD name. The SDK comes from ANDROID_HOME, ANDROID_SDK_ROOT or ~/Library/Android/sdk.
+    """
+
+struct UsageError: Error {}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    exit(1)
+}
+
+func argument(_ index: Int, _ arguments: [String]) throws -> String {
+    guard index < arguments.count else { throw UsageError() }
+    return arguments[index]
+}
+
+func number(_ index: Int, _ arguments: [String]) throws -> Double {
+    guard let value = Double(try argument(index, arguments)) else { throw UsageError() }
+    return value
+}
+
+func option(_ name: String, _ arguments: [String]) -> String? {
+    guard let index = arguments.firstIndex(of: name), index + 1 < arguments.count else { return nil }
+    return arguments[index + 1]
+}
+
+let backend = AndroidBackend()
+
+func withSession(_ name: String, _ body: (AndroidSession) async throws -> Void) async throws {
+    let session = try await backend.openAndroidSession(for: DeviceID(name))
+    do {
+        try await body(session)
+    } catch {
+        await session.invalidate()
+        throw error
+    }
+    await session.invalidate()
+}
+
+func describe(_ element: UIElement, depth: Int = 0) -> [String] {
+    var parts = [String(repeating: "  ", count: depth) + element.role]
+    if let label = element.label { parts.append("\"\(label)\"") }
+    if let value = element.value { parts.append("value=\"\(value)\"") }
+    if let identifier = element.identifier { parts.append("id=\(identifier)") }
+    let frame = element.frame
+    parts.append(String(format: "(%.0f,%.0f %.0f×%.0f)", frame.minX, frame.minY, frame.width, frame.height))
+    if !element.traits.isEmpty { parts.append("[\(element.traits.joined(separator: ","))]") }
+    if !element.isEnabled { parts.append("disabled") }
+    return [parts.joined(separator: " ")] + element.children.flatMap { describe($0, depth: depth + 1) }
+}
+
+func findElement(_ query: String, in tree: UIElement) -> UIElement? {
+    tree.first { $0.label == query || $0.value == query || $0.identifier == query || $0.identifier?.hasSuffix(":id/\(query)") == true }
+}
+
+func writePNG(_ screenshot: Screenshot, to path: String) throws {
+    try screenshot.encoded(.png).write(to: URL(filePath: path))
+}
+
+func run(_ arguments: [String]) async throws {
+    guard let command = arguments.first else { throw UsageError() }
+    switch command {
+    case "list":
+        for device in try await backend.devices() {
+            var line = "\(device.id)\t\(device.state.rawValue)\tAndroid \(device.osVersion)\t\(device.modelName)"
+            if let reason = device.unavailabilityReason { line += "\t(\(reason))" }
+            print(line)
+        }
+        let running = AndroidSDK.runningEmulators()
+        if !running.isEmpty {
+            print("running: " + running.map { "\($0.avdName) on \($0.serial)\($0.grpcPort.map { ", gRPC \($0)" } ?? "")" }.joined(separator: "; "))
+        }
+    case "images":
+        let catalog = try await backend.catalog()
+        for runtime in catalog.runtimes { print("image\t\(runtime.id)\t\(runtime.name)") }
+        for template in catalog.templates { print("profile\t\(template.id)\t\(template.name)") }
+    case "create":
+        let catalog = try await backend.catalog()
+        let profile = arguments.count > 2 ? arguments[2] : "phone"
+        guard let image = arguments.count > 3 ? arguments[3] : catalog.runtimes.first?.id else {
+            fail("No installed system image runs on this Mac.")
+        }
+        let device = try await backend.createDevice(name: try argument(1, arguments), templateID: profile, runtimeID: image)
+        print("created \(device.id) (\(device.modelName), Android \(device.osVersion), \(image))")
+    case "delete":
+        try await backend.deleteDevice(DeviceID(try argument(1, arguments)))
+        print("deleted \(arguments[1])")
+    case "boot":
+        let start = ContinuousClock.now
+        let port = arguments.count > 2 ? Int(arguments[2]) : nil
+        let id = DeviceID(try argument(1, arguments))
+        let watcher = Task {
+            var last: DeviceState?
+            for await devices in backend.deviceChanges() {
+                if let state = devices.first(where: { $0.id == id })?.state, state != last {
+                    print("state \(state.rawValue) after \(String(format: "%.1f", (ContinuousClock.now - start).seconds)) s")
+                    last = state
+                }
+            }
+        }
+        try await backend.boot(id, consolePort: port)
+        watcher.cancel()
+        print("booted in \(String(format: "%.1f", (ContinuousClock.now - start).seconds)) s")
+    case "shutdown":
+        try await backend.shutdown(DeviceID(try argument(1, arguments)))
+        print("shut down")
+    case "display":
+        try await withSession(try argument(1, arguments)) { session in
+            guard let display = session.display else { fail("no display") }
+            print("pixels \(Int(display.info.pixelSize.width))×\(Int(display.info.pixelSize.height)), scale \(display.info.scale), points \(Int(display.info.pointSize.width))×\(Int(display.info.pointSize.height))")
+            let diagnostics = await session.diagnostics()
+            print("\(diagnostics.engine ?? "") · \(diagnostics.mirror ?? "") · \(diagnostics.quality ?? "")")
+        }
+    case "screenshot":
+        try await withSession(try argument(1, arguments)) { session in
+            let shot = try await session.screenshot()
+            try writePNG(shot, to: try argument(2, arguments))
+            print("wrote \(Int(shot.pixelSize.width))×\(Int(shot.pixelSize.height))")
+        }
+    case "tap":
+        try await withSession(try argument(1, arguments)) { session in
+            try await session.tap(at: CGPoint(x: try number(2, arguments), y: try number(3, arguments)))
+        }
+    case "swipe":
+        try await withSession(try argument(1, arguments)) { session in
+            let milliseconds = arguments.count > 6 ? Int(arguments[6]) ?? 300 : 300
+            try await session.swipe(
+                from: CGPoint(x: try number(2, arguments), y: try number(3, arguments)),
+                to: CGPoint(x: try number(4, arguments), y: try number(5, arguments)), duration: .milliseconds(milliseconds))
+        }
+    case "long-press":
+        try await withSession(try argument(1, arguments)) { session in
+            let milliseconds = arguments.count > 4 ? Int(arguments[4]) ?? 800 : 800
+            try await session.longPress(at: CGPoint(x: try number(2, arguments), y: try number(3, arguments)), duration: .milliseconds(milliseconds))
+        }
+    case "pinch":
+        try await withSession(try argument(1, arguments)) { session in
+            let milliseconds = arguments.count > 6 ? Int(arguments[6]) ?? 400 : 400
+            try await session.pinch(
+                center: CGPoint(x: try number(2, arguments), y: try number(3, arguments)), from: try number(4, arguments),
+                to: try number(5, arguments), duration: .milliseconds(milliseconds))
+        }
+    case "type":
+        try await withSession(try argument(1, arguments)) { session in try await session.typeText(try argument(2, arguments)) }
+    case "key":
+        guard let key = HIDKey(name: try argument(2, arguments)) else { fail("Unknown key \(arguments[2]).") }
+        try await withSession(try argument(1, arguments)) { session in try await session.press(Keystroke(key: key)) }
+    case "button":
+        guard let key = AndroidKey(rawValue: try argument(2, arguments)) else { fail("Unknown button \(arguments[2]).") }
+        try await withSession(try argument(1, arguments)) { session in try await session.press(key) }
+    case "action":
+        guard let action = SystemAction(rawValue: try argument(2, arguments)) else { fail("Unknown action \(arguments[2]).") }
+        try await withSession(try argument(1, arguments)) { session in try await session.perform(action) }
+    case "rotate":
+        guard let orientation = DeviceOrientation(rawValue: try argument(2, arguments)) else { fail("Unknown orientation.") }
+        try await withSession(try argument(1, arguments)) { session in
+            try await session.setOrientation(orientation)
+            print(session.orientation.rawValue)
+        }
+    case "orientation":
+        try await withSession(try argument(1, arguments)) { session in print(session.orientation.rawValue) }
+    case "ui":
+        try await withSession(try argument(1, arguments)) { session in
+            let tree = try await session.uiTree()
+            if arguments.contains("--json") {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                print(String(decoding: try encoder.encode(tree), as: UTF8.self))
+            } else {
+                print(describe(tree).joined(separator: "\n"))
+            }
+        }
+    case "find", "tap-label":
+        try await withSession(try argument(1, arguments)) { session in
+            let query = try argument(2, arguments)
+            guard let element = findElement(query, in: try await session.uiTree()) else { fail("No element \"\(query)\".") }
+            print(describe(element).first ?? "")
+            if command == "tap-label" { try await session.tap(at: element.center) }
+        }
+    case "apps":
+        try await withSession(try argument(1, arguments)) { session in
+            for app in try await session.installedApps() {
+                print("\(app.bundleID)\t\(app.version ?? "")\t\(app.isSystemApp ? "system" : "installed")")
+            }
+        }
+    case "foreground":
+        try await withSession(try argument(1, arguments)) { session in
+            let app = try await session.foregroundApp()
+            print(app.map { "\($0.bundleID)\($0.processID.map { " pid \($0)" } ?? "")" } ?? "none")
+        }
+    case "launch":
+        try await withSession(try argument(1, arguments)) { session in
+            let pid = try await session.launchApp(bundleID: try argument(2, arguments), options: AppLaunchOptions())
+            print("launched\(pid.map { " pid \($0)" } ?? "")")
+        }
+    case "terminate":
+        try await withSession(try argument(1, arguments)) { session in try await session.terminateApp(bundleID: try argument(2, arguments)) }
+    case "install":
+        try await withSession(try argument(1, arguments)) { session in
+            try await session.installApp(at: URL(filePath: try argument(2, arguments)))
+            print("installed")
+        }
+    case "uninstall":
+        try await withSession(try argument(1, arguments)) { session in try await session.uninstallApp(bundleID: try argument(2, arguments)) }
+    case "open-url":
+        guard let url = URL(string: try argument(2, arguments)) else { throw UsageError() }
+        try await withSession(try argument(1, arguments)) { session in try await session.openURL(url) }
+    case "logs":
+        let mode = try argument(2, arguments)
+        var filter = LogFilter(messageContains: option("--contains", arguments))
+        if let level = option("--level", arguments) {
+            let levels: [String: LogLevel] = ["debug": .debug, "info": .info, "notice": .notice, "error": .error, "fault": .fault]
+            guard let value = levels[level] else { throw UsageError() }
+            filter.minimumLevel = value
+        }
+        let seconds = Double(option("--seconds", arguments) ?? "") ?? 10
+        try await withSession(try argument(1, arguments)) { session in
+            @Sendable func show(_ entry: LogEntry) {
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions = [.withTime, .withColonSeparatorInTime, .withFractionalSeconds]
+                print("\(formatter.string(from: entry.date)) \(entry.level) \(entry.process)[\(entry.processID ?? 0)] \(entry.category ?? ""): \(entry.message)")
+            }
+            if mode == "recent" {
+                for entry in try await session.recentLogs(matching: filter, last: .seconds(seconds), limit: 200) { show(entry) }
+            } else {
+                let stream = session.logStream(matching: filter)
+                let reader = Task {
+                    for try await entry in stream { show(entry) }
+                }
+                try await Task.sleep(for: .seconds(seconds))
+                reader.cancel()
+            }
+        }
+    case "reports":
+        try await withSession(try argument(1, arguments)) { session in
+            for report in try await session.diagnosticReports() { print("\(report.id)\t\(report.kind.rawValue)\t\(report.date)") }
+        }
+    case "report":
+        try await withSession(try argument(1, arguments)) { session in
+            let data = try await session.readDiagnosticReport(try argument(2, arguments))
+            print(String(decoding: data.prefix(4000), as: UTF8.self))
+        }
+    case "settings":
+        try await withSession(try argument(1, arguments)) { session in
+            let settings = try await session.settings()
+            print("appearance \(settings.appearance?.rawValue ?? "?"), contentSize \(settings.contentSize?.rawValue ?? "?")")
+        }
+    case "set":
+        let name = try argument(2, arguments)
+        let value = try argument(3, arguments)
+        let setting: DeviceSetting
+        switch name {
+        case "appearance":
+            guard let appearance = Appearance(rawValue: value) else { throw UsageError() }
+            setting = .appearance(appearance)
+        case "contentSize":
+            guard let size = ContentSize(rawValue: value) else { throw UsageError() }
+            setting = .contentSize(size)
+        default:
+            throw UsageError()
+        }
+        try await withSession(try argument(1, arguments)) { session in try await session.apply(setting) }
+    case "location":
+        guard try argument(2, arguments) == "set" else { throw UsageError() }
+        try await withSession(try argument(1, arguments)) { session in
+            try await session.setSimulatedLocation(GeoLocation(latitude: try number(3, arguments), longitude: try number(4, arguments)))
+        }
+    case "watch-frames":
+        let seconds = arguments.count > 2 ? Double(arguments[2]) ?? 5 : 5
+        try await withSession(try argument(1, arguments)) { session in
+            guard let display = session.display else { fail("no display") }
+            var count = 0
+            let start = ContinuousClock.now
+            let reader = Task {
+                var frames = 0
+                for await _ in display.frames() {
+                    frames += 1
+                }
+                return frames
+            }
+            try await Task.sleep(for: .seconds(seconds))
+            reader.cancel()
+            count = await reader.value
+            print(String(format: "%d frames in %.1f s (%.1f frames/s, includes the first replayed frame)", count, (ContinuousClock.now - start).seconds, Double(count) / seconds))
+        }
+    case "measure":
+        let seconds = arguments.count > 2 ? Double(arguments[2]) ?? 5 : 5
+        try await measure(try argument(1, arguments), seconds: seconds)
+    case "shell":
+        try await withSession(try argument(1, arguments)) { session in
+            let result = try await session.runShell(arguments.dropFirst(2).joined(separator: " "))
+            FileHandle.standardOutput.write(Data(result.output.utf8))
+            FileHandle.standardError.write(Data(result.error.utf8))
+            if result.status != 0 { exit(result.status) }
+        }
+    case "diagnostics":
+        try await withSession(try argument(1, arguments)) { session in
+            let diagnostics = await session.diagnostics()
+            print("engine: \(diagnostics.engine ?? "")\nmirror: \(diagnostics.mirror ?? "")\nquality: \(diagnostics.quality ?? "")\ninput: \(diagnostics.input ?? "")")
+        }
+    default:
+        throw UsageError()
+    }
+}
+
+func measure(_ name: String, seconds: Double) async throws {
+    let duration = Duration.seconds(seconds)
+    // Start from the app list of Settings, which scrolls under a moving finger.
+    try await withSession(name) { session in
+        _ = try? await session.launchApp(bundleID: "com.android.settings", options: AppLaunchOptions(terminateRunning: true))
+        try await Task.sleep(for: .seconds(2))
+    }
+    try await withSession(name) { session in
+        let measurements = AndroidMeasurements(session: session)
+        try await Task.sleep(for: .seconds(1))
+        print("idle  · \(try await measurements.grpcStream(duration: .seconds(2)))")
+        print("moving · \(try await measurements.withMotion { try await measurements.grpcStream(duration: duration) })")
+    }
+    try await withSession(name) { session in
+        let measurements = AndroidMeasurements(session: session)
+        // Each measurement on its own: one failing does not hide the others.
+        func report(_ label: String, _ body: () async throws -> [String]) async {
+            do {
+                for line in try await body() { print("\(label) · \(line)") }
+            } catch {
+                print("\(label) · failed: \(error)")
+            }
+        }
+        await report("moving") { ["\(try await measurements.withMotion { try await measurements.screenrecord(duration: duration) })"] }
+        await report("moving") { ["\(try await measurements.withMotion { try await measurements.screencap(duration: duration) })"] }
+        await report("call") { try await measurements.callLatencies().map(\.description) }
+        await report("input→frame") { try await measurements.inputToFrame().map(\.description) }
+        await report("input→frame") { ["\(try await measurements.inputToScreenrecordFrame())"] }
+    }
+}
+
+extension Duration {
+    var seconds: Double { Double(components.seconds) + Double(components.attoseconds) / 1e18 }
+}
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+do {
+    try await run(arguments)
+} catch is UsageError {
+    fail(usage)
+} catch {
+    fail("error: \(error.localizedDescription)")
+}
