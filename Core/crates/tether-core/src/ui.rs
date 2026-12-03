@@ -72,14 +72,17 @@ pub fn fold(text: &str) -> String {
         .to_lowercase()
 }
 
-/// Roles an agent can act on. With `interactive_only` everything else is dropped.
+/// Roles an agent can act on, written the way `role_key` spells them. With `interactive_only`
+/// everything else is dropped.
 pub const INTERACTIVE_ROLES: &[&str] = &[
     "button",
     "link",
     "textfield",
     "securetextfield",
     "searchfield",
+    "searchtextfield",
     "textview",
+    "textarea",
     "switch",
     "toggle",
     "slider",
@@ -89,16 +92,47 @@ pub const INTERACTIVE_ROLES: &[&str] = &[
     "segmentedcontrol",
     "tab",
     "tabbarbutton",
+    "tabbutton",
+    "toolbarbutton",
     "menuitem",
+    "menubaritem",
     "checkbox",
     "radiobutton",
     "datepicker",
     "key",
     "cell",
+    "row",
+    "tablerow",
+    "outlinerow",
     "popupbutton",
     "menubutton",
     "combobox",
+    "disclosuretriangle",
+    "incrementarrow",
+    "decrementarrow",
+    "colorwell",
+    "adjustable",
 ];
+
+/// A role or trait spelled the same whatever the backend called it: lowercase, without an `AX`
+/// or `XCUIElementType` prefix, and without spaces, dashes or underscores. `AXButton`,
+/// `Button`, `push button` and `XCUIElementTypeButton` all read `button`.
+pub fn role_key(role: &str) -> String {
+    let lowered: String = role
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '_'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    let stripped = lowered
+        .strip_prefix("xcuielementtype")
+        .or_else(|| lowered.strip_prefix("ax"))
+        .unwrap_or(&lowered);
+    // macOS calls a button a "push button".
+    if stripped == "pushbutton" {
+        return "button".to_owned();
+    }
+    stripped.to_owned()
+}
 
 /// Renders the accessibility tree as the compact text `describe_ui` returns.
 pub fn describe(root: &UiElement, interactive_only: bool) -> String {
@@ -107,16 +141,46 @@ pub fn describe(root: &UiElement, interactive_only: bool) -> String {
         format::size(root.frame.size())
     )];
     if interactive_only {
-        lines.extend(
-            root.flattened()
-                .into_iter()
-                .filter(|e| is_interactive(e))
-                .map(line),
-        );
+        let all = root.flattened();
+        let found: Vec<&UiElement> = all.iter().copied().filter(|e| is_interactive(e)).collect();
+        if found.is_empty() {
+            lines.push(no_interactive_elements(&all));
+        } else {
+            lines.extend(found.into_iter().map(line));
+        }
     } else {
         append(root, 0, &mut lines);
     }
     lines.join("\n")
+}
+
+/// Said instead of an empty list, so an agent never mistakes "nothing matched my filter" for
+/// "the screen is empty": how many elements there are and what roles they have.
+fn no_interactive_elements(all: &[&UiElement]) -> String {
+    // The root is the app itself.
+    let elements = &all[all.len().min(1)..];
+    if elements.is_empty() {
+        return "The screen has no elements. The app may still be loading; try again, or take a screenshot."
+            .into();
+    }
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for element in elements {
+        match counts.iter_mut().find(|(role, _)| *role == element.role) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((element.role.clone(), 1)),
+        }
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let roles: Vec<String> = counts
+        .iter()
+        .take(12)
+        .map(|(role, count)| format!("{role} ×{count}"))
+        .collect();
+    format!(
+        "No element on this screen looks tappable or editable by role. The screen has {} elements ({}). Call describe_ui without interactive_only to read the whole tree. If the screen shows controls that are not listed, the app draws them outside the accessibility tree (a remote or custom-drawn view): take a screenshot and tap by coordinates.",
+        elements.len(),
+        roles.join(", ")
+    )
 }
 
 /// `Button "Sign In" id="sign-in" (24,270 354×50) [selected] disabled`
@@ -141,9 +205,16 @@ pub fn line(element: &UiElement) -> String {
     parts.join(" ")
 }
 
+/// A role or trait from the interactive list, on an element that has a size to tap. A control
+/// some backends report as a plain group still carries a `button` or `link` trait.
 fn is_interactive(element: &UiElement) -> bool {
-    INTERACTIVE_ROLES.contains(&element.role.to_lowercase().as_str())
-        && (element.frame.width > 0.0 || element.frame.height > 0.0)
+    let sized = element.frame.width.abs() > 0.0 || element.frame.height.abs() > 0.0;
+    sized
+        && (INTERACTIVE_ROLES.contains(&role_key(&element.role).as_str())
+            || element
+                .traits
+                .iter()
+                .any(|t| INTERACTIVE_ROLES.contains(&role_key(t).as_str())))
 }
 
 fn append(element: &UiElement, depth: usize, lines: &mut Vec<String>) {
@@ -158,6 +229,11 @@ fn append(element: &UiElement, depth: usize, lines: &mut Vec<String>) {
 pub enum ElementQuery {
     Label(String),
     Identifier(String),
+    /// What the element holds: a field's text, a switch's state, a slider's position. Matched
+    /// like a label.
+    Value(String),
+    /// The kind of element, such as `Button`; `AXButton` and `button` mean the same.
+    Role(String),
 }
 
 impl ElementQuery {
@@ -165,6 +241,8 @@ impl ElementQuery {
         match self {
             Self::Label(label) => format!("label {}", format::q(label)),
             Self::Identifier(identifier) => format!("identifier {}", format::q(identifier)),
+            Self::Value(value) => format!("value {}", format::q(value)),
+            Self::Role(role) => format!("role {}", format::q(role)),
         }
     }
 
@@ -173,6 +251,8 @@ impl ElementQuery {
         match self {
             Self::Label(label) => format::quoted(label, 40),
             Self::Identifier(identifier) => format!("#{identifier}"),
+            Self::Value(value) => format!("value {}", format::quoted(value, 40)),
+            Self::Role(role) => format!("role {role}"),
         }
     }
 }
@@ -188,21 +268,30 @@ pub fn matches<'a>(query: &ElementQuery, root: &'a UiElement) -> Vec<&'a UiEleme
                 e.identifier.as_deref().is_some_and(|v| fold(v) == wanted)
             })
         }
-        ElementQuery::Label(wanted) => {
-            let wanted = fold(wanted);
-            let exact = collect(root, &|e| {
-                e.label.as_deref().is_some_and(|v| fold(v) == wanted)
-            });
-            if !exact.is_empty() {
-                return exact;
-            }
-            collect(root, &|e| {
-                e.label
-                    .as_deref()
-                    .is_some_and(|v| fold(v).contains(&wanted))
-            })
+        ElementQuery::Label(wanted) => exact_then_contains(root, wanted, |e| e.label.as_deref()),
+        ElementQuery::Value(wanted) => exact_then_contains(root, wanted, |e| e.value.as_deref()),
+        ElementQuery::Role(wanted) => {
+            let wanted = role_key(wanted);
+            collect(root, &|e| role_key(&e.role) == wanted)
         }
     }
+}
+
+/// Elements whose text equals `wanted`, ignoring case and accents; failing that, those whose
+/// text contains it.
+fn exact_then_contains<'a>(
+    root: &'a UiElement,
+    wanted: &str,
+    text: impl Fn(&UiElement) -> Option<&str>,
+) -> Vec<&'a UiElement> {
+    let wanted = fold(wanted);
+    let exact = collect(root, &|e| text(e).is_some_and(|v| fold(v) == wanted));
+    if !exact.is_empty() {
+        return exact;
+    }
+    collect(root, &|e| {
+        text(e).is_some_and(|v| fold(v).contains(&wanted))
+    })
 }
 
 /// The single element a tap should go to, or a message listing the candidates.
@@ -242,6 +331,57 @@ pub fn resolve<'a>(query: &ElementQuery, root: &'a UiElement) -> Result<&'a UiEl
         ));
     }
     Ok(element)
+}
+
+/// The element that has keyboard focus, when the device reports focus at all (physical devices
+/// mark it with a `focused` trait; the simulator's accessibility tree does not).
+pub fn focused(root: &UiElement) -> Option<&UiElement> {
+    root.flattened()
+        .into_iter()
+        .rev()
+        .find(|e| e.traits.iter().any(|t| role_key(t) == "focused"))
+}
+
+/// An element whose value changed between two reads of the screen, matched by role, label,
+/// identifier and position. Returns the element as it is after, and the value it now holds.
+pub fn changed_value<'a>(
+    before: &UiElement,
+    after: &'a UiElement,
+) -> Option<(&'a UiElement, String)> {
+    let key = |e: &UiElement| {
+        (
+            e.role.clone(),
+            e.label.clone(),
+            e.identifier.clone(),
+            e.frame.x.round() as i64,
+            e.frame.y.round() as i64,
+        )
+    };
+    let earlier: std::collections::HashMap<_, _> = before
+        .flattened()
+        .into_iter()
+        .map(|e| (key(e), e.value.clone().unwrap_or_default()))
+        .collect();
+    after.flattened().into_iter().find_map(|element| {
+        let now = element.value.clone().unwrap_or_default();
+        match earlier.get(&key(element)) {
+            Some(was) if *was != now => Some((element, now)),
+            _ => None,
+        }
+    })
+}
+
+/// `TextField "Email"`: the role and the label or identifier, for a sentence about an element.
+pub fn display_name_with_role(element: &UiElement) -> String {
+    let named = element
+        .label
+        .as_deref()
+        .filter(|l| !l.is_empty())
+        .or_else(|| element.identifier.as_deref().filter(|i| !i.is_empty()));
+    match named {
+        Some(name) => format!("{} {}", element.role, format::q(name)),
+        None => element.role.clone(),
+    }
 }
 
 pub fn display_name(element: &UiElement) -> String {
@@ -331,6 +471,74 @@ mod tests {
         let interactive = describe(&tree(), true);
         assert!(!interactive.contains("Welcome"));
         assert!(interactive.contains("\nButton \"Sign In\""));
+    }
+
+    /// A settings-like screen as the iOS Simulator reports it: SwiftUI controls come through as
+    /// groups carrying a `button` trait, a text view is a `TextArea`, list entries are `Row`s.
+    fn simulator_screen() -> UiElement {
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0))
+            .label("Settings")
+            .children(vec![
+                UiElement::new("Heading", Rect::new(24.0, 80.0, 200.0, 34.0)).label("General"),
+                UiElement::new("Group", Rect::new(24.0, 200.0, 354.0, 44.0))
+                    .label("Notifications")
+                    .traits(&["button"]),
+                UiElement::new("TextArea", Rect::new(24.0, 260.0, 354.0, 120.0))
+                    .label("Notes")
+                    .value("hello"),
+                UiElement::new("Row", Rect::new(0.0, 400.0, 402.0, 44.0)).label("Privacy"),
+                UiElement::new("AXButton", Rect::new(24.0, 800.0, 100.0, 44.0)).label("Done"),
+                UiElement::new("StaticText", Rect::new(24.0, 460.0, 300.0, 20.0))
+                    .label("Version 1.0"),
+            ])
+    }
+
+    #[test]
+    fn interactive_only_keeps_what_the_simulator_reports_as_controls() {
+        let text = describe(&simulator_screen(), true);
+        for expected in ["Notifications", "Notes", "Privacy", "Done"] {
+            assert!(
+                text.contains(expected),
+                "{expected} is missing from:\n{text}"
+            );
+        }
+        assert!(!text.contains("General"), "{text}");
+        assert!(!text.contains("Version"), "{text}");
+    }
+
+    #[test]
+    fn interactive_only_never_comes_back_empty_without_saying_why() {
+        let screen =
+            UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+                UiElement::new("Group", Rect::new(0.0, 0.0, 402.0, 400.0)),
+                UiElement::new("Group", Rect::new(0.0, 400.0, 402.0, 400.0)),
+                UiElement::new("StaticText", Rect::new(24.0, 460.0, 300.0, 20.0)).label("Hi"),
+            ]);
+        let text = describe(&screen, true);
+        assert_eq!(
+            text,
+            "Screen 402×874 points, origin top-left.\nNo element on this screen looks tappable or editable by role. The screen has 3 elements (Group ×2, StaticText ×1). Call describe_ui without interactive_only to read the whole tree. If the screen shows controls that are not listed, the app draws them outside the accessibility tree (a remote or custom-drawn view): take a screenshot and tap by coordinates."
+        );
+        let empty = describe(
+            &UiElement::new("Application", Rect::new(0.0, 0.0, 10.0, 10.0)),
+            true,
+        );
+        assert!(empty.contains("The screen has no elements."), "{empty}");
+    }
+
+    #[test]
+    fn roles_compare_without_prefixes_or_spacing() {
+        for spelling in [
+            "Button",
+            "AXButton",
+            "push button",
+            "XCUIElementTypeButton",
+            "BUTTON",
+        ] {
+            assert_eq!(role_key(spelling), "button", "{spelling}");
+        }
+        assert_eq!(role_key("AXPopUpButton"), "popupbutton");
+        assert_eq!(role_key("text-field"), "textfield");
     }
 
     #[test]
