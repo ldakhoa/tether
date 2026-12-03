@@ -17,6 +17,14 @@ enum Preferences {
     static let recordingFolder = "RecordingFolder"
     /// Bool, default true: saving a screenshot also puts it on the clipboard.
     static let copyScreenshotsToClipboard = "CopyScreenshotsToClipboard"
+    /// Bool, default true: the agent server offers the `lookin_*` view inspection tools. Read
+    /// once when the server is built, so a change applies at the next launch.
+    static let lookinToolsEnabled = "LookinToolsEnabled"
+    /// String, `KeyboardCapturePolicy.rawValue`: which shortcuts a captured keyboard sends to
+    /// the device. Default `keepAppShortcuts`.
+    static let keyboardCapturePolicy = "KeyboardCapturePolicy"
+    /// Bool, default false: shut down running simulators when Tether quits.
+    static let stopSimulatorsOnQuit = "StopSimulatorsOnQuit"
 
     static var defaultScreenshotFolder: URL { .desktopDirectory }
     static var defaultRecordingFolder: URL { URL.moviesDirectory.appending(path: "Tether", directoryHint: .isDirectory) }
@@ -28,6 +36,9 @@ enum Preferences {
             showTouches: true,
             startSimulatorsSlim: true,
             copyScreenshotsToClipboard: true,
+            lookinToolsEnabled: true,
+            keyboardCapturePolicy: KeyboardCapturePolicy.default.rawValue,
+            stopSimulatorsOnQuit: false,
             recordingFormat: MovieFormat.mp4.rawValue,
         ])
     }
@@ -44,6 +55,19 @@ enum Preferences {
     /// under tests, which must never touch the clipboard whatever the setting says.
     static func copiesScreenshotsToClipboard(allowed: Bool, in defaults: UserDefaults = .standard) -> Bool {
         allowed && defaults.bool(forKey: copyScreenshotsToClipboard)
+    }
+
+    /// Whether agents get the `lookin_*` tools; true unless the person turned them off.
+    static func offersLookinTools(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: lookinToolsEnabled) as? Bool ?? true
+    }
+
+    static func keyboardCapturePolicy(in defaults: UserDefaults = .standard) -> KeyboardCapturePolicy {
+        defaults.string(forKey: keyboardCapturePolicy).flatMap(KeyboardCapturePolicy.init(rawValue:)) ?? .default
+    }
+
+    static func stopsSimulatorsOnQuit(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: stopSimulatorsOnQuit)
     }
 
     static func recordingFormat(in defaults: UserDefaults = .standard) -> MovieFormat {

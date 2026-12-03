@@ -1,16 +1,29 @@
 import SwiftUI
 import TetherCore
+import TetherTheme
+
+enum SettingsTab: String, CaseIterable, Hashable {
+    case general, appearance, capture, mcp
+}
 
 struct SettingsView: View {
+    let themes: ThemeStore
+    /// `-DemoSettingsTab` picks the first tab, for snapshots.
+    @State private var tab = LaunchOptions.current.layout.settingsTab.flatMap(SettingsTab.init(rawValue:)) ?? .general
+
     var body: some View {
-        TabView {
-            Tab("General", systemImage: "gearshape") {
+        TabView(selection: $tab) {
+            Tab("General", systemImage: "gearshape", value: SettingsTab.general) {
                 GeneralSettingsPane()
             }
-            Tab("Capture", systemImage: "camera") {
+            Tab("Appearance", systemImage: "paintpalette", value: SettingsTab.appearance) {
+                ThemeSettingsView(store: themes)
+                    .frame(height: 520)
+            }
+            Tab("Capture", systemImage: "camera", value: SettingsTab.capture) {
                 CaptureSettingsPane()
             }
-            Tab("MCP", systemImage: "point.3.connected.trianglepath.dotted") {
+            Tab("MCP", systemImage: "point.3.connected.trianglepath.dotted", value: SettingsTab.mcp) {
                 MCPSettingsPane()
             }
         }
@@ -22,6 +35,8 @@ struct GeneralSettingsPane: View {
     @AppStorage(Preferences.showDeviceFrame) private var showDeviceFrame = true
     @AppStorage(Preferences.showTouches) private var showTouches = true
     @AppStorage(Preferences.startSimulatorsSlim) private var startSimulatorsSlim = true
+    @AppStorage(Preferences.stopSimulatorsOnQuit) private var stopSimulatorsOnQuit = false
+    @AppStorage(Preferences.keyboardCapturePolicy) private var keyboardPolicy = KeyboardCapturePolicy.default.rawValue
 
     var body: some View {
         Form {
@@ -40,10 +55,25 @@ struct GeneralSettingsPane: View {
                     Text("Slim Simulators")
                     Text("Starts simulators without optional background services, so they start faster and use less memory.")
                 }
+                Toggle(isOn: $stopSimulatorsOnQuit) {
+                    Text("Shut Down Simulators When Tether Quits")
+                    Text("Shuts down every running simulator, including ones Tether didn’t start.")
+                }
+            }
+            Section {
+                Picker("Shortcuts Sent to the Device", selection: $keyboardPolicy) {
+                    ForEach(KeyboardCapturePolicy.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+            } header: {
+                Text("Capture Keyboard")
+            } footer: {
+                Text("While the keyboard is captured, typing goes to the device. Hold Escape to release it.")
+                    .font(.caption)
+                    .foregroundStyle(.theme.secondaryText)
             }
         }
         .formStyle(.grouped)
-        .tint(Color.tetherAccent)
+        .tint(ThemeStyle(.accent))
         .scrollDisabled(true)
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -66,7 +96,7 @@ struct CaptureSettingsPane: View {
                         Text("Always off in the demo.")
                     }
                 }
-                .tint(Color.tetherAccent)
+                .tint(ThemeStyle(.accent))
                 .disabled(!model.environment.allowsAutomaticClipboard)
             }
             Section("Recordings") {
@@ -138,6 +168,7 @@ struct FolderPicker: View {
 
 struct MCPSettingsPane: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(Preferences.lookinToolsEnabled) private var offersLookinTools = true
 
     private var executableURL: URL {
         AgentSetup.executableURL(inAppBundle: Bundle.main.bundleURL)
@@ -151,14 +182,19 @@ struct MCPSettingsPane: View {
                     Text("Enable MCP Server")
                     Text("Lets coding agents see and control your devices through Tether.")
                 }
-                .tint(Color.tetherAccent)
+                .tint(ThemeStyle(.accent))
+                Toggle(isOn: $offersLookinTools) {
+                    Text("Let agents inspect an app’s views (Lookin)")
+                    Text("Agents can read the view hierarchy of apps that include LookinServer. Takes effect the next time Tether starts.")
+                }
+                .tint(ThemeStyle(.accent))
                 LabeledContent("Status") {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(statusColor(server))
                             .frame(width: 8, height: 8)
                         Text(server.statusText)
-                            .foregroundStyle(server.isHealthy ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                            .foregroundStyle(server.isHealthy ? AnyShapeStyle(.theme.secondaryText) : AnyShapeStyle(.theme.error))
                             .textSelection(.enabled)
                     }
                 }
@@ -185,7 +221,7 @@ struct MCPSettingsPane: View {
                     Label("This build doesn’t include the \(Tether.mcpExecutableName) helper yet.",
                           systemImage: "exclamationmark.triangle")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.theme.secondaryText)
                 }
             }
         }
@@ -208,7 +244,7 @@ struct PathText: View {
     var body: some View {
         Text(path)
             .font(.callout.monospaced())
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.theme.secondaryText)
             .textSelection(.enabled)
             .lineLimit(2)
             .truncationMode(.middle)
@@ -244,7 +280,7 @@ struct SetupSnippet: View {
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
-                .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 6))
+                .background(.theme.controlFill, in: .rect(cornerRadius: 6))
         }
         .padding(.vertical, 2)
     }

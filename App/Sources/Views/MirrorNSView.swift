@@ -20,6 +20,9 @@ final class MirrorNSView: NSView {
         var sizesWindowToDevice = false
         /// Screen size to draw the device at while there is no display (shut down, starting).
         var placeholderDisplaySize: CGSize?
+        /// Capture Keyboard: shortcuts go to the device too, per `shortcutPolicy`.
+        var capturesKeyboard = false
+        var shortcutPolicy = KeyboardCapturePolicy.default
     }
 
     var onInput: ((InputEvent) -> Void)?
@@ -28,6 +31,8 @@ final class MirrorNSView: NSView {
     var onCopy: (() -> Void)?
     var onScaleChange: ((CGFloat) -> Void)?
     var onResizedByHand: (() -> Void)?
+    /// Escape was held, or focus moved elsewhere: the keyboard is no longer captured.
+    var onReleaseKeyboard: (() -> Void)?
 
     private let frameLayers = DeviceFrameLayers()
     private var display: (any DeviceDisplay)?
@@ -60,6 +65,8 @@ final class MirrorNSView: NSView {
     private var fingers: [Int: CGPoint] = [:]
     private var dotLayers: [Int: CALayer] = [:]
     private var heldKeys: Set<HIDKey> = []
+    private var escapeHold: Task<Void, Never>?
+    private static let escapeKeyCode: UInt16 = 53
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -82,6 +89,15 @@ final class MirrorNSView: NSView {
         let old = configuration
         guard new != old else { return }
         configuration = new
+        if new.capturesKeyboard && !old.capturesKeyboard {
+            // Take the keyboard once SwiftUI has finished this update. This does not activate
+            // the app or bring the window forward.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.configuration.capturesKeyboard, let window = self.window else { return }
+                if window.firstResponder !== self { window.makeFirstResponder(self) }
+            }
+        }
+        if !new.capturesKeyboard { escapeHold?.cancel() }
         if new.device != old.device || new.showsFrame != old.showsFrame { shape = nil }
         if !new.showsTouches { clearDots() }
         needsLayout = true
@@ -503,7 +519,38 @@ final class MirrorNSView: NSView {
 
     // MARK: Keyboard
 
+    /// While the keyboard is captured, shortcuts go to the device instead of the menus. They
+    /// are sent as a press and a release at once: AppKit does not deliver the key-up of a
+    /// ⌘ shortcut.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard configuration.capturesKeyboard, event.type == .keyDown, window?.firstResponder === self,
+              let key = KeyCodeMap.hidKey(forKeyCode: event.keyCode)
+        else { return super.performKeyEquivalent(with: event) }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let sends = configuration.shortcutPolicy.sendsShortcutToDevice(
+            key: event.charactersIgnoringModifiers ?? "",
+            command: flags.contains(.command),
+            otherModifiers: !flags.intersection([.shift, .option, .control]).isEmpty
+        )
+        guard sends else { return super.performKeyEquivalent(with: event) }
+        if !event.isARepeat {
+            onInput?(.key(key, .down))
+            onInput?(.key(key, .up))
+        }
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
+        if configuration.capturesKeyboard, event.keyCode == Self.escapeKeyCode, !event.isARepeat {
+            // Escape still reaches the device; held down, it releases the keyboard.
+            escapeHold?.cancel()
+            escapeHold = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: KeyboardRelease.holdDuration)
+                guard !Task.isCancelled, let self, self.configuration.capturesKeyboard else { return }
+                self.releaseHeldInput()
+                self.onReleaseKeyboard?()
+            }
+        }
         let command = event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command
         if command, event.charactersIgnoringModifiers?.lowercased() == "v" {
             paste(nil)
@@ -520,6 +567,7 @@ final class MirrorNSView: NSView {
     }
 
     override func keyUp(with event: NSEvent) {
+        if event.keyCode == Self.escapeKeyCode { escapeHold?.cancel() }
         guard let key = KeyCodeMap.hidKey(forKeyCode: event.keyCode), heldKeys.remove(key) != nil else { return }
         onInput?(.key(key, .up))
     }
@@ -551,6 +599,8 @@ final class MirrorNSView: NSView {
 
     override func resignFirstResponder() -> Bool {
         releaseHeldInput()
+        // Clicking another control ends the capture.
+        if configuration.capturesKeyboard { DispatchQueue.main.async { [weak self] in self?.onReleaseKeyboard?() } }
         return super.resignFirstResponder()
     }
 

@@ -1,9 +1,10 @@
 import AppKit
 import SwiftUI
+import TetherTheme
 import TetherCore
 
-/// One booted device: the mirror in its drawn frame, the controls on the right edge, the bar
-/// under it, and banners.
+/// One booted device: the mirror in its drawn frame, the bar under it, and banners. The rest of
+/// its controls are in the title bar (`CanvasToolbar`).
 struct MirrorView: View {
     let mirror: MirrorModel
     let window: WindowState
@@ -16,30 +17,61 @@ struct MirrorView: View {
                     .accessibilityLabel("Screen of \(mirror.device.name)")
                 MirrorStateOverlay(mirror: mirror)
             }
-            // Room for the controls on the right, on both sides so the device stays centred.
-            .padding(.horizontal, MirrorSideControls.width + 20)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .trailing) {
-                MirrorSideControls(mirror: mirror, window: window)
-                    .padding(.trailing, 14)
-            }
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .top) {
                 if let notice = mirror.notice {
                     NoticeBanner(notice: notice) { mirror.notice = nil }
                         .padding(.top, 12)
                         .transition(.move(edge: .top).combined(with: .opacity))
+                } else if window.capturesKeyboard {
+                    KeyboardCaptureBanner()
+                        .padding(.top, 12)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
             .animation(.smooth(duration: 0.25), value: mirror.notice)
+            .animation(.smooth(duration: 0.25), value: window.capturesKeyboard)
+            // The bar keeps its natural size, centred; a canvas narrower than the bar clips it
+            // rather than wrapping or shrinking it.
             MirrorBottomBar(mirror: mirror, window: window)
+                .fixedSize()
+                .frame(minWidth: 0, maxWidth: .infinity)
+                .frame(height: CompactWindowSizing.actionBarHeight - 22)
                 .padding(.top, 8)
                 .padding(.bottom, 14)
         }
+        .clipped()
         .onAppear { mirror.addViewer() }
         .onDisappear { mirror.removeViewer() }
         .sheet(isPresented: $window.isTypingText) {
             TypeTextSheet(mirror: mirror)
         }
+    }
+}
+
+/// Shown while the keyboard is captured: how to get it back.
+struct KeyboardCaptureBanner: View {
+    /// It says so for a few seconds after the capture starts, then gets out of the way.
+    @State private var isShowing = true
+
+    var body: some View {
+        if isShowing {
+            label
+                .task {
+                    try? await Task.sleep(for: .seconds(3))
+                    withAnimation(.smooth(duration: 0.4)) { isShowing = false }
+                }
+        }
+    }
+
+    private var label: some View {
+        Label("Hold Escape to release the keyboard", systemImage: "keyboard")
+            .font(.callout.weight(.medium))
+            .lineLimit(1)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .glassEffect(.regular, in: .capsule)
+            .accessibilityAddTraits(.isStaticText)
     }
 }
 
@@ -90,6 +122,7 @@ struct MirrorSurface: NSViewRepresentable {
     let window: WindowState
     @AppStorage(Preferences.showDeviceFrame) private var showsFrame = true
     @AppStorage(Preferences.showTouches) private var showsTouches = true
+    @AppStorage(Preferences.keyboardCapturePolicy) private var shortcutPolicy = KeyboardCapturePolicy.default.rawValue
 
     func makeNSView(context: Context) -> MirrorNSView {
         let view = MirrorNSView()
@@ -102,6 +135,7 @@ struct MirrorSurface: NSViewRepresentable {
             DispatchQueue.main.async { window?.setEffectiveScale(scale) }
         }
         view.onResizedByHand = { [weak window] in window?.windowWasResizedByHand() }
+        view.onReleaseKeyboard = { [weak window] in window?.capturesKeyboard = false }
         return view
     }
 
@@ -116,7 +150,9 @@ struct MirrorSurface: NSViewRepresentable {
             canMultiTouch: mirror.canMultiTouch,
             resizeRequest: window.resizeRequest,
             sizesWindowToDevice: window.isDeviceWindow,
-            placeholderDisplaySize: mirror.device.placeholderScreenSize
+            placeholderDisplaySize: mirror.device.placeholderScreenSize,
+            capturesKeyboard: window.capturesKeyboard && mirror.canType,
+            shortcutPolicy: KeyboardCapturePolicy(rawValue: shortcutPolicy) ?? .default
         ))
     }
 
@@ -164,7 +200,7 @@ struct NoticeBanner: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: notice.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(notice.isError ? .orange : .green)
+                .foregroundStyle(notice.isError ? AnyShapeStyle(.theme.warning) : AnyShapeStyle(.theme.success))
                 .font(.title3)
             VStack(alignment: .leading, spacing: 1) {
                 Text(notice.title)
@@ -172,7 +208,7 @@ struct NoticeBanner: View {
                 if let message = notice.message {
                     Text(message)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.theme.secondaryText)
                         .lineLimit(2)
                         .truncationMode(.middle)
                 }
