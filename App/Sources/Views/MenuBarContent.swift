@@ -1,20 +1,38 @@
 import SwiftUI
 import TetherCore
 
+/// The menu bar item's menu, shown while Settings ▸ General ▸ Show Tether in the Menu Bar is on.
 struct MenuBarContent: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Text("MCP Server: \(model.server.statusText)")
+        let server = model.server
+        let remote = model.remote
+        Toggle("MCP Server", isOn: Binding(get: { server.isEnabled }, set: { server.setEnabled($0) }))
+        Text(server.statusText)
+        Toggle("Remote Control", isOn: Binding(get: { remote.isEnabled }, set: { remote.setEnabled($0) }))
+        Text(remote.statusText)
         Divider()
         let booted = model.devices.bootedDevices
         if booted.isEmpty {
-            Text("No Booted Devices")
+            Text("No Running Devices")
         } else {
-            Section("Booted Devices") {
+            Section("Running") {
                 ForEach(booted) { device in
                     Button(device.name) {
+                        model.devices.selection = device.id
+                        model.showMainWindow(openWindow)
+                    }
+                }
+            }
+        }
+        let startable = Self.startableSimulators(model.devices.devices)
+        if !startable.isEmpty {
+            Menu("Start a Simulator") {
+                ForEach(startable) { device in
+                    Button("\(device.name) (\(device.platform.displayName) \(device.osVersion))") {
+                        model.devices.boot(device.id)
                         model.devices.selection = device.id
                         model.showMainWindow(openWindow)
                     }
@@ -29,12 +47,17 @@ struct MenuBarContent: View {
         Button("Quit Tether") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
     }
+
+    /// Simulators that are shut down and can start, by name.
+    static func startableSimulators(_ devices: [DeviceDescriptor]) -> [DeviceDescriptor] {
+        devices
+            .filter { $0.kind == .simulator && $0.state == .shutdown }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
 }
 
 struct MenuBarLabel: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         let symbol = switch model.server.status {
@@ -44,13 +67,5 @@ struct MenuBarLabel: View {
         }
         Image(systemName: symbol)
             .accessibilityLabel("Tether")
-            // The label exists from launch on, so it can stand in when SwiftUI skips the window.
-            // Opens the window without activating the app: a launch in the background
-            // (`open -g`) stays there.
-            .task {
-                await AppDelegate.presentMainWindowIfMissing { openWindow(id: WindowID.main) }
-                await DemoLaunchState.openWindows(for: model, openWindow: openWindow, openSettings: openSettings)
-                await LayoutLaunch.run(model: model)
-            }
     }
 }

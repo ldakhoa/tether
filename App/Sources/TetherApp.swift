@@ -23,6 +23,7 @@ struct TetherApp: App {
         let themes = AppThemes.makeStore(options: options)
         CompactWindowController.shared.configure(model: model, themes: themes)
         AppDelegate.themes = themes
+        AppDelegate.model = model
         _model = State(initialValue: model)
         _themes = State(initialValue: themes)
     }
@@ -44,6 +45,7 @@ struct TetherApp: App {
         .commands {
             SidebarCommands()
             DeviceCommands(model: model)
+            LaunchCommands()
         }
 
         // "Open in New Window": one window per device, each with its own zoom and inspector.
@@ -62,8 +64,10 @@ struct TetherApp: App {
                 .environment(model)
                 .tetherTheme(themes, tintsControls: false)
         }
+        .windowResizability(.contentSize)
 
-        MenuBarExtra {
+        // Opt-in: Settings ▸ General ▸ Show Tether in the Menu Bar.
+        MenuBarExtra(isInserted: Binding(get: { model.menuBar.isShown }, set: { model.menuBar.setShown($0) })) {
             MenuBarContent()
                 .environment(model)
                 .tetherTheme(themes, tintsControls: false)
@@ -81,6 +85,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static var prepareToQuit: (@Sendable () async -> Void)?
     /// Set by `TetherApp`: the theme store, for the appearance of alerts, menus and panels.
     @MainActor static var themes: ThemeStore?
+    /// Set by `TetherApp`: the app's model, for the launch steps and the menu bar setting.
+    @MainActor static var model: AppModel?
 
     @MainActor private static var checkedLaunchWindow = false
 
@@ -96,9 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         open()
     }
 
-    // The menu bar item and the MCP server outlive the window.
+    // The MCP server and remote control outlive the window, in the menu bar or the Dock.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        false
+        MenuBarSetting.terminatesAfterLastWindowClosed(menuBarShown: Self.model?.menuBar.isShown ?? false)
     }
 
     /// Lets `prepareToQuit` run first, for at most three seconds.
@@ -130,13 +136,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let model = Self.model {
+            Task { await LaunchHook.run(model: model) }
+        }
         guard Self.startsHidden else {
             // An agent launches the app hidden; with the server off the user needs to see it.
             if LaunchOptions.current.launchedByAgent { NSApp.unhide(nil) }
             return
         }
         // SwiftUI still presents the only window scene despite `.suppressed`; close it before
-        // it is seen. It reopens from the menu bar item.
+        // it is seen. It reopens from the Dock, or from the menu bar item when that is shown.
         for window in NSApp.windows where window.identifier?.rawValue.hasPrefix(WindowID.main) == true {
             window.orderOut(nil)
             window.close()
