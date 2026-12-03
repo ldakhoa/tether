@@ -1,0 +1,548 @@
+//! What Swift implements: devices and their sessions, the people to ask, the recorder and the
+//! observer, as UniFFI foreign traits; and the adapters that make them `tether-core` traits.
+//!
+//! Every method takes and returns records, so a field can be added without changing a
+//! signature. The traits are implemented once, by `TetherAgent`'s adapters over `TetherCore`
+//! (the generated protocols are internal to that package), so adding a method later means
+//! adding it there too, not breaking the app.
+//!
+//! Cancellation: dropping a Rust future that awaits a Swift method cancels the Swift task.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use async_trait::async_trait;
+use tether_core::device::{DeviceBackend, DeviceSession};
+use tether_core::host::{
+    self, ActivityOutcome, AgentActivity, AgentClient, ApprovalDecision, ApprovalProvider,
+    ApprovalRequest, HandoffOutcome, HandoffProvider, HandoffReason, HandoffRequest,
+    RecordingService, ServerObserver, ServerStatus,
+};
+use tether_core::model::*;
+use tether_core::orientation::DeviceOrientation;
+
+use crate::types::*;
+
+// MARK: Devices
+
+/// The app's device registry, as one backend.
+#[uniffi::export(with_foreign)]
+#[async_trait]
+pub trait FfiDeviceHost: Send + Sync {
+    /// Current devices. With `refresh`, ask the platform now.
+    async fn devices(&self, refresh: bool) -> Result<Vec<FfiDevice>, FfiDeviceError>;
+    /// Returns once the device is booted.
+    async fn boot(&self, device_id: String) -> Result<(), FfiDeviceError>;
+    async fn shutdown(&self, device_id: String) -> Result<(), FfiDeviceError>;
+    /// Opens (or finds) the registry's shared session for a booted device, so that `session`
+    /// returns it.
+    async fn open_session(&self, device_id: String) -> Result<(), FfiDeviceError>;
+    /// The session `open_session` opened, if it is still open.
+    fn session(&self, device_id: String) -> Option<Arc<dyn FfiSessionHost>>;
+}
+
+/// One open device session: `TetherCore.DeviceSession`. Gestures the core composes from
+/// touches (double tap, pinch, strokes, drags) go through `send_touch` and `send_touches`;
+/// the rest use the session's own implementation.
+#[uniffi::export(with_foreign)]
+#[async_trait]
+pub trait FfiSessionHost: Send + Sync {
+    fn device(&self) -> FfiDevice;
+    /// `DeviceCapabilities` raw value.
+    fn capabilities(&self) -> u32;
+    fn display_info(&self) -> Option<FfiDisplayInfo>;
+    fn orientation(&self) -> FfiOrientation;
+
+    async fn screenshot(
+        &self,
+        request: FfiScreenshotRequest,
+    ) -> Result<FfiScreenshot, FfiDeviceError>;
+
+    async fn send_touch(&self, phase: FfiTouchPhase, at: FfiPoint) -> Result<(), FfiDeviceError>;
+    async fn send_touches(&self, touches: Vec<FfiTouch>) -> Result<(), FfiDeviceError>;
+    async fn tap(&self, at: FfiPoint) -> Result<(), FfiDeviceError>;
+    async fn long_press(&self, at: FfiPoint, duration: Duration) -> Result<(), FfiDeviceError>;
+    async fn swipe(
+        &self,
+        from: FfiPoint,
+        to: FfiPoint,
+        duration: Duration,
+    ) -> Result<(), FfiDeviceError>;
+
+    async fn send_key(&self, key: u16, phase: FfiKeyPhase) -> Result<(), FfiDeviceError>;
+    async fn press(&self, keystroke: FfiKeystroke) -> Result<(), FfiDeviceError>;
+    async fn type_text(&self, text: String) -> Result<(), FfiDeviceError>;
+    async fn press_button(&self, button: FfiHardwareButton) -> Result<(), FfiDeviceError>;
+    async fn perform(&self, action: FfiSystemAction) -> Result<(), FfiDeviceError>;
+
+    /// The accessibility tree, flattened depth-first with parents first.
+    async fn ui_tree(&self) -> Result<Vec<FfiUiNode>, FfiDeviceError>;
+
+    async fn installed_apps(&self) -> Result<Vec<FfiApp>, FfiDeviceError>;
+    async fn foreground_app(&self) -> Result<Option<FfiApp>, FfiDeviceError>;
+    async fn launch_app(
+        &self,
+        bundle_id: String,
+        options: FfiLaunchOptions,
+    ) -> Result<Option<i32>, FfiDeviceError>;
+    async fn terminate_app(&self, bundle_id: String) -> Result<(), FfiDeviceError>;
+    async fn install_app(&self, path: String) -> Result<(), FfiDeviceError>;
+    async fn uninstall_app(&self, bundle_id: String) -> Result<(), FfiDeviceError>;
+    async fn open_url(&self, url: String) -> Result<(), FfiDeviceError>;
+    /// Copies the app's data into `directory` and returns the path of the copy.
+    async fn download_app_data(
+        &self,
+        bundle_id: String,
+        directory: String,
+    ) -> Result<String, FfiDeviceError>;
+
+    async fn diagnostic_reports(&self) -> Result<Vec<FfiReport>, FfiDeviceError>;
+    async fn read_diagnostic_report(&self, id: String) -> Result<Vec<u8>, FfiDeviceError>;
+    async fn recent_logs(
+        &self,
+        filter: FfiLogFilter,
+        interval: Duration,
+        limit: u32,
+    ) -> Result<Vec<FfiLogEntry>, FfiDeviceError>;
+}
+
+pub struct DeviceHostBackend(pub Arc<dyn FfiDeviceHost>);
+
+#[async_trait]
+impl DeviceBackend for DeviceHostBackend {
+    async fn devices(&self, refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
+        Ok(self
+            .0
+            .devices(refresh)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    async fn boot(&self, id: &str) -> DeviceResult<()> {
+        Ok(self.0.boot(id.to_owned()).await?)
+    }
+
+    async fn shutdown(&self, id: &str) -> DeviceResult<()> {
+        Ok(self.0.shutdown(id.to_owned()).await?)
+    }
+
+    async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
+        self.0.open_session(id.to_owned()).await?;
+        let session = self
+            .0
+            .session(id.to_owned())
+            .ok_or_else(|| DeviceError::NotBooted(id.to_owned()))?;
+        Ok(Arc::new(SessionAdapter(session)))
+    }
+}
+
+/// A Swift session as a `tether-core` session.
+pub struct SessionAdapter(pub Arc<dyn FfiSessionHost>);
+
+#[async_trait]
+impl DeviceSession for SessionAdapter {
+    fn device(&self) -> DeviceDescriptor {
+        self.0.device().into()
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities(self.0.capabilities())
+    }
+
+    fn display_info(&self) -> Option<DisplayInfo> {
+        self.0.display_info().map(Into::into)
+    }
+
+    fn orientation(&self) -> DeviceOrientation {
+        self.0.orientation().into()
+    }
+
+    async fn screenshot(&self, request: ScreenshotRequest) -> DeviceResult<EncodedScreenshot> {
+        Ok(self
+            .0
+            .screenshot(request.into())
+            .await?
+            .into_core(request.format))
+    }
+
+    async fn send_touch(&self, phase: TouchPhase, at: Point) -> DeviceResult<()> {
+        Ok(self.0.send_touch(phase.into(), at.into()).await?)
+    }
+
+    async fn send_touches(&self, touches: &[TouchPoint]) -> DeviceResult<()> {
+        Ok(self
+            .0
+            .send_touches(touches.iter().map(Into::into).collect())
+            .await?)
+    }
+
+    async fn tap(&self, at: Point) -> DeviceResult<()> {
+        Ok(self.0.tap(at.into()).await?)
+    }
+
+    async fn long_press(&self, at: Point, duration: Duration) -> DeviceResult<()> {
+        Ok(self.0.long_press(at.into(), duration).await?)
+    }
+
+    async fn swipe(&self, from: Point, to: Point, duration: Duration) -> DeviceResult<()> {
+        Ok(self.0.swipe(from.into(), to.into(), duration).await?)
+    }
+
+    async fn send_key(&self, key: HidKey, phase: KeyPhase) -> DeviceResult<()> {
+        Ok(self.0.send_key(key.0, phase.into()).await?)
+    }
+
+    async fn press(&self, keystroke: Keystroke) -> DeviceResult<()> {
+        Ok(self.0.press(keystroke.into()).await?)
+    }
+
+    async fn type_text(&self, text: &str) -> DeviceResult<()> {
+        Ok(self.0.type_text(text.to_owned()).await?)
+    }
+
+    async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
+        Ok(self.0.press_button(button.into()).await?)
+    }
+
+    async fn perform(&self, action: SystemAction) -> DeviceResult<()> {
+        Ok(self.0.perform(action.into()).await?)
+    }
+
+    async fn ui_tree(&self) -> DeviceResult<UiElement> {
+        ui_tree_from_nodes(self.0.ui_tree().await?)
+    }
+
+    async fn installed_apps(&self) -> DeviceResult<Vec<AppInfo>> {
+        Ok(self
+            .0
+            .installed_apps()
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    async fn foreground_app(&self) -> DeviceResult<Option<AppInfo>> {
+        Ok(self.0.foreground_app().await?.map(Into::into))
+    }
+
+    async fn launch_app(
+        &self,
+        bundle_id: &str,
+        options: &AppLaunchOptions,
+    ) -> DeviceResult<Option<i32>> {
+        Ok(self
+            .0
+            .launch_app(bundle_id.to_owned(), options.into())
+            .await?)
+    }
+
+    async fn terminate_app(&self, bundle_id: &str) -> DeviceResult<()> {
+        Ok(self.0.terminate_app(bundle_id.to_owned()).await?)
+    }
+
+    async fn install_app(&self, path: &Path) -> DeviceResult<()> {
+        Ok(self.0.install_app(path_string(path)).await?)
+    }
+
+    async fn uninstall_app(&self, bundle_id: &str) -> DeviceResult<()> {
+        Ok(self.0.uninstall_app(bundle_id.to_owned()).await?)
+    }
+
+    async fn open_url(&self, url: &str) -> DeviceResult<()> {
+        Ok(self.0.open_url(url.to_owned()).await?)
+    }
+
+    async fn download_app_data(&self, bundle_id: &str, directory: &Path) -> DeviceResult<PathBuf> {
+        Ok(PathBuf::from(
+            self.0
+                .download_app_data(bundle_id.to_owned(), path_string(directory))
+                .await?,
+        ))
+    }
+
+    async fn diagnostic_reports(&self) -> DeviceResult<Vec<DiagnosticReport>> {
+        Ok(self
+            .0
+            .diagnostic_reports()
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    async fn read_diagnostic_report(&self, id: &str) -> DeviceResult<Vec<u8>> {
+        Ok(self.0.read_diagnostic_report(id.to_owned()).await?)
+    }
+
+    async fn recent_logs(
+        &self,
+        filter: &LogFilter,
+        interval: Duration,
+        limit: u32,
+    ) -> DeviceResult<Vec<LogEntry>> {
+        Ok(self
+            .0
+            .recent_logs(filter.into(), interval, limit)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+}
+
+// MARK: People
+
+/// An MCP client. `id` identifies the connection.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiAgentClient {
+    pub id: String,
+    pub name: String,
+    pub version: Option<String>,
+}
+
+impl From<AgentClient> for FfiAgentClient {
+    fn from(c: AgentClient) -> Self {
+        Self {
+            id: c.id,
+            name: c.name,
+            version: c.version,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiApprovalRequest {
+    pub id: String,
+    pub client: FfiAgentClient,
+    pub tool: String,
+    pub title: String,
+    pub detail: Option<String>,
+    pub device_id: Option<String>,
+}
+
+impl From<ApprovalRequest> for FfiApprovalRequest {
+    fn from(r: ApprovalRequest) -> Self {
+        Self {
+            id: r.id,
+            client: r.client.into(),
+            tool: r.tool,
+            title: r.title,
+            detail: r.detail,
+            device_id: r.device_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiApprovalDecision {
+    AllowOnce,
+    AllowForSession,
+    AllowAlways,
+    Deny,
+}
+
+/// Asks the user to approve a call. Cancelling the task withdraws the question.
+#[uniffi::export(with_foreign)]
+#[async_trait]
+pub trait FfiApprovalHost: Send + Sync {
+    async fn decide(&self, request: FfiApprovalRequest) -> FfiApprovalDecision;
+}
+
+pub struct ApprovalAdapter(pub Arc<dyn FfiApprovalHost>);
+
+#[async_trait]
+impl ApprovalProvider for ApprovalAdapter {
+    async fn decide(&self, request: ApprovalRequest) -> ApprovalDecision {
+        match self.0.decide(request.into()).await {
+            FfiApprovalDecision::AllowOnce => ApprovalDecision::AllowOnce,
+            FfiApprovalDecision::AllowForSession => ApprovalDecision::AllowForSession,
+            FfiApprovalDecision::AllowAlways => ApprovalDecision::AllowAlways,
+            FfiApprovalDecision::Deny => ApprovalDecision::Deny,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiHandoffReason {
+    AgentRequest,
+    DeviceLocked,
+    Authentication,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHandoffRequest {
+    pub id: String,
+    pub client: Option<FfiAgentClient>,
+    pub device_id: Option<String>,
+    pub reason: FfiHandoffReason,
+    pub message: String,
+    pub created_at: SystemTime,
+}
+
+impl From<HandoffRequest> for FfiHandoffRequest {
+    fn from(r: HandoffRequest) -> Self {
+        Self {
+            id: r.id,
+            client: r.client.map(Into::into),
+            device_id: r.device_id,
+            reason: match r.reason {
+                HandoffReason::AgentRequest => FfiHandoffReason::AgentRequest,
+                HandoffReason::DeviceLocked => FfiHandoffReason::DeviceLocked,
+                HandoffReason::Authentication => FfiHandoffReason::Authentication,
+            },
+            message: r.message,
+            created_at: r.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiHandoffOutcome {
+    Done,
+    Declined,
+    Cancelled,
+}
+
+/// Asks the user to take over. Cancelling the task withdraws the request.
+#[uniffi::export(with_foreign)]
+#[async_trait]
+pub trait FfiHandoffHost: Send + Sync {
+    async fn request_user(&self, request: FfiHandoffRequest) -> FfiHandoffOutcome;
+}
+
+pub struct HandoffAdapter(pub Arc<dyn FfiHandoffHost>);
+
+#[async_trait]
+impl HandoffProvider for HandoffAdapter {
+    async fn request_user(&self, request: HandoffRequest) -> HandoffOutcome {
+        match self.0.request_user(request.into()).await {
+            FfiHandoffOutcome::Done => HandoffOutcome::Done,
+            FfiHandoffOutcome::Declined => HandoffOutcome::Declined,
+            FfiHandoffOutcome::Cancelled => HandoffOutcome::Cancelled,
+        }
+    }
+}
+
+// MARK: Recording
+
+/// The app's recording service, addressed by device id.
+#[uniffi::export(with_foreign)]
+#[async_trait]
+pub trait FfiRecordingHost: Send + Sync {
+    /// With no `path` the service picks a file in its default folder.
+    async fn start_recording(
+        &self,
+        device_id: String,
+        path: Option<String>,
+    ) -> Result<FfiRecording, FfiHostError>;
+    /// Finishes the movie and returns its path.
+    async fn stop_recording(&self, device_id: String) -> Result<String, FfiHostError>;
+}
+
+pub struct RecordingAdapter(pub Arc<dyn FfiRecordingHost>);
+
+#[async_trait]
+impl RecordingService for RecordingAdapter {
+    async fn start_recording(
+        &self,
+        device_id: &str,
+        path: Option<PathBuf>,
+    ) -> Result<Recording, String> {
+        self.0
+            .start_recording(device_id.to_owned(), path.as_deref().map(path_string))
+            .await
+            .map(Into::into)
+            .map_err(|e| e.to_string())
+    }
+
+    async fn stop_recording(&self, device_id: &str) -> Result<PathBuf, String> {
+        self.0
+            .stop_recording(device_id.to_owned())
+            .await
+            .map(PathBuf::from)
+            .map_err(|e| e.to_string())
+    }
+}
+
+// MARK: Observer
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiServerStatus {
+    Stopped,
+    Running { client_count: u32 },
+    Failed { message: String },
+}
+
+impl From<ServerStatus> for FfiServerStatus {
+    fn from(s: ServerStatus) -> Self {
+        match s {
+            ServerStatus::Stopped => Self::Stopped,
+            ServerStatus::Running { client_count } => Self::Running { client_count },
+            ServerStatus::Failed(message) => Self::Failed { message },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiActivityOutcome {
+    Running,
+    Succeeded,
+    Failed { message: String },
+    Denied,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiActivity {
+    pub id: String,
+    pub client: FfiAgentClient,
+    pub tool: String,
+    pub summary: String,
+    pub device_id: Option<String>,
+    pub started_at: SystemTime,
+    pub finished_at: Option<SystemTime>,
+    pub outcome: FfiActivityOutcome,
+}
+
+impl From<AgentActivity> for FfiActivity {
+    fn from(a: AgentActivity) -> Self {
+        Self {
+            id: a.id,
+            client: a.client.into(),
+            tool: a.tool,
+            summary: a.summary,
+            device_id: a.device_id,
+            started_at: a.started_at,
+            finished_at: a.finished_at,
+            outcome: match a.outcome {
+                ActivityOutcome::Running => FfiActivityOutcome::Running,
+                ActivityOutcome::Succeeded => FfiActivityOutcome::Succeeded,
+                ActivityOutcome::Failed(message) => FfiActivityOutcome::Failed { message },
+                ActivityOutcome::Denied => FfiActivityOutcome::Denied,
+            },
+        }
+    }
+}
+
+/// Told about every status change and activity, in order, from the server's threads. Must
+/// return quickly.
+#[uniffi::export(with_foreign)]
+pub trait FfiServerObserver: Send + Sync {
+    fn status_changed(&self, status: FfiServerStatus);
+    fn activity(&self, activity: FfiActivity);
+}
+
+pub struct ObserverAdapter(pub Arc<dyn FfiServerObserver>);
+
+impl ServerObserver for ObserverAdapter {
+    fn status_changed(&self, status: ServerStatus) {
+        self.0.status_changed(status.into());
+    }
+
+    fn activity(&self, activity: host::AgentActivity) {
+        self.0.activity(activity.into());
+    }
+}

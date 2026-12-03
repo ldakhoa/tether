@@ -1,0 +1,691 @@
+//! Records and enums that cross the boundary, and their conversions to and from `tether-core`.
+//!
+//! Every name starts with `Ffi` so the generated Swift never collides with `TetherCore`'s types
+//! in the module that adapts one to the other.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+
+use tether_core::model::{self, DeviceError};
+use tether_core::orientation::DeviceOrientation;
+
+// MARK: Devices
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiDeviceKind {
+    Simulator,
+    Emulator,
+    Physical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiDevicePlatform {
+    Ios,
+    IpadOs,
+    WatchOs,
+    TvOs,
+    VisionOs,
+    Android,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiDeviceState {
+    Shutdown,
+    Booting,
+    Booted,
+    ShuttingDown,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiDevice {
+    pub id: String,
+    pub name: String,
+    pub kind: FfiDeviceKind,
+    pub platform: FfiDevicePlatform,
+    pub os_version: String,
+    pub model_name: String,
+    pub model_identifier: Option<String>,
+    pub state: FfiDeviceState,
+    pub backend_id: String,
+    pub unavailability_reason: Option<String>,
+}
+
+impl From<FfiDevice> for model::DeviceDescriptor {
+    fn from(d: FfiDevice) -> Self {
+        Self {
+            id: d.id,
+            name: d.name,
+            kind: match d.kind {
+                FfiDeviceKind::Simulator => model::DeviceKind::Simulator,
+                FfiDeviceKind::Emulator => model::DeviceKind::Emulator,
+                FfiDeviceKind::Physical => model::DeviceKind::Physical,
+            },
+            platform: match d.platform {
+                FfiDevicePlatform::Ios => model::DevicePlatform::Ios,
+                FfiDevicePlatform::IpadOs => model::DevicePlatform::IpadOs,
+                FfiDevicePlatform::WatchOs => model::DevicePlatform::WatchOs,
+                FfiDevicePlatform::TvOs => model::DevicePlatform::TvOs,
+                FfiDevicePlatform::VisionOs => model::DevicePlatform::VisionOs,
+                FfiDevicePlatform::Android => model::DevicePlatform::Android,
+            },
+            os_version: d.os_version,
+            model_name: d.model_name,
+            model_identifier: d.model_identifier,
+            state: match d.state {
+                FfiDeviceState::Shutdown => model::DeviceState::Shutdown,
+                FfiDeviceState::Booting => model::DeviceState::Booting,
+                FfiDeviceState::Booted => model::DeviceState::Booted,
+                FfiDeviceState::ShuttingDown => model::DeviceState::ShuttingDown,
+                FfiDeviceState::Unavailable => model::DeviceState::Unavailable,
+            },
+            backend_id: d.backend_id,
+            unavailability_reason: d.unavailability_reason,
+        }
+    }
+}
+
+/// What a device call can fail with. Mirrors `TetherCore.DeviceError`, plus `Cancelled` for a
+/// Swift task that ended with `CancellationError`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum FfiDeviceError {
+    #[error("No device matches \"{query}\".")]
+    DeviceNotFound { query: String },
+    #[error("\"{query}\" matches more than one device.")]
+    AmbiguousDevice { query: String, matches: Vec<String> },
+    #[error("No device selected.")]
+    NoDeviceSelected { booted: Vec<String> },
+    #[error("{name} is not booted.")]
+    NotBooted { name: String },
+    #[error("This device does not support {operation}.")]
+    Unsupported { operation: String },
+    #[error("{reason}")]
+    BackendUnavailable { reason: String },
+    #[error("Timed out waiting for {operation}.")]
+    TimedOut { operation: String },
+    #[error("{message}")]
+    OperationFailed { message: String },
+    #[error("Cancelled.")]
+    Cancelled,
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for FfiDeviceError {
+    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::OperationFailed {
+            message: format!("The device host failed unexpectedly: {}", error.reason),
+        }
+    }
+}
+
+impl From<FfiDeviceError> for DeviceError {
+    fn from(e: FfiDeviceError) -> Self {
+        match e {
+            FfiDeviceError::DeviceNotFound { query } => Self::DeviceNotFound(query),
+            FfiDeviceError::AmbiguousDevice { query, matches } => {
+                Self::AmbiguousDevice { query, matches }
+            }
+            FfiDeviceError::NoDeviceSelected { booted } => Self::NoDeviceSelected { booted },
+            FfiDeviceError::NotBooted { name } => Self::NotBooted(name),
+            FfiDeviceError::Unsupported { operation } => Self::Unsupported(operation),
+            FfiDeviceError::BackendUnavailable { reason } => Self::BackendUnavailable(reason),
+            FfiDeviceError::TimedOut { operation } => Self::TimedOut(operation),
+            FfiDeviceError::OperationFailed { message } => Self::OperationFailed(message),
+            FfiDeviceError::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+// MARK: Geometry and display
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct FfiPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl From<model::Point> for FfiPoint {
+    fn from(p: model::Point) -> Self {
+        Self { x: p.x, y: p.y }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct FfiRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct FfiDisplayInfo {
+    pub pixel_width: f64,
+    pub pixel_height: f64,
+    /// Pixels per point.
+    pub scale: f64,
+}
+
+impl From<FfiDisplayInfo> for model::DisplayInfo {
+    fn from(d: FfiDisplayInfo) -> Self {
+        Self {
+            pixel_width: d.pixel_width,
+            pixel_height: d.pixel_height,
+            scale: d.scale,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiOrientation {
+    Portrait,
+    LandscapeLeft,
+    PortraitUpsideDown,
+    LandscapeRight,
+}
+
+impl From<FfiOrientation> for DeviceOrientation {
+    fn from(o: FfiOrientation) -> Self {
+        match o {
+            FfiOrientation::Portrait => Self::Portrait,
+            FfiOrientation::LandscapeLeft => Self::LandscapeLeft,
+            FfiOrientation::PortraitUpsideDown => Self::PortraitUpsideDown,
+            FfiOrientation::LandscapeRight => Self::LandscapeRight,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum FfiImageFormat {
+    Png,
+    /// `quality` runs from 0 (smallest) to 1 (best).
+    Jpeg {
+        quality: f64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiImageResolution {
+    Native,
+    Points,
+}
+
+/// Take a screenshot, turn it `quarter_turns` quarter turns clockwise, then encode it.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct FfiScreenshotRequest {
+    pub format: FfiImageFormat,
+    pub resolution: FfiImageResolution,
+    pub quarter_turns: u8,
+}
+
+impl From<model::ScreenshotRequest> for FfiScreenshotRequest {
+    fn from(r: model::ScreenshotRequest) -> Self {
+        Self {
+            format: match r.format {
+                model::ImageFormat::Png => FfiImageFormat::Png,
+                model::ImageFormat::Jpeg { quality } => FfiImageFormat::Jpeg { quality },
+            },
+            resolution: match r.resolution {
+                model::ImageResolution::Native => FfiImageResolution::Native,
+                model::ImageResolution::Points => FfiImageResolution::Points,
+            },
+            quarter_turns: r.quarter_turns % 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiScreenshot {
+    pub data: Vec<u8>,
+    /// Size of the encoded image.
+    pub image_width: u32,
+    pub image_height: u32,
+    /// The screen in points as the image shows it (after the turn).
+    pub point_width: f64,
+    pub point_height: f64,
+    /// Pixels per point at native resolution.
+    pub scale: f64,
+}
+
+impl FfiScreenshot {
+    pub fn into_core(self, format: model::ImageFormat) -> model::EncodedScreenshot {
+        model::EncodedScreenshot {
+            data: self.data,
+            format,
+            image_width: self.image_width,
+            image_height: self.image_height,
+            point_size: model::Size::new(self.point_width, self.point_height),
+            scale: self.scale,
+        }
+    }
+}
+
+// MARK: Input
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTouchPhase {
+    Began,
+    Moved,
+    Ended,
+    Cancelled,
+}
+
+impl From<model::TouchPhase> for FfiTouchPhase {
+    fn from(p: model::TouchPhase) -> Self {
+        match p {
+            model::TouchPhase::Began => Self::Began,
+            model::TouchPhase::Moved => Self::Moved,
+            model::TouchPhase::Ended => Self::Ended,
+            model::TouchPhase::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct FfiTouch {
+    pub finger: u8,
+    pub phase: FfiTouchPhase,
+    pub location: FfiPoint,
+}
+
+impl From<&model::TouchPoint> for FfiTouch {
+    fn from(t: &model::TouchPoint) -> Self {
+        Self {
+            finger: t.finger,
+            phase: t.phase.into(),
+            location: t.location.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiKeyPhase {
+    Down,
+    Up,
+}
+
+impl From<model::KeyPhase> for FfiKeyPhase {
+    fn from(p: model::KeyPhase) -> Self {
+        match p {
+            model::KeyPhase::Down => Self::Down,
+            model::KeyPhase::Up => Self::Up,
+        }
+    }
+}
+
+/// A HID usage (page 7) with modifier bits: shift 1, control 2, option 4, command 8.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiKeystroke {
+    pub key: u16,
+    pub modifiers: u8,
+}
+
+impl From<model::Keystroke> for FfiKeystroke {
+    fn from(k: model::Keystroke) -> Self {
+        Self {
+            key: k.key.0,
+            modifiers: k.modifiers.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiHardwareButton {
+    Home,
+    Lock,
+    VolumeUp,
+    VolumeDown,
+    Siri,
+    AppSwitcher,
+}
+
+impl From<model::HardwareButton> for FfiHardwareButton {
+    fn from(b: model::HardwareButton) -> Self {
+        match b {
+            model::HardwareButton::Home => Self::Home,
+            model::HardwareButton::Lock => Self::Lock,
+            model::HardwareButton::VolumeUp => Self::VolumeUp,
+            model::HardwareButton::VolumeDown => Self::VolumeDown,
+            model::HardwareButton::Siri => Self::Siri,
+            model::HardwareButton::AppSwitcher => Self::AppSwitcher,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSystemAction {
+    ControlCenter,
+    NotificationCenter,
+    Spotlight,
+    Shake,
+    ToggleMute,
+}
+
+impl From<model::SystemAction> for FfiSystemAction {
+    fn from(a: model::SystemAction) -> Self {
+        match a {
+            model::SystemAction::ControlCenter => Self::ControlCenter,
+            model::SystemAction::NotificationCenter => Self::NotificationCenter,
+            model::SystemAction::Spotlight => Self::Spotlight,
+            model::SystemAction::Shake => Self::Shake,
+            model::SystemAction::ToggleMute => Self::ToggleMute,
+        }
+    }
+}
+
+// MARK: UI tree
+
+/// One accessibility element. The tree crosses the boundary flattened depth-first (parents
+/// before children); `parent` is the index of the parent node, `None` for the root.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiUiNode {
+    pub parent: Option<u32>,
+    pub role: String,
+    pub label: Option<String>,
+    pub value: Option<String>,
+    pub identifier: Option<String>,
+    pub hint: Option<String>,
+    /// In the display's native space, in points.
+    pub frame: FfiRect,
+    pub is_enabled: bool,
+    pub traits: Vec<String>,
+}
+
+/// Rebuilds the tree. Malformed input (no root, a parent after its child) keeps what it can.
+pub fn ui_tree_from_nodes(nodes: Vec<FfiUiNode>) -> Result<model::UiElement, DeviceError> {
+    let mut elements: Vec<(Option<usize>, model::UiElement)> = Vec::with_capacity(nodes.len());
+    for (index, node) in nodes.into_iter().enumerate() {
+        let parent = node.parent.map(|p| p as usize).filter(|&p| p < index);
+        let element = model::UiElement {
+            role: node.role,
+            label: node.label,
+            value: node.value,
+            identifier: node.identifier,
+            hint: node.hint,
+            frame: model::Rect::new(
+                node.frame.x,
+                node.frame.y,
+                node.frame.width,
+                node.frame.height,
+            ),
+            is_enabled: node.is_enabled,
+            traits: node.traits,
+            children: Vec::new(),
+        };
+        elements.push((parent, element));
+    }
+    if elements.is_empty() {
+        return Err(DeviceError::OperationFailed(
+            "The device returned an empty UI tree.".into(),
+        ));
+    }
+    // Children come after their parents, so attaching from the back builds every subtree before
+    // it moves into its parent. Reversing keeps the siblings in order.
+    while elements.len() > 1 {
+        let (parent, element) = elements.pop().expect("more than one element");
+        match parent {
+            Some(parent) => elements[parent].1.children.insert(0, element),
+            None => elements[0].1.children.insert(0, element),
+        }
+    }
+    Ok(elements.pop().expect("one element").1)
+}
+
+// MARK: Apps
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiApp {
+    pub bundle_id: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub is_system_app: bool,
+    pub process_id: Option<i32>,
+}
+
+impl From<FfiApp> for model::AppInfo {
+    fn from(a: FfiApp) -> Self {
+        Self {
+            bundle_id: a.bundle_id,
+            name: a.name,
+            version: a.version,
+            is_system_app: a.is_system_app,
+            process_id: a.process_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiLaunchOptions {
+    pub arguments: Vec<String>,
+    pub environment: HashMap<String, String>,
+    pub terminate_running: bool,
+}
+
+impl From<&model::AppLaunchOptions> for FfiLaunchOptions {
+    fn from(o: &model::AppLaunchOptions) -> Self {
+        Self {
+            arguments: o.arguments.clone(),
+            environment: o.environment.iter().cloned().collect(),
+            terminate_running: o.terminate_running,
+        }
+    }
+}
+
+// MARK: Diagnostics
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiReportKind {
+    Crash,
+    Hang,
+    Diagnostic,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiReport {
+    pub id: String,
+    pub kind: FfiReportKind,
+    pub name: String,
+    pub process_name: String,
+    pub bundle_id: Option<String>,
+    pub date: SystemTime,
+}
+
+impl From<FfiReport> for model::DiagnosticReport {
+    fn from(r: FfiReport) -> Self {
+        Self {
+            id: r.id,
+            kind: match r.kind {
+                FfiReportKind::Crash => model::ReportKind::Crash,
+                FfiReportKind::Hang => model::ReportKind::Hang,
+                FfiReportKind::Diagnostic => model::ReportKind::Diagnostic,
+            },
+            name: r.name,
+            process_name: r.process_name,
+            bundle_id: r.bundle_id,
+            date: r.date,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiLogLevel {
+    Debug,
+    Info,
+    Notice,
+    Error,
+    Fault,
+}
+
+impl From<model::LogLevel> for FfiLogLevel {
+    fn from(l: model::LogLevel) -> Self {
+        match l {
+            model::LogLevel::Debug => Self::Debug,
+            model::LogLevel::Info => Self::Info,
+            model::LogLevel::Notice => Self::Notice,
+            model::LogLevel::Error => Self::Error,
+            model::LogLevel::Fault => Self::Fault,
+        }
+    }
+}
+
+impl From<FfiLogLevel> for model::LogLevel {
+    fn from(l: FfiLogLevel) -> Self {
+        match l {
+            FfiLogLevel::Debug => Self::Debug,
+            FfiLogLevel::Info => Self::Info,
+            FfiLogLevel::Notice => Self::Notice,
+            FfiLogLevel::Error => Self::Error,
+            FfiLogLevel::Fault => Self::Fault,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiLogFilter {
+    pub process: Option<String>,
+    pub subsystem: Option<String>,
+    pub message_contains: Option<String>,
+    pub minimum_level: FfiLogLevel,
+}
+
+impl From<&model::LogFilter> for FfiLogFilter {
+    fn from(f: &model::LogFilter) -> Self {
+        Self {
+            process: f.process.clone(),
+            subsystem: f.subsystem.clone(),
+            message_contains: f.message_contains.clone(),
+            minimum_level: f.minimum_level.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiLogEntry {
+    pub date: SystemTime,
+    pub level: FfiLogLevel,
+    pub process: String,
+    pub process_id: Option<i32>,
+    pub subsystem: Option<String>,
+    pub category: Option<String>,
+    pub message: String,
+}
+
+impl From<FfiLogEntry> for model::LogEntry {
+    fn from(e: FfiLogEntry) -> Self {
+        Self {
+            date: e.date,
+            level: e.level.into(),
+            process: e.process,
+            process_id: e.process_id,
+            subsystem: e.subsystem,
+            category: e.category,
+            message: e.message,
+        }
+    }
+}
+
+// MARK: Recording
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRecording {
+    pub device_id: String,
+    pub path: String,
+    pub started_at: SystemTime,
+}
+
+impl From<FfiRecording> for model::Recording {
+    fn from(r: FfiRecording) -> Self {
+        Self {
+            device_id: r.device_id,
+            path: r.path,
+            started_at: r.started_at,
+        }
+    }
+}
+
+/// A host service that failed. The message is a sentence for the agent.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum FfiHostError {
+    #[error("{message}")]
+    Failed { message: String },
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for FfiHostError {
+    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Failed {
+            message: format!("The host failed unexpectedly: {}", error.reason),
+        }
+    }
+}
+
+pub fn path_string(path: &std::path::Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+pub fn optional_path(path: Option<String>) -> Option<PathBuf> {
+    path.filter(|p| !p.is_empty()).map(PathBuf::from)
+}
+
+pub fn millis(duration: Duration) -> u64 {
+    duration.as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(parent: Option<u32>, role: &str) -> FfiUiNode {
+        FfiUiNode {
+            parent,
+            role: role.into(),
+            label: None,
+            value: None,
+            identifier: None,
+            hint: None,
+            frame: FfiRect {
+                x: 0.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+            is_enabled: true,
+            traits: vec![],
+        }
+    }
+
+    #[test]
+    fn rebuilds_a_flattened_tree_in_order() {
+        // root ─ a ─ a1
+        //      │   └ a2
+        //      └ b
+        let nodes = vec![
+            node(None, "root"),
+            node(Some(0), "a"),
+            node(Some(1), "a1"),
+            node(Some(1), "a2"),
+            node(Some(0), "b"),
+        ];
+        let tree = ui_tree_from_nodes(nodes).unwrap();
+        assert_eq!(tree.role, "root");
+        let roles: Vec<&str> = tree.children.iter().map(|c| c.role.as_str()).collect();
+        assert_eq!(roles, ["a", "b"]);
+        let roles: Vec<&str> = tree.children[0]
+            .children
+            .iter()
+            .map(|c| c.role.as_str())
+            .collect();
+        assert_eq!(roles, ["a1", "a2"]);
+        assert!(ui_tree_from_nodes(vec![]).is_err());
+    }
+
+    #[test]
+    fn device_errors_keep_their_meaning() {
+        let error: DeviceError = FfiDeviceError::Unsupported {
+            operation: "pinch".into(),
+        }
+        .into();
+        assert_eq!(error.to_string(), "This device does not support pinch.");
+        let error: DeviceError = FfiDeviceError::Cancelled.into();
+        assert_eq!(error, DeviceError::Cancelled);
+    }
+}

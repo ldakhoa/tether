@@ -1,0 +1,154 @@
+//! The MCP server object Swift owns.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tether_core::build::XcodeBuilder;
+use tether_core::device::DeviceRegistry;
+use tether_core::server::AgentServer;
+use tether_core::server::socket::SocketError;
+use tether_core::tools::{HostPaths, ToolHost};
+
+use crate::hosts::*;
+use crate::lookin::{FfiLookinHost, LookinHostAdapter};
+use crate::network::{FfiNetworkHost, NetworkHostAdapter};
+use crate::types::optional_path;
+use crate::{on_runtime, runtime};
+
+/// Everything about a server that is not a host object. Optional fields keep their defaults.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiServerConfig {
+    pub socket_path: String,
+    /// Reported to agents in the MCP handshake.
+    pub server_version: String,
+    /// How long an approval waits for an answer (two minutes by default).
+    pub approval_timeout: Option<Duration>,
+    /// `save_screenshot`'s default folder (`~/Pictures/Tether`).
+    pub screenshots_folder: Option<String>,
+    /// `download_app_data`'s default folder (`~/Downloads`).
+    pub downloads_folder: Option<String>,
+    /// `/usr/bin/xcodebuild` by default.
+    pub xcodebuild_path: Option<String>,
+    /// `~/Library/Caches/dev.tether.Tether/Builds` by default.
+    pub derived_data_root: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum FfiServerError {
+    #[error("{message}")]
+    PathTooLong {
+        path: String,
+        length: u32,
+        message: String,
+    },
+    #[error("{message}")]
+    AlreadyRunning { path: String, message: String },
+    #[error("{message}")]
+    NotASocket { path: String, message: String },
+    #[error("{message}")]
+    System { message: String },
+}
+
+impl From<SocketError> for FfiServerError {
+    fn from(error: SocketError) -> Self {
+        let message = error.to_string();
+        match error {
+            SocketError::PathTooLong { path, length } => Self::PathTooLong {
+                path,
+                length: u32::try_from(length).unwrap_or(u32::MAX),
+                message,
+            },
+            SocketError::AlreadyRunning(path) => Self::AlreadyRunning { path, message },
+            SocketError::NotASocket(path) => Self::NotASocket { path, message },
+            SocketError::System(_) => Self::System { message },
+        }
+    }
+}
+
+/// Serves Tether's tools to agents over a Unix socket. Creating it records "server off" in the
+/// state file; dropping it stops the server.
+#[derive(uniffi::Object)]
+pub struct FfiAgentServer {
+    server: Arc<AgentServer>,
+}
+
+#[uniffi::export]
+impl FfiAgentServer {
+    #[uniffi::constructor]
+    // One host object per optional capability, as the foreign API wants them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        config: FfiServerConfig,
+        devices: Arc<dyn FfiDeviceHost>,
+        approvals: Arc<dyn FfiApprovalHost>,
+        handoff: Option<Arc<dyn FfiHandoffHost>>,
+        recording: Option<Arc<dyn FfiRecordingHost>>,
+        observer: Arc<dyn FfiServerObserver>,
+        lookin: Option<Arc<dyn FfiLookinHost>>,
+        network: Option<Arc<dyn FfiNetworkHost>>,
+    ) -> Arc<Self> {
+        let _runtime = runtime().enter();
+        let registry = DeviceRegistry::new(vec![Arc::new(DeviceHostBackend(devices))]);
+        let mut host = ToolHost::new(
+            registry,
+            Arc::new(ApprovalAdapter(approvals)),
+            Arc::new(ObserverAdapter(observer)),
+        );
+        host.handoff = handoff.map(|h| Arc::new(HandoffAdapter(h)) as _);
+        host.recording = recording.map(|r| Arc::new(RecordingAdapter(r)) as _);
+        host.lookin = lookin.map(|l| Arc::new(LookinHostAdapter(l)) as _);
+        host.network = network.map(|n| Arc::new(NetworkHostAdapter(n)) as _);
+        if let Some(timeout) = config.approval_timeout {
+            host.approval_timeout = timeout;
+        }
+        let defaults = HostPaths::from_environment();
+        host.paths = HostPaths {
+            screenshots: optional_path(config.screenshots_folder).unwrap_or(defaults.screenshots),
+            downloads: optional_path(config.downloads_folder).unwrap_or(defaults.downloads),
+            home: defaults.home,
+        };
+        host.builder = XcodeBuilder::new(&host.paths.home);
+        if let Some(path) = optional_path(config.xcodebuild_path) {
+            host.builder.xcodebuild = path;
+        }
+        if let Some(path) = optional_path(config.derived_data_root) {
+            host.builder.derived_data_root = path;
+        }
+        let server = AgentServer::new(
+            host,
+            PathBuf::from(config.socket_path),
+            config.server_version,
+        );
+        Arc::new(Self {
+            server: Arc::new(server),
+        })
+    }
+
+    /// Starts listening. Does nothing when already running.
+    pub async fn start(&self) -> Result<(), FfiServerError> {
+        let server = self.server.clone();
+        Ok(on_runtime(async move { server.start().await }).await?)
+    }
+
+    /// Closes every connection, cancelling their calls, and removes the socket.
+    pub async fn stop(&self) {
+        let server = self.server.clone();
+        on_runtime(async move { server.stop().await }).await;
+    }
+
+    pub fn status(&self) -> FfiServerStatus {
+        self.server.status().into()
+    }
+
+    pub fn socket_path(&self) -> String {
+        self.server.socket_path().to_string_lossy().into_owned()
+    }
+}
+
+impl Drop for FfiAgentServer {
+    fn drop(&mut self) {
+        let server = self.server.clone();
+        runtime().spawn(async move { server.stop().await });
+    }
+}
