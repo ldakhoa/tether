@@ -1,0 +1,753 @@
+//! The device settings and location tools: `get_device_settings`, `set_device_setting`,
+//! `set_location`, `clear_location` and `play_route`.
+//!
+//! None of them asks the user first: they only change what the device pretends or how it looks,
+//! each is undone by setting it back, and they touch nothing of the user's on this Mac. The ones
+//! that change something take the device's turn, like input does.
+//!
+//! A setting the device cannot change fails with the device's own reason and the settings it
+//! does support, so the agent never has to guess.
+
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+
+use super::args::Args;
+use super::catalog::Tool;
+use super::{ToolFailure, ToolOutput};
+use crate::device::DeviceSession;
+use crate::model::{DeviceDescriptor, DeviceError};
+use crate::settings::*;
+
+/// A route is at most this many points.
+pub const MAX_ROUTE_POINTS: usize = 500;
+/// Speeds are in metres per second: 0.1 is a slow walk, 1000 is faster than any plane.
+pub const MIN_SPEED: f64 = 0.1;
+pub const MAX_SPEED: f64 = 1000.0;
+/// A walking-to-cycling pace for a route that names no speed.
+pub const DEFAULT_SPEED: f64 = 10.0;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SettingsCall {
+    Get,
+    Set(DeviceSetting),
+    SetLocation(GeoLocation),
+    ClearLocation,
+    PlayRoute { route: Vec<GeoLocation>, speed: f64 },
+}
+
+// MARK: Catalog entries
+
+impl Tool {
+    pub fn is_settings(self) -> bool {
+        matches!(
+            self,
+            Self::GetDeviceSettings
+                | Self::SetDeviceSetting
+                | Self::SetLocation
+                | Self::ClearLocation
+                | Self::PlayRoute
+        )
+    }
+}
+
+pub fn name(tool: Tool) -> &'static str {
+    match tool {
+        Tool::GetDeviceSettings => "get_device_settings",
+        Tool::SetDeviceSetting => "set_device_setting",
+        Tool::SetLocation => "set_location",
+        Tool::ClearLocation => "clear_location",
+        Tool::PlayRoute => "play_route",
+        other => unreachable!("{other:?} is not a settings tool"),
+    }
+}
+
+pub fn title(tool: Tool) -> &'static str {
+    match tool {
+        Tool::GetDeviceSettings => "Read device settings",
+        Tool::SetDeviceSetting => "Change device setting",
+        Tool::SetLocation => "Set location",
+        Tool::ClearLocation => "Clear location",
+        Tool::PlayRoute => "Play route",
+        other => unreachable!("{other:?} is not a settings tool"),
+    }
+}
+
+pub fn description(tool: Tool) -> &'static str {
+    match tool {
+        Tool::GetDeviceSettings => {
+            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, colour filter, Liquid Glass, volume and the simulated location) and say which of them this device can change; simulators and phones differ, so call it before set_device_setting."
+        }
+        Tool::SetDeviceSetting => {
+            "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text or with an accessibility option on. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back."
+        }
+        Tool::SetLocation => {
+            "Tell the device it is at a latitude and longitude, so apps that use location see that place; it stays until clear_location or another location replaces it."
+        }
+        Tool::ClearLocation => {
+            "Stop simulating a location and stop any route, so the device uses its own location again."
+        }
+        Tool::PlayRoute => {
+            "Move the device's simulated location along a route of latitude and longitude points at a speed in metres per second, to test navigation or tracking; it runs until set_location, clear_location or another route replaces it."
+        }
+        other => unreachable!("{other:?} is not a settings tool"),
+    }
+}
+
+pub fn input_schema(tool: Tool) -> Map<String, Value> {
+    let mut properties = Map::new();
+    properties.insert(
+        "device".into(),
+        json!({"type": "string", "description": "Device id or name from list_devices. Optional when exactly one device is booted."}),
+    );
+    let mut required: Vec<&str> = Vec::new();
+    match tool {
+        Tool::SetDeviceSetting => {
+            required.extend(["setting", "value"]);
+            let names: Vec<&str> = SettingKey::changeable()
+                .map(SettingKey::tool_name)
+                .collect();
+            properties.insert(
+                "setting".into(),
+                json!({"type": "string", "description": "The setting to change; get_device_settings says which ones the device supports.", "enum": names}),
+            );
+            let sizes = ContentSize::names().join(", ");
+            properties.insert(
+                "value".into(),
+                json!({"description": format!(
+                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders and voice_over: true or false. color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1."
+                )}),
+            );
+        }
+        Tool::SetLocation => {
+            required.extend(["latitude", "longitude"]);
+            properties.insert(
+                "latitude".into(),
+                json!({"type": "number", "description": "Latitude in degrees, -90 to 90 (positive is north).", "minimum": -90, "maximum": 90}),
+            );
+            properties.insert(
+                "longitude".into(),
+                json!({"type": "number", "description": "Longitude in degrees, -180 to 180 (positive is east).", "minimum": -180, "maximum": 180}),
+            );
+        }
+        Tool::PlayRoute => {
+            required.push("points");
+            properties.insert(
+                "points".into(),
+                json!({
+                    "type": "array",
+                    "description": format!("The places to pass through, in order: 2 to {MAX_ROUTE_POINTS} points."),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "latitude": {"type": "number", "description": "Degrees, -90 to 90."},
+                            "longitude": {"type": "number", "description": "Degrees, -180 to 180."},
+                        },
+                        "required": ["latitude", "longitude"],
+                    },
+                    "minItems": 2,
+                    "maxItems": MAX_ROUTE_POINTS,
+                }),
+            );
+            properties.insert(
+                "speed".into(),
+                json!({"type": "number", "description": format!("Speed in metres per second, {MIN_SPEED} to {MAX_SPEED}. Default {DEFAULT_SPEED} (about 36 km/h); walking is about 1.4."), "minimum": MIN_SPEED, "maximum": MAX_SPEED}),
+            );
+        }
+        _ => {}
+    }
+    let mut schema = Map::new();
+    schema.insert("type".into(), "object".into());
+    schema.insert("properties".into(), Value::Object(properties));
+    if !required.is_empty() {
+        schema.insert("required".into(), json!(required));
+    }
+    schema
+}
+
+// MARK: Parsing
+
+impl SettingsCall {
+    pub fn parse(tool: Tool, args: &Args) -> Result<Self, ToolFailure> {
+        Ok(match tool {
+            Tool::GetDeviceSettings => Self::Get,
+            Tool::ClearLocation => Self::ClearLocation,
+            Tool::SetDeviceSetting => Self::Set(parse_setting(args)?),
+            Tool::SetLocation => Self::SetLocation(GeoLocation::new(
+                coordinate(args, "latitude", 90.0)?,
+                coordinate(args, "longitude", 180.0)?,
+            )),
+            Tool::PlayRoute => {
+                let route = parse_route(args)?;
+                let speed = match args.number("speed")? {
+                    None => DEFAULT_SPEED,
+                    Some(speed) if (MIN_SPEED..=MAX_SPEED).contains(&speed) => speed,
+                    Some(_) => {
+                        return Err(args.invalid(
+                            "speed",
+                            &format!(
+                                "a number of metres per second from {MIN_SPEED} to {MAX_SPEED}"
+                            ),
+                        ));
+                    }
+                };
+                Self::PlayRoute { route, speed }
+            }
+            other => unreachable!("{other:?} is not a settings tool"),
+        })
+    }
+
+    /// The line shown in the activity feed while the call runs.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Get => "Read device settings".into(),
+            Self::Set(setting) => format!(
+                "Set {} to {}",
+                setting.key().tool_name(),
+                setting.value_text()
+            ),
+            Self::SetLocation(location) => format!("Set location to {}", location.describe()),
+            Self::ClearLocation => "Clear location".into(),
+            Self::PlayRoute { route, .. } => format!("Play route of {} points", route.len()),
+        }
+    }
+}
+
+/// A latitude or longitude within ±`limit`.
+fn coordinate(args: &Args, key: &str, limit: f64) -> Result<f64, ToolFailure> {
+    let value = args.required_number(key)?;
+    if value.abs() > limit {
+        return Err(args.invalid(key, &format!("a number from -{limit} to {limit}")));
+    }
+    Ok(value)
+}
+
+fn parse_setting(args: &Args) -> Result<DeviceSetting, ToolFailure> {
+    let names: Vec<&'static str> = SettingKey::changeable()
+        .map(SettingKey::tool_name)
+        .collect();
+    let Some(name) = args.choice("setting", &names)? else {
+        return Err(args.required_error("setting"));
+    };
+    let key = SettingKey::changeable()
+        .find(|key| key.tool_name() == name)
+        .expect("listed");
+    let Some(value) = args.value("value") else {
+        return Err(args.required_error("value"));
+    };
+    let wrong = |expected: &str| args.invalid("value", &format!("{expected} for {name}"));
+    let word = || value.as_str().map(|s| s.trim().to_lowercase());
+    // A word from `choices`, ignoring case; spaces and underscores read as hyphens.
+    let one_of = |choices: &[&'static str]| -> Result<&'static str, ToolFailure> {
+        let wanted = word().map(|w| w.replace(['_', ' '], "-"));
+        wanted
+            .and_then(|w| choices.iter().copied().find(|c| *c == w))
+            .ok_or_else(|| {
+                let list: Vec<String> = choices.iter().map(|c| format!("\"{c}\"")).collect();
+                wrong(&format!("one of {}", list.join(", ")))
+            })
+    };
+    let on_off = || -> Result<bool, ToolFailure> {
+        match value {
+            Value::Bool(on) => Ok(*on),
+            _ => match word().as_deref() {
+                Some("true" | "on") => Ok(true),
+                Some("false" | "off") => Ok(false),
+                _ => Err(wrong("true or false")),
+            },
+        }
+    };
+    let fraction = || -> Result<f64, ToolFailure> {
+        let number = match value {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => s.trim().parse::<f64>().ok(),
+            _ => None,
+        };
+        match number {
+            Some(n) if (0.0..=1.0).contains(&n) => Ok(n),
+            _ => Err(wrong("a number from 0 to 1")),
+        }
+    };
+    Ok(match key {
+        SettingKey::Appearance => {
+            let names: Vec<&'static str> = Appearance::ALL.iter().map(|a| a.as_str()).collect();
+            let chosen = one_of(&names)?;
+            DeviceSetting::Appearance(
+                Appearance::ALL
+                    .into_iter()
+                    .find(|a| a.as_str() == chosen)
+                    .expect("listed"),
+            )
+        }
+        SettingKey::ContentSize => {
+            let chosen = one_of(&ContentSize::names())?;
+            DeviceSetting::ContentSize(
+                ContentSize::ALL
+                    .into_iter()
+                    .find(|s| s.as_str() == chosen)
+                    .expect("listed"),
+            )
+        }
+        SettingKey::ColorFilter => {
+            let names: Vec<&'static str> = ColorFilter::ALL.iter().map(|f| f.as_str()).collect();
+            let chosen = one_of(&names)?;
+            DeviceSetting::ColorFilter(
+                ColorFilter::ALL
+                    .into_iter()
+                    .find(|f| f.as_str() == chosen)
+                    .expect("listed"),
+            )
+        }
+        SettingKey::IncreaseContrast => DeviceSetting::IncreaseContrast(on_off()?),
+        SettingKey::ReduceMotion => DeviceSetting::ReduceMotion(on_off()?),
+        SettingKey::ReduceTransparency => DeviceSetting::ReduceTransparency(on_off()?),
+        SettingKey::ShowBorders => DeviceSetting::ShowBorders(on_off()?),
+        SettingKey::VoiceOver => DeviceSetting::VoiceOver(on_off()?),
+        SettingKey::LiquidGlass => DeviceSetting::LiquidGlass(fraction()?),
+        SettingKey::Volume => DeviceSetting::Volume(fraction()?),
+        SettingKey::SimulatedLocation => unreachable!("not a changeable setting"),
+    })
+}
+
+fn parse_route(args: &Args) -> Result<Vec<GeoLocation>, ToolFailure> {
+    let Some(items) = args.object_array("points")? else {
+        return Err(args.required_error("points"));
+    };
+    if items.len() < 2 || items.len() > MAX_ROUTE_POINTS {
+        return Err(args.invalid(
+            "points",
+            &format!("an array of 2 to {MAX_ROUTE_POINTS} points like {{\"latitude\": 37.33, \"longitude\": -122.01}}"),
+        ));
+    }
+    let mut route = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let object = item.as_object().expect("checked by object_array");
+        let point = Args::new("play_route", object);
+        let number = index + 1;
+        let located = || -> Result<GeoLocation, ToolFailure> {
+            Ok(GeoLocation::new(
+                coordinate(&point, "latitude", 90.0)?,
+                coordinate(&point, "longitude", 180.0)?,
+            ))
+        };
+        route.push(located().map_err(|error| match error {
+            ToolFailure::Invalid(message) => ToolFailure::Invalid(message.replacen(
+                "play_route: ",
+                &format!("play_route: point {number}: "),
+                1,
+            )),
+            other => other,
+        })?);
+    }
+    Ok(route)
+}
+
+// MARK: Running
+
+/// "It can change: appearance, text_size." or why it can change nothing.
+fn supported_list(support: &DeviceSettingsSupport) -> String {
+    let names: Vec<&str> = support
+        .supported_keys()
+        .into_iter()
+        .filter(|key| *key != SettingKey::SimulatedLocation)
+        .map(SettingKey::tool_name)
+        .collect();
+    if names.is_empty() {
+        "It cannot change any of these settings.".into()
+    } else {
+        format!("It can change: {}.", names.join(", "))
+    }
+}
+
+/// A sentence ending in a full stop.
+fn sentence(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.ends_with(['.', '!', '?']) {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}.")
+    }
+}
+
+fn unsupported(
+    device: &DeviceDescriptor,
+    key: SettingKey,
+    support: &DeviceSettingsSupport,
+) -> ToolFailure {
+    let reason = sentence(
+        support
+            .reason(key)
+            .unwrap_or(DeviceSettingsSupport::DEFAULT_REASON),
+    );
+    let tail = if key == SettingKey::SimulatedLocation {
+        String::new()
+    } else {
+        format!(" {}", supported_list(support))
+    };
+    let what = match key {
+        SettingKey::SimulatedLocation => "simulate a location".to_owned(),
+        other => format!("change {}", other.tool_name()),
+    };
+    ToolFailure::Failed(format!("{} cannot {what}: {reason}{tail}", device.name))
+}
+
+/// A refusal turned into the device's own words; other failures pass through.
+fn device_failure(error: DeviceError) -> ToolFailure {
+    ToolFailure::from(error)
+}
+
+pub async fn run(
+    session: &dyn DeviceSession,
+    device: &DeviceDescriptor,
+    call: &SettingsCall,
+) -> Result<ToolOutput, ToolFailure> {
+    match call {
+        SettingsCall::Get => get(session, device).await,
+        SettingsCall::Set(setting) => {
+            let key = setting.key();
+            let support = session.settings_support().await;
+            if !support.is_supported(key) {
+                return Err(unsupported(device, key, &support));
+            }
+            session
+                .apply_setting(*setting)
+                .await
+                .map_err(device_failure)?;
+            let name = key.tool_name();
+            let value = setting.value_text();
+            let mut text = format!("Set {name} to {value} on {}.", device.name);
+            // Ask the device what it holds now, so the agent hears what really happened.
+            if let Ok(state) = session.settings().await
+                && let Some(actual) = state.value_text(key)
+            {
+                if actual == value {
+                    text.push_str(&format!(" The device reports {name}: {actual}."));
+                } else {
+                    text.push_str(&format!(
+                        " The device reports {name}: {actual}, not {value}; it may have changed or ignored the request."
+                    ));
+                }
+            }
+            if matches!(setting, DeviceSetting::VoiceOver(true)) {
+                text.push_str(
+                    " With VoiceOver on, one tap only selects an element and a double tap activates it; set voice_over to false when you are done.",
+                );
+            }
+            Ok(ToolOutput::text(text)
+                .with_summary(format!("Set {name} to {value} on {}", device.name)))
+        }
+        SettingsCall::SetLocation(location) => {
+            require_location(session, device).await?;
+            session
+                .set_simulated_location(Some(*location))
+                .await
+                .map_err(device_failure)?;
+            Ok(ToolOutput::text(format!(
+                "Set the location of {} to {}. Apps see it until clear_location.",
+                device.name,
+                location.describe()
+            )))
+        }
+        SettingsCall::ClearLocation => {
+            require_location(session, device).await?;
+            session
+                .set_simulated_location(None)
+                .await
+                .map_err(device_failure)?;
+            Ok(ToolOutput::text(format!(
+                "Cleared the simulated location of {}; it uses its own location again.",
+                device.name
+            )))
+        }
+        SettingsCall::PlayRoute { route, speed } => {
+            require_location(session, device).await?;
+            session
+                .play_route(route, *speed)
+                .await
+                .map_err(device_failure)?;
+            let metres = route_length(route);
+            let duration = Duration::from_secs_f64(metres / speed);
+            let first = route.first().expect("a route has points");
+            let last = route.last().expect("a route has points");
+            Ok(ToolOutput::text(format!(
+                "Playing a route of {} points ({}) on {} at {} m/s, from {} to {}. It takes about {}; set_location or clear_location stops it.",
+                route.len(),
+                distance_text(metres),
+                device.name,
+                crate::ui::format::number(*speed),
+                first.describe(),
+                last.describe(),
+                travel_time(duration)
+            )))
+        }
+    }
+}
+
+async fn require_location(
+    session: &dyn DeviceSession,
+    device: &DeviceDescriptor,
+) -> Result<(), ToolFailure> {
+    let support = session.settings_support().await;
+    if support.is_supported(SettingKey::SimulatedLocation) {
+        Ok(())
+    } else {
+        Err(unsupported(device, SettingKey::SimulatedLocation, &support))
+    }
+}
+
+async fn get(
+    session: &dyn DeviceSession,
+    device: &DeviceDescriptor,
+) -> Result<ToolOutput, ToolFailure> {
+    let (state, read_error) = match session.settings().await {
+        Ok(state) => (state, None),
+        Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
+        Err(error) => (DeviceSettingsState::default(), Some(error)),
+    };
+    let support = session.settings_support().await;
+    let mut lines = vec![format!("Settings of {}:", device.name)];
+    let mut cannot = Vec::new();
+    for key in SettingKey::ALL {
+        let name = key.tool_name();
+        let value = state.value_text(key);
+        if support.is_supported(key) {
+            lines.push(match (key, value) {
+                (_, Some(value)) => format!("{name}: {value}"),
+                (SettingKey::SimulatedLocation, None) => {
+                    format!("{name}: not simulated (the device uses its own)")
+                }
+                (_, None) => format!("{name}: unknown"),
+            });
+        } else {
+            let reason = sentence(
+                support
+                    .reason(key)
+                    .unwrap_or(DeviceSettingsSupport::DEFAULT_REASON),
+            );
+            match value {
+                Some(value) => lines.push(format!("{name}: {value} (cannot be changed: {reason})")),
+                None => cannot.push(format!("- {name}: {reason}")),
+            }
+        }
+    }
+    if let Some(error) = read_error {
+        lines.push(format!("The device could not read its settings: {error}"));
+    }
+    if !cannot.is_empty() {
+        lines.push("This device cannot change:".into());
+        lines.extend(cannot);
+    }
+    if !support.supported_keys().is_empty() {
+        lines.push(
+            "Change one with set_device_setting; use set_location, clear_location and play_route for the location."
+                .into(),
+        );
+    }
+    Ok(ToolOutput::text(lines.join("\n")))
+}
+
+// MARK: Distances
+
+/// Great-circle length of the route in metres.
+pub fn route_length(route: &[GeoLocation]) -> f64 {
+    const EARTH_RADIUS_M: f64 = 6_371_000.0;
+    route
+        .windows(2)
+        .map(|pair| {
+            let (a, b) = (pair[0], pair[1]);
+            let (lat_a, lat_b) = (a.latitude.to_radians(), b.latitude.to_radians());
+            let d_lat = lat_b - lat_a;
+            let d_lon = (b.longitude - a.longitude).to_radians();
+            let h = (d_lat / 2.0).sin().powi(2)
+                + lat_a.cos() * lat_b.cos() * (d_lon / 2.0).sin().powi(2);
+            2.0 * EARTH_RADIUS_M * h.sqrt().asin()
+        })
+        .sum()
+}
+
+/// `45 s`, `18 min 31 s`, `2 h 5 min`.
+fn travel_time(duration: Duration) -> String {
+    let seconds = duration.as_secs().max(1);
+    match seconds {
+        0..=59 => format!("{seconds} s"),
+        60..=3599 => match seconds % 60 {
+            0 => format!("{} min", seconds / 60),
+            rest => format!("{} min {rest} s", seconds / 60),
+        },
+        _ => match (seconds % 3600) / 60 {
+            0 => format!("{} h", seconds / 3600),
+            minutes => format!("{} h {minutes} min", seconds / 3600),
+        },
+    }
+}
+
+fn distance_text(metres: f64) -> String {
+    if metres < 1000.0 {
+        format!("{} m", metres.round() as i64)
+    } else {
+        format!("{:.1} km", metres / 1000.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::path::Path;
+
+    use crate::tools::call::{ParsedCall, ToolCall};
+
+    fn parse(tool: &str, args: Value) -> Result<ToolCall, String> {
+        ParsedCall::parse(
+            Tool::from_name(tool).unwrap(),
+            args.as_object().unwrap(),
+            Path::new("/Users/test"),
+        )
+        .map(|parsed| parsed.call)
+        .map_err(|e| e.to_string())
+    }
+
+    fn setting(args: Value) -> Result<DeviceSetting, String> {
+        match parse("set_device_setting", args)? {
+            ToolCall::Settings(SettingsCall::Set(setting)) => Ok(setting),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn settings_parse_each_kind_of_value() {
+        assert_eq!(
+            setting(json!({"setting": "appearance", "value": "Dark"})).unwrap(),
+            DeviceSetting::Appearance(Appearance::Dark)
+        );
+        assert_eq!(
+            setting(json!({"setting": "text_size", "value": "extra_large"})).unwrap(),
+            DeviceSetting::ContentSize(ContentSize::ExtraLarge)
+        );
+        assert_eq!(
+            setting(json!({"setting": "text_size", "value": "Accessibility Large"})).unwrap(),
+            DeviceSetting::ContentSize(ContentSize::AccessibilityLarge)
+        );
+        assert_eq!(
+            setting(json!({"setting": "reduce_motion", "value": true})).unwrap(),
+            DeviceSetting::ReduceMotion(true)
+        );
+        assert_eq!(
+            setting(json!({"setting": "voice_over", "value": "off"})).unwrap(),
+            DeviceSetting::VoiceOver(false)
+        );
+        assert_eq!(
+            setting(json!({"setting": "color_filter", "value": "deuteranopia"})).unwrap(),
+            DeviceSetting::ColorFilter(ColorFilter::Deuteranopia)
+        );
+        assert_eq!(
+            setting(json!({"setting": "volume", "value": "0.25"})).unwrap(),
+            DeviceSetting::Volume(0.25)
+        );
+        assert_eq!(
+            setting(json!({"setting": "liquid_glass", "value": 1})).unwrap(),
+            DeviceSetting::LiquidGlass(1.0)
+        );
+    }
+
+    #[test]
+    fn settings_reject_bad_values_before_any_device_is_asked() {
+        assert_eq!(
+            setting(json!({"setting": "appearance", "value": "sepia"})).unwrap_err(),
+            "set_device_setting: \"value\" must be one of \"light\", \"dark\" for appearance."
+        );
+        assert_eq!(
+            setting(json!({"setting": "volume", "value": 1.5})).unwrap_err(),
+            "set_device_setting: \"value\" must be a number from 0 to 1 for volume."
+        );
+        assert_eq!(
+            setting(json!({"setting": "reduce_motion", "value": "maybe"})).unwrap_err(),
+            "set_device_setting: \"value\" must be true or false for reduce_motion."
+        );
+        assert_eq!(
+            setting(json!({"setting": "reduce_motion"})).unwrap_err(),
+            "set_device_setting: \"value\" is required."
+        );
+        assert!(
+            setting(json!({"setting": "brightness", "value": 1}))
+                .unwrap_err()
+                .starts_with("set_device_setting: \"setting\" must be one of \"appearance\"")
+        );
+        assert!(
+            setting(json!({"setting": "text_size", "value": "huge"}))
+                .unwrap_err()
+                .contains("one of \"extra-small\"")
+        );
+    }
+
+    #[test]
+    fn locations_and_routes_are_validated_in_rust() {
+        assert_eq!(
+            parse("set_location", json!({"latitude": 91, "longitude": 0})).unwrap_err(),
+            "set_location: \"latitude\" must be a number from -90 to 90."
+        );
+        assert_eq!(
+            parse("set_location", json!({"latitude": 0, "longitude": -181})).unwrap_err(),
+            "set_location: \"longitude\" must be a number from -180 to 180."
+        );
+        assert_eq!(
+            parse("set_location", json!({"latitude": 10})).unwrap_err(),
+            "set_location: \"longitude\" is required."
+        );
+        assert_eq!(
+            parse(
+                "set_location",
+                json!({"latitude": "37.5", "longitude": "-122"})
+            )
+            .unwrap(),
+            ToolCall::Settings(SettingsCall::SetLocation(GeoLocation::new(37.5, -122.0)))
+        );
+        let good = json!([{"latitude": 1, "longitude": 2}, {"latitude": 3, "longitude": 4}]);
+        assert_eq!(
+            parse("play_route", json!({"points": good})).unwrap(),
+            ToolCall::Settings(SettingsCall::PlayRoute {
+                route: vec![GeoLocation::new(1.0, 2.0), GeoLocation::new(3.0, 4.0)],
+                speed: DEFAULT_SPEED
+            })
+        );
+        assert_eq!(
+            parse(
+                "play_route",
+                json!({"points": [{"latitude": 1, "longitude": 2}]})
+            )
+            .unwrap_err(),
+            "play_route: \"points\" must be an array of 2 to 500 points like {\"latitude\": 37.33, \"longitude\": -122.01}."
+        );
+        assert_eq!(
+            parse(
+                "play_route",
+                json!({"points": [{"latitude": 1, "longitude": 2}, {"latitude": 95, "longitude": 4}]})
+            )
+            .unwrap_err(),
+            "play_route: point 2: \"latitude\" must be a number from -90 to 90."
+        );
+        assert_eq!(
+            parse("play_route", json!({"points": good, "speed": 0})).unwrap_err(),
+            "play_route: \"speed\" must be a number of metres per second from 0.1 to 1000."
+        );
+        let many: Vec<Value> = (0..501)
+            .map(|i| json!({"latitude": 0, "longitude": i as f64 / 10.0}))
+            .collect();
+        assert!(parse("play_route", json!({"points": many})).is_err());
+    }
+
+    #[test]
+    fn routes_have_a_length() {
+        // One degree of latitude is about 111 km.
+        let route = [GeoLocation::new(0.0, 0.0), GeoLocation::new(1.0, 0.0)];
+        let metres = route_length(&route);
+        assert!((metres - 111_195.0).abs() < 200.0, "{metres}");
+        assert_eq!(distance_text(850.4), "850 m");
+        assert_eq!(distance_text(1234.0), "1.2 km");
+        assert_eq!(travel_time(Duration::from_millis(400)), "1 s");
+        assert_eq!(travel_time(Duration::from_secs(45)), "45 s");
+        assert_eq!(travel_time(Duration::from_secs(120)), "2 min");
+        assert_eq!(travel_time(Duration::from_secs(1111)), "18 min 31 s");
+        assert_eq!(travel_time(Duration::from_secs(7500)), "2 h 5 min");
+    }
+}

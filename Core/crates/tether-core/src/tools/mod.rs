@@ -9,6 +9,7 @@ pub mod locks;
 pub mod lookin;
 pub mod network;
 pub mod session;
+pub mod settings;
 
 use std::fmt;
 use std::path::PathBuf;
