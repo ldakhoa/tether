@@ -1,0 +1,385 @@
+//! The MCP server over a real Unix socket: handshake, tools, cancellation on disconnect,
+//! lifecycle, status and the state file.
+
+mod common;
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use common::*;
+use serde_json::{Value, json};
+use tether_core::host::{ActivityOutcome, ApprovalDecision, ServerStatus};
+use tether_core::server::socket::scratch_socket_path;
+use tether_core::server::{AgentServer, SocketError};
+use tether_core::statefile::{HostState, ServerSwitch, host_state, read_state};
+use tether_core::testing::FakeBackend;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+
+struct Client {
+    lines: tokio::io::Lines<BufReader<OwnedReadHalf>>,
+    write: OwnedWriteHalf,
+    next_id: i64,
+}
+
+impl Client {
+    async fn connect(path: &std::path::Path) -> Self {
+        let stream = UnixStream::connect(path).await.unwrap();
+        let (read, write) = stream.into_split();
+        Self {
+            lines: BufReader::new(read).lines(),
+            write,
+            next_id: 1,
+        }
+    }
+
+    async fn send(&mut self, message: Value) {
+        self.write
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    /// Sends a request and returns its response, skipping notifications.
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.send_request(method, params).await;
+        self.response(id).await
+    }
+
+    async fn send_request(&mut self, method: &str, params: Value) -> i64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+            .await;
+        id
+    }
+
+    async fn response(&mut self, id: i64) -> Value {
+        loop {
+            let line = tokio::time::timeout(Duration::from_secs(10), self.lines.next_line())
+                .await
+                .expect("a response in time")
+                .unwrap()
+                .expect("the connection stays open");
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if message["id"] == json!(id) {
+                return message;
+            }
+        }
+    }
+
+    async fn handshake(path: &std::path::Path) -> (Self, Value) {
+        let mut client = Self::connect(path).await;
+        let response = client
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test-agent", "title": "Test Agent", "version": "9.9"}
+                }),
+            )
+            .await;
+        client
+            .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .await;
+        (client, response)
+    }
+
+    async fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        self.request("tools/call", json!({"name": tool, "arguments": arguments}))
+            .await
+    }
+}
+
+fn text_of(response: &Value) -> String {
+    response["result"]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+struct Setup {
+    server: AgentServer,
+    approvals: Arc<ScriptedApprovals>,
+    feed: Arc<Feed>,
+    path: std::path::PathBuf,
+}
+
+fn setup(script: Vec<Option<ApprovalDecision>>) -> Setup {
+    let approvals = ScriptedApprovals::new(script);
+    let feed = Arc::new(Feed::default());
+    let (host, _home) = host(
+        approvals.clone(),
+        feed.clone(),
+        Arc::new(FakeBackend::new()),
+    );
+    let path = scratch_socket_path("srv");
+    let server = AgentServer::new(host, path.clone(), "1.2.3");
+    Setup {
+        server,
+        approvals,
+        feed,
+        path,
+    }
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        if let Some(folder) = self.path.parent() {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn handshake_tools_and_calls() {
+    let s = setup(vec![]);
+    s.server.start().await.unwrap();
+    let (mut client, init) = Client::handshake(&s.path).await;
+    assert_eq!(init["result"]["serverInfo"]["name"], "tether");
+    assert_eq!(init["result"]["serverInfo"]["version"], "1.2.3");
+    assert!(init["result"]["capabilities"]["tools"].is_object());
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("request_user")
+    );
+
+    let tools = client.request("tools/list", json!({})).await;
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 36);
+    let tap = tools.iter().find(|t| t["name"] == "tap").unwrap();
+    assert_eq!(tap["inputSchema"]["type"], "object");
+    assert_eq!(tap["annotations"]["readOnlyHint"], false);
+
+    let tapped = client.call("tap", json!({"label": "Sign In"})).await;
+    assert_eq!(text_of(&tapped), "Tapped \"Sign In\" at (201, 295).");
+    assert_ne!(tapped["result"]["isError"], true);
+
+    let shot = client.call("screenshot", json!({})).await;
+    let content = shot["result"]["content"].as_array().unwrap();
+    assert_eq!(content[0]["type"], "image");
+    assert_eq!(content[0]["mimeType"], "image/png");
+    assert!(
+        content[0]["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("iVBORw0KGgo")
+    );
+
+    let failed = client.call("tap", json!({"label": "Nowhere"})).await;
+    assert_eq!(failed["result"]["isError"], true);
+
+    let invalid = client.call("tap", json!({})).await;
+    assert_eq!(invalid["error"]["code"], -32602);
+    let unknown = client.call("warp", json!({})).await;
+    assert_eq!(unknown["error"]["message"], "Unknown tool \"warp\".");
+
+    // The agent's name comes from the handshake.
+    let feed = s.feed.finished();
+    assert_eq!(feed[0].client.name, "Test Agent");
+    assert_eq!(feed[0].client.version.as_deref(), Some("9.9"));
+    s.server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pending_approval_is_withdrawn_when_the_agent_disconnects() {
+    let s = setup(vec![None]);
+    s.server.start().await.unwrap();
+    let (mut client, _) = Client::handshake(&s.path).await;
+    client
+        .send_request(
+            "tools/call",
+            json!({"name": "open_url", "arguments": {"url": "https://example.com"}}),
+        )
+        .await;
+    eventually(|| !s.approvals.asked.lock().unwrap().is_empty()).await;
+    let started = std::time::Instant::now();
+    drop(client);
+    eventually(|| s.approvals.withdrawn.load(Ordering::SeqCst) == 1).await;
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "took {:?}",
+        started.elapsed()
+    );
+    eventually(|| {
+        s.feed
+            .finished()
+            .last()
+            .is_some_and(|a| a.outcome == ActivityOutcome::Failed("Cancelled".into()))
+    })
+    .await;
+    eventually(|| s.server.status() == ServerStatus::Running { client_count: 0 }).await;
+    s.server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_notification_withdraws_a_pending_approval() {
+    let s = setup(vec![None]);
+    s.server.start().await.unwrap();
+    let (mut client, _) = Client::handshake(&s.path).await;
+    let id = client
+        .send_request(
+            "tools/call",
+            json!({"name": "open_url", "arguments": {"url": "maps://"}}),
+        )
+        .await;
+    eventually(|| !s.approvals.asked.lock().unwrap().is_empty()).await;
+    client
+        .send(json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id, "reason": "test"}}))
+        .await;
+    eventually(|| s.approvals.withdrawn.load(Ordering::SeqCst) == 1).await;
+    // The connection is still good.
+    let listed = client.call("list_devices", json!({})).await;
+    assert!(text_of(&listed).starts_with("id | name"));
+    s.server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn approvals_and_handoff_over_the_wire() {
+    let s = setup(vec![
+        Some(ApprovalDecision::Deny),
+        Some(ApprovalDecision::AllowOnce),
+    ]);
+    s.server.start().await.unwrap();
+    let (mut client, _) = Client::handshake(&s.path).await;
+    let denied = client
+        .call("open_url", json!({"url": "https://example.com"}))
+        .await;
+    assert_eq!(denied["result"]["isError"], true);
+    assert_eq!(
+        text_of(&denied),
+        "The user declined to open https://example.com."
+    );
+    let allowed = client
+        .call("open_url", json!({"url": "https://example.com"}))
+        .await;
+    assert_eq!(text_of(&allowed), "Opened https://example.com.");
+    assert_eq!(
+        s.approvals.asked.lock().unwrap()[0].client.name,
+        "Test Agent"
+    );
+    let handed = client
+        .call(
+            "request_user",
+            json!({"message": "Sign in with your Apple Account"}),
+        )
+        .await;
+    assert!(text_of(&handed).starts_with("The user says it is done."));
+    s.server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_agents_work_at_once() {
+    let s = setup(vec![]);
+    s.server.start().await.unwrap();
+    let (mut first, _) = Client::handshake(&s.path).await;
+    let (mut second, _) = Client::handshake(&s.path).await;
+    eventually(|| s.server.status() == ServerStatus::Running { client_count: 2 }).await;
+    let (a, b) = tokio::join!(
+        first.call("list_apps", json!({})),
+        second.call("describe_ui", json!({}))
+    );
+    assert!(text_of(&a).contains("Notes Demo"));
+    assert!(text_of(&b).contains("Sign In"));
+    drop(first);
+    eventually(|| s.server.status() == ServerStatus::Running { client_count: 1 }).await;
+    s.server.stop().await;
+    // Stopping closes the remaining connection.
+    let closed = tokio::time::timeout(Duration::from_secs(3), second.lines.next_line())
+        .await
+        .unwrap();
+    assert!(matches!(closed, Ok(None) | Err(_)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_start_restart_and_the_state_file() {
+    let s = setup(vec![]);
+    // Created: the app is up, the server off.
+    assert_eq!(read_state(&s.path).unwrap().server, ServerSwitch::Off);
+    assert_eq!(host_state(&s.path), HostState::ServerOff);
+
+    s.server.start().await.unwrap();
+    s.server.start().await.unwrap(); // already running: nothing happens
+    assert_eq!(read_state(&s.path).unwrap().server, ServerSwitch::On);
+    assert_eq!(read_state(&s.path).unwrap().pid, std::process::id() as i32);
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&s.path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // A second server on the same socket refuses to steal it, and leaves the state alone.
+    let other = setup(vec![]);
+    let (host2, _) = host(
+        other.approvals.clone(),
+        other.feed.clone(),
+        Arc::new(FakeBackend::new()),
+    );
+    let rival = AgentServer::new(host2, s.path.clone(), "0");
+    let _ = tether_core::statefile::write_state(
+        &s.path,
+        &tether_core::statefile::ServerState::current(ServerSwitch::On),
+    );
+    assert!(matches!(
+        rival.start().await,
+        Err(SocketError::AlreadyRunning(_))
+    ));
+    assert!(matches!(rival.status(), ServerStatus::Failed(_)));
+    assert_eq!(read_state(&s.path).unwrap().server, ServerSwitch::On);
+
+    s.server.stop().await;
+    assert!(!s.path.exists());
+    assert_eq!(read_state(&s.path).unwrap().server, ServerSwitch::Off);
+    assert!(UnixStream::connect(&s.path).await.is_err());
+
+    // Restart.
+    s.server.start().await.unwrap();
+    let (mut client, _) = Client::handshake(&s.path).await;
+    assert!(text_of(&client.call("list_devices", json!({})).await).starts_with("id | name"));
+    s.server.stop().await;
+    s.server.start().await.unwrap();
+    let (mut client, _) = Client::handshake(&s.path).await;
+    assert!(text_of(&client.call("list_devices", json!({})).await).starts_with("id | name"));
+    s.server.stop().await;
+
+    let statuses = s.feed.statuses.lock().unwrap().clone();
+    assert_eq!(
+        statuses.first(),
+        Some(&ServerStatus::Running { client_count: 0 })
+    );
+    assert_eq!(statuses.last(), Some(&ServerStatus::Stopped));
+    assert_eq!(
+        statuses
+            .iter()
+            .filter(|s| **s == ServerStatus::Stopped)
+            .count(),
+        3
+    );
+    assert!(statuses.contains(&ServerStatus::Running { client_count: 1 }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_that_is_too_long_fails_to_start() {
+    let approvals = ScriptedApprovals::new(vec![]);
+    let feed = Arc::new(Feed::default());
+    let (host, _) = host(approvals, feed.clone(), Arc::new(FakeBackend::new()));
+    let path = std::path::PathBuf::from(format!("/tmp/{}/mcp.sock", "y".repeat(120)));
+    let server = AgentServer::new(host, path.clone(), "1");
+    assert!(matches!(
+        server.start().await,
+        Err(SocketError::PathTooLong { .. })
+    ));
+    assert!(!path.parent().unwrap().exists());
+    assert!(matches!(
+        feed.statuses.lock().unwrap().last(),
+        Some(ServerStatus::Failed(_))
+    ));
+}
