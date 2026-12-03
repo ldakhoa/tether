@@ -1,0 +1,167 @@
+import Foundation
+
+/// Stable identifier of a device within its backend, e.g. a simulator UDID.
+public struct DeviceID: RawRepresentable, Hashable, Sendable, Codable, CustomStringConvertible, ExpressibleByStringLiteral {
+    public let rawValue: String
+
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public init(_ rawValue: String) { self.rawValue = rawValue }
+    public init(stringLiteral value: String) { self.rawValue = value }
+
+    public var description: String { rawValue }
+}
+
+public enum DeviceKind: String, Sendable, Codable, CaseIterable {
+    case simulator
+    case emulator
+    case physical
+}
+
+public enum DevicePlatform: String, Sendable, Codable, CaseIterable {
+    case iOS
+    case iPadOS
+    case watchOS
+    case tvOS
+    case visionOS
+    case android
+}
+
+public enum DeviceState: String, Sendable, Codable, CaseIterable {
+    case shutdown
+    case booting
+    /// Running and usable. For a physical device: connected, trusted and unlocked enough to talk to.
+    case booted
+    case shuttingDown
+    /// Known but not usable right now. `DeviceDescriptor.unavailabilityReason` says why.
+    case unavailable
+}
+
+/// How a physical device reaches this Mac.
+public enum DeviceConnection: String, Sendable, Codable, CaseIterable {
+    case usb
+    case wifi
+}
+
+public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
+    public let id: DeviceID
+    public var name: String
+    public var kind: DeviceKind
+    public var platform: DevicePlatform
+    /// Version string as the platform reports it, e.g. "26.3".
+    public var osVersion: String
+    /// Marketing model name, e.g. "iPhone 17 Pro".
+    public var modelName: String
+    /// Hardware model identifier, e.g. "iPhone18,1", when known.
+    public var modelIdentifier: String?
+    public var state: DeviceState
+    /// `DeviceBackend.id` of the backend that owns this device.
+    public var backendID: String
+    /// Short, user-facing reason when `state == .unavailable`, e.g. "Developer Mode is off".
+    public var unavailabilityReason: String?
+    /// Nil for simulators and emulators, and when the backend does not know.
+    public var connection: DeviceConnection?
+    /// True while the device runs without its optional background services (`BootOptions.slim`).
+    public var isSlim: Bool
+
+    public init(
+        id: DeviceID,
+        name: String,
+        kind: DeviceKind,
+        platform: DevicePlatform,
+        osVersion: String,
+        modelName: String,
+        modelIdentifier: String? = nil,
+        state: DeviceState,
+        backendID: String,
+        unavailabilityReason: String? = nil,
+        connection: DeviceConnection? = nil,
+        isSlim: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.platform = platform
+        self.osVersion = osVersion
+        self.modelName = modelName
+        self.modelIdentifier = modelIdentifier
+        self.state = state
+        self.backendID = backendID
+        self.unavailabilityReason = unavailabilityReason
+        self.connection = connection
+        self.isSlim = isSlim
+    }
+
+    public var isBooted: Bool { state == .booted }
+}
+
+public struct AppInfo: Identifiable, Hashable, Sendable, Codable {
+    public var bundleID: String
+    public var name: String
+    public var version: String?
+    /// True for apps that ship with the OS.
+    public var isSystemApp: Bool
+    /// Process identifier when the app is known to be running.
+    public var processID: Int32?
+    /// True for an app installed for development (from Xcode or Build & Run). Only these let
+    /// their data container be downloaded and replaced.
+    public var isDeveloperApp: Bool
+    /// True when the app can be removed from the device.
+    public var isRemovable: Bool
+
+    public var id: String { bundleID }
+
+    /// - Parameter isRemovable: Nil means "every app that does not ship with the OS".
+    public init(
+        bundleID: String,
+        name: String,
+        version: String? = nil,
+        isSystemApp: Bool = false,
+        processID: Int32? = nil,
+        isDeveloperApp: Bool = false,
+        isRemovable: Bool? = nil
+    ) {
+        self.bundleID = bundleID
+        self.name = name
+        self.version = version
+        self.isSystemApp = isSystemApp
+        self.processID = processID
+        self.isDeveloperApp = isDeveloperApp
+        self.isRemovable = isRemovable ?? !isSystemApp
+    }
+}
+
+public enum DeviceError: Error, Sendable, Equatable, LocalizedError {
+    case deviceNotFound(String)
+    case ambiguousDevice(String, matches: [String])
+    case noDeviceSelected(booted: [String])
+    case notBooted(String)
+    /// The backend or device cannot do this. The associated value names the operation.
+    case unsupported(String)
+    /// The backend cannot run at all, e.g. Xcode is not installed.
+    case backendUnavailable(String)
+    case timedOut(String)
+    case operationFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .deviceNotFound(let query):
+            "No device matches \"\(query)\"."
+        case .ambiguousDevice(let query, let matches):
+            "\"\(query)\" matches more than one device: \(matches.joined(separator: ", ")). Use the device id."
+        case .noDeviceSelected(let booted):
+            booted.isEmpty
+                ? "No device is booted. Boot one first."
+                : "More than one device is booted (\(booted.joined(separator: ", "))). Say which one."
+        case .notBooted(let name):
+            "\(name) is not booted."
+        case .unsupported(let operation):
+            "This device does not support \(operation)."
+        case .backendUnavailable(let reason):
+            reason
+        case .timedOut(let operation):
+            "Timed out waiting for \(operation)."
+        case .operationFailed(let message):
+            message
+        }
+    }
+}

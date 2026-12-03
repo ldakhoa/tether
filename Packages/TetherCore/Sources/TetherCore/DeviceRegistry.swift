@@ -1,0 +1,195 @@
+import Foundation
+
+/// The one place the app and the MCP server go for devices. It merges every backend's device
+/// list and hands out one shared `DeviceSession` per booted device.
+public actor DeviceRegistry {
+    private let backends: [any DeviceBackend]
+    private var snapshots: [String: [DeviceDescriptor]] = [:]
+    private var sessions: [DeviceID: Task<any DeviceSession, any Error>] = [:]
+    private var observers: [Task<Void, Never>] = []
+    private let updates = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true, initial: [])
+
+    public init(backends: [any DeviceBackend]) {
+        self.backends = backends
+    }
+
+    deinit {
+        for observer in observers { observer.cancel() }
+    }
+
+    /// Starts following every backend's device changes. Safe to call more than once.
+    public func start() {
+        guard observers.isEmpty else { return }
+        for backend in backends {
+            let backendID = backend.id
+            observers.append(
+                Task { [weak self] in
+                    for await devices in backend.deviceChanges() {
+                        await self?.apply(devices, from: backendID)
+                    }
+                }
+            )
+        }
+    }
+
+    /// Devices from the most recent snapshots, ordered by backend then name.
+    public func devices() -> [DeviceDescriptor] {
+        backends.flatMap { snapshots[$0.id] ?? [] }
+    }
+
+    /// Asks every backend for its devices now. A backend that fails contributes its last
+    /// known list.
+    @discardableResult
+    public func refresh() async -> [DeviceDescriptor] {
+        for backend in backends {
+            if let devices = try? await backend.devices() {
+                apply(devices, from: backend.id)
+            }
+        }
+        return devices()
+    }
+
+    /// Yields the merged device list now, then again whenever it changes.
+    public nonisolated func deviceUpdates() -> AsyncStream<[DeviceDescriptor]> {
+        updates.stream()
+    }
+
+    public func availability() async -> [(backend: String, availability: BackendAvailability)] {
+        var result: [(backend: String, availability: BackendAvailability)] = []
+        for backend in backends {
+            result.append((backend.displayName, await backend.availability()))
+        }
+        return result
+    }
+
+    /// Finds one device from what a person or an agent typed.
+    ///
+    /// - `nil` or empty: the only booted device.
+    /// - Otherwise: a device id (case-insensitive), or a device name. When several devices
+    ///   share a name, the single booted one wins.
+    public func resolve(_ query: String?) async throws -> DeviceDescriptor {
+        var all = devices()
+        if all.isEmpty { all = await refresh() }
+
+        guard let query = query?.trimmingCharacters(in: .whitespaces), !query.isEmpty else {
+            let booted = all.filter(\.isBooted)
+            guard booted.count == 1 else {
+                throw DeviceError.noDeviceSelected(booted: booted.map(\.name))
+            }
+            return booted[0]
+        }
+
+        if let byID = all.first(where: { $0.id.rawValue.caseInsensitiveCompare(query) == .orderedSame }) {
+            return byID
+        }
+        let byName = all.filter { $0.name.caseInsensitiveCompare(query) == .orderedSame }
+        if byName.count == 1 { return byName[0] }
+        let bootedByName = byName.filter(\.isBooted)
+        if bootedByName.count == 1 { return bootedByName[0] }
+        if byName.isEmpty { throw DeviceError.deviceNotFound(query) }
+        throw DeviceError.ambiguousDevice(query, matches: byName.map { "\($0.name) (\($0.osVersion)) \($0.id)" })
+    }
+
+    public func boot(_ id: DeviceID, options: BootOptions = BootOptions()) async throws {
+        try await backend(owning: id).boot(id, options: options)
+        await refresh()
+    }
+
+    public func shutdown(_ id: DeviceID) async throws {
+        await closeSession(for: id)
+        try await backend(owning: id).shutdown(id)
+        await refresh()
+    }
+
+    // MARK: Creating and removing devices
+
+    /// The catalog of every backend that can create devices. A backend whose catalog cannot be
+    /// read right now is left out.
+    public func catalogs() async -> [BackendCatalog] {
+        var result: [BackendCatalog] = []
+        for backend in backends where backend.supportsDeviceManagement {
+            if let catalog = try? await backend.catalog() {
+                result.append(BackendCatalog(backendID: backend.id, displayName: backend.displayName, catalog: catalog))
+            }
+        }
+        return result
+    }
+
+    @discardableResult
+    public func createDevice(
+        backendID: String,
+        name: String,
+        templateID: DeviceTemplate.ID,
+        runtimeID: OSRuntime.ID
+    ) async throws -> DeviceDescriptor {
+        guard let backend = backends.first(where: { $0.id == backendID }) else {
+            throw DeviceError.backendUnavailable("There is no device source named \(backendID).")
+        }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw DeviceError.operationFailed("A device needs a name.") }
+        let device = try await backend.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
+        await refresh()
+        return device
+    }
+
+    public func renameDevice(_ id: DeviceID, to name: String) async throws {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw DeviceError.operationFailed("A device needs a name.") }
+        try await backend(owning: id).renameDevice(id, to: name)
+        await refresh()
+    }
+
+    public func deleteDevice(_ id: DeviceID) async throws {
+        let backend = try await backend(owning: id)
+        await closeSession(for: id)
+        try await backend.deleteDevice(id)
+        await refresh()
+    }
+
+    /// The shared session for a booted device, opened on first use.
+    public func session(for id: DeviceID) async throws -> any DeviceSession {
+        if let existing = sessions[id] {
+            return try await existing.value
+        }
+        let backend = try await backend(owning: id)
+        let task = Task { try await backend.openSession(for: id) }
+        sessions[id] = task
+        do {
+            return try await task.value
+        } catch {
+            if sessions[id] == task { sessions[id] = nil }
+            throw error
+        }
+    }
+
+    public func closeSession(for id: DeviceID) async {
+        guard let task = sessions.removeValue(forKey: id) else { return }
+        if let session = try? await task.value {
+            await session.invalidate()
+        }
+    }
+
+    private func backend(owning id: DeviceID) async throws -> any DeviceBackend {
+        var device = devices().first { $0.id == id }
+        if device == nil {
+            device = await refresh().first { $0.id == id }
+        }
+        guard let device, let backend = backends.first(where: { $0.id == device.backendID }) else {
+            throw DeviceError.deviceNotFound(id.rawValue)
+        }
+        return backend
+    }
+
+    private func apply(_ devices: [DeviceDescriptor], from backendID: String) {
+        guard snapshots[backendID] != devices else { return }
+        snapshots[backendID] = devices
+
+        // A session is only valid while its device stays booted.
+        let known = Set(self.devices().map(\.id))
+        let booted = Set(self.devices().filter(\.isBooted).map(\.id))
+        for id in sessions.keys where known.contains(id) && !booted.contains(id) {
+            Task { await self.closeSession(for: id) }
+        }
+        updates.send(self.devices())
+    }
+}

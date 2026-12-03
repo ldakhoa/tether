@@ -1,0 +1,78 @@
+import Foundation
+
+public enum BackendAvailability: Hashable, Sendable {
+    case available
+    /// The backend cannot run. `reason` is user-facing; `recovery` says what to do about it.
+    case unavailable(reason: String, recovery: String?)
+}
+
+/// A source of devices of one kind: iOS simulators, physical Apple devices, Android…
+public protocol DeviceBackend: AnyObject, Sendable {
+    /// Stable identifier, e.g. "simulator". Appears in `DeviceDescriptor.backendID`.
+    var id: String { get }
+    var displayName: String { get }
+
+    func availability() async -> BackendAvailability
+
+    /// Current devices. Throws `DeviceError.backendUnavailable` when the backend cannot run.
+    func devices() async throws -> [DeviceDescriptor]
+
+    /// Yields the current device list immediately, then a full snapshot whenever a device is
+    /// added, removed or changes state.
+    func deviceChanges() -> AsyncStream<[DeviceDescriptor]>
+
+    /// Returns once the device is booted and ready for `openSession`.
+    func boot(_ id: DeviceID) async throws
+    /// Boots with options. A backend without any ignores them: the default calls `boot(_:)`.
+    func boot(_ id: DeviceID, options: BootOptions) async throws
+    func shutdown(_ id: DeviceID) async throws
+
+    /// Opens a connection to a booted device. Throws `DeviceError.notBooted` otherwise.
+    func openSession(for id: DeviceID) async throws -> any DeviceSession
+
+    // MARK: Creating and removing devices
+
+    /// True when this backend can create, rename and delete devices (simulators, emulators).
+    var supportsDeviceManagement: Bool { get }
+    /// The device kinds and OS versions `createDevice` accepts.
+    func catalog() async throws -> DeviceCatalog
+    /// Creates a device, shut down, and returns it.
+    func createDevice(name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID) async throws -> DeviceDescriptor
+    func renameDevice(_ id: DeviceID, to name: String) async throws
+    /// Deletes the device and its data, shutting it down first when it is running.
+    func deleteDevice(_ id: DeviceID) async throws
+}
+
+extension DeviceBackend {
+    public func availability() async -> BackendAvailability { .available }
+
+    public func boot(_ id: DeviceID) async throws {
+        throw DeviceError.unsupported("booting")
+    }
+
+    public func boot(_ id: DeviceID, options: BootOptions) async throws {
+        try await boot(id)
+    }
+
+    public func shutdown(_ id: DeviceID) async throws {
+        throw DeviceError.unsupported("shutting down")
+    }
+
+    public var supportsDeviceManagement: Bool { false }
+
+    public func catalog() async throws -> DeviceCatalog {
+        throw DeviceError.unsupported("creating devices")
+    }
+
+    public func createDevice(name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID) async throws -> DeviceDescriptor {
+        throw DeviceError.unsupported("creating devices")
+    }
+
+    public func renameDevice(_ id: DeviceID, to name: String) async throws {
+        throw DeviceError.unsupported("renaming devices")
+    }
+
+    public func deleteDevice(_ id: DeviceID) async throws {
+        throw DeviceError.unsupported("deleting devices")
+    }
+}
