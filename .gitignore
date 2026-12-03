@@ -1,0 +1,23 @@
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+Derived/
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+*.xcuserstate
+Tuist/.build/
+
+# Rust core and its generated Swift bridge (Scripts/build-core.sh)
+Core/target/
+Core/build/
+Packages/TetherAgent/Frameworks/
+Packages/TetherAgent/Sources/TetherCoreFFI/TetherCoreFFI.swift
+
+# Local reference screenshots and docs of other products; never commit
+.reference/
+
+# Rust remote-control protocol and its generated Swift bridge (Scripts/build-remote-core.sh)
+Packages/TetherRemote/Frameworks/
+Packages/TetherRemote/Sources/TetherRemoteFFI/TetherRemoteFFI.swift
