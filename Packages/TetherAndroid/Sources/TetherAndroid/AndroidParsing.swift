@@ -1,0 +1,351 @@
+import CoreGraphics
+import Foundation
+import TetherCore
+
+/// Parsers for what Android's tools print, kept free of I/O so they are tested from fixtures.
+public enum AndroidParsing {
+    // MARK: Files
+
+    /// `key=value` and `key = value` lines (AVD and SDK `.ini`/`.properties` files).
+    public static func properties(_ text: String) -> [String: String] {
+        var result: [String: String] = [:]
+        for line in text.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("#"), let equals = trimmed.firstIndex(of: "=") else { continue }
+            let key = trimmed[..<equals].trimmingCharacters(in: .whitespaces)
+            let value = trimmed[trimmed.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+            result[key] = value
+        }
+        return result
+    }
+
+    /// Lines of `getprop`: `[ro.build.version.release]: [10]`.
+    public static func systemProperties(_ text: String) -> [String: String] {
+        var result: [String: String] = [:]
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let match = line.firstMatch(of: /^\[([^\]]+)\]:\s*\[(.*)\]\s*$/) else { continue }
+            result[String(match.1)] = String(match.2)
+        }
+        return result
+    }
+
+    /// The Android release for an API level, for when the device is not running to ask.
+    public static func androidVersion(apiLevel: Int) -> String {
+        let releases: [Int: String] = [
+            21: "5.0", 22: "5.1", 23: "6.0", 24: "7.0", 25: "7.1", 26: "8.0", 27: "8.1", 28: "9", 29: "10", 30: "11",
+            31: "12", 32: "12L", 33: "13", 34: "14", 35: "15", 36: "16", 37: "17",
+        ]
+        return releases[apiLevel] ?? "API \(apiLevel)"
+    }
+
+    // MARK: Display
+
+    /// `wm size`: "Physical size: 1080x2340", maybe followed by "Override size: …". The
+    /// override wins, as it is what the screen shows.
+    public static func screenSize(_ text: String) -> CGSize? {
+        var physical: CGSize?
+        var override: CGSize?
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let match = line.firstMatch(of: /(Physical|Override) size:\s*(\d+)x(\d+)/),
+                let width = Double(match.2), let height = Double(match.3)
+            else { continue }
+            let size = CGSize(width: width, height: height)
+            if match.1 == "Physical" { physical = size } else { override = size }
+        }
+        return override ?? physical
+    }
+
+    /// `wm density`: "Physical density: 440", maybe "Override density: …".
+    public static func density(_ text: String) -> Int? {
+        var physical: Int?
+        var override: Int?
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let match = line.firstMatch(of: /(Physical|Override) density:\s*(\d+)/), let value = Int(match.2) else { continue }
+            if match.1 == "Physical" { physical = value } else { override = value }
+        }
+        return override ?? physical
+    }
+
+    /// Display points per pixel: Android's density-independent pixel is 1/160 inch, so a
+    /// 440 dpi screen has 2.75 pixels per point.
+    public static func scale(density: Int) -> Double {
+        density > 0 ? Double(density) / 160 : 1
+    }
+
+    /// Android's `Surface.ROTATION_*` (0–3) as the core's orientation. ROTATION_90 is the
+    /// device turned a quarter turn counter-clockwise (its top edge to the left).
+    public static func orientation(rotation: Int) -> DeviceOrientation {
+        switch ((rotation % 4) + 4) % 4 {
+        case 1: .landscapeLeft
+        case 2: .portraitUpsideDown
+        case 3: .landscapeRight
+        default: .portrait
+        }
+    }
+
+    public static func rotation(for orientation: DeviceOrientation) -> Int {
+        switch orientation {
+        case .portrait: 0
+        case .landscapeLeft: 1
+        case .portraitUpsideDown: 2
+        case .landscapeRight: 3
+        }
+    }
+
+    /// The display rotation from `dumpsys window displays` ("mCurrentRotation=ROTATION_90"), or
+    /// from older releases' "mRotation=1". (`dumpsys input` is no use: it lists a
+    /// "SurfaceOrientation" per input device and the first ones stay 0 when the screen turns.)
+    public static func displayRotation(_ text: String) -> Int? {
+        if let match = text.firstMatch(of: /mCurrentRotation=ROTATION_(\d+)/) { return Int(match.1).map { $0 / 90 } }
+        if let match = text.firstMatch(of: /mRotation=(\d)/) { return Int(match.1) }
+        return nil
+    }
+
+    // MARK: Apps
+
+    /// `pm list packages -f --show-versioncode -U`: "package:/data/app/…/base.apk=com.example versionCode:3 uid:10123".
+    /// The path tells system apps (under /system, /product, /vendor, /apex) from installed ones.
+    public static func packages(_ text: String) -> [AppInfo] {
+        var apps: [AppInfo] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard line.hasPrefix("package:") else { continue }
+            var rest = line.dropFirst("package:".count)
+            var version: String?
+            if let range = rest.range(of: " versionCode:") {
+                version = rest[range.upperBound...].split(separator: " ").first.map(String.init)
+                rest = rest[..<range.lowerBound]
+            }
+            if let range = rest.range(of: " uid:") { rest = rest[..<range.lowerBound] }
+            var path: Substring?
+            var package = rest
+            if let equals = rest.lastIndex(of: "=") {
+                path = rest[..<equals]
+                package = rest[rest.index(after: equals)...]
+            }
+            let isSystem = path.map { !$0.hasPrefix("/data/") } ?? false
+            apps.append(
+                AppInfo(
+                    bundleID: String(package), name: String(package), version: version, isSystemApp: isSystem,
+                    isDeveloperApp: !isSystem))
+        }
+        return apps.sorted { $0.bundleID < $1.bundleID }
+    }
+
+    /// The package of the resumed activity in `dumpsys activity activities`
+    /// ("mResumedActivity: ActivityRecord{… u0 com.example/.Main t12}") or `dumpsys window`
+    /// ("mCurrentFocus=Window{… u0 com.example/com.example.Main}").
+    public static func foregroundPackage(_ text: String) -> String? {
+        let patterns: [Regex<(Substring, Substring)>] = [
+            /mResumedActivity:.*?\s([A-Za-z0-9_.]+)\/[^\s}]+/,
+            /ResumedActivity:.*?\s([A-Za-z0-9_.]+)\/[^\s}]+/,
+            /mCurrentFocus=Window\{.*?\s([A-Za-z0-9_.]+)\/[^\s}]+/,
+            /mFocusedApp=.*?\s([A-Za-z0-9_.]+)\/[^\s}]+/,
+        ]
+        for pattern in patterns {
+            if let match = text.firstMatch(of: pattern) { return String(match.1) }
+        }
+        return nil
+    }
+
+    /// `cmd package resolve-activity --brief <package>`: the last line is "com.example/.MainActivity".
+    public static func launchableActivity(_ text: String) -> String? {
+        text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .last { $0.contains("/") && !$0.contains(" ") }
+    }
+
+    /// The package name in `aapt`-less form from an install of an `.apk`: `pm install` prints
+    /// "Success" or "Failure [INSTALL_FAILED_…]".
+    public static func installFailure(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasSuffix("Success") || trimmed == "Success" { return nil }
+        if let match = trimmed.firstMatch(of: /Failure \[([^\]]+)\]/) { return String(match.1) }
+        return trimmed.isEmpty ? "the installer printed nothing" : trimmed
+    }
+
+    // MARK: Logs
+
+    /// One line of `logcat -v threadtime -v epoch` ("1733300000.123  1234  5678 I Tag: text") or
+    /// plain `-v threadtime` ("12-04 10:15:00.123  1234  5678 I Tag: text", this year assumed).
+    public static func logEntry(_ line: Substring, now: Date = Date(), calendar: Calendar = .current) -> LogEntry? {
+        let epoch = /^\s*(\d+)\.(\d+)\s+(\d+)\s+(\d+)\s+([VDIWEFS])\s+(.*?)\s*:\s?(.*)$/
+        let threadtime = /^(\d\d)-(\d\d)\s+(\d\d):(\d\d):(\d\d)\.(\d+)\s+(\d+)\s+(\d+)\s+([VDIWEFS])\s+(.*?)\s*:\s?(.*)$/
+        if let match = line.firstMatch(of: epoch), let seconds = Double("\(match.1).\(match.2)") {
+            return LogEntry(
+                date: Date(timeIntervalSince1970: seconds), level: logLevel(match.5), process: String(match.6),
+                processID: Int32(match.3), category: String(match.6), message: String(match.7))
+        }
+        if let match = line.firstMatch(of: threadtime) {
+            var components = calendar.dateComponents([.year], from: now)
+            components.month = Int(match.1)
+            components.day = Int(match.2)
+            components.hour = Int(match.3)
+            components.minute = Int(match.4)
+            components.second = Int(match.5)
+            components.nanosecond = (Int(match.6.prefix(3)) ?? 0) * 1_000_000
+            var date = calendar.date(from: components) ?? now
+            // A December line read in January belongs to last year.
+            if date > now.addingTimeInterval(86_400), let earlier = calendar.date(byAdding: .year, value: -1, to: date) { date = earlier }
+            return LogEntry(
+                date: date, level: logLevel(match.9), process: String(match.10), processID: Int32(match.7),
+                category: String(match.10), message: String(match.11))
+        }
+        return nil
+    }
+
+    static func logLevel(_ letter: Substring) -> LogLevel {
+        switch letter {
+        case "V", "D": .debug
+        case "I": .info
+        case "W": .notice
+        case "E": .error
+        case "F", "S": .fault
+        default: .notice
+        }
+    }
+
+    /// The logcat priority letter for the lowest level a filter wants.
+    public static func logcatPriority(_ level: LogLevel) -> String {
+        switch level {
+        case .debug: "V"
+        case .info: "I"
+        case .notice: "W"
+        case .error: "E"
+        case .fault: "F"
+        }
+    }
+
+    // MARK: Crash reports
+
+    /// Entries of `dumpsys dropbox` that are crashes or hangs:
+    /// "2026-12-04 10:15:00 data_app_crash (text, 1234 bytes)".
+    public static func dropboxEntries(_ text: String) -> [(date: Date, tag: String)] {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        var result: [(Date, String)] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let match = line.firstMatch(of: /^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\s+(\S+)\s+\(/),
+                let date = formatter.date(from: String(match.1))
+            else { continue }
+            result.append((date, String(match.2)))
+        }
+        return result
+    }
+
+    static func reportKind(dropboxTag tag: String) -> DiagnosticReport.Kind? {
+        if tag.hasSuffix("_crash") || tag.hasSuffix("_native_crash") || tag == "SYSTEM_TOMBSTONE" { return .crash }
+        if tag.hasSuffix("_anr") { return .hang }
+        return nil
+    }
+
+    /// "Process: com.example" from a dropbox crash entry.
+    static func crashProcess(_ text: String) -> String? {
+        text.firstMatch(of: /Process:\s*(\S+)/).map { String($0.1) }
+            ?? text.firstMatch(of: /Cmd line:\s*(\S+)/).map { String($0.1) }
+    }
+
+    // MARK: Settings
+
+    /// `cmd uimode night`: "Night mode: yes" / "no" / "auto".
+    public static func nightMode(_ text: String) -> Appearance? {
+        guard let match = text.firstMatch(of: /Night mode:\s*(\w+)/) else { return nil }
+        return match.1 == "yes" ? .dark : .light
+    }
+
+    /// The Android font scales closest to each of the core's text sizes (Settings offers
+    /// 0.85, 1, 1.15 and 1.3; larger values work and some devices offer them).
+    public static func fontScale(for size: ContentSize) -> Double {
+        switch size {
+        case .extraSmall: 0.8
+        case .small: 0.85
+        case .medium: 0.9
+        case .large: 1.0
+        case .extraLarge: 1.15
+        case .extraExtraLarge: 1.3
+        case .extraExtraExtraLarge: 1.5
+        case .accessibilityMedium: 1.7
+        case .accessibilityLarge: 1.85
+        case .accessibilityExtraLarge: 2.0
+        case .accessibilityExtraExtraLarge: 2.25
+        case .accessibilityExtraExtraExtraLarge: 2.5
+        }
+    }
+
+    /// The text size whose font scale is nearest `scale`.
+    public static func contentSize(fontScale scale: Double) -> ContentSize {
+        ContentSize.allCases.min { abs(fontScale(for: $0) - scale) < abs(fontScale(for: $1) - scale) } ?? .large
+    }
+
+    // MARK: Input
+
+    /// The emulator's gRPC key names (W3C `KeyboardEvent.key` values it maps to Android keys),
+    /// for the buttons that have one.
+    public static func grpcKeyName(for key: AndroidKey) -> String? {
+        switch key {
+        case .home: "GoHome"
+        case .back: "GoBack"
+        case .appSwitch: "AppSwitch"
+        case .power: "Power"
+        case .volumeUp: "AudioVolumeUp"
+        case .volumeDown: "AudioVolumeDown"
+        case .assist, .menu: nil
+        }
+    }
+
+    /// Escapes text for `input text`, which splits on spaces and runs through the shell.
+    public static func inputTextArgument(_ text: String) -> String {
+        var escaped = ""
+        for character in text {
+            switch character {
+            case " ": escaped += "%s"
+            case "\\", "\"", "'", "`", "$", "&", "|", ";", "<", ">", "(", ")", "*", "?", "!", "#", "~", "[", "]", "{", "}":
+                escaped += "\\\(character)"
+            default: escaped.append(character)
+            }
+        }
+        return escaped
+    }
+
+    /// Quotes one argument for the device's `sh`.
+    public static func shellQuoted(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+
+/// Android's system keys, including the ones `HardwareButton` has no case for.
+public enum AndroidKey: String, Sendable, CaseIterable {
+    case home
+    case back
+    case appSwitch
+    case power
+    case volumeUp
+    case volumeDown
+    case assist
+    case menu
+
+    /// `KeyEvent.KEYCODE_*`.
+    public var keyCode: Int {
+        switch self {
+        case .home: 3
+        case .back: 4
+        case .appSwitch: 187
+        case .power: 26
+        case .volumeUp: 24
+        case .volumeDown: 25
+        case .assist: 219
+        case .menu: 82
+        }
+    }
+
+    public init(_ button: HardwareButton) {
+        switch button {
+        case .home: self = .home
+        case .lock: self = .power
+        case .volumeUp: self = .volumeUp
+        case .volumeDown: self = .volumeDown
+        case .siri: self = .assist
+        case .appSwitcher: self = .appSwitch
+        }
+    }
+}
