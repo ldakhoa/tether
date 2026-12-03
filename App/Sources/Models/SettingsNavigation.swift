@@ -1,0 +1,197 @@
+import Foundation
+
+/// One setting as Settings lists it: the title its control shows and the line under it. The
+/// panes draw their controls from these, and search matches them, so the two cannot drift.
+struct SettingsItem: Hashable, Sendable {
+    let title: String
+    let detail: String
+
+    init(_ title: String, _ detail: String = "") {
+        self.title = title
+        self.detail = detail
+    }
+}
+
+extension SettingsItem {
+    // General
+    static let showDeviceFrame = SettingsItem("Show Device Frame", "Draws the device around its screen. Its buttons can be clicked.")
+    static let showTouches = SettingsItem("Show Touches", "Shows a dot where your clicks and gestures touch the screen.")
+    static let keyboardShortcuts = SettingsItem(
+        "Shortcuts Sent to the Device",
+        "While the keyboard is captured, typing goes to the device. Hold Escape to release it."
+    )
+    static let showInMenuBar = SettingsItem(
+        "Show Tether in the Menu Bar",
+        "Server status, remote control and your devices in a menu. Tether keeps running when you close its windows."
+    )
+
+    // Appearance
+    static let appearance = SettingsItem("Appearance", "Match the system, or always light or dark.")
+    static let theme = SettingsItem("Theme", "Colors for every window. Import and export themes as JSON files.")
+
+    // Simulators
+    static let slimSimulators = SettingsItem(
+        "Slim Simulators",
+        "Starts simulators without optional background services, so they start faster and use less memory."
+    )
+    static let stopSimulatorsOnQuit = SettingsItem(
+        "Shut Down Simulators When Tether Quits",
+        "Shuts down every running simulator, including ones Tether didn’t start."
+    )
+
+    // Capture
+    static let screenshotFolder = SettingsItem("Save Screenshots To", "The folder screenshots are saved in.")
+    static let copyScreenshots = SettingsItem("Copy Screenshots to Clipboard", "Saving a screenshot also puts it on the clipboard.")
+    static let recordingFormat = SettingsItem("Recording Format", "MPEG-4 or QuickTime movie.")
+    static let recordingFolder = SettingsItem("Save Recordings To", "The folder screen recordings are saved in.")
+
+    // Agents
+    static let mcpServer = SettingsItem("Enable MCP Server", "Lets coding agents see and control your devices through Tether.")
+    static let lookinTools = SettingsItem(
+        "Let Agents Inspect an App’s Views (Lookin)",
+        "Agents can read the view hierarchy of apps that include LookinServer. Takes effect the next time Tether starts."
+    )
+    static let serverStatus = SettingsItem("Status", "Whether the server is running, its socket and the helper agents launch.")
+    static let connectAgent = SettingsItem("Connect an Agent", "Setup for Claude Code, Codex and other MCP clients.")
+
+    // Remote
+    static let remoteControl = SettingsItem(
+        "Allow Remote Control",
+        "Lets paired iPhones and iPads on this network see and control your devices."
+    )
+    static let pairDevice = SettingsItem("Pair a Device", "Shows a code and a QR code to enter on the iPhone or iPad.")
+    static let pairedDevices = SettingsItem("Paired Devices", "The iPhones and iPads allowed to connect. Revoke one to remove it.")
+}
+
+/// The panes of the Settings window, in sidebar order.
+enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case general
+    case appearance
+    case simulators
+    case capture
+    case agents
+    case remote
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: "General"
+        case .appearance: "Appearance"
+        case .simulators: "Simulators"
+        case .capture: "Capture"
+        case .agents: "Agents"
+        case .remote: "Remote"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .general: "gearshape"
+        case .appearance: "paintpalette"
+        case .simulators: "iphone.gen3"
+        case .capture: "camera"
+        case .agents: "point.3.connected.trianglepath.dotted"
+        case .remote: "ipad.and.iphone"
+        }
+    }
+
+    /// The settings the pane holds, for search.
+    var items: [SettingsItem] {
+        switch self {
+        case .general: [.showDeviceFrame, .showTouches, .keyboardShortcuts, .showInMenuBar]
+        case .appearance: [.appearance, .theme]
+        case .simulators: [.slimSimulators, .stopSimulatorsOnQuit]
+        case .capture: [.screenshotFolder, .copyScreenshots, .recordingFormat, .recordingFolder]
+        case .agents: [.mcpServer, .lookinTools, .serverStatus, .connectAgent]
+        case .remote: [.remoteControl, .pairDevice, .pairedDevices]
+        }
+    }
+
+    /// A pane from an identifier, including the tab names Settings used before it had a sidebar
+    /// (`mcp`), so old `-DemoSettingsTab` values and saved selections still land somewhere.
+    init?(identifier: String) {
+        let key = identifier.trimmingCharacters(in: .whitespaces).lowercased()
+        if let pane = SettingsPane(rawValue: key) {
+            self = pane
+            return
+        }
+        switch key {
+        case "mcp", "agent", "server": self = .agents
+        case "keyboard", "mirror": self = .general
+        case "simulator": self = .simulators
+        case "theme", "themes": self = .appearance
+        case "remote-control", "pairing": self = .remote
+        default: return nil
+        }
+    }
+
+    /// Whether the pane's name or one of its settings (title or description) matches the query.
+    /// Every word of the query must appear, ignoring case and diacritics; the words of a setting
+    /// must all come from that one setting. An empty query matches every pane.
+    func matches(_ query: String) -> Bool {
+        let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return true }
+        func containsAll(_ text: String) -> Bool {
+            words.allSatisfy { text.localizedStandardContains($0) }
+        }
+        if containsAll(title) { return true }
+        return items.contains { containsAll("\($0.title) \($0.detail)") }
+    }
+}
+
+/// What the Settings sidebar shows and which pane is open: the search text narrows the list, and
+/// the selection is never left on a pane the list hides while something else matches.
+struct SettingsNavigation: Equatable, Sendable {
+    private(set) var query = ""
+    private(set) var selection: SettingsPane
+
+    init(selection: SettingsPane = .general) {
+        self.selection = selection
+    }
+
+    /// The panes the sidebar lists for the current query.
+    var visiblePanes: [SettingsPane] {
+        SettingsPane.allCases.filter { $0.matches(query) }
+    }
+
+    var hasResults: Bool { !visiblePanes.isEmpty }
+
+    /// Changes the search. When the open pane no longer matches, the first match opens instead;
+    /// with no match at all the open pane stays, so the window never goes blank.
+    mutating func search(_ text: String) {
+        query = text
+        let visible = visiblePanes
+        if !visible.contains(selection), let first = visible.first {
+            selection = first
+        }
+    }
+
+    /// Opens a pane. Ignores a pane the search hides.
+    mutating func select(_ pane: SettingsPane) {
+        guard visiblePanes.contains(pane) else { return }
+        selection = pane
+    }
+}
+
+/// Remembers the last pane Settings showed. The demo and the test host pass no store and so
+/// remember nothing.
+struct SettingsPaneMemory {
+    static let key = "SettingsSelectedPane"
+
+    let store: UserDefaults?
+
+    init(store: UserDefaults? = LaunchOptions.current.usesDemo ? nil : .standard) {
+        self.store = store
+    }
+
+    /// The pane to open: the launch argument's, else the remembered one, else General.
+    func initialPane(launchArgument: String? = nil) -> SettingsPane {
+        if let launchArgument, let pane = SettingsPane(identifier: launchArgument) { return pane }
+        return store?.string(forKey: Self.key).flatMap(SettingsPane.init(identifier:)) ?? .general
+    }
+
+    func remember(_ pane: SettingsPane) {
+        store?.set(pane.rawValue, forKey: Self.key)
+    }
+}
