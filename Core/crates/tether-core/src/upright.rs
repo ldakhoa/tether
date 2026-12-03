@@ -1,0 +1,232 @@
+//! A session seen the way the person holding the device sees it.
+//!
+//! Sessions work in the display's native (portrait) space. Agents should not have to know how
+//! the device is turned, so the tool layer wraps a turned session in [`UprightSession`]:
+//! screenshots come back upright, UI frames are in the upright picture's coordinates, and every
+//! point an agent sends is mapped back to native before it reaches the device. The mapping
+//! itself is [`DeviceOrientation`]'s, so it lives in one place.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+
+use crate::device::DeviceSession;
+use crate::model::*;
+use crate::orientation::DeviceOrientation;
+
+pub struct UprightSession {
+    inner: Arc<dyn DeviceSession>,
+    orientation: DeviceOrientation,
+    /// The display in native points.
+    native: Size,
+}
+
+impl UprightSession {
+    /// `session` itself when it is held upright, otherwise a wrapper that maps coordinates.
+    /// The display size comes from the display info, or the UI tree for a device without one.
+    pub async fn wrap(session: Arc<dyn DeviceSession>) -> Arc<dyn DeviceSession> {
+        let orientation = session.orientation();
+        if orientation == DeviceOrientation::Portrait {
+            return session;
+        }
+        let native = match session.display_info() {
+            Some(info) => info.point_size(),
+            None => match session.ui_tree().await {
+                Ok(tree) => tree.frame.size(),
+                // Without a size there is nothing to map against; native is the best we have.
+                Err(_) => return session,
+            },
+        };
+        Arc::new(Self {
+            inner: session,
+            orientation,
+            native,
+        })
+    }
+
+    fn native_point(&self, upright: Point) -> Point {
+        self.orientation.native_point(upright, self.native)
+    }
+
+    fn upright_tree(&self, element: UiElement) -> UiElement {
+        let frame = self.orientation.upright_rect(element.frame, self.native);
+        let children = element
+            .children
+            .into_iter()
+            .map(|child| self.upright_tree(child))
+            .collect();
+        UiElement {
+            frame,
+            children,
+            ..element
+        }
+    }
+}
+
+#[async_trait]
+impl DeviceSession for UprightSession {
+    fn device(&self) -> DeviceDescriptor {
+        self.inner.device()
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn display_info(&self) -> Option<DisplayInfo> {
+        self.inner.display_info().map(|info| {
+            if self.orientation.is_landscape() {
+                DisplayInfo {
+                    pixel_width: info.pixel_height,
+                    pixel_height: info.pixel_width,
+                    scale: info.scale,
+                }
+            } else {
+                info
+            }
+        })
+    }
+
+    /// Already upright.
+    fn orientation(&self) -> DeviceOrientation {
+        DeviceOrientation::Portrait
+    }
+
+    async fn screenshot(&self, request: ScreenshotRequest) -> DeviceResult<EncodedScreenshot> {
+        let turns = (request.quarter_turns + self.orientation.quarter_turns_to_upright()) % 4;
+        self.inner
+            .screenshot(ScreenshotRequest {
+                quarter_turns: turns,
+                ..request
+            })
+            .await
+    }
+
+    async fn send_touch(&self, phase: TouchPhase, at: Point) -> DeviceResult<()> {
+        self.inner.send_touch(phase, self.native_point(at)).await
+    }
+
+    async fn send_touches(&self, touches: &[TouchPoint]) -> DeviceResult<()> {
+        let mapped: Vec<TouchPoint> = touches
+            .iter()
+            .map(|t| TouchPoint {
+                location: self.native_point(t.location),
+                ..*t
+            })
+            .collect();
+        self.inner.send_touches(&mapped).await
+    }
+
+    async fn tap(&self, at: Point) -> DeviceResult<()> {
+        self.inner.tap(self.native_point(at)).await
+    }
+
+    async fn long_press(&self, at: Point, duration: Duration) -> DeviceResult<()> {
+        self.inner.long_press(self.native_point(at), duration).await
+    }
+
+    async fn swipe(&self, from: Point, to: Point, duration: Duration) -> DeviceResult<()> {
+        self.inner
+            .swipe(self.native_point(from), self.native_point(to), duration)
+            .await
+    }
+
+    async fn stroke(&self, path: &[Point], duration: Duration) -> DeviceResult<()> {
+        let mapped: Vec<Point> = path.iter().map(|p| self.native_point(*p)).collect();
+        self.inner.stroke(&mapped, duration).await
+    }
+
+    async fn double_tap(&self, at: Point) -> DeviceResult<()> {
+        self.inner.double_tap(self.native_point(at)).await
+    }
+
+    async fn pinch(&self, center: Point, scale: f64, duration: Duration) -> DeviceResult<()> {
+        self.inner
+            .pinch(self.native_point(center), scale, duration)
+            .await
+    }
+
+    async fn drag(&self, path: &[Point], hold: Duration, duration: Duration) -> DeviceResult<()> {
+        let mapped: Vec<Point> = path.iter().map(|p| self.native_point(*p)).collect();
+        self.inner.drag(&mapped, hold, duration).await
+    }
+
+    async fn send_key(&self, key: HidKey, phase: KeyPhase) -> DeviceResult<()> {
+        self.inner.send_key(key, phase).await
+    }
+
+    async fn press(&self, keystroke: Keystroke) -> DeviceResult<()> {
+        self.inner.press(keystroke).await
+    }
+
+    async fn type_text(&self, text: &str) -> DeviceResult<()> {
+        self.inner.type_text(text).await
+    }
+
+    async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
+        self.inner.press_button(button).await
+    }
+
+    async fn perform(&self, action: SystemAction) -> DeviceResult<()> {
+        self.inner.perform(action).await
+    }
+
+    async fn ui_tree(&self) -> DeviceResult<UiElement> {
+        Ok(self.upright_tree(self.inner.ui_tree().await?))
+    }
+
+    async fn installed_apps(&self) -> DeviceResult<Vec<AppInfo>> {
+        self.inner.installed_apps().await
+    }
+
+    async fn foreground_app(&self) -> DeviceResult<Option<AppInfo>> {
+        self.inner.foreground_app().await
+    }
+
+    async fn launch_app(
+        &self,
+        bundle_id: &str,
+        options: &AppLaunchOptions,
+    ) -> DeviceResult<Option<i32>> {
+        self.inner.launch_app(bundle_id, options).await
+    }
+
+    async fn terminate_app(&self, bundle_id: &str) -> DeviceResult<()> {
+        self.inner.terminate_app(bundle_id).await
+    }
+
+    async fn install_app(&self, path: &Path) -> DeviceResult<()> {
+        self.inner.install_app(path).await
+    }
+
+    async fn uninstall_app(&self, bundle_id: &str) -> DeviceResult<()> {
+        self.inner.uninstall_app(bundle_id).await
+    }
+
+    async fn open_url(&self, url: &str) -> DeviceResult<()> {
+        self.inner.open_url(url).await
+    }
+
+    async fn download_app_data(&self, bundle_id: &str, directory: &Path) -> DeviceResult<PathBuf> {
+        self.inner.download_app_data(bundle_id, directory).await
+    }
+
+    async fn diagnostic_reports(&self) -> DeviceResult<Vec<DiagnosticReport>> {
+        self.inner.diagnostic_reports().await
+    }
+
+    async fn read_diagnostic_report(&self, id: &str) -> DeviceResult<Vec<u8>> {
+        self.inner.read_diagnostic_report(id).await
+    }
+
+    async fn recent_logs(
+        &self,
+        filter: &LogFilter,
+        interval: Duration,
+        limit: u32,
+    ) -> DeviceResult<Vec<LogEntry>> {
+        self.inner.recent_logs(filter, interval, limit).await
+    }
+}

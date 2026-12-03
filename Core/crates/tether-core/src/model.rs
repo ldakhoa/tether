@@ -1,0 +1,732 @@
+//! The device model, mirroring `TetherCore`'s Swift types.
+//!
+//! Coordinates are display points with the origin at the top-left of the screen in its native
+//! orientation, the same space the Swift `DeviceSession` uses.
+
+use std::fmt;
+use std::time::SystemTime;
+
+// MARK: Devices
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeviceKind {
+    Simulator,
+    Emulator,
+    Physical,
+}
+
+impl DeviceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Simulator => "simulator",
+            Self::Emulator => "emulator",
+            Self::Physical => "physical",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DevicePlatform {
+    Ios,
+    IpadOs,
+    WatchOs,
+    TvOs,
+    VisionOs,
+    Android,
+}
+
+impl DevicePlatform {
+    /// The spelling Apple and the Swift model use, e.g. "iOS".
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ios => "iOS",
+            Self::IpadOs => "iPadOS",
+            Self::WatchOs => "watchOS",
+            Self::TvOs => "tvOS",
+            Self::VisionOs => "visionOS",
+            Self::Android => "android",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeviceState {
+    Shutdown,
+    Booting,
+    /// Running and usable. For a physical device: connected, trusted and unlocked enough to talk to.
+    Booted,
+    ShuttingDown,
+    /// Known but not usable right now. `DeviceDescriptor::unavailability_reason` says why.
+    Unavailable,
+}
+
+impl DeviceState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shutdown => "shutdown",
+            Self::Booting => "booting",
+            Self::Booted => "booted",
+            Self::ShuttingDown => "shuttingDown",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DeviceDescriptor {
+    /// Stable identifier within its backend, e.g. a simulator UDID.
+    pub id: String,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub platform: DevicePlatform,
+    /// Version string as the platform reports it, e.g. "26.3".
+    pub os_version: String,
+    /// Marketing model name, e.g. "iPhone 17 Pro".
+    pub model_name: String,
+    pub model_identifier: Option<String>,
+    pub state: DeviceState,
+    /// Id of the backend that owns this device.
+    pub backend_id: String,
+    /// Short, user-facing reason when `state` is `Unavailable`.
+    pub unavailability_reason: Option<String>,
+}
+
+impl DeviceDescriptor {
+    pub fn is_booted(&self) -> bool {
+        self.state == DeviceState::Booted
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AppInfo {
+    pub bundle_id: String,
+    pub name: String,
+    pub version: Option<String>,
+    /// True for apps that ship with the OS.
+    pub is_system_app: bool,
+    /// Process identifier when the app is known to be running.
+    pub process_id: Option<i32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppLaunchOptions {
+    pub arguments: Vec<String>,
+    pub environment: Vec<(String, String)>,
+    /// Quit a running instance first so the app starts fresh.
+    pub terminate_running: bool,
+}
+
+/// What can go wrong talking to a device. The messages match the Swift `DeviceError`'s.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DeviceError {
+    #[error("No device matches \"{0}\".")]
+    DeviceNotFound(String),
+    #[error("\"{query}\" matches more than one device: {}. Use the device id.", matches.join(", "))]
+    AmbiguousDevice { query: String, matches: Vec<String> },
+    #[error("{}", no_device_message(booted))]
+    NoDeviceSelected { booted: Vec<String> },
+    #[error("{0} is not booted.")]
+    NotBooted(String),
+    /// The backend or device cannot do this. The value names the operation.
+    #[error("This device does not support {0}.")]
+    Unsupported(String),
+    /// The backend cannot run at all, e.g. Xcode is not installed.
+    #[error("{0}")]
+    BackendUnavailable(String),
+    #[error("Timed out waiting for {0}.")]
+    TimedOut(String),
+    #[error("{0}")]
+    OperationFailed(String),
+    /// The host gave up on the operation (its task was cancelled).
+    #[error("Cancelled.")]
+    Cancelled,
+}
+
+fn no_device_message(booted: &[String]) -> String {
+    if booted.is_empty() {
+        "No device is booted. Boot one first.".to_owned()
+    } else {
+        format!(
+            "More than one device is booted ({}). Say which one.",
+            booted.join(", ")
+        )
+    }
+}
+
+pub type DeviceResult<T> = Result<T, DeviceError>;
+
+/// What a session can do. Mirrors the Swift `DeviceCapabilities` option set bit for bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Capabilities(pub u32);
+
+impl Capabilities {
+    pub const DISPLAY: Self = Self(1 << 0);
+    pub const TOUCH: Self = Self(1 << 1);
+    pub const KEYBOARD: Self = Self(1 << 2);
+    pub const HARDWARE_BUTTONS: Self = Self(1 << 3);
+    pub const UI_TREE: Self = Self(1 << 4);
+    pub const APPS: Self = Self(1 << 5);
+    pub const OPEN_URL: Self = Self(1 << 6);
+    /// Two or more fingers at once, which pinch needs.
+    pub const MULTI_TOUCH: Self = Self(1 << 7);
+    pub const SYSTEM_ACTIONS: Self = Self(1 << 8);
+    pub const APP_DATA: Self = Self(1 << 9);
+    pub const DIAGNOSTIC_REPORTS: Self = Self(1 << 10);
+    pub const LOGS: Self = Self(1 << 11);
+    pub const ROTATION: Self = Self(1 << 12);
+    pub const SETTINGS: Self = Self(1 << 13);
+    pub const LOCATION: Self = Self(1 << 14);
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl std::ops::BitOr for Capabilities {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self {
+        self.union(rhs)
+    }
+}
+
+// MARK: Geometry
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Point {
+    pub const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Size {
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Size {
+    pub const fn new(width: f64, height: f64) -> Self {
+        Self { width, height }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Rect {
+    pub const fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    pub fn size(&self) -> Size {
+        Size::new(self.width, self.height)
+    }
+
+    pub fn center(&self) -> Point {
+        Point::new(self.x + self.width / 2.0, self.y + self.height / 2.0)
+    }
+
+    /// Same rule as `CGRect.contains(_:)`: the minimum edges are inside, the maximum ones are not.
+    pub fn contains(&self, point: Point) -> bool {
+        let (min_x, max_x) = ordered(self.x, self.x + self.width);
+        let (min_y, max_y) = ordered(self.y, self.y + self.height);
+        point.x >= min_x && point.x < max_x && point.y >= min_y && point.y < max_y
+    }
+}
+
+fn ordered(a: f64, b: f64) -> (f64, f64) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+/// Geometry of a device display: framebuffer pixels and pixels per point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DisplayInfo {
+    pub pixel_width: f64,
+    pub pixel_height: f64,
+    pub scale: f64,
+}
+
+impl DisplayInfo {
+    pub fn point_size(&self) -> Size {
+        Size::new(
+            self.pixel_width / self.scale,
+            self.pixel_height / self.scale,
+        )
+    }
+}
+
+// MARK: Input
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TouchPhase {
+    Began,
+    Moved,
+    Ended,
+    Cancelled,
+}
+
+/// One finger in a multi-touch update. `finger` is 0 for the first finger, 1 for the second.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TouchPoint {
+    pub finger: u8,
+    pub phase: TouchPhase,
+    pub location: Point,
+}
+
+impl TouchPoint {
+    pub const fn new(finger: u8, phase: TouchPhase, location: Point) -> Self {
+        Self {
+            finger,
+            phase,
+            location,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyPhase {
+    Down,
+    Up,
+}
+
+/// A key on a USB HID keyboard (usage page 0x07). The value is the usage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct HidKey(pub u16);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct KeyModifiers(pub u8);
+
+impl KeyModifiers {
+    pub const NONE: Self = Self(0);
+    pub const SHIFT: Self = Self(1 << 0);
+    pub const CONTROL: Self = Self(1 << 1);
+    pub const OPTION: Self = Self(1 << 2);
+    pub const COMMAND: Self = Self(1 << 3);
+
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub fn insert(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    /// The modifier keys to hold, in the same stable press order as Swift.
+    pub fn keys(self) -> Vec<HidKey> {
+        let mut keys = Vec::new();
+        if self.contains(Self::CONTROL) {
+            keys.push(HidKey::LEFT_CONTROL);
+        }
+        if self.contains(Self::OPTION) {
+            keys.push(HidKey::LEFT_OPTION);
+        }
+        if self.contains(Self::SHIFT) {
+            keys.push(HidKey::LEFT_SHIFT);
+        }
+        if self.contains(Self::COMMAND) {
+            keys.push(HidKey::LEFT_COMMAND);
+        }
+        keys
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Keystroke {
+    pub key: HidKey,
+    pub modifiers: KeyModifiers,
+}
+
+impl Keystroke {
+    pub const fn new(key: HidKey, modifiers: KeyModifiers) -> Self {
+        Self { key, modifiers }
+    }
+
+    pub const fn plain(key: HidKey) -> Self {
+        Self {
+            key,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HardwareButton {
+    Home,
+    /// The side or top button that locks the device.
+    Lock,
+    VolumeUp,
+    VolumeDown,
+    Siri,
+    AppSwitcher,
+}
+
+impl HardwareButton {
+    /// The Swift raw value, used in "This device does not support the … button."
+    pub fn raw_name(self) -> &'static str {
+        match self {
+            Self::Home => "home",
+            Self::Lock => "lock",
+            Self::VolumeUp => "volumeUp",
+            Self::VolumeDown => "volumeDown",
+            Self::Siri => "siri",
+            Self::AppSwitcher => "appSwitcher",
+        }
+    }
+}
+
+/// Something the system does that is not a hardware button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SystemAction {
+    ControlCenter,
+    NotificationCenter,
+    Spotlight,
+    Shake,
+    /// Flips the ring/silent setting.
+    ToggleMute,
+}
+
+impl SystemAction {
+    pub const ALL: [Self; 5] = [
+        Self::ControlCenter,
+        Self::NotificationCenter,
+        Self::Spotlight,
+        Self::Shake,
+        Self::ToggleMute,
+    ];
+
+    /// The name agents use, e.g. "control_center".
+    pub fn tool_name(self) -> &'static str {
+        match self {
+            Self::ControlCenter => "control_center",
+            Self::NotificationCenter => "notification_center",
+            Self::Spotlight => "spotlight",
+            Self::Shake => "shake",
+            Self::ToggleMute => "toggle_mute",
+        }
+    }
+
+    /// The Swift raw value, e.g. "controlCenter".
+    pub fn raw_name(self) -> &'static str {
+        match self {
+            Self::ControlCenter => "controlCenter",
+            Self::NotificationCenter => "notificationCenter",
+            Self::Spotlight => "spotlight",
+            Self::Shake => "shake",
+            Self::ToggleMute => "toggleMute",
+        }
+    }
+
+    /// For people: "Control Center".
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::ControlCenter => "Control Center",
+            Self::NotificationCenter => "Notification Center",
+            Self::Spotlight => "Spotlight",
+            Self::Shake => "a shake",
+            Self::ToggleMute => "the ring/silent switch",
+        }
+    }
+}
+
+// MARK: UI tree
+
+/// One node of a device's accessibility tree.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct UiElement {
+    /// Platform role without a vendor prefix, e.g. "Button", "StaticText", "Application".
+    pub role: String,
+    pub label: Option<String>,
+    pub value: Option<String>,
+    /// Developer-assigned accessibility identifier.
+    pub identifier: Option<String>,
+    pub hint: Option<String>,
+    /// Frame in display points, origin top-left.
+    pub frame: Rect,
+    pub is_enabled: bool,
+    /// Extra platform traits worth showing an agent, e.g. "selected", "header".
+    pub traits: Vec<String>,
+    pub children: Vec<UiElement>,
+}
+
+impl UiElement {
+    pub fn new(role: impl Into<String>, frame: Rect) -> Self {
+        Self {
+            role: role.into(),
+            frame,
+            is_enabled: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.value = Some(value.into());
+        self
+    }
+
+    pub fn identifier(mut self, identifier: impl Into<String>) -> Self {
+        self.identifier = Some(identifier.into());
+        self
+    }
+
+    pub fn disabled(mut self) -> Self {
+        self.is_enabled = false;
+        self
+    }
+
+    pub fn traits(mut self, traits: &[&str]) -> Self {
+        self.traits = traits.iter().map(|t| (*t).to_owned()).collect();
+        self
+    }
+
+    pub fn children(mut self, children: Vec<UiElement>) -> Self {
+        self.children = children;
+        self
+    }
+
+    pub fn center(&self) -> Point {
+        self.frame.center()
+    }
+
+    /// This element followed by all descendants, depth first.
+    pub fn flattened(&self) -> Vec<&UiElement> {
+        let mut result = Vec::new();
+        let mut stack = vec![self];
+        while let Some(element) = stack.pop() {
+            result.push(element);
+            stack.extend(element.children.iter().rev());
+        }
+        result
+    }
+}
+
+// MARK: Screenshots
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ImageFormat {
+    Png,
+    /// `quality` runs from 0 (smallest) to 1 (best).
+    Jpeg {
+        quality: f64,
+    },
+}
+
+impl ImageFormat {
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg { .. } => "image/jpeg",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImageResolution {
+    /// Every framebuffer pixel.
+    Native,
+    /// One image pixel per display point.
+    Points,
+}
+
+/// What `DeviceSession::screenshot` should produce.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenshotRequest {
+    pub format: ImageFormat,
+    pub resolution: ImageResolution,
+    /// Clockwise quarter turns (0–3) to apply to the native picture before encoding, so the
+    /// image comes back upright. The tool layer computes it from the session's orientation.
+    pub quarter_turns: u8,
+}
+
+impl ScreenshotRequest {
+    pub const fn new(format: ImageFormat, resolution: ImageResolution) -> Self {
+        Self {
+            format,
+            resolution,
+            quarter_turns: 0,
+        }
+    }
+}
+
+/// A screenshot already encoded by the host (on Apple platforms with ImageIO).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EncodedScreenshot {
+    pub data: Vec<u8>,
+    pub format: ImageFormat,
+    /// Size of the encoded image.
+    pub image_width: u32,
+    pub image_height: u32,
+    /// The screen in points as the image shows it (after any turn), and pixels per point at
+    /// native resolution.
+    pub point_size: Size,
+    pub scale: f64,
+}
+
+impl EncodedScreenshot {
+    pub fn native_pixel_size(&self) -> (u32, u32) {
+        (
+            (self.point_size.width * self.scale).round() as u32,
+            (self.point_size.height * self.scale).round() as u32,
+        )
+    }
+}
+
+// MARK: Diagnostics
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReportKind {
+    Crash,
+    /// The app stopped responding.
+    Hang,
+    /// Anything else the system wrote: resource limits, jetsam, analytics.
+    Diagnostic,
+}
+
+impl ReportKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Crash => "crash",
+            Self::Hang => "hang",
+            Self::Diagnostic => "diagnostic",
+        }
+    }
+}
+
+/// A crash report or other diagnostic file a device produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticReport {
+    pub id: String,
+    pub kind: ReportKind,
+    pub name: String,
+    pub process_name: String,
+    pub bundle_id: Option<String>,
+    pub date: SystemTime,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum LogLevel {
+    Debug,
+    Info,
+    /// The system's default level.
+    Notice,
+    Error,
+    Fault,
+}
+
+impl LogLevel {
+    pub const ALL: [Self; 5] = [
+        Self::Debug,
+        Self::Info,
+        Self::Notice,
+        Self::Error,
+        Self::Fault,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Notice => "notice",
+            Self::Error => "error",
+            Self::Fault => "fault",
+        }
+    }
+}
+
+/// One line of a device's system log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogEntry {
+    pub date: SystemTime,
+    pub level: LogLevel,
+    pub process: String,
+    pub process_id: Option<i32>,
+    pub subsystem: Option<String>,
+    pub category: Option<String>,
+    pub message: String,
+}
+
+/// Which log lines to deliver. Empty fields match everything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogFilter {
+    pub process: Option<String>,
+    pub subsystem: Option<String>,
+    /// Case-insensitive text the message must contain.
+    pub message_contains: Option<String>,
+    pub minimum_level: LogLevel,
+}
+
+impl Default for LogFilter {
+    fn default() -> Self {
+        Self {
+            process: None,
+            subsystem: None,
+            message_contains: None,
+            minimum_level: LogLevel::Notice,
+        }
+    }
+}
+
+impl LogFilter {
+    pub fn matches(&self, entry: &LogEntry) -> bool {
+        if entry.level < self.minimum_level {
+            return false;
+        }
+        if let Some(process) = &self.process
+            && &entry.process != process
+        {
+            return false;
+        }
+        if let Some(subsystem) = &self.subsystem
+            && entry.subsystem.as_ref() != Some(subsystem)
+        {
+            return false;
+        }
+        if let Some(text) = &self.message_contains
+            && !text.is_empty()
+            && !entry.message.to_lowercase().contains(&text.to_lowercase())
+        {
+            return false;
+        }
+        true
+    }
+}
+
+// MARK: Recording
+
+/// A screen recording in progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recording {
+    pub device_id: String,
+    /// Where the movie is being written.
+    pub path: String,
+    pub started_at: SystemTime,
+}
+
+impl fmt::Display for DeviceDescriptor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.name, self.id)
+    }
+}
