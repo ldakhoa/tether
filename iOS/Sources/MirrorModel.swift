@@ -19,6 +19,8 @@ final class MirrorModel {
     private(set) var info: StreamInfo?
     private(set) var orientation: RemoteOrientation = .portrait
     private(set) var stats: FrameStatsSnapshot?
+    /// The last few seconds in which frames arrived; read by the stats badge's accessibility value.
+    private(set) var activity = FrameStatsHistory()
     /// A short confirmation, such as "Saved to Photos".
     var notice: String?
     var keyboardShown = false
@@ -66,7 +68,10 @@ final class MirrorModel {
             tasks.append(Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
-                    self?.stats = stream.statistics()
+                    guard let self else { return }
+                    let snapshot = stream.statistics()
+                    stats = snapshot
+                    activity.record(snapshot)
                 }
             })
         } catch {

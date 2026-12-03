@@ -96,7 +96,7 @@ struct LiveMirror: View {
             }
             .overlay(alignment: .topTrailing) {
                 if showsStats, let stats = mirror.stats {
-                    StatsBadge(stats: stats).padding(8)
+                    StatsBadge(stats: stats, activity: mirror.activity.summary).padding(8)
                 }
             }
             .overlay(alignment: .top) {
@@ -128,6 +128,8 @@ struct LiveMirror: View {
 
 struct StatsBadge: View {
     let stats: FrameStatsSnapshot
+    /// The last active seconds, for automation: a still screen reads 0 fps in the label.
+    var activity: FrameStatsHistory.Summary?
 
     var body: some View {
         let latency = stats.latencyMedianMs.map { String(format: "%.0f ms", $0) } ?? "–"
@@ -138,6 +140,7 @@ struct StatsBadge: View {
             .padding(.vertical, 4)
             .glassEffect(in: Capsule())
             .accessibilityIdentifier("stats")
+            .accessibilityValue(activity?.text ?? "no frames yet")
     }
 }
 
