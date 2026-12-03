@@ -230,12 +230,12 @@ async fn the_tools_exist_only_with_a_network_host() {
         assert!(!plain.host.offers(tool), "{}", tool.name());
     }
     // The tools `tools/list` shows without any optional host are unchanged: the wire-level
-    // count (36) is asserted in tests/server.rs.
+    // count (41) is asserted in tests/server.rs.
     let listed: Vec<Tool> = Tool::ALL
         .into_iter()
         .filter(|t| plain.host.offers(*t))
         .collect();
-    assert_eq!(listed.len(), 36);
+    assert_eq!(listed.len(), 41);
     assert_eq!(
         failure(plain.call("network_status", json!({})).await),
         "Network capture is not available in this build of Tether."
@@ -390,7 +390,7 @@ async fn stop_keeps_what_was_recorded() {
     let text = s.h.text("network_stop", json!({})).await;
     assert_eq!(
         text,
-        "Stopped network capture on Fake iPhone. The 8 recorded requests are kept until network_clear. Apps that were already running keep the route they started with until they are relaunched."
+        "Stopped network capture on Fake iPhone. The 8 recorded requests are kept until network_clear. Apps launched during the capture keep working without it, and are captured again if it is started again."
     );
     assert!(s.network.calls().contains(&"stop FAKE-IPHONE".to_owned()));
     // Nothing was cleared.
