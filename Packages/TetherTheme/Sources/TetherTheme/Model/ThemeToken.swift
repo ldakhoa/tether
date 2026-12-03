@@ -85,8 +85,9 @@ public enum SystemColor: String, Hashable, Sendable {
     case tertiaryLabel
     case separator
     case grid
-    /// The app's `AccentColor` asset if it has one, otherwise the user's system accent.
-    case appAccent
+    /// The accent colour chosen in System Settings. When that is set to Multicolour, macOS gives
+    /// the app's own `AccentColor` here, as it does for every app that has one.
+    case controlAccent
     case white
     case unemphasizedSelection
     case secondaryFill

@@ -36,6 +36,16 @@ import Testing
         }
     }
 
+    /// The System theme has no accent of its own: it follows the colour chosen in System Settings.
+    @Test func theSystemThemeTakesItsAccentFromTheMac() {
+        for scheme in ThemeScheme.allCases {
+            let tokens = Theme.system.resolved(for: scheme).tokens
+            #expect(tokens[.accent] == .system(.controlAccent))
+            #expect(tokens[.accentText] == .system(.controlAccent))
+        }
+        #expect(SystemColor.controlAccent.nsColor == NSColor.controlAccentColor)
+    }
+
     @Test func roséPineHasAllThreeOfficialVariants() throws {
         let main = try #require(Theme.builtIn(id: "rose-pine"))
         let moon = try #require(Theme.builtIn(id: "rose-pine-moon"))

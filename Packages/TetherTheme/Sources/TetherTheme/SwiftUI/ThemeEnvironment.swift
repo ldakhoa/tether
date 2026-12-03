@@ -35,7 +35,7 @@ extension SystemColor {
         case .tertiaryLabel: .tertiaryLabelColor
         case .separator: .separatorColor
         case .grid: .gridColor
-        case .appAccent: NSColor(named: "AccentColor") ?? .controlAccentColor
+        case .controlAccent: .controlAccentColor
         case .white: .white
         case .unemphasizedSelection: .unemphasizedSelectedContentBackgroundColor
         case .secondaryFill: .secondarySystemFill
