@@ -1,0 +1,204 @@
+//! One MCP session over one accepted socket connection.
+
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use base64::Engine;
+use rmcp::ErrorData as McpError;
+use rmcp::RoleServer;
+use rmcp::ServerHandler;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    InitializeRequestParams, InitializeResult, ListToolsResult, PaginatedRequestParams,
+    ServerCapabilities, ServerConfig, ToolAnnotations,
+};
+use rmcp::service::RequestContext;
+use rmcp::transport::async_rw::AsyncRwTransport;
+use tokio::io::{AsyncRead, ReadBuf};
+use tokio::net::UnixStream;
+use tokio_util::sync::CancellationToken;
+
+use crate::device::with_cancellation;
+use crate::host::AgentClient;
+use crate::tools::catalog::{self, Tool};
+use crate::tools::{Content, ToolFailure, ToolHost, ToolOutput, ToolSession};
+
+/// Lines longer than this (a runaway client) close the connection.
+const MAX_LINE: usize = 32 * 1024 * 1024;
+
+/// How long a cancelled call may take to lift its fingers before its future is dropped.
+const CANCEL_GRACE: Duration = Duration::from_secs(1);
+
+pub const SERVER_NAME: &str = "tether";
+
+/// Cancels `token` when the peer closes its end, so that calls still running (an approval
+/// waiting for the user, say) stop at once instead of when rmcp's drain timer runs out.
+struct HangUpWatcher<R> {
+    inner: R,
+    token: CancellationToken,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for HangUpWatcher<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let wanted = buf.remaining() > 0;
+        let poll = Pin::new(&mut self.inner).poll_read(cx, buf);
+        match &poll {
+            Poll::Ready(Ok(())) if wanted && buf.filled().len() == before => self.token.cancel(),
+            Poll::Ready(Err(_)) => self.token.cancel(),
+            _ => {}
+        }
+        poll
+    }
+}
+
+struct Connection {
+    session: Arc<ToolSession>,
+    version: String,
+}
+
+pub fn mcp_tool(tool: Tool) -> rmcp::model::Tool {
+    let annotations = tool.annotations();
+    let mut hints = ToolAnnotations::with_title(annotations.title)
+        .read_only(annotations.read_only)
+        .open_world(annotations.open_world);
+    if let Some(destructive) = annotations.destructive {
+        hints = hints.destructive(destructive);
+    }
+    if let Some(idempotent) = annotations.idempotent {
+        hints = hints.idempotent(idempotent);
+    }
+    rmcp::model::Tool::new(
+        tool.name(),
+        tool.description(),
+        Arc::new(tool.input_schema()),
+    )
+    .with_title(tool.title())
+    .with_annotations(hints)
+}
+
+fn result(output: ToolOutput) -> CallToolResult {
+    let content: Vec<ContentBlock> = output
+        .content
+        .into_iter()
+        .map(|block| match block {
+            Content::Text(text) => ContentBlock::text(text),
+            Content::Image { data, mime_type } => ContentBlock::image(
+                base64::engine::general_purpose::STANDARD.encode(data),
+                mime_type,
+            ),
+        })
+        .collect();
+    if output.is_error {
+        CallToolResult::error(content)
+    } else {
+        CallToolResult::success(content)
+    }
+}
+
+impl ServerHandler for Connection {
+    fn get_info(&self) -> ServerConfig {
+        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(SERVER_NAME, self.version.clone()))
+            .with_instructions(catalog::instructions())
+    }
+
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, McpError> {
+        context.peer.set_peer_info(request.clone());
+        let info = &request.client_info;
+        let name = info
+            .title
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&info.name);
+        self.session.identify(
+            name,
+            Some(&info.version)
+                .filter(|v| !v.is_empty())
+                .map(String::as_str),
+        );
+        self.negotiate_initialize(&request)
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        Ok(ListToolsResult::with_all_items(
+            Tool::ALL
+                .iter()
+                .filter(|t| self.session.offers(**t))
+                .map(|t| mcp_tool(*t))
+                .collect(),
+        ))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let token = context.ct.clone();
+        let session = self.session.clone();
+        let name = request.name.to_string();
+        let arguments = request.arguments.unwrap_or_default();
+        let call = with_cancellation(token.clone(), async move {
+            session.call(&name, &arguments).await
+        });
+        tokio::pin!(call);
+        let outcome = tokio::select! {
+            outcome = &mut call => outcome,
+            // The call sees the token too; give it a moment to end cleanly, then drop it.
+            _ = token.cancelled() => tokio::time::timeout(CANCEL_GRACE, &mut call)
+                .await
+                .unwrap_or(Err(ToolFailure::Cancelled)),
+        };
+        match outcome {
+            Ok(output) => Ok(CallToolResponse::Complete(result(output))),
+            Err(ToolFailure::Invalid(message)) => Err(McpError::invalid_params(message, None)),
+            Err(failure @ (ToolFailure::Failed(_) | ToolFailure::Denied(_))) => {
+                Ok(CallToolResponse::Complete(CallToolResult::error(vec![
+                    ContentBlock::text(failure.to_string()),
+                ])))
+            }
+            // rmcp drops the response to a cancelled request; this only reaches a peer that hung up.
+            Err(ToolFailure::Cancelled) => Err(McpError::internal_error("Cancelled.", None)),
+        }
+    }
+}
+
+/// Serves MCP on `stream` until the peer hangs up or `parent` is cancelled.
+pub async fn serve(
+    host: Arc<ToolHost>,
+    stream: UnixStream,
+    version: String,
+    parent: CancellationToken,
+) {
+    let token = parent.child_token();
+    let (read, write) = stream.into_split();
+    let read = HangUpWatcher {
+        inner: read,
+        token: token.clone(),
+    };
+    let session = Arc::new(ToolSession::new(host, AgentClient::new("Unknown agent")));
+    let handler = Connection { session, version };
+    let transport = AsyncRwTransport::<RoleServer, _, _>::new_server(read, write)
+        .with_max_line_length(MAX_LINE);
+    if let Ok(running) =
+        rmcp::service::serve_server_with_ct(handler, transport, token.clone()).await
+    {
+        let _ = running.waiting().await;
+    }
+    token.cancel();
+}

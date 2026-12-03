@@ -1,0 +1,171 @@
+//! The MCP server agents connect to: a Unix socket where each connection is its own MCP
+//! session (newline-delimited JSON-RPC 2.0), so several agents can work at once.
+
+pub mod connection;
+pub mod socket;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+use crate::host::ServerStatus;
+use crate::statefile::{ServerState, ServerSwitch, write_state};
+use crate::tools::ToolHost;
+
+pub use connection::{SERVER_NAME, mcp_tool};
+pub use socket::{MAX_SOCKET_PATH, SocketError};
+
+/// How long `stop` waits for connections to wind down before dropping them.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
+struct Running {
+    shutdown: CancellationToken,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+pub struct AgentServer {
+    host: Arc<ToolHost>,
+    socket_path: PathBuf,
+    version: String,
+    status: Arc<Mutex<ServerStatus>>,
+    /// Serialises start and stop.
+    running: tokio::sync::Mutex<Option<Running>>,
+}
+
+fn set_status(host: &ToolHost, slot: &Mutex<ServerStatus>, status: ServerStatus) {
+    *slot.lock().unwrap_or_else(|p| p.into_inner()) = status.clone();
+    host.observer.status_changed(status);
+}
+
+impl AgentServer {
+    /// Records "off" in the state file so the helper knows the app is up with its server off.
+    pub fn new(host: ToolHost, socket_path: PathBuf, server_version: impl Into<String>) -> Self {
+        if socket::check_length(&socket_path).is_ok() {
+            let _ = write_state(&socket_path, &ServerState::current(ServerSwitch::Off));
+        }
+        Self {
+            host: Arc::new(host),
+            socket_path,
+            version: server_version.into(),
+            status: Arc::new(Mutex::new(ServerStatus::Stopped)),
+            running: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    pub fn host(&self) -> &Arc<ToolHost> {
+        &self.host
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+
+    pub fn status(&self) -> ServerStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Starts listening. Does nothing when already running. On failure the status becomes
+    /// `Failed` and the state file is left as it was.
+    pub async fn start(&self) -> Result<(), SocketError> {
+        let mut running = self.running.lock().await;
+        if running.is_some() {
+            return Ok(());
+        }
+        let listener = match socket::listen(&self.socket_path) {
+            Ok(listener) => listener,
+            Err(error) => {
+                set_status(
+                    &self.host,
+                    &self.status,
+                    ServerStatus::Failed(error.to_string()),
+                );
+                return Err(error);
+            }
+        };
+        let _ = write_state(&self.socket_path, &ServerState::current(ServerSwitch::On));
+        set_status(
+            &self.host,
+            &self.status,
+            ServerStatus::Running { client_count: 0 },
+        );
+
+        let shutdown = CancellationToken::new();
+        let accept = tokio::spawn(accept_loop(
+            listener,
+            self.host.clone(),
+            self.version.clone(),
+            self.status.clone(),
+            shutdown.clone(),
+        ));
+        *running = Some(Running { shutdown, accept });
+        Ok(())
+    }
+
+    /// Closes every connection (cancelling their calls) and removes the socket file.
+    pub async fn stop(&self) {
+        let mut running = self.running.lock().await;
+        let Some(Running { shutdown, accept }) = running.take() else {
+            return;
+        };
+        shutdown.cancel();
+        let _ = accept.await;
+        socket::remove(&self.socket_path);
+        // Say "off", unless someone removed the whole folder meanwhile: don't bring it back.
+        if self
+            .socket_path
+            .parent()
+            .is_some_and(|folder| folder.is_dir())
+        {
+            let _ = write_state(&self.socket_path, &ServerState::current(ServerSwitch::Off));
+        }
+        set_status(&self.host, &self.status, ServerStatus::Stopped);
+    }
+}
+
+async fn accept_loop(
+    listener: tokio::net::UnixListener,
+    host: Arc<ToolHost>,
+    version: String,
+    status: Arc<Mutex<ServerStatus>>,
+    shutdown: CancellationToken,
+) {
+    let mut connections = JoinSet::new();
+    let publish = |count: usize| {
+        set_status(
+            &host,
+            &status,
+            ServerStatus::Running {
+                client_count: count as u32,
+            },
+        );
+    };
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => break,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    socket::disable_sigpipe(&stream);
+                    connections.spawn(connection::serve(host.clone(), stream, version.clone(), shutdown.clone()));
+                    publish(connections.len());
+                }
+                // Out of file descriptors and the like: back off rather than spin.
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            },
+            Some(_) = connections.join_next(), if !connections.is_empty() => publish(connections.len()),
+        }
+    }
+    drop(listener);
+    let drained = tokio::time::timeout(STOP_GRACE, async {
+        while connections.join_next().await.is_some() {}
+    })
+    .await;
+    if drained.is_err() {
+        connections.shutdown().await;
+    }
+}
