@@ -1,0 +1,211 @@
+import CoreGraphics
+import Foundation
+import TetherCore
+internal import TetherCoreFFI
+
+/// A `TetherCore` session as the core's `FfiSessionHost`. Gestures the core builds from
+/// touches (double tap, pinch, strokes, drags) arrive as `sendTouch`/`sendTouches`; taps,
+/// swipes, typing and the rest use the session's own implementation.
+final class SessionAdapter: FfiSessionHost {
+    let session: any DeviceSession
+
+    init(_ session: any DeviceSession) {
+        self.session = session
+    }
+
+    func device() -> FfiDevice { FfiDevice(session.device) }
+
+    func capabilities() -> UInt32 { session.capabilities.rawValue }
+
+    func displayInfo() -> FfiDisplayInfo? {
+        guard let info = session.display?.info else { return nil }
+        return FfiDisplayInfo(pixelWidth: info.pixelSize.width, pixelHeight: info.pixelSize.height, scale: info.scale)
+    }
+
+    func orientation() -> FfiOrientation { FfiOrientation(session.orientation) }
+
+    func screenshot(request: FfiScreenshotRequest) async throws -> FfiScreenshot {
+        try await bridging {
+            let native = try await session.screenshot()
+            let turned = try ScreenshotRotation.turn(native, quarterTurns: Int(request.quarterTurns))
+            let format: Screenshot.Format =
+                switch request.format {
+                case .png: .png
+                case .jpeg(let quality): .jpeg(quality: quality)
+                }
+            let resolution: Screenshot.Resolution =
+                switch request.resolution {
+                case .native: .native
+                case .points: .points
+                }
+            let data = try turned.encoded(format, resolution: resolution)
+            let size = ScreenshotRotation.encodedSize(of: turned, resolution: resolution)
+            return FfiScreenshot(
+                data: data, imageWidth: UInt32(size.width), imageHeight: UInt32(size.height),
+                pointWidth: turned.pointSize.width, pointHeight: turned.pointSize.height, scale: turned.scale
+            )
+        }
+    }
+
+    // MARK: Touch
+
+    func sendTouch(phase: FfiTouchPhase, at: FfiPoint) async throws {
+        try await bridging { try await session.sendTouch(TouchPhase(phase), at: CGPoint(at)) }
+    }
+
+    func sendTouches(touches: [FfiTouch]) async throws {
+        let points = touches.map {
+            TouchPoint(finger: Int($0.finger), phase: TouchPhase($0.phase), location: CGPoint($0.location))
+        }
+        try await bridging { try await session.sendTouches(points) }
+    }
+
+    func tap(at: FfiPoint) async throws {
+        try await bridging { try await session.tap(at: CGPoint(at)) }
+    }
+
+    func longPress(at: FfiPoint, duration: TimeInterval) async throws {
+        try await bridging { try await session.longPress(at: CGPoint(at), duration: .seconds(duration)) }
+    }
+
+    func swipe(from: FfiPoint, to: FfiPoint, duration: TimeInterval) async throws {
+        try await bridging { try await session.swipe(from: CGPoint(from), to: CGPoint(to), duration: .seconds(duration)) }
+    }
+
+    // MARK: Keyboard and buttons
+
+    func sendKey(key: UInt16, phase: FfiKeyPhase) async throws {
+        try await bridging { try await session.sendKey(HIDKey(key), phase: phase == .down ? .down : .up) }
+    }
+
+    func press(keystroke: FfiKeystroke) async throws {
+        let stroke = Keystroke(key: HIDKey(keystroke.key), modifiers: KeyModifiers(rawValue: keystroke.modifiers))
+        try await bridging { try await session.press(stroke) }
+    }
+
+    func typeText(text: String) async throws {
+        try await bridging { try await session.typeText(text) }
+    }
+
+    func pressButton(button: FfiHardwareButton) async throws {
+        try await bridging { try await session.pressButton(HardwareButton(button)) }
+    }
+
+    func perform(action: FfiSystemAction) async throws {
+        try await bridging { try await session.perform(SystemAction(action)) }
+    }
+
+    // MARK: Inspection
+
+    func uiTree() async throws -> [FfiUiNode] {
+        try await bridging { FfiUiNode.flatten(try await session.uiTree()) }
+    }
+
+    // MARK: Apps
+
+    func installedApps() async throws -> [FfiApp] {
+        try await bridging { try await session.installedApps().map(FfiApp.init) }
+    }
+
+    func foregroundApp() async throws -> FfiApp? {
+        try await bridging { try await session.foregroundApp().map(FfiApp.init) }
+    }
+
+    func launchApp(bundleId: String, options: FfiLaunchOptions) async throws -> Int32? {
+        let launch = AppLaunchOptions(
+            arguments: options.arguments, environment: options.environment, terminateRunning: options.terminateRunning
+        )
+        return try await bridging { try await session.launchApp(bundleID: bundleId, options: launch) }
+    }
+
+    func terminateApp(bundleId: String) async throws {
+        try await bridging { try await session.terminateApp(bundleID: bundleId) }
+    }
+
+    func installApp(path: String) async throws {
+        try await bridging { try await session.installApp(at: URL(filePath: path)) }
+    }
+
+    func uninstallApp(bundleId: String) async throws {
+        try await bridging { try await session.uninstallApp(bundleID: bundleId) }
+    }
+
+    func openUrl(url: String) async throws {
+        guard let parsed = URL(string: url) else {
+            throw FfiDeviceError.OperationFailed(message: "\(url) is not a valid URL.")
+        }
+        try await bridging { try await session.openURL(parsed) }
+    }
+
+    func downloadAppData(bundleId: String, directory: String) async throws -> String {
+        try await bridging {
+            try await session.downloadAppData(bundleID: bundleId, to: URL(filePath: directory, directoryHint: .isDirectory))
+                .filePath
+        }
+    }
+
+    // MARK: Diagnostics
+
+    func diagnosticReports() async throws -> [FfiReport] {
+        try await bridging { try await session.diagnosticReports().map(FfiReport.init) }
+    }
+
+    func readDiagnosticReport(id: String) async throws -> Data {
+        try await bridging { try await session.readDiagnosticReport(id) }
+    }
+
+    func recentLogs(filter: FfiLogFilter, interval: TimeInterval, limit: UInt32) async throws -> [FfiLogEntry] {
+        let filter = LogFilter(
+            process: filter.process, subsystem: filter.subsystem, messageContains: filter.messageContains,
+            minimumLevel: LogLevel(filter.minimumLevel)
+        )
+        return try await bridging {
+            try await session.recentLogs(matching: filter, last: .seconds(interval), limit: Int(limit))
+                .map(FfiLogEntry.init)
+        }
+    }
+}
+
+/// Turns screenshots upright. The core decides how far (from the device's orientation); this
+/// only moves pixels.
+enum ScreenshotRotation {
+    /// `screenshot` turned `quarterTurns` quarter turns clockwise.
+    static func turn(_ screenshot: Screenshot, quarterTurns: Int) throws -> Screenshot {
+        let turns = ((quarterTurns % 4) + 4) % 4
+        guard turns != 0 else { return screenshot }
+        let image = screenshot.image
+        let width = image.width
+        let height = image.height
+        let (outWidth, outHeight) = turns % 2 == 0 ? (width, height) : (height, width)
+        let space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard
+            let context = CGContext(
+                data: nil, width: outWidth, height: outHeight, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        else {
+            throw DeviceError.operationFailed("Could not turn the screenshot upright.")
+        }
+        // Core Graphics' origin is bottom-left and positive angles turn counter-clockwise.
+        context.translateBy(x: CGFloat(outWidth) / 2, y: CGFloat(outHeight) / 2)
+        context.rotate(by: -CGFloat(turns) * .pi / 2)
+        context.draw(
+            image,
+            in: CGRect(x: -CGFloat(width) / 2, y: -CGFloat(height) / 2, width: CGFloat(width), height: CGFloat(height))
+        )
+        guard let turned = context.makeImage() else {
+            throw DeviceError.operationFailed("Could not turn the screenshot upright.")
+        }
+        return Screenshot(image: turned, scale: screenshot.scale)
+    }
+
+    /// The pixel size `Screenshot.encoded` produces.
+    static func encodedSize(of screenshot: Screenshot, resolution: Screenshot.Resolution) -> (width: Int, height: Int) {
+        let image = screenshot.image
+        guard resolution == .points, screenshot.scale != 1 else { return (image.width, image.height) }
+        return (
+            max(1, Int((Double(image.width) / screenshot.scale).rounded())),
+            max(1, Int((Double(image.height) / screenshot.scale).rounded()))
+        )
+    }
+}

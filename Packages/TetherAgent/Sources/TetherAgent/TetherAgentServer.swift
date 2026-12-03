@@ -1,0 +1,158 @@
+import Foundation
+import TetherCore
+internal import TetherCoreFFI
+public import TetherLookin
+
+/// The MCP server agents connect to, implemented by Tether's Rust core. It listens on a Unix
+/// socket; each connection is an independent MCP session, so several agents can work at once.
+///
+/// ```swift
+/// let server = TetherAgentServer(registry: registry, approvals: dialogApprovals, serverVersion: "1.0")
+/// try await server.start()
+/// for await activity in server.activity() { … }
+/// ```
+///
+/// Creating the server records "server off" next to the socket (`<socket>.state`), so the
+/// `tether-mcp` helper can tell agents the server is off instead of waiting for it. Releasing
+/// the server stops it.
+public final class TetherAgentServer: AgentServer {
+    /// Settings with defaults. New settings are added here, so existing code keeps compiling.
+    public struct Options: Sendable {
+        /// How long an approval question waits for an answer before the call gives up.
+        public var approvalTimeout: Duration
+        /// Where `save_screenshot` writes when the agent gives no path. Nil: `~/Pictures/Tether`.
+        public var screenshotsFolder: URL?
+        /// Where `download_app_data` writes when the agent gives no destination. Nil: `~/Downloads`.
+        public var downloadsFolder: URL?
+        /// The `xcodebuild` that `build_and_run` and `list_schemes` run. Nil: `/usr/bin/xcodebuild`.
+        public var xcodebuildURL: URL?
+        /// Where builds keep their derived data. Nil: `~/Library/Caches/dev.tether.Tether/Builds`.
+        public var derivedDataFolder: URL?
+        /// Serves the `lookin_*` view inspection tools: pass the app's one shared `LookinClient`
+        /// (LookinServer accepts a single client per app). Nil: the tools are not offered.
+        public var lookin: (any LookinService)?
+        /// Serves the `network_*` tools: pass the app's one shared `NetworkCaptureService`, so
+        /// what an agent captures shows in the window's Network tab and the other way round.
+        /// Nil: the tools are not offered.
+        public var network: (any NetworkCaptureService)?
+
+        public init(
+            approvalTimeout: Duration = .seconds(120),
+            screenshotsFolder: URL? = nil,
+            downloadsFolder: URL? = nil,
+            xcodebuildURL: URL? = nil,
+            derivedDataFolder: URL? = nil,
+            lookin: (any LookinService)? = nil,
+            network: (any NetworkCaptureService)? = nil
+        ) {
+            self.approvalTimeout = approvalTimeout
+            self.screenshotsFolder = screenshotsFolder
+            self.downloadsFolder = downloadsFolder
+            self.xcodebuildURL = xcodebuildURL
+            self.derivedDataFolder = derivedDataFolder
+            self.lookin = lookin
+            self.network = network
+        }
+    }
+
+    public let socketURL: URL
+    private let core: FfiAgentServer
+    private let observer: ObserverAdapter
+
+    /// - Parameters:
+    ///   - registry: Where devices and their sessions come from.
+    ///   - approvals: Asked before `install_app`, `uninstall_app`, `open_url`,
+    ///     `download_app_data`, `build_and_run`, `lookin_modify_view` and `network_start` run. Cancelling its task withdraws the question.
+    ///   - handoff: Asked when an agent calls `request_user`. Nil: the tool reports that nobody
+    ///     is watching.
+    ///   - recording: Serves `start_recording` and `stop_recording`. Nil: they report that
+    ///     recording is unavailable.
+    ///   - socketURL: The Unix socket to listen on, at most 103 bytes long.
+    ///   - serverVersion: Reported to agents in the MCP `initialize` result.
+    public init(
+        registry: DeviceRegistry,
+        approvals: any ApprovalProvider,
+        handoff: (any HandoffProvider)? = nil,
+        recording: (any RecordingService)? = nil,
+        socketURL: URL = Tether.mcpSocketURL,
+        serverVersion: String,
+        options: Options = Options()
+    ) {
+        let observer = ObserverAdapter()
+        let config = FfiServerConfig(
+            socketPath: socketURL.filePath,
+            serverVersion: serverVersion,
+            approvalTimeout: options.approvalTimeout.timeInterval,
+            screenshotsFolder: options.screenshotsFolder?.filePath,
+            downloadsFolder: options.downloadsFolder?.filePath,
+            xcodebuildPath: options.xcodebuildURL?.filePath,
+            derivedDataRoot: options.derivedDataFolder?.filePath
+        )
+        self.socketURL = socketURL
+        self.observer = observer
+        self.core = FfiAgentServer(
+            config: config,
+            devices: RegistryDeviceHost(registry: registry),
+            approvals: ApprovalAdapter(approvals),
+            handoff: handoff.map(HandoffAdapter.init),
+            recording: recording.map { RecordingAdapter($0, registry: registry) },
+            observer: observer,
+            lookin: options.lookin.map(LookinAdapter.init),
+            network: options.network.map { NetworkAdapter($0, registry: registry) }
+        )
+    }
+
+    public var status: AgentServerStatus { AgentServerStatus(core.status()) }
+
+    /// Starts listening. Does nothing when already running. Throws `TetherAgentServerError`
+    /// when the socket cannot be created; `status` becomes `.failed`.
+    public func start() async throws {
+        do {
+            try await core.start()
+        } catch let error as FfiServerError {
+            throw TetherAgentServerError(error)
+        }
+    }
+
+    /// Closes every connection, cancelling the calls in flight, and removes the socket file.
+    public func stop() async {
+        await core.stop()
+    }
+
+    public func statusUpdates() -> AsyncStream<AgentServerStatus> {
+        observer.statuses.stream()
+    }
+
+    public func activity() -> AsyncStream<AgentActivity> {
+        observer.activities.stream()
+    }
+}
+
+/// Why `TetherAgentServer.start()` failed.
+public struct TetherAgentServerError: LocalizedError, Hashable, Sendable {
+    public enum Kind: Hashable, Sendable {
+        /// Unix socket paths are limited to 103 bytes.
+        case socketPathTooLong
+        /// Another server answers on the socket.
+        case alreadyRunning
+        /// Something that is not a socket is in the way.
+        case notASocket
+        case system
+    }
+
+    public var kind: Kind
+    public var path: String?
+    /// A sentence for the person.
+    public var message: String
+
+    public var errorDescription: String? { message }
+
+    init(_ error: FfiServerError) {
+        switch error {
+        case .PathTooLong(let path, _, let message): (kind, self.path, self.message) = (.socketPathTooLong, path, message)
+        case .AlreadyRunning(let path, let message): (kind, self.path, self.message) = (.alreadyRunning, path, message)
+        case .NotASocket(let path, let message): (kind, self.path, self.message) = (.notASocket, path, message)
+        case .System(let message): (kind, self.path, self.message) = (.system, nil, message)
+        }
+    }
+}

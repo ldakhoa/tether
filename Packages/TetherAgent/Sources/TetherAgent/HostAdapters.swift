@@ -1,0 +1,138 @@
+import Foundation
+import Synchronization
+import TetherCore
+internal import TetherCoreFFI
+
+/// The app's `DeviceRegistry` as the core's only device backend.
+final class RegistryDeviceHost: FfiDeviceHost {
+    private let registry: DeviceRegistry
+    /// The adapter of each device's current session, so the core and the app drive one session.
+    private let sessions = Mutex<[String: SessionAdapter]>([:])
+
+    init(registry: DeviceRegistry) {
+        self.registry = registry
+    }
+
+    func devices(refresh: Bool) async throws -> [FfiDevice] {
+        let devices = refresh ? await registry.refresh() : await registry.devices()
+        return devices.map(FfiDevice.init)
+    }
+
+    func boot(deviceId: String) async throws {
+        try await bridging { try await registry.boot(DeviceID(deviceId)) }
+    }
+
+    func shutdown(deviceId: String) async throws {
+        try await bridging { try await registry.shutdown(DeviceID(deviceId)) }
+    }
+
+    func openSession(deviceId: String) async throws {
+        let session = try await bridging { try await registry.session(for: DeviceID(deviceId)) }
+        sessions.withLock { sessions in
+            if sessions[deviceId]?.session !== session {
+                sessions[deviceId] = SessionAdapter(session)
+            }
+        }
+    }
+
+    func session(deviceId: String) -> (any FfiSessionHost)? {
+        sessions.withLock { $0[deviceId] }
+    }
+}
+
+final class ApprovalAdapter: FfiApprovalHost {
+    private let provider: any ApprovalProvider
+
+    init(_ provider: any ApprovalProvider) {
+        self.provider = provider
+    }
+
+    /// The core cancels this task when the agent goes away or nobody answers in time.
+    func decide(request: FfiApprovalRequest) async -> FfiApprovalDecision {
+        let decision = await provider.decide(
+            ApprovalRequest(
+                id: UUID(coreID: request.id), client: AgentClient(request.client), tool: request.tool,
+                title: request.title, detail: request.detail, deviceID: request.deviceId.map { DeviceID($0) }
+            )
+        )
+        return switch decision {
+        case .allowOnce: .allowOnce
+        case .allowForSession: .allowForSession
+        case .allowAlways: .allowAlways
+        case .deny: .deny
+        }
+    }
+}
+
+final class HandoffAdapter: FfiHandoffHost {
+    private let provider: any HandoffProvider
+
+    init(_ provider: any HandoffProvider) {
+        self.provider = provider
+    }
+
+    func requestUser(request: FfiHandoffRequest) async -> FfiHandoffOutcome {
+        let reason: HandoffRequest.Reason =
+            switch request.reason {
+            case .agentRequest: .agentRequest
+            case .deviceLocked: .deviceLocked
+            case .authentication: .authentication
+            }
+        let outcome = await provider.requestUser(
+            HandoffRequest(
+                id: UUID(coreID: request.id), client: request.client.map(AgentClient.init),
+                deviceID: request.deviceId.map { DeviceID($0) }, reason: reason, message: request.message,
+                createdAt: request.createdAt
+            )
+        )
+        return switch outcome {
+        case .done: .done
+        case .declined: .declined
+        case .cancelled: .cancelled
+        }
+    }
+}
+
+final class RecordingAdapter: FfiRecordingHost {
+    private let service: any RecordingService
+    private let registry: DeviceRegistry
+
+    init(_ service: any RecordingService, registry: DeviceRegistry) {
+        self.service = service
+        self.registry = registry
+    }
+
+    func startRecording(deviceId: String, path: String?) async throws -> FfiRecording {
+        do {
+            let session = try await registry.session(for: DeviceID(deviceId))
+            let recording = try await service.startRecording(of: session, to: path.map { URL(filePath: $0) })
+            return FfiRecording(
+                deviceId: recording.deviceID.rawValue, path: recording.url.filePath, startedAt: recording.startedAt
+            )
+        } catch {
+            throw FfiHostError.Failed(message: error.localizedDescription)
+        }
+    }
+
+    func stopRecording(deviceId: String) async throws -> String {
+        do {
+            return try await service.stopRecording(deviceID: DeviceID(deviceId)).filePath
+        } catch {
+            throw FfiHostError.Failed(message: error.localizedDescription)
+        }
+    }
+}
+
+/// Feeds the server's status and activity into the streams `AgentServer` hands out.
+final class ObserverAdapter: FfiServerObserver {
+    let statuses = Broadcaster<AgentServerStatus>(delivery: .latestOnly, replaysLatest: true, initial: .stopped)
+    let activities = Broadcaster<AgentActivity>(delivery: .everyValue, replaysLatest: false)
+
+    func statusChanged(status: FfiServerStatus) {
+        statuses.send(AgentServerStatus(status))
+    }
+
+    func activity(activity: FfiActivity) {
+        activities.send(AgentActivity(activity))
+    }
+}
