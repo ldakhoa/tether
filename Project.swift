@@ -16,6 +16,9 @@ let project = Project(
         .package(path: "Packages/TetherLookin"),
         .package(path: "Packages/TetherPhysical"),
         .package(path: "Packages/TetherRecording"),
+        // Remote control from the iPhone and iPad app. Its Rust library comes from
+        // Scripts/build-remote-core.sh, which a clean checkout runs once before `tuist generate`.
+        .package(path: "Packages/TetherRemote"),
         .package(path: "Packages/TetherSimulator"),
         .package(path: "Packages/TetherTheme"),
     ],
@@ -88,6 +91,7 @@ let project = Project(
                 .package(product: "TetherLookin"),
                 .package(product: "TetherPhysical"),
                 .package(product: "TetherRecording"),
+                .package(product: "TetherRemoteHost"),
                 .package(product: "TetherSimulator"),
                 .package(product: "TetherTheme"),
             ],
