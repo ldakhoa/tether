@@ -1,0 +1,103 @@
+#!/bin/bash
+# Boots test simulators, runs one command against them, and shuts them down again. A machine-wide
+# slot is held for the whole time, so agents and terminals working in this checkout never keep
+# several sets of simulators booted at once: booted simulators are what runs the Mac out of memory.
+#
+#   Scripts/with-simulator.sh <udid>[,<udid>...] command [arguments...]
+#
+#   Scripts/with-simulator.sh "$UDID" swift test --filter LiveTests
+#   Scripts/with-simulator.sh "$PHONE,$TARGET" ./my-session.sh
+#
+# The command gets the list in TETHER_SIM_UDIDS. Put a longer session in a script and pass that.
+# Keep sessions short and do not idle inside one: everyone else waits for the slot.
+#
+# Only devices whose name starts with "TetherTest-" are accepted, so a person's own simulators are
+# never booted or shut down by this script. When a session starts and when it ends, every booted
+# "TetherTest-" device is shut down, which also clears what a killed session left behind.
+#
+# Build first with Scripts/heavy.sh, then run here. Do not call this from inside heavy.sh: the
+# two locks are always taken in the order simulator slot, then heavy.
+set -euo pipefail
+
+prefix="TetherTest-"
+
+usage() {
+    echo "usage: Scripts/with-simulator.sh <udid>[,<udid>...] command [arguments...]" >&2
+    exit 64
+}
+
+here="$(cd "$(dirname "$0")" && pwd)"
+
+inside=0
+if [ "${1:-}" = "--inside-slot" ]; then
+    inside=1
+    shift
+fi
+
+[ "$#" -ge 2 ] || usage
+devices="$1"
+shift
+
+if [ "$inside" -eq 0 ]; then
+    if [ "${TETHER_HEAVY_HELD:-}" = "1" ]; then
+        echo "with-simulator.sh must not run inside heavy.sh. Build first, then run the session." >&2
+        exit 64
+    fi
+    if [ "${TETHER_SIM_HELD:-}" = "1" ]; then
+        echo "Already inside a simulator session. Name every device in one call instead of nesting." >&2
+        exit 64
+    fi
+    export TETHER_SIM_HELD=1
+    exec /usr/bin/lockf -k "${TETHER_SIM_LOCK:-/tmp/tether-simulator.lock}" \
+        "$here/with-simulator.sh" --inside-slot "$devices" "$@"
+fi
+
+# Prints "udid<TAB>state<TAB>name" for every simulator.
+all_devices() {
+    xcrun simctl list devices -j | /usr/bin/python3 -I -c '
+import json, sys
+for runtime in json.load(sys.stdin)["devices"].values():
+    for device in runtime:
+        print(device["udid"], device["state"], device["name"], sep="\t")'
+}
+
+shutdown_test_devices() {
+    all_devices | while IFS=$'\t' read -r udid state name; do
+        case "$name" in
+            "$prefix"*)
+                if [ "$state" != "Shutdown" ]; then
+                    xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+                fi
+                ;;
+        esac
+    done
+}
+
+IFS=',' read -r -a wanted <<< "$devices"
+listing="$(all_devices)"
+for udid in "${wanted[@]}"; do
+    name="$(printf '%s\n' "$listing" | awk -F'\t' -v u="$udid" '$1 == u { print $3 }')"
+    if [ -z "$name" ]; then
+        echo "No simulator with the identifier $udid." >&2
+        exit 66
+    fi
+    case "$name" in
+        "$prefix"*) ;;
+        *)
+            echo "\"$name\" is not a test device. Create one whose name starts with $prefix and use that." >&2
+            exit 65
+            ;;
+    esac
+done
+
+trap shutdown_test_devices EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+shutdown_test_devices
+for udid in "${wanted[@]}"; do
+    "$here/heavy.sh" xcrun simctl bootstatus "$udid" -b >/dev/null
+done
+
+export TETHER_SIM_UDIDS="$devices"
+"$@"
