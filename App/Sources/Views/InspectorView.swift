@@ -494,6 +494,8 @@ struct DeviceSessionTab: View {
                 switch current.result {
                 case .success(let session):
                     content(session)
+                        // Every tab follows the theme's accent (the Mac's under System).
+                        .tint(ThemeStyle(.accent))
                         .id(device.id)
                 case .failure(let error):
                     ContentUnavailableView {
