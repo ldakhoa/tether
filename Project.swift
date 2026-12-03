@@ -1,0 +1,129 @@
+import ProjectDescription
+
+let deploymentTarget: DeploymentTargets = .macOS("26.0")
+
+let project = Project(
+    name: "Tether",
+    options: .options(
+        automaticSchemesOptions: .disabled,
+        disableBundleAccessors: true,
+        disableSynthesizedResourceAccessors: true
+    ),
+    packages: [
+        .package(path: "Packages/TetherAgent"),
+        .package(path: "Packages/TetherCore"),
+        .package(path: "Packages/TetherInspector"),
+        .package(path: "Packages/TetherPhysical"),
+        .package(path: "Packages/TetherRecording"),
+        .package(path: "Packages/TetherSimulator"),
+    ],
+    settings: .settings(
+        base: [
+            "SWIFT_VERSION": "6.0",
+            "SWIFT_STRICT_CONCURRENCY": "complete",
+            "MACOSX_DEPLOYMENT_TARGET": "26.0",
+            // Ad hoc signing so the app runs locally without a team.
+            "CODE_SIGN_IDENTITY": "-",
+            "CODE_SIGN_STYLE": "Manual",
+            "DEVELOPMENT_TEAM": "",
+        ]
+    ),
+    targets: [
+        .target(
+            name: "Tether",
+            destinations: .macOS,
+            product: .app,
+            bundleId: "dev.tether.Tether",
+            deploymentTargets: deploymentTarget,
+            infoPlist: .extendingDefault(with: [
+                "CFBundleDisplayName": "Tether",
+                "CFBundleShortVersionString": "0.1.0",
+                "CFBundleVersion": "1",
+                "LSApplicationCategoryType": "public.app-category.developer-tools",
+                "NSHumanReadableCopyright": "",
+                "NSPrincipalClass": "NSApplication",
+            ]),
+            sources: ["App/Sources/**"],
+            resources: ["App/Resources/**"],
+            scripts: [
+                // The Rust core: the static library TetherAgent links and the `tether-mcp` helper.
+                // The script checks its own inputs (cargo and a stamp file) and is a no-op in about
+                // a second when nothing changed, so it runs on every build: Xcode cannot see
+                // changes inside `Core/crates`. A clean checkout must run it once before
+                // `tuist generate`, because the package's XCFramework does not exist until then.
+                // The XCFramework is not declared as an output: the package's binary target is
+                // processed before this phase, and declaring it makes a dependency cycle. A Rust
+                // change to the library therefore links on the build after the one that made it.
+                .pre(
+                    script: """
+                    set -euo pipefail
+                    "${SRCROOT}/Scripts/build-core.sh"
+                    """,
+                    name: "Build Rust core",
+                    inputPaths: ["$(SRCROOT)/Core/Cargo.lock", "$(SRCROOT)/Core/crates"],
+                    outputPaths: ["$(SRCROOT)/Core/build/tether-mcp"],
+                    basedOnDependencyAnalysis: false
+                ),
+                // Agents launch this helper by its path inside the bundle.
+                .post(
+                    script: """
+                    set -euo pipefail
+                    cp -f "${SRCROOT}/Core/build/tether-mcp" "${BUILT_PRODUCTS_DIR}/${EXECUTABLE_FOLDER_PATH}/tether-mcp"
+                    """,
+                    name: "Embed tether-mcp",
+                    inputPaths: ["$(SRCROOT)/Core/build/tether-mcp"],
+                    outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(EXECUTABLE_FOLDER_PATH)/tether-mcp"]
+                ),
+            ],
+            dependencies: [
+                .package(product: "TetherCore"),
+                // The fakes back `--demo`.
+                .package(product: "TetherCoreTesting"),
+                .package(product: "TetherAgent"),
+                .package(product: "TetherInspector"),
+                // The demo's Build & Run.
+                .package(product: "TetherInspectorTesting"),
+                .package(product: "TetherPhysical"),
+                .package(product: "TetherRecording"),
+                .package(product: "TetherSimulator"),
+            ],
+            settings: .settings(
+                base: [
+                    // The app loads Xcode's private frameworks and runs xcrun, so no sandbox.
+                    "ENABLE_APP_SANDBOX": "NO",
+                    "ENABLE_HARDENED_RUNTIME": "NO",
+                    "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES",
+                    "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+                    "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+                ]
+            )
+        ),
+        .target(
+            name: "TetherTests",
+            destinations: .macOS,
+            product: .unitTests,
+            bundleId: "dev.tether.TetherTests",
+            deploymentTargets: deploymentTarget,
+            infoPlist: .default,
+            sources: ["App/Tests/**"],
+            dependencies: [
+                .target(name: "Tether"),
+            ]
+        ),
+    ],
+    schemes: [
+        .scheme(
+            name: "Tether",
+            shared: true,
+            buildAction: .buildAction(targets: ["Tether"]),
+            testAction: .targets(["TetherTests"]),
+            runAction: .runAction(
+                executable: "Tether",
+                arguments: .arguments(launchArguments: [
+                    .launchArgument(name: "--demo", isEnabled: false),
+                    .launchArgument(name: "--launched-by-agent", isEnabled: false),
+                ])
+            )
+        ),
+    ]
+)
