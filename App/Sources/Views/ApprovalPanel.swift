@@ -30,13 +30,9 @@ final class ApprovalPanelController: NSObject, NSWindowDelegate {
             panel.setContentSize(view.fittingSize)
         }
         if !panel.isVisible { panel.center() }
-        // The demo and scripted runs must never take focus from what the person is doing.
-        if LaunchOptions.current.usesDemo {
-            panel.orderFront(nil)
-        } else {
-            NSApp.activate()
-            panel.makeKeyAndOrderFront(nil)
-        }
+        // Above other apps' windows without activating Tether or taking the keyboard from what
+        // the person is doing; a click on the panel answers it without activating the app.
+        panel.orderFrontRegardless()
     }
 
     private func makePanel() -> NSPanel {
@@ -44,8 +40,15 @@ final class ApprovalPanelController: NSObject, NSWindowDelegate {
         let root = AppDelegate.themes.map { AnyView(view.tetherTheme($0, tintsControls: false)) } ?? AnyView(view)
         let hosting = NSHostingController(rootView: root)
         hosting.sizingOptions = []
-        let panel = NSPanel(contentViewController: hosting)
-        panel.styleMask = [.titled, .closable]
+        // Non-activating from the start: the style cannot be added reliably after creation.
+        let panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 160),
+            styleMask: [.titled, .closable, .nonactivatingPanel],
+            backing: .buffered,
+            defer: true
+        )
+        panel.contentViewController = hosting
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.isMovableByWindowBackground = true
