@@ -10,9 +10,17 @@ let package = Package(
     platforms: [.macOS(.v26)],
     products: [
         .library(name: "TetherWebInspector", targets: ["TetherWebInspector"]),
+        .library(name: "TetherWebInspectorTesting", targets: ["TetherWebInspectorTesting"]),
     ],
     targets: [
         .target(name: "TetherWebInspector"),
+        // A scripted `WebInspectorService` for tests of code that uses one.
+        .target(name: "TetherWebInspectorTesting", dependencies: ["TetherWebInspector"]),
+        .testTarget(
+            name: "TetherWebInspectorTests",
+            dependencies: ["TetherWebInspector", "TetherWebInspectorTesting"],
+            resources: [.copy("Fixtures")]
+        ),
     ],
     swiftLanguageModes: [.v6]
 )
