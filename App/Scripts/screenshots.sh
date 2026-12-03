@@ -39,10 +39,16 @@ shot main-light $size -DemoAppearance light -DemoInspectorTab info
 for tab in settings apps reports network build agent; do
     shot "inspector-$tab-dark" $size -DemoAppearance dark -DemoInspectorTab "$tab"
 done
-# Settings, each tab.
-for tab in general appearance capture mcp; do
-    shot "settings-$tab" -DemoAppearance dark -DemoOpenSettings YES -DemoSnapshotWindow settings -DemoSettingsTab "$tab"
+# Settings: each pane in dark, one in light, the search narrowed to one pane, and pairing.
+settings="-DemoOpenSettings YES -DemoSnapshotWindow settings"
+for pane in general appearance simulators capture agents; do
+    shot "settings-$pane" -DemoAppearance dark $settings -DemoSettingsTab "$pane"
 done
+shot settings-remote -DemoAppearance dark $settings -DemoSettingsTab remote -DemoRemote on
+shot settings-general-light -DemoAppearance light $settings -DemoSettingsTab general
+shot settings-search -DemoAppearance dark $settings -DemoSettingsSearch "screenshot"
+shot settings-pairing -DemoAppearance dark -DemoOpenSettings YES -DemoSettingsTab remote -DemoRemote pairing \
+    -DemoSnapshotWindow sheet -DemoSnapshotDelay 4
 # The compact window.
 shot compact-dark -DemoAppearance dark -DemoCompact YES
 # Two themes besides System.
