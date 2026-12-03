@@ -33,8 +33,10 @@ enum NetworkRouteEnvironment {
 }
 
 extension SimulatorSession: NetworkRoutingSession {
-    /// Trusts the route's certificate, then sets the variables. Apps already running keep their
-    /// old route until relaunched; WKWebView and Safari are never routed (see `NetworkRouteLibrary`).
+    /// Trusts the route's certificate, then sets the variables. Apps already running are not routed
+    /// until relaunched; an app launched while the route is on keeps working when the proxy stops
+    /// (it connects directly) and is captured again when a proxy listens on the same port.
+    /// WKWebView and Safari are never routed (see `NetworkRouteLibrary`).
     public func setNetworkRoute(_ route: NetworkRoute?) async throws {
         let udid = device.id.rawValue
         let current = try await launchdValue(of: NetworkRouteEnvironment.insertName)

@@ -10,7 +10,14 @@ import TetherCore
 /// the limits of the approach are here; the launchd side is in `SimulatorNetworkRouting.swift`.
 ///
 /// Limits:
-/// - Apps already running keep the route they started with until they are relaunched.
+/// - Only apps launched while the route is on carry the library; apps already running when it is
+///   set are not routed until they are relaunched.
+/// - A routed app follows the proxy for as long as it runs: the proxy is used while it accepts
+///   connections and the app connects directly while it does not, so stopping the proxy never
+///   leaves an app without a network. A new connection follows the proxy at once, but an open
+///   one is kept: an HTTPS connection opened directly while the proxy was down is reused (in a
+///   test for about three minutes) before the next one goes through the proxy.
+/// - A proxy that refuses a connection (an error answer to CONNECT) sends that request directly.
 /// - WKWebView and Safari are not routed: WebKit's networking process does not load the library.
 /// - Background URLSession configurations run in another process and are left alone.
 /// - Sockets opened without NSURLSession (raw sockets, some third-party stacks) are not routed.
@@ -104,22 +111,22 @@ enum NetworkRouteLibrary {
     ///
     /// Environment, set by `launchctl setenv` for the whole simulator: TETHER_PROXY_HOST and
     /// TETHER_PROXY_PORT. The library acts only in apps and app extensions (never in the
-    /// simulator's daemons), and only when the proxy accepts a connection right now, so a stale
-    /// setting never breaks an app's networking.
+    /// simulator's daemons).
+    ///
+    /// The proxy is given as an auto-configuration script, `PROXY host:port; DIRECT`, not as a
+    /// fixed proxy: CFNetwork asks it for every new connection, uses the proxy while it accepts
+    /// connections and connects directly when it does not. An app launched while capture was on
+    /// therefore keeps its network after the proxy stops, and is captured again when a proxy
+    /// listens on the same port (checked on iOS 26.3 and 18.6: a stopped proxy adds no
+    /// measurable delay per request). A fixed proxy would leave such an app without a network
+    /// until it is relaunched.
     ///
     /// `+[NSURLSession sharedSession]` ignores any configuration, so it is replaced by one session
     /// made from the proxied default configuration. WebKit and background sessions are not reached.
     static let source = #"""
         #import <Foundation/Foundation.h>
         #import <objc/runtime.h>
-        #import <errno.h>
-        #import <fcntl.h>
-        #import <netdb.h>
-        #import <poll.h>
         #import <stdlib.h>
-        #import <string.h>
-        #import <sys/socket.h>
-        #import <unistd.h>
 
         static NSDictionary *TetherProxyDictionary = nil;
 
@@ -136,36 +143,6 @@ enum NetworkRouteLibrary {
             Method a = class_getClassMethod(cls, original);
             Method b = class_getClassMethod(cls, replacement);
             if (a != NULL && b != NULL) method_exchangeImplementations(a, b);
-        }
-
-        // True when something accepts a TCP connection at host:port within the timeout.
-        static BOOL TetherProxyAccepts(const char *host, const char *port, int timeoutMilliseconds) {
-            struct addrinfo hints;
-            memset(&hints, 0, sizeof(hints));
-            hints.ai_family = AF_UNSPEC;
-            hints.ai_socktype = SOCK_STREAM;
-            struct addrinfo *results = NULL;
-            if (getaddrinfo(host, port, &hints, &results) != 0 || results == NULL) return NO;
-            BOOL accepted = NO;
-            int descriptor = socket(results->ai_family, results->ai_socktype, results->ai_protocol);
-            if (descriptor >= 0) {
-                int flags = fcntl(descriptor, F_GETFL, 0);
-                fcntl(descriptor, F_SETFL, flags | O_NONBLOCK);
-                int result = connect(descriptor, results->ai_addr, results->ai_addrlen);
-                if (result == 0) {
-                    accepted = YES;
-                } else if (errno == EINPROGRESS) {
-                    struct pollfd wait = { .fd = descriptor, .events = POLLOUT, .revents = 0 };
-                    if (poll(&wait, 1, timeoutMilliseconds) == 1) {
-                        int error = 0;
-                        socklen_t length = sizeof(error);
-                        if (getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0) accepted = YES;
-                    }
-                }
-                close(descriptor);
-            }
-            freeaddrinfo(results);
-            return accepted;
         }
 
         @implementation NSURLSessionConfiguration (TetherNetworkRoute)
@@ -211,14 +188,20 @@ enum NetworkRouteLibrary {
                 if (host == NULL || port == NULL || host[0] == '\0') return;
                 int portNumber = atoi(port);
                 if (portNumber < 1 || portNumber > 65535) return;
-                if (!TetherProxyAccepts(host, port, 150)) return;
 
+                // The host goes into JavaScript: only characters of a host name or an address.
+                for (const char *c = host; *c != '\0'; c++) {
+                    BOOL allowed = (*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z')
+                        || *c == '.' || *c == '-' || *c == '_' || *c == ':' || *c == '[' || *c == ']';
+                    if (!allowed) return;
+                }
                 NSString *hostString = [NSString stringWithUTF8String:host];
                 if (hostString == nil) return;
-                NSNumber *portValue = @(portNumber);
+                NSString *script = [NSString stringWithFormat:
+                    @"function FindProxyForURL(url, host) { return \"PROXY %@:%d; DIRECT\"; }", hostString, portNumber];
                 TetherProxyDictionary = @{
-                    @"HTTPEnable": @1, @"HTTPProxy": hostString, @"HTTPPort": portValue,
-                    @"HTTPSEnable": @1, @"HTTPSProxy": hostString, @"HTTPSPort": portValue,
+                    @"ProxyAutoConfigEnable": @1,
+                    @"ProxyAutoConfigJavaScript": script,
                 };
 
                 TetherSwizzle(NSURLSessionConfiguration.class, @selector(defaultSessionConfiguration), @selector(tether_defaultSessionConfiguration));
@@ -226,7 +209,7 @@ enum NetworkRouteLibrary {
                 TetherSwizzle(NSURLSession.class, @selector(sessionWithConfiguration:), @selector(tether_sessionWithConfiguration:));
                 TetherSwizzle(NSURLSession.class, @selector(sessionWithConfiguration:delegate:delegateQueue:), @selector(tether_sessionWithConfiguration:delegate:delegateQueue:));
                 TetherSwizzle(NSURLSession.class, @selector(sharedSession), @selector(tether_sharedSession));
-                NSLog(@"[Tether] sending URL loading through the proxy at %@:%d", hostString, portNumber);
+                NSLog(@"[Tether] sending URL loading through the proxy at %@:%d (direct while it is down)", hostString, portNumber);
             }
         }
         """#

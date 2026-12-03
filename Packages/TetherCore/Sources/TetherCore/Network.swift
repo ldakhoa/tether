@@ -298,6 +298,12 @@ public struct NetworkRoute: Hashable, Sendable {
 public protocol NetworkRoutingSession: DeviceSession {
     /// Trusts the route's certificate on the device and sends the traffic of apps started from
     /// now on through its proxy. Nil takes the device off the proxy; the certificate stays
-    /// trusted. Apps already running keep the route they started with until they are relaunched.
+    /// trusted.
+    ///
+    /// Apps launched while the route is on are routed. They use the proxy while it accepts
+    /// connections and connect directly while it does not, so stopping the proxy does not cut
+    /// them off; new connections use the proxy again once it listens on the same address. An
+    /// open HTTPS connection that was made directly stays direct until it closes. Apps that were
+    /// already running when the route was set are not routed until they are relaunched.
     func setNetworkRoute(_ route: NetworkRoute?) async throws
 }
