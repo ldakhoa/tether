@@ -11,8 +11,9 @@ import TetherCore
 struct MirrorGeometry: Equatable, Sendable {
     /// Space between the canvas and the view's edges, in view points.
     static let viewMargin: CGFloat = 12
-    /// Below this the drawing is too small to use.
-    static let minimumScale: CGFloat = 0.05
+    /// Below this the drawing is too small to see. A canvas squeezed to a sliver still shows a
+    /// device a few points wide.
+    static let minimumScale: CGFloat = 0.005
 
     /// Device screen in native display points.
     let displaySize: CGSize
@@ -97,8 +98,10 @@ struct MirrorGeometry: Equatable, Sendable {
     /// The largest scale at which the upright canvas fits `size` with the view margin around it.
     static func fitScale(uprightCanvas: CGSize, in size: CGSize) -> CGFloat {
         guard uprightCanvas.width > 0, uprightCanvas.height > 0 else { return 0 }
-        let width = (size.width - 2 * viewMargin) / uprightCanvas.width
-        let height = (size.height - 2 * viewMargin) / uprightCanvas.height
+        // The margin shrinks with a tiny view so the device stays visible in a sliver.
+        let margin = min(viewMargin, min(size.width, size.height) / 8)
+        let width = (size.width - 2 * margin) / uprightCanvas.width
+        let height = (size.height - 2 * margin) / uprightCanvas.height
         return max(0, min(width, height))
     }
 
