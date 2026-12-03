@@ -2,80 +2,169 @@ import SwiftUI
 import TetherCore
 import TetherTheme
 
-enum SettingsTab: String, CaseIterable, Hashable {
-    case general, appearance, capture, mcp
-}
-
+/// The Settings window: the panes in a searchable sidebar, the selected one on the right as a
+/// grouped form, its name as the window's title. The last pane shown is remembered in the live
+/// app (`SettingsPaneMemory`).
 struct SettingsView: View {
     let themes: ThemeStore
-    /// `-DemoSettingsTab` picks the first tab, for snapshots.
-    @State private var tab = LaunchOptions.current.layout.settingsTab.flatMap(SettingsTab.init(rawValue:)) ?? .general
+    @State private var navigation: SettingsNavigation
+    private let memory = SettingsPaneMemory()
+
+    static let width: CGFloat = 720
+    static let height: CGFloat = 560
+    static let sidebarWidth: CGFloat = 200
+
+    init(themes: ThemeStore) {
+        self.themes = themes
+        // `-DemoSettingsTab` and `-DemoSettingsSearch` pick the pane and the search, for snapshots.
+        let layout = LaunchOptions.current.layout
+        var navigation = SettingsNavigation(selection: memory.initialPane(launchArgument: layout.settingsTab))
+        if let search = layout.settingsSearch { navigation.search(search) }
+        _navigation = State(initialValue: navigation)
+    }
 
     var body: some View {
-        TabView(selection: $tab) {
-            Tab("General", systemImage: "gearshape", value: SettingsTab.general) {
-                GeneralSettingsPane()
-            }
-            Tab("Appearance", systemImage: "paintpalette", value: SettingsTab.appearance) {
-                ThemeSettingsView(store: themes)
-                    .frame(height: 520)
-            }
-            Tab("Capture", systemImage: "camera", value: SettingsTab.capture) {
-                CaptureSettingsPane()
-            }
-            Tab("MCP", systemImage: "point.3.connected.trianglepath.dotted", value: SettingsTab.mcp) {
-                MCPSettingsPane()
+        NavigationSplitView {
+            sidebar
+                .navigationSplitViewColumnWidth(Self.sidebarWidth)
+                .toolbar(removing: .sidebarToggle)
+        } detail: {
+            pane(navigation.selection)
+                .themedBackground()
+                .navigationTitle(navigation.selection.title)
+        }
+        // A fixed size, as settings windows have; a pane taller than this scrolls.
+        .frame(width: Self.width, height: Self.height)
+        .onChange(of: navigation.selection) { _, pane in memory.remember(pane) }
+    }
+
+    private var sidebar: some View {
+        List(selection: Binding<SettingsPane?>(
+            get: { navigation.selection },
+            set: { if let pane = $0 { navigation.select(pane) } }
+        )) {
+            ForEach(navigation.visiblePanes) { pane in
+                SettingsPaneLabel(pane: pane).tag(pane)
             }
         }
-        .frame(width: 560)
+        .searchable(
+            text: Binding(get: { navigation.query }, set: { navigation.search($0) }),
+            placement: .sidebar,
+            prompt: Text("Search")
+        )
+        .overlay {
+            if !navigation.hasResults {
+                ContentUnavailableView.search(text: navigation.query)
+            }
+        }
+        .themedSidebar()
+    }
+
+    @ViewBuilder
+    private func pane(_ pane: SettingsPane) -> some View {
+        switch pane {
+        case .general: GeneralSettingsPane()
+        case .appearance: ThemeSettingsView(store: themes)
+        case .simulators: SimulatorSettingsPane()
+        case .capture: CaptureSettingsPane()
+        case .agents: AgentSettingsPane()
+        case .remote: RemoteSettingsPane(themes: themes)
+        }
+    }
+}
+
+/// A pane's symbol on a tinted tile, and its name.
+struct SettingsPaneLabel: View {
+    let pane: SettingsPane
+
+    var body: some View {
+        Label {
+            Text(pane.title)
+        } icon: {
+            Image(systemName: pane.systemImage)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(tint.gradient, in: .rect(cornerRadius: 5))
+        }
+    }
+
+    private var tint: Color {
+        switch pane {
+        case .general: .gray
+        case .appearance: .indigo
+        case .simulators: .blue
+        case .capture: .pink
+        case .agents: .teal
+        case .remote: .green
+        }
+    }
+}
+
+/// A setting's title with its description under it, from the shared catalog.
+private struct ItemLabel: View {
+    let item: SettingsItem
+
+    init(_ item: SettingsItem) {
+        self.item = item
+    }
+
+    var body: some View {
+        Text(item.title)
+        if !item.detail.isEmpty { Text(item.detail) }
     }
 }
 
 struct GeneralSettingsPane: View {
+    @Environment(AppModel.self) private var model
     @AppStorage(Preferences.showDeviceFrame) private var showDeviceFrame = true
     @AppStorage(Preferences.showTouches) private var showTouches = true
-    @AppStorage(Preferences.startSimulatorsSlim) private var startSimulatorsSlim = true
-    @AppStorage(Preferences.stopSimulatorsOnQuit) private var stopSimulatorsOnQuit = false
     @AppStorage(Preferences.keyboardCapturePolicy) private var keyboardPolicy = KeyboardCapturePolicy.default.rawValue
 
     var body: some View {
+        let menuBar = model.menuBar
         Form {
             Section("Mirror") {
-                Toggle(isOn: $showDeviceFrame) {
-                    Text("Show Device Frame")
-                    Text("Draws the device around its screen. Its buttons can be clicked.")
-                }
-                Toggle(isOn: $showTouches) {
-                    Text("Show Touches")
-                    Text("Shows a dot where your clicks and gestures touch the screen.")
-                }
-            }
-            Section("Simulators") {
-                Toggle(isOn: $startSimulatorsSlim) {
-                    Text("Slim Simulators")
-                    Text("Starts simulators without optional background services, so they start faster and use less memory.")
-                }
-                Toggle(isOn: $stopSimulatorsOnQuit) {
-                    Text("Shut Down Simulators When Tether Quits")
-                    Text("Shuts down every running simulator, including ones Tether didn’t start.")
-                }
+                Toggle(isOn: $showDeviceFrame) { ItemLabel(.showDeviceFrame) }
+                Toggle(isOn: $showTouches) { ItemLabel(.showTouches) }
             }
             Section {
-                Picker("Shortcuts Sent to the Device", selection: $keyboardPolicy) {
+                Picker(SettingsItem.keyboardShortcuts.title, selection: $keyboardPolicy) {
                     ForEach(KeyboardCapturePolicy.allCases) { Text($0.title).tag($0.rawValue) }
                 }
             } header: {
                 Text("Capture Keyboard")
             } footer: {
-                Text("While the keyboard is captured, typing goes to the device. Hold Escape to release it.")
+                Text(SettingsItem.keyboardShortcuts.detail)
                     .font(.caption)
                     .foregroundStyle(.theme.secondaryText)
+            }
+            Section("Menu Bar") {
+                Toggle(isOn: Binding(get: { menuBar.isShown }, set: { menuBar.setShown($0) })) {
+                    ItemLabel(.showInMenuBar)
+                }
             }
         }
         .formStyle(.grouped)
         .tint(ThemeStyle(.accent))
-        .scrollDisabled(true)
-        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct SimulatorSettingsPane: View {
+    @AppStorage(Preferences.startSimulatorsSlim) private var startSimulatorsSlim = true
+    @AppStorage(Preferences.stopSimulatorsOnQuit) private var stopSimulatorsOnQuit = false
+
+    var body: some View {
+        Form {
+            Section("Starting") {
+                Toggle(isOn: $startSimulatorsSlim) { ItemLabel(.slimSimulators) }
+            }
+            Section("Quitting") {
+                Toggle(isOn: $stopSimulatorsOnQuit) { ItemLabel(.stopSimulatorsOnQuit) }
+            }
+        }
+        .formStyle(.grouped)
+        .tint(ThemeStyle(.accent))
     }
 }
 
@@ -91,7 +180,7 @@ struct CaptureSettingsPane: View {
             Section("Screenshots") {
                 FolderPicker(title: "Save To", path: $screenshotFolder, defaultFolder: Preferences.defaultScreenshotFolder)
                 Toggle(isOn: $copyScreenshotsToClipboard) {
-                    Text("Copy Screenshots to Clipboard")
+                    Text(SettingsItem.copyScreenshots.title)
                     if !model.environment.allowsAutomaticClipboard {
                         Text("Always off in the demo.")
                     }
@@ -109,8 +198,6 @@ struct CaptureSettingsPane: View {
             }
         }
         .formStyle(.grouped)
-        .scrollDisabled(true)
-        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -166,7 +253,7 @@ struct FolderPicker: View {
     }
 }
 
-struct MCPSettingsPane: View {
+struct AgentSettingsPane: View {
     @Environment(AppModel.self) private var model
     @AppStorage(Preferences.lookinToolsEnabled) private var offersLookinTools = true
 
@@ -177,26 +264,15 @@ struct MCPSettingsPane: View {
     var body: some View {
         let server = model.server
         Form {
-            Section {
+            Section("MCP Server") {
                 Toggle(isOn: Binding(get: { server.isEnabled }, set: { server.setEnabled($0) })) {
-                    Text("Enable MCP Server")
-                    Text("Lets coding agents see and control your devices through Tether.")
+                    ItemLabel(.mcpServer)
                 }
                 .tint(ThemeStyle(.accent))
-                Toggle(isOn: $offersLookinTools) {
-                    Text("Let agents inspect an app’s views (Lookin)")
-                    Text("Agents can read the view hierarchy of apps that include LookinServer. Takes effect the next time Tether starts.")
-                }
-                .tint(ThemeStyle(.accent))
+                Toggle(isOn: $offersLookinTools) { ItemLabel(.lookinTools) }
+                    .tint(ThemeStyle(.accent))
                 LabeledContent("Status") {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(statusColor(server))
-                            .frame(width: 8, height: 8)
-                        Text(server.statusText)
-                            .foregroundStyle(server.isHealthy ? AnyShapeStyle(.theme.secondaryText) : AnyShapeStyle(.theme.error))
-                            .textSelection(.enabled)
-                    }
+                    StatusLine(text: server.statusText, color: statusColor(server), healthy: server.isHealthy)
                 }
                 if let address = server.addressText {
                     LabeledContent("Socket") {
@@ -215,7 +291,7 @@ struct MCPSettingsPane: View {
                     )
                 }
             } header: {
-                Text("Connect an Agent")
+                Text(SettingsItem.connectAgent.title)
             } footer: {
                 if !FileManager.default.isExecutableFile(atPath: executableURL.path(percentEncoded: false)) {
                     Label("This build doesn’t include the \(Tether.mcpExecutableName) helper yet.",
@@ -226,14 +302,31 @@ struct MCPSettingsPane: View {
             }
         }
         .formStyle(.grouped)
-        .scrollDisabled(true)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func statusColor(_ server: ServerModel) -> Color {
         guard server.isHealthy else { return .red }
         if case .running = server.status { return .green }
         return .secondary
+    }
+}
+
+/// A status dot and its text.
+struct StatusLine: View {
+    let text: String
+    let color: Color
+    var healthy = true
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(color)
+                .frame(width: 8, height: 8)
+            Text(text)
+                .foregroundStyle(healthy ? AnyShapeStyle(.theme.secondaryText) : AnyShapeStyle(.theme.error))
+                .textSelection(.enabled)
+                .multilineTextAlignment(.trailing)
+        }
     }
 }
 

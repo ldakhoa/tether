@@ -103,7 +103,15 @@ struct LayoutLaunchOptionsTests {
         #expect(options.snapshotWindow == .compact)
         let settings = LayoutLaunchOptions(arguments: ["Tether", "-DemoSnapshotWindow", "Settings", "-DemoSettingsTab", "MCP"])
         #expect(settings.snapshotWindow == .settings)
-        #expect(settings.settingsTab.flatMap(SettingsTab.init(rawValue:)) == .mcp)
+        #expect(settings.settingsTab.flatMap(SettingsPane.init(identifier:)) == .agents)
+        let remote = LayoutLaunchOptions(arguments: [
+            "Tether", "-DemoSnapshotWindow", "sheet", "-DemoRemote", "Pairing", "-DemoMenuBar", "YES",
+            "-DemoSettingsSearch", "slim",
+        ])
+        #expect(remote.snapshotWindow == .sheet)
+        #expect(remote.remoteDemo == .pairing)
+        #expect(remote.showsMenuBar == true)
+        #expect(remote.settingsSearch == "slim")
     }
 
     @Test func ignoresMalformedValues() {
