@@ -1,0 +1,21 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+// Recognises system prompts and app alerts in a device's accessibility tree (permission
+// requests, Face ID, passcode, Apple Account, purchases, "Open in", app alerts and action
+// sheets), watches a `DeviceSession` for them, and answers them by tapping a button. Recognition
+// relies on the shape of the tree first and on English text second (`PromptVocabulary`).
+let package = Package(
+    name: "TetherPrompts",
+    platforms: [.macOS(.v26)],
+    products: [
+        .library(name: "TetherPrompts", targets: ["TetherPrompts"]),
+    ],
+    dependencies: [
+        .package(path: "../TetherCore"),
+    ],
+    targets: [
+        .target(name: "TetherPrompts", dependencies: ["TetherCore"]),
+    ],
+    swiftLanguageModes: [.v6]
+)
