@@ -1,0 +1,215 @@
+import CoreGraphics
+import Foundation
+import Testing
+import TetherCore
+import TetherSimulatorBridge
+
+@testable import TetherSimulator
+
+struct TouchTrackerTests {
+    private func touch(_ finger: Int, _ phase: TouchPhase, _ x: CGFloat, _ y: CGFloat) -> TouchPoint {
+        TouchPoint(finger: finger, phase: phase, location: CGPoint(x: x, y: y))
+    }
+
+    @Test func pinchIsStartPositionEnd() throws {
+        var tracker = TouchTracker()
+        let start = try tracker.apply([touch(0, .began, 10, 10), touch(1, .began, 50, 50)])
+        #expect(start == DigitizerFrame(first: CGPoint(x: 10, y: 10), second: CGPoint(x: 50, y: 50), event: .start))
+        let move = try tracker.apply([touch(1, .moved, 60, 60), touch(0, .moved, 5, 5)])
+        #expect(move == DigitizerFrame(first: CGPoint(x: 5, y: 5), second: CGPoint(x: 60, y: 60), event: .position))
+        let end = try tracker.apply([touch(0, .ended, 4, 4), touch(1, .ended, 61, 61)])
+        #expect(end == DigitizerFrame(first: CGPoint(x: 4, y: 4), second: CGPoint(x: 61, y: 61), event: .end))
+        #expect(tracker.fingersDown.isEmpty)
+    }
+
+    @Test func liftingOneOfTwoFingersKeepsTheOther() throws {
+        var tracker = TouchTracker()
+        _ = try tracker.apply([touch(0, .began, 10, 10), touch(1, .began, 50, 50)])
+        let frame = try tracker.apply([touch(0, .ended, 10, 10)])
+        #expect(frame == DigitizerFrame(first: CGPoint(x: 50, y: 50), second: nil, event: .position))
+    }
+
+    @Test func liftingAFingerThatIsNotDownSendsNothing() throws {
+        var tracker = TouchTracker()
+        #expect(try tracker.apply([touch(0, .ended, 1, 1)]) == nil)
+    }
+
+    @Test func thirdFingerIsUnsupportedAndLeavesStateAlone() throws {
+        var tracker = TouchTracker()
+        _ = try tracker.apply([touch(0, .began, 1, 1)])
+        #expect(throws: DeviceError.self) { try tracker.apply([touch(2, .began, 3, 3)]) }
+        #expect(tracker.fingersDown == [0: CGPoint(x: 1, y: 1)])
+    }
+}
+
+struct SimulatorOrientationTests {
+    @Test(arguments: DeviceOrientation.allCases)
+    func wireNamesRoundTrip(orientation: DeviceOrientation) {
+        #expect(SimulatorOrientation.orientation(fromWire: SimulatorOrientation.wireName(for: orientation)) == orientation)
+    }
+
+    @Test func flatAndUnknownHaveNoOrientation() {
+        #expect(SimulatorOrientation.orientation(fromWire: "faceUp") == nil)
+        #expect(SimulatorOrientation.orientation(fromWire: "unknown") == nil)
+    }
+
+    @Test func homeScreenStaysPortraitInLandscape() {
+        let tall = CGRect(x: 0, y: 0, width: 402, height: 874)
+        let wide = CGRect(x: 0, y: 0, width: 874, height: 402)
+        #expect(SimulatorOrientation.interfaceOrientation(device: .landscapeLeft, applicationFrame: tall, platform: .iOS) == .portrait)
+        #expect(SimulatorOrientation.interfaceOrientation(device: .landscapeLeft, applicationFrame: wide, platform: .iOS) == .landscapeLeft)
+        #expect(SimulatorOrientation.interfaceOrientation(device: .portraitUpsideDown, applicationFrame: tall, platform: .iOS) == .portrait)
+        #expect(SimulatorOrientation.interfaceOrientation(device: .portraitUpsideDown, applicationFrame: tall, platform: .iPadOS) == .portraitUpsideDown)
+    }
+
+    @Test func landscapeRectMapsBackToNativeSpace() {
+        let native = CGSize(width: 402, height: 874)
+        for orientation in DeviceOrientation.allCases {
+            let upright = CGRect(x: 100, y: 40, width: 80, height: 30)
+            let nativeRect = SimulatorOrientation.nativeRect(fromUpright: upright, orientation: orientation, nativeSize: native)
+            // The rect's centre must be the native point the orientation maps the upright centre to.
+            let expected = orientation.nativePoint(for: CGPoint(x: upright.midX, y: upright.midY), in: native)
+            #expect(abs(nativeRect.midX - expected.x) < 0.001 && abs(nativeRect.midY - expected.y) < 0.001)
+            #expect(nativeRect.width * nativeRect.height == upright.width * upright.height)
+        }
+    }
+}
+
+struct AccessibilityMergeTests {
+    @Test func extrasGoUnderTheSmallestContainingContainer() {
+        let leaf = UIElement(role: "Button", label: "native", frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+        let web = UIElement(role: "Group", label: "web area", frame: CGRect(x: 0, y: 100, width: 400, height: 400), children: [leaf])
+        let root = UIElement(role: "Application", frame: CGRect(x: 0, y: 0, width: 400, height: 800), children: [web])
+        let heading = UIElement(role: "Heading", label: "Title", frame: CGRect(x: 10, y: 120, width: 100, height: 20))
+        let status = UIElement(role: "StaticText", label: "9:41", frame: CGRect(x: 10, y: 5, width: 40, height: 20))
+        let merged = AccessibilityConversion.merge([heading, status], into: root)
+        #expect(merged.children.map(\.label) == ["web area", "9:41"])
+        #expect(merged.children[0].children.map(\.label) == ["native", "Title"])
+    }
+}
+
+struct SimulatorSettingsParsingTests {
+    private func output(_ text: String, status: Int32 = 0) -> ProcessOutput {
+        ProcessOutput(status: status, standardOutput: text + "\n", standardError: "")
+    }
+
+    @Test func simctlUIValues() {
+        #expect(SimulatorSettings.parseAppearance(output("dark")) == .dark)
+        #expect(SimulatorSettings.parseAppearance(output("unsupported")) == nil)
+        #expect(SimulatorSettings.parseAppearance(output("light", status: 1)) == nil)
+        #expect(SimulatorSettings.parseContentSize(output("accessibility-extra-large")) == .accessibilityExtraLarge)
+        #expect(SimulatorSettings.parseContentSize(output("unknown")) == nil)
+        #expect(SimulatorSettings.parseIncreaseContrast(output("enabled")) == true)
+        #expect(SimulatorSettings.parseIncreaseContrast(output("disabled")) == false)
+        #expect(SimulatorSettings.parseIncreaseContrast(output("unsupported")) == nil)
+    }
+
+    @Test func accessibilitySwitchesDefaultToOff() {
+        #expect(SimulatorSettings.switchValue(.reduceMotion, in: nil) == false)
+        #expect(SimulatorSettings.switchValue(.reduceMotion, in: [:]) == false)
+        #expect(SimulatorSettings.switchValue(.reduceMotion, in: ["ReduceMotionEnabled": true]) == true)
+        #expect(SimulatorSettings.switchValue(.showBorders, in: ["ButtonShapesEnabled": NSNumber(value: 0)]) == false)
+        #expect(SimulatorSettings.switchValue(.reduceTransparency, in: ["EnhancedBackgroundContrastEnabled": "odd"]) == nil)
+    }
+
+    @Test func exportedDomainParses() {
+        let plist = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0"><dict><key>ReduceMotionEnabled</key><true/></dict></plist>
+            """
+        let dictionary = SimulatorGuest.dictionary(fromPlist: plist)
+        #expect(SimulatorSettings.switchValue(.reduceMotion, in: dictionary) == true)
+        #expect(SimulatorGuest.dictionary(fromPlist: "") == nil)
+    }
+
+    @Test func defaultsBooleans() {
+        #expect(SimulatorGuest.bool(fromDefaults: "1\n") == true)
+        #expect(SimulatorGuest.bool(fromDefaults: "0") == false)
+        #expect(SimulatorGuest.bool(fromDefaults: "maybe") == nil)
+    }
+
+    @Test func audioRoutes() {
+        #expect(SimulatorSettings.audioRoute(fromUID: TSBAudioSystemDefaultUID) == .system)
+        #expect(SimulatorSettings.audioRoute(fromUID: "BuiltInSpeakerDevice") == .device(uid: "BuiltInSpeakerDevice"))
+    }
+
+    @Test func unsupportedSettingsSayWhy() {
+        for setting: DeviceSetting in [.voiceOver(true), .colorFilter(.grayscale), .liquidGlass(0.5), .volume(0.5)] {
+            #expect(SimulatorSettings.unsupportedReason(for: setting) != nil)
+        }
+        #expect(SimulatorSettings.unsupportedReason(for: .reduceMotion(true)) == nil)
+    }
+}
+
+struct SimulatedLocationTests {
+    @Test func argumentUsesDotsWhateverTheLocale() {
+        #expect(SimulatorLocation.argument(GeoLocation(latitude: 10.5, longitude: -122.25)) == "10.5000000,-122.2500000")
+    }
+
+    @Test func invalidLocationsAreRejected() {
+        #expect(throws: DeviceError.self) { try SimulatorLocation.validate(GeoLocation(latitude: 91, longitude: 0)) }
+    }
+
+    @Test func routeInterpolatesByDistanceThenStops() throws {
+        let a = GeoLocation(latitude: 0, longitude: 0)
+        let b = GeoLocation(latitude: 0, longitude: 0.01)
+        let leg = LocationRoute.distance(a, b)
+        #expect(abs(leg - 1112) < 5)  // about 1.11 km per 0.01° at the equator
+        let start = Date(timeIntervalSince1970: 0)
+        let route = LocationRoute(waypoints: [a, b], speed: leg / 10, start: start)
+        let halfway = try #require(route.position(at: start.addingTimeInterval(5)))
+        #expect(abs(halfway.longitude - 0.005) < 0.000_01)
+        #expect(route.position(at: start.addingTimeInterval(60)) == b)
+        #expect(route.position(at: start.addingTimeInterval(-5)) == a)
+    }
+
+    @Test func storeRemembersPerDeviceInMemoryWithoutABootTime() {
+        let store = SimulatedLocations(store: SimulatorBootState(directory: temporaryDirectory()))
+        store.set(.fixed(GeoLocation(latitude: 1, longitude: 2)), for: "A", bootTime: nil)
+        #expect(store.location(for: "A", bootTime: nil) == GeoLocation(latitude: 1, longitude: 2))
+        #expect(store.location(for: "B", bootTime: nil) == nil)
+        store.set(nil, for: "A", bootTime: nil)
+        #expect(store.location(for: "A", bootTime: nil) == nil)
+    }
+
+    @Test func aNewProcessSeesTheLocationAnotherSetForTheSameBootOnly() {
+        let directory = temporaryDirectory()
+        // Two stores on one folder stand for two processes.
+        let first = SimulatedLocations(store: SimulatorBootState(directory: directory))
+        let second = SimulatedLocations(store: SimulatorBootState(directory: directory))
+        first.set(.fixed(GeoLocation(latitude: 10.78, longitude: 106.7)), for: "A", bootTime: "100")
+        #expect(second.location(for: "A", bootTime: "100") == GeoLocation(latitude: 10.78, longitude: 106.7))
+        #expect(second.location(for: "A", bootTime: "200") == nil)  // rebooted since
+        let route = LocationRoute(waypoints: [GeoLocation(latitude: 0, longitude: 0), GeoLocation(latitude: 0, longitude: 1)], speed: 5, start: Date())
+        first.set(.route(route), for: "A", bootTime: "100")
+        #expect(second.entry(for: "A", bootTime: "100") == .route(route))
+    }
+}
+
+struct SimulatorBootStateTests {
+    @Test func slimMarkerSurvivesANewStoreAndIsForgottenOnReboot() {
+        let directory = temporaryDirectory()
+        SimulatorBootState(directory: directory).update(udid: "A", bootTime: "1") { $0.slim = true }
+        #expect(SimulatorBootState(directory: directory).record(udid: "A", bootTime: "1")?.slim == true)
+        #expect(SimulatorBootState(directory: directory).record(udid: "A", bootTime: "2") == nil)
+        SimulatorBootState(directory: directory).update(udid: "A", bootTime: "2") { $0.location = .fixed(GeoLocation(latitude: 1, longitude: 1)) }
+        #expect(SimulatorBootState(directory: directory).record(udid: "A", bootTime: "2")?.slim == false)
+    }
+
+    @Test func bootTimeIsFoundAnywhereInTheBootstrapPlist() throws {
+        let data = temporaryDirectory()
+        let run = data.appending(path: "var/run", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+        let plist: [String: Any] = ["Jobs": [["EnvironmentVariables": ["SIMULATOR_BOOT_TIME": "1796305843"]]]]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: run.appending(path: "launchd_bootstrap.plist"))
+        #expect(SimulatorBootState.bootTime(dataPath: data.path) == "1796305843")
+        #expect(SimulatorBootState.bootTime(dataPath: data.appending(path: "missing").path) == nil)
+    }
+}
+
+func temporaryDirectory() -> URL {
+    let url = FileManager.default.temporaryDirectory.appending(path: "tether-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    return url
+}

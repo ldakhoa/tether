@@ -1,0 +1,110 @@
+import CoreGraphics
+import Foundation
+import Testing
+import TetherCore
+
+@testable import TetherSimulator
+
+/// Tests against real CoreSimulator. They run only with `TETHER_SIM_TESTS=1`; the ones that read or
+/// drive a device also need `TETHER_SIM_UDID` naming a booted simulator, so they never pick one
+/// that someone is using.
+enum LiveSimulator {
+    static let enabled = ProcessInfo.processInfo.environment["TETHER_SIM_TESTS"] == "1"
+    static let udid = ProcessInfo.processInfo.environment["TETHER_SIM_UDID"].flatMap { $0.isEmpty ? nil : $0 }
+}
+
+@Suite(.enabled(if: LiveSimulator.enabled, "set TETHER_SIM_TESTS=1 to run against real simulators"))
+struct SimulatorBackendLiveTests {
+    @Test func backendIsAvailable() async {
+        let availability = await SimulatorBackend().availability()
+        #expect(availability == .available, "\(availability)")
+    }
+
+    @Test func listsSimulatorsWithCompleteDescriptors() async throws {
+        let devices = try await SimulatorBackend().devices()
+        #expect(!devices.isEmpty)
+        for device in devices {
+            #expect(device.kind == .simulator)
+            #expect(device.backendID == "simulator")
+            #expect(!device.osVersion.isEmpty)
+            #expect(!device.modelName.isEmpty)
+        }
+    }
+
+    @Test func deviceChangesStartsWithTheCurrentList() async throws {
+        let backend = SimulatorBackend()
+        let expected = Set(try await backend.devices().map(\.id))
+        var iterator = backend.deviceChanges().makeAsyncIterator()
+        let first = await iterator.next()
+        #expect(first.map { Set($0.map(\.id)) } == expected)
+    }
+}
+
+@Suite(
+    .serialized,
+    .enabled(if: LiveSimulator.enabled && LiveSimulator.udid != nil, "set TETHER_SIM_TESTS=1 and TETHER_SIM_UDID to a booted simulator"))
+struct SimulatorSessionLiveTests {
+    func withSession(_ body: (SimulatorSession) async throws -> Void) async throws {
+        let backend = SimulatorBackend()
+        let id = DeviceID(try #require(LiveSimulator.udid))
+        let session = try await backend.openSimulatorSession(for: id)
+        do {
+            try await body(session)
+        } catch {
+            await session.invalidate()
+            throw error
+        }
+        await session.invalidate()
+    }
+
+    @Test func framebufferHasTheDeviceResolution() async throws {
+        try await withSession { session in
+            let display = try #require(session.display)
+            #expect(display.info.pixelSize.width > 0)
+            #expect(display.info.scale >= 1)
+            let screenshot = try await session.screenshot()
+            #expect(screenshot.pixelSize == display.info.pixelSize)
+        }
+    }
+
+    @Test func uiTreeHasLabelledElementsInPoints() async throws {
+        try await withSession { session in
+            let tree = try await session.uiTree()
+            let elements = tree.flattened()
+            #expect(elements.contains { $0.label != nil })
+            #expect(elements.allSatisfy { !$0.role.hasPrefix("AX") })
+            let size = try #require(session.display).info.pointSize
+            #expect(tree.frame.width <= size.width + 1)
+        }
+    }
+
+    @Test func tappingGeneralInSettingsOpensIt() async throws {
+        try await withSession { session in
+            _ = try await session.launchApp(bundleID: "com.apple.Preferences", options: AppLaunchOptions(terminateRunning: true))
+            let general = try await waitForElement(labelled: "General", in: session)
+            try await session.tap(at: CGPoint(x: general.frame.midX, y: general.frame.midY))
+            // The General screen has "About"; the root list does not.
+            _ = try await waitForElement(labelled: "About", in: session)
+            try await session.pressButton(.home)
+        }
+    }
+
+    @Test func installedAppsIncludeSettings() async throws {
+        try await withSession { session in
+            let apps = try await session.installedApps()
+            #expect(apps.contains { $0.bundleID == "com.apple.Preferences" && $0.isSystemApp })
+        }
+    }
+
+    /// The accessibility tree trails the screen by a second or two after a transition.
+    func waitForElement(labelled label: String, in session: SimulatorSession) async throws -> UIElement {
+        for _ in 0..<20 {
+            if let element = try await session.uiTree().flattened().first(where: { $0.label == label && $0.frame.height > 0 }) {
+                return element
+            }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        Issue.record("No element labelled \"\(label)\" appeared.")
+        throw DeviceError.timedOut("finding \(label)")
+    }
+}

@@ -1,0 +1,419 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import Testing
+import TetherCore
+
+@testable import TetherSimulator
+
+/// Live tests of the app, data, diagnostics, management, display, settings, location and input
+/// features, against the simulator in `TETHER_SIM_UDID` with the fixture app. Each test installs
+/// the fixture when it is missing, so they can run alone with `--filter`.
+@Suite(
+    .serialized,
+    .enabled(if: LiveSimulator.enabled && LiveSimulator.udid != nil, "set TETHER_SIM_TESTS=1 and TETHER_SIM_UDID to a booted simulator"))
+struct SimulatorFeatureLiveTests {
+    static let fixture = FixtureBuild()
+
+    /// Builds the fixture once per test run.
+    actor FixtureBuild {
+        private var app: URL?
+        func url() async throws -> URL {
+            if let app { return app }
+            let built = try await FixtureApp.build(in: temporaryDirectory())
+            app = built
+            return built
+        }
+    }
+
+    func withSession(_ body: (SimulatorSession) async throws -> Void) async throws {
+        let session = try await SimulatorBackend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
+        do {
+            try await body(session)
+        } catch {
+            await session.invalidate()
+            throw error
+        }
+        await session.invalidate()
+    }
+
+    func ensureFixture(_ session: SimulatorSession) async throws {
+        if try await session.installedApps().contains(where: { $0.bundleID == FixtureApp.bundleID }) { return }
+        try await session.installApp(at: try await Self.fixture.url())
+    }
+
+    func launchFixture(_ session: SimulatorSession) async throws {
+        try await ensureFixture(session)
+        _ = try await session.launchApp(bundleID: FixtureApp.bundleID, options: AppLaunchOptions(terminateRunning: true))
+        _ = try await element(id: "tap-target", in: session)
+    }
+
+    /// The first element with this accessibility identifier that `accept` takes, waiting for the
+    /// tree to catch up with the screen.
+    func element(id: String, in session: SimulatorSession, seconds: Int = 10, where accept: (UIElement) -> Bool = { _ in true }) async throws -> UIElement {
+        var last: UIElement?
+        for _ in 0..<(seconds * 2) {
+            if let found = try await session.uiTree().flattened().first(where: { $0.identifier == id && $0.frame.height > 0 }) {
+                last = found
+                if accept(found) { return found }
+            }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        Issue.record("Element \(id) never matched; last seen: \(String(describing: last?.label ?? last?.value))")
+        throw DeviceError.timedOut("waiting for \(id)")
+    }
+
+    func text(of element: UIElement) -> String { element.label ?? element.value ?? "" }
+
+    func simctl(_ arguments: [String]) async throws -> ProcessOutput {
+        try await Subprocess.run(URL(filePath: "/usr/bin/xcrun"), arguments: ["simctl"] + arguments, timeout: .seconds(120))
+    }
+
+    // MARK: Apps
+
+    @Test func installsAndChecksTheAppThenReportsItsFlagsAndIcon() async throws {
+        try await withSession { session in
+            if try await session.installedApps().contains(where: { $0.bundleID == FixtureApp.bundleID }) {
+                try await session.uninstallApp(bundleID: FixtureApp.bundleID)
+            }
+            try await session.installApp(at: try await Self.fixture.url())
+            let app = try #require(try await session.installedApps().first { $0.bundleID == FixtureApp.bundleID })
+            #expect(app.isDeveloperApp)
+            #expect(app.isRemovable)
+            #expect(!app.isSystemApp)
+            let settings = try #require(try await session.installedApps().first { $0.bundleID == "com.apple.Preferences" })
+            #expect(!settings.isDeveloperApp)
+
+            let icon = try #require(try await session.appIcon(bundleID: FixtureApp.bundleID))
+            let source = try #require(CGImageSourceCreateWithData(icon as CFData, nil))
+            #expect(CGImageSourceCreateImageAtIndex(source, 0, nil)?.width == 120)
+            #expect(try await session.appIcon(bundleID: "com.apple.Preferences") != nil)
+        }
+    }
+
+    @Test func refusesToInstallWhatIsNotAnApp() async throws {
+        try await withSession { session in
+            let folder = temporaryDirectory().appending(path: "Empty.app")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            await #expect(throws: DeviceError.self) { try await session.installApp(at: folder) }
+        }
+    }
+
+    @Test func uninstallsAndRefusesSystemApps() async throws {
+        try await withSession { session in
+            try await ensureFixture(session)
+            try await session.uninstallApp(bundleID: FixtureApp.bundleID)
+            #expect(try await !session.installedApps().contains { $0.bundleID == FixtureApp.bundleID })
+            await #expect(throws: DeviceError.self) { try await session.uninstallApp(bundleID: "com.apple.Preferences") }
+            await #expect(throws: DeviceError.self) { try await session.uninstallApp(bundleID: FixtureApp.bundleID) }
+            try await ensureFixture(session)
+        }
+    }
+
+    // MARK: App data
+
+    @Test func downloadsAndReplacesTheAppsData() async throws {
+        try await withSession { session in
+            try await launchFixture(session)  // writes Documents/fixture.txt
+            let folder = temporaryDirectory()
+            let package = try await session.downloadAppData(bundleID: FixtureApp.bundleID, to: folder)
+            #expect(package.pathExtension == "xcappdata")
+            let note = package.appending(path: "AppData/Documents/fixture.txt")
+            #expect(try String(contentsOf: note, encoding: .utf8) == "fixture data\n")
+            #expect(FileManager.default.fileExists(atPath: package.appending(path: "AppDataInfo.plist").path))
+
+            try Data("replaced\n".utf8).write(to: note)
+            try await session.replaceAppData(bundleID: FixtureApp.bundleID, with: package)
+            #expect(try await session.foregroundApp()?.bundleID != FixtureApp.bundleID, "replacing stops the app first")
+            let container = try await simctl(["get_app_container", try #require(LiveSimulator.udid), FixtureApp.bundleID, "data"])
+            let path = container.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+            #expect(try String(contentsOf: URL(filePath: path).appending(path: "Documents/fixture.txt"), encoding: .utf8) == "replaced\n")
+            await #expect(throws: DeviceError.self) { try await session.replaceAppData(bundleID: "com.apple.Preferences", with: package) }
+        }
+    }
+
+    // MARK: Crash reports and logs
+
+    @Test func aCrashShowsUpAsThisDevicesReport() async throws {
+        try await withSession { session in
+            try await launchFixture(session)
+            let before = Set(try await session.diagnosticReports().map(\.id))
+            let crash = try await element(id: "crash", in: session)
+            try await session.tap(at: CGPoint(x: crash.frame.midX, y: crash.frame.midY))
+            var report: DiagnosticReport?
+            for _ in 0..<60 where report == nil {
+                try await Task.sleep(for: .seconds(1))
+                report = try await session.diagnosticReports().first { !before.contains($0.id) && $0.processName == FixtureApp.name }
+            }
+            let found = try #require(report, "no new crash report within 60 s")
+            #expect(found.kind == .crash)
+            #expect(found.bundleID == FixtureApp.bundleID)
+            let contents = String(decoding: try await session.readDiagnosticReport(found.id), as: UTF8.self)
+            #expect(contents.contains(try #require(LiveSimulator.udid)))
+            try await session.deleteDiagnosticReport(found.id)
+            #expect(try await !session.diagnosticReports().contains { $0.id == found.id })
+            await #expect(throws: DeviceError.self) { try await session.readDiagnosticReport("/etc/hosts") }
+        }
+    }
+
+    @Test func streamsAndReadsBackTheFixturesLog() async throws {
+        try await withSession { session in
+            try await ensureFixture(session)
+            let filter = LogFilter(subsystem: FixtureApp.subsystem, messageContains: "fixture launched")
+            let reader = Task { () -> LogEntry? in
+                for try await entry in session.logStream(matching: filter) { return entry }
+                return nil
+            }
+            // `log stream` takes a moment to attach.
+            for _ in 0..<20 where session.runningLogChildren == 0 { try await Task.sleep(for: .milliseconds(100)) }
+            try await Task.sleep(for: .seconds(2))
+            _ = try await session.launchApp(bundleID: FixtureApp.bundleID, options: AppLaunchOptions(terminateRunning: true))
+            let timeout = Task { try await Task.sleep(for: .seconds(30)); reader.cancel() }
+            let streamed = try await reader.value
+            timeout.cancel()
+            let entry = try #require(streamed, "no streamed entry within 30 s")
+            #expect(entry.process == FixtureApp.name)
+            #expect(entry.level == .notice)
+            for _ in 0..<30 where session.runningLogChildren > 0 { try await Task.sleep(for: .milliseconds(100)) }
+            #expect(session.runningLogChildren == 0, "ending the stream ends log stream")
+
+            let recent = try await session.recentLogs(matching: filter, last: .seconds(120), limit: 50)
+            #expect(recent.contains { $0.message.contains("fixture launched") })
+            #expect(session.runningLogChildren == 0)
+        }
+    }
+
+    @Test func invalidatingTheSessionEndsItsLogStreams() async throws {
+        let session = try await SimulatorBackend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
+        let reader = Task { () -> Int in
+            var count = 0
+            for try await _ in session.logStream(matching: .everything) { count += 1 }
+            return count
+        }
+        for _ in 0..<50 where session.runningLogChildren == 0 { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(session.runningLogChildren == 1)
+        try await Task.sleep(for: .seconds(1))
+        await session.invalidate()
+        let finished = Task { try await Task.sleep(for: .seconds(10)); reader.cancel() }
+        let count = try await reader.value
+        finished.cancel()
+        #expect(count >= 0)
+        #expect(session.runningLogChildren == 0)
+    }
+
+    // MARK: Device management
+
+    @Test func createsRenamesAndDeletesASimulator() async throws {
+        let backend = SimulatorBackend()
+        #expect(backend.supportsDeviceManagement)
+        let catalog = try await backend.catalog()
+        let current = try #require(try await backend.devices().first { $0.id.rawValue == LiveSimulator.udid })
+        let runtime = try #require(catalog.runtimes.first { $0.platform == .iOS && !$0.supportedTemplateIDs.isEmpty })
+        let template = try #require(catalog.templates.first { runtime.supportedTemplateIDs.contains($0.id) })
+        let unsupported = catalog.templates.first { !runtime.supportedTemplateIDs.contains($0.id) }
+        if let unsupported {
+            await #expect(throws: DeviceError.self) { _ = try await backend.createDevice(name: "TetherTest-Bad", templateID: unsupported.id, runtimeID: runtime.id) }
+        }
+        #expect(current.state == .booted)
+
+        let created = try await backend.createDevice(name: "TetherTest-Throwaway", templateID: template.id, runtimeID: runtime.id)
+        do {
+            #expect(created.name == "TetherTest-Throwaway")
+            #expect(created.state == .shutdown)
+            try await backend.renameDevice(created.id, to: "TetherTest-Renamed")
+            var renamed: DeviceDescriptor?
+            for _ in 0..<20 {
+                renamed = try await backend.devices().first { $0.id == created.id }
+                if renamed?.name == "TetherTest-Renamed" { break }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            #expect(renamed?.name == "TetherTest-Renamed")
+        } catch {
+            try? await backend.deleteDevice(created.id)
+            throw error
+        }
+        try await backend.deleteDevice(created.id)
+        #expect(try await !backend.devices().contains { $0.id == created.id })
+    }
+
+    // MARK: Display, settings and location
+
+    @Test func displayReportsItsColourSpace() async throws {
+        try await withSession { session in
+            let display = try #require(session.display)
+            #expect(display.info.colorSpaceName == (CGColorSpace.displayP3 as String))
+            let screenshot = try await session.screenshot()
+            #expect(screenshot.pixelSize == display.info.pixelSize)
+        }
+    }
+
+    @Test func settingsSupportSaysWhatCanChange() async throws {
+        try await withSession { session in
+            let support = await session.settingsSupport()
+            #expect(support.isSupported(.appearance))
+            #expect(support.isSupported(.contentSize))
+            #expect(support.isSupported(.reduceMotion))
+            #expect(support.isSupported(.simulatedLocation))
+            #expect(support.reason(for: .voiceOver)?.isEmpty == false)
+            await #expect(throws: DeviceError.self) { try await session.apply(.voiceOver(true)) }
+        }
+    }
+
+    @Test func settingsReachTheApp() async throws {
+        try await withSession { session in
+            let original = try await session.settings()
+            try await launchFixture(session)
+            try await session.apply(.appearance(.dark))
+            try await session.apply(.reduceMotion(true))
+            _ = try await element(id: "settings", in: session) { text(of: $0).contains("style=dark") && text(of: $0).contains("motion=reduced") }
+            try await session.apply(.appearance(original.appearance ?? .light))
+            try await session.apply(.reduceMotion(original.reduceMotion ?? false))
+            _ = try await element(id: "settings", in: session) { !text(of: $0).contains("motion=reduced") }
+        }
+    }
+
+    @Test func locationReachesTheAppAndAnotherProcess() async throws {
+        try await withSession { session in
+            try await ensureFixture(session)
+            let udid = try #require(LiveSimulator.udid)
+            _ = try await simctl(["privacy", udid, "grant", "location", FixtureApp.bundleID])
+            try await session.setSimulatedLocation(GeoLocation(latitude: 10.5, longitude: 20.25))
+            try await launchFixture(session)
+            _ = try await element(id: "location", in: session, seconds: 20) { text(of: $0) == "location 10.5000,20.2500" }
+            #expect(try await session.settings().simulatedLocation?.latitude == 10.5)
+
+            // A fresh store reads what this one wrote, as a new process would.
+            let fresh = SimulatedLocations(store: SimulatorBootState(directory: SimulatorBootState.defaultDirectory))
+            #expect(session.bootTime != nil)
+            #expect(fresh.location(for: udid, bootTime: session.bootTime)?.latitude == 10.5)
+            let other = try await SimulatorBackend().openSimulatorSession(for: DeviceID(udid))
+            #expect(try await other.settings().simulatedLocation?.longitude == 20.25)
+            await other.invalidate()
+
+            try await session.setSimulatedLocation(nil)
+            #expect(fresh.location(for: udid, bootTime: session.bootTime) == nil)
+        }
+    }
+
+    // MARK: Input
+
+    @Test func pinchScalesWithTwoFingers() async throws {
+        try await withSession { session in
+            try await launchFixture(session)
+            let area = try await element(id: "pinch-area", in: session)
+            let centre = CGPoint(x: area.frame.midX, y: area.frame.midY)
+            func fingers(_ spread: Double, _ phase: TouchPhase) -> [TouchPoint] {
+                [TouchPoint(finger: 0, phase: phase, location: CGPoint(x: centre.x - spread / 2, y: centre.y)),
+                 TouchPoint(finger: 1, phase: phase, location: CGPoint(x: centre.x + spread / 2, y: centre.y))]
+            }
+            try await session.sendTouches(fingers(60, .began))
+            for step in 1...30 {
+                try await Task.sleep(for: .milliseconds(16))
+                try await session.sendTouches(fingers(60 + 140 * Double(step) / 30, .moved))
+            }
+            try await session.sendTouches(fingers(200, .ended))
+            let label = try await element(id: "pinch-scale", in: session) { text(of: $0).hasSuffix("touches 2") }
+            let scale = Double(text(of: label).split(separator: " ")[1]) ?? 0
+            #expect(scale > 2, "\(text(of: label))")
+        }
+    }
+
+    @Test func shakeReachesTheApp() async throws {
+        try await withSession { session in
+            try await launchFixture(session)
+            try await session.perform(.shake)
+            _ = try await element(id: "shake-count", in: session) { text(of: $0) == "shakes 1" }
+        }
+    }
+
+    @Test func rotationTurnsTheAppAndBack() async throws {
+        try await withSession { session in
+            try await launchFixture(session)
+            let portrait = try await element(id: "tap-target", in: session)
+            try await session.setOrientation(.landscapeLeft)
+            #expect(session.orientation == .landscapeLeft)
+            let turned = try await element(id: "tap-target", in: session) { $0.frame != portrait.frame }
+            #expect(turned.frame != portrait.frame)
+            try await session.setOrientation(.portrait)
+            #expect(session.orientation == .portrait)
+            _ = try await element(id: "tap-target", in: session) { $0.frame == portrait.frame }
+        }
+    }
+
+    @Test func typesUSTextAndRefusesTheRest() async throws {
+        try await withSession { session in
+            try await launchFixture(session)
+            let field = try await element(id: "field", in: session)
+            try await session.tap(at: CGPoint(x: field.frame.midX, y: field.frame.midY))
+            try await Task.sleep(for: .seconds(1))
+            try await session.typeText("Tether 42!")
+            _ = try await element(id: "field", in: session) { $0.value == "Tether 42!" }
+            do {
+                try await session.typeText("héllo")
+                Issue.record("typing é should be refused")
+            } catch DeviceError.unsupported(let reason) {
+                #expect(reason.contains("pasteboard"))
+            }
+            _ = try await element(id: "field", in: session) { $0.value == "Tether 42!" }
+            try await session.terminateApp(bundleID: FixtureApp.bundleID)
+        }
+    }
+}
+
+/// Reboots the device in `TETHER_SIM_UDID` slim and then normally again, so it only runs with
+/// `TETHER_SIM_SLIM_TESTS=1` as well.
+@Suite(
+    .serialized,
+    .enabled(
+        if: LiveSimulator.enabled && LiveSimulator.udid != nil && ProcessInfo.processInfo.environment["TETHER_SIM_SLIM_TESTS"] == "1",
+        "set TETHER_SIM_SLIM_TESTS=1 as well to reboot the test simulator slim"))
+struct SimulatorSlimBootLiveTests {
+    func runningJobs(_ udid: String) async throws -> Set<String> {
+        let output = try await Subprocess.run(URL(filePath: "/usr/bin/xcrun"), arguments: ["simctl", "spawn", udid, "launchctl", "list"], timeout: .seconds(120))
+        return Set(output.standardOutput.split(separator: "\n").compactMap { line in
+            let fields = line.split(separator: "\t")
+            return fields.count == 3 && fields[0] != "-" ? String(fields[2]) : nil
+        })
+    }
+
+    @Test func slimBootLeavesServicesOffIsMarkedAndRunsApps() async throws {
+        let udid = try #require(LiveSimulator.udid)
+        let id = DeviceID(udid)
+        let backend = SimulatorBackend()
+        try await backend.shutdown(id)
+        try await backend.boot(id, options: BootOptions(slim: true))
+
+        // A backend that did not do the boot (as after a restart) still sees it as slim.
+        let fresh = SimulatorBackend()
+        #expect(try await fresh.devices().first { $0.id == id }?.isSlim == true)
+        let running = try await runningJobs(udid)
+        for job in ["com.apple.triald", "com.apple.newsd", "com.apple.siriknowledged", "com.apple.photoanalysisd"] {
+            #expect(!running.contains(job), "\(job) runs on a slim boot")
+        }
+
+        // Apps still install, launch and show their UI.
+        let session = try await backend.openSimulatorSession(for: id)
+        do {
+            if try await !session.installedApps().contains(where: { $0.bundleID == FixtureApp.bundleID }) {
+                try await session.installApp(at: try await SimulatorFeatureLiveTests.fixture.url())
+            }
+            _ = try await session.launchApp(bundleID: FixtureApp.bundleID, options: AppLaunchOptions(terminateRunning: true))
+            var shown = false
+            for _ in 0..<20 where !shown {
+                shown = try await session.uiTree().flattened().contains { $0.identifier == "tap-target" }
+                if !shown { try await Task.sleep(for: .milliseconds(500)) }
+            }
+            #expect(shown)
+            try await session.terminateApp(bundleID: FixtureApp.bundleID)
+        } catch {
+            await session.invalidate()
+            throw error
+        }
+        await session.invalidate()
+
+        // Booting again after a shutdown is a normal boot unless asked.
+        try await backend.shutdown(id)
+        try await backend.boot(id)
+        #expect(try await SimulatorBackend().devices().first { $0.id == id }?.isSlim == false)
+    }
+}

@@ -1,0 +1,49 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+let package = Package(
+    name: "TetherSimulator",
+    platforms: [.macOS(.v26)],
+    products: [
+        .library(name: "TetherSimulator", targets: ["TetherSimulator"]),
+        .executable(name: "tether-sim", targets: ["tether-sim"]),
+    ],
+    dependencies: [
+        .package(path: "../TetherCore"),
+    ],
+    targets: [
+        // Every call into CoreSimulator, SimulatorKit and AccessibilityPlatformTranslation lives here.
+        // The frameworks are loaded with dlopen at runtime, so nothing private is linked.
+        .target(
+            name: "TetherSimulatorBridge",
+            linkerSettings: [
+                .linkedFramework("Foundation"),
+                .linkedFramework("AppKit"),
+                .linkedFramework("IOSurface"),
+            ]
+        ),
+        .target(
+            name: "TetherSimulator",
+            dependencies: [
+                "TetherSimulatorBridge",
+                .product(name: "TetherCore", package: "TetherCore"),
+            ]
+        ),
+        .executableTarget(
+            name: "tether-sim",
+            dependencies: [
+                "TetherSimulator",
+                .product(name: "TetherCore", package: "TetherCore"),
+            ]
+        ),
+        .testTarget(
+            name: "TetherSimulatorTests",
+            dependencies: [
+                "TetherSimulator",
+                "TetherSimulatorBridge",
+                .product(name: "TetherCore", package: "TetherCore"),
+            ]
+        ),
+    ],
+    swiftLanguageModes: [.v6]
+)

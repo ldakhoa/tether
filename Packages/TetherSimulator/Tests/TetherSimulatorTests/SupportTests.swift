@@ -1,0 +1,99 @@
+import Foundation
+import Testing
+import TetherCore
+import TetherSimulatorBridge
+
+@testable import TetherSimulator
+
+struct ErrorMappingTests {
+    func bridgeError(_ code: TSBError.Code, _ description: String = "detail") -> NSError {
+        NSError(domain: TSBErrorDomain, code: code.rawValue, userInfo: [NSLocalizedDescriptionKey: description])
+    }
+
+    @Test func bridgeCodesMapToContractErrors() {
+        #expect(DeviceError.from(bridgeError(.frameworkUnavailable), operation: "x") == .backendUnavailable("detail"))
+        #expect(DeviceError.from(bridgeError(.apiMismatch), operation: "reading the UI tree") == .unsupported("reading the UI tree with this version of Xcode (detail)"))
+        #expect(DeviceError.from(bridgeError(.timedOut), operation: "reading the UI tree") == .timedOut("reading the UI tree"))
+        #expect(DeviceError.from(bridgeError(.operationFailed), operation: "x") == .operationFailed("detail"))
+        #expect(DeviceError.from(bridgeError(.exception), operation: "x") == .operationFailed("detail"))
+    }
+
+    @Test func contractErrorsPassThrough() {
+        #expect(DeviceError.from(DeviceError.notBooted("iPhone"), operation: "x") == .notBooted("iPhone"))
+    }
+
+    @Test func foreignErrorsBecomeOperationFailures() {
+        let error = NSError(domain: "other", code: 1, userInfo: [NSLocalizedDescriptionKey: "boom"])
+        #expect(DeviceError.from(error, operation: "x") == .operationFailed("boom"))
+    }
+}
+
+struct ProcessOutputTests {
+    @Test func failureMessagePrefersStandardError() {
+        #expect(ProcessOutput(status: 1, standardOutput: "out", standardError: " err \n").failureMessage == "err")
+        #expect(ProcessOutput(status: 1, standardOutput: "out\n", standardError: "").failureMessage == "out")
+        #expect(ProcessOutput(status: 3, standardOutput: "", standardError: "").failureMessage == "exited with status 3")
+    }
+}
+
+struct SubprocessTests {
+    @Test func capturesOutputAndStatus() async throws {
+        let output = try await Subprocess.run(URL(filePath: "/bin/sh"), arguments: ["-c", "echo hello; echo oops >&2; exit 2"])
+        #expect(output.status == 2)
+        #expect(output.standardOutput == "hello\n")
+        #expect(output.standardError == "oops\n")
+    }
+
+    @Test func passesEnvironment() async throws {
+        let output = try await Subprocess.run(URL(filePath: "/bin/sh"), arguments: ["-c", "printf %s \"$TETHER_TEST_VALUE\""], environment: ["TETHER_TEST_VALUE": "42"])
+        #expect(output.standardOutput == "42")
+    }
+
+    @Test func stopsAtTheTimeout() async {
+        let start = ContinuousClock.now
+        await #expect(throws: DeviceError.self) {
+            try await Subprocess.run(URL(filePath: "/bin/sleep"), arguments: ["10"], timeout: .milliseconds(200))
+        }
+        #expect(ContinuousClock.now - start < .seconds(5))
+    }
+
+    @Test func largeOutputDoesNotStall() async throws {
+        // More than a pipe buffer on each stream at once.
+        let output = try await Subprocess.run(
+            URL(filePath: "/bin/sh"), arguments: ["-c", "head -c 300000 /dev/zero; head -c 300000 /dev/zero >&2"], timeout: .seconds(10))
+        #expect(output.standardOutput.utf8.count == 300_000)
+        #expect(output.standardError.utf8.count == 300_000)
+    }
+}
+
+struct AwaitBridgeTests {
+    @Test func resumesWithTheCallbackResult() async throws {
+        let value: Int = try await awaitBridge(timeout: .seconds(5), operation: "test") { resume in
+            DispatchQueue.global().async { resume(.success(7)) }
+        }
+        #expect(value == 7)
+    }
+
+    @Test func timesOutWhenTheCallbackNeverComes() async {
+        await #expect(throws: DeviceError.timedOut("silence")) {
+            let _: Int = try await awaitBridge(timeout: .milliseconds(100), operation: "silence") { _ in }
+        }
+    }
+
+    @Test func aLateCallbackAfterTheTimeoutIsIgnored() async {
+        await #expect(throws: DeviceError.timedOut("late")) {
+            let _: Int = try await awaitBridge(timeout: .milliseconds(50), operation: "late") { resume in
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { resume(.success(1)) }
+            }
+        }
+        // Give the late callback time to fire; resuming twice would crash the test process.
+        try? await Task.sleep(for: .milliseconds(400))
+    }
+}
+
+struct XcodeLocatorTests {
+    @Test func missingXcodeHasNoSimulatorKit() {
+        let missing = URL(filePath: "/nonexistent/Xcode.app/Contents/Developer")
+        #expect(!XcodeLocator.hasSimulatorKit(missing))
+    }
+}
