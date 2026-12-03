@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Network
 
@@ -8,12 +9,27 @@ import Network
 ///   -TetherDevice <name or id>   open this device once connected
 ///   -TetherResetPairings         forget every paired Mac and this device's key first
 ///   -TetherShowStats             show frame rate and latency over the mirror
+///
+/// The self-check (`SelfCheck.swift`) is for Scripts/live-check-ios.sh and starts only with
+/// `-TetherSelfCheck`. It pairs with -TetherPairCode (or reconnects when there is none), opens
+/// -TetherDevice, prints TETHER-CHECK lines to standard output and ends the app's process:
+///
+///   -TetherSelfCheck             run the self-check instead of waiting for a person
+///   -TetherSelfCheckMac <name>   with no -TetherHost: use the Mac advertising this name
+///   -TetherSelfCheckTap <x>,<y>  where to tap on the device's screen, 0…1 (default: the Settings
+///                                icon of an iPhone 17 Home Screen)
+///   -TetherSelfCheckPause <s>    seconds to wait after the tap and after Home, for the script
+///                                to look at the device (default 4)
 struct LaunchOptions: Sendable {
     var host: NWEndpoint?
     var pairCode: String?
     var device: String?
     var resetPairings = false
     var showStats = false
+    var selfCheck = false
+    var selfCheckMac: String?
+    var selfCheckTap = CGPoint(x: 0.846, y: 0.497)
+    var selfCheckPause = 4.0
 
     static let current = LaunchOptions(arguments: ProcessInfo.processInfo.arguments)
 
@@ -30,5 +46,12 @@ struct LaunchOptions: Sendable {
         device = value("-TetherDevice")
         resetPairings = arguments.contains("-TetherResetPairings")
         showStats = arguments.contains("-TetherShowStats")
+        selfCheck = arguments.contains("-TetherSelfCheck")
+        selfCheckMac = value("-TetherSelfCheckMac")
+        if let tap = value("-TetherSelfCheckTap") {
+            let parts = tap.split(separator: ",").compactMap { Double($0) }
+            if parts.count == 2, parts.allSatisfy({ (0...1).contains($0) }) { selfCheckTap = CGPoint(x: parts[0], y: parts[1]) }
+        }
+        if let pause = value("-TetherSelfCheckPause").flatMap(Double.init), pause >= 0 { selfCheckPause = pause }
     }
 }

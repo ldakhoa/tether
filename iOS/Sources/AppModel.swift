@@ -80,6 +80,8 @@ final class AppModel {
                 self?.pairedMacs = macs
             }
         }
+        // The self-check pairs and connects through its own steps, so it can report each one.
+        if launch.selfCheck { return }
         if let code = launch.pairCode {
             Task { await self.pairFromLaunchArguments(code: code) }
         } else if let host = launch.host, let mac = credentials.pairedMacs.first {
