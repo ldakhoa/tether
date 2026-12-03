@@ -7,6 +7,11 @@ import ProjectDescription
 //
 // The project's own settings match the Mac app's: Swift 6 language mode, complete concurrency
 // checking, warnings as errors, ad hoc signing so it runs in the Simulator without a team.
+//
+// Putting it on a real iPhone or iPad: Scripts/install-ios-app.sh signs it for your team (taken
+// from TETHER_DEVELOPMENT_TEAM, never written here) and installs it. The bundle identifier prefix
+// is the TETHER_IOS_BUNDLE_PREFIX build setting (dev.tether unless the script's environment
+// overrides it), for teams that cannot register dev.tether.
 
 let deploymentTarget: DeploymentTargets = .iOS("26.0")
 
@@ -28,6 +33,7 @@ let project = Project(
             "CODE_SIGN_IDENTITY": "-",
             "CODE_SIGN_STYLE": "Manual",
             "DEVELOPMENT_TEAM": "",
+            "TETHER_IOS_BUNDLE_PREFIX": "dev.tether",
             // The Rust library is built for Apple silicon Simulators only (Scripts/build-remote-core.sh).
             "EXCLUDED_ARCHS[sdk=iphonesimulator*]": "x86_64",
         ]
@@ -38,7 +44,7 @@ let project = Project(
             destinations: [.iPhone, .iPad],
             product: .app,
             productName: "Tether",
-            bundleId: "dev.tether.Tether.ios",
+            bundleId: "$(TETHER_IOS_BUNDLE_PREFIX).Tether.ios",
             deploymentTargets: deploymentTarget,
             infoPlist: .extendingDefault(with: [
                 "CFBundleDisplayName": "Tether",
@@ -69,7 +75,7 @@ let project = Project(
                 // The QR code is also a link the Camera app can open.
                 "CFBundleURLTypes": [
                     [
-                        "CFBundleURLName": "dev.tether.Tether.ios.pair",
+                        "CFBundleURLName": "$(PRODUCT_BUNDLE_IDENTIFIER).pair",
                         "CFBundleURLSchemes": ["tether-remote"],
                     ],
                 ],
@@ -107,7 +113,7 @@ let project = Project(
             name: "TetherMobileUITests",
             destinations: [.iPhone, .iPad],
             product: .uiTests,
-            bundleId: "dev.tether.Tether.ios.UITests",
+            bundleId: "$(TETHER_IOS_BUNDLE_PREFIX).Tether.ios.UITests",
             deploymentTargets: deploymentTarget,
             infoPlist: .default,
             sources: ["UITests/**"],
