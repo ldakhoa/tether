@@ -135,24 +135,103 @@ change every frame.
 
 ## Running it on the phone
 
-With the phone set up as described at the top, unlocked, on the same Wi-Fi as the Mac, and kept
-awake for about five minutes once the build is done:
+The default check is the app's own self-check (next section); it needs the phone unlocked and awake,
+on the same Wi-Fi as the Mac, and, on the first launch of Tether, a person to tap Allow on the
+local-network prompt. It needs neither the UI Automation switch nor a UI test runner.
 
     export TETHER_DEVELOPMENT_TEAM=<team ID>
     Scripts/live-check-ios.sh "<device name>"
 
-It builds, starts the host serving a `TetherTest-Live` simulator, runs the three tests with a
-fresh code each, prints the `TETHER-STATS` lines, takes a picture of the simulator with
-`tether-sim` when Settings opens, and removes the UI test runner at the end. If Tether has never
-been opened on the device, the first run triggers the local-network prompt; the test taps Allow
-on it. Settings › Display & Brightness › Auto-Lock set to Never for the duration keeps the phone
-from locking itself (the owner's choice; nothing here changes it). The Mac's firewall was off
-during this work, so no incoming-connection prompt was seen; with it on, macOS may ask about
-`tether-remote-host`.
+It builds and installs the app, starts the host serving a `TetherTest-Live` simulator, puts that
+simulator on its first Home Screen page, launches the app with `devicectl device process launch
+--console` and prints the app's `TETHER-CHECK` lines as they arrive. It then checks from the Mac
+that the tap opened Settings and that Home left no app in front, and runs the whole thing twice:
+with the Mac's address given to the app, and with the Mac found over Bonjour only. The exit status
+is non-zero when any step or check failed. The host's `--verbose` log, the foreground reports and a
+picture of the simulator after the tap are kept in a folder under the system temporary directory.
+
+The UI test path is still there behind `--ui-tests` (`Scripts/live-check-ios.sh --ui-tests "<device
+name>"`): the three `LiveMirrorTests` with a fresh code each, the `TETHER-STATS` lines, and the
+removal of the test runner at the end. It needs the phone set up as described at the top: Developer
+Mode, Settings › Developer › Enable UI Automation, unlocked and awake. Settings › Display &
+Brightness › Auto-Lock set to Never for the duration keeps the phone from locking itself (the
+owner's choice; nothing here changes it; the self-check only keeps the screen on while it runs).
+The Mac's firewall was off during the earlier work, so no incoming-connection prompt was seen; with
+it on, macOS may ask about `tether-remote-host`.
+
+## The self-check (no UI test runner)
+
+`-TetherSelfCheck` makes the app run the live check itself and then end its own process; without
+it nothing changes, and there is no UI for it. `iOS/Sources/SelfCheck.swift` holds the steps,
+`SelfCheckRunner` in `TetherRemoteClient` the sequencing, timeouts and line format (unit tested).
+Launch arguments, besides the existing ones (`-TetherPairCode`, `-TetherDevice`, `-TetherHost`,
+`-TetherResetPairings`): `-TetherSelfCheckMac <name>` (with no `-TetherHost`, the Mac advertising
+that name over Bonjour), `-TetherSelfCheckTap <x>,<y>` and `-TetherSelfCheckPause <seconds>`.
+
+Each step prints one line, flushed at once, and every step has a timeout, so a dead link ends in
+`failed` and not in a hang:
+
+    TETHER-CHECK <step> ok <detail>
+    TETHER-CHECK <step> failed <reason>
+    TETHER-CHECK done passed        (or: done failed; the process then ends)
+
+Steps: `foreground` (Tether is in front; see below), `discover` (the address as given, or the
+named Mac over Bonjour, with how long it took),
+`pair` (the code), `open` (the device is listed, booted, the stream starts), `first-frame` (time
+from launch), `tap`, `scroll` (three slow swipes up and down, then `FrameStatsHistory`'s summary),
+`home`, `stats`, `reconnect` (close, then connect again with only the stored pairing, no code),
+`reconnect-frame`. Input goes through `MirrorModel.send` and `press`, as the UI's does. If the
+network refuses the app, the reason says that local network access may not be allowed for Tether
+(Settings › Privacy & Security › Local Network) and that a person has to tap Allow; that wording
+is unit tested, but nothing here has seen the real refusal (the Simulator does not enforce it).
+
+Compared with the UI tests it covers: pairing with a code, with and without an address; opening a
+device; frames; a tap, swipes and Home sent as the mirror sends them; frame statistics; and
+reconnecting from stored credentials. It does not cover: typing the code into the app, choosing a
+Mac from the list, scanning a QR code, opening a pairing link, the mirror view itself (the
+check streams into a layer that is not on screen, so what is drawn is not looked at), or
+relaunching the process (it reconnects in the same process; the UI test quits
+and starts the app). The check from the Mac side (Settings in front after the tap, no app after
+Home) is made by the script.
+
+The check only runs while Tether is in front. iOS suspends an app that is not, and a suspended
+check prints nothing more, which from the Mac looks like a hang. So the first step waits one
+second for the app to be active, and from then on being sent to the background ends the check at
+once with `TETHER-CHECK foreground failed Tether left the front … s after launch`. The script
+also gives up after 75 s without a line, and after either it does not start the second run.
+
+What ran, simulator to simulator on this Mac (a client simulator running the app, a second one
+served by `tether-remote-host`): both forms passed. The first frame came 2.2–2.9 s after launch
+(0.9–1.3 s after the stream was opened), Bonjour found the Mac in 0.1 s, scrolling read 45–50 fps
+mean (55–56 peak) at 8–9 ms median latency, and reconnecting took 0.1–0.2 s to the first frame. A
+wrong code ended in `pair failed` and a non-zero exit, with no process left running; a served
+simulator left on another page with Settings open still passed after the reset; and Home pressed
+on the client simulator during the check ended it within a second with the `foreground failed`
+line.
+
+What ran on the iPhone, over Wi-Fi, with no UI test runner:
+
+- `devicectl device process launch --console` shows the app's lines on the Mac as they are
+  printed, and returns when the app ends. Stopping it from the Mac ends the app too ("App
+  terminated due to signal 15"); nothing was left running.
+- The app came to the front, paired in 0.1–0.2 s (address given, and found over Bonjour in 0.1 s),
+  showed its first frame 1.0–1.5 s after launch, and its tap opened Settings on the simulator
+  (`tether-sim foreground` reported `com.apple.Preferences`).
+- **No run on the phone got further than the tap.** The first two went silent after the first
+  frame and were stopped after four minutes; that was before the `foreground` step existed. With
+  it, the third run reported `Tether left the front 3.4 s after launch`. Nobody had been asked to
+  watch the phone, so the likely cause is a person using it and leaving the app, or the screen
+  going off. A full pass needs the phone awake with Tether left in front for about a minute.
 
 ## Still open
 
 - Why the link path takes 20 s longer to show the mirror.
-- The check depends on where the simulator's Home Screen was left; it should reset that first.
-- A way to run the check on a phone without the UI Automation switch.
-- The local-network prompt, the QR scanner and the iPad layout on real hardware.
+- ~~The check depends on where the simulator's Home Screen was left; it should reset that first.~~
+  Done: the script presses Home twice and requires no app in front before each run, and checks the
+  tap and Home from the Mac side.
+- ~~A way to run the check on a phone without the UI Automation switch.~~ Done: the self-check
+  (above). It passes simulator to simulator; on the phone it ran as far as the tap.
+- A full pass of the self-check on the phone, with a person keeping Tether in front, and the
+  local-network prompt on a first launch.
+- The local-network prompt (as the UI test handles it), the QR scanner and the iPad layout on real
+  hardware.
