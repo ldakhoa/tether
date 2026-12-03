@@ -65,6 +65,11 @@ struct World {
 
 impl World {
     fn start(decision: ApprovalDecision) -> Self {
+        Self::start_with(decision, |_| {})
+    }
+
+    /// `adjust` may change the host before the server starts, for example to offer more tools.
+    fn start_with(decision: ApprovalDecision, adjust: impl FnOnce(&mut ToolHost)) -> Self {
         let socket = scratch_socket_path("cli");
         let backend = Arc::new(FakeBackend::new());
         let registry = DeviceRegistry::new(vec![backend.clone()]);
@@ -76,6 +81,7 @@ impl World {
         host.recording = Some(Arc::new(FakeRecorder));
         // Anything a tool writes without being told where goes into the scratch folder.
         host.paths = HostPaths::for_home(socket.parent().unwrap().to_path_buf());
+        adjust(&mut host);
         let server = AgentServer::new(host, socket.clone(), "0.1.0");
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(server.start()).unwrap();
@@ -928,4 +934,678 @@ fn verbose_shows_the_protocol_on_stderr() {
         ran.stderr
     );
     assert!(ran.stderr.contains("← "), "{}", ran.stderr);
+}
+
+// MARK: The agent skill
+
+mod skill {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use tether_cli::skill as embedded;
+    use tether_core::lookin::fake::FakeLookinHost;
+    use tether_core::network::fake::FakeNetworkHost;
+
+    use super::*;
+
+    const SKILL: &str = include_str!("../skill/tether/SKILL.md");
+    const REFERENCE: &str = include_str!("../skill/tether/reference.md");
+
+    // MARK: Checking the text against the tools the server offers
+
+    struct Schema {
+        /// Every argument name and choice the schema mentions, nested ones too.
+        words: BTreeSet<String>,
+        required: BTreeSet<String>,
+    }
+
+    fn gather(schema: &Value, words: &mut BTreeSet<String>) {
+        if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+            for (name, property) in properties {
+                words.insert(name.clone());
+                gather(property, words);
+            }
+        }
+        if let Some(items) = schema.get("items") {
+            gather(items, words);
+        }
+        if let Some(choices) = schema.get("enum").and_then(Value::as_array) {
+            words.extend(choices.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+    }
+
+    /// Every tool this Tether offers, with `lookin_*` and `network_*` switched on.
+    fn offered_tools() -> BTreeMap<String, Schema> {
+        let world = World::start_with(ApprovalDecision::AllowOnce, |host| {
+            host.lookin = Some(Arc::new(FakeLookinHost::default()));
+            host.network = Some(Arc::new(FakeNetworkHost::default()));
+        });
+        let listed = world.tether(&["tools", "--json"]).json();
+        listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| {
+                let schema = &tool["inputSchema"];
+                let mut words = BTreeSet::new();
+                gather(schema, &mut words);
+                let required = schema["required"]
+                    .as_array()
+                    .map(|names| {
+                        names
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (
+                    tool["name"].as_str().unwrap().to_owned(),
+                    Schema { words, required },
+                )
+            })
+            .collect()
+    }
+
+    /// The text between backticks, in order.
+    fn code_spans(text: &str) -> Vec<&str> {
+        text.split('`').skip(1).step_by(2).collect()
+    }
+
+    /// `limit` from `limit`, `limit=5` or `limit="5"`; `None` for anything that is not a bare
+    /// name (a command line, a number, a path).
+    fn name_of(span: &str) -> Option<&str> {
+        let name = span.split_once('=').map_or(span, |(name, _)| name);
+        let plain = !name.is_empty()
+            && name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        plain.then_some(name)
+    }
+
+    /// Words that are neither tools nor arguments, and may stand in backticks.
+    const OTHER_WORDS: &[&str] = &["tether", "xcodebuild"];
+
+    /// One paragraph or bullet at a time: every name in backticks must be a tool, or an
+    /// argument or choice of a tool named in the same paragraph or bullet.
+    fn blocks(text: &str) -> Vec<String> {
+        let mut blocks: Vec<String> = Vec::new();
+        let mut open = false;
+        for line in text.lines() {
+            let starts_item = line.starts_with("- ")
+                || line.starts_with("# ")
+                || line.starts_with("## ")
+                || line
+                    .trim_start()
+                    .split_once(". ")
+                    .is_some_and(|(n, _)| n.parse::<u32>().is_ok());
+            if line.trim().is_empty() {
+                open = false;
+            } else if open && !starts_item {
+                let last = blocks.last_mut().unwrap();
+                last.push(' ');
+                last.push_str(line.trim());
+            } else {
+                blocks.push(line.trim().to_owned());
+                open = true;
+            }
+        }
+        blocks
+    }
+
+    fn body(text: &str) -> &str {
+        // The front matter is checked on its own.
+        text.split_once("\n---\n").map_or(text, |(_, rest)| rest)
+    }
+
+    fn check_names(text: &str, tools: &BTreeMap<String, Schema>) -> Vec<String> {
+        let everything: BTreeSet<&str> = tools
+            .values()
+            .flat_map(|t| t.words.iter().map(String::as_str))
+            .chain(tools.keys().map(String::as_str))
+            .chain(OTHER_WORDS.iter().copied())
+            .collect();
+        let mut problems = Vec::new();
+        for block in blocks(body(text)) {
+            let spans = code_spans(&block);
+            let named: Vec<&Schema> = spans
+                .iter()
+                .filter_map(|s| name_of(s))
+                .filter_map(|n| tools.get(n))
+                .collect();
+            for span in spans {
+                let Some(name) = name_of(span) else { continue };
+                if tools.contains_key(name) || OTHER_WORDS.contains(&name) {
+                    continue;
+                }
+                if !everything.contains(name) {
+                    problems.push(format!("`{span}` is no tool, argument or choice: {block}"));
+                } else if !named.is_empty() && !named.iter().any(|t| t.words.contains(name)) {
+                    problems.push(format!(
+                        "`{span}` belongs to none of the tools named beside it: {block}"
+                    ));
+                }
+                // A quoted value must be one of the choices of the tools beside it.
+                if let Some((_, value)) = span.split_once('=')
+                    && let Some(value) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'))
+                    && !named.iter().any(|t| t.words.contains(value))
+                {
+                    problems.push(format!("`{span}` has a value no tool offers: {block}"));
+                }
+            }
+        }
+        problems
+    }
+
+    #[test]
+    fn every_tool_and_argument_the_skill_names_exists() {
+        let tools = offered_tools();
+        assert!(tools.contains_key("lookin_hierarchy") && tools.contains_key("network_start"));
+        for (file, text) in [("SKILL.md", SKILL), ("reference.md", REFERENCE)] {
+            let problems = check_names(text, &tools);
+            assert!(problems.is_empty(), "{file}:\n{}", problems.join("\n"));
+        }
+    }
+
+    #[test]
+    fn the_reference_lists_each_tools_arguments_and_marks_the_required_ones() {
+        let tools = offered_tools();
+        let mut listed = BTreeSet::new();
+        for block in blocks(REFERENCE).iter().filter(|b| b.starts_with("- `")) {
+            let (head, tail) = block.split_once(": ").unwrap_or((block, ""));
+            let head_tools: Vec<&str> = code_spans(head).into_iter().collect();
+            for name in &head_tools {
+                assert!(tools.contains_key(*name), "no tool {name}: {block}");
+                listed.insert((*name).to_owned());
+            }
+            let tail_tools: Vec<&str> = code_spans(tail)
+                .into_iter()
+                .filter(|s| tools.contains_key(*s))
+                .collect();
+            let mut words: BTreeSet<&str> = BTreeSet::new();
+            for name in head_tools.iter().chain(&tail_tools) {
+                words.extend(tools[*name].words.iter().map(String::as_str));
+            }
+            for span in code_spans(tail) {
+                if let Some(name) = name_of(span).filter(|n| !tools.contains_key(*n)) {
+                    assert!(
+                        words.contains(name),
+                        "`{name}` is not in the schema of {head}: {block}"
+                    );
+                }
+            }
+            for name in &head_tools {
+                for required in &tools[*name].required {
+                    assert!(
+                        block.contains(&format!("`{required}`*")),
+                        "{name}: `{required}` is required and the reference does not say so: {block}"
+                    );
+                }
+            }
+        }
+        // Everything the skill's text names has an entry in the reference.
+        for span in code_spans(body(SKILL)) {
+            if let Some(name) = name_of(span).filter(|n| tools.contains_key(*n)) {
+                assert!(
+                    listed.contains(name),
+                    "SKILL.md names {name}; reference.md does not list it"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_skill_reads_as_a_skill() {
+        // Front matter: `---`, `name: …` and `description: …` lines, `---`.
+        let rest = SKILL
+            .strip_prefix("---\n")
+            .expect("starts with front matter");
+        let (front, text) = rest.split_once("\n---\n").expect("front matter ends");
+        let fields: BTreeMap<&str, &str> = front
+            .lines()
+            .map(|line| line.split_once(": ").expect("key: value"))
+            .collect();
+        assert_eq!(
+            fields.keys().copied().collect::<Vec<_>>(),
+            ["description", "name"]
+        );
+        assert_eq!(fields["name"], "tether");
+        assert_eq!(fields["name"], embedded::FOLDER);
+        let description = fields["description"];
+        assert!(
+            description.len() > 80 && description.len() <= 1024,
+            "{}",
+            description.len()
+        );
+        assert!(
+            !description.contains(": "),
+            "a colon would need YAML quoting"
+        );
+        assert!(!description.starts_with(['"', '\'', '>', '|', '[', '{']));
+        assert!(
+            text.trim_start().starts_with("# "),
+            "the body opens with a title"
+        );
+        assert!(
+            SKILL.lines().count() < 250,
+            "{} lines",
+            SKILL.lines().count()
+        );
+        // Nothing of the machine it was written on.
+        for file in [SKILL, REFERENCE] {
+            assert!(!file.contains("/Users/") && !file.contains("/home/"));
+        }
+        // Every "section N" points at a heading.
+        for reference in text.split("section ").skip(1) {
+            let number: String = reference.chars().take_while(char::is_ascii_digit).collect();
+            assert!(
+                SKILL.contains(&format!("\n## {number}. ")),
+                "no section {number}"
+            );
+        }
+    }
+
+    // MARK: The command
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let folder = std::env::temp_dir().join(format!(
+                "tether-skill-cli-{label}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::SeqCst)
+            ));
+            let _ = fs::remove_dir_all(&folder);
+            fs::create_dir_all(folder.join("home")).unwrap();
+            fs::create_dir_all(folder.join("project")).unwrap();
+            Self(folder)
+        }
+
+        fn home(&self) -> PathBuf {
+            self.0.join("home")
+        }
+
+        fn project(&self) -> PathBuf {
+            self.0.join("project")
+        }
+
+        /// A home folder in which the agents' own folders exist.
+        fn with_agents(label: &str, claude: bool, codex: bool) -> Self {
+            let scratch = Self::new(label);
+            if claude {
+                fs::create_dir_all(scratch.home().join(".claude")).unwrap();
+            }
+            if codex {
+                fs::create_dir_all(scratch.home().join(".codex")).unwrap();
+            }
+            scratch
+        }
+
+        /// Runs `tether skill …` with this scratch folder as the home folder and the project
+        /// folder as the working folder, with no Tether to talk to.
+        fn tether(&self, args: &[&str]) -> Ran {
+            let mut words = vec!["skill"];
+            words.extend_from_slice(args);
+            self.raw(&words)
+        }
+
+        /// Runs `tether` with exactly these words.
+        fn raw(&self, words: &[&str]) -> Ran {
+            let output = Command::new(env!("CARGO_BIN_EXE_tether"))
+                .args(words)
+                .current_dir(self.project())
+                .env("HOME", self.home())
+                .env("TETHER_MCP_SOCKET", self.0.join("no-socket"))
+                .env("TETHER_MCP_NO_LAUNCH", "1")
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            Ran {
+                code: output.status.code().expect("exited by a signal"),
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            }
+        }
+
+        fn claude_folder(&self) -> PathBuf {
+            self.home().join(".claude/skills/tether")
+        }
+
+        fn codex_folder(&self) -> PathBuf {
+            self.home().join(".agents/skills/tether")
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn names_in(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    const OWN_FILES: [&str; 3] = [".tether-skill.json", "SKILL.md", "reference.md"];
+
+    #[test]
+    fn install_goes_where_the_agents_are() {
+        let s = Scratch::with_agents("both", true, true);
+        let ran = s.tether(&["install"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        for folder in [s.claude_folder(), s.codex_folder()] {
+            assert_eq!(names_in(&folder), OWN_FILES, "{}", folder.display());
+            assert_eq!(fs::read_to_string(folder.join("SKILL.md")).unwrap(), SKILL);
+            assert_eq!(
+                fs::read_to_string(folder.join("reference.md")).unwrap(),
+                REFERENCE
+            );
+            assert!(
+                ran.stdout
+                    .contains(&format!("wrote {}", folder.join("SKILL.md").display()))
+            );
+        }
+        assert!(ran.stdout.contains("Claude Code") && ran.stdout.contains("Codex"));
+        // Nothing went anywhere else.
+        assert_eq!(names_in(&s.project()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn install_skips_an_agent_that_is_not_in_use() {
+        let s = Scratch::with_agents("claude-only", true, false);
+        let ran = s.tether(&["install"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(s.claude_folder().is_dir());
+        assert!(!s.home().join(".agents").exists());
+        assert!(!ran.stdout.contains("Codex"));
+    }
+
+    #[test]
+    fn install_with_an_agent_flag_does_not_need_its_folder() {
+        let s = Scratch::with_agents("flag", false, false);
+        let ran = s.tether(&["install", "--codex"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(s.codex_folder().join("SKILL.md").is_file());
+        assert!(!s.home().join(".claude").exists());
+    }
+
+    #[test]
+    fn install_with_no_agent_to_serve_says_what_to_do() {
+        let s = Scratch::with_agents("none", false, false);
+        let ran = s.tether(&["install"]);
+        assert_eq!(ran.code, 1);
+        assert!(
+            ran.stderr.contains("--claude") && ran.stderr.contains("--codex"),
+            "{}",
+            ran.stderr
+        );
+        assert_eq!(names_in(&s.home()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_project_install_leaves_the_home_folder_alone() {
+        let s = Scratch::with_agents("project", true, true);
+        // The working folder is the project; `.` is a path relative to it.
+        let ran = s.tether(&["install", "--project", ".", "--claude", "--codex"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        let project = s.project();
+        assert!(project.join(".claude/skills/tether/SKILL.md").is_file());
+        assert!(project.join(".agents/skills/tether/reference.md").is_file());
+        assert!(!s.claude_folder().exists() && !s.codex_folder().exists());
+
+        // Without agent flags, the agents found in the home folder.
+        let other = s.0.join("other");
+        fs::create_dir_all(&other).unwrap();
+        let ran = s.tether(&["install", "--project", other.to_str().unwrap()]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(other.join(".claude/skills/tether/SKILL.md").is_file());
+        assert!(other.join(".agents/skills/tether/SKILL.md").is_file());
+
+        let ran = s.tether(&["uninstall", "--project", ".", "--claude"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(!project.join(".claude/skills/tether").exists());
+        assert!(project.join(".agents/skills/tether/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn a_project_that_is_not_a_folder_is_a_usage_error() {
+        let s = Scratch::with_agents("no-project", true, false);
+        let ran = s.tether(&["install", "--project", "missing"]);
+        assert_eq!(ran.code, 2);
+        assert!(ran.stderr.contains("not a folder"), "{}", ran.stderr);
+        assert!(!s.claude_folder().exists());
+    }
+
+    #[test]
+    fn installing_again_replaces_own_files_and_reports_unchanged_ones() {
+        let s = Scratch::with_agents("again", true, false);
+        assert_eq!(s.tether(&["install"]).code, 0);
+        let again = s.tether(&["install"]);
+        assert_eq!(again.code, 0, "{}", again.stderr);
+        assert!(again.stdout.contains("unchanged"), "{}", again.stdout);
+        assert!(!again.stdout.contains("wrote "), "{}", again.stdout);
+
+        // An edited copy of our own file is put right, with no --force.
+        fs::write(s.claude_folder().join("SKILL.md"), "edited").unwrap();
+        let fixed = s.tether(&["install"]);
+        assert_eq!(fixed.code, 0, "{}", fixed.stderr);
+        assert_eq!(
+            fs::read_to_string(s.claude_folder().join("SKILL.md")).unwrap(),
+            SKILL
+        );
+        assert_eq!(
+            names_in(&s.claude_folder()),
+            OWN_FILES,
+            "no temporary files are left"
+        );
+    }
+
+    #[test]
+    fn a_folder_with_foreign_files_is_not_touched_without_force() {
+        let s = Scratch::with_agents("foreign", true, true);
+        let folder = s.claude_folder();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("SKILL.md"), "my own skill").unwrap();
+        fs::write(folder.join("notes.md"), "my notes").unwrap();
+
+        let ran = s.tether(&["install"]);
+        assert_eq!(ran.code, 1);
+        assert!(
+            ran.stderr.contains("--force") && ran.stderr.contains("notes.md"),
+            "{}",
+            ran.stderr
+        );
+        assert_eq!(names_in(&folder), ["SKILL.md", "notes.md"]);
+        assert_eq!(
+            fs::read_to_string(folder.join("SKILL.md")).unwrap(),
+            "my own skill"
+        );
+        // The other agent, with a clean folder, still got the skill.
+        assert!(s.codex_folder().join("SKILL.md").is_file());
+
+        // --force replaces the file of the skill's own name and leaves the rest.
+        let forced = s.tether(&["install", "--claude", "--force"]);
+        assert_eq!(forced.code, 0, "{}", forced.stderr);
+        assert_eq!(fs::read_to_string(folder.join("SKILL.md")).unwrap(), SKILL);
+        assert_eq!(
+            fs::read_to_string(folder.join("notes.md")).unwrap(),
+            "my notes"
+        );
+
+        // Uninstall takes away what install wrote, and keeps the folder for what remains.
+        let gone = s.tether(&["uninstall", "--claude"]);
+        assert_eq!(gone.code, 0, "{}", gone.stderr);
+        assert_eq!(names_in(&folder), ["notes.md"]);
+        assert!(gone.stdout.contains("kept"), "{}", gone.stdout);
+    }
+
+    #[test]
+    fn uninstall_only_removes_what_it_installed() {
+        let s = Scratch::with_agents("uninstall", true, true);
+        // Nothing installed: fine, and it says so.
+        let none = s.tether(&["uninstall"]);
+        assert_eq!(none.code, 0, "{}", none.stderr);
+        assert!(none.stdout.contains("not installed"), "{}", none.stdout);
+
+        // A folder some other tool made: refused, untouched.
+        let folder = s.codex_folder();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("SKILL.md"), "not ours").unwrap();
+        let refused = s.tether(&["uninstall", "--codex"]);
+        assert_eq!(refused.code, 1);
+        assert!(
+            refused.stderr.contains("not installed by"),
+            "{}",
+            refused.stderr
+        );
+        assert_eq!(
+            fs::read_to_string(folder.join("SKILL.md")).unwrap(),
+            "not ours"
+        );
+
+        // A real install goes away completely; a stray file next to it stays.
+        let claude = s.claude_folder();
+        assert_eq!(s.tether(&["install", "--claude"]).code, 0);
+        fs::write(claude.parent().unwrap().join("other.md"), "another skill").unwrap();
+        let ran = s.tether(&["uninstall", "--claude"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(!claude.exists());
+        assert!(claude.parent().unwrap().join("other.md").is_file());
+    }
+
+    #[test]
+    fn a_manifest_cannot_point_outside_the_folder() {
+        let s = Scratch::with_agents("manifest", true, false);
+        let folder = s.claude_folder();
+        fs::create_dir_all(&folder).unwrap();
+        let victim = s.home().join("victim.txt");
+        fs::write(&victim, "keep").unwrap();
+        fs::write(
+            folder.join(".tether-skill.json"),
+            r#"{"files":["../../../victim.txt"]}"#,
+        )
+        .unwrap();
+        let ran = s.tether(&["uninstall", "--claude"]);
+        assert_eq!(ran.code, 1);
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+    }
+
+    #[test]
+    fn a_symbolic_link_in_the_way_is_never_followed() {
+        let s = Scratch::with_agents("symlink", true, false);
+        let target = s.0.join("elsewhere");
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(s.claude_folder().parent().unwrap()).unwrap();
+        symlink(&target, s.claude_folder()).unwrap();
+        for args in [["install", "--force"], ["uninstall", "--claude"]] {
+            let ran = s.tether(&args);
+            assert_eq!(ran.code, 1, "{args:?}: {}", ran.stderr);
+            assert!(ran.stderr.contains("symbolic link"), "{}", ran.stderr);
+        }
+        assert_eq!(names_in(&target), Vec::<String>::new());
+    }
+
+    #[test]
+    fn show_prints_the_skill_without_a_running_tether() {
+        let s = Scratch::new("show");
+        let ran = s.tether(&["show"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert_eq!(ran.stdout, SKILL.trim_end_matches('\n').to_owned() + "\n");
+        assert_eq!(embedded::file("SKILL.md"), Some(SKILL));
+    }
+
+    #[test]
+    fn path_says_where_each_agent_reads_the_skill() {
+        let s = Scratch::with_agents("path", true, true);
+        let before = s.tether(&["path"]);
+        assert_eq!(before.code, 0, "{}", before.stderr);
+        let lines: Vec<&str> = before.stdout.lines().collect();
+        assert_eq!(lines.len(), 2, "{}", before.stdout);
+        assert!(
+            lines[0].starts_with("Claude Code:")
+                && lines[0].contains(".claude/skills/tether")
+                && lines[0].ends_with("(not installed)")
+        );
+        assert!(
+            lines[1].starts_with("Codex:")
+                && lines[1].contains(".agents/skills/tether")
+                && lines[1].ends_with("(not installed)")
+        );
+
+        assert_eq!(s.tether(&["install", "--codex"]).code, 0);
+        let after = s.tether(&["path"]);
+        let lines: Vec<&str> = after.stdout.lines().collect();
+        assert!(lines[0].ends_with("(not installed)"), "{}", after.stdout);
+        assert!(lines[1].ends_with("(installed)"), "{}", after.stdout);
+
+        let only = s.tether(&["path", "--claude", "--project", "."]);
+        assert_eq!(only.stdout.lines().count(), 1, "{}", only.stdout);
+        assert!(
+            only.stdout.contains(&s.project().display().to_string()),
+            "{}",
+            only.stdout
+        );
+    }
+
+    #[test]
+    fn mistakes_are_usage_errors() {
+        let s = Scratch::with_agents("usage", true, true);
+        for args in [
+            vec![],
+            vec!["fly"],
+            vec!["install", "extra"],
+            vec!["uninstall", "--force"],
+            vec!["show", "--force"],
+            vec!["install", "--wat"],
+            vec!["install", "--project"],
+        ] {
+            let ran = s.tether(&args);
+            assert_eq!(ran.code, 2, "{args:?}: {}", ran.stderr);
+            assert!(ran.stdout.is_empty(), "{args:?}");
+        }
+        assert_eq!(names_in(&s.home()), [".claude", ".codex"]);
+    }
+
+    #[test]
+    fn help_describes_each_action() {
+        let s = Scratch::new("help");
+        let page = s.tether(&["--help"]);
+        assert_eq!(page.code, 0, "{}", page.stderr);
+        for needle in [
+            "install",
+            "uninstall",
+            "show",
+            "path",
+            "--claude",
+            "--codex",
+            "--project <dir>",
+            "--force",
+            "Example:",
+        ] {
+            assert!(page.stdout.contains(needle), "{needle}\n{}", page.stdout);
+        }
+        // The connection options mean nothing here and are not offered.
+        assert!(!page.stdout.contains("--timeout") && !page.stdout.contains("--device"));
+        let overview = s.raw(&["--help"]);
+        assert!(
+            overview.stdout.contains("Agent setup:"),
+            "{}",
+            overview.stdout
+        );
+        assert!(
+            overview.stdout.contains("tether skill install"),
+            "{}",
+            overview.stdout
+        );
+    }
 }
