@@ -1,0 +1,784 @@
+//! Device backends and sessions.
+//!
+//! A backend implements what its device can do; everything else has a default. The gesture and
+//! typing defaults are built on the primitives `send_touches` and `send_key`, so a pure-Rust
+//! backend (Android over adb, say) only implements primitives. A backend that can do better
+//! natively (the Swift simulator backend's `tap`, for example) overrides the gesture.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use tokio_util::sync::CancellationToken;
+
+use crate::keyboard::keystrokes_for;
+use crate::model::*;
+use crate::orientation::DeviceOrientation;
+
+tokio::task_local! {
+    /// The cancellation token of the tool call running on this task, if any. Gestures watch it
+    /// so that a cancelled call lifts its fingers instead of leaving them on the screen.
+    static CALL_CANCELLATION: CancellationToken;
+}
+
+/// Runs `future` with `token` as the call's cancellation token (see [`pause`]).
+pub async fn with_cancellation<F: Future>(token: CancellationToken, future: F) -> F::Output {
+    CALL_CANCELLATION.scope(token, future).await
+}
+
+/// The current call's token, if the task runs inside [`with_cancellation`].
+pub fn current_cancellation() -> Option<CancellationToken> {
+    CALL_CANCELLATION.try_with(|token| token.clone()).ok()
+}
+
+/// Sleeps, or returns `DeviceError::Cancelled` as soon as the current call is cancelled.
+pub async fn pause(duration: Duration) -> DeviceResult<()> {
+    match current_cancellation() {
+        Some(token) => tokio::select! {
+            _ = tokio::time::sleep(duration) => Ok(()),
+            _ = token.cancelled() => Err(DeviceError::Cancelled),
+        },
+        None => {
+            tokio::time::sleep(duration).await;
+            Ok(())
+        }
+    }
+}
+
+/// Sleeps until `deadline`, or returns `DeviceError::Cancelled` when the call is cancelled.
+pub async fn pause_until(deadline: tokio::time::Instant) -> DeviceResult<()> {
+    let now = tokio::time::Instant::now();
+    if deadline <= now {
+        // Behind schedule: still give the cancellation a chance.
+        return match current_cancellation() {
+            Some(token) if token.is_cancelled() => Err(DeviceError::Cancelled),
+            _ => Ok(()),
+        };
+    }
+    pause(deadline - now).await
+}
+
+/// Interval between finger moves in synthesised gestures, about one display frame.
+pub const MOVE_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Largest distance, in points, between two consecutive touch updates of a stroke.
+pub const STROKE_SPACING: f64 = 4.0;
+
+/// The `Moved` updates of a stroke along `path`: when each is due after the touch begins, and
+/// where. Every vertex of the path is included, segments are cut into pieces no longer than
+/// [`STROKE_SPACING`], and time is spread by distance so the finger moves at a steady speed.
+/// A path that does not move holds still for `duration` and then ends where it began.
+pub fn stroke_samples(path: &[Point], duration: Duration) -> Vec<(Duration, Point)> {
+    let Some(&first) = path.first() else {
+        return Vec::new();
+    };
+    let total: f64 = path.windows(2).map(|pair| distance(pair[0], pair[1])).sum();
+    if total <= f64::EPSILON {
+        return vec![(duration, first)];
+    }
+    let mut samples = Vec::new();
+    let mut travelled = 0.0;
+    for pair in path.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        let length = distance(from, to);
+        if length <= f64::EPSILON {
+            continue;
+        }
+        let pieces = (length / STROKE_SPACING).ceil().max(1.0) as u32;
+        for piece in 1..=pieces {
+            let fraction = piece as f64 / pieces as f64;
+            let at = travelled + length * fraction;
+            samples.push((
+                duration.mul_f64((at / total).min(1.0)),
+                lerp(from, to, fraction),
+            ));
+        }
+        travelled += length;
+    }
+    samples
+}
+
+fn distance(a: Point, b: Point) -> f64 {
+    (b.x - a.x).hypot(b.y - a.y)
+}
+
+/// An open connection to one running device.
+#[async_trait]
+pub trait DeviceSession: Send + Sync {
+    fn device(&self) -> DeviceDescriptor;
+    fn capabilities(&self) -> Capabilities;
+
+    /// Display geometry, when the device has a display stream.
+    fn display_info(&self) -> Option<DisplayInfo> {
+        None
+    }
+
+    /// How the device is held. Coordinates stay in the native orientation regardless.
+    fn orientation(&self) -> DeviceOrientation {
+        DeviceOrientation::Portrait
+    }
+
+    async fn screenshot(&self, _request: ScreenshotRequest) -> DeviceResult<EncodedScreenshot> {
+        Err(DeviceError::Unsupported("screenshots".into()))
+    }
+
+    // MARK: Touch primitives
+
+    /// Single-finger primitive. A gesture is `Began`, any number of `Moved`, then `Ended`.
+    async fn send_touch(&self, _phase: TouchPhase, _at: Point) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("touch input".into()))
+    }
+
+    /// Every finger whose state changed, delivered together. The default handles finger 0
+    /// through `send_touch`; a multi-touch backend overrides it.
+    async fn send_touches(&self, touches: &[TouchPoint]) -> DeviceResult<()> {
+        if touches.iter().any(|touch| touch.finger != 0) {
+            return Err(DeviceError::Unsupported("multi-touch input".into()));
+        }
+        for touch in touches {
+            self.send_touch(touch.phase, touch.location).await?;
+        }
+        Ok(())
+    }
+
+    // MARK: Gestures
+
+    async fn tap(&self, at: Point) -> DeviceResult<()> {
+        hold_touch(self, at, Duration::from_millis(60)).await
+    }
+
+    async fn long_press(&self, at: Point, duration: Duration) -> DeviceResult<()> {
+        hold_touch(self, at, duration).await
+    }
+
+    async fn swipe(&self, from: Point, to: Point, duration: Duration) -> DeviceResult<()> {
+        self.send_touch(TouchPhase::Began, from).await?;
+        if let Err(error) = move_finger(self, from, to, duration).await {
+            let _ = self.send_touch(TouchPhase::Cancelled, to).await;
+            return Err(error);
+        }
+        self.send_touch(TouchPhase::Ended, to).await
+    }
+
+    /// One unbroken stroke through every point of `path`, at a steady speed over `duration`.
+    /// Consecutive touch updates are at most [`STROKE_SPACING`] points apart, so a drawing app
+    /// sees the curve the agent meant.
+    async fn stroke(&self, path: &[Point], duration: Duration) -> DeviceResult<()> {
+        let Some(&first) = path.first() else {
+            return Err(DeviceError::OperationFailed(
+                "A stroke needs at least one point.".into(),
+            ));
+        };
+        let samples = stroke_samples(path, duration);
+        let last = samples.last().map(|sample| sample.1).unwrap_or(first);
+        self.send_touch(TouchPhase::Began, first).await?;
+        let start = tokio::time::Instant::now();
+        let moved = async {
+            for (offset, point) in samples {
+                pause_until(start + offset).await?;
+                self.send_touch(TouchPhase::Moved, point).await?;
+            }
+            Ok(())
+        };
+        if let Err(error) = moved.await {
+            let _ = self.send_touch(TouchPhase::Cancelled, last).await;
+            return Err(error);
+        }
+        self.send_touch(TouchPhase::Ended, last).await
+    }
+
+    /// Two quick taps, close enough together for the system to see one double tap.
+    async fn double_tap(&self, at: Point) -> DeviceResult<()> {
+        hold_touch(self, at, Duration::from_millis(40)).await?;
+        pause(Duration::from_millis(80)).await?;
+        hold_touch(self, at, Duration::from_millis(40)).await
+    }
+
+    /// Two fingers on either side of `center` move apart (`scale` > 1, zoom in) or together.
+    async fn pinch(&self, center: Point, scale: f64, duration: Duration) -> DeviceResult<()> {
+        if !self.capabilities().contains(Capabilities::MULTI_TOUCH) {
+            return Err(DeviceError::Unsupported(
+                "multi-touch gestures such as pinch".into(),
+            ));
+        }
+        let screen = self.display_info().map(|info| info.point_size());
+        let path = PinchPath::new(center, scale, screen);
+        self.send_touches(&path.touches(TouchPhase::Began, 0.0))
+            .await?;
+        let steps = step_count(duration);
+        for step in 1..=steps {
+            let moved = async {
+                pause(MOVE_INTERVAL).await?;
+                self.send_touches(&path.touches(TouchPhase::Moved, step as f64 / steps as f64))
+                    .await
+            };
+            if let Err(error) = moved.await {
+                let _ = self
+                    .send_touches(&path.touches(TouchPhase::Cancelled, 1.0))
+                    .await;
+                return Err(error);
+            }
+        }
+        self.send_touches(&path.touches(TouchPhase::Ended, 1.0))
+            .await
+    }
+
+    /// Press, hold, move along `path`, pause, release: what drag and drop and list reordering
+    /// need. A straight drag is a path of two points.
+    async fn drag(&self, path: &[Point], hold: Duration, duration: Duration) -> DeviceResult<()> {
+        let Some(&first) = path.first() else {
+            return Err(DeviceError::OperationFailed(
+                "A drag needs at least one point.".into(),
+            ));
+        };
+        let samples = stroke_samples(path, duration);
+        let last = samples.last().map(|sample| sample.1).unwrap_or(first);
+        self.send_touch(TouchPhase::Began, first).await?;
+        let moved = async {
+            if !hold.is_zero() {
+                pause(hold).await?;
+            }
+            let start = tokio::time::Instant::now();
+            for (offset, point) in samples {
+                pause_until(start + offset).await?;
+                self.send_touch(TouchPhase::Moved, point).await?;
+            }
+            // Let the drop target notice the finger before it lifts.
+            pause(Duration::from_millis(150)).await
+        };
+        if let Err(error) = moved.await {
+            let _ = self.send_touch(TouchPhase::Cancelled, last).await;
+            return Err(error);
+        }
+        self.send_touch(TouchPhase::Ended, last).await
+    }
+
+    // MARK: Keyboard and buttons
+
+    async fn send_key(&self, _key: HidKey, _phase: KeyPhase) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("keyboard input".into()))
+    }
+
+    /// Presses and releases one key with its modifiers held.
+    async fn press(&self, keystroke: Keystroke) -> DeviceResult<()> {
+        let mut held = Vec::new();
+        let mut keys = keystroke.modifiers.keys();
+        keys.push(keystroke.key);
+        for key in keys {
+            if let Err(error) = self.send_key(key, KeyPhase::Down).await {
+                for key in held.iter().rev() {
+                    let _ = self.send_key(*key, KeyPhase::Up).await;
+                }
+                return Err(error);
+            }
+            held.push(key);
+        }
+        for key in held.iter().rev() {
+            self.send_key(*key, KeyPhase::Up).await?;
+        }
+        Ok(())
+    }
+
+    /// Types into whatever has keyboard focus.
+    async fn type_text(&self, text: &str) -> DeviceResult<()> {
+        let Some(strokes) = keystrokes_for(text) else {
+            return Err(DeviceError::Unsupported(
+                "typing characters outside the US keyboard layout".into(),
+            ));
+        };
+        for stroke in strokes {
+            self.press(stroke).await?;
+        }
+        Ok(())
+    }
+
+    async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported(format!(
+            "the {} button",
+            button.raw_name()
+        )))
+    }
+
+    /// Control Center, Notification Center and Spotlight are opened with the edge swipes a
+    /// finger would use, on devices without a Home button. The rest are unsupported.
+    async fn perform(&self, action: SystemAction) -> DeviceResult<()> {
+        let Some(size) = self.display_info().map(|info| info.point_size()) else {
+            return Err(DeviceError::Unsupported(action.raw_name().into()));
+        };
+        let (from, to) = match action {
+            SystemAction::ControlCenter => (
+                Point::new(size.width - 24.0, 1.0),
+                Point::new(size.width - 24.0, size.height * 0.4),
+            ),
+            SystemAction::NotificationCenter => (
+                Point::new(size.width * 0.3, 1.0),
+                Point::new(size.width * 0.3, size.height * 0.6),
+            ),
+            SystemAction::Spotlight => (
+                Point::new(size.width / 2.0, size.height * 0.4),
+                Point::new(size.width / 2.0, size.height * 0.6),
+            ),
+            SystemAction::Shake | SystemAction::ToggleMute => {
+                return Err(DeviceError::Unsupported(action.raw_name().into()));
+            }
+        };
+        self.swipe(from, to, Duration::from_millis(300)).await
+    }
+
+    // MARK: Inspection
+
+    /// Accessibility tree of what is on screen. The root covers the whole display.
+    async fn ui_tree(&self) -> DeviceResult<UiElement> {
+        Err(DeviceError::Unsupported("reading the UI tree".into()))
+    }
+
+    // MARK: Apps
+
+    async fn installed_apps(&self) -> DeviceResult<Vec<AppInfo>> {
+        Err(DeviceError::Unsupported("listing apps".into()))
+    }
+
+    async fn foreground_app(&self) -> DeviceResult<Option<AppInfo>> {
+        Err(DeviceError::Unsupported(
+            "reading the foreground app".into(),
+        ))
+    }
+
+    /// Launches the app and returns its process identifier when the backend knows it.
+    async fn launch_app(
+        &self,
+        _bundle_id: &str,
+        _options: &AppLaunchOptions,
+    ) -> DeviceResult<Option<i32>> {
+        Err(DeviceError::Unsupported("launching apps".into()))
+    }
+
+    async fn terminate_app(&self, _bundle_id: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("terminating apps".into()))
+    }
+
+    /// Installs the `.app` bundle, `.ipa` or `.apk` at `path`.
+    async fn install_app(&self, _path: &Path) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("installing apps".into()))
+    }
+
+    async fn uninstall_app(&self, _bundle_id: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("removing apps".into()))
+    }
+
+    async fn open_url(&self, _url: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("opening URLs".into()))
+    }
+
+    /// Copies the app's data container into `directory` and returns where it is.
+    async fn download_app_data(
+        &self,
+        _bundle_id: &str,
+        _directory: &Path,
+    ) -> DeviceResult<PathBuf> {
+        Err(DeviceError::Unsupported("downloading app data".into()))
+    }
+
+    // MARK: Diagnostics
+
+    /// Crash reports and other diagnostic files, newest first.
+    async fn diagnostic_reports(&self) -> DeviceResult<Vec<DiagnosticReport>> {
+        Err(DeviceError::Unsupported("crash reports".into()))
+    }
+
+    /// The report as the system wrote it (`.ips` JSON or plain text).
+    async fn read_diagnostic_report(&self, _id: &str) -> DeviceResult<Vec<u8>> {
+        Err(DeviceError::Unsupported("crash reports".into()))
+    }
+
+    /// Log lines from the last `interval`, oldest first, at most `limit` of the newest.
+    async fn recent_logs(
+        &self,
+        _filter: &LogFilter,
+        _interval: Duration,
+        _limit: u32,
+    ) -> DeviceResult<Vec<LogEntry>> {
+        Err(DeviceError::Unsupported("device logs".into()))
+    }
+}
+
+async fn hold_touch<S: DeviceSession + ?Sized>(
+    session: &S,
+    at: Point,
+    duration: Duration,
+) -> DeviceResult<()> {
+    session.send_touch(TouchPhase::Began, at).await?;
+    if let Err(error) = pause(duration).await {
+        let _ = session.send_touch(TouchPhase::Cancelled, at).await;
+        return Err(error);
+    }
+    session.send_touch(TouchPhase::Ended, at).await
+}
+
+/// Moves finger 0 from `from` to `to` over `duration`, in steps of [`MOVE_INTERVAL`].
+async fn move_finger<S: DeviceSession + ?Sized>(
+    session: &S,
+    from: Point,
+    to: Point,
+    duration: Duration,
+) -> DeviceResult<()> {
+    let steps = step_count(duration);
+    for step in 1..=steps {
+        pause(MOVE_INTERVAL).await?;
+        session
+            .send_touch(
+                TouchPhase::Moved,
+                lerp(from, to, step as f64 / steps as f64),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+fn step_count(duration: Duration) -> u32 {
+    ((duration.as_secs_f64() / MOVE_INTERVAL.as_secs_f64()) as u32).max(2)
+}
+
+fn lerp(from: Point, to: Point, progress: f64) -> Point {
+    Point::new(
+        from.x + (to.x - from.x) * progress,
+        from.y + (to.y - from.y) * progress,
+    )
+}
+
+/// Where the two fingers of a pinch go: on a horizontal line through `center`, from
+/// `start_radius` to `end_radius` away from it, kept on screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PinchPath {
+    pub center: Point,
+    pub start_radius: f64,
+    pub end_radius: f64,
+}
+
+impl PinchPath {
+    /// Fingers never come closer than this to each other's side of the centre.
+    pub const MIN_RADIUS: f64 = 12.0;
+    /// And stay at least this far inside the screen edges.
+    pub const EDGE_MARGIN: f64 = 4.0;
+
+    pub fn new(center: Point, scale: f64, screen: Option<Size>) -> Self {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let (base, max_radius) = match screen {
+            Some(size) => {
+                let room =
+                    (center.x - Self::EDGE_MARGIN).min(size.width - Self::EDGE_MARGIN - center.x);
+                (
+                    (size.width.min(size.height) * 0.2).max(Self::MIN_RADIUS),
+                    room.max(Self::MIN_RADIUS),
+                )
+            }
+            None => (100.0, f64::INFINITY),
+        };
+        // The middle of the movement sits at `base`, so zooming in and out by the same factor
+        // cover the same distances in opposite directions.
+        let factor = scale.sqrt();
+        let clamp = |radius: f64| radius.clamp(Self::MIN_RADIUS, max_radius);
+        Self {
+            center,
+            start_radius: clamp(base / factor),
+            end_radius: clamp(base * factor),
+        }
+    }
+
+    /// The scale the clamped path actually produces.
+    pub fn effective_scale(&self) -> f64 {
+        self.end_radius / self.start_radius
+    }
+
+    pub fn radius_at(&self, progress: f64) -> f64 {
+        self.start_radius + (self.end_radius - self.start_radius) * progress
+    }
+
+    pub fn touches(&self, phase: TouchPhase, progress: f64) -> [TouchPoint; 2] {
+        let radius = self.radius_at(progress);
+        [
+            TouchPoint::new(0, phase, Point::new(self.center.x - radius, self.center.y)),
+            TouchPoint::new(1, phase, Point::new(self.center.x + radius, self.center.y)),
+        ]
+    }
+}
+
+/// A source of devices of one kind: the Swift app's registry, Android over adb…
+#[async_trait]
+pub trait DeviceBackend: Send + Sync {
+    /// Current devices. With `refresh`, ask the platform now instead of answering from a cache.
+    async fn devices(&self, refresh: bool) -> DeviceResult<Vec<DeviceDescriptor>>;
+
+    /// Returns once the device is booted and ready for `open_session`.
+    async fn boot(&self, _id: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("booting".into()))
+    }
+
+    async fn shutdown(&self, _id: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("shutting down".into()))
+    }
+
+    /// The shared session for a booted device. Every caller must get the same session for the
+    /// same device (the app's mirror window and the agent drive one connection), so a backend
+    /// caches what it opens.
+    async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>>;
+}
+
+/// Merges every backend's devices and resolves what an agent typed to one of them.
+pub struct DeviceRegistry {
+    backends: Vec<Arc<dyn DeviceBackend>>,
+}
+
+impl DeviceRegistry {
+    pub fn new(backends: Vec<Arc<dyn DeviceBackend>>) -> Self {
+        Self { backends }
+    }
+
+    /// Devices of every backend, in backend order. A backend that fails is left out.
+    pub async fn devices(&self, refresh: bool) -> Vec<DeviceDescriptor> {
+        self.devices_by_backend(refresh)
+            .await
+            .into_iter()
+            .map(|(_, device)| device)
+            .collect()
+    }
+
+    async fn devices_by_backend(&self, refresh: bool) -> Vec<(usize, DeviceDescriptor)> {
+        let mut all = Vec::new();
+        for (index, backend) in self.backends.iter().enumerate() {
+            if let Ok(devices) = backend.devices(refresh).await {
+                all.extend(devices.into_iter().map(|device| (index, device)));
+            }
+        }
+        all
+    }
+
+    /// Finds one device, the way `DeviceRegistry.resolve` does in Swift:
+    ///
+    /// - `None` or blank: the only booted device.
+    /// - Otherwise a device id (ignoring case), or a device name. When several devices share a
+    ///   name, the single booted one wins.
+    pub async fn resolve(&self, query: Option<&str>) -> DeviceResult<DeviceDescriptor> {
+        let mut all = self.devices(false).await;
+        if all.is_empty() {
+            all = self.devices(true).await;
+        }
+        resolve_in(&all, query)
+    }
+
+    pub async fn boot(&self, id: &str) -> DeviceResult<()> {
+        self.backend_owning(id).await?.boot(id).await
+    }
+
+    pub async fn shutdown(&self, id: &str) -> DeviceResult<()> {
+        self.backend_owning(id).await?.shutdown(id).await
+    }
+
+    pub async fn session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
+        self.backend_owning(id).await?.open_session(id).await
+    }
+
+    async fn backend_owning(&self, id: &str) -> DeviceResult<Arc<dyn DeviceBackend>> {
+        let mut owner = self
+            .devices_by_backend(false)
+            .await
+            .into_iter()
+            .find(|(_, d)| d.id == id);
+        if owner.is_none() {
+            owner = self
+                .devices_by_backend(true)
+                .await
+                .into_iter()
+                .find(|(_, d)| d.id == id);
+        }
+        owner
+            .map(|(index, _)| self.backends[index].clone())
+            .ok_or_else(|| DeviceError::DeviceNotFound(id.to_owned()))
+    }
+}
+
+/// The resolution rule on a fixed list (see [`DeviceRegistry::resolve`]).
+pub fn resolve_in(all: &[DeviceDescriptor], query: Option<&str>) -> DeviceResult<DeviceDescriptor> {
+    let query = query.map(|q| q.trim_matches(' ')).filter(|q| !q.is_empty());
+    let Some(query) = query else {
+        let booted: Vec<&DeviceDescriptor> = all.iter().filter(|d| d.is_booted()).collect();
+        return match booted.as_slice() {
+            [only] => Ok((*only).clone()),
+            _ => Err(DeviceError::NoDeviceSelected {
+                booted: booted.iter().map(|d| d.name.clone()).collect(),
+            }),
+        };
+    };
+    let lowered = query.to_lowercase();
+    if let Some(by_id) = all.iter().find(|d| d.id.to_lowercase() == lowered) {
+        return Ok(by_id.clone());
+    }
+    let by_name: Vec<&DeviceDescriptor> = all
+        .iter()
+        .filter(|d| d.name.to_lowercase() == lowered)
+        .collect();
+    if let [only] = by_name.as_slice() {
+        return Ok((*only).clone());
+    }
+    let booted: Vec<&&DeviceDescriptor> = by_name.iter().filter(|d| d.is_booted()).collect();
+    if let [only] = booted.as_slice() {
+        return Ok((**only).clone());
+    }
+    if by_name.is_empty() {
+        return Err(DeviceError::DeviceNotFound(query.to_owned()));
+    }
+    Err(DeviceError::AmbiguousDevice {
+        query: query.to_owned(),
+        matches: by_name
+            .iter()
+            .map(|d| format!("{} ({}) {}", d.name, d.os_version, d.id))
+            .collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(id: &str, name: &str, state: DeviceState) -> DeviceDescriptor {
+        DeviceDescriptor {
+            id: id.into(),
+            name: name.into(),
+            kind: DeviceKind::Simulator,
+            platform: DevicePlatform::Ios,
+            os_version: "26.3".into(),
+            model_name: "iPhone".into(),
+            model_identifier: None,
+            state,
+            backend_id: "fake".into(),
+            unavailability_reason: None,
+        }
+    }
+
+    #[test]
+    fn resolve_rules() {
+        let devices = vec![
+            device("A", "Phone", DeviceState::Booted),
+            device("B", "Phone", DeviceState::Shutdown),
+            device("C", "Tablet", DeviceState::Shutdown),
+            device("D", "Twin", DeviceState::Shutdown),
+            device("E", "Twin", DeviceState::Shutdown),
+        ];
+        assert_eq!(resolve_in(&devices, None).unwrap().id, "A");
+        assert_eq!(resolve_in(&devices, Some("  ")).unwrap().id, "A");
+        assert_eq!(resolve_in(&devices, Some("c")).unwrap().id, "C");
+        assert_eq!(resolve_in(&devices, Some("tablet")).unwrap().id, "C");
+        assert_eq!(
+            resolve_in(&devices, Some("phone")).unwrap().id,
+            "A",
+            "the booted one wins"
+        );
+        assert_eq!(
+            resolve_in(&devices, Some("twin")).unwrap_err().to_string(),
+            "\"twin\" matches more than one device: Twin (26.3) D, Twin (26.3) E. Use the device id."
+        );
+        assert_eq!(
+            resolve_in(&devices, Some("nope")).unwrap_err().to_string(),
+            "No device matches \"nope\"."
+        );
+
+        let none: Vec<DeviceDescriptor> = vec![device("C", "Tablet", DeviceState::Shutdown)];
+        assert_eq!(
+            resolve_in(&none, None).unwrap_err().to_string(),
+            "No device is booted. Boot one first."
+        );
+        let two = vec![
+            device("A", "One", DeviceState::Booted),
+            device("B", "Two", DeviceState::Booted),
+        ];
+        assert_eq!(
+            resolve_in(&two, None).unwrap_err().to_string(),
+            "More than one device is booted (One, Two). Say which one."
+        );
+    }
+
+    #[test]
+    fn strokes_are_finely_and_evenly_spaced() {
+        let path = [
+            Point::new(10.0, 10.0),
+            Point::new(110.0, 10.0),
+            Point::new(110.0, 13.0),
+            Point::new(10.0, 210.0),
+        ];
+        let duration = Duration::from_millis(900);
+        let samples = stroke_samples(&path, duration);
+        let mut previous = (Duration::ZERO, path[0]);
+        for sample in &samples {
+            assert!(
+                distance(previous.1, sample.1) <= STROKE_SPACING + 1e-9,
+                "{previous:?} -> {sample:?}"
+            );
+            assert!(sample.0 >= previous.0, "time never goes backwards");
+            previous = *sample;
+        }
+        // Every vertex is visited, the stroke ends on the last point at the full duration.
+        for vertex in &path[1..] {
+            assert!(
+                samples.iter().any(|(_, p)| distance(*p, *vertex) < 1e-9),
+                "{vertex:?}"
+            );
+        }
+        assert_eq!(samples.last().unwrap(), &(duration, path[3]));
+        // Steady speed: time per point is the same on a long and a short segment.
+        let total: f64 = path.windows(2).map(|w| distance(w[0], w[1])).sum();
+        let mut travelled = 0.0;
+        let mut last = path[0];
+        for (offset, point) in &samples {
+            travelled += distance(last, *point);
+            last = *point;
+            let expected = duration.as_secs_f64() * travelled / total;
+            assert!((offset.as_secs_f64() - expected).abs() < 1e-6);
+        }
+        // A long, fast stroke still keeps its spacing.
+        let long = stroke_samples(
+            &[Point::new(0.0, 0.0), Point::new(0.0, 2000.0)],
+            Duration::from_millis(100),
+        );
+        assert_eq!(long.len(), 500);
+        // A stroke that does not move holds still.
+        assert_eq!(
+            stroke_samples(&[Point::new(5.0, 5.0)], duration),
+            vec![(duration, Point::new(5.0, 5.0))]
+        );
+    }
+
+    #[test]
+    fn pinch_paths_stay_on_screen_and_scale() {
+        let screen = Some(Size::new(402.0, 874.0));
+        let zoom_in = PinchPath::new(Point::new(201.0, 437.0), 2.0, screen);
+        assert!(zoom_in.end_radius > zoom_in.start_radius);
+        assert!((zoom_in.effective_scale() - 2.0).abs() < 1e-9);
+        let zoom_out = PinchPath::new(Point::new(201.0, 437.0), 0.5, screen);
+        assert!(zoom_out.end_radius < zoom_out.start_radius);
+        assert!(
+            (zoom_out.start_radius - zoom_in.end_radius).abs() < 1e-9,
+            "symmetric around the base"
+        );
+
+        // Near an edge the radius is clamped so both fingers stay on screen.
+        let edge = PinchPath::new(Point::new(30.0, 437.0), 4.0, screen);
+        for progress in [0.0, 0.5, 1.0] {
+            for touch in edge.touches(TouchPhase::Moved, progress) {
+                assert!(
+                    touch.location.x >= 0.0 && touch.location.x <= 402.0,
+                    "{touch:?}"
+                );
+            }
+        }
+        // A nonsense scale does not move the fingers.
+        assert_eq!(
+            PinchPath::new(Point::new(100.0, 100.0), f64::NAN, screen).effective_scale(),
+            1.0
+        );
+    }
+}
