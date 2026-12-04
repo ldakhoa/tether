@@ -14,6 +14,8 @@ pub enum Tool {
     SaveScreenshot,
     DescribeUi,
     AccessibilityAudit,
+    GetAlert,
+    HandleAlert,
     Tap,
     DoubleTap,
     LongPress,
@@ -88,7 +90,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 67] = [
+    pub const ALL: [Self; 69] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -96,6 +98,8 @@ impl Tool {
         Self::SaveScreenshot,
         Self::DescribeUi,
         Self::AccessibilityAudit,
+        Self::GetAlert,
+        Self::HandleAlert,
         Self::Tap,
         Self::DoubleTap,
         Self::LongPress,
@@ -173,13 +177,15 @@ impl Tool {
 
     /// Whether `tools/list` offers this tool while Tether knows `devices`. `rotate_crown` is
     /// listed only while there is an Apple Watch, the one kind of device with a Digital Crown, so
-    /// agents driving phones do not see a tool that cannot work for them. The call itself still
+    /// agents driving phones do not see a tool that cannot work for them; the alert tools only
+    /// while a device with an accessibility tree to read is known (any but an Android one). The call itself still
     /// checks the device's capability.
     pub fn is_offered_for(self, devices: &[crate::model::DeviceDescriptor]) -> bool {
         match self {
             Self::RotateCrown => devices
                 .iter()
                 .any(|device| device.platform == crate::model::DevicePlatform::WatchOs),
+            Self::GetAlert | Self::HandleAlert => devices.iter().any(super::alert::supports),
             _ => true,
         }
     }
@@ -197,6 +203,7 @@ impl Tool {
             Self::SaveScreenshot => "save_screenshot",
             Self::DescribeUi => "describe_ui",
             Self::AccessibilityAudit => super::accessibility::NAME,
+            Self::GetAlert | Self::HandleAlert => super::alert::name(self),
             Self::Tap => "tap",
             Self::DoubleTap => "double_tap",
             Self::LongPress => "long_press",
@@ -281,6 +288,7 @@ impl Tool {
                 | Self::PressButton
                 | Self::RotateCrown
                 | Self::SystemAction
+                | Self::HandleAlert
                 | Self::LaunchApp
                 | Self::TerminateApp
                 | Self::InstallApp
@@ -329,6 +337,7 @@ impl Tool {
             Self::SaveScreenshot => "Save screenshot",
             Self::DescribeUi => "Describe UI",
             Self::AccessibilityAudit => super::accessibility::TITLE,
+            Self::GetAlert | Self::HandleAlert => super::alert::title(self),
             Self::Tap => "Tap",
             Self::DoubleTap => "Double tap",
             Self::LongPress => "Long press",
@@ -406,6 +415,7 @@ impl Tool {
                 "Save a full-resolution screenshot to a file on this Mac (PNG or JPEG by extension, ~/Pictures/Tether by default) and return its path; use it when the user wants the image kept, not to look at the screen."
             }
             Self::AccessibilityAudit => super::accessibility::description(),
+            Self::GetAlert | Self::HandleAlert => super::alert::description(self),
             Self::DescribeUi => {
                 "Read the accessibility tree of the current screen as indented text, one element per line with its role, label, value, identifier and frame in points; use it to find what to tap."
             }
@@ -545,6 +555,7 @@ impl Tool {
                 | Self::Screenshot
                 | Self::DescribeUi
                 | Self::AccessibilityAudit
+                | Self::GetAlert
                 | Self::WaitFor
                 | Self::ListApps
                 | Self::GetForegroundApp
@@ -699,6 +710,7 @@ impl Tool {
                 &[],
             ),
             Self::AccessibilityAudit => super::accessibility::input_schema(),
+            Self::GetAlert | Self::HandleAlert => super::alert::input_schema(self),
             Self::DescribeUi => object(
                 with_device(props(&[(
                     "interactive_only",
@@ -1324,6 +1336,7 @@ pub fn instructions() -> &'static str {
      To try a code change, use build_and_run with the Xcode project; it returns compiler errors when the build fails. \
      When you reach something only a person can do (Face ID, a passcode, signing in, a purchase, a captcha), \
      call request_user and wait for them instead of trying to get around it. \
+     When a permission prompt or alert may be on screen (after launching an app or opening a camera, location or photo screen), read it with get_alert and answer it with handle_alert instead of tapping its buttons by coordinates; handle_alert never answers one that needs the person (needs_person), so ask them with request_user. \
      To see how an app's UIKit screens are built (classes, frames, hidden views, view controllers), use the lookin_ tools on apps that embed LookinServer in Debug builds; lookin_status says which do. \
      To see what an app sends over the network, start a capture with network_start (network_status says what a phone still needs), then read it with network_requests and network_request; captured traffic shows credentials as the app sent them. \
      To find accessibility problems on a screen (missing or code-like labels, small touch targets, low contrast, layout that breaks at the largest text size), use accessibility_audit. \

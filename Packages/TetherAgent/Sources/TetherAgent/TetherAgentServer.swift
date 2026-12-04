@@ -2,6 +2,7 @@ import Foundation
 import TetherCore
 internal import TetherCoreFFI
 public import TetherLookin
+public import TetherPrompts
 
 /// The MCP server agents connect to, implemented by Tether's Rust core. It listens on a Unix
 /// socket; each connection is an independent MCP session, so several agents can work at once.
@@ -35,6 +36,10 @@ public final class TetherAgentServer: AgentServer {
         /// what an agent captures shows in the window's Network tab and the other way round.
         /// Nil: the tools are not offered.
         public var network: (any NetworkCaptureService)?
+        /// Serves `get_alert` and `handle_alert`: the recognizer reads each iOS family device's
+        /// accessibility tree for permission prompts and alerts, and answers them by tapping a
+        /// button. Nil: the tools are not offered.
+        public var prompts: PromptRecognizer?
 
         public init(
             approvalTimeout: Duration = .seconds(120),
@@ -43,7 +48,8 @@ public final class TetherAgentServer: AgentServer {
             xcodebuildURL: URL? = nil,
             derivedDataFolder: URL? = nil,
             lookin: (any LookinService)? = nil,
-            network: (any NetworkCaptureService)? = nil
+            network: (any NetworkCaptureService)? = nil,
+            prompts: PromptRecognizer? = nil
         ) {
             self.approvalTimeout = approvalTimeout
             self.screenshotsFolder = screenshotsFolder
@@ -52,6 +58,7 @@ public final class TetherAgentServer: AgentServer {
             self.derivedDataFolder = derivedDataFolder
             self.lookin = lookin
             self.network = network
+            self.prompts = prompts
         }
     }
 
@@ -98,7 +105,8 @@ public final class TetherAgentServer: AgentServer {
             recording: recording.map { RecordingAdapter($0, registry: registry) },
             observer: observer,
             lookin: options.lookin.map(LookinAdapter.init),
-            network: options.network.map { NetworkAdapter($0, registry: registry) }
+            network: options.network.map { NetworkAdapter($0, registry: registry) },
+            prompts: options.prompts.map { PromptsAdapter($0, registry: registry) }
         )
     }
 

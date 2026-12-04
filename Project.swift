@@ -19,6 +19,8 @@ let project = Project(
         .package(path: "Packages/TetherInspector"),
         .package(path: "Packages/TetherLookin"),
         .package(path: "Packages/TetherPhysical"),
+        // Recognises permission prompts and alerts, for the get_alert and handle_alert tools.
+        .package(path: "Packages/TetherPrompts"),
         .package(path: "Packages/TetherRecording"),
         // Remote control from the iPhone and iPad app. Its Rust library comes from
         // Scripts/build-remote-core.sh, which a clean checkout runs once before `tuist generate`.
@@ -159,6 +161,7 @@ let project = Project(
                 .package(product: "TetherInspectorTesting"),
                 .package(product: "TetherLookin"),
                 .package(product: "TetherPhysical"),
+                .package(product: "TetherPrompts"),
                 .package(product: "TetherRecording"),
                 .package(product: "TetherRemoteHost"),
                 .package(product: "TetherSimulator"),

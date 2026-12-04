@@ -6,6 +6,7 @@ import TetherCore
 import TetherInspector
 import TetherLookin
 import TetherPhysical
+import TetherPrompts
 import TetherRecording
 import TetherRemoteHost
 import TetherSimulator
@@ -56,7 +57,9 @@ func makeLiveEnvironment() -> AppEnvironment {
         options: TetherAgentServer.Options(
             // Settings ▸ MCP can turn the lookin_* tools off; read once, at launch.
             lookin: Preferences.offersLookinTools() ? lookin : nil,
-            network: network
+            network: network,
+            // get_alert and handle_alert read an iOS device's tree for permission prompts.
+            prompts: PromptRecognizer()
         )
     )
     return AppEnvironment(

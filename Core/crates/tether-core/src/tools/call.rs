@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use super::ToolFailure;
+use super::alert::AlertCall;
 use super::app_actions::{AppActionsCall, parse_launch_overrides};
 use super::args::{Args, expand_tilde};
 use super::camera::CameraCall;
@@ -250,6 +251,8 @@ pub enum ToolCall {
     BuildHistory(super::build_history::BuildHistoryCall),
     /// `accessibility_audit`.
     Accessibility(super::accessibility::AccessibilityCall),
+    /// `get_alert` and `handle_alert`.
+    Alert(AlertCall),
 }
 
 pub const BUTTON_NAMES: [(&str, HardwareButton); 8] = [
@@ -688,6 +691,7 @@ impl ToolCall {
                 Self::BuildHistory(super::build_history::parse(args, chrono::Local::now())?)
             }
             Tool::AccessibilityAudit => Self::Accessibility(super::accessibility::parse(args)?),
+            Tool::GetAlert | Tool::HandleAlert => Self::Alert(super::alert::parse(tool, args)?),
             Tool::DownloadAppData => Self::DownloadAppData {
                 bundle_id: args.required_string("bundle_id")?,
                 destination: path_arg("destination")?,
@@ -889,6 +893,7 @@ impl ToolCall {
             Self::UserDefaults(call) => call.summary(),
             Self::BuildHistory(call) => super::build_history::summary(call),
             Self::Accessibility(call) => super::accessibility::summary(call),
+            Self::Alert(call) => super::alert::summary(call),
             Self::ListSchemes { project } => format!(
                 "List schemes of {}",
                 last_component(&project.to_string_lossy())

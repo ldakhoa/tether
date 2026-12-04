@@ -8,6 +8,8 @@
 //! - Rust exports [`server::FfiAgentServer`], [`build::FfiXcodeBuilder`],
 //!   [`build_history::FfiBuildHistory`] and [`crash::summarize_crash_report`].
 //! - [`camera`] is the simulator camera's source and report, for `set_camera_feed`.
+//! - [`prompts`] is the `get_alert` and `handle_alert` tools' host, implemented in Swift over
+//!   `TetherPrompts`.
 //! - [`network`] is the `network_*` tools' host, implemented in Swift over `NetworkCaptureService`.
 //! - [`net::FfiNetworkEngine`] is the network capture engine; it runs on a runtime of its own.
 //! - [`accessibility`] is the Accessibility tab's audit and VoiceOver navigator, run on the app's
@@ -26,6 +28,7 @@ pub mod hosts;
 pub mod lookin;
 pub mod net;
 pub mod network;
+pub mod prompts;
 pub mod server;
 pub mod settings;
 pub mod types;

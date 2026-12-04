@@ -2,6 +2,7 @@
 //! (validate → resolve device → approve → take the device's turn → run → report).
 
 pub mod accessibility;
+pub mod alert;
 pub mod app_actions;
 pub mod args;
 pub mod build_history;
@@ -27,6 +28,7 @@ use crate::host::{ApprovalProvider, HandoffProvider, RecordingService, ServerObs
 use crate::lookin::LookinHost;
 use crate::model::DeviceError;
 use crate::network::NetworkHost;
+use crate::prompts::PromptHost;
 
 pub use catalog::Tool;
 pub use session::ToolSession;
@@ -150,6 +152,9 @@ pub struct ToolHost {
     pub recording: Option<Arc<dyn RecordingService>>,
     /// Reads and changes views of apps that embed LookinServer; `None` disables the `lookin_*` tools.
     pub lookin: Option<Arc<dyn LookinHost>>,
+    /// Reads and answers a device's permission prompts and alerts; `None` disables `get_alert` and
+    /// `handle_alert`.
+    pub prompts: Option<Arc<dyn PromptHost>>,
     /// Records a device's HTTP and HTTPS traffic; `None` disables the `network_*` tools.
     pub network: Option<Arc<dyn NetworkHost>>,
     pub builder: XcodeBuilder,
@@ -165,10 +170,11 @@ pub struct ToolHost {
 impl ToolHost {
     pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 
-    /// Whether `tools/list` offers `tool`: the `lookin_*` tools need a Lookin host and the
-    /// `network_*` tools a network host.
+    /// Whether `tools/list` offers `tool`: the `lookin_*` tools need a Lookin host, the
+    /// `network_*` tools a network host and the alert tools a prompt host.
     pub fn offers(&self, tool: Tool) -> bool {
         (self.lookin.is_some() || !tool.is_lookin())
+            && (self.prompts.is_some() || !tool.is_alert())
             && (self.network.is_some() || !tool.is_network())
             && (self.build_history.is_some() || tool != Tool::BuildHistory)
     }
@@ -185,6 +191,7 @@ impl ToolHost {
             handoff: None,
             recording: None,
             lookin: None,
+            prompts: None,
             network: None,
             builder: XcodeBuilder::new(&paths.home),
             build_history: None,

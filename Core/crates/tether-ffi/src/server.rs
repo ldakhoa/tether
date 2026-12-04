@@ -14,6 +14,7 @@ use tether_core::tools::{HostPaths, ToolHost};
 use crate::hosts::*;
 use crate::lookin::{FfiLookinHost, LookinHostAdapter};
 use crate::network::{FfiNetworkHost, NetworkHostAdapter};
+use crate::prompts::{FfiPromptHost, PromptHostAdapter};
 use crate::types::optional_path;
 use crate::{on_runtime, runtime};
 
@@ -88,6 +89,7 @@ impl FfiAgentServer {
         observer: Arc<dyn FfiServerObserver>,
         lookin: Option<Arc<dyn FfiLookinHost>>,
         network: Option<Arc<dyn FfiNetworkHost>>,
+        prompts: Option<Arc<dyn FfiPromptHost>>,
     ) -> Arc<Self> {
         let _runtime = runtime().enter();
         let registry = DeviceRegistry::new(vec![Arc::new(DeviceHostBackend(devices))]);
@@ -100,6 +102,7 @@ impl FfiAgentServer {
         host.recording = recording.map(|r| Arc::new(RecordingAdapter(r)) as _);
         host.lookin = lookin.map(|l| Arc::new(LookinHostAdapter(l)) as _);
         host.network = network.map(|n| Arc::new(NetworkHostAdapter(n)) as _);
+        host.prompts = prompts.map(|p| Arc::new(PromptHostAdapter(p)) as _);
         if let Some(timeout) = config.approval_timeout {
             host.approval_timeout = timeout;
         }

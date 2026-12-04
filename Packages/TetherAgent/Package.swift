@@ -14,6 +14,9 @@ let package = Package(
     dependencies: [
         .package(path: "../TetherCore"),
         .package(path: "../TetherLookin"),
+        .package(path: "../TetherPrompts"),
+        // Only the opt-in live tests use it: a real simulator's session.
+        .package(path: "../TetherSimulator"),
     ],
     targets: [
         // libtether_ffi.a (Core/crates/tether-ffi) and its C header.
@@ -35,6 +38,7 @@ let package = Package(
                 "TetherCoreFFI",
                 .product(name: "TetherCore", package: "TetherCore"),
                 .product(name: "TetherLookin", package: "TetherLookin"),
+                .product(name: "TetherPrompts", package: "TetherPrompts"),
             ]
         ),
         // Scripted approvals, handoff and recording, for tests and the demo.
@@ -62,6 +66,9 @@ let package = Package(
                 .product(name: "TetherCoreTesting", package: "TetherCore"),
                 .product(name: "TetherLookin", package: "TetherLookin"),
                 .product(name: "TetherLookinTesting", package: "TetherLookin"),
+                .product(name: "TetherPrompts", package: "TetherPrompts"),
+                .product(name: "TetherPromptsTesting", package: "TetherPrompts"),
+                .product(name: "TetherSimulator", package: "TetherSimulator"),
             ]
         ),
     ],

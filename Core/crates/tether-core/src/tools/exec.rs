@@ -80,6 +80,9 @@ impl Executor<'_> {
             ToolCall::BuildHistory(call) => {
                 return super::build_history::run(self.host, call).await;
             }
+            ToolCall::Alert(call) => {
+                return super::alert::run(self.host, require(device)?, call).await;
+            }
             ToolCall::Network(call) => {
                 return super::network::run(self.host, require(device)?, call).await;
             }
@@ -460,6 +463,7 @@ impl Executor<'_> {
             | ToolCall::Lookin(_)
             | ToolCall::Network(_)
             | ToolCall::Accessibility(_)
+            | ToolCall::Alert(_)
             | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
         }
     }

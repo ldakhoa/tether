@@ -8,6 +8,7 @@
 //! - [`crash`], [`build`]: crash summaries and Build & Run.
 //! - [`build_history`]: every Xcode build on this Mac, for the Build tab and `build_history`.
 //! - [`lookin`]: view inspection through LookinServer, for the `lookin_*` tools.
+//! - [`prompts`]: the system prompt or app alert on a screen, for `get_alert` and `handle_alert`.
 //! - [`network`]: a device's recorded HTTP and HTTPS traffic, for the `network_*` tools.
 //! - [`settings`]: device settings and the simulated location.
 //! - [`app_actions`]: push notifications, permissions, the status bar, the keychain and launch
@@ -31,6 +32,7 @@ pub mod lookin;
 pub mod model;
 pub mod network;
 pub mod orientation;
+pub mod prompts;
 pub mod server;
 pub mod settings;
 pub mod statefile;
