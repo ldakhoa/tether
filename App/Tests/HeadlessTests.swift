@@ -1,0 +1,516 @@
+import AppKit
+import Foundation
+import Testing
+import TetherCore
+import TetherCoreTesting
+@testable import Tether
+
+// MARK: - Support
+
+/// Stands in for the Mac's notification centre for approvals: never asks this Mac anything,
+/// never posts.
+@MainActor
+private final class FakeApprovalNotificationCenter: ApprovalNotificationCenter {
+    var onApprovalResponse: ((UUID, ApprovalNotificationAction) -> Void)?
+    private(set) var registered = 0
+    private(set) var posted: [ApprovalNotification] = []
+    private(set) var removed: [UUID] = []
+
+    func registerApprovalActions() { registered += 1 }
+    func post(_ notification: ApprovalNotification) async { posted.append(notification) }
+    func remove(_ requestIDs: [UUID]) { removed += requestIDs }
+
+    /// The person picks a button on the notification for `id`.
+    func respond(_ id: UUID, _ action: ApprovalNotificationAction) {
+        onApprovalResponse?(id, action)
+    }
+}
+
+/// What the controller printed and asked for.
+@MainActor
+private final class Output {
+    var events: [HeadlessEvent] = []
+    var quits = 0
+    var failures = 0
+    var devices: [DeviceDescriptor] = []
+}
+
+/// A controller over a real approvals queue and `HandoffCenter`, with fake notifications, wired
+/// as `HeadlessSession` wires it.
+@MainActor
+private final class Harness {
+    let approvals = ApprovalCenter(policy: ApprovalPolicy())
+    let handoffs = HandoffCenter()
+    let approvalCenter = FakeApprovalNotificationCenter()
+    let handoffCenter = FakeHandoffNotificationCenter()
+    let notifier: HandoffNotifier
+    let controller: HeadlessController
+    let output = Output()
+
+    init(options: HeadlessOptions = HeadlessOptions(), notifications: Bool = true, devices: [DeviceDescriptor] = []) {
+        notifier = HandoffNotifier(center: handoffCenter)
+        let handoffs = handoffs
+        notifier.answer = { id, outcome in handoffs.answer(id, with: outcome) }
+        let output = output
+        output.devices = devices
+        controller = HeadlessController(
+            options: options,
+            dependencies: HeadlessController.Dependencies(
+                approvals: approvals,
+                handoffs: handoffs,
+                handoffNotifier: notifications ? notifier : nil,
+                approvalNotifications: notifications ? approvalCenter : nil,
+                deviceName: { $0 == "A" ? "iPhone 17 Pro" : nil },
+                devices: { output.devices },
+                serverStatus: { "Running · 1 agent connected" },
+                socketPath: "/scratch/mcp.sock",
+                emit: { output.events.append($0) },
+                quit: { output.quits += 1 },
+                failed: { output.failures += 1 }
+            )
+        )
+        controller.attach()
+    }
+
+    var events: [HeadlessEvent] { output.events }
+    var lines: [String] { output.events.map(\.message) }
+    func lines(_ kind: HeadlessEvent.Kind) -> [String] { output.events.filter { $0.kind == kind }.map(\.message) }
+
+    /// An agent asks; returns its wait for the answer once the request is queued.
+    func ask(_ request: ApprovalRequest) async -> Task<ApprovalDecision, Never> {
+        let approvals = approvals
+        let count = approvals.pendingCount
+        let task = Task { await approvals.decide(request) }
+        await waitUntil { approvals.pendingCount > count }
+        return task
+    }
+
+    /// An agent calls request_user; returns its wait once the request is listed.
+    func requestUser(_ message: String = "Approve the purchase with Face ID") async -> (UUID, Task<HandoffOutcome, Never>) {
+        let handoffs = handoffs
+        let request = HandoffRequest(client: claude, deviceID: "A", reason: .agentRequest, message: message)
+        let task = Task { await handoffs.requestUser(request) }
+        await waitUntil { handoffs.item(request.id) != nil }
+        return (request.id, task)
+    }
+}
+
+@MainActor
+private func waitUntil(_ condition: () -> Bool) async {
+    for _ in 0..<1000 where !condition() {
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+private let claude = AgentClient(name: "Claude Code")
+
+private func approval(_ tool: String = "open_url", _ title: String = "Open https://example.com on iPhone 17 Pro?", erases: Bool = false) -> ApprovalRequest {
+    ApprovalRequest(client: claude, tool: tool, title: title, deviceID: "A", erasesData: erases)
+}
+
+private func device(_ id: DeviceID, _ name: String, _ state: DeviceState) -> DeviceDescriptor {
+    DeviceDescriptor(
+        id: id, name: name, kind: .simulator, platform: .iOS, osVersion: "26.0", modelName: name,
+        state: state, backendID: "simulator"
+    )
+}
+
+private func scratchDefaults() -> UserDefaults {
+    let name = "TetherTests-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: name)!
+    defaults.removePersistentDomain(forName: name)
+    return defaults
+}
+
+// MARK: - Typed answers
+
+struct HeadlessCommandTests {
+    @Test func readsEachAnswerWithOrWithoutANumber() {
+        #expect(HeadlessCommand.parse("y") == .allow(nil))
+        #expect(HeadlessCommand.parse("  Y 2 ") == .allow(2))
+        #expect(HeadlessCommand.parse("yes #3") == .allow(3))
+        #expect(HeadlessCommand.parse("a") == .allowForRun(nil))
+        #expect(HeadlessCommand.parse("always 4") == .allowForRun(4))
+        #expect(HeadlessCommand.parse("n") == .deny(nil))
+        #expect(HeadlessCommand.parse("no 1") == .deny(1))
+        #expect(HeadlessCommand.parse("done") == .done(nil))
+        #expect(HeadlessCommand.parse("done 2") == .done(2))
+        #expect(HeadlessCommand.parse("status") == .status)
+        #expect(HeadlessCommand.parse("quit") == .quit)
+        #expect(HeadlessCommand.parse("q") == .quit)
+        #expect(HeadlessCommand.parse("help") == .help)
+        #expect(HeadlessCommand.parse("") == .nothing)
+        #expect(HeadlessCommand.parse("   ") == .nothing)
+    }
+
+    @Test func refusesWhatItCannotRead() {
+        #expect(HeadlessCommand.parse("maybe") == .unknown("maybe"))
+        #expect(HeadlessCommand.parse("y two") == .unknown("y two"))
+        #expect(HeadlessCommand.parse("y 0") == .unknown("y 0"))
+        #expect(HeadlessCommand.parse("y 1 2") == .unknown("y 1 2"))
+        #expect(HeadlessCommand.parse("quit 2") == .unknown("quit 2"))
+        #expect(HeadlessCommand.parse("status now") == .unknown("status now"))
+    }
+}
+
+// MARK: - Routing
+
+@MainActor
+struct HeadlessRoutingTests {
+    @Test func yAllowsTheOnlyOpenApprovalOnce() async {
+        let harness = Harness()
+        let wait = await harness.ask(approval())
+        #expect(harness.lines(.approval).first?.hasPrefix("#1 Claude Code asks: Open https://example.com on iPhone 17 Pro? (open_url, iPhone 17 Pro).") == true)
+        harness.controller.handle(line: "y")
+        #expect(await wait.value == .allowOnce)
+        #expect(harness.lines(.answer) == ["#1 allowed once (typed here)."])
+        #expect(harness.controller.open.isEmpty)
+    }
+
+    @Test func nDeniesAndWithSeveralOpenTheNumberIsNeeded() async {
+        let harness = Harness()
+        let first = await harness.ask(approval("open_url", "First?"))
+        let second = await harness.ask(approval("install_app", "Second?"))
+        harness.controller.handle(line: "n")
+        #expect(harness.lines(.reply).last == "2 requests are open (#1, #2); add the number: n 2.")
+        #expect(harness.approvals.pendingCount == 2)
+        harness.controller.handle(line: "n 2")
+        #expect(await second.value == .deny)
+        harness.controller.handle(line: "y #1")
+        #expect(await first.value == .allowOnce)
+        harness.controller.handle(line: "y 7")
+        #expect(harness.lines(.reply).last == "There is no open request #7.")
+    }
+
+    @Test func aAllowsTheToolForTheRunAndAnswersItsOtherWaitingRequests() async {
+        let harness = Harness()
+        let first = await harness.ask(approval("open_url", "First?"))
+        let second = await harness.ask(approval("open_url", "Second?"))
+        let other = await harness.ask(approval("install_app", "Third?"))
+        harness.controller.handle(line: "a 1")
+        #expect(await first.value == .allowForSession)
+        #expect(await second.value == .allowedEarlier)
+        #expect(harness.approvals.policy.allowedThisRun == ["open_url"])
+        #expect(harness.lines(.answer).first == "#1 allowed, and open_url for the rest of this run (typed here).")
+        #expect(harness.lines(.answer).contains("#2 allowed by an earlier choice."))
+        // The next call of the tool runs without asking.
+        #expect(await harness.approvals.decide(approval("open_url", "Fourth?")) == .allowedEarlier)
+        harness.controller.handle(line: "n")
+        #expect(await other.value == .deny)
+    }
+
+    @Test func aOnAnErasingActionAllowsItOnceAndItStillAsks() async {
+        let harness = Harness()
+        let erasing = approval("uninstall_app", "Remove Notes?", erases: true)
+        let wait = await harness.ask(erasing)
+        #expect(harness.lines(.approval).first?.contains("it erases data, so it is asked every time") == true)
+        harness.controller.handle(line: "a")
+        #expect(await wait.value == .allowOnce)
+        #expect(harness.approvals.policy.allowedThisRun.isEmpty)
+        let again = await harness.ask(approval("uninstall_app", "Remove Maps?", erases: true))
+        #expect(harness.approvals.pendingCount == 1)
+        harness.controller.handle(line: "n")
+        #expect(await again.value == .deny)
+    }
+
+    @Test func doneAndNAnswerTheRequestsForThePerson() async {
+        let harness = Harness()
+        let (_, first) = await harness.requestUser("Sign in with your Apple Account")
+        #expect(harness.lines(.request).first == "#1 Your turn on iPhone 17 Pro. Asked by Claude Code: Sign in with your Apple Account — type done when you have finished, or n to decline.")
+        harness.controller.handle(line: "y")
+        #expect(harness.lines(.reply).last?.hasPrefix("Nothing is waiting for that answer.") == true)
+        harness.controller.handle(line: "done")
+        #expect(await first.value == .done)
+        let (_, second) = await harness.requestUser()
+        harness.controller.handle(line: "y 2")
+        #expect(harness.lines(.reply).last == "#2 is a request for you on the device: type done 2 when you have finished, or n 2 to decline.")
+        harness.controller.handle(line: "n 2")
+        #expect(await second.value == .declined)
+        #expect(harness.lines(.answer) == ["#1 done (typed here).", "#2 declined (typed here)."])
+    }
+
+    @Test func doneOnAnApprovalSaysWhatToType() async {
+        let harness = Harness()
+        let wait = await harness.ask(approval())
+        harness.controller.handle(line: "done 1")
+        #expect(harness.lines(.reply).last == "#1 is an approval: type y 1, a 1 or n 1.")
+        harness.controller.handle(line: "y")
+        #expect(await wait.value == .allowOnce)
+    }
+
+    @Test func aWithdrawnRequestLeavesTheList() async {
+        let harness = Harness()
+        let wait = await harness.ask(approval())
+        wait.cancel()
+        await waitUntil { harness.approvals.pendingCount == 0 }
+        #expect(await wait.value == .deny)
+        #expect(harness.lines(.answer) == ["#1 withdrawn: the agent stopped waiting."])
+        #expect(harness.controller.open.isEmpty)
+    }
+
+    @Test func statusQuitHelpAndUnknownLines() async {
+        let harness = Harness(devices: [device("A", "iPhone 17 Pro", .booted), device("B", "iPad Air", .shutdown)])
+        _ = await harness.ask(approval())
+        harness.controller.handle(line: "status")
+        let status = harness.lines(.status).last ?? ""
+        #expect(status.contains("MCP server: Running · 1 agent connected"))
+        #expect(status.contains("Socket: /scratch/mcp.sock"))
+        #expect(status.contains("Devices: 2; running: iPhone 17 Pro"))
+        #expect(status.contains("Waiting for you: #1 Claude Code asks: Open https://example.com on iPhone 17 Pro?"))
+        harness.controller.handle(line: "help")
+        #expect(harness.lines(.reply).last == HeadlessCommand.summary)
+        harness.controller.handle(line: "maybe")
+        #expect(harness.lines(.reply).last?.hasPrefix("Not an answer: “maybe”.") == true)
+        harness.controller.handle(line: "quit")
+        #expect(harness.output.quits == 1)
+        #expect(harness.output.failures == 0)
+        harness.controller.handle(line: "n")
+    }
+}
+
+// MARK: - Terminal and notifications
+
+@MainActor
+struct HeadlessFirstAnswerTests {
+    @Test func theTerminalAnswersFirstAndTheNotificationGoesAway() async {
+        let harness = Harness()
+        #expect(harness.approvalCenter.registered == 1)
+        let request = approval()
+        let wait = await harness.ask(request)
+        await waitUntil { !harness.approvalCenter.posted.isEmpty }
+        #expect(harness.approvalCenter.posted.first?.title == "Claude Code asks")
+        #expect(harness.approvalCenter.posted.first?.subtitle == "iPhone 17 Pro · open_url")
+        harness.controller.handle(line: "n")
+        #expect(await wait.value == .deny)
+        #expect(harness.approvalCenter.removed.contains(request.id))
+        // The person taps Allow on a notification that is already gone: nothing changes.
+        harness.approvalCenter.respond(request.id, .allow)
+        #expect(harness.lines(.answer) == ["#1 denied (typed here)."])
+    }
+
+    @Test func theNotificationAnswersFirstAndTheTerminalHasNothingLeft() async {
+        let harness = Harness()
+        let request = approval()
+        let wait = await harness.ask(request)
+        harness.approvalCenter.respond(request.id, .allowForRun)
+        #expect(await wait.value == .allowForSession)
+        #expect(harness.lines(.answer) == ["#1 allowed, and open_url for the rest of this run (from a notification)."])
+        harness.controller.handle(line: "y")
+        #expect(harness.lines(.reply).last == "Nothing is waiting for that answer.")
+    }
+
+    @Test func aHandoffNotificationAnswersFirstAndTheTerminalHasNothingLeft() async {
+        let harness = Harness()
+        let (id, wait) = await harness.requestUser()
+        await waitUntil { !harness.handoffCenter.posted.isEmpty }
+        harness.handoffCenter.respond(id, .done)
+        #expect(await wait.value == .done)
+        #expect(harness.lines(.answer) == ["#1 done (from a notification)."])
+        harness.controller.handle(line: "done")
+        #expect(harness.lines(.reply).last == "Nothing is waiting for that answer.")
+    }
+
+    @Test func aHandoffAnsweredInTheTerminalTakesItsNotificationAway() async {
+        let harness = Harness()
+        let (id, wait) = await harness.requestUser()
+        await waitUntil { !harness.handoffCenter.posted.isEmpty }
+        harness.controller.handle(line: "done")
+        #expect(await wait.value == .done)
+        #expect(harness.handoffCenter.removed.contains(id))
+    }
+
+    @Test func withoutNotificationsNothingIsPosted() async {
+        let harness = Harness(notifications: false)
+        #expect(harness.approvalCenter.registered == 0)
+        let wait = await harness.ask(approval())
+        let (_, handoff) = await harness.requestUser()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(harness.approvalCenter.posted.isEmpty)
+        #expect(harness.handoffCenter.posted.isEmpty)
+        harness.controller.handle(line: "y 1")
+        harness.controller.handle(line: "n 2")
+        #expect(await wait.value == .allowOnce)
+        #expect(await handoff.value == .declined)
+    }
+}
+
+// MARK: - Events
+
+@MainActor
+struct HeadlessEventTests {
+    @Test func startStopDevicesAndCalls() async {
+        let harness = Harness(options: HeadlessOptions(allowedTools: ["open_url"]))
+        harness.controller.serverChanged(.stopped)
+        harness.controller.serverChanged(.running(clientCount: 0))
+        harness.controller.serverChanged(.running(clientCount: 1))
+        let started = harness.lines(.started)
+        #expect(started.count == 1)
+        #expect(started.first?.contains("MCP server on at /scratch/mcp.sock.") == true)
+        #expect(started.first?.contains("Allowed without asking for this run: open_url.") == true)
+        #expect(started.first?.hasSuffix("Answers: y, a, n, done, status, quit.") == true)
+
+        harness.controller.devicesChanged([device("A", "iPhone 17 Pro", .shutdown), device("B", "iPad Air", .booted)])
+        harness.controller.devicesChanged([device("A", "iPhone 17 Pro", .booted), device("C", "Pixel 9", .shutdown)])
+        harness.controller.devicesChanged([device("A", "iPhone 17 Pro", .shutdown), device("C", "Pixel 9", .shutdown)])
+        #expect(harness.lines(.device) == [
+            "2 devices; running: iPad Air.",
+            "iPhone 17 Pro is running.",
+            "Added Pixel 9 (iOS 26.0).",
+            "Removed iPad Air (iOS 26.0, running).",
+            "iPhone 17 Pro shut down.",
+        ])
+
+        var call = AgentActivity(client: claude, tool: "tap", summary: "Tap “Sign In”", deviceID: "A")
+        harness.controller.activity(call)
+        call.outcome = .succeeded
+        harness.controller.activity(call)
+        call.outcome = .failed("no such element")
+        harness.controller.activity(call)
+        #expect(harness.lines(.call) == [
+            "Claude Code on iPhone 17 Pro: Tap “Sign In” — done",
+            "Claude Code on iPhone 17 Pro: Tap “Sign In” — failed: no such element",
+        ])
+
+        harness.controller.stopped()
+        harness.controller.stopped()
+        #expect(harness.lines(.stopped) == ["Tether stopped."])
+    }
+
+    @Test func theFirstLoadIsOneLine() {
+        let harness = Harness()
+        harness.controller.devicesChanged([])
+        #expect(harness.lines(.device).isEmpty)
+        harness.controller.devicesChanged([device("A", "iPhone 17 Pro", .booted), device("B", "iPad Air", .shutdown)])
+        harness.controller.devicesChanged([device("A", "iPhone 17 Pro", .booted)])
+        #expect(harness.lines(.device) == ["2 devices; running: iPhone 17 Pro.", "Removed iPad Air (iOS 26.0)."])
+    }
+
+    @Test func withoutATerminalTheStartLinePointsAtTheNotifications() {
+        let harness = Harness(options: HeadlessOptions(hasTerminal: false))
+        harness.controller.serverChanged(.running(clientCount: 0))
+        #expect(harness.lines(.started).first?.hasSuffix("Answer approvals and requests from the Mac notifications.") == true)
+    }
+
+    @Test func aServerThatCannotStartEndsTheRun() {
+        let harness = Harness()
+        harness.controller.serverChanged(.failed("address in use"))
+        #expect(harness.lines(.error) == ["The MCP server could not start: address in use"])
+        #expect(harness.output.quits == 1)
+        #expect(harness.output.failures == 1)
+        // Once running, a failure is reported and the run goes on.
+        let running = Harness()
+        running.controller.serverChanged(.running(clientCount: 0))
+        running.controller.serverChanged(.failed("lost the socket"))
+        #expect(running.lines(.error) == ["The MCP server failed: lost the socket"])
+        #expect(running.output.quits == 0)
+    }
+
+    @Test func textAndJSONLines() throws {
+        let time = Date(timeIntervalSince1970: 1_796_378_400) // 2026-12-04T10:00:00Z
+        let event = HeadlessEvent(
+            kind: .approval, message: "#1 Claude Code asks: Open?",
+            fields: ["number": .int(1), "tool": .string("open_url"), "erases_data": .bool(false), "running": .strings(["A"])],
+            time: time
+        )
+        #expect(event.textLine(timeZone: TimeZone(identifier: "UTC")!) == "10:00:00  #1 Claude Code asks: Open?")
+        let line = event.line(json: true)
+        #expect(!line.contains("\n"))
+        let object = try #require(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        #expect(object["event"] as? String == "approval")
+        #expect(object["message"] as? String == "#1 Claude Code asks: Open?")
+        #expect(object["time"] as? String == "2026-12-04T10:00:00Z")
+        #expect(object["number"] as? Int == 1)
+        #expect(object["tool"] as? String == "open_url")
+        #expect(object["erases_data"] as? Bool == false)
+        #expect(object["running"] as? [String] == ["A"])
+    }
+
+    @Test func approvalEventsCarryTheirFieldsInJSON() async throws {
+        let harness = Harness()
+        let wait = await harness.ask(approval())
+        let event = try #require(harness.events.first { $0.kind == .approval })
+        #expect(event.fields["number"] == .int(1))
+        #expect(event.fields["agent"] == .string("Claude Code"))
+        #expect(event.fields["tool"] == .string("open_url"))
+        #expect(event.fields["device"] == .string("A"))
+        harness.controller.handle(line: "y")
+        _ = await wait.value
+        let answer = try #require(harness.events.first { $0.kind == .answer })
+        #expect(answer.fields["answer"] == .string("allow_once"))
+        #expect(answer.fields["from"] == .string("terminal"))
+    }
+}
+
+// MARK: - Launch and server
+
+@MainActor
+struct HeadlessLaunchTests {
+    @Test func headlessArgumentsGiveNoWindowDockIconOrMenuBarItem() {
+        let options = LaunchOptions(
+            arguments: ["Tether", "--headless", "--headless-json", "--headless-allow", "open_url, install_app"],
+            environment: [:]
+        )
+        let headless = options.headless
+        #expect(headless?.hasTerminal == true)
+        #expect(headless?.json == true)
+        #expect(headless?.verbose == false)
+        #expect(headless?.postsNotifications == true)
+        #expect(headless?.allowedTools == ["open_url", "install_app"])
+        #expect(options.startsHidden(serverEnabled: false))
+        #expect(options.activationPolicy == .accessory)
+        #expect(!MenuBarSetting(store: scratchDefaults(), shown: true, headless: true).isShown)
+    }
+
+    @Test func withoutATerminalNotificationsStayOn() {
+        let options = HeadlessOptions(arguments: ["Tether", "--headless", "--detached", "--headless-no-notifications"])
+        #expect(options?.hasTerminal == false)
+        #expect(options?.postsNotifications == true)
+        let terminal = HeadlessOptions(arguments: ["Tether", "--headless", "--headless-no-notifications", "--headless-verbose"])
+        #expect(terminal?.postsNotifications == false)
+        #expect(terminal?.verbose == true)
+        #expect(HeadlessOptions.logURL(home: URL(filePath: "/home/x")).path(percentEncoded: false) == "/home/x/Library/Logs/Tether/Headless.log")
+    }
+
+    @Test func aNormalLaunchIsNotHeadless() {
+        let options = LaunchOptions(arguments: ["Tether"], environment: [:])
+        #expect(options.headless == nil)
+        #expect(options.activationPolicy == .regular)
+        #expect(!options.startsHidden(serverEnabled: true))
+        let test = LaunchOptions(arguments: ["Tether", "--headless"], environment: ["XCTestSessionIdentifier": "x"])
+        #expect(test.headless == nil)
+    }
+
+    @Test func theServerStaysOnAndTheSavedSwitchIsUnchanged() async {
+        let defaults = scratchDefaults()
+        defaults.set(false, forKey: ServerModel.enabledKey)
+        let server = FakeAgentServer()
+        let model = ServerModel(server: server, defaults: defaults, alwaysOn: true)
+        #expect(model.isEnabled)
+        model.start()
+        await waitUntil { model.status == .running(clientCount: 0) }
+        #expect(model.status == .running(clientCount: 0))
+        model.setEnabled(false)
+        #expect(model.isEnabled)
+        // `tether mcp off` writes the switch; a headless run does not follow it.
+        defaults.set(false, forKey: ServerModel.enabledKey)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(model.isEnabled)
+        #expect(server.status == .running(clientCount: 0))
+        #expect(defaults.object(forKey: ServerModel.enabledKey) as? Bool == false)
+
+        let unset = scratchDefaults()
+        let other = ServerModel(server: FakeAgentServer(), defaults: unset, alwaysOn: true)
+        other.start()
+        other.setEnabled(false)
+        #expect(unset.object(forKey: ServerModel.enabledKey) == nil)
+    }
+
+    @Test func theRunAllowanceSkipsErasingActions() {
+        let policy = ApprovalPolicy()
+        policy.allowForThisRun(tools: ["open_url", "uninstall_app"])
+        #expect(policy.automaticAnswer(for: approval("open_url")) == .allowedEarlier)
+        #expect(policy.automaticAnswer(for: approval("uninstall_app", "Remove?", erases: true)) == nil)
+        #expect(policy.automaticAnswer(for: approval("install_app")) == nil)
+        #expect(!policy.allowForThisRun(approval("uninstall_app", "Remove?", erases: true)))
+    }
+}
