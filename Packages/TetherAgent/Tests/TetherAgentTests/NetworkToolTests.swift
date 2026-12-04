@@ -17,22 +17,35 @@ extension ProxySuites {
         ]
 
         /// Hands out a routing session for the booted iPhone, wrapping the fake backend otherwise.
+        /// With `emulatorStep`, it also offers a booted Android emulator ("FAKE-EMULATOR") whose
+        /// session could not trust the certificate and says so.
         final class RoutingBackend: DeviceBackend {
             let inner: FakeBackend
             let session: RoutingSession
+            let emulator: RoutingSession?
 
-            init(_ inner: FakeBackend) {
+            init(_ inner: FakeBackend, emulatorStep: String? = nil) {
                 self.inner = inner
                 let device = FakeBackend.sampleDevices(backendID: inner.id)[0]
                 session = RoutingSession(device: device)
+                emulator = emulatorStep.map { step in
+                    let android = DeviceDescriptor(
+                        id: "FAKE-EMULATOR", name: "Fake Pixel", kind: .emulator, platform: .android, osVersion: "10",
+                        modelName: "Pixel 5", state: .booted, backendID: inner.id)
+                    return RoutingSession(device: android, proxyHost: "10.0.2.2", certificateStep: step)
+                }
             }
 
             var id: String { inner.id }
             var displayName: String { inner.displayName }
-            func devices() async throws -> [DeviceDescriptor] { try await inner.devices() }
+            func devices() async throws -> [DeviceDescriptor] {
+                try await inner.devices() + (emulator.map { [$0.device] } ?? [])
+            }
             func deviceChanges() -> AsyncStream<[DeviceDescriptor]> { inner.deviceChanges() }
             func openSession(for id: DeviceID) async throws -> any DeviceSession {
-                id == session.device.id ? session : try await inner.openSession(for: id)
+                if id == session.device.id { return session }
+                if let emulator, id == emulator.device.id { return emulator }
+                return try await inner.openSession(for: id)
             }
         }
 
@@ -41,9 +54,13 @@ extension ProxySuites {
             var service: ProxyNetworkCaptureService
             var session: RoutingSession
             var folder: URL
+            var emulator: RoutingSession?
         }
 
-        func setup(approvals: [ScriptedApprovals.Answer] = [.decide(.allowOnce)], network: Bool = true) throws -> Setup {
+        func setup(
+            approvals: [ScriptedApprovals.Answer] = [.decide(.allowOnce)], network: Bool = true,
+            emulatorStep: String? = nil
+        ) throws -> Setup {
             let folder = URL(filePath: "/tmp/tether-nettool-\(UUID().uuidString.prefix(8).lowercased())", directoryHint: .isDirectory)
             let service = try ProxyNetworkCaptureService(dataDirectory: folder.appending(path: "Data"))
             let holder = Mutex<RoutingBackend?>(nil)
@@ -51,12 +68,13 @@ extension ProxySuites {
                 approvals: approvals,
                 options: { if network { $0.network = service } },
                 registryBackends: { fake in
-                    let backend = RoutingBackend(fake)
+                    let backend = RoutingBackend(fake, emulatorStep: emulatorStep)
                     holder.withLock { $0 = backend }
                     return [backend]
                 })
-            let session = holder.withLock { $0 }!.session
-            return Setup(fixture: fixture, service: service, session: session, folder: folder)
+            let backend = holder.withLock { $0 }!
+            return Setup(
+                fixture: fixture, service: service, session: backend.session, folder: folder, emulator: backend.emulator)
         }
 
         @Test func toolsAreListedOnlyWithAService() async throws {
@@ -190,6 +208,29 @@ extension ProxySuites {
             let stopped = try await client.call("network_stop", ["device": device])
             #expect(!stopped.isError, "\(stopped.text)")
             #expect(await setup.service.status(for: "FAKE-IPHONE").conditions == nil)
+        }
+
+        @Test func anEmulatorThatCannotTrustTheCertificateSaysWhatThePersonMustDo() async throws {
+            let step = "On the emulator, install Tether-CA.crt from Downloads."
+            let setup = try setup(emulatorStep: step)
+            defer { try? FileManager.default.removeItem(at: setup.folder) }
+            let client = try await setup.fixture.started()
+            defer { client.close() }
+            let emulator = try #require(setup.emulator)
+
+            let started = try await client.call("network_start", ["device": "FAKE-EMULATOR"])
+            #expect(!started.isError, "\(started.text)")
+            let port = try #require(emulator.routes.first??.proxyPort)
+            #expect(started.text.contains("Network capture on Fake Pixel is on: proxy 10.0.2.2:\(port)."), "\(started.text)")
+            #expect(started.text.contains("Android's global HTTP proxy setting"), "\(started.text)")
+
+            let status = try await client.call("network_status", ["device": "FAKE-EMULATOR"])
+            #expect(status.text.contains("ask the person with the emulator (request_user)"), "\(status.text)")
+            #expect(status.text.hasSuffix("1. [not done] \(step)"), "\(status.text)")
+
+            let stopped = try await client.call("network_stop", ["device": "FAKE-EMULATOR"])
+            #expect(stopped.text.contains("Android's proxy setting is off again"), "\(stopped.text)")
+            #expect(emulator.routes.last == .some(nil))
         }
 
         @Test func aDeniedStartStartsNothing() async throws {

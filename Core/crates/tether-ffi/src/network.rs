@@ -22,7 +22,7 @@ use crate::net::{
 /// Who puts the device on the proxy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiNetworkRouting {
-    /// Tether does it (simulators).
+    /// Tether does it (simulators and Android emulators).
     Automatic,
     /// A person does it on the device.
     Manual,
@@ -41,6 +41,8 @@ pub struct FfiNetworkCaptureStatus {
     pub has_downloaded_certificate: bool,
     pub certificate_trust: FfiNetworkCertificateTrust,
     pub conditions: Option<FfiNetworkConditions>,
+    /// A step a person must still do before HTTPS can be read, in one sentence.
+    pub certificate_step: Option<String>,
 }
 
 /// Mirrors `NetworkError`; each message is written for the agent.
@@ -247,6 +249,7 @@ impl From<FfiNetworkCaptureStatus> for NetworkCaptureStatus {
             has_downloaded_certificate: s.has_downloaded_certificate,
             certificate_trust: s.certificate_trust.into(),
             conditions: s.conditions.map(Into::into),
+            certificate_step: s.certificate_step,
         }
     }
 }

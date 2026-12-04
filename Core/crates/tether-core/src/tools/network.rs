@@ -165,13 +165,13 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::NetworkStart => {
-            "Start recording the device's HTTP and HTTPS traffic through a proxy on this Mac, after the user approves; simulators are routed automatically, phones need a person to set the Wi-Fi proxy and trust a certificate (network_status says what is missing). Recorded traffic is shown as the app sent it and can contain credentials, such as Authorization headers, cookies and tokens."
+            "Start recording the device's HTTP and HTTPS traffic through a proxy on this Mac, after the user approves; simulators and Android emulators are routed automatically (an emulator's HTTPS is read when Tether can trust its certificate in the system store, otherwise a person installs it), phones need a person to set the Wi-Fi proxy and trust a certificate (network_status says what is missing). Recorded traffic is shown as the app sent it and can contain credentials, such as Authorization headers, cookies and tokens."
         }
         Tool::NetworkStop => {
-            "Stop recording the device's traffic and take a simulator off the proxy; the requests already recorded are kept until network_clear."
+            "Stop recording the device's traffic and take a simulator or Android emulator off the proxy; the requests already recorded are kept until network_clear."
         }
         Tool::NetworkStatus => {
-            "Report whether network capture is on for the device, how many requests are recorded, which network conditions (slow network, offline) are applied, and what is still needed before traffic shows up, including the steps a person must do on a phone."
+            "Report whether network capture is on for the device, how many requests are recorded, which network conditions (slow network, offline) are applied, and what is still needed before traffic shows up, including the steps a person must do on a phone or, when Tether cannot trust its certificate there, on an Android emulator."
         }
         Tool::NetworkRequests => {
             "List the requests recorded for the device, oldest first, one line each with id, method, status, URL, response type, size and duration; filter by URL text, method or status, and pass after_id to see only what happened since the last look."
@@ -186,7 +186,7 @@ pub fn description(tool: Tool) -> &'static str {
             "Write the device's recorded requests to a HAR 1.2 file on this Mac (~/Downloads by default) and return its path; use it when the user wants the capture kept or opened in another tool. The file holds everything as recorded, credentials included."
         }
         Tool::NetworkSetConditions => {
-            "Simulate a slow, unreliable or missing network for the device while capture is on (network_start first): pick a preset (wifi, lte, 3g, edge, very-bad, offline), or set latency_ms, download_kbps, upload_kbps and failure_percent yourself, optionally only for some hosts; preset \"off\" lifts them. Use it to test loading states, timeouts, retries and offline handling. Only traffic through Tether's proxy is affected: on a simulator, apps launched after capture started (relaunch others); on a phone, traffic sent through the Wi-Fi proxy. Other traffic and anything that is not HTTP or HTTPS are untouched. Latency is added once per request and once per new HTTPS connection, bandwidth is shared by all the device's connections, failures reset the connection, and offline resets new connections and closes open ones. Requests slowed or failed this way are marked in network_requests. Conditions end when capture stops."
+            "Simulate a slow, unreliable or missing network for the device while capture is on (network_start first): pick a preset (wifi, lte, 3g, edge, very-bad, offline), or set latency_ms, download_kbps, upload_kbps and failure_percent yourself, optionally only for some hosts; preset \"off\" lifts them. Use it to test loading states, timeouts, retries and offline handling. Only traffic through Tether's proxy is affected: on a simulator, apps launched after capture started (relaunch others); on an Android emulator, apps that follow Android's proxy setting; on a phone, traffic sent through the Wi-Fi proxy. Other traffic and anything that is not HTTP or HTTPS are untouched. Latency is added once per request and once per new HTTPS connection, bandwidth is shared by all the device's connections, failures reset the connection, and offline resets new connections and closes open ones. Requests slowed or failed this way are marked in network_requests. Conditions end when capture stops."
         }
         other => unreachable!("{other:?} is not a network tool"),
     }
@@ -567,9 +567,14 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// What `network_status` and `network_start` say. `recorded` is how many requests the device
-/// has recorded, when known.
-pub fn status_text(device: &str, status: &NetworkCaptureStatus, recorded: Option<usize>) -> String {
+/// What `network_status` and `network_start` say. `android` is true for an Android emulator.
+/// `recorded` is how many requests the device has recorded, when known.
+pub fn status_text(
+    device: &str,
+    android: bool,
+    status: &NetworkCaptureStatus,
+    recorded: Option<usize>,
+) -> String {
     let recorded_sentence = |on: bool| match recorded {
         Some(0) if on => "No requests recorded yet.".to_owned(),
         Some(0) => "Nothing is recorded.".to_owned(),
@@ -599,6 +604,7 @@ pub fn status_text(device: &str, status: &NetworkCaptureStatus, recorded: Option
     }
     let mut lines = vec![headline];
     match status.routing {
+        NetworkRouting::Automatic if android => android_lines(status, &mut lines),
         NetworkRouting::Automatic => {
             lines.push(
                 "Tether sends this simulator's traffic through the proxy and trusts its certificate itself, so there is nothing to set up on the device.".into(),
@@ -663,6 +669,41 @@ pub fn status_text(device: &str, status: &NetworkCaptureStatus, recorded: Option
         ));
     }
     lines.join("\n")
+}
+
+/// How an Android emulator is routed, and what is still needed for its HTTPS.
+fn android_lines(status: &NetworkCaptureStatus, lines: &mut Vec<String>) {
+    lines.push(
+        "Tether sends this emulator's traffic through the proxy with Android's global HTTP proxy setting, so apps that follow it are captured from their next connection, apps already running included; apps that ignore it are not captured, and the setting is taken off when capture stops.".into(),
+    );
+    let trust = status.certificate_trust;
+    match &status.certificate_step {
+        None => {
+            lines.push(
+                "Tether trusts its certificate in the emulator's system certificates until the emulator restarts, so HTTPS is read in every app that trusts them; Chrome, web views and most apps do.".into(),
+            );
+            if trust == CertificateTrust::Rejected {
+                lines.push(
+                    "The emulator has refused the certificate so far: the app pins its own certificate or trusts only its own, so its HTTPS is recorded only by host.".into(),
+                );
+            }
+        }
+        Some(step) => {
+            let trusted = trust == CertificateTrust::Trusted;
+            lines.push(
+                if trusted {
+                    "HTTPS is being read: the person installed Tether's certificate."
+                } else {
+                    "Tether cannot trust its certificate on this emulator's system image, so HTTPS is not read yet, and you cannot fix that yourself: ask the person with the emulator (request_user) to do this step, then check again with network_status."
+                }
+                .into(),
+            );
+            lines.push(format!(
+                "1. [{}] {step}",
+                if trusted { "done" } else { "not done" }
+            ));
+        }
+    }
 }
 
 fn cut_url(url: &str) -> String {
@@ -929,12 +970,13 @@ pub async fn run(
             "Network capture is not available in this build of Tether.".into(),
         ));
     };
-    if device.kind == DeviceKind::Emulator || device.platform == DevicePlatform::Android {
+    if device.platform == DevicePlatform::Android && device.kind != DeviceKind::Emulator {
         return Err(ToolFailure::Failed(format!(
-            "Network capture works on iOS devices and simulators; {} is not an iOS device.",
+            "Network capture works on iOS devices, simulators and Android emulators; {} is an Android phone.",
             device.name
         )));
     }
+    let android = device.platform == DevicePlatform::Android;
     let id = device.id.as_str();
     // How many requests the device has recorded, when the host can say.
     let recorded = || async {
@@ -947,7 +989,7 @@ pub async fn run(
     match call {
         NetworkCall::Start => {
             let status = guarded(network.start_capture(id)).await?;
-            let text = status_text(&device.name, &status, recorded().await?);
+            let text = status_text(&device.name, android, &status, recorded().await?);
             Ok(ToolOutput::text(format!(
                 "Started network capture on {}.\n{text}",
                 device.name
@@ -967,9 +1009,11 @@ pub async fn run(
                 None => {}
             }
             if routing == Some(NetworkRouting::Automatic) {
-                text.push_str(
-                    " Apps launched during the capture keep working without it, and are captured again if it is started again.",
-                );
+                text.push_str(if android {
+                    " Android's proxy setting is off again, so apps connect directly."
+                } else {
+                    " Apps launched during the capture keep working without it, and are captured again if it is started again."
+                });
             }
             Ok(ToolOutput::text(text))
         }
@@ -978,6 +1022,7 @@ pub async fn run(
             let count = guarded(network.requests(id)).await?.len();
             Ok(ToolOutput::text(status_text(
                 &device.name,
+                android,
                 &status,
                 Some(count),
             )))
@@ -1091,6 +1136,9 @@ pub async fn run(
                 ),
                 Some(applied) => {
                     let scope = match status.routing {
+                        NetworkRouting::Automatic if android => {
+                            "Apps that follow Android's proxy setting are affected from their next connection, apps already running included."
+                        }
                         NetworkRouting::Automatic => {
                             "Only apps launched since capture started go through the proxy; relaunch others (launch_app with terminate_running) for them to be affected."
                         }
@@ -1509,22 +1557,22 @@ mod tests {
     fn status_text_when_off_and_automatic() {
         let mut status = NetworkCaptureStatus::new("D");
         assert_eq!(
-            status_text("Fake iPhone", &status, Some(0)),
+            status_text("Fake iPhone", false, &status, Some(0)),
             "Network capture on Fake iPhone is off. Nothing is recorded. Call network_start to begin."
         );
         assert_eq!(
-            status_text("Fake iPhone", &status, Some(3)),
+            status_text("Fake iPhone", false, &status, Some(3)),
             "Network capture on Fake iPhone is off. 3 requests are recorded, kept until network_clear. Call network_start to begin."
         );
         assert_eq!(
-            status_text("Fake iPhone", &status, None),
+            status_text("Fake iPhone", false, &status, None),
             "Network capture on Fake iPhone is off. Call network_start to begin."
         );
         status.is_capturing = true;
         status.routing = NetworkRouting::Automatic;
         status.proxy_host = Some("127.0.0.1".into());
         status.proxy_port = Some(9091);
-        let text = status_text("Fake iPhone", &status, Some(1));
+        let text = status_text("Fake iPhone", false, &status, Some(1));
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
             lines[0],
@@ -1540,7 +1588,7 @@ mod tests {
         );
         assert_eq!(lines.len(), 3);
         status.conditions = Some(NetworkConditionsPreset::ThreeG.conditions());
-        let text = status_text("Fake iPhone", &status, Some(1));
+        let text = status_text("Fake iPhone", false, &status, Some(1));
         assert!(
             text.ends_with("Network conditions: 3G: +100 ms latency, 780 kbit/s down, 330 kbit/s up. They slow or fail only traffic through Tether's proxy and end when capture stops."),
             "{text}"
@@ -1559,14 +1607,14 @@ mod tests {
     #[test]
     fn status_text_marks_each_manual_step() {
         let steps = |status: &NetworkCaptureStatus| -> Vec<String> {
-            status_text("Fake Phone", status, Some(0))
+            status_text("Fake Phone", false, status, Some(0))
                 .lines()
                 .skip(2)
                 .map(str::to_owned)
                 .collect()
         };
         let mut status = manual();
-        let text = status_text("Fake Phone", &status, Some(0));
+        let text = status_text("Fake Phone", false, &status, Some(0));
         assert!(
             text.contains("ask the person with the device (request_user)"),
             "{text}"
@@ -1596,7 +1644,7 @@ mod tests {
         // Trusted implies the certificate was installed, even if the download was not seen.
         status.has_downloaded_certificate = false;
         status.certificate_trust = CertificateTrust::Trusted;
-        let text = status_text("Fake Phone", &status, Some(4));
+        let text = status_text("Fake Phone", false, &status, Some(4));
         assert!(text.contains("all three steps are done"), "{text}");
         let lines = steps(&status);
         assert!(lines.iter().all(|l| l.contains("[done]")), "{lines:?}");

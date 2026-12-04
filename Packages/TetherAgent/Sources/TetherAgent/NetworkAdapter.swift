@@ -103,7 +103,8 @@ extension FfiNetworkCaptureStatus {
             proxyPort: s.proxyPort.map { UInt16(clamping: $0) },
             certificateDownloadUrl: s.certificateDownloadURL?.absoluteString,
             hasSeenTraffic: s.hasSeenTraffic, hasDownloadedCertificate: s.hasDownloadedCertificate,
-            certificateTrust: trust, conditions: s.conditions.map(FfiNetworkConditions.init))
+            certificateTrust: trust, conditions: s.conditions.map(FfiNetworkConditions.init),
+            certificateStep: s.certificateStep)
     }
 }
 

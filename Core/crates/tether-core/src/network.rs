@@ -7,8 +7,9 @@
 //!
 //! HTTPS is read by answering with certificates signed by a root certificate Tether creates on
 //! this Mac. A device has to trust that root and has to send its traffic to the proxy: Tether
-//! does both for simulators ([`NetworkRouting::Automatic`]); for phones a person does
-//! ([`NetworkRouting::Manual`]).
+//! does both for simulators and Android emulators ([`NetworkRouting::Automatic`]; an emulator
+//! whose system image does not let Tether trust the certificate needs a person for that); for
+//! phones a person does ([`NetworkRouting::Manual`]).
 
 use std::fmt;
 use std::time::{Duration, SystemTime};
@@ -233,7 +234,8 @@ impl NetworkBody {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NetworkRouting {
-    /// Tether puts the device on the proxy and trusts the certificate itself (simulators).
+    /// Tether puts the device on the proxy and trusts the certificate itself (simulators and
+    /// Android emulators; see `certificate_step`).
     Automatic,
     /// A person sets the proxy and trusts the certificate on the device.
     Manual,
@@ -270,6 +272,10 @@ pub struct NetworkCaptureStatus {
     /// The network conditions applied to the device's traffic through the proxy, while
     /// capturing.
     pub conditions: Option<NetworkConditions>,
+    /// With automatic routing, while capturing: the one step a person must still do on the
+    /// device before HTTPS can be read, in one sentence, when Tether could not trust its
+    /// certificate there itself (an Android emulator whose system image does not allow it).
+    pub certificate_step: Option<String>,
 }
 
 impl NetworkCaptureStatus {
@@ -286,6 +292,7 @@ impl NetworkCaptureStatus {
             has_downloaded_certificate: false,
             certificate_trust: CertificateTrust::Unknown,
             conditions: None,
+            certificate_step: None,
         }
     }
 }

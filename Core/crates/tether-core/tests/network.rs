@@ -294,6 +294,20 @@ fn the_catalog_describes_each_tool() {
     ] {
         assert!(schema["properties"].get(key).is_some(), "{key}");
     }
+    // Android emulators are routed automatically, and the tools say so.
+    for tool in [
+        Tool::NetworkStart,
+        Tool::NetworkStop,
+        Tool::NetworkStatus,
+        Tool::NetworkSetConditions,
+    ] {
+        assert!(
+            tool.description().contains("Android emulator"),
+            "{}",
+            tool.name()
+        );
+    }
+    assert!(Tool::NetworkStart.description().contains("system store"));
     // The description says what is and is not affected.
     let description = Tool::NetworkSetConditions.description();
     for words in [
@@ -1113,22 +1127,108 @@ async fn host_errors_reach_the_agent() {
     );
 }
 
-#[tokio::test]
-async fn only_ios_devices_can_be_captured() {
-    let s = setup();
+fn add_android(s: &Setup, id: &str, name: &str, kind: DeviceKind) {
     let mut android = sample_devices(s.h.backend.id())[0].clone();
-    android.id = "EMU-1".into();
-    android.name = "Pixel".into();
-    android.kind = DeviceKind::Emulator;
+    android.id = id.into();
+    android.name = name.into();
+    android.kind = kind;
     android.platform = DevicePlatform::Android;
     let mut devices = sample_devices(s.h.backend.id());
     devices.push(android);
     s.h.backend.set_devices(devices);
+}
+
+#[tokio::test]
+async fn android_phones_cannot_be_captured() {
+    let s = setup();
+    add_android(&s, "PHONE-1", "Pixel", DeviceKind::Physical);
     assert_eq!(
-        failure(s.h.call("network_status", json!({"device": "EMU-1"})).await),
-        "Network capture works on iOS devices and simulators; Pixel is not an iOS device."
+        failure(
+            s.h.call("network_status", json!({"device": "PHONE-1"}))
+                .await
+        ),
+        "Network capture works on iOS devices, simulators and Android emulators; Pixel is an Android phone."
     );
     assert!(s.network.calls().is_empty());
+}
+
+#[tokio::test]
+async fn android_emulators_are_routed_automatically() {
+    let s = setup_with(vec![Some(ApprovalDecision::AllowOnce)], vec![]);
+    add_android(&s, "EMU-1", "Pixel", DeviceKind::Emulator);
+    let mut status = automatic("EMU-1");
+    status.proxy_host = Some("10.0.2.2".into());
+    status.proxy_port = Some(9300);
+    s.network.set_status(status);
+
+    let text = s.h.text("network_start", json!({"device": "EMU-1"})).await;
+    assert!(
+        text.contains("Network capture on Pixel is on: proxy 10.0.2.2:9300."),
+        "{text}"
+    );
+    assert!(
+        text.contains("Android's global HTTP proxy setting"),
+        "{text}"
+    );
+    assert!(text.contains("apps already running included"), "{text}");
+    assert!(text.contains("system certificates"), "{text}");
+    assert!(!text.contains("relaunched"), "{text}");
+    assert!(!text.contains("request_user"), "{text}");
+
+    let text =
+        s.h.text(
+            "network_set_conditions",
+            json!({"device": "EMU-1", "preset": "3g"}),
+        )
+        .await;
+    assert!(
+        text.contains("Apps that follow Android's proxy setting are affected"),
+        "{text}"
+    );
+
+    let text = s.h.text("network_stop", json!({"device": "EMU-1"})).await;
+    assert!(
+        text.ends_with("Android's proxy setting is off again, so apps connect directly."),
+        "{text}"
+    );
+    assert_eq!(
+        s.network
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("stop"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_emulator_that_cannot_trust_the_certificate_asks_for_the_person() {
+    let s = setup();
+    add_android(&s, "EMU-1", "Pixel", DeviceKind::Emulator);
+    let mut status = automatic("EMU-1");
+    status.is_capturing = true;
+    status.proxy_host = Some("10.0.2.2".into());
+    status.proxy_port = Some(9300);
+    status.certificate_step = Some("Install Tether-CA.crt from Downloads.".into());
+    s.network.set_status(status.clone());
+    let text = s.h.text("network_status", json!({"device": "EMU-1"})).await;
+    assert!(
+        text.contains("ask the person with the emulator (request_user)"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("1. [not done] Install Tether-CA.crt from Downloads."),
+        "{text}"
+    );
+
+    status.certificate_trust = CertificateTrust::Trusted;
+    s.network.set_status(status);
+    let text = s.h.text("network_status", json!({"device": "EMU-1"})).await;
+    assert!(text.contains("HTTPS is being read"), "{text}");
+    assert!(
+        text.ends_with("1. [done] Install Tether-CA.crt from Downloads."),
+        "{text}"
+    );
 }
 
 #[tokio::test]
