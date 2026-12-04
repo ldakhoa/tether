@@ -87,7 +87,6 @@ private struct BuildContent: View {
             }
             .padding(10)
         }
-        .tint(.orange)
         .fileImporter(isPresented: $isChoosingProject, allowedContentTypes: Self.projectTypes) { result in
             if case .success(let url) = result {
                 Task { await model.chooseProject(url) }

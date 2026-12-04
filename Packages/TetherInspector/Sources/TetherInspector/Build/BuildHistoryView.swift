@@ -27,7 +27,6 @@ public struct BuildHistoryView: View {
                 ScrollView {
                     BuildHistoryContent(model: model).padding(10)
                 }
-                .tint(.orange)
             } else {
                 BuildHistoryContent(model: model)
             }
