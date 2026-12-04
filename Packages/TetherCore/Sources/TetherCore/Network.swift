@@ -7,6 +7,8 @@ import Foundation
 // HTTPS is read by answering with certificates signed by a root certificate Tether creates on
 // this Mac. A device has to trust that root, and has to send its traffic to the proxy:
 // - Simulators: Tether does both (`NetworkRoutingSession`).
+// - Android emulators: Tether sets the proxy, and trusts the certificate itself when the
+//   emulator's system image lets it; otherwise a person installs the certificate.
 // - Phones and tablets: a person sets the Wi-Fi proxy and trusts the certificate on the device.
 
 // MARK: Requests
@@ -290,7 +292,8 @@ public struct NetworkConditions: Hashable, Sendable, Codable {
 
 public struct NetworkCaptureStatus: Hashable, Sendable {
     public enum Routing: String, Sendable, Codable {
-        /// Tether puts the device on the proxy and trusts the certificate itself (simulators).
+        /// Tether puts the device on the proxy (simulators and Android emulators), and trusts the
+        /// certificate itself unless `certificateStep` says what a person must do.
         case automatic
         /// A person sets the proxy and trusts the certificate on the device.
         case manual
@@ -323,6 +326,10 @@ public struct NetworkCaptureStatus: Hashable, Sendable {
     public var certificateTrust: CertificateTrust
     /// The network conditions applied to the device's traffic, while capturing. Nil when none.
     public var conditions: NetworkConditions?
+    /// With automatic routing, while capturing: the one step a person must still do on the device
+    /// before HTTPS can be read, in one sentence, when Tether could not trust its certificate
+    /// there itself. Nil when there is none.
+    public var certificateStep: String?
 
     public init(
         deviceID: DeviceID,
@@ -334,7 +341,8 @@ public struct NetworkCaptureStatus: Hashable, Sendable {
         hasSeenTraffic: Bool = false,
         hasDownloadedCertificate: Bool = false,
         certificateTrust: CertificateTrust = .unknown,
-        conditions: NetworkConditions? = nil
+        conditions: NetworkConditions? = nil,
+        certificateStep: String? = nil
     ) {
         self.deviceID = deviceID
         self.isCapturing = isCapturing
@@ -346,6 +354,7 @@ public struct NetworkCaptureStatus: Hashable, Sendable {
         self.hasDownloadedCertificate = hasDownloadedCertificate
         self.certificateTrust = certificateTrust
         self.conditions = conditions
+        self.certificateStep = certificateStep
     }
 }
 
@@ -403,7 +412,7 @@ extension NetworkCaptureService {
 
 /// Where a device should send its traffic.
 public struct NetworkRoute: Hashable, Sendable {
-    /// The proxy as the device reaches it, e.g. "127.0.0.1".
+    /// The proxy as the device reaches it, e.g. "127.0.0.1" (`NetworkRoutingSession.networkProxyHost`).
     public var proxyHost: String
     public var proxyPort: Int
     /// Tether's root certificate on this Mac, as a PEM file.
@@ -416,16 +425,36 @@ public struct NetworkRoute: Hashable, Sendable {
     }
 }
 
-/// A session whose device Tether can put on a proxy without anyone touching the device.
+/// A session whose device Tether can put on a proxy without anyone touching the device. The
+/// proxy listens on this Mac's loopback interface only.
 public protocol NetworkRoutingSession: DeviceSession {
-    /// Trusts the route's certificate on the device and sends the traffic of apps started from
-    /// now on through its proxy. Nil takes the device off the proxy; the certificate stays
-    /// trusted.
+    /// This Mac's loopback interface as the device reaches it: "127.0.0.1" for a simulator, which
+    /// shares the Mac's network, and "10.0.2.2" for an Android emulator.
+    var networkProxyHost: String { get }
+
+    /// After `setNetworkRoute` put the device on a route: the one step a person must still do on
+    /// the device before HTTPS can be read, in one sentence, when the session could not trust the
+    /// certificate itself. Nil when there is none.
+    var networkCertificateStep: String? { get }
+
+    /// Trusts the route's certificate on the device and sends its apps' traffic through the
+    /// route's proxy. Nil takes the device off the proxy; the certificate stays trusted.
     ///
-    /// Apps launched while the route is on are routed. They use the proxy while it accepts
-    /// connections and connect directly while it does not, so stopping the proxy does not cut
-    /// them off; new connections use the proxy again once it listens on the same address. An
-    /// open HTTPS connection that was made directly stays direct until it closes. Apps that were
-    /// already running when the route was set are not routed until they are relaunched.
+    /// Which apps follow the route, and what happens when the proxy stops, depends on the platform:
+    /// - Simulators: apps launched while the route is on are routed. They use the proxy while it
+    ///   accepts connections and connect directly while it does not, so stopping the proxy does not
+    ///   cut them off; new connections use the proxy again once it listens on the same address. An
+    ///   open HTTPS connection that was made directly stays direct until it closes. Apps that were
+    ///   already running when the route was set are not routed until they are relaunched.
+    /// - Android emulators: the route is Android's global HTTP proxy setting, which every app that
+    ///   follows the system proxy uses from its next connection, also apps already running. Android
+    ///   does not fall back to a direct connection, so the session takes the setting off whenever
+    ///   the proxy goes (here, and when it opens and finds a route left behind whose proxy no
+    ///   longer listens).
     func setNetworkRoute(_ route: NetworkRoute?) async throws
+}
+
+extension NetworkRoutingSession {
+    public var networkProxyHost: String { "127.0.0.1" }
+    public var networkCertificateStep: String? { nil }
 }

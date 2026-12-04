@@ -39,6 +39,8 @@ public final class AndroidSession: DeviceSession {
     /// The Android API level (`ro.build.version.sdk`); 0 when it could not be read.
     let apiLevel: Int
     private let state = Mutex(State())
+    /// What a person must still do for HTTPS after the last `setNetworkRoute`.
+    let certificateStep = Mutex<String?>(nil)
     private let orientationChanges = Broadcaster<DeviceOrientation>(delivery: .everyValue, replaysLatest: true)
 
     private init(
@@ -104,6 +106,9 @@ public final class AndroidSession: DeviceSession {
             device: device, emulator: emulator, adb: adb, controller: controller, console: console, display: display,
             pollingDisplay: polling, pixelSize: pixelSize, scale: scale, emulatorVersion: version, apiLevel: apiLevel, orientation: orientation)
         session.startWatchingOrientation()
+        // A capture that ended without taking the emulator off its proxy (the app quit, or the
+        // emulator stopped) left every app without a network; nobody else will notice.
+        await session.networkRouting.clearIfStale { LoopbackSocket.isListening(port: $0) }
         return session
     }
 

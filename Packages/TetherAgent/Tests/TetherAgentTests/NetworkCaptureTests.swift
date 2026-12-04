@@ -98,6 +98,51 @@ extension ProxySuites {
             }
         }
 
+        @Test func anEmulatorIsRoutedThroughItsHostAliasAndSaysWhatAPersonMustDo() async throws {
+            let service = try makeService()
+            let session = RoutingSession(
+                id: "net-emulator", proxyHost: "10.0.2.2", certificateStep: "Install Tether-CA.crt from Downloads.")
+            let status = try await service.startCapture(on: session)
+            #expect(status.routing == .automatic)
+            // The device reaches the Mac's loopback as 10.0.2.2; the proxy listens on loopback.
+            #expect(status.proxyHost == "10.0.2.2")
+            #expect(status.certificateDownloadURL == nil)
+            #expect(status.certificateStep == "Install Tether-CA.crt from Downloads.")
+            let port = try #require(status.proxyPort)
+            #expect(session.routes.first??.proxyHost == "10.0.2.2")
+            #expect(portAnswers(port))
+
+            try await service.stopCapture(deviceID: session.device.id)
+            #expect(session.routes.last == .some(nil))
+            let stopped = await service.status(for: session.device.id)
+            #expect(stopped.certificateStep == nil && stopped.proxyHost == nil)
+            #expect(await portGoesQuiet(port))
+
+            // A session that trusted the certificate itself has no step.
+            let trusted = RoutingSession(id: "net-emulator-trusted", proxyHost: "10.0.2.2")
+            #expect(try await service.startCapture(on: trusted).certificateStep == nil)
+            try await service.stopCapture(deviceID: trusted.device.id)
+        }
+
+        @Test func stopAllCapturesTakesEveryEmulatorAndSimulatorOffItsProxy() async throws {
+            let service = try makeService()
+            let simulator = RoutingSession(id: "net-all-sim")
+            let emulators = [
+                RoutingSession(id: "net-all-emu-1", proxyHost: "10.0.2.2"),
+                RoutingSession(id: "net-all-emu-2", proxyHost: "10.0.2.2", certificateStep: "Install it."),
+            ]
+            for session in [simulator] + emulators { try await service.startCapture(on: session) }
+            // One emulator cannot be reached any more; the others still come off, and it is reported.
+            emulators[0].failure.withLock { $0 = "The emulator is gone." }
+            let failures = await service.stopAllCaptures()
+            #expect(Array(failures.keys) == [emulators[0].device.id])
+            for session in [simulator] + emulators {
+                #expect(session.routes.count == 2)
+                #expect(session.routes.last == .some(nil))
+                #expect(!(await service.status(for: session.device.id)).isCapturing)
+            }
+        }
+
         @Test func manualRoutingOffersTheLANAddressAndTheCertificate() async throws {
             let service = try makeService()
             let session = PlainSession(id: "net-manual")
@@ -232,21 +277,39 @@ private func descriptor(_ id: String) -> DeviceDescriptor {
     )
 }
 
-/// A session that records the routes it is given and fails when told to.
+/// A session that records the routes it is given and fails when told to. With `proxyHost` and
+/// `certificateStep` it stands in for an Android emulator.
 final class RoutingSession: NetworkRoutingSession {
     let device: DeviceDescriptor
     var capabilities: DeviceCapabilities { [] }
     private let recorded = Mutex<[NetworkRoute?]>([])
     let failure = Mutex<String?>(nil)
+    private let proxyHost: String?
+    /// Reported after a route is set, cleared when it is taken off.
+    private let step: String?
+    private let currentStep = Mutex<String?>(nil)
 
-    init(id: String) { device = descriptor(id) }
-    init(device: DeviceDescriptor) { self.device = device }
+    init(id: String, proxyHost: String? = nil, certificateStep: String? = nil) {
+        device = descriptor(id)
+        self.proxyHost = proxyHost
+        step = certificateStep
+    }
+
+    init(device: DeviceDescriptor, proxyHost: String? = nil, certificateStep: String? = nil) {
+        self.device = device
+        self.proxyHost = proxyHost
+        step = certificateStep
+    }
+
+    var networkProxyHost: String { proxyHost ?? "127.0.0.1" }
+    var networkCertificateStep: String? { currentStep.withLock { $0 } }
 
     var routes: [NetworkRoute?] { recorded.withLock { $0 } }
 
     func setNetworkRoute(_ route: NetworkRoute?) async throws {
         recorded.withLock { $0.append(route) }
         if let message = failure.withLock({ $0 }) { throw DeviceError.operationFailed(message) }
+        currentStep.withLock { $0 = route == nil ? nil : step }
     }
 }
 

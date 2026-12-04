@@ -6,13 +6,14 @@ internal import TetherCoreFFI
 /// Network capture with Tether's Rust proxy engine (`tether-net`): one listener per device on
 /// this Mac, recording what goes through it.
 ///
-/// A device whose session is a `NetworkRoutingSession` (a simulator) is routed automatically:
-/// its proxy listens on loopback and the session is pointed at it. Any other device is routed
-/// by hand: its proxy listens on every interface, and a person points the device at this Mac's
-/// address on the local network and installs the certificate from `certificateDownloadURL`.
+/// A device whose session is a `NetworkRoutingSession` (a simulator or an Android emulator) is
+/// routed automatically: its proxy listens on loopback and the session is pointed at it. Any
+/// other device is routed by hand: its proxy listens on every interface, and a person points the
+/// device at this Mac's address on the local network and installs the certificate from
+/// `certificateDownloadURL`.
 ///
-/// Call `stopAllCaptures()` before the app quits so no simulator is left pointing at a proxy
-/// that is gone.
+/// Call `stopAllCaptures()` before the app quits so no simulator or emulator is left pointing at
+/// a proxy that is gone.
 public final class ProxyNetworkCaptureService: NetworkCaptureService {
     /// `~/Library/Application Support/dev.tether.Tether/Network`.
     public static var defaultDataDirectory: URL {
@@ -27,6 +28,8 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
         /// The session the device was routed through; nil when routed by hand or once taken off
         /// the proxy.
         var routedSession: (any NetworkRoutingSession)?
+        /// What the routed session says a person must still do for HTTPS.
+        var certificateStep: String?
     }
 
     private struct State {
@@ -107,7 +110,8 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
     }
 
     private func startAutomatic(_ deviceID: DeviceID, routing session: any NetworkRoutingSession) async throws {
-        let host = "127.0.0.1"
+        // The proxy listens on loopback; the session says how its device reaches that.
+        let host = session.networkProxyHost
         setCapture(Capture(routing: .automatic, proxyHost: host, routedSession: nil), for: deviceID)
         let port: UInt16
         let certificate: String
@@ -128,7 +132,11 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
             publish(deviceID)
             throw error
         }
-        updateCapture(deviceID) { $0.routedSession = session }
+        let step = session.networkCertificateStep
+        updateCapture(deviceID) {
+            $0.routedSession = session
+            $0.certificateStep = step
+        }
         publish(deviceID)
     }
 
@@ -161,7 +169,10 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
                 }
             }
             await self.engine.stop(deviceId: deviceID.rawValue)
-            self.updateCapture(deviceID) { $0.routedSession = nil }
+            self.updateCapture(deviceID) {
+                $0.routedSession = nil
+                $0.certificateStep = nil
+            }
             self.publish(deviceID)
             if let routeError { throw routeError }
         }
@@ -302,7 +313,8 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
             hasSeenTraffic: engine.hasSeenTraffic,
             hasDownloadedCertificate: engine.hasDownloadedCertificate,
             certificateTrust: trust,
-            conditions: capturing ? engine.conditions.map(NetworkConditions.init) : nil
+            conditions: capturing ? engine.conditions.map(NetworkConditions.init) : nil,
+            certificateStep: capturing ? capture?.certificateStep : nil
         )
     }
 
