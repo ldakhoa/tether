@@ -380,7 +380,8 @@ public final class AndroidSession: DeviceSession {
     }
 
     public func pressButton(_ button: HardwareButton) async throws {
-        try await press(AndroidKey(button))
+        guard let key = AndroidKey(button) else { throw DeviceError.unsupported("the \(button.rawValue) button") }
+        try await press(key)
     }
 
     /// Presses one of Android's system keys, including Back and Menu.

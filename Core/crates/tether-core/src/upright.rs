@@ -173,6 +173,14 @@ impl DeviceSession for UprightSession {
         self.inner.press_button(button).await
     }
 
+    async fn hold_button(&self, button: HardwareButton, duration: Duration) -> DeviceResult<()> {
+        self.inner.hold_button(button, duration).await
+    }
+
+    async fn rotate_crown(&self, amount: f64, duration: Duration) -> DeviceResult<()> {
+        self.inner.rotate_crown(amount, duration).await
+    }
+
     async fn posture_state(&self) -> DeviceResult<PostureState> {
         self.inner.posture_state().await
     }

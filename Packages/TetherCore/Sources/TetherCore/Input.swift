@@ -37,13 +37,21 @@ public enum SystemAction: String, Sendable, Codable, CaseIterable {
 }
 
 public enum HardwareButton: String, Sendable, Codable, CaseIterable {
+    /// The Home button; on Apple Watch, a press of the Digital Crown.
     case home
-    /// The side or top button that locks the device.
+    /// The side or top button that locks the device. On Apple Watch, the Power usage, which
+    /// dims the display to always-on.
     case lock
     case volumeUp
     case volumeDown
     case siri
+    /// Two presses of Home; on Apple Watch, two presses of the crown open the app switcher.
     case appSwitcher
+    /// Apple Watch side button: Control Center on a press, the power-off and Emergency SOS
+    /// sheet when held.
+    case side
+    /// Apple Watch Ultra Action button.
+    case action
 }
 
 /// A key on a USB HID keyboard (usage page 0x07). The raw value is the usage.

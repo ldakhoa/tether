@@ -14,6 +14,8 @@ final class MirrorNSView: NSView {
         var showsTouches = true
         var zoom: ZoomMode = .fit
         var canMultiTouch = false
+        /// A watch: the scroll wheel and ⌘↑/⌘↓ turn the Digital Crown; ⌥-scroll still drags.
+        var hasDigitalCrown = false
         /// Bumped to ask for the window to be resized around the device at `zoom`.
         var resizeRequest = 0
         /// Size the window to the device the first time it is shown (device windows).
@@ -669,6 +671,14 @@ final class MirrorNSView: NSView {
         if scrollStartedOffScreen { return }
         // A wheel reports lines, not points.
         let lineHeight: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 12
+        if configuration.hasDigitalCrown, !event.modifierFlags.contains(.option), !scroll.isActive {
+            // Momentum keeps turning it, as a flicked crown keeps a list moving.
+            if let turn = CrownScroll.turn(
+                deltaY: event.scrollingDeltaY, precise: event.hasPreciseScrollingDeltas, scale: geometry.scale) {
+                onInput?(turn)
+            }
+            return
+        }
         let delta = CGVector(
             dx: event.scrollingDeltaX * lineHeight / geometry.scale,
             dy: event.scrollingDeltaY * lineHeight / geometry.scale
@@ -686,6 +696,9 @@ final class MirrorNSView: NSView {
             }
         }
     }
+
+    private static let upArrowKeyCode: UInt16 = 126
+    private static let downArrowKeyCode: UInt16 = 125
 
     private func finishScroll() {
         scrollGeneration += 1
@@ -720,6 +733,14 @@ final class MirrorNSView: NSView {
     /// are sent as a press and a release at once: AppKit does not deliver the key-up of a
     /// ⌘ shortcut.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if configuration.hasDigitalCrown, event.type == .keyDown, window?.firstResponder === self,
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.keyCode == Self.upArrowKeyCode || event.keyCode == Self.downArrowKeyCode
+        {
+            // ⌘↑ turns the crown up (toward the end of a list), as a held key repeats.
+            onInput?(CrownScroll.keyTurn(up: event.keyCode == Self.upArrowKeyCode))
+            return true
+        }
         guard configuration.capturesKeyboard, event.type == .keyDown, window?.firstResponder === self,
               let key = KeyCodeMap.hidKey(forKeyCode: event.keyCode)
         else { return super.performKeyEquivalent(with: event) }

@@ -136,6 +136,10 @@ typedef NS_ENUM(NSInteger, TSBButton) {
     TSBButtonSiri,
     TSBButtonVolumeUp,
     TSBButtonVolumeDown,
+    /// Apple Watch side button: Control Center on a press, the power-off sheet when held.
+    TSBButtonSide,
+    /// Apple Watch Ultra Action button.
+    TSBButtonAction,
 };
 
 typedef NS_ENUM(NSInteger, TSBTouchPhase) {
@@ -174,6 +178,11 @@ NS_SWIFT_SENDABLE
 /// A USB HID keyboard usage (page 0x07).
 - (void)sendKeyUsage:(uint32_t)usage down:(BOOL)down completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
 - (void)sendButton:(TSBButton)button down:(BOOL)down completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
+/// One step of Digital Crown rotation, positive turning up (content scrolls toward its end).
+/// The guest integrates steps over time, so a turn is many small steps about 8–16 ms apart:
+/// one step on its own barely registers. Units are the guest's; 10 steps of 1.0 moved a SwiftUI
+/// crown value at medium sensitivity by about 0.36 on watchOS 10.2.
+- (void)sendCrownRotation:(double)delta completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
 /// Waits briefly for input already sent to be delivered, then releases the connection. Later
 /// sends fail with TSBErrorInvalidated.
 - (void)invalidate;

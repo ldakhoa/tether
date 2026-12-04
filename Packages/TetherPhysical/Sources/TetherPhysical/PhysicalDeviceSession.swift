@@ -331,6 +331,8 @@ public final class PhysicalDeviceSession: DeviceSession {
             try await perform(.drag(drag), with: driver)
         case .lock:
             throw DeviceError.unsupported("the lock button (XCUITest has no public way to press it)")
+        case .side, .action:
+            throw DeviceError.unsupported("the \(button.rawValue) button (Apple Watch only)")
         }
     }
 

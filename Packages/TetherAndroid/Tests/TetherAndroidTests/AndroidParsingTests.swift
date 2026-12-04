@@ -285,15 +285,18 @@ struct SettingsAndInputTests {
         #expect(AndroidKey(.lock) == .power)
         #expect(AndroidKey(.siri) == .assist)
         #expect(AndroidKey(.appSwitcher) == .appSwitch)
-        #expect(AndroidKey(.volumeUp).keyCode == 24)
-        #expect(AndroidKey(.volumeDown).keyCode == 25)
+        #expect(AndroidKey(.volumeUp)?.keyCode == 24)
+        #expect(AndroidKey(.volumeDown)?.keyCode == 25)
         #expect(AndroidKey.back.keyCode == 4)
         #expect(AndroidKey.appSwitch.keyCode == 187)
         #expect(AndroidParsing.grpcKeyName(for: .home) == "GoHome")
         #expect(AndroidParsing.grpcKeyName(for: .back) == "GoBack")
         #expect(AndroidParsing.grpcKeyName(for: .assist) == nil)
-        // Every HardwareButton has an Android key.
-        #expect(Set(HardwareButton.allCases.map { AndroidKey($0) }).count == HardwareButton.allCases.count)
+        // Every HardwareButton but the watch's has its own Android key.
+        let phoneButtons = HardwareButton.allCases.filter { $0 != .side && $0 != .action }
+        #expect(Set(phoneButtons.compactMap { AndroidKey($0) }).count == phoneButtons.count)
+        #expect(AndroidKey(.side) == nil)
+        #expect(AndroidKey(.action) == nil)
     }
 
     @Test func textEscaping() {

@@ -253,11 +253,41 @@ impl Executor<'_> {
                 keys.push(name.clone());
                 Ok(ToolOutput::text(format!("Pressed {}.", keys.join("+"))))
             }
-            ToolCall::PressButton { button, name } => {
-                session.press_button(*button).await?;
+            ToolCall::PressButton {
+                button,
+                name,
+                hold_ms,
+            } => {
+                let shown = name.replace('_', " ");
+                match hold_ms {
+                    Some(hold_ms) => {
+                        session
+                            .hold_button(*button, Duration::from_millis(*hold_ms))
+                            .await?;
+                        Ok(ToolOutput::text(format!(
+                            "Held the {shown} button for {hold_ms} ms."
+                        )))
+                    }
+                    None => {
+                        session.press_button(*button).await?;
+                        Ok(ToolOutput::text(format!("Pressed the {shown} button.")))
+                    }
+                }
+            }
+            ToolCall::RotateCrown {
+                amount,
+                duration_ms,
+            } => {
+                if !session.capabilities().contains(Capabilities::DIGITAL_CROWN) {
+                    return Err(ToolFailure::Failed(
+                        "This device has no Digital Crown.".into(),
+                    ));
+                }
+                session
+                    .rotate_crown(*amount, Duration::from_millis(*duration_ms))
+                    .await?;
                 Ok(ToolOutput::text(format!(
-                    "Pressed the {} button.",
-                    name.replace('_', " ")
+                    "Turned the Digital Crown by {amount} over {duration_ms} ms."
                 )))
             }
             ToolCall::SystemAction { action } => {

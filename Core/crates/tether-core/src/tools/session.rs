@@ -71,6 +71,20 @@ impl ToolSession {
         self.host.offers(tool)
     }
 
+    /// The tools `tools/list` shows now: what the host offers, less the tools no known device
+    /// can use (see [`Tool::is_offered_for`]).
+    pub async fn offered_tools(&self) -> Vec<Tool> {
+        // As `resolve` does: an empty cache means nobody has asked yet, not that there is nothing.
+        let mut devices = self.host.registry.devices(false).await;
+        if devices.is_empty() {
+            devices = self.host.registry.devices(true).await;
+        }
+        Tool::ALL
+            .into_iter()
+            .filter(|tool| self.offers(*tool) && tool.is_offered_for(&devices))
+            .collect()
+    }
+
     pub fn new(host: Arc<ToolHost>, client: AgentClient) -> Self {
         Self {
             host,

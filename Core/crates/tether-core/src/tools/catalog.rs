@@ -25,6 +25,7 @@ pub enum Tool {
     Fill,
     PressKey,
     PressButton,
+    RotateCrown,
     SystemAction,
     WaitFor,
     ListApps,
@@ -87,7 +88,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 66] = [
+    pub const ALL: [Self; 67] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -106,6 +107,7 @@ impl Tool {
         Self::Fill,
         Self::PressKey,
         Self::PressButton,
+        Self::RotateCrown,
         Self::SystemAction,
         Self::WaitFor,
         Self::ListApps,
@@ -169,6 +171,19 @@ impl Tool {
         )
     }
 
+    /// Whether `tools/list` offers this tool while Tether knows `devices`. `rotate_crown` is
+    /// listed only while there is an Apple Watch, the one kind of device with a Digital Crown, so
+    /// agents driving phones do not see a tool that cannot work for them. The call itself still
+    /// checks the device's capability.
+    pub fn is_offered_for(self, devices: &[crate::model::DeviceDescriptor]) -> bool {
+        match self {
+            Self::RotateCrown => devices
+                .iter()
+                .any(|device| device.platform == crate::model::DevicePlatform::WatchOs),
+            _ => true,
+        }
+    }
+
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|tool| tool.name() == name)
     }
@@ -193,6 +208,7 @@ impl Tool {
             Self::Fill => "fill",
             Self::PressKey => "press_key",
             Self::PressButton => "press_button",
+            Self::RotateCrown => "rotate_crown",
             Self::SystemAction => "system_action",
             Self::WaitFor => "wait_for",
             Self::ListApps => "list_apps",
@@ -263,6 +279,7 @@ impl Tool {
                 | Self::Fill
                 | Self::PressKey
                 | Self::PressButton
+                | Self::RotateCrown
                 | Self::SystemAction
                 | Self::LaunchApp
                 | Self::TerminateApp
@@ -323,6 +340,7 @@ impl Tool {
             Self::Fill => "Fill fields",
             Self::PressKey => "Press key",
             Self::PressButton => "Press button",
+            Self::RotateCrown => "Turn the Digital Crown",
             Self::SystemAction => "System action",
             Self::WaitFor => "Wait for element",
             Self::ListApps => "List apps",
@@ -422,7 +440,10 @@ impl Tool {
                 "Press one hardware-keyboard key, such as return, escape, tab, delete, an arrow or a letter, with optional modifiers held."
             }
             Self::PressButton => {
-                "Press a hardware button such as home, lock, volume up or down, siri or the app switcher."
+                "Press a hardware button such as home, lock, volume up or down, siri or the app switcher; with hold_ms, hold it that long before releasing. On Apple Watch, home presses the Digital Crown, app_switcher double-presses it, side opens Control Center (hold about 2000 ms for the power-off sheet) and action is the Action button of Apple Watch Ultra."
+            }
+            Self::RotateCrown => {
+                "Turn an Apple Watch's Digital Crown by amount crown units over duration_ms; positive moves a list toward its end, negative back. 100 units scroll watchOS Settings about three rows and 27 move a SwiftUI crown value at medium sensitivity by about 0.7; a faster turn goes further, as on a real watch. Fails on a device without a Digital Crown."
             }
             Self::SystemAction => {
                 "Open Control Center, Notification Center or Spotlight, shake the device, or flip the ring/silent switch."
@@ -817,21 +838,48 @@ impl Tool {
                 &["key"],
             ),
             Self::PressButton => object(
-                with_device(props(&[(
-                    "button",
-                    choice(
-                        "The hardware button.",
-                        &[
-                            "home",
-                            "lock",
-                            "volume_up",
-                            "volume_down",
-                            "siri",
-                            "app_switcher",
-                        ],
+                with_device(props(&[
+                    (
+                        "button",
+                        choice(
+                            "The hardware button.",
+                            &[
+                                "home",
+                                "lock",
+                                "volume_up",
+                                "volume_down",
+                                "siri",
+                                "app_switcher",
+                                "side",
+                                "action",
+                            ],
+                        ),
                     ),
-                )])),
+                    (
+                        "hold_ms",
+                        integer(
+                            "Hold the button this long, in milliseconds (1 to 10000), before releasing it. Omit for a press.",
+                        ),
+                    ),
+                ])),
                 &["button"],
+            ),
+            Self::RotateCrown => object(
+                with_device(props(&[
+                    (
+                        "amount",
+                        number(
+                            "Crown units to turn, from -1000 to 1000 and not 0; positive moves a list toward its end. 100 scroll watchOS Settings about three rows.",
+                        ),
+                    ),
+                    (
+                        "duration_ms",
+                        integer(
+                            "How long the turn takes, in milliseconds (0 to 5000). Default 300.",
+                        ),
+                    ),
+                ])),
+                &["amount"],
             ),
             Self::SystemAction => object(
                 with_device(props(&[(

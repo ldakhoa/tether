@@ -31,7 +31,11 @@ Tether may offer more tools than this file lists.
 - `fill`: `fields`* (each `label` or `identifier`, `text`*, `clear`), `submit`.
 - `press_key`: `key`* (return, escape, tab, space, delete, an arrow, home, end, pageup,
   pagedown or one character), `modifiers` (`shift`, `control`, `option`, `command`).
-- `press_button`: `button`* (`home`, `lock`, `volume_up`, `volume_down`, `siri`, `app_switcher`).
+- `press_button`: `button`* (`home`, `lock`, `volume_up`, `volume_down`, `siri`, `app_switcher`,
+  `side`, `action`), `hold_ms` (hold before releasing, 1 to 10000).
+- `rotate_crown` (Apple Watch only; listed while a watch is known): `amount`* (crown units,
+  positive toward the end of a list; 100 scroll Settings about three rows), `duration_ms`
+  (default 300).
 - `system_action`: `action`* (`control_center`, `notification_center`, `spotlight`, `shake`,
   `toggle_mute`).
 - `batch`: `steps`* (each `tool`*, `arguments`, `include_image`); up to 200 steps;
@@ -100,7 +104,7 @@ Tether may offer more tools than this file lists.
 | `tether devices [--booted]`, `tether boot <device>`, `tether shutdown <device>` | `list_devices`, `boot_device`, `shutdown_device` |
 | `tether screenshot [-o file]`, `tether elements [--interactive]` | `screenshot`, `describe_ui` |
 | `tether tap`, `tether double-tap`, `tether long-press`, `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `scroll`, `pinch` |
-| `tether type`, `tether fill`, `tether key`, `tether press`, `tether system` | `type_text`, `fill`, `press_key`, `press_button`, `system_action` |
+| `tether type`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action` |
 | `tether wait-for <label> [--gone] [--within s]` | `wait_for` |
 | `tether apps`, `tether launch`, `tether terminate`, `tether install`, `tether uninstall`, `tether open-url`, `tether foreground` | `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `open_url`, `get_foreground_app` |
 | `tether crashes`, `tether crash <id>`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |

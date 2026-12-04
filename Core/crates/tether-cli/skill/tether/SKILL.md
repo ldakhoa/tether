@@ -59,7 +59,8 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
   stroke (give `from_x`, `from_y`, `to_x`, `to_y`, or `path` for a curve), `drag` for
   drag-and-drop and reordering, `pinch` (`scale` above 1 zooms in).
 - `press_button` is the hardware (`home`, `lock`, `volume_up`, `volume_down`, `siri`,
-  `app_switcher`); `system_action` opens Control Center, Notification Center or Spotlight,
+  `app_switcher`, and on Apple Watch `side` and `action`; `hold_ms` holds it). On a watch, `home`
+  presses the Digital Crown and `rotate_crown` turns it to scroll; `system_action` opens Control Center, Notification Center or Spotlight,
   shakes the device, or toggles the silent switch.
 - Use `batch` when you already know a whole sequence (a form, a drawing of several strokes):
   `steps` is a list of `tool` and `arguments`, run in order on one device, stopping at the

@@ -59,6 +59,10 @@ public final class SimulatorSession: DeviceSession {
                 if hid?.supportsMultiTouch == true { capabilities.insert(.multiTouch) }
             }
             if Self.platformsWithButtons.contains(device.platform) { capabilities.insert(.hardwareButtons) }
+            if device.platform == .watchOS {
+                capabilities.insert(.digitalCrown)
+                if Self.hasActionButton(device) { capabilities.insert(.actionButton) }
+            }
         }
         if isFoldable && display != nil { capabilities.insert(.foldable) }
         self.capabilities = capabilities
@@ -66,7 +70,22 @@ public final class SimulatorSession: DeviceSession {
         if capabilities.contains(.foldable) { startFoldWatch() }
     }
 
-    private static let platformsWithButtons: Set<DevicePlatform> = [.iOS, .iPadOS]
+    static let platformsWithButtons: Set<DevicePlatform> = [.iOS, .iPadOS, .watchOS]
+
+    /// Buttons each platform has. A watch has the crown (`home`), the side button, Siri and,
+    /// on Ultra, the Action button; `lock` is its Power usage (always-on dimming).
+    static func buttons(for platform: DevicePlatform) -> Set<HardwareButton> {
+        switch platform {
+        case .watchOS: [.home, .lock, .siri, .appSwitcher, .side, .action]
+        default: [.home, .lock, .siri, .volumeUp, .volumeDown, .appSwitcher]
+        }
+    }
+
+    /// Apple Watch Ultra models have the Action button. Simulator device types name the model
+    /// ("Apple Watch Ultra 2 (49mm)").
+    static func hasActionButton(_ device: DeviceDescriptor) -> Bool {
+        device.platform == .watchOS && device.modelName.localizedCaseInsensitiveContains("Ultra")
+    }
 
     public var display: (any DeviceDisplay)? { simulatorDisplay }
 
@@ -262,9 +281,7 @@ public final class SimulatorSession: DeviceSession {
     }
 
     public func pressButton(_ button: HardwareButton) async throws {
-        guard let hid, capabilities.contains(.hardwareButtons) else {
-            throw DeviceError.unsupported("the \(button.rawValue) button")
-        }
+        let hid = try buttonClient(for: button)
         try checkOpen()
         switch button {
         case .home: try await click(.home, on: hid)
@@ -277,6 +294,50 @@ public final class SimulatorSession: DeviceSession {
             try await click(.home, on: hid)
             try await Task.sleep(for: .milliseconds(120))
             try await click(.home, on: hid)
+        case .side: try await click(.side, on: hid)
+        case .action: try await click(.action, on: hid)
+        }
+    }
+
+    public func holdButton(_ button: HardwareButton, duration: Duration) async throws {
+        let hid = try buttonClient(for: button)
+        guard button != .appSwitcher else { throw DeviceError.unsupported("holding the app switcher") }
+        try checkOpen()
+        try await click(Self.bridgeButton(button), on: hid, hold: duration)
+    }
+
+    private func buttonClient(for button: HardwareButton) throws -> TSBHIDClient {
+        guard let hid, capabilities.contains(.hardwareButtons), Self.buttons(for: device.platform).contains(button),
+              button != .action || capabilities.contains(.actionButton)
+        else {
+            throw DeviceError.unsupported("the \(button.rawValue) button")
+        }
+        return hid
+    }
+
+    private static func bridgeButton(_ button: HardwareButton) -> TSBButton {
+        switch button {
+        case .home, .appSwitcher: .home
+        case .lock: .lock
+        case .siri: .siri
+        case .volumeUp: .volumeUp
+        case .volumeDown: .volumeDown
+        case .side: .side
+        case .action: .action
+        }
+    }
+
+    // MARK: Digital Crown
+
+    public func rotateCrown(by amount: Double, duration: Duration) async throws {
+        guard let hid, capabilities.contains(.digitalCrown) else { throw DeviceError.unsupported("the Digital Crown") }
+        try checkOpen()
+        guard let plan = CrownTurn(amount: amount, duration: duration) else { return }
+        for index in 0..<plan.steps {
+            if index > 0 { try await Task.sleep(for: plan.interval) }
+            try await send("turning the Digital Crown") { completion in
+                hid.sendCrownRotation(plan.step, completion: completion)
+            }
         }
     }
 

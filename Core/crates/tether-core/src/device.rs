@@ -304,6 +304,21 @@ pub trait DeviceSession: Send + Sync {
         )))
     }
 
+    /// Presses `button`, holds it for `duration`, then releases it. A watch's side button held
+    /// for about 2 s shows the power-off sheet.
+    async fn hold_button(&self, button: HardwareButton, _duration: Duration) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported(format!(
+            "holding the {} button",
+            button.raw_name()
+        )))
+    }
+
+    /// Turns the Digital Crown by `amount` crown units over `duration`; positive moves a list
+    /// toward its end.
+    async fn rotate_crown(&self, _amount: f64, _duration: Duration) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("the Digital Crown".into()))
+    }
+
     /// The posture of a foldable device, and which display it shows.
     async fn posture_state(&self) -> DeviceResult<PostureState> {
         Err(DeviceError::Unsupported("folding".into()))

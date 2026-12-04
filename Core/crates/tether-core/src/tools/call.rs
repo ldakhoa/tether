@@ -158,6 +158,13 @@ pub enum ToolCall {
     PressButton {
         button: HardwareButton,
         name: &'static str,
+        /// Hold the button this long before releasing it; `None` is a press.
+        hold_ms: Option<u64>,
+    },
+    RotateCrown {
+        /// Crown units; positive moves a list toward its end.
+        amount: f64,
+        duration_ms: u64,
     },
     SystemAction {
         action: SystemAction,
@@ -245,14 +252,27 @@ pub enum ToolCall {
     Accessibility(super::accessibility::AccessibilityCall),
 }
 
-pub const BUTTON_NAMES: [(&str, HardwareButton); 6] = [
+pub const BUTTON_NAMES: [(&str, HardwareButton); 8] = [
+    ("action", HardwareButton::Action),
     ("app_switcher", HardwareButton::AppSwitcher),
     ("home", HardwareButton::Home),
     ("lock", HardwareButton::Lock),
+    ("side", HardwareButton::Side),
     ("siri", HardwareButton::Siri),
     ("volume_down", HardwareButton::VolumeDown),
     ("volume_up", HardwareButton::VolumeUp),
 ];
+
+/// The longest `press_button` hold: long enough for a watch's power-off sheet (about 2 s) and
+/// an emergency call countdown, short enough that a mistaken call ends soon.
+pub const MAX_BUTTON_HOLD_MS: u64 = 10_000;
+
+/// The largest `rotate_crown` turn in one call. 100 units scroll watchOS Settings about three
+/// rows, so this is a long list; a bigger turn is better split so the agent can look between.
+pub const MAX_CROWN_AMOUNT: f64 = 1_000.0;
+
+/// How long a `rotate_crown` turn takes when the agent does not say: a brisk flick of the crown.
+pub const DEFAULT_CROWN_DURATION_MS: u64 = 300;
 
 pub const MODIFIER_NAMES: [(&str, KeyModifiers); 4] = [
     ("shift", KeyModifiers::SHIFT),
@@ -537,7 +557,30 @@ impl ToolCall {
                     .find(|(n, _)| *n == name)
                     .map(|(_, b)| *b)
                     .expect("listed");
-                Self::PressButton { button, name }
+                let hold_ms = args
+                    .int("hold_ms", 1, MAX_BUTTON_HOLD_MS as i64)?
+                    .map(|v| v as u64);
+                Self::PressButton {
+                    button,
+                    name,
+                    hold_ms,
+                }
+            }
+            Tool::RotateCrown => {
+                let amount = args.required_number("amount")?;
+                if amount == 0.0 || amount.abs() > MAX_CROWN_AMOUNT {
+                    return Err(args.invalid(
+                        "amount",
+                        &format!("a number of crown units from -{MAX_CROWN_AMOUNT} to {MAX_CROWN_AMOUNT}, not 0"),
+                    ));
+                }
+                Self::RotateCrown {
+                    amount,
+                    duration_ms: args
+                        .int("duration_ms", 0, 5_000)?
+                        .map(|v| v as u64)
+                        .unwrap_or(DEFAULT_CROWN_DURATION_MS),
+                }
             }
             Tool::SystemAction => {
                 let names: Vec<&'static str> =
@@ -802,7 +845,17 @@ impl ToolCall {
                 keys.push(name.clone());
                 format!("Press {}", keys.join("+"))
             }
-            Self::PressButton { name, .. } => format!("Press {} button", name.replace('_', " ")),
+            Self::PressButton {
+                name,
+                hold_ms: None,
+                ..
+            } => format!("Press {} button", name.replace('_', " ")),
+            Self::PressButton {
+                name,
+                hold_ms: Some(hold_ms),
+                ..
+            } => format!("Hold {} button for {hold_ms} ms", name.replace('_', " ")),
+            Self::RotateCrown { amount, .. } => format!("Turn the Digital Crown by {amount}"),
             Self::SystemAction { action } => match action {
                 SystemAction::Shake => "Shake device".into(),
                 SystemAction::ToggleMute => "Toggle ring/silent".into(),

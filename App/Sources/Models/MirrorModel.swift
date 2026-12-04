@@ -168,6 +168,7 @@ final class MirrorModel {
                 case .text(let text): try await session.typeText(text)
                 case .button(let button): try await session.pressButton(button)
                 case .action(let action): try await session.perform(action)
+                case .crown(let amount, let duration): try await session.rotateCrown(by: amount, duration: duration)
                 }
                 Self.logger.debug("Delivered \(String(describing: event), privacy: .public)")
             } catch {
@@ -210,12 +211,12 @@ final class MirrorModel {
         capabilities = []
     }
 
-    /// Touches and keys are fire-and-forget; text, buttons and actions tell the person why
-    /// nothing happened.
+    /// Touches, keys and crown turns are fire-and-forget (they come in streams); text, buttons
+    /// and actions tell the person why nothing happened.
     private func inputFailed(_ event: InputEvent, _ error: any Error) {
         let what: String
         switch event {
-        case .touch, .touches, .key: return
+        case .touch, .touches, .key, .crown: return
         case .text: what = "Could not type the text"
         case .button(let button): what = "Could not press \(FrameControl.button(button).title)"
         case .action(let action): what = "Could not open \(action.title)"
@@ -313,6 +314,7 @@ final class MirrorModel {
     var canRotate: Bool { session != nil && capabilities.contains(.rotation) }
     var canType: Bool { session != nil && capabilities.contains(.keyboard) }
     var canMultiTouch: Bool { capabilities.contains(.multiTouch) }
+    var hasDigitalCrown: Bool { capabilities.contains(.digitalCrown) }
     var canCaptureScreen: Bool { session != nil && (capabilities.contains(.display) || display != nil) }
     var canRecord: Bool { recorder != nil && display != nil && session != nil }
 

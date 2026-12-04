@@ -277,6 +277,10 @@ pub enum FakeEvent {
     ExtraTouch(TouchPoint),
     Key(HidKey, KeyPhase),
     Button(HardwareButton),
+    /// A button pressed and held for the duration.
+    HeldButton(HardwareButton, Duration),
+    /// The Digital Crown turned by an amount over a duration.
+    Crown(f64, Duration),
     SystemAction(SystemAction),
     Screenshot(ScreenshotRequest),
     Launch(String),
@@ -588,6 +592,9 @@ impl DeviceSession for FakeSession {
 
     fn capabilities(&self) -> Capabilities {
         let mut capabilities = Capabilities(0x7FFF);
+        if self.device.platform == DevicePlatform::WatchOs {
+            capabilities = capabilities | Capabilities::DIGITAL_CROWN | Capabilities::ACTION_BUTTON;
+        }
         if self.state().posture.is_some() {
             capabilities = capabilities | Capabilities::FOLDABLE;
         }
@@ -655,6 +662,19 @@ impl DeviceSession for FakeSession {
 
     async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
         self.record(FakeEvent::Button(button));
+        Ok(())
+    }
+
+    async fn hold_button(&self, button: HardwareButton, duration: Duration) -> DeviceResult<()> {
+        self.record(FakeEvent::HeldButton(button, duration));
+        Ok(())
+    }
+
+    async fn rotate_crown(&self, amount: f64, duration: Duration) -> DeviceResult<()> {
+        if !self.capabilities().contains(Capabilities::DIGITAL_CROWN) {
+            return Err(DeviceError::Unsupported("the Digital Crown".into()));
+        }
+        self.record(FakeEvent::Crown(amount, duration));
         Ok(())
     }
 

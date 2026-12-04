@@ -176,6 +176,7 @@ struct MirrorSurface: NSViewRepresentable {
             showsTouches: showsTouches,
             zoom: window.zoom,
             canMultiTouch: mirror.canMultiTouch,
+            hasDigitalCrown: mirror.hasDigitalCrown,
             resizeRequest: window.resizeRequest,
             sizesWindowToDevice: window.isDeviceWindow,
             placeholderDisplaySize: mirror.device.placeholderScreenSize,

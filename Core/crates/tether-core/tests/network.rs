@@ -232,10 +232,7 @@ async fn the_tools_exist_only_with_a_network_host() {
     }
     // The tools `tools/list` shows without any optional host are unchanged: the wire-level
     // count (51) is asserted in tests/server.rs.
-    let listed: Vec<Tool> = Tool::ALL
-        .into_iter()
-        .filter(|t| plain.host.offers(*t))
-        .collect();
+    let listed = plain.session.offered_tools().await;
     assert_eq!(listed.len(), 51);
     assert_eq!(
         failure(plain.call("network_status", json!({})).await),

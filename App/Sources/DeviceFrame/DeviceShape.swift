@@ -14,6 +14,8 @@ enum FrameControl: Hashable, Sendable {
         case .button(.volumeDown): "Volume Down"
         case .button(.siri): "Siri"
         case .button(.appSwitcher): "App Switcher"
+        case .button(.side): "Side Button"
+        case .button(.action): "Action Button"
         case .action(.toggleMute): "Ring/Silent"
         case .action(let action): action.rawValue
         }

@@ -378,12 +378,25 @@ fn type_text(p: &Parsed) -> Built {
 fn press(p: &Parsed) -> Built {
     if p.positionals.is_empty() {
         return Err(
-            "missing button: home, lock, volume-up, volume-down, siri or app-switcher".into(),
+            "missing button: home, lock, volume-up, volume-down, siri, app-switcher, side or action"
+                .into(),
         );
     }
     let mut args = Map::new();
     args.insert("button".into(), json!(snake(&p.positionals)));
+    set(&mut args, "hold_ms", opt_whole(p, "hold")?);
     plan("press_button", args)
+}
+
+fn crown(p: &Parsed) -> Built {
+    let amount = number(
+        positional(p, 0, "amount in crown units (100 scrolls about three rows)")?,
+        "amount",
+    )?;
+    let mut args = Map::new();
+    args.insert("amount".into(), number_value(amount));
+    set(&mut args, "duration_ms", opt_whole(p, "ms")?);
+    plan("rotate_crown", args)
 }
 
 fn system(p: &Parsed) -> Built {
@@ -885,13 +898,32 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "press",
         group: Group::Touch,
-        summary: "Press a hardware button.",
-        usage: "<home|lock|volume-up|volume-down|siri|app-switcher>",
-        options: &[],
+        summary: "Press a hardware button, or hold it.",
+        usage: "<home|lock|volume-up|volume-down|siri|app-switcher|side|action> [--hold <ms>]",
+        options: &[Opt::value(
+            "hold",
+            "ms",
+            "Hold the button this long before releasing it (1 to 10000).",
+        )],
         max_positionals: 3,
-        notes: "",
-        example: "tether press home",
+        notes: "On Apple Watch, home presses the Digital Crown, side opens Control Center (hold about 2000 ms for the power-off sheet) and action is the Ultra's Action button.",
+        example: "tether press home\n  tether press side --hold 2000",
         build: press,
+    },
+    Cmd {
+        name: "crown",
+        group: Group::Touch,
+        summary: "Turn an Apple Watch's Digital Crown.",
+        usage: "<amount> [--ms <ms>]",
+        options: &[Opt::value(
+            "ms",
+            "ms",
+            "How long the turn takes, in milliseconds. Default 300.",
+        )],
+        max_positionals: 1,
+        notes: "Positive moves a list toward its end, negative back. 100 units scroll watchOS Settings about three rows.",
+        example: "tether crown 100\n  tether crown -50 --ms 600",
+        build: crown,
     },
     Cmd {
         name: "system",
@@ -1316,6 +1348,24 @@ mod tests {
         assert_eq!(
             tool_and_args("press", &["app-switcher"]),
             ("press_button".into(), json!({"button": "app_switcher"}))
+        );
+        assert_eq!(
+            tool_and_args("press", &["side", "--hold", "2000"]),
+            (
+                "press_button".into(),
+                json!({"button": "side", "hold_ms": 2000})
+            )
+        );
+        assert_eq!(
+            tool_and_args("crown", &["100"]),
+            ("rotate_crown".into(), json!({"amount": 100}))
+        );
+        assert_eq!(
+            tool_and_args("crown", &["-27.5", "--ms", "600"]),
+            (
+                "rotate_crown".into(),
+                json!({"amount": -27.5, "duration_ms": 600})
+            )
         );
         assert_eq!(
             tool_and_args("key", &["cmd+shift+a"]),

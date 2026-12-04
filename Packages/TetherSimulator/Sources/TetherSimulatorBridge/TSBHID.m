@@ -115,6 +115,10 @@ static void *TSBBuildTouchMessage(TSBMessageForMouseNSEvent mouse, double x, dou
 // dictionaries. The wire format and connection recipe follow facebook/idb's DTUHID transport; see
 // NOTICE.
 static NSString *const TSBDTUHIDDigitizerService = @"com.apple.coredevice.feature.remote.hid.digitizer";
+// dtuhidd routes by message type, not by feature, so every message goes over the digitizer
+// connection; the feature identifier only labels it. Scroll events name the scroll feature, as
+// CoreDevice's own client does.
+static NSString *const TSBDTUHIDScrollFeature = @"com.apple.coredevice.feature.remote.hid.scroll";
 static NSString *const TSBDTUHIDFirstCoreSimulatorVersion = @"1155.4";
 
 typedef NS_ENUM(uint64_t, TSBDTUHIDContactEvent) {
@@ -135,11 +139,17 @@ static BOOL TSBPrefersDTUHID(void) {
     return version && [version compare:TSBDTUHIDFirstCoreSimulatorVersion options:NSNumericSearch] != NSOrderedAscending;
 }
 
+static xpc_object_t TSBDTUHIDMessageForFeature(const char *type, NSString *feature, BOOL barrier, xpc_object_t payload);
+
 static xpc_object_t TSBDTUHIDMessage(const char *type, BOOL barrier, xpc_object_t payload) {
+    return TSBDTUHIDMessageForFeature(type, TSBDTUHIDDigitizerService, barrier, payload);
+}
+
+static xpc_object_t TSBDTUHIDMessageForFeature(const char *type, NSString *feature, BOOL barrier, xpc_object_t payload) {
     xpc_object_t message = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_string(message, "messageType", type);
     xpc_dictionary_set_bool(message, "isBarrier", barrier);
-    xpc_dictionary_set_string(message, "featureIdentifier", TSBDTUHIDDigitizerService.UTF8String);
+    xpc_dictionary_set_string(message, "featureIdentifier", feature.UTF8String);
     xpc_dictionary_set_value(message, "payload", payload);
     return message;
 }
@@ -157,6 +167,25 @@ static xpc_object_t TSBDTUHIDButtonMessage(uint64_t page, uint64_t usage, BOOL d
     xpc_dictionary_set_uint64(payload, "usageCode", usage);
     xpc_dictionary_set_uint64(payload, "state", TSBDTUHIDState(down));
     return TSBDTUHIDMessage("IndigoButtonEvent", NO, payload);
+}
+
+// CoreDeviceUtilities' IndigoScrollEvent: `point` is the delta (y is the crown's axis), `phase`
+// and `momentum` are 0 for a plain step, `target` 0 is the Digital Crown (1 is the Dial).
+typedef NS_ENUM(uint64_t, TSBDTUHIDScrollTarget) {
+    TSBDTUHIDScrollTargetDigitalCrown = 0,
+};
+
+static xpc_object_t TSBDTUHIDCrownMessage(double delta) {
+    xpc_object_t point = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_double(point, "x", 0);
+    xpc_dictionary_set_double(point, "y", delta);
+    xpc_dictionary_set_double(point, "z", 0);
+    xpc_object_t payload = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_value(payload, "point", point);
+    xpc_dictionary_set_uint64(payload, "phase", 0);
+    xpc_dictionary_set_uint64(payload, "momentum", 0);
+    xpc_dictionary_set_uint64(payload, "target", TSBDTUHIDScrollTargetDigitalCrown);
+    return TSBDTUHIDMessageForFeature("IndigoScrollEvent", TSBDTUHIDScrollFeature, NO, payload);
 }
 
 static xpc_object_t TSBDTUHIDPoint(double x, double y) {
@@ -549,19 +578,30 @@ static NSError *TSBInvalidatedError(void) {
 
 - (void)sendButton:(TSBButton)button down:(BOOL)down completion:(void (^)(NSError *))completion {
     if (_connection) {
-        // HID consumer-page usages, as dtuhidd's hardware-button handling expects.
+        // HID usages, as dtuhidd's hardware-button handling expects. On watchOS, Carousel reads
+        // consumer Menu as the Digital Crown press, consumer 0x95 as the side button and vendor
+        // 0xFF01/0x200 as the Action button ("sting").
+        uint64_t page = 0x0C;
         uint64_t usage = 0;
         switch (button) {
-            case TSBButtonHome: usage = 0x40; break;        // Menu
+            case TSBButtonHome: usage = 0x40; break;        // Menu (the Digital Crown on a watch)
             case TSBButtonLock: usage = 0x30; break;        // Power
             case TSBButtonSiri: usage = 0xCF; break;        // Voice Command
             case TSBButtonVolumeUp: usage = 0xE9; break;    // Volume Increment
             case TSBButtonVolumeDown: usage = 0xEA; break;  // Volume Decrement
+            case TSBButtonSide: usage = 0x95; break;        // Help, Carousel's side button
+            case TSBButtonAction: page = 0xFF01; usage = 0x200; break;
         }
         [self enqueueDTUHID:^xpc_object_t {
-            return TSBDTUHIDButtonMessage(0x0C, usage, down);
+            return TSBDTUHIDButtonMessage(page, usage, down);
         }
                  completion:completion];
+        return;
+    }
+    if (button == TSBButtonSide || button == TSBButtonAction) {
+        // Neither the legacy side source (0xbb8) nor a HID-arbitrary 0x0C/0x95 reached Carousel on
+        // watchOS 10.2; these buttons need dtuhidd.
+        completion(TSBMakeError(TSBErrorAPIMismatch, @"The watch side and Action buttons need the dtuhidd input service (Xcode 27 or later).", nil));
         return;
     }
     TSBMessageForButton buttonBuilder = _builders.button;
@@ -576,8 +616,32 @@ static NSError *TSBInvalidatedError(void) {
             // Volume has no legacy source: send HID consumer-page usages to the digitizer service.
             case TSBButtonVolumeUp: return hidArbitrary(TSBIndigoTargetDigitizer, 0x0C, 0xE9, direction);
             case TSBButtonVolumeDown: return hidArbitrary(TSBIndigoTargetDigitizer, 0x0C, 0xEA, direction);
+            case TSBButtonSide:
+            case TSBButtonAction: return NULL;  // refused above
         }
         return NULL;
+    }
+             completion:completion];
+}
+
+- (void)sendCrownRotation:(double)delta completion:(void (^)(NSError *))completion {
+    if (_connection) {
+        [self enqueueDTUHID:^xpc_object_t {
+            return TSBDTUHIDCrownMessage(delta);
+        }
+                 completion:completion];
+        return;
+    }
+    // The legacy builder also turns the crown on watchOS 10.2 (Xcode 27), with the same units.
+    typedef void *(*TSBMessageForDigitalCrown)(double delta);
+    void *handle = TSBSimulatorKitHandle();
+    TSBMessageForDigitalCrown crown = handle ? (TSBMessageForDigitalCrown)dlsym(handle, "IndigoHIDMessageForDigitalCrownEvent") : NULL;
+    if (!crown) {
+        completion(TSBMakeError(TSBErrorAPIMismatch, @"SimulatorKit no longer exports IndigoHIDMessageForDigitalCrownEvent.", nil));
+        return;
+    }
+    [self enqueueLegacy:^void * {
+        return crown(delta);
     }
              completion:completion];
 }

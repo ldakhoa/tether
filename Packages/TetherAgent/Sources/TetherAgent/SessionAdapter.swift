@@ -91,6 +91,14 @@ final class SessionAdapter: FfiSessionHost {
         try await bridging { try await session.pressButton(HardwareButton(button)) }
     }
 
+    func holdButton(button: FfiHardwareButton, duration: TimeInterval) async throws {
+        try await bridging { try await session.holdButton(HardwareButton(button), duration: .seconds(duration)) }
+    }
+
+    func rotateCrown(amount: Double, duration: TimeInterval) async throws {
+        try await bridging { try await session.rotateCrown(by: amount, duration: .seconds(duration)) }
+    }
+
     /// The posture with the display shown now. `activeDisplayUpdates()` replays the latest
     /// display first, so its first element is the current one.
     func postureState() async throws -> FfiPostureState {

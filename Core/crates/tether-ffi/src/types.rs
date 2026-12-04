@@ -389,6 +389,10 @@ pub enum FfiHardwareButton {
     VolumeDown,
     Siri,
     AppSwitcher,
+    /// Apple Watch side button.
+    Side,
+    /// Apple Watch Ultra Action button.
+    Action,
 }
 
 impl From<model::HardwareButton> for FfiHardwareButton {
@@ -400,6 +404,8 @@ impl From<model::HardwareButton> for FfiHardwareButton {
             model::HardwareButton::VolumeDown => Self::VolumeDown,
             model::HardwareButton::Siri => Self::Siri,
             model::HardwareButton::AppSwitcher => Self::AppSwitcher,
+            model::HardwareButton::Side => Self::Side,
+            model::HardwareButton::Action => Self::Action,
         }
     }
 }

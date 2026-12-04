@@ -22,7 +22,8 @@ let usage = """
       orientation <device> [watch-seconds]     the orientation, then changes while watching
       type <device> <text> [--at <x> <y>]       optionally tap a text field first
       key <device> <name>                      return, escape, delete, tab, up, a…
-      button <device> <name>                   home, lock, siri, volumeUp, volumeDown, appSwitcher
+      button <device> <name> [hold-ms]         home, lock, siri, volumeUp, volumeDown, appSwitcher, side, action
+      crown <device> <amount> [ms]             turn the Digital Crown; positive scrolls down a list
       action <device> <name>                   controlCenter, notificationCenter, spotlight, shake, toggleMute
       ui <device> [--json]                     accessibility tree of the screen
       ui-watch <device> [seconds]              one summary line per tree read, back to back
@@ -262,7 +263,21 @@ func run(_ arguments: [String]) async throws {
         guard let button = button(named: name) else {
             fail("Unknown button \"\(name)\". Use one of: \(HardwareButton.allCases.map(\.rawValue).joined(separator: ", ")).")
         }
-        try await withSession(try argument(1, arguments)) { try await $0.pressButton(button) }
+        let hold = arguments.count > 3 ? Int(arguments[3]) : nil
+        try await withSession(try argument(1, arguments)) { session in
+            if let hold {
+                try await session.holdButton(button, duration: .milliseconds(hold))
+            } else {
+                try await session.pressButton(button)
+            }
+        }
+
+    case "crown":
+        guard let amount = Double(try argument(2, arguments)) else { fail("The amount must be a number.") }
+        let milliseconds = arguments.count > 3 ? Int(arguments[3]) ?? 300 : 300
+        try await withSession(try argument(1, arguments)) {
+            try await $0.rotateCrown(by: amount, duration: .milliseconds(milliseconds))
+        }
 
     case "action":
         let name = try argument(2, arguments)

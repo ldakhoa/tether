@@ -11,6 +11,8 @@ enum InputEvent: Equatable, Sendable {
     case text(String)
     case button(HardwareButton)
     case action(SystemAction)
+    /// Turns the Digital Crown by `amount` crown units over `duration` (see `CrownScroll`).
+    case crown(Double, Duration)
 
     var isTouchMove: Bool {
         if case .touch(.moved, _) = self { true } else { false }
@@ -30,6 +32,12 @@ enum InputCoalescer {
         var result: [InputEvent] = []
         result.reserveCapacity(events.count)
         for (index, event) in events.enumerated() {
+            // Crown turns that piled up go out as one turn over the longest of their times, so
+            // the crown keeps up with the wheel instead of replaying every notch.
+            if case .crown(let amount, let duration) = event, case .crown(let earlier, let earlierDuration)? = result.last {
+                result[result.count - 1] = .crown(earlier + amount, max(earlierDuration, duration))
+                continue
+            }
             if index + 1 < events.count {
                 let next = events[index + 1]
                 if event.isTouchMove, next.isTouchMove { continue }

@@ -181,6 +181,10 @@ public final class FakeSession: DeviceSession {
         case extraTouch(TouchPoint)
         case key(HIDKey, KeyPhase)
         case button(HardwareButton)
+        /// A button pressed and held.
+        case heldButton(HardwareButton, Duration)
+        /// The Digital Crown turned by an amount over a duration.
+        case crown(Double, Duration)
         case systemAction(SystemAction)
         case downloadAppData(String)
         case replaceAppData(String)
@@ -217,12 +221,14 @@ public final class FakeSession: DeviceSession {
     }
 
     public let device: DeviceDescriptor
-    /// A phone's capabilities; a device made foldable adds `.foldable`.
+    /// A phone's capabilities; a watch adds the Digital Crown and the Action button, and a
+    /// device made foldable adds `.foldable`.
     public var capabilities: DeviceCapabilities {
         var capabilities: DeviceCapabilities = [
             .display, .touch, .multiTouch, .keyboard, .hardwareButtons, .systemActions, .uiTree, .apps, .openURL,
             .appData, .diagnosticReports, .logs, .rotation, .settings, .location,
         ]
+        if device.platform == .watchOS { capabilities.formUnion([.digitalCrown, .actionButton]) }
         if state.withLock({ $0.fold != nil }) { capabilities.insert(.foldable) }
         return capabilities
     }
@@ -416,6 +422,15 @@ public final class FakeSession: DeviceSession {
 
     public func pressButton(_ button: HardwareButton) async throws {
         record(.button(button))
+    }
+
+    public func holdButton(_ button: HardwareButton, duration: Duration) async throws {
+        record(.heldButton(button, duration))
+    }
+
+    public func rotateCrown(by amount: Double, duration: Duration) async throws {
+        guard capabilities.contains(.digitalCrown) else { throw DeviceError.unsupported("the Digital Crown") }
+        record(.crown(amount, duration))
     }
 
     public func postureState() async throws -> PostureState {

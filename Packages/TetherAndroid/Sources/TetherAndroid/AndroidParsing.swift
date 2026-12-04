@@ -338,7 +338,8 @@ public enum AndroidKey: String, Sendable, CaseIterable {
         }
     }
 
-    public init(_ button: HardwareButton) {
+    /// Nil for the Apple Watch buttons, which no Android device has.
+    public init?(_ button: HardwareButton) {
         switch button {
         case .home: self = .home
         case .lock: self = .power
@@ -346,6 +347,7 @@ public enum AndroidKey: String, Sendable, CaseIterable {
         case .volumeDown: self = .volumeDown
         case .siri: self = .assist
         case .appSwitcher: self = .appSwitch
+        case .side, .action: return nil
         }
     }
 }

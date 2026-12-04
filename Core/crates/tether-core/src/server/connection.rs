@@ -136,10 +136,11 @@ impl ServerHandler for Connection {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         Ok(ListToolsResult::with_all_items(
-            Tool::ALL
-                .iter()
-                .filter(|t| self.session.offers(**t))
-                .map(|t| mcp_tool(*t))
+            self.session
+                .offered_tools()
+                .await
+                .into_iter()
+                .map(mcp_tool)
                 .collect(),
         ))
     }

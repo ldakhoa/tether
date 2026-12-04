@@ -179,6 +179,10 @@ impl Capabilities {
     /// The device folds and has more than one built-in display (iPhone Duo); `posture_state`
     /// works.
     pub const FOLDABLE: Self = Self(1 << 15);
+    /// `rotate_crown` works (Apple Watch).
+    pub const DIGITAL_CROWN: Self = Self(1 << 16);
+    /// `press_button(Action)` works (Apple Watch Ultra).
+    pub const ACTION_BUTTON: Self = Self(1 << 17);
 
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -421,6 +425,7 @@ impl Keystroke {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HardwareButton {
+    /// The Home button; on Apple Watch, a press of the Digital Crown.
     Home,
     /// The side or top button that locks the device.
     Lock,
@@ -428,6 +433,10 @@ pub enum HardwareButton {
     VolumeDown,
     Siri,
     AppSwitcher,
+    /// Apple Watch side button: Control Center on a press, the power-off sheet when held.
+    Side,
+    /// Apple Watch Ultra Action button.
+    Action,
 }
 
 impl HardwareButton {
@@ -440,6 +449,8 @@ impl HardwareButton {
             Self::VolumeDown => "volumeDown",
             Self::Siri => "siri",
             Self::AppSwitcher => "appSwitcher",
+            Self::Side => "side",
+            Self::Action => "action",
         }
     }
 }
@@ -791,6 +802,14 @@ mod tests {
     fn capability_bits_match_swift() {
         assert_eq!(Capabilities::LOCATION.0, 1 << 14);
         assert_eq!(Capabilities::FOLDABLE.0, 1 << 15);
+        assert_eq!(Capabilities::DIGITAL_CROWN.0, 1 << 16);
+        assert_eq!(Capabilities::ACTION_BUTTON.0, 1 << 17);
+    }
+
+    #[test]
+    fn watch_buttons_use_the_swift_raw_names() {
+        assert_eq!(HardwareButton::Side.raw_name(), "side");
+        assert_eq!(HardwareButton::Action.raw_name(), "action");
     }
 
     #[test]

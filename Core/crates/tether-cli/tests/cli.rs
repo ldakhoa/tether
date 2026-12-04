@@ -982,6 +982,13 @@ mod skill {
             host.lookin = Some(Arc::new(FakeLookinHost::default()));
             host.network = Some(Arc::new(FakeNetworkHost::default()));
         });
+        // A watch makes `rotate_crown` listed, so the skill may name it.
+        let mut devices = tether_core::testing::sample_devices("fake");
+        let mut watch = devices[1].clone();
+        watch.id = "FAKE-WATCH".into();
+        watch.platform = tether_core::model::DevicePlatform::WatchOs;
+        devices.push(watch);
+        world.backend.set_devices(devices);
         let listed = world.tether(&["tools", "--json"]).json();
         listed["tools"]
             .as_array()

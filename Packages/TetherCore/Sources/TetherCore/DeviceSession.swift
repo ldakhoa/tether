@@ -28,6 +28,10 @@ public struct DeviceCapabilities: OptionSet, Hashable, Sendable {
     /// The device folds and has more than one built-in display. `postureState()` and
     /// `activeDisplayUpdates()` work; whether `setPosture(_:)` does is in `PostureState.settable`.
     public static let foldable = DeviceCapabilities(rawValue: 1 << 15)
+    /// `rotateCrown(by:duration:)` works (Apple Watch).
+    public static let digitalCrown = DeviceCapabilities(rawValue: 1 << 16)
+    /// `pressButton(.action)` works (Apple Watch Ultra).
+    public static let actionButton = DeviceCapabilities(rawValue: 1 << 17)
 }
 
 public struct AppLaunchOptions: Hashable, Sendable {
@@ -110,6 +114,14 @@ public protocol DeviceSession: AnyObject, Sendable {
     func typeText(_ text: String) async throws
     /// Presses and releases a hardware button.
     func pressButton(_ button: HardwareButton) async throws
+    /// Presses a hardware button, holds it for `duration`, then releases it. A watch's side
+    /// button held for about 2 s shows the power-off sheet.
+    func holdButton(_ button: HardwareButton, duration: Duration) async throws
+    /// Turns the Digital Crown by `amount` crown units over `duration`; positive turns up
+    /// (lists scroll toward their end). On watchOS 10.2, 27 units over 300 ms moved a SwiftUI
+    /// crown value at medium sensitivity by 0.73 and 100 units scrolled Settings three rows;
+    /// faster turns go further, as on a real watch.
+    func rotateCrown(by amount: Double, duration: Duration) async throws
     /// Opens Control Center and the like.
     func perform(_ action: SystemAction) async throws
 
@@ -287,6 +299,14 @@ extension DeviceSession {
 
     public func pressButton(_ button: HardwareButton) async throws {
         throw DeviceError.unsupported("the \(button.rawValue) button")
+    }
+
+    public func holdButton(_ button: HardwareButton, duration: Duration) async throws {
+        throw DeviceError.unsupported("holding the \(button.rawValue) button")
+    }
+
+    public func rotateCrown(by amount: Double, duration: Duration) async throws {
+        throw DeviceError.unsupported("the Digital Crown")
     }
 
     /// Control Center, Notification Center and Spotlight are opened with the edge swipes a

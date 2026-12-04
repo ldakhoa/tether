@@ -135,6 +135,8 @@ extension HardwareButton {
             case .volumeDown: .volumeDown
             case .siri: .siri
             case .appSwitcher: .appSwitcher
+            case .side: .side
+            case .action: .action
             }
     }
 }

@@ -84,6 +84,14 @@ pub trait FfiSessionHost: Send + Sync {
     async fn press(&self, keystroke: FfiKeystroke) -> Result<(), FfiDeviceError>;
     async fn type_text(&self, text: String) -> Result<(), FfiDeviceError>;
     async fn press_button(&self, button: FfiHardwareButton) -> Result<(), FfiDeviceError>;
+    /// Presses `button`, holds it for `duration`, then releases it.
+    async fn hold_button(
+        &self,
+        button: FfiHardwareButton,
+        duration: Duration,
+    ) -> Result<(), FfiDeviceError>;
+    /// Turns the Digital Crown by `amount` crown units over `duration`.
+    async fn rotate_crown(&self, amount: f64, duration: Duration) -> Result<(), FfiDeviceError>;
     /// A foldable's posture and the display it shows; unsupported on other devices.
     async fn posture_state(&self) -> Result<FfiPostureState, FfiDeviceError>;
     async fn perform(&self, action: FfiSystemAction) -> Result<(), FfiDeviceError>;
@@ -288,6 +296,14 @@ impl DeviceSession for SessionAdapter {
 
     async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
         Ok(self.0.press_button(button.into()).await?)
+    }
+
+    async fn hold_button(&self, button: HardwareButton, duration: Duration) -> DeviceResult<()> {
+        Ok(self.0.hold_button(button.into(), duration).await?)
+    }
+
+    async fn rotate_crown(&self, amount: f64, duration: Duration) -> DeviceResult<()> {
+        Ok(self.0.rotate_crown(amount, duration).await?)
     }
 
     async fn posture_state(&self) -> DeviceResult<PostureState> {
