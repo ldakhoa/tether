@@ -159,6 +159,14 @@ public final class AppActionsModel {
         }
     }
 
+    /// Fetches an app's icon once, for a row that has just come into view.
+    public func loadIconIfNeeded(for app: AppInfo) {
+        guard icons[app.bundleID] == nil, iconRequests.insert(app.bundleID).inserted else { return }
+        Task { await loadIcon(for: app) }
+    }
+
+    @ObservationIgnored private var iconRequests: Set<String> = []
+
     private func loadIcon(for app: AppInfo) async {
         guard icons[app.bundleID] == nil,
             let data = try? await session.appIcon(bundleID: app.bundleID),

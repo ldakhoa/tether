@@ -9,19 +9,23 @@ import TetherCore
 /// (`init(session:store:)`); with the second form, put `.id(session.device.id)` on the view.
 public struct AppActionsTab: View {
     @State private var model: AppActionsModel
+    private let targetPickerQuery: String?
 
-    public init(model: AppActionsModel) {
+    /// `targetPickerQuery`, when set, opens the Target App picker with that search once the apps
+    /// have loaded (for screenshots; "" opens it with an empty search).
+    public init(model: AppActionsModel, targetPickerQuery: String? = nil) {
         _model = State(initialValue: model)
+        self.targetPickerQuery = targetPickerQuery
     }
 
-    public init(session: any DeviceSession, store: any AppActionsStore) {
-        self.init(model: AppActionsModel(session: session, store: store))
+    public init(session: any DeviceSession, store: any AppActionsStore, targetPickerQuery: String? = nil) {
+        self.init(model: AppActionsModel(session: session, store: store), targetPickerQuery: targetPickerQuery)
     }
 
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                TargetAppCard(model: model)
+                TargetAppCard(model: model, openingQuery: targetPickerQuery)
                 PushCard(model: model)
                 DeepLinkCard(model: model)
                 PermissionsCard(model: model)
@@ -209,34 +213,49 @@ struct AppIconView: View {
 
 private struct TargetAppCard: View {
     let model: AppActionsModel
+    var openingQuery: String?
+    @State private var isPicking = false
+    @State private var pickerQuery = ""
+    @State private var openedAtLaunch = false
 
     var body: some View {
         ActionCard("Target App", unsupportedReason: model.canListApps ? nil
             : "Tether can’t list the apps on \(model.session.device.kindPhrase).")
         {
-            Menu {
-                if !model.developerApps.isEmpty {
-                    Section("Developer Apps") { items(model.developerApps) }
-                }
-                if !model.otherApps.isEmpty {
-                    Section("Other Apps") { items(model.otherApps) }
-                }
+            Button {
+                pickerQuery = ""
+                isPicking.toggle()
             } label: {
                 label
             }
-            .menuStyle(.button)
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .disabled(model.apps.isEmpty)
             .accessibilityLabel("Target App")
             .accessibilityValue(model.targetApp.map { "\($0.name), \($0.bundleID)" } ?? "None")
             .accessibilityHint("Push notifications, permissions and relaunch act on this app.")
+            .popover(isPresented: $isPicking, arrowEdge: .bottom) {
+                AppPickerPopover(
+                    apps: model.apps, selected: model.targetBundleID, icons: model.icons, query: $pickerQuery,
+                    loadIcon: { model.loadIconIfNeeded(for: $0) },
+                    choose: { model.selectTarget($0.bundleID) }
+                )
+            }
+            .onAppear(perform: openIfAsked)
+            .onChange(of: model.apps.isEmpty) { openIfAsked() }
             if let error = model.appsError {
                 ErrorBanner(message: error) {}
                     .padding(.horizontal, -10)
                     .padding(.top, -6)
             }
         }
+    }
+
+    /// Opens the picker once with `openingQuery`, as soon as there are apps to show.
+    private func openIfAsked() {
+        guard let openingQuery, !openedAtLaunch, !model.apps.isEmpty else { return }
+        openedAtLaunch = true
+        pickerQuery = openingQuery
+        isPicking = true
     }
 
     private var label: some View {
@@ -266,34 +285,5 @@ private struct TargetAppCard: View {
         }
         .frame(minHeight: 48)
         .contentShape(.rect)
-    }
-
-    @ViewBuilder
-    private func items(_ apps: [AppInfo]) -> some View {
-        ForEach(apps) { app in
-            Toggle(isOn: Binding(
-                get: { model.targetBundleID == app.bundleID },
-                set: { if $0 { model.selectTarget(app.bundleID) } }
-            )) {
-                if let icon = model.icons[app.bundleID] {
-                    Label { Text(menuTitle(app)) } icon: { Image(nsImage: Self.menuIcon(icon)) }
-                } else {
-                    Text(menuTitle(app))
-                }
-            }
-        }
-    }
-
-    private func menuTitle(_ app: AppInfo) -> String { "\(app.name) — \(app.bundleID)" }
-
-    /// The icon scaled to a menu item's size; menus draw images at their own size.
-    private static func menuIcon(_ image: NSImage) -> NSImage {
-        let side: CGFloat = 16
-        let resized = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
-            NSBezierPath(roundedRect: rect, xRadius: side * 0.225, yRadius: side * 0.225).addClip()
-            image.draw(in: rect)
-            return true
-        }
-        return resized
     }
 }
