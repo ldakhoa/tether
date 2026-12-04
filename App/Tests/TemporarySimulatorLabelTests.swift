@@ -84,6 +84,9 @@ struct TemporarySimulatorLabelTests {
         let emulator = DeviceDescriptor(
             id: "id-pixel", name: "Pixel 9", kind: .emulator, platform: .android, osVersion: "15", modelName: "Pixel 9",
             state: .shutdown, backendID: "test")
+        let duo = DeviceDescriptor(
+            id: "id-duo", name: "iPhone Duo", kind: .simulator, platform: .iOS, osVersion: "27.1",
+            modelName: "iPhone Duo", state: .booted, backendID: "test")
         let rows = VStack(alignment: .leading, spacing: 4) {
             DeviceRow(device: Self.simulator("iPhone 17 Pro"))
                 .padding(.horizontal, 8)
@@ -92,12 +95,13 @@ struct TemporarySimulatorLabelTests {
             DeviceRow(device: Self.simulator("iPhone 17", state: .shutdown)).padding(.horizontal, 8)
             DeviceRow(device: tablet).padding(.horizontal, 8)
             DeviceRow(device: phone).padding(.horizontal, 8)
+            DeviceRow(device: duo).padding(.horizontal, 8)
             DeviceRow(device: emulator).padding(.horizontal, 8)
         }
         .padding(8)
         .environment(model)
         for scheme in [ColorScheme.light, .dark] {
-            try render(rows, scheme: scheme, size: CGSize(width: 260, height: 270), name: "sidebar-rows-\(scheme.name)")
+            try render(rows, scheme: scheme, size: CGSize(width: 260, height: 310), name: "sidebar-rows-\(scheme.name)")
         }
     }
 

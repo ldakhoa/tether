@@ -325,6 +325,7 @@ struct DeviceTile: View {
     let systemImage: String
     var isActive = false
     var status: DeviceStatus?
+    var isFoldable = false
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
@@ -332,7 +333,7 @@ struct DeviceTile: View {
             .fill(prominence == .increased ? AnyShapeStyle(.white.opacity(0.75)) : AnyShapeStyle(.theme.pressedFill))
             .frame(width: Self.size, height: Self.size)
             .overlay {
-                DeviceGlyph(systemImage: systemImage, isActive: isActive)
+                DeviceGlyph(systemImage: systemImage, isActive: isActive, isFoldable: isFoldable)
             }
             // The dot's centre sits on the tile's edge.
             .overlay(alignment: .bottomLeading) {
@@ -348,13 +349,14 @@ struct DeviceTile: View {
 private struct DeviceGlyph: View {
     let systemImage: String
     let isActive: Bool
+    let isFoldable: Bool
 
     private enum Drawn {
-        case phone, tablet
+        case phone, tablet, foldable
 
-        init?(systemImage: String) {
+        init?(systemImage: String, isFoldable: Bool) {
             switch systemImage {
-            case "iphone", "smartphone": self = .phone
+            case "iphone", "smartphone": self = isFoldable ? .foldable : .phone
             case "ipad": self = .tablet
             default: return nil
             }
@@ -364,12 +366,13 @@ private struct DeviceGlyph: View {
             switch self {
             case .phone: CGSize(width: 13, height: 23)
             case .tablet: CGSize(width: 18, height: 23)
+            case .foldable: CGSize(width: 21, height: 23)
             }
         }
     }
 
     var body: some View {
-        if let drawn = Drawn(systemImage: systemImage) {
+        if let drawn = Drawn(systemImage: systemImage, isFoldable: isFoldable) {
             let outline = RoundedRectangle(cornerRadius: drawn == .phone ? 3.5 : 3, style: .continuous)
             // The bezel and the marks on the screen: near black around a lit screen, dim otherwise.
             let line = isActive ? AnyShapeStyle(Color.black.opacity(0.85)) : AnyShapeStyle(.theme.tertiaryText)
@@ -385,6 +388,11 @@ private struct DeviceGlyph: View {
                 .overlay(alignment: .top) {
                     if drawn == .phone {
                         Capsule().fill(line).frame(width: 4, height: 1.5).padding(.top, 2.5)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if drawn == .foldable {
+                        Circle().fill(line).frame(width: 2, height: 2).padding(3)
                     }
                 }
                 .overlay(alignment: .bottom) {
@@ -421,7 +429,8 @@ struct DeviceRow: View {
             DeviceTile(
                 systemImage: device.platform.symbolName,
                 isActive: device.isBooted,
-                status: status == .idle ? nil : status
+                status: status == .idle ? nil : status,
+                isFoldable: DeviceShapeCatalog.isFoldable(device)
             )
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
