@@ -18,6 +18,8 @@ struct SimulatorRecord: Hashable, Sendable {
     var productFamily: String?
     var modelIdentifier: String?
     var mainScreenScale: Double
+    /// This boot was started slim (recorded by Tether; CoreSimulator does not say).
+    var isSlim: Bool = false
 }
 
 /// Pure conversions between CoreSimulator's vocabulary and TetherCore's.
@@ -69,7 +71,8 @@ enum SimulatorMapping {
             modelIdentifier: record.modelIdentifier.flatMap { $0.isEmpty ? nil : $0 },
             state: state,
             backendID: backendID,
-            unavailabilityReason: state == .unavailable ? "The simulator is being created." : nil
+            unavailabilityReason: state == .unavailable ? "The simulator is being created." : nil,
+            isSlim: record.isSlim && (state == .booted || state == .booting)
         )
     }
 

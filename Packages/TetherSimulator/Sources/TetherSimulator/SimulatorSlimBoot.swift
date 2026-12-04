@@ -1,0 +1,175 @@
+import Foundation
+
+/// Starts a simulator without the background services an app under development does not use.
+///
+/// launchd_sim, the host process that runs a simulator's launchd, reads its job overrides from
+/// `/private/var/tmp/com.apple.CoreSimulator.SimDevice.<udid>/disabled.plist` once, when it
+/// starts, and applies them to every domain of the guest, `user/501` included (where the
+/// services below run; `simctl boot --disabledJob` only reaches the system domain). A slim boot
+/// adds `<label> = true` for every service below to that file, starts the boot, and puts the
+/// file's earlier bytes back as soon as CoreSimulator's boot call returns. The running
+/// launchd_sim keeps what it read, so this boot stays slim; the next boot, by Tether, Xcode or
+/// Simulator.app, reads the restored file and runs every service.
+///
+/// If the process dies between writing the file and restoring it, the backup in
+/// `pendingDirectory` lets the next Tether process restore it (`recoverInterruptedBoots`).
+///
+/// Measured with Xcode 27.2 and the iOS 26.3 runtime on an iPhone 17 simulator (2026-12-04):
+/// see `measuredRuntimes`. A runtime that was not measured boots full.
+public enum SimulatorSlimBoot {
+    /// iOS runtime versions (major.minor) on which a slim boot was measured to work, on an iPhone.
+    /// iPads, watches, TVs and Vision Pro were not measured and boot full.
+    static let measuredRuntimes: Set<String> = ["26.3"]
+
+    /// Whether a device on this platform and runtime may boot slim.
+    static func supports(platform: String?, runtimeVersion: String?) -> Bool {
+        guard platform == "iOS", let runtimeVersion else { return false }
+        let parts = runtimeVersion.split(separator: ".")
+        guard parts.count >= 2 else { return false }
+        return measuredRuntimes.contains("\(parts[0]).\(parts[1])")
+    }
+
+    // The service list comes from simslim (https://github.com/MobAI-App/simslim, profiles.go at
+    // 7c52e89), used under the MIT License:
+    //
+    //   Copyright (c) 2026 Interlap
+    //
+    //   Permission is hereby granted, free of charge, to any person obtaining a copy of this
+    //   software and associated documentation files (the "Software"), to deal in the Software
+    //   without restriction, including without limitation the rights to use, copy, modify, merge,
+    //   publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+    //   to whom the Software is furnished to do so, subject to the following conditions:
+    //
+    //   The above copyright notice and this permission notice shall be included in all copies or
+    //   substantial portions of the Software.
+    //
+    //   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+    //   INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+    //   PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+    //   FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+    //   OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    //   DEALINGS IN THE SOFTWARE.
+    //
+    // Left out of simslim's list so they keep working on a slim boot: push (apsd), StoreKit and
+    // the App Store (storekitd, itunesstored, appstored, the AMS daemons, passd, financed),
+    // universal links (swcd), the Photos, Contacts and Calendar pickers (assetsd, contactsd,
+    // calaccessd), and the Home Screen's wallpaper and widgets (PosterBoard, chronod,
+    // liveactivitiesd, navd).
+    /// The launchd labels a slim boot leaves off.
+    static let disabledServices: [String] = [
+        "com.apple.ClipServices.clipserviced", "com.apple.FamilyControlsAgent", "com.apple.GameController.gamecontrollerd",
+        "com.apple.MapKit.SnapshotService", "com.apple.Maps.geocorrectiond", "com.apple.Maps.mapspushd",
+        "com.apple.Maps.mapssyncd", "com.apple.RemoteManagementAgent", "com.apple.Safari.History",
+        "com.apple.Safari.SafeBrowsing.Service", "com.apple.Safari.passwordbreachd", "com.apple.SafariBookmarksSyncAgent",
+        "com.apple.ScreenTimeAgent", "com.apple.ScreenTimeSettingsAgent", "com.apple.SecureBackupDaemon",
+        "com.apple.StatusKitAgent", "com.apple.TrustedPeersHelper", "com.apple.UsageTrackingAgent",
+        "com.apple.WebBookmarks.webbookmarksd", "com.apple.accessibility.axassetsd", "com.apple.activityawardsd",
+        "com.apple.activitysharingd", "com.apple.akd", "com.apple.announced", "com.apple.ap.adprivacyd",
+        "com.apple.ap.promotedcontentd", "com.apple.appleaccountd", "com.apple.appleaccounttransparencyd",
+        "com.apple.appleidsetupd", "com.apple.appstorecomponentsd", "com.apple.askpermissiond", "com.apple.asktod",
+        "com.apple.assetsd.nebulad", "com.apple.assetsubscriptiond", "com.apple.assistant_cdmd", "com.apple.assistant_service",
+        "com.apple.avatarsd", "com.apple.bird", "com.apple.businessservicesd", "com.apple.carkitd", "com.apple.cdpd",
+        "com.apple.ckdiscretionaryd", "com.apple.cloudd", "com.apple.cloudphotod", "com.apple.cloudsettingssyncagent",
+        "com.apple.communicationtrustd", "com.apple.companiond", "com.apple.contacts.postersyncd", "com.apple.coreidvd",
+        "com.apple.corespeechd", "com.apple.corespotlightservice", "com.apple.countryd", "com.apple.dataaccess.dataaccessd",
+        "com.apple.deviceaccessd", "com.apple.devicecheckd", "com.apple.diagnosticextensionsd", "com.apple.email.maild",
+        "com.apple.exchangesyncd", "com.apple.facetimemessagestored", "com.apple.familycircled", "com.apple.familynotification",
+        "com.apple.feedbackd", "com.apple.findmy.findmylocated", "com.apple.finhealthd", "com.apple.fitcore",
+        "com.apple.fitcore.session", "com.apple.fitnesscoachingd", "com.apple.fitnessintelligenced", "com.apple.followupd",
+        "com.apple.gamesaved", "com.apple.generativeexperiencesd", "com.apple.geoanalyticsd", "com.apple.healthappd",
+        "com.apple.healthcontentd", "com.apple.healthd", "com.apple.healtheventsd", "com.apple.healthrecordsd",
+        "com.apple.homed", "com.apple.homeeventsd", "com.apple.icloudmailagent", "com.apple.icloudsubscriptionoptimizerd",
+        "com.apple.identityservicesd", "com.apple.ids_simd", "com.apple.imautomatichistorydeletionagent",
+        "com.apple.imcore.imtransferagent", "com.apple.imdpersistence.IMDPersistenceAgent", "com.apple.ind",
+        "com.apple.intelligencecontextd", "com.apple.intelligenceflowd", "com.apple.intelligenceplatformd",
+        "com.apple.intelligencetasksd", "com.apple.itunescloudd", "com.apple.jetpackassetd", "com.apple.knowledgeconstructiond",
+        "com.apple.linkd", "com.apple.managedassetsd", "com.apple.managedconfiguration.passcodenagd",
+        "com.apple.maps.destinationd", "com.apple.mediaanalysisd", "com.apple.mediaanalysisd.service",
+        "com.apple.medialibraryd", "com.apple.mediastream.mstreamd", "com.apple.merchantd", "com.apple.mlhostd",
+        "com.apple.mlruntimed", "com.apple.mobileassetd", "com.apple.modelcatalogd", "com.apple.modelmanagerd",
+        "com.apple.musicd", "com.apple.naturallanguaged", "com.apple.newsd", "com.apple.parsec-fbf", "com.apple.parsecd",
+        "com.apple.peopled", "com.apple.photoanalysisd", "com.apple.photosface", "com.apple.proactiveeventtrackerd",
+        "com.apple.protectedcloudstorage.protectedcloudkeysyncing", "com.apple.purplebuddy.budd", "com.apple.rapportd",
+        "com.apple.remindd", "com.apple.remotemanagementd", "com.apple.replicatord", "com.apple.rtcreportingd",
+        "com.apple.safarifetcherd", "com.apple.searchd", "com.apple.searchtoold", "com.apple.securityuploadd",
+        "com.apple.siri.acousticsignature", "com.apple.siri.context.service", "com.apple.siriactionsd",
+        "com.apple.siriinferenced", "com.apple.siriknowledged", "com.apple.sirittsd", "com.apple.sociallayerd",
+        "com.apple.sosd", "com.apple.speechmodeltrainingd", "com.apple.spotlightknowledged",
+        "com.apple.spotlightknowledged.updater", "com.apple.stickersd", "com.apple.storagedatad", "com.apple.suggestd",
+        "com.apple.syncdefaultsd", "com.apple.telephonyutilities.callservicesd", "com.apple.textunderstandingd",
+        "com.apple.tipsd", "com.apple.triald", "com.apple.tvremoted", "com.apple.videosubscriptionsd",
+        "com.apple.voicebankingd", "com.apple.voiced", "com.apple.wcd", "com.apple.weatherd", "com.apple.webkit.adattributiond",
+        "com.apple.webkit.webpushd", "com.apple.webprivacyd",
+    ]
+
+    /// A service whose override is read back after boot to confirm the boot really is slim.
+    static let canary = "com.apple.triald"
+
+    static func storeURL(udid: String, root: URL = URL(filePath: "/private/var/tmp", directoryHint: .isDirectory)) -> URL {
+        root.appending(path: "com.apple.CoreSimulator.SimDevice.\(udid)/disabled.plist")
+    }
+
+    /// Where the store's earlier bytes wait while a slim boot starts:
+    /// ~/Library/Application Support/dev.tether.simulator/slim-pending/<udid>.plist (an empty file
+    /// stands for "there was no store").
+    static var pendingDirectory: URL {
+        SimulatorBootState.defaultDirectory.deletingLastPathComponent().appending(path: "slim-pending", directoryHint: .isDirectory)
+    }
+
+    /// The store with every service in `disabledServices` set to disabled, other entries kept.
+    static func slimmed(_ original: Data?) throws -> Data {
+        var entries: [String: Any] = [:]
+        if let original, !original.isEmpty {
+            entries = (try PropertyListSerialization.propertyList(from: original, format: nil) as? [String: Any]) ?? [:]
+        }
+        for label in disabledServices { entries[label] = true }
+        return try PropertyListSerialization.data(fromPropertyList: entries, format: .xml, options: 0)
+    }
+
+    /// Writes the slim store for a shut-down device and remembers how to undo it.
+    static func prepare(udid: String, storeRoot: URL? = nil, pending: URL = pendingDirectory) throws {
+        let store = storeRoot.map { storeURL(udid: udid, root: $0) } ?? storeURL(udid: udid)
+        let original = FileManager.default.contents(atPath: store.path)
+        let backup = pending.appending(path: "\(udid).plist")
+        try FileManager.default.createDirectory(at: pending, withIntermediateDirectories: true)
+        // A backup left by an interrupted boot already holds the bytes from before it.
+        if !FileManager.default.fileExists(atPath: backup.path) {
+            try (original ?? Data()).write(to: backup, options: .atomic)
+        }
+        try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try slimmed(original).write(to: store, options: .atomic)
+    }
+
+    /// Puts the store back as it was before `prepare`; does nothing when no boot is pending.
+    static func restore(udid: String, storeRoot: URL? = nil, pending: URL = pendingDirectory) {
+        let store = storeRoot.map { storeURL(udid: udid, root: $0) } ?? storeURL(udid: udid)
+        let backup = pending.appending(path: "\(udid).plist")
+        guard let original = FileManager.default.contents(atPath: backup.path) else { return }
+        if original.isEmpty {
+            try? FileManager.default.removeItem(at: store)
+        } else {
+            do { try original.write(to: store, options: .atomic) } catch { return }  // keep the backup to retry
+        }
+        try? FileManager.default.removeItem(at: backup)
+    }
+
+    /// Restores the store of every device whose slim boot a dead process left half done. Call it
+    /// once when a process that boots simulators starts, before it boots any.
+    public static func recoverInterruptedBoots() {
+        recoverInterruptedBoots(pending: pendingDirectory)
+    }
+
+    static func recoverInterruptedBoots(pending: URL, storeRoot: URL? = nil) {
+        let files = (try? FileManager.default.contentsOfDirectory(at: pending, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "plist" {
+            restore(udid: file.deletingPathExtension().lastPathComponent, storeRoot: storeRoot, pending: pending)
+        }
+    }
+
+    /// Whether `launchctl print-disabled system` output shows the canary turned off.
+    static func isCanaryDisabled(printDisabledOutput output: String) -> Bool {
+        output.split(separator: "\n").contains { line in
+            line.contains("\"\(canary)\"") && (line.contains("=> disabled") || line.contains("=> true"))
+        }
+    }
+}

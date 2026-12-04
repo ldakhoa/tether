@@ -12,7 +12,7 @@ let usage = """
 
       list                                     every available simulator
       watch-devices [seconds]                  print the device list whenever it changes
-      boot <device>                            boot headless and wait until ready
+      boot <device> [--slim]                   boot headless and wait until ready
       shutdown <device>
       screenshot <device> <out.png>            from the live framebuffer
       tap <device> <x> <y>                     display points, origin top-left
@@ -150,10 +150,13 @@ func run(_ arguments: [String]) async throws {
         watcher.cancel()
 
     case "boot":
+        // A slim boot that a killed process left half done would make this boot slim too.
+        SimulatorSlimBoot.recoverInterruptedBoots()
         let device = try await resolve(try argument(1, arguments))
         let start = ContinuousClock.now
-        try await backend.boot(device.id)
-        print("booted \(device.name) in \(ContinuousClock.now - start)")
+        try await backend.boot(device.id, options: BootOptions(slim: arguments.contains("--slim")))
+        let booted = try await backend.devices().first { $0.id == device.id }
+        print("booted \(device.name) \(booted?.isSlim == true ? "slim" : "full") in \(ContinuousClock.now - start)")
 
     case "shutdown":
         let device = try await resolve(try argument(1, arguments))

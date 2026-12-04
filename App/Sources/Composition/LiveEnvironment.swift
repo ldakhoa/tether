@@ -79,7 +79,9 @@ func makeLiveEnvironment() -> AppEnvironment {
 }
 
 private func liveBackends() -> [any DeviceBackend] {
-    [SimulatorBackend(), PhysicalDeviceBackend(options: LiveServices.physicalOptions)]
+    // A slim boot that a crashed Tether left half done would make the next boot slim too.
+    SimulatorSlimBoot.recoverInterruptedBoots()
+    return [SimulatorBackend(), PhysicalDeviceBackend(options: LiveServices.physicalOptions)]
 }
 
 enum LiveServices {

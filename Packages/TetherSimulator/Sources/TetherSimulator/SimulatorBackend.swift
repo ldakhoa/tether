@@ -83,18 +83,46 @@ public final class SimulatorBackend: DeviceBackend {
     }
 
     public func boot(_ id: DeviceID) async throws {
+        try await boot(id, options: BootOptions())
+    }
+
+    /// Boots the simulator and waits until its UI can take input.
+    ///
+    /// With `options.slim`, on a runtime listed in `SimulatorSlimBoot.measuredRuntimes`, the boot
+    /// leaves the services in `SimulatorSlimBoot.disabledServices` off (see `SimulatorSlimBoot`
+    /// for how). The choice lasts for this boot only: the next boot, by Tether, Xcode or
+    /// Simulator.app, runs every service unless it asks for slim again. The boot is recorded as
+    /// slim only when the simulator's launchd confirms it, so every Tether process reports
+    /// `isSlim` until the device shuts down. A device that is already booted is left as it is.
+    public func boot(_ id: DeviceID, options: BootOptions) async throws {
         let (connection, device) = try await bridgeDevice(id)
         let info = device.info()
+        let slim = options.slim
+            && SimulatorSlimBoot.supports(
+                platform: SimulatorMapping.platform(
+                    runtimeIdentifier: info.runtimeIdentifier, platformIdentifier: info.runtimePlatformIdentifier,
+                    productFamily: info.productFamily)?.rawValue,
+                runtimeVersion: info.runtimeVersion ?? SimulatorMapping.osVersion(fromRuntimeIdentifier: info.runtimeIdentifier))
+        var startedSlim = false
         switch SimulatorMapping.state(raw: info.state) {
         case .booted, .booting:
             break
         case .shuttingDown:
             try await waitForState(of: device, timeout: .seconds(120)) { $0 == .shutdown }
-            try await startBoot(device)
+            startedSlim = try await startBoot(device, slim: slim)
         default:
-            try await startBoot(device)
+            startedSlim = try await startBoot(device, slim: slim)
         }
         try await waitForState(of: device, timeout: .seconds(300)) { $0 == .booted }
+        if startedSlim {
+            // launchd_sim writes the boot time as it starts, so it is there once booted.
+            let printed = try? await connection.simctl.run(["spawn", id.rawValue, "launchctl", "print-disabled", "system"], timeout: .seconds(30))
+            if let printed, printed.succeeded, SimulatorSlimBoot.isCanaryDisabled(printDisabledOutput: printed.standardOutput),
+                let bootTime = SimulatorBootState.bootTime(dataPath: device.info().dataPath)
+            {
+                SimulatorBootState.shared.update(udid: id.rawValue, bootTime: bootTime) { $0.slim = true }
+            }
+        }
         // CoreSimulator says "booted" before SpringBoard is up; bootstatus waits for that.
         try await connection.simctl.check(["bootstatus", id.rawValue], timeout: .seconds(300), operation: "waiting for \(info.name) to finish booting")
         try await waitForDisplay(of: device)
@@ -102,18 +130,6 @@ public final class SimulatorBackend: DeviceBackend {
         // logo is still up; SpringBoard answering accessibility means the UI can take input.
         try await waitForUserInterface(of: device)
         scheduleSnapshot(connection.deviceSet)
-    }
-
-    /// Boots normally whatever `options` says: a slim request is ignored, as the contract allows
-    /// for a backend that cannot honour it, and the device reports `isSlim == false`.
-    ///
-    /// Simulators cannot boot slim yet. `simctl boot --disabledJob=<label>` (CoreSimulator's only
-    /// way to leave launchd jobs off at boot) acts on launchd_sim's system domain, but on iOS 26
-    /// the background services a slim boot would leave off (Siri and Spotlight knowledge, News,
-    /// trial experiments, sync agents…) run in the guest's `user/501` domain, where the flag does
-    /// nothing. Measured on Xcode 27.2 with iOS 26.3: with the flag, they all still start.
-    public func boot(_ id: DeviceID, options: BootOptions) async throws {
-        try await boot(id)
     }
 
     public func shutdown(_ id: DeviceID) async throws {
@@ -291,13 +307,39 @@ public final class SimulatorBackend: DeviceBackend {
             deviceTypeName: info.deviceTypeName,
             productFamily: info.productFamily,
             modelIdentifier: info.modelIdentifier,
-            mainScreenScale: info.mainScreenScale
+            mainScreenScale: info.mainScreenScale,
+            isSlim: isSlim(info)
         )
+    }
+
+    /// Whether the device's current boot was a slim one, from the record `boot(_:options:)`
+    /// left; only booting and booted devices have a current boot.
+    static func isSlim(_ info: TSBDeviceInfo, store: SimulatorBootState = .shared) -> Bool {
+        let state = SimulatorMapping.state(raw: info.state)
+        guard state == .booted || state == .booting else { return false }
+        return store.record(udid: info.udid, bootTime: SimulatorBootState.bootTime(dataPath: info.dataPath))?.slim ?? false
     }
 
     // MARK: Boot helpers
 
-    private func startBoot(_ device: TSBDevice) async throws {
+    /// Starts the boot; with `slim`, through `SimulatorSlimBoot`'s launchd override store.
+    /// Returns whether this call started a slim boot.
+    private func startBoot(_ device: TSBDevice, slim: Bool) async throws -> Bool {
+        let udid = device.info().udid
+        // A slim boot that a dead process left half done would otherwise make this boot (and
+        // Xcode's next one) slim.
+        SimulatorSlimBoot.restore(udid: udid)
+        var slimmed = false
+        if slim {
+            do {
+                try SimulatorSlimBoot.prepare(udid: udid)
+                slimmed = true
+            } catch {
+                SimulatorSlimBoot.restore(udid: udid)  // boot full rather than fail
+            }
+        }
+        // launchd_sim has read the store by the time the boot call returns.
+        defer { if slimmed { SimulatorSlimBoot.restore(udid: udid) } }
         do {
             try await awaitBridge(timeout: .seconds(300), operation: "booting") { resume in
                 device.boot { error in resume(error.map { .failure($0) } ?? .success(())) }
@@ -308,7 +350,9 @@ public final class SimulatorBackend: DeviceBackend {
             if state != .booting && state != .booted {
                 throw DeviceError.from(error, operation: "booting")
             }
+            return false
         }
+        return slimmed
     }
 
     private func waitForState(of device: TSBDevice, timeout: Duration, until accept: (DeviceState) -> Bool) async throws {

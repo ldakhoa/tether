@@ -2,8 +2,8 @@ import Foundation
 import Synchronization
 import TetherCore
 
-/// Facts about one boot of a simulator that the simulator itself cannot be asked for: the
-/// location Tether last told it. They are kept in a small file per
+/// Facts about one boot of a simulator that the simulator itself cannot be asked for: whether
+/// it was booted slim, and the location Tether last told it. They are kept in a small file per
 /// device so a new process (the app after a restart, `tether-sim`, a second MCP server) sees what
 /// another one set, and are tied to the boot they belong to, so a reboot forgets them, as the
 /// simulator does.
@@ -13,6 +13,7 @@ import TetherCore
 final class SimulatorBootState: Sendable {
     struct Record: Codable, Equatable, Sendable {
         var bootTime: String
+        var slim: Bool = false
         var location: StoredLocation?
     }
 
