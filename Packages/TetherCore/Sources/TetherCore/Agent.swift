@@ -79,6 +79,20 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable, Codable {
     /// request is asked every time: never offer "always", never remember it, never answer it
     /// ahead of time.
     public var erasesData: Bool
+    /// The call is asked every time, whatever the person chose before (`Tool::asking`): an
+    /// action that erases data, and one the person may stop being asked about ("Run scripts in
+    /// web views", "Copy Mac files into apps"). The core decides this per call. Only a "Don't ask
+    /// again" for this agent and `actionKey` covers a request that does not erase data; the
+    /// session, an earlier Allow Once, `--allow all` and the switch for risky actions never do.
+    public var askedEveryTime: Bool
+    /// What an agent and action are remembered by: the tool's name, except that copying a file
+    /// from this Mac into an app (`write_app_file` with `source`) has a key of its own, so an
+    /// "always" for plain `write_app_file` does not cover it.
+    public var actionKey: String
+
+    /// Asked every time, and the person may choose to stop being asked: not an action that
+    /// erases data.
+    public var canStopAsking: Bool { askedEveryTime && !erasesData }
 
     public init(
         id: UUID = UUID(),
@@ -87,7 +101,9 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable, Codable {
         title: String,
         detail: String? = nil,
         deviceID: DeviceID? = nil,
-        erasesData: Bool = false
+        erasesData: Bool = false,
+        askedEveryTime: Bool? = nil,
+        actionKey: String? = nil
     ) {
         self.id = id
         self.client = client
@@ -96,6 +112,8 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable, Codable {
         self.detail = detail
         self.deviceID = deviceID
         self.erasesData = erasesData
+        self.askedEveryTime = askedEveryTime ?? erasesData
+        self.actionKey = actionKey ?? tool
     }
 }
 

@@ -744,6 +744,8 @@ pub struct FfiApprovalRequest {
     pub detail: Option<String>,
     pub device_id: Option<String>,
     pub erases_data: bool,
+    pub asked_every_time: bool,
+    pub action_key: String,
 }
 
 impl From<ApprovalRequest> for FfiApprovalRequest {
@@ -756,6 +758,8 @@ impl From<ApprovalRequest> for FfiApprovalRequest {
             detail: r.detail,
             device_id: r.device_id,
             erases_data: r.erases_data,
+            asked_every_time: r.asked_every_time,
+            action_key: r.action_key,
         }
     }
 }

@@ -63,6 +63,15 @@ pub struct ApprovalRequest {
     /// The call erases data ([`crate::tools::Tool::erases_data`]). Such an action is asked about
     /// every time: a provider must not remember or answer it ahead of time.
     pub erases_data: bool,
+    /// The call is asked about every time ([`crate::tools::Tool::asking`]): the data-erasing
+    /// calls, and the calls the person may stop being asked about (`evaluate_webview_js`,
+    /// `write_app_file` with `source`). A provider must not answer it from the session's
+    /// choices, an earlier Allow Once, or the questions being off; only a "Don't ask again" for
+    /// this agent and `action_key` covers one that is not `erases_data`.
+    pub asked_every_time: bool,
+    /// What an agent and action are remembered by: the tool's name, except that
+    /// `write_app_file` with `source` has a key of its own ([`crate::tools::Tool::action_key`]).
+    pub action_key: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -77,7 +86,8 @@ pub enum ApprovalDecision {
     /// earlier. Runs the call once; the activity list says why it ran.
     AllowedEarlier,
     /// The provider answered without asking, because the person turned off the questions for
-    /// risky actions. Runs the call once; the activity list says why it ran.
+    /// risky actions. Runs the call once; the activity list says why it ran. Never for a request
+    /// with `asked_every_time`.
     AllowedWithoutAsking,
 }
 

@@ -114,6 +114,9 @@ final class RecordingWindow: AgentWindowControl {
         #expect(request.detail?.contains("Trust") == true)
         // Asked every time, so no "always" is offered.
         #expect(request.erasesData)
+        #expect(request.askedEveryTime)
+        #expect(!request.canStopAsking)
+        #expect(request.actionKey == "unpair_device")
         #expect(await window.calls.map(\.0) == [.unpairDevice])
     }
 

@@ -289,6 +289,10 @@ struct WebInspectorTests {
         #expect(fixture.approvals.requests.count == 1)
         let request = try #require(fixture.approvals.requests.first)
         #expect(request.tool == "evaluate_webview_js")
+        // Asked every time, and the person may stop being asked about this agent.
+        #expect(request.askedEveryTime)
+        #expect(request.canStopAsking)
+        #expect(request.actionKey == "evaluate_webview_js")
         #expect((request.title + (request.detail ?? "")).contains("1 + 1"), "\(request)")
         #expect(!service.calls.contains { $0.name == "evaluate" }, "a denied script ran")
     }

@@ -678,6 +678,46 @@ async fn the_answer_can_be_remembered_for_the_session() {
 }
 
 #[tokio::test]
+async fn copying_a_mac_file_is_asked_every_time_but_text_can_be_remembered() {
+    let source = scratch_dir("language-source").join("seed.txt");
+    std::fs::write(&source, "seed").unwrap();
+    let source = source.to_string_lossy().into_owned();
+    // The first answer is for the session, and covers the text writes only.
+    let h = with_files(vec![
+        Some(ApprovalDecision::AllowForSession),
+        Some(ApprovalDecision::AllowForSession),
+        Some(ApprovalDecision::AllowAlways),
+        Some(ApprovalDecision::AllowOnce),
+    ]);
+    let write_text = |path: &str| json!({"bundle_id": APP, "path": path, "content": "x"});
+    let copy = |path: &str| json!({"bundle_id": APP, "path": path, "source": source});
+    h.text("write_app_file", write_text("tmp/a.txt")).await;
+    h.text("write_app_file", write_text("tmp/b.txt")).await;
+    {
+        let asked = h.approvals.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1, "text stays remembered for the session");
+        assert!(!asked[0].asked_every_time);
+        assert_eq!(asked[0].action_key, "write_app_file");
+    }
+    // The session's choice for text does not cover a Mac file, and a Mac file's own choice
+    // is not kept for the next one.
+    for path in ["tmp/c.txt", "tmp/d.txt", "tmp/e.txt"] {
+        h.text("write_app_file", copy(path)).await;
+    }
+    let asked = h.approvals.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 4);
+    for request in &asked[1..] {
+        assert!(request.asked_every_time);
+        assert!(!request.erases_data);
+        assert_eq!(request.tool, "write_app_file");
+        assert_eq!(request.action_key, "write_app_file:source");
+    }
+    // Text still runs without a question after the Mac file questions.
+    h.text("write_app_file", write_text("tmp/f.txt")).await;
+    assert_eq!(h.approvals.asked.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
 async fn a_replaced_file_is_kept_on_the_mac_and_the_result_says_where() {
     let h = with_files(vec![
         Some(ApprovalDecision::AllowOnce),

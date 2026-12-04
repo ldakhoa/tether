@@ -134,7 +134,7 @@ pub fn description(tool: Tool) -> &'static str {
             "Read one file from an installed app's data container on a simulator or an Android emulator. A text file comes back as text, cut at max_chars characters with a note saying how much there is. Any other file is saved on this Mac, in a folder Tether owns or at destination, and the result names the path and size; a small PNG or JPEG also comes back as an image. Give destination to save the whole file, text or not, instead of reading it. Give group to read from an app group's container. Use list_app_files to find the path. On an Android emulator the app must be debuggable."
         }
         Tool::WriteAppFile => {
-            "Write one file into an installed app's data container on a simulator or an Android emulator, after the user approves: content is text to write, source is a file on this Mac to copy in, and the folders above the path are created. Use it to put the app into a state a file produces (a saved document, a cached response, a database) or to replace a file the app reads. When the path already holds a file, the old file is copied to a folder on this Mac first and the result says where, so the replacement can be undone by writing that copy back with source. The path stays inside the container: .. and absolute paths are refused. A running app may not notice the change until it reads the file again; launch_app with terminate_running starts it fresh. On an Android emulator the app must be debuggable."
+            "Write one file into an installed app's data container on a simulator or an Android emulator, after the user approves: content is text to write, source is a file on this Mac to copy in, and the folders above the path are created. Copying a file with source asks the user each time unless they chose not to be asked again for this agent, so do not batch many copies expecting one approval; text with content asks as usual. Use it to put the app into a state a file produces (a saved document, a cached response, a database) or to replace a file the app reads. When the path already holds a file, the old file is copied to a folder on this Mac first and the result says where, so the replacement can be undone by writing that copy back with source. The path stays inside the container: .. and absolute paths are refused. A running app may not notice the change until it reads the file again; launch_app with terminate_running starts it fresh. On an Android emulator the app must be debuggable."
         }
         other => unreachable!("{other:?} is not an app file tool"),
     }
@@ -311,6 +311,19 @@ impl AppFilesCall {
                 ..
             } => format!("Write {path} ({}) in {bundle_id}", source.size_text()),
         }
+    }
+
+    /// Whether this is a write that copies a file from this Mac (`source`), not text (`content`):
+    /// the part of `write_app_file` that is asked every time unless the person stopped the
+    /// question (`Tool::asking`).
+    pub fn copies_mac_file(&self) -> bool {
+        matches!(
+            self,
+            Self::Write {
+                source: WriteSource::File(_),
+                ..
+            }
+        )
     }
 
     /// For the call that asks first: the question (title, detail) and what is being allowed.

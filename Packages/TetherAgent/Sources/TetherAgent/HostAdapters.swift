@@ -80,7 +80,7 @@ final class ApprovalAdapter: FfiApprovalHost {
             ApprovalRequest(
                 id: UUID(coreID: request.id), client: AgentClient(request.client), tool: request.tool,
                 title: request.title, detail: request.detail, deviceID: request.deviceId.map { DeviceID($0) },
-                erasesData: request.erasesData
+                erasesData: request.erasesData, askedEveryTime: request.askedEveryTime, actionKey: request.actionKey
             )
         )
         return switch decision {

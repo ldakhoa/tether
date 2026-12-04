@@ -327,6 +327,23 @@ struct LanguageFilesToolTests {
             "write_app_file", ["bundle_id": .string(Self.notes), "path": "Library/fixture.json", "source": .string(source.path(percentEncoded: false))])
         #expect(!result.isError, "\(result.text)")
         #expect(setup.text("Library/fixture.json") == "{\"a\": 1}")
+        // The core says it is asked every time, with a key of its own.
+        let request = try #require(setup.fixture.approvals.requests.first)
+        #expect(request.askedEveryTime)
+        #expect(request.canStopAsking)
+        #expect(request.actionKey == "write_app_file:source")
+    }
+
+    @Test func writingTextIsAskedAsBeforeUnderTheToolsOwnKey() async throws {
+        let setup = try setup()
+        defer { cleanup(setup) }
+        let client = try await setup.fixture.started()
+        defer { client.close() }
+        _ = try await client.call(
+            "write_app_file", ["bundle_id": .string(Self.notes), "path": "Documents/t.txt", "content": "text"])
+        let request = try #require(setup.fixture.approvals.requests.first)
+        #expect(!request.askedEveryTime)
+        #expect(request.actionKey == "write_app_file")
     }
 
     @Test func aRefusedWriteChangesNothing() async throws {

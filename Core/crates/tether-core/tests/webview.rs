@@ -234,8 +234,47 @@ async fn an_approved_script_returns_its_value() {
 }
 
 #[tokio::test]
+async fn a_script_is_asked_every_time_whatever_the_session_was_told() {
+    let s = setup_with(vec![
+        Some(ApprovalDecision::AllowForSession),
+        Some(ApprovalDecision::AllowAlways),
+        Some(ApprovalDecision::AllowOnce),
+    ]);
+    s.web.evaluation_for(
+        "document.title",
+        WebEvaluation {
+            page: fixture_page(),
+            js_type: "string".into(),
+            subtype: None,
+            value_json: Some("\"Web Fixture\"".into()),
+            description: None,
+            thrown: false,
+        },
+    );
+    for _ in 0..3 {
+        s.h.text(
+            "evaluate_webview_js",
+            json!({"expression": "document.title"}),
+        )
+        .await;
+    }
+    let asked = s.h.approvals.asked.lock().unwrap().clone();
+    assert_eq!(
+        asked.len(),
+        3,
+        "an answer for the session covers no later script"
+    );
+    for request in &asked {
+        assert!(request.asked_every_time);
+        assert!(!request.erases_data);
+        assert_eq!(request.action_key, "evaluate_webview_js");
+    }
+}
+
+#[tokio::test]
 async fn a_script_without_a_value_gives_its_description_and_one_that_threw_fails() {
-    let s = setup_with(vec![Some(ApprovalDecision::AllowForSession)]);
+    // A script is asked about every time, so each of the three calls is allowed once.
+    let s = setup_with(vec![Some(ApprovalDecision::AllowOnce); 3]);
     s.web.evaluation_for(
         "document.body",
         WebEvaluation {
@@ -282,8 +321,8 @@ async fn a_script_without_a_value_gives_its_description_and_one_that_threw_fails
             && message.ends_with("ReferenceError: Can't find variable: nope"),
         "{message}"
     );
-    // Allowed for the session: asked once.
-    assert_eq!(s.h.approvals.asked_titles().len(), 1);
+    // Asked every time: once for each of the three scripts.
+    assert_eq!(s.h.approvals.asked_titles().len(), 3);
 }
 
 #[tokio::test]
@@ -710,7 +749,7 @@ fn the_catalog_describes_the_tools() {
     assert!(
         Tool::EvaluateWebviewJs
             .description()
-            .contains("asked first")
+            .contains("asked each time unless they chose not to be asked again")
     );
     assert!(tether_core::tools::catalog::instructions().contains("inspect_webview_element"));
 }

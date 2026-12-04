@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Map, Value};
 
 use super::call::{BatchStep, ParsedCall, ToolCall, last_component};
+use super::catalog::Asking;
 use super::exec::Executor;
 use super::tether_app::TetherCall;
 use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput};
@@ -439,9 +440,12 @@ impl ToolSession {
         let Some(approval) = approval else {
             return Ok(());
         };
-        // An answer for the session covers every tool but the ones that erase data: allowing one
-        // deletion must not allow the next, which may name another simulator or app.
-        let remembered = !tool.erases_data();
+        // An answer for the session covers only a call that is remembered (`Tool::asking`):
+        // allowing one deletion must not allow the next, which may name another simulator or
+        // app, and allowing one script or Mac file copy must not allow the next.
+        let copies_mac_file = matches!(call, ToolCall::AppFiles(files) if files.copies_mac_file());
+        let asking = tool.asking(copies_mac_file);
+        let remembered = asking == Asking::Remembered;
         if remembered && locked(&self.approved).contains(&tool) {
             return Ok(());
         }
@@ -453,6 +457,8 @@ impl ToolSession {
             detail: Some(approval.detail),
             device_id: device.map(|d| d.id.clone()),
             erases_data: tool.erases_data(),
+            asked_every_time: !remembered,
+            action_key: tool.action_key(copies_mac_file).to_owned(),
         };
         let timeout = self.host.approval_timeout;
         // Dropping the provider's future withdraws the question, on timeout and on cancel alike.

@@ -432,6 +432,32 @@ impl Tool {
         )
     }
 
+    /// How an approval for this tool is remembered; see [`Asking`]. `copies_mac_file` is whether
+    /// this call is a `write_app_file` with `source`, which reads a file from this Mac: the core
+    /// decides it per call, because the same tool with `content` stays [`Asking::Remembered`].
+    /// The one place that says so, next to [`Tool::erases_data`].
+    pub fn asking(self, copies_mac_file: bool) -> Asking {
+        if self.erases_data() {
+            Asking::EveryTime
+        } else if self == Self::EvaluateWebviewJs || (self == Self::WriteAppFile && copies_mac_file)
+        {
+            Asking::EveryTimeUnlessStopped
+        } else {
+            Asking::Remembered
+        }
+    }
+
+    /// The key an agent and action are remembered by (`ApprovalRequest::action_key`): the tool's
+    /// name, except that copying a Mac file with `write_app_file` has a key of its own, so an
+    /// "always" for plain `write_app_file` never covers it.
+    pub fn action_key(self, copies_mac_file: bool) -> &'static str {
+        if self == Self::WriteAppFile && copies_mac_file {
+            COPY_MAC_FILE_KEY
+        } else {
+            self.name()
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::ListDevices => "List devices",
@@ -1582,6 +1608,24 @@ pub fn instructions_for(headless: bool) -> String {
     }
 }
 
+/// The key `write_app_file` with `source` is remembered by (`Tool::action_key`).
+pub const COPY_MAC_FILE_KEY: &str = "write_app_file:source";
+
+/// The three kinds of tool call that ask the person first (`Tool::asking`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Asking {
+    /// Allowed for the session or always, answered ahead of time when the person turned the
+    /// questions off, and covered by `--allow all`.
+    Remembered,
+    /// Asked every time, except for an agent and action the person ticked "Don't ask again" for,
+    /// or a tool `--allow` named. Not covered by the session, an earlier Allow Once, `--allow all`
+    /// or the questions being off.
+    EveryTimeUnlessStopped,
+    /// Asked every time, and nothing is remembered: the call erases data or cannot be undone
+    /// from this Mac (`Tool::erases_data`).
+    EveryTime,
+}
+
 /// The tools `--allow` lets run without asking, for one headless run.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AllowList {
@@ -1589,16 +1633,26 @@ pub struct AllowList {
     pub tools: Vec<Tool>,
     /// Named, but they erase data, so they still ask every time.
     pub still_ask: Vec<Tool>,
+    /// Named, and asked every time unless stopped ([`Asking::EveryTimeUnlessStopped`]): the name
+    /// allows them for the run. `write_app_file` named this way covers `source` too.
+    pub named_every_time: Vec<Tool>,
+    /// What `all` left out because it asks every time unless stopped: the tool, or for
+    /// `write_app_file` only the calls with `source`. Filled by `all` only.
+    pub left_out: Vec<Tool>,
 }
 
 impl AllowList {
-    /// The tool names, comma-separated, as the app takes them.
+    /// The action keys allowed for the run, comma-separated, as the app takes them: the tool
+    /// names, and for a named `write_app_file` the key of copying a Mac file as well.
     pub fn names(&self) -> String {
-        self.tools
-            .iter()
-            .map(|tool| tool.name())
-            .collect::<Vec<_>>()
-            .join(",")
+        let mut keys: Vec<&str> = Vec::new();
+        for tool in &self.tools {
+            keys.push(tool.name());
+            if self.named_every_time.contains(tool) && tool.action_key(true) != tool.name() {
+                keys.push(tool.action_key(true));
+            }
+        }
+        keys.join(",")
     }
 }
 
@@ -1611,8 +1665,10 @@ pub fn tools_that_ask() -> Vec<Tool> {
 }
 
 /// Reads `--allow`: `all`, or tool names separated by commas. `all` covers every tool that asks
-/// but the ones that erase data; a tool that erases data may be named, and still asks. A name
-/// that is not a tool that asks is refused with the valid names.
+/// but the ones that erase data and the calls that are asked every time unless stopped
+/// (`evaluate_webview_js`, `write_app_file` with `source`); naming one of those allows it for
+/// the run, since the person chose it by name. A tool that erases data may be named, and still
+/// asks. A name that is not a tool that asks is refused with the valid names.
 pub fn parse_allow(text: &str) -> Result<AllowList, String> {
     let words: Vec<&str> = text
         .split(',')
@@ -1624,10 +1680,14 @@ pub fn parse_allow(text: &str) -> Result<AllowList, String> {
     }
     let mut list = AllowList::default();
     if words == ["all"] {
-        list.tools = tools_that_ask()
-            .into_iter()
-            .filter(|tool| !tool.erases_data())
-            .collect();
+        for tool in tools_that_ask().into_iter().filter(|t| !t.erases_data()) {
+            if tool.asking(false) == Asking::Remembered {
+                list.tools.push(tool);
+            }
+            if tool.asking(true) == Asking::EveryTimeUnlessStopped {
+                list.left_out.push(tool);
+            }
+        }
         return Ok(list);
     }
     let valid = || {
@@ -1662,6 +1722,12 @@ pub fn parse_allow(text: &str) -> Result<AllowList, String> {
         };
         if !target.contains(&tool) {
             target.push(tool);
+        }
+        if !tool.erases_data()
+            && tool.asking(true) == Asking::EveryTimeUnlessStopped
+            && !list.named_every_time.contains(&tool)
+        {
+            list.named_every_time.push(tool);
         }
     }
     Ok(list)
@@ -1698,10 +1764,97 @@ mod tests {
             assert!(!list.tools.contains(&erasing));
         }
         assert!(list.still_ask.is_empty());
+        // The tools asked every time unless stopped are left out; `write_app_file` stays for its
+        // `content`, and only its `source` is left out.
+        assert!(!list.tools.contains(&Tool::EvaluateWebviewJs));
+        assert!(list.tools.contains(&Tool::WriteAppFile));
+        assert_eq!(list.left_out, [Tool::EvaluateWebviewJs, Tool::WriteAppFile]);
+        assert!(list.named_every_time.is_empty());
         assert_eq!(
             list.tools.len(),
-            tools_that_ask().iter().filter(|t| !t.erases_data()).count()
+            tools_that_ask()
+                .iter()
+                .filter(|t| t.asking(false) == Asking::Remembered)
+                .count()
         );
+        let names = list.names();
+        assert!(names.split(',').any(|name| name == "write_app_file"));
+        assert!(!names.contains("evaluate_webview_js"));
+        assert!(!names.contains(COPY_MAC_FILE_KEY));
+    }
+
+    #[test]
+    fn the_three_kinds_of_asking() {
+        // Remembered: allowed for the session or always.
+        assert_eq!(Tool::InstallApp.asking(false), Asking::Remembered);
+        assert_eq!(Tool::OpenUrl.asking(false), Asking::Remembered);
+        // Asked every time, with Don't ask again.
+        assert_eq!(
+            Tool::EvaluateWebviewJs.asking(false),
+            Asking::EveryTimeUnlessStopped
+        );
+        assert_eq!(
+            Tool::EvaluateWebviewJs.asking(true),
+            Asking::EveryTimeUnlessStopped
+        );
+        // `write_app_file` is in that group only with `source`.
+        assert_eq!(Tool::WriteAppFile.asking(false), Asking::Remembered);
+        assert_eq!(
+            Tool::WriteAppFile.asking(true),
+            Asking::EveryTimeUnlessStopped
+        );
+        // Asked every time, nothing remembered.
+        for tool in Tool::ALL.into_iter().filter(|t| t.erases_data()) {
+            assert_eq!(tool.asking(false), Asking::EveryTime, "{tool:?}");
+            assert_eq!(tool.asking(true), Asking::EveryTime, "{tool:?}");
+        }
+        // The group is these two and no others.
+        let stoppable: Vec<Tool> = Tool::ALL
+            .into_iter()
+            .filter(|t| t.asking(true) == Asking::EveryTimeUnlessStopped)
+            .collect();
+        assert_eq!(stoppable, [Tool::EvaluateWebviewJs, Tool::WriteAppFile]);
+    }
+
+    #[test]
+    fn the_key_of_copying_a_mac_file_differs_from_plain_write_app_file() {
+        assert_eq!(Tool::WriteAppFile.action_key(false), "write_app_file");
+        assert_eq!(Tool::WriteAppFile.action_key(true), COPY_MAC_FILE_KEY);
+        assert_ne!(
+            Tool::WriteAppFile.action_key(true),
+            Tool::WriteAppFile.action_key(false)
+        );
+        assert_eq!(
+            Tool::EvaluateWebviewJs.action_key(false),
+            "evaluate_webview_js"
+        );
+        for tool in Tool::ALL.into_iter().filter(|t| *t != Tool::WriteAppFile) {
+            assert_eq!(tool.action_key(true), tool.name(), "{tool:?}");
+        }
+    }
+
+    #[test]
+    fn naming_a_tool_asked_every_time_allows_it_for_the_run() {
+        let list = parse_allow("evaluate_webview_js,write_app_file,open_url").unwrap();
+        assert_eq!(
+            list.tools,
+            [Tool::EvaluateWebviewJs, Tool::WriteAppFile, Tool::OpenUrl]
+        );
+        assert_eq!(
+            list.named_every_time,
+            [Tool::EvaluateWebviewJs, Tool::WriteAppFile]
+        );
+        assert!(list.left_out.is_empty() && list.still_ask.is_empty());
+        // `write_app_file` named this way covers `source` too.
+        assert_eq!(
+            list.names(),
+            "evaluate_webview_js,write_app_file,write_app_file:source,open_url"
+        );
+        // Named next to an erasing tool, which is still dropped.
+        let mixed = parse_allow("evaluate_webview_js,uninstall_app").unwrap();
+        assert_eq!(mixed.tools, [Tool::EvaluateWebviewJs]);
+        assert_eq!(mixed.still_ask, [Tool::UninstallApp]);
+        assert_eq!(mixed.names(), "evaluate_webview_js");
     }
 
     #[test]
