@@ -174,12 +174,19 @@ fn app(p: &Parsed) -> Built {
     let verb = match positional(p, 0, "action: open or quit")? {
         "open" => AppVerb::Open {
             hidden: p.has("hidden"),
+            headless: p.has("headless"),
         },
         "quit" => AppVerb::Quit,
         other => return Err(format!("unknown action \"{other}\"; use open or quit")),
     };
     if p.has("hidden") && verb == AppVerb::Quit {
         return Err("--hidden only applies to open".into());
+    }
+    if p.has("headless") && verb == AppVerb::Quit {
+        return Err("--headless only applies to open".into());
+    }
+    if p.has("headless") && p.has("hidden") {
+        return Err("use --hidden or --headless, not both".into());
     }
     if p.has("no-launch") && matches!(verb, AppVerb::Open { .. }) {
         return Err("--no-launch cannot be used with open".into());
@@ -205,6 +212,7 @@ fn mcp(p: &Parsed) -> Built {
             McpVerb::Setup {
                 agent,
                 print: p.has("print"),
+                headless: p.has("headless"),
             }
         }
         other => {
@@ -224,7 +232,30 @@ fn mcp(p: &Parsed) -> Built {
     if p.has("print") && !matches!(verb, McpVerb::Setup { .. }) {
         return Err("--print only applies to setup".into());
     }
+    if p.has("headless") && !matches!(verb, McpVerb::Setup { .. }) {
+        return Err("--headless only applies to setup".into());
+    }
     Ok(Plan::of(Action::Mcp(verb)).without_launch())
+}
+
+fn headless(p: &Parsed) -> Built {
+    if let Some(word) = p.positionals.first() {
+        return Err(format!("unexpected argument \"{word}\""));
+    }
+    if p.has("no-launch") {
+        return Err("--no-launch makes no sense here: headless starts Tether itself".into());
+    }
+    if p.value("device").is_some() {
+        return Err("--device makes no sense here: headless serves every device".into());
+    }
+    if p.value("timeout").is_some() {
+        return Err("--timeout makes no sense here: headless runs until you quit it".into());
+    }
+    Ok(Plan::of(Action::Headless(crate::headless::Request {
+        allow: p.value("allow").map(str::to_owned),
+        notifications: !p.has("no-notifications"),
+    }))
+    .without_launch())
 }
 
 fn tools(_: &Parsed) -> Built {
@@ -1007,13 +1038,19 @@ pub static COMMANDS: &[Cmd] = &[
         name: "app",
         group: Group::Control,
         summary: "Open Tether in the background, or quit it.",
-        usage: "open [--hidden] | quit",
-        options: &[Opt::flag(
-            "hidden",
-            "Open without a window, as Tether starts for agents when its MCP server is on.",
-        )],
+        usage: "open [--hidden | --headless] | quit",
+        options: &[
+            Opt::flag(
+                "hidden",
+                "Open without a window, as Tether starts for agents when its MCP server is on.",
+            ),
+            Opt::flag(
+                "headless",
+                "Open headless in the background: no window, Dock icon or menu bar item, the MCP server on, events in ~/Library/Logs/Tether/Headless.log.",
+            ),
+        ],
         max_positionals: 1,
-        notes: "open waits until Tether is running. quit asks Tether to quit as Tether ▸ Quit Tether does, and waits until it has. Neither uses the MCP server.",
+        notes: "open waits until Tether is running. quit asks Tether to quit as Tether ▸ Quit Tether does, and waits until it has. Neither uses the MCP server. open --headless refuses (exit 6) while another Tether serves the socket; approvals and requests then come as Mac notifications.",
         example: "tether app open --hidden",
         build: app,
     },
@@ -1021,15 +1058,44 @@ pub static COMMANDS: &[Cmd] = &[
         name: "mcp",
         group: Group::Control,
         summary: "Show or switch Tether's MCP server, and connect agents to it.",
-        usage: "[status] | on | off | setup claude|codex [--print] | config",
-        options: &[Opt::flag(
-            "print",
-            "With setup: print the commands instead of running them.",
-        )],
+        usage: "[status] | on | off | setup claude|codex [--print] [--headless] | config",
+        options: &[
+            Opt::flag(
+                "print",
+                "With setup: print the commands instead of running them.",
+            ),
+            Opt::flag(
+                "headless",
+                "With setup: the agent starts Tether headless when it is not running.",
+            ),
+        ],
         max_positionals: 2,
         notes: "status says whether the server is on and where it listens, without starting Tether; it exits 0 when the server is on and 3 when it is not. on and off switch it as Settings ▸ MCP does, also while it is off; when Tether is not running, the choice applies when it opens. setup runs what Settings ▸ Agents runs for Claude Code or Codex, and config prints the JSON entry other MCP clients take.",
         example: "tether mcp\n  tether mcp on\n  tether mcp setup claude --print\n  tether mcp config",
         build: mcp,
+    },
+    Cmd {
+        name: "headless",
+        group: Group::Control,
+        summary: "Run Tether in this terminal, with no window, Dock icon or menu bar item.",
+        usage: "[--allow all|<tool,tool…>] [--no-notifications] [--json] [--verbose] [--socket <path>]",
+        options: &[
+            Opt::value(
+                "allow",
+                "all|tools",
+                "Let these tools run without asking, for this run only (all: every tool that asks). Tools that erase data still ask.",
+            ),
+            Opt::flag(
+                "no-notifications",
+                "Answer only here: post no Mac notifications for approvals and requests.",
+            ),
+        ],
+        max_positionals: 0,
+        notes: "Prints one line per event: devices as they come and go, each agent tool call, approvals, requests for you, start and stop (--json: one JSON object per line; --verbose adds the app's log). The MCP server is on for the whole run, whatever Settings ▸ MCP says, and that setting does not change. Type an answer when asked: y allows once, a allows that tool for the rest of the run, n denies (or declines a request), done says you finished on the device, status shows the server and devices, quit quits. With several open requests, add the number shown: y 2. Approvals and requests also come as Mac notifications; whichever you answer first wins. Control-C quits as Quit Tether does. It refuses (exit 6) while another Tether serves the socket: quit that one with `tether app quit`, or pass --socket to run beside it. Tether listens on a Unix socket, so there is no port. `tether app open --headless` runs it in the background instead, with its events in a log file.",
+        example: "tether headless
+  tether headless --allow install_app,open_url --json
+  tether headless --socket /tmp/tether-ci/mcp.sock",
+        build: headless,
     },
     Cmd {
         name: "tools",
@@ -1963,7 +2029,10 @@ mod tests {
     fn app_and_mcp_never_go_through_the_socket() {
         assert_eq!(
             built("app", &["open", "--hidden"]).unwrap().action,
-            Action::App(AppVerb::Open { hidden: true })
+            Action::App(AppVerb::Open {
+                hidden: true,
+                headless: false
+            })
         );
         assert_eq!(
             built("app", &["quit"]).unwrap().action,
@@ -2000,21 +2069,100 @@ mod tests {
                 .action,
             Action::Mcp(McpVerb::Setup {
                 agent: SetupAgent::Claude,
-                print: true
+                print: true,
+                headless: false
             })
         );
         assert_eq!(
             built("mcp", &["setup", "codex"]).unwrap().action,
             Action::Mcp(McpVerb::Setup {
                 agent: SetupAgent::Codex,
-                print: false
+                print: false,
+                headless: false
             })
         );
+        assert_eq!(
+            built("mcp", &["setup", "codex", "--headless", "--print"])
+                .unwrap()
+                .action,
+            Action::Mcp(McpVerb::Setup {
+                agent: SetupAgent::Codex,
+                print: true,
+                headless: true
+            })
+        );
+        assert!(built("mcp", &["on", "--headless"]).is_err());
+        assert_eq!(
+            built("app", &["open", "--headless"]).unwrap().action,
+            Action::App(AppVerb::Open {
+                hidden: false,
+                headless: true
+            })
+        );
+        assert!(built("app", &["quit", "--headless"]).is_err());
+        assert!(built("app", &["open", "--headless", "--hidden"]).is_err());
         assert!(built("mcp", &["setup"]).is_err());
         assert!(built("mcp", &["setup", "cursor"]).is_err());
         assert!(built("mcp", &["on", "--print"]).is_err());
         assert!(built("mcp", &["on", "now"]).is_err());
         assert!(built("mcp", &["toggle"]).is_err());
+    }
+
+    #[test]
+    fn headless_reads_its_options_and_refuses_the_ones_that_make_no_sense() {
+        assert_eq!(
+            built("headless", &[]).unwrap().action,
+            Action::Headless(crate::headless::Request {
+                allow: None,
+                notifications: true
+            })
+        );
+        let plan = built(
+            "headless",
+            &[
+                "--allow",
+                "open_url,install_app",
+                "--no-notifications",
+                "--json",
+                "--verbose",
+                "--socket",
+                "/tmp/x.sock",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            plan.action,
+            Action::Headless(crate::headless::Request {
+                allow: Some("open_url,install_app".into()),
+                notifications: false
+            })
+        );
+        assert!(plan.never_launches);
+        assert_eq!(
+            built("headless", &["--allow=all"]).unwrap().action,
+            Action::Headless(crate::headless::Request {
+                allow: Some("all".into()),
+                notifications: true
+            })
+        );
+        assert!(
+            built("headless", &["--allow"])
+                .unwrap_err()
+                .contains("needs a value")
+        );
+        assert!(
+            built("headless", &["--port", "8080"])
+                .unwrap_err()
+                .contains("unknown option --port")
+        );
+        assert!(
+            built("headless", &["--no-launch"])
+                .unwrap_err()
+                .contains("starts Tether itself")
+        );
+        assert!(built("headless", &["-d", "iPhone"]).is_err());
+        assert!(built("headless", &["--timeout", "5"]).is_err());
+        assert!(built("headless", &["now"]).is_err());
     }
 
     #[test]

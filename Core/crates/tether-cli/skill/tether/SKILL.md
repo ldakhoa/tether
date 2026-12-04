@@ -42,8 +42,7 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 - A `screenshot` has one pixel per point by default (`resolution="points"`), so a position
   you read from the image can go straight into `tap`. `resolution="native"` is for detail;
   divide by the scale the result reports. Use `format="jpeg"` when size matters.
-- `save_screenshot` writes a full-resolution file to disk for the person to keep. It is not
-  how you look at the screen.
+- `save_screenshot` writes a full-resolution file to disk for the person to keep, not for you to look at.
 - `get_foreground_app` says which app is in front, which settles "did that open Safari?".
 - Tether's window is the person's: use `select_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` and `remove_device_from_list` only when they ask.
 
@@ -153,8 +152,8 @@ timeout is information, so read the screen and the logs before retrying.
 ## 8. When a tool needs the person's approval
 
 `install_app`, `uninstall_app`, `delete_simulator`, `open_url`, `download_app_data`,
-`write_app_file`, `build_and_run`, `lookin_modify_view` and `network_start` make Tether ask the person in its window, and wait for
-their answer. That wait is normal; a prompt can take a while.
+`write_app_file`, `build_and_run`, `lookin_modify_view` and `network_start` make Tether ask the person (in its window, or
+in a terminal or a notification when headless) and wait for their answer. That wait is normal.
 
 If the result starts with "The user declined to ", the person said no. **Stop.** Do not retry,
 do not reword the request, and do not do the same thing another way (another tool, a shell
@@ -235,15 +234,16 @@ without its own command: `tether call <tool> key=value …` (or `--args '<json>'
 lists what this Tether offers and `tether <command> --help` shows an example. Results go to
 stdout; images are saved to files and the path is printed.
 
-Exit status: 0 success; 1 the tool failed or timed out; 2 bad usage; 3 Tether is not running
-or its server is off; 4 the person declined an approval (stop, as in section 8); 5 this Tether
-lacks the tool. In a script, treat 4 as final, not as something to retry. Commands start
-Tether when needed (not `tether status`, `tether mcp`, `tether logs` or with `--no-launch`); `--device` picks a booted device. `tether app open|quit` and `tether mcp on|off|setup` act on Tether itself: only when asked.
+Exit status: 0 success; 1 the tool failed or timed out; 2 bad usage; 3 Tether is not running or its server is off;
+4 the person declined an approval (stop, as in section 8); 5 this Tether lacks the tool; 6 another Tether already runs.
+In a script, treat 4 as final, not as something to retry. Commands start Tether when needed (not `tether status`, `tether mcp`, `tether logs` or with `--no-launch`); `--device` picks a booted device. `tether app open|quit`, `tether headless` and `tether mcp on|off|setup` act on Tether itself: only when asked.
+
+`tether headless` runs Tether in a terminal with no window, printing one line per event; approvals and requests are answered there or from Mac notifications.
+When Tether is headless its server's instructions say so: nobody watches a mirror, so show the person screenshots of the steps that matter.
 
 ## Habits that save time
 
 - `describe_ui` before `screenshot`; label before coordinates; `wait_for` before sleeping.
-- Re-read the screen after every action that matters.
-- One short plan, then act; do not narrate every tap.
+- Re-read the screen after every action that matters. One short plan, then act; do not narrate every tap.
 - Filter logs; read the crash report before editing code.
 - Hand off to the person for anything personal, and stop when they say no.

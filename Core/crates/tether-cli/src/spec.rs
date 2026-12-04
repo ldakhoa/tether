@@ -56,6 +56,11 @@ pub const COMMON: &[Opt] = &[
         "Never start Tether (same as TETHER_MCP_NO_LAUNCH=1).",
     ),
     Opt::value(
+        "socket",
+        "path",
+        "Use this socket instead of Tether's own (or TETHER_MCP_SOCKET), e.g. for a second, headless copy.",
+    ),
+    Opt::value(
         "timeout",
         "seconds",
         "Give up waiting for Tether's answer after this long. Default 300.",
@@ -109,6 +114,8 @@ pub enum Action {
     App(crate::app::AppVerb),
     /// `tether mcp`: the server switch and agent setup, without the socket.
     Mcp(crate::app::McpVerb),
+    /// `tether headless`: becomes Tether, headless, in this terminal.
+    Headless(crate::headless::Request),
     Tools,
     /// Any tool, by name: `key=value` pairs are typed by the tool's own schema.
     Call {

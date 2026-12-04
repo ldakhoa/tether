@@ -167,4 +167,33 @@ page's URL or title; leave it out when the simulator has one web view.
 | `tether record start`, `tether record stop` | `start_recording`, `stop_recording` |
 | `tether schemes <project>`, `tether build-run <project>` | `list_schemes`, `build_and_run` |
 | `tether call <tool> key=value …` | any tool, including the network, view inspection and settings tools |
-| `tether app open [--hidden]`, `tether app quit`, `tether mcp [status]`, `tether mcp on\|off`, `tether mcp setup claude\|codex [--print]`, `tether mcp config` | no tool: they act on Tether itself, without its MCP server |
+| `tether app open [--hidden \| --headless]`, `tether app quit`, `tether headless`, `tether mcp [status]`, `tether mcp on\|off`, `tether mcp setup claude\|codex [--print] [--headless]`, `tether mcp config` | no tool: they act on Tether itself, without its MCP server |
+
+## Running Tether headless
+
+`tether headless` runs Tether in the terminal that started it, with no window, Dock icon or menu
+bar item, and its MCP server on for the run (the saved switch does not change). It prints one
+line per event: start and stop, devices coming and going, tool calls, approvals, requests for the
+person and their answers. Control-C quits it as Quit does. If another Tether is running it
+refuses with exit status 6 and leaves that copy alone; `tether app quit` stops the other copy,
+and `--socket <path>` runs a second one beside it.
+
+The person answers in the terminal: **y** allows once, **a** allows the tool for the rest of the
+run, **n** denies an approval or declines a request, **done** says a request for the person is
+finished, **status** shows the server and the devices, **quit** quits. Open requests are numbered;
+with several open, add the number (`y 2`). Approvals and requests also come as Mac notifications
+with buttons; whichever answer comes first wins and the other goes away.
+
+Options: `--allow all` or `--allow open_url,install_app` runs those tools without asking for this
+run (an action that erases data still asks; an unknown name is refused with the valid ones
+listed); `--json` prints one JSON object per line; `--verbose` adds the app's log;
+`--no-notifications` answers only in the terminal; `--socket <path>` sets where the MCP server
+listens. It is a Unix socket, not a port: only processes on this Mac that can open the file
+reach it, and the file's permissions guard it.
+
+`tether app open --headless` starts it in the background, writing its events to
+~/Library/Logs/Tether/Headless.log; answers then come only from notifications, and
+`tether app quit` stops it. `tether mcp setup claude --headless` (or codex) makes the agent's
+helper start Tether headless instead of hidden. While Tether is headless the server's
+instructions say so, and the window tools are not offered: show the person screenshots of the
+steps that matter.

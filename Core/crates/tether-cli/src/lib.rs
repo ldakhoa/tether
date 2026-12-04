@@ -8,6 +8,7 @@
 pub mod app;
 pub mod client;
 pub mod commands;
+pub mod headless;
 pub mod help;
 pub mod render;
 pub mod session;
@@ -120,6 +121,10 @@ fn globals(parsed: &Parsed) -> Result<Globals, String> {
         device: parsed.value("device").map(str::to_owned),
         json: parsed.has("json"),
         options: Options {
+            socket: parsed
+                .value("socket")
+                .filter(|path| !path.is_empty())
+                .map(std::path::PathBuf::from),
             no_launch: parsed.has("no-launch"),
             timeout: Duration::from_secs_f64(seconds.min(1.0e7)),
             verbose: parsed.has("verbose"),
@@ -192,6 +197,13 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
     if let Action::App(verb) = plan.action {
         return app::app(verb, &mut app::Machine::live(&globals.options)).print();
     }
+    if let Action::Headless(request) = &plan.action {
+        let output = headless::Output {
+            json: globals.json,
+            verbose: globals.options.verbose,
+        };
+        return headless::run(request, output, &app::Machine::live(&globals.options));
+    }
     if let Action::Mcp(verb) = plan.action {
         return app::mcp(
             verb,
@@ -219,7 +231,11 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
         }
         Action::Call { tool, args, pairs } => (tool, args, pairs),
         Action::Tool { tool, args } => (tool.to_owned(), args, Vec::new()),
-        Action::Status | Action::Skill(_) | Action::App(_) | Action::Mcp(_) => {
+        Action::Status
+        | Action::Skill(_)
+        | Action::App(_)
+        | Action::Mcp(_)
+        | Action::Headless(_) => {
             unreachable!("handled above")
         }
     };

@@ -19,6 +19,8 @@ pub mod exit {
     pub const DECLINED: i32 = 4;
     /// The running Tether does not have the tool.
     pub const MISSING_TOOL: i32 = 5;
+    /// `tether headless`: another Tether already serves the socket.
+    pub const ALREADY_RUNNING: i32 = 6;
 }
 
 /// An error that ends the command: what to say on stderr, and the exit code.
@@ -60,6 +62,8 @@ pub struct Session {
 }
 
 pub struct Options {
+    /// `--socket`: the socket to use instead of `TETHER_MCP_SOCKET` or Tether's own.
+    pub socket: Option<std::path::PathBuf>,
     pub no_launch: bool,
     pub timeout: Duration,
     pub verbose: bool,
@@ -69,6 +73,12 @@ pub struct Options {
 /// line on stderr when it starts the app.
 pub fn context(options: &Options) -> Context {
     let mut context = Context::live();
+    if let Some(socket) = &options.socket {
+        context.socket_path = socket.clone();
+        // The state file sits next to the socket, so read the one beside this socket.
+        let state_socket = socket.clone();
+        context.host_state = Box::new(move || tether_core::statefile::host_state(&state_socket));
+    }
     if options.no_launch {
         context.launch_disabled = true;
     }

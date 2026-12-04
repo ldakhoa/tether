@@ -28,7 +28,8 @@ Exit codes:
   2  bad usage: an unknown command or option, a missing or wrong argument
   3  Tether is not running, not reachable, or its MCP server is off
   4  you declined an approval in Tether
-  5  the running Tether does not have the tool the command needs";
+  5  the running Tether does not have the tool the command needs
+  6  tether headless: another Tether already serves the socket";
 
 pub fn overview(commands: &[Cmd]) -> String {
     let mut text = String::new();
@@ -51,7 +52,7 @@ pub fn overview(commands: &[Cmd]) -> String {
     text.push('\n');
     text.push_str(EXIT_CODES);
     text.push_str("\n\nEnvironment:\n");
-    text.push_str("  TETHER_MCP_SOCKET     The socket to connect to. Default: Tether's own, in\n                        ~/Library/Application Support/Tether.\n");
+    text.push_str("  TETHER_MCP_SOCKET     The socket to connect to (--socket replaces it). Default:\n                        Tether's own, in ~/Library/Application Support/Tether.\n");
     text.push_str(
         "  TETHER_MCP_NO_LAUNCH  Set to 1 to never start Tether (same as --no-launch).\n",
     );
@@ -78,6 +79,9 @@ pub fn command(command: &Cmd) -> String {
         (command.group != Group::Agents || option.long == "help")
             // `app` and `mcp` act on Tether itself, not on a device.
             && !(matches!(command.name, "app" | "mcp") && option.long == "device")
+            // headless serves every device, starts Tether itself and runs until it quits.
+            && !(command.name == "headless"
+                && matches!(option.long, "device" | "no-launch" | "timeout"))
     });
     for option in common {
         let mut shortened = *option;

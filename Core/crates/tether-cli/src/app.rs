@@ -18,7 +18,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tether_core::statefile::{ServerState, ServerSwitch, read_state};
-use tether_mcp::{BUNDLE_IDENTIFIER, LAUNCHED_BY_AGENT_ARGUMENT, OPEN_COMMAND_KEY};
+use tether_mcp::{
+    BUNDLE_IDENTIFIER, DETACHED_ARGUMENT, HEADLESS_ARGUMENT, HEADLESS_LOG_PATH,
+    LAUNCHED_BY_AGENT_ARGUMENT, OPEN_COMMAND_KEY, SOCKET_ENVIRONMENT_KEY,
+};
 
 use crate::session::{self, Options, exit};
 
@@ -32,7 +35,11 @@ pub const HELPER_NAME: &str = "tether-mcp";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppVerb {
-    Open { hidden: bool },
+    /// `headless`: no window, Dock icon or menu bar item, and no terminal; events go to the log.
+    Open {
+        hidden: bool,
+        headless: bool,
+    },
     Quit,
 }
 
@@ -64,7 +71,12 @@ pub enum McpVerb {
     Status,
     On,
     Off,
-    Setup { agent: SetupAgent, print: bool },
+    /// `headless`: the helper starts Tether headless when it is not running.
+    Setup {
+        agent: SetupAgent,
+        print: bool,
+        headless: bool,
+    },
     Config,
 }
 
@@ -127,6 +139,8 @@ pub struct Machine {
     pub post_quit: Box<dyn Fn(i32) -> Result<(), String>>,
     /// `/usr/bin/open`, or `TETHER_MCP_OPEN_COMMAND`.
     pub open_command: String,
+    /// The home folder, for the headless log's path.
+    pub home: PathBuf,
     /// How long to wait for Tether to start, quit, or switch its server.
     pub wait: Duration,
     pub poll: Duration,
@@ -149,6 +163,7 @@ impl Machine {
                 .ok()
                 .filter(|c| !c.is_empty())
                 .unwrap_or_else(|| "/usr/bin/open".into()),
+            home: std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from),
             wait: options.timeout.min(Duration::from_secs(30)),
             poll: Duration::from_millis(100),
         }
@@ -244,6 +259,38 @@ pub fn open_arguments(executable: &Path, hidden: bool) -> Vec<String> {
     arguments
 }
 
+/// Arguments for `open` that start Tether headless with no terminal: a new copy (the state file
+/// said none serves this socket), listening on `socket`.
+pub fn headless_open_arguments(executable: &Path, socket: &Path) -> Vec<String> {
+    let mut arguments: Vec<String> = vec!["-g".into(), "-j".into(), "-n".into()];
+    arguments.extend([
+        "--env".into(),
+        format!("{SOCKET_ENVIRONMENT_KEY}={}", socket.display()),
+    ]);
+    match app_bundle(executable) {
+        Some(bundle) => arguments.push(bundle.to_string_lossy().trim_end_matches('/').to_owned()),
+        None => arguments.extend(["-b".into(), BUNDLE_IDENTIFIER.into()]),
+    }
+    arguments.extend([
+        "--args".into(),
+        HEADLESS_ARGUMENT.into(),
+        DETACHED_ARGUMENT.into(),
+    ]);
+    arguments
+}
+
+/// Where a headless Tether without a terminal writes its events.
+pub fn headless_log(home: &Path) -> PathBuf {
+    home.join(HEADLESS_LOG_PATH)
+}
+
+/// The one sentence a headless start says when another Tether serves the socket.
+pub fn already_running(pid: i32) -> String {
+    format!(
+        "Tether is already running (pid {pid}); quit it with `tether app quit` first, or pass --socket to run another copy beside it."
+    )
+}
+
 fn server_line(state: &ServerState) -> String {
     match state.server {
         ServerSwitch::On => "Its MCP server is on.".into(),
@@ -253,7 +300,8 @@ fn server_line(state: &ServerState) -> String {
 
 pub fn app(verb: AppVerb, machine: &mut Machine) -> Outcome {
     match verb {
-        AppVerb::Open { hidden } => open(hidden, machine),
+        AppVerb::Open { headless: true, .. } => open_headless(machine),
+        AppVerb::Open { hidden, .. } => open(hidden, machine),
         AppVerb::Quit => quit(machine),
     }
 }
@@ -309,6 +357,49 @@ fn open(hidden: bool, machine: &mut Machine) -> Outcome {
     }
 }
 
+/// Starts Tether headless in the background. Like `tether headless`, it refuses when another
+/// Tether serves the socket, and never contacts that copy.
+fn open_headless(machine: &mut Machine) -> Outcome {
+    if let Some(state) = (machine.state)() {
+        return Outcome::failed(exit::ALREADY_RUNNING, already_running(state.pid));
+    }
+    let arguments = headless_open_arguments(&machine.executable, &machine.socket);
+    let program = machine.open_command.clone();
+    match (machine.run)(&program, &arguments) {
+        Ok(ran) if ran.success => {}
+        Ok(ran) => {
+            return Outcome::failed(
+                exit::FAILED,
+                format!("could not open Tether: {}", ran.stderr.trim()),
+            );
+        }
+        Err(message) => return Outcome::failed(exit::FAILED, message),
+    }
+    let mut started = None;
+    machine.wait_until(|m| {
+        started = (m.state)();
+        started.is_some()
+    });
+    let log = headless_log(&machine.home);
+    match started {
+        Some(state) => Outcome::ok([
+            format!("Opened Tether headless (pid {}).", state.pid),
+            format!(
+                "Its events go to {}; approvals and requests come as Mac notifications. `tether app quit` stops it.",
+                log.display()
+            ),
+        ]),
+        None => Outcome::failed(
+            exit::UNREACHABLE,
+            format!(
+                "Tether did not start within {} seconds; {} may say why.",
+                machine.wait.as_secs(),
+                log.display()
+            ),
+        ),
+    }
+}
+
 fn quit(machine: &mut Machine) -> Outcome {
     let Some(state) = (machine.state)() else {
         return Outcome::ok(["Tether is not running.".to_owned()]);
@@ -359,7 +450,11 @@ pub fn mcp(verb: McpVerb, json_output: bool, machine: &mut Machine) -> Outcome {
         McpVerb::Status => status(json_output, machine),
         McpVerb::On => switch(true, machine),
         McpVerb::Off => switch(false, machine),
-        McpVerb::Setup { agent, print } => setup(agent, print, machine),
+        McpVerb::Setup {
+            agent,
+            print,
+            headless,
+        } => setup(agent, print, headless, machine),
         McpVerb::Config => config(machine),
     }
 }
@@ -467,9 +562,16 @@ fn switch(on: bool, machine: &mut Machine) -> Outcome {
 }
 
 /// The commands Settings ▸ Agents runs to connect `agent`: the program, its arguments, and
-/// whether a failure is fine.
-pub fn setup_commands(agent: SetupAgent, helper: &Path) -> Vec<(&'static str, Vec<String>, bool)> {
-    let path = helper.to_string_lossy().into_owned();
+/// whether a failure is fine. `headless` registers the helper with `--headless`.
+pub fn setup_commands(
+    agent: SetupAgent,
+    helper: &Path,
+    headless: bool,
+) -> Vec<(&'static str, Vec<String>, bool)> {
+    let mut path = vec![helper.to_string_lossy().into_owned()];
+    if headless {
+        path.push(HEADLESS_ARGUMENT.to_owned());
+    }
     let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
     match agent {
         SetupAgent::Claude => vec![
@@ -484,7 +586,7 @@ pub fn setup_commands(agent: SetupAgent, helper: &Path) -> Vec<(&'static str, Ve
                 "claude",
                 [
                     words(&["mcp", "add", "--scope", "user", SERVER_NAME, "--"]),
-                    vec![path],
+                    path,
                 ]
                 .concat(),
                 false,
@@ -493,7 +595,7 @@ pub fn setup_commands(agent: SetupAgent, helper: &Path) -> Vec<(&'static str, Ve
         // Replaces an existing entry of the same name.
         SetupAgent::Codex => vec![(
             "codex",
-            [words(&["mcp", "add", SERVER_NAME, "--"]), vec![path]].concat(),
+            [words(&["mcp", "add", SERVER_NAME, "--"]), path].concat(),
             false,
         )],
     }
@@ -519,13 +621,16 @@ fn shell_word(word: &str) -> String {
     quoted
 }
 
-fn setup(agent: SetupAgent, print: bool, machine: &mut Machine) -> Outcome {
+/// What `--headless` setup adds to its output.
+pub const HEADLESS_SETUP_NOTE: &str = "Tether starts headless for this agent when it is not running; with no terminal, approvals and requests come only as Mac notifications.";
+
+fn setup(agent: SetupAgent, print: bool, headless: bool, machine: &mut Machine) -> Outcome {
     let Some(helper) = helper_path(&machine.executable) else {
         return no_helper();
     };
-    let commands = setup_commands(agent, &helper);
+    let commands = setup_commands(agent, &helper, headless);
     if print {
-        return Outcome::ok(commands.iter().map(|(program, arguments, ignores)| {
+        let mut outcome = Outcome::ok(commands.iter().map(|(program, arguments, ignores)| {
             let mut line = std::iter::once(*program)
                 .chain(arguments.iter().map(String::as_str))
                 .map(shell_word)
@@ -536,6 +641,11 @@ fn setup(agent: SetupAgent, print: bool, machine: &mut Machine) -> Outcome {
             }
             line
         }));
+        // stdout stays a list of commands to run.
+        if headless {
+            outcome.stderr.push(HEADLESS_SETUP_NOTE.to_owned());
+        }
+        return outcome;
     }
     for (program, arguments, ignores) in &commands {
         match (machine.run)(program, arguments) {
@@ -569,14 +679,19 @@ fn setup(agent: SetupAgent, print: bool, machine: &mut Machine) -> Outcome {
             }
         }
     }
-    Outcome::ok([
+    let mut lines = vec![
         format!(
             "Connected {} to Tether. New {} sessions have Tether's tools.",
             agent.display_name(),
             agent.display_name()
         ),
         format!("Server: {} → {}", SERVER_NAME, helper.display()),
-    ])
+    ];
+    if headless {
+        lines[1].push_str(&format!(" {HEADLESS_ARGUMENT}"));
+        lines.push(HEADLESS_SETUP_NOTE.to_owned());
+    }
+    Outcome::ok(lines)
 }
 
 /// The entry other MCP clients take, as Settings ▸ Agents ▸ Other clients shows it.
@@ -707,6 +822,7 @@ mod tests {
                     Ok(())
                 }),
                 open_command: "/test/open".into(),
+                home: PathBuf::from("/test/home"),
                 wait: Duration::from_millis(200),
                 poll: Duration::from_millis(1),
             },
@@ -806,7 +922,13 @@ mod tests {
             vec![None, None, Some(state(42, ServerSwitch::On))],
             ok,
         );
-        let outcome = app(AppVerb::Open { hidden: true }, &mut f.machine);
+        let outcome = app(
+            AppVerb::Open {
+                hidden: true,
+                headless: false,
+            },
+            &mut f.machine,
+        );
         assert_eq!(outcome.code, exit::OK);
         assert_eq!(
             outcome.stdout,
@@ -822,13 +944,25 @@ mod tests {
     fn open_of_a_running_tether_reopens_it_unless_hidden() {
         let running = Some(state(7, ServerSwitch::Off));
         let mut f = fake(Path::new("/nowhere/tether"), vec![running.clone()], ok);
-        let outcome = app(AppVerb::Open { hidden: true }, &mut f.machine);
+        let outcome = app(
+            AppVerb::Open {
+                hidden: true,
+                headless: false,
+            },
+            &mut f.machine,
+        );
         assert_eq!(outcome.code, exit::OK);
         assert!(outcome.stdout[0].starts_with("Tether is already running (pid 7)."));
         assert!(f.calls.borrow().is_empty());
 
         let mut f = fake(Path::new("/nowhere/tether"), vec![running], ok);
-        let outcome = app(AppVerb::Open { hidden: false }, &mut f.machine);
+        let outcome = app(
+            AppVerb::Open {
+                hidden: false,
+                headless: false,
+            },
+            &mut f.machine,
+        );
         assert_eq!(outcome.code, exit::OK);
         assert_eq!(
             outcome.stdout,
@@ -841,7 +975,14 @@ mod tests {
     fn open_that_never_starts_is_unreachable_and_a_failed_open_fails() {
         let mut f = fake(Path::new("/nowhere/tether"), vec![None], ok);
         assert_eq!(
-            app(AppVerb::Open { hidden: false }, &mut f.machine).code,
+            app(
+                AppVerb::Open {
+                    hidden: false,
+                    headless: false,
+                },
+                &mut f.machine
+            )
+            .code,
             exit::UNREACHABLE
         );
         let mut f = fake(Path::new("/nowhere/tether"), vec![None], |_, _| {
@@ -851,7 +992,13 @@ mod tests {
                 ..Ran::default()
             })
         });
-        let outcome = app(AppVerb::Open { hidden: false }, &mut f.machine);
+        let outcome = app(
+            AppVerb::Open {
+                hidden: false,
+                headless: false,
+            },
+            &mut f.machine,
+        );
         assert_eq!(outcome.code, exit::FAILED);
         assert_eq!(
             outcome.stderr,
@@ -1035,6 +1182,7 @@ mod tests {
             McpVerb::Setup {
                 agent: SetupAgent::Claude,
                 print: true,
+                headless: false,
             },
             false,
             &mut f.machine,
@@ -1050,6 +1198,7 @@ mod tests {
             McpVerb::Setup {
                 agent: SetupAgent::Codex,
                 print: true,
+                headless: false,
             },
             false,
             &mut f.machine,
@@ -1077,6 +1226,7 @@ mod tests {
             McpVerb::Setup {
                 agent: SetupAgent::Claude,
                 print: false,
+                headless: false,
             },
             false,
             &mut f.machine,
@@ -1114,6 +1264,7 @@ mod tests {
             McpVerb::Setup {
                 agent: SetupAgent::Codex,
                 print: false,
+                headless: false,
             },
             false,
             &mut f.machine,
@@ -1131,6 +1282,7 @@ mod tests {
             McpVerb::Setup {
                 agent: SetupAgent::Claude,
                 print: false,
+                headless: false,
             },
             false,
             &mut f.machine,
@@ -1173,6 +1325,7 @@ mod tests {
             McpVerb::Setup {
                 agent: SetupAgent::Codex,
                 print: false,
+                headless: false,
             },
         ] {
             let mut f = fake(&bundle.cli(), vec![None], ok);
@@ -1183,6 +1336,126 @@ mod tests {
             );
             assert!(f.quits.borrow().is_empty());
         }
+    }
+
+    // MARK: Headless
+
+    #[test]
+    fn setup_with_headless_registers_the_flag_and_says_notifications_only() {
+        let bundle = Bundle::new();
+        let helper = bundle.helper().to_string_lossy().into_owned();
+        let mut f = fake(&bundle.cli(), vec![None], ok);
+        let printed = mcp(
+            McpVerb::Setup {
+                agent: SetupAgent::Claude,
+                print: true,
+                headless: true,
+            },
+            false,
+            &mut f.machine,
+        );
+        assert_eq!(
+            printed.stdout,
+            [
+                "claude mcp remove --scope user tether || true".to_owned(),
+                format!("claude mcp add --scope user tether -- \"{helper}\" --headless"),
+            ]
+        );
+        assert_eq!(printed.stderr, [HEADLESS_SETUP_NOTE]);
+        let codex = mcp(
+            McpVerb::Setup {
+                agent: SetupAgent::Codex,
+                print: true,
+                headless: true,
+            },
+            false,
+            &mut f.machine,
+        );
+        assert_eq!(
+            codex.stdout,
+            [format!("codex mcp add tether -- \"{helper}\" --headless")]
+        );
+        assert!(f.calls.borrow().is_empty());
+
+        // Run for real against the fake: the flag follows the helper, and one line says it.
+        let mut f = fake(&bundle.cli(), vec![None], ok);
+        let outcome = mcp(
+            McpVerb::Setup {
+                agent: SetupAgent::Codex,
+                print: false,
+                headless: true,
+            },
+            false,
+            &mut f.machine,
+        );
+        assert_eq!(outcome.code, exit::OK, "{outcome:?}");
+        assert_eq!(
+            f.calls.borrow()[0].1,
+            ["mcp", "add", "tether", "--", helper.as_str(), "--headless"]
+        );
+        assert_eq!(outcome.stdout.last().unwrap(), HEADLESS_SETUP_NOTE);
+        assert!(HEADLESS_SETUP_NOTE.contains("only as Mac notifications"));
+    }
+
+    #[test]
+    fn open_headless_starts_a_new_copy_on_the_socket_and_says_where_the_log_is() {
+        let bundle = Bundle::new();
+        let app_path = bundle.app().to_string_lossy().into_owned();
+        let mut f = fake(
+            &bundle.cli(),
+            vec![None, None, Some(state(51, ServerSwitch::On))],
+            ok,
+        );
+        let outcome = app(
+            AppVerb::Open {
+                hidden: false,
+                headless: true,
+            },
+            &mut f.machine,
+        );
+        assert_eq!(outcome.code, exit::OK, "{outcome:?}");
+        assert_eq!(outcome.stdout[0], "Opened Tether headless (pid 51).");
+        assert!(
+            outcome.stdout[1].contains("/test/home/Library/Logs/Tether/Headless.log"),
+            "{outcome:?}"
+        );
+        assert!(outcome.stdout[1].contains("`tether app quit` stops it"));
+        assert_eq!(
+            f.calls.borrow()[0].1,
+            [
+                "-g",
+                "-j",
+                "-n",
+                "--env",
+                "TETHER_MCP_SOCKET=/test/mcp.sock",
+                app_path.as_str(),
+                "--args",
+                "--headless",
+                "--detached"
+            ]
+        );
+    }
+
+    #[test]
+    fn open_headless_refuses_while_another_tether_serves_the_socket() {
+        let mut f = fake(
+            Path::new("/nowhere/tether"),
+            vec![Some(state(77, ServerSwitch::On))],
+            ok,
+        );
+        let outcome = app(
+            AppVerb::Open {
+                hidden: false,
+                headless: true,
+            },
+            &mut f.machine,
+        );
+        assert_eq!(outcome.code, exit::ALREADY_RUNNING);
+        assert_eq!(outcome.stderr, [format!("tether: {}", already_running(77))]);
+        assert!(outcome.stderr[0].contains("`tether app quit`"));
+        // Nothing was run and nothing was sent to the running copy.
+        assert!(f.calls.borrow().is_empty());
+        assert!(f.quits.borrow().is_empty());
     }
 
     #[test]
