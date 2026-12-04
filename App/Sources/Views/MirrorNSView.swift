@@ -162,10 +162,18 @@ final class MirrorNSView: NSView {
     }
 
     /// Core Animation shows nothing for a surface whose rows are not 64-byte aligned, so such
-    /// surfaces are copied into an aligned one first. Simulator framebuffers are aligned.
+    /// surfaces are copied into an aligned one first. Simulator framebuffers are aligned, but
+    /// they carry a Display P3 tag on sRGB bytes (see `SimulatorMapping.colorSpaceName`), and
+    /// Core Animation honours the tag, which would show every colour too saturated. The
+    /// simulator's surface is shared with other readers and must keep its tag, so a surface that
+    /// disagrees with the display's colour space is copied into one of ours, tagged with the
+    /// colour space the display declares.
     private func displayableSurface(for surface: IOSurface) -> IOSurface {
-        guard surface.bytesPerRow % AlignedSurfaceCopy.rowAlignment != 0,
-              let copy = AlignedSurfaceCopy(matching: surface)
+        let colorSpace = display?.info.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        let needsAlignment = surface.bytesPerRow % AlignedSurfaceCopy.rowAlignment != 0
+        let needsRetag = display?.info.colorSpaceName == nil && AlignedSurfaceCopy.carriesWideColorTag(surface)
+        guard needsAlignment || needsRetag,
+              let copy = AlignedSurfaceCopy(matching: surface, colorSpace: colorSpace)
         else {
             alignedCopy = nil
             return surface
@@ -657,13 +665,20 @@ extension GesturePhase {
     }
 }
 
-/// A row-aligned copy of a 32-bit-per-pixel surface.
+/// A row-aligned copy of a 32-bit-per-pixel surface, tagged with the colour space its bytes are in.
 private final class AlignedSurfaceCopy {
     static let rowAlignment = 64
 
     let surface: IOSurface
 
-    init?(matching source: IOSurface) {
+    /// True when the surface says its colour primaries are something other than sRGB's.
+    static func carriesWideColorTag(_ surface: IOSurface) -> Bool {
+        let ref = unsafeBitCast(surface, to: IOSurfaceRef.self)
+        guard let primaries = IOSurfaceCopyValue(ref, "IOSurfaceColorPrimaries" as CFString) as? String else { return false }
+        return primaries != "ITU_R_709_2"
+    }
+
+    init?(matching source: IOSurface, colorSpace: CGColorSpace) {
         guard source.bytesPerElement == 4 else { return nil }
         let rowBytes = (source.width * 4 + Self.rowAlignment - 1) / Self.rowAlignment * Self.rowAlignment
         guard let surface = IOSurface(properties: [
@@ -673,6 +688,10 @@ private final class AlignedSurfaceCopy {
             .bytesPerRow: rowBytes,
             .pixelFormat: source.pixelFormat,
         ]) else { return nil }
+        // The same key CoreVideo writes for a buffer's colour space.
+        if let list = colorSpace.copyPropertyList() {
+            IOSurfaceSetValue(unsafeBitCast(surface, to: IOSurfaceRef.self), "IOSurfaceColorSpace" as CFString, list)
+        }
         self.surface = surface
     }
 

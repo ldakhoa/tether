@@ -1,4 +1,7 @@
+import CoreGraphics
 import Foundation
+import ImageIO
+import IOSurface
 import Testing
 import TetherCore
 
@@ -247,9 +250,59 @@ struct SimulatorAppFlagsAndDisplayTests {
     }
 
     @Test func colourSpaceFromSurfaceTags() {
-        #expect(SimulatorMapping.colorSpaceName(primaries: "P3_D65", transferFunction: "IEC_sRGB") == "kCGColorSpaceDisplayP3")
+        // The simulator's ordinary framebuffer tag says Display P3 but holds sRGB bytes, so it
+        // reads as sRGB (nil). Every other tag still means what it says.
+        #expect(SimulatorMapping.colorSpaceName(primaries: "P3_D65", transferFunction: "IEC_sRGB") == nil)
+        #expect(SimulatorMapping.colorSpaceName(primaries: "P3_D65", transferFunction: nil) == nil)
+        #expect(SimulatorMapping.colorSpaceName(primaries: "P3_D65", transferFunction: "Linear") == CGColorSpace.linearDisplayP3 as String)
+        #expect(SimulatorMapping.colorSpaceName(primaries: "P3_D65", transferFunction: "ITU_R_2100_PQ") == CGColorSpace.displayP3_PQ as String)
+        #expect(SimulatorMapping.colorSpaceName(primaries: "P3_D65", transferFunction: "ITU_R_2100_HLG") == CGColorSpace.displayP3_HLG as String)
+        #expect(SimulatorMapping.colorSpaceName(primaries: "ITU_R_2020", transferFunction: "ITU_R_2100_PQ") == CGColorSpace.itur_2100_PQ as String)
+        #expect(SimulatorMapping.colorSpaceName(primaries: "ITU_R_2020", transferFunction: "IEC_sRGB") == CGColorSpace.itur_2020 as String)
+        #expect(SimulatorMapping.colorSpaceName(primaries: "ITU_R_709_2", transferFunction: "Linear") == CGColorSpace.linearSRGB as String)
         #expect(SimulatorMapping.colorSpaceName(primaries: "ITU_R_709_2", transferFunction: "IEC_sRGB") == nil)
         #expect(SimulatorMapping.colorSpaceName(primaries: nil, transferFunction: nil) == nil)
+    }
+
+    /// A surface tagged the way the simulator tags its framebuffer, holding the sRGB bytes of
+    /// system blue (#0088FF).
+    private func simulatorFramebuffer() throws -> IOSurface {
+        let surface = try #require(IOSurface(properties: [
+            .width: 4, .height: 4, .bytesPerElement: 4, .bytesPerRow: 64, .pixelFormat: 0x4247_5241,  // 'BGRA'
+        ]))
+        surface.lock(options: [], seed: nil)
+        for index in 0..<16 {
+            let pixel = surface.baseAddress + (index / 4) * surface.bytesPerRow + (index % 4) * 4
+            pixel.storeBytes(of: 255, toByteOffset: 0, as: UInt8.self)  // blue
+            pixel.storeBytes(of: 136, toByteOffset: 1, as: UInt8.self)  // green
+            pixel.storeBytes(of: 0, toByteOffset: 2, as: UInt8.self)  // red
+            pixel.storeBytes(of: 255, toByteOffset: 3, as: UInt8.self)
+        }
+        surface.unlock(options: [], seed: nil)
+        let ref = unsafeBitCast(surface, to: IOSurfaceRef.self)
+        IOSurfaceSetValue(ref, "IOSurfaceColorPrimaries" as CFString, "P3_D65" as CFString)
+        IOSurfaceSetValue(ref, "IOSurfaceTransferFunction" as CFString, "IEC_sRGB" as CFString)
+        return surface
+    }
+
+    @Test func aFramebufferWithTheSimulatorsTagIsSRGBAndItsScreenshotKeepsTheBytes() throws {
+        let surface = try simulatorFramebuffer()
+        let name = SimulatorDisplay.colorSpaceName(of: surface)
+        #expect(name == nil)
+        let info = DisplayInfo(pixelSize: CGSize(width: 4, height: 4), scale: 1, colorSpaceName: name)
+        let screenshot = try Screenshot(surface: surface, scale: 1, colorSpace: info.colorSpace)
+        #expect(screenshot.image.colorSpace?.name == CGColorSpace.sRGB)
+        // The same bytes `simctl io screenshot` stores as sRGB, not converted.
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = try #require(CGContext(
+            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(screenshot.image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        #expect(Array(pixel[0..<3]) == [0, 136, 255])
+        // Encoded, the file says sRGB as well.
+        let source = try #require(CGImageSourceCreateWithData(try screenshot.encoded() as CFData, nil))
+        let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(decoded.colorSpace?.name == CGColorSpace.sRGB)
     }
 }
 

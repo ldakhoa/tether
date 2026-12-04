@@ -100,10 +100,23 @@ enum SimulatorMapping {
 
     /// A `CGColorSpace` name for IOSurface colour tags (the CoreVideo names), or nil for sRGB and
     /// anything not recognised, which the contract reads as sRGB.
+    ///
+    /// The ordinary tag, "P3_D65" primaries with the "IEC_sRGB" transfer function, is read as
+    /// sRGB, although it names Display P3. The simulator puts that tag on its framebuffer
+    /// whatever it draws, but the bytes in the buffer are sRGB values. Measured on an iOS 26.3
+    /// iPhone 17 simulator with a Safari page: `background: #0088FF` (sRGB) gives the bytes
+    /// 0, 136, 255; `background: color(display-p3 0 0.53333 1)`, a different colour, gives
+    /// 0, 139, 255, so the browser's P3 colour was converted to sRGB before it reached the
+    /// buffer; and pure P3 red `color(display-p3 1 0 0)` comes out as 255, 0, 0, clipped to the
+    /// sRGB gamut. A UIKit system blue button gives 0, 136, 255 as well, which is #0088FF.
+    /// Reading those bytes as Display P3 would show every colour too saturated, give a colour
+    /// picker the wrong hex, and write screenshots that differ from `simctl io screenshot`
+    /// (which stores the same bytes as sRGB). Wide-gamut, HDR and linear tags still describe
+    /// what they say and are mapped as written.
     static func colorSpaceName(primaries: String?, transferFunction: String?) -> String? {
         let transfer = transferFunction ?? "IEC_sRGB"
         switch (primaries, transfer) {
-        case ("P3_D65", "IEC_sRGB"): return CGColorSpace.displayP3 as String
+        case ("P3_D65", "IEC_sRGB"): return nil
         case ("P3_D65", "Linear"): return CGColorSpace.linearDisplayP3 as String
         case ("P3_D65", "ITU_R_2100_PQ"): return CGColorSpace.displayP3_PQ as String
         case ("P3_D65", "ITU_R_2100_HLG"): return CGColorSpace.displayP3_HLG as String

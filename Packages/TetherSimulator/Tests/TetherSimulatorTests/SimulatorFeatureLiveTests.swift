@@ -241,7 +241,8 @@ struct SimulatorFeatureLiveTests {
     @Test func displayReportsItsColourSpace() async throws {
         try await withSession { session in
             let display = try #require(session.display)
-            #expect(display.info.colorSpaceName == (CGColorSpace.displayP3 as String))
+            // The simulator tags its framebuffer Display P3 but draws sRGB, which reads as sRGB.
+            #expect(display.info.colorSpaceName == nil)
             let screenshot = try await session.screenshot()
             #expect(screenshot.pixelSize == display.info.pixelSize)
         }

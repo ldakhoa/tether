@@ -120,7 +120,8 @@ public final class SimulatorDisplay: DeviceDisplay {
 
     /// The colour space the simulator renders in, from the tags SimFramebuffer puts on the
     /// surface. iPhone simulators on iOS 26 tag theirs "P3_D65" primaries with the "IEC_sRGB"
-    /// transfer function, which is Display P3. An ICC profile on the surface wins when present.
+    /// transfer function even though the content is sRGB, so that tag maps to nil (sRGB); see
+    /// `SimulatorMapping.colorSpaceName`. An ICC profile on the surface wins when present.
     static func colorSpaceName(of surface: IOSurface) -> String? {
         let ref = unsafeBitCast(surface, to: IOSurfaceRef.self)
         if let icc = IOSurfaceCopyValue(ref, "IOSurfaceICCProfile" as CFString) as? Data,
