@@ -6,6 +6,13 @@ struct BackendStatus: Identifiable, Equatable, Sendable {
     let name: String
     let availability: BackendAvailability
     var id: String { name }
+
+    /// Backends whose absence is normal: a Mac without the Android SDK is not missing anything,
+    /// so the sidebar does not offer to install it. By display name, which is what the registry
+    /// reports.
+    static let quietWhenUnavailable: Set<String> = ["Android Emulators"]
+
+    var isQuietWhenUnavailable: Bool { Self.quietWhenUnavailable.contains(name) }
 }
 
 @MainActor
@@ -101,7 +108,10 @@ final class DeviceListModel {
     }
 
     var unavailableBackends: [BackendStatus] {
-        backends.filter { if case .unavailable = $0.availability { true } else { false } }
+        backends.filter {
+            guard case .unavailable = $0.availability else { return false }
+            return !$0.isQuietWhenUnavailable
+        }
     }
 
     func device(_ id: DeviceID) -> DeviceDescriptor? {

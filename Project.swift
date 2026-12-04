@@ -11,6 +11,8 @@ let project = Project(
     ),
     packages: [
         .package(path: "Packages/TetherAgent"),
+        // Android emulators: talks to them over adb, the console and gRPC (no adb or Java needed).
+        .package(path: "Packages/TetherAndroid"),
         .package(path: "Packages/TetherCore"),
         .package(path: "Packages/TetherInspector"),
         .package(path: "Packages/TetherLookin"),
@@ -117,6 +119,7 @@ let project = Project(
                 // The fakes back `--demo`.
                 .package(product: "TetherCoreTesting"),
                 .package(product: "TetherAgent"),
+                .package(product: "TetherAndroid"),
                 .package(product: "TetherInspector"),
                 // The demo's Build & Run.
                 .package(product: "TetherInspectorTesting"),

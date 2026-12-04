@@ -294,7 +294,7 @@ extension DeviceGroup {
         switch self {
         case .simulators: "Simulator"
         case .devices: "Physical device"
-        case .emulators: "Emulator"
+        case .emulators: "Android Emulator"
         }
     }
 }

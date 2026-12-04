@@ -1,5 +1,7 @@
 import Foundation
+import OSLog
 import TetherAgent
+import TetherAndroid
 import TetherCore
 import TetherInspector
 import TetherLookin
@@ -78,10 +80,20 @@ func makeLiveEnvironment() -> AppEnvironment {
     )
 }
 
-private func liveBackends() -> [any DeviceBackend] {
+func liveBackends() -> [any DeviceBackend] {
     // A slim boot that a crashed Tether left half done would make the next boot slim too.
     SimulatorSlimBoot.recoverInterruptedBoots()
-    return [SimulatorBackend(), PhysicalDeviceBackend(options: LiveServices.physicalOptions)]
+    // Android emulators from the Android SDK, when this Mac has one. Without it the backend lists
+    // nothing; the sidebar does not ask anyone to install it (`BackendStatus.isQuietWhenUnavailable`),
+    // and the reason goes to the log once.
+    let android = AndroidBackend()
+    Task.detached(priority: .utility) {
+        if case .unavailable(let reason, let recovery) = await android.availability() {
+            Logger(subsystem: "dev.tether.Tether", category: "Android")
+                .info("Android emulators are off: \(reason, privacy: .public) \(recovery ?? "", privacy: .public)")
+        }
+    }
+    return [SimulatorBackend(), PhysicalDeviceBackend(options: LiveServices.physicalOptions), android]
 }
 
 enum LiveServices {

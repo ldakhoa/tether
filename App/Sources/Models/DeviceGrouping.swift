@@ -20,7 +20,7 @@ enum DeviceGroup: Int, CaseIterable, Identifiable, Sendable {
         switch self {
         case .simulators: "Simulators"
         case .devices: "Devices"
-        case .emulators: "Emulators"
+        case .emulators: "Android Emulators"
         }
     }
 }
