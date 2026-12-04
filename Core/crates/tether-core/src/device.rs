@@ -12,6 +12,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
+use crate::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use crate::keyboard::keystrokes_for;
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
@@ -451,6 +452,42 @@ pub trait DeviceSession: Send + Sync {
     async fn play_route(&self, _route: &[GeoLocation], _speed: f64) -> DeviceResult<()> {
         Err(DeviceError::Unsupported("simulating a location".into()))
     }
+
+    // MARK: App actions
+
+    /// Delivers a remote notification to the app, as if a push server had sent it. `payload` is
+    /// the JSON a server would send, already checked against the push rules.
+    async fn send_push_notification(&self, _payload: &[u8], _bundle_id: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported(
+            "sending push notifications".into(),
+        ))
+    }
+
+    /// Grants, refuses or forgets an app's access to a service. `None` means every app and is
+    /// accepted only with [`PermissionChange::Reset`]. The device may quit the app.
+    async fn change_permission(
+        &self,
+        _change: PermissionChange,
+        _service: PrivacyService,
+        _bundle_id: Option<&str>,
+    ) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("changing permissions".into()))
+    }
+
+    /// Makes the status bar show exactly `status_bar`: a field it leaves `None` goes back to the
+    /// real value. `None` removes every override.
+    async fn set_status_bar_override(
+        &self,
+        _status_bar: Option<&StatusBarOverride>,
+    ) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("overriding the status bar".into()))
+    }
+
+    /// Empties the device's keychain.
+    async fn reset_keychain(&self) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("resetting the keychain".into()))
+    }
+
 }
 
 async fn hold_touch<S: DeviceSession + ?Sized>(

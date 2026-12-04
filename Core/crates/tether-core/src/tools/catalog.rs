@@ -61,6 +61,11 @@ pub enum Tool {
     SetLocation,
     ClearLocation,
     PlayRoute,
+    SendPushNotification,
+    SetAppPermission,
+    SetStatusBar,
+    ClearStatusBar,
+    ResetKeychain,
 }
 
 /// Annotations as MCP reports them. Read-only tools leave destructive and idempotent unset,
@@ -75,7 +80,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 54] = [
+    pub const ALL: [Self; 59] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -130,6 +135,11 @@ impl Tool {
         Self::SetLocation,
         Self::ClearLocation,
         Self::PlayRoute,
+        Self::SendPushNotification,
+        Self::SetAppPermission,
+        Self::SetStatusBar,
+        Self::ClearStatusBar,
+        Self::ResetKeychain,
     ];
 
     /// The view inspection tools, offered only when the host has LookinServer access.
@@ -205,6 +215,11 @@ impl Tool {
             | Self::SetLocation
             | Self::ClearLocation
             | Self::PlayRoute => super::settings::name(self),
+            Self::SendPushNotification
+            | Self::SetAppPermission
+            | Self::SetStatusBar
+            | Self::ClearStatusBar
+            | Self::ResetKeychain => super::app_actions::name(self),
         }
     }
 
@@ -240,6 +255,11 @@ impl Tool {
                 | Self::SetLocation
                 | Self::ClearLocation
                 | Self::PlayRoute
+                | Self::SendPushNotification
+                | Self::SetAppPermission
+                | Self::SetStatusBar
+                | Self::ClearStatusBar
+                | Self::ResetKeychain
         )
     }
 
@@ -253,6 +273,7 @@ impl Tool {
                 | Self::BuildAndRun
                 | Self::LookinModifyView
                 | Self::NetworkStart
+                | Self::ResetKeychain
         )
     }
 
@@ -312,6 +333,11 @@ impl Tool {
             | Self::SetLocation
             | Self::ClearLocation
             | Self::PlayRoute => super::settings::title(self),
+            Self::SendPushNotification
+            | Self::SetAppPermission
+            | Self::SetStatusBar
+            | Self::ClearStatusBar
+            | Self::ResetKeychain => super::app_actions::title(self),
         }
     }
 
@@ -372,7 +398,7 @@ impl Tool {
             }
             Self::ListApps => "List the apps installed on the device with their bundle ids.",
             Self::LaunchApp => {
-                "Launch an app by bundle id, optionally with launch arguments and after quitting a running copy."
+                "Launch an app by bundle id, optionally with launch arguments, in another language or region for that launch only, and after quitting a running copy."
             }
             Self::TerminateApp => "Quit a running app by bundle id.",
             Self::InstallApp => {
@@ -443,6 +469,11 @@ impl Tool {
             | Self::SetLocation
             | Self::ClearLocation
             | Self::PlayRoute => super::settings::description(self),
+            Self::SendPushNotification
+            | Self::SetAppPermission
+            | Self::SetStatusBar
+            | Self::ClearStatusBar
+            | Self::ResetKeychain => super::app_actions::description(self),
         }
     }
 
@@ -483,7 +514,10 @@ impl Tool {
             read_only: false,
             destructive: Some(matches!(
                 self,
-                Self::UninstallApp | Self::ShutdownDevice | Self::NetworkClear
+                Self::UninstallApp
+                    | Self::ShutdownDevice
+                    | Self::NetworkClear
+                    | Self::ResetKeychain
             )),
             idempotent: Some(matches!(
                 self,
@@ -497,6 +531,9 @@ impl Tool {
                     | Self::SetDeviceSetting
                     | Self::SetLocation
                     | Self::ClearLocation
+                    | Self::SetAppPermission
+                    | Self::SetStatusBar
+                    | Self::ClearStatusBar
             )),
             open_world: self == Self::OpenUrl,
         }
@@ -806,8 +843,8 @@ impl Tool {
                 )])),
                 &[],
             ),
-            Self::LaunchApp => object(
-                with_device(props(&[
+            Self::LaunchApp => {
+                let mut properties = with_device(props(&[
                     (
                         "bundle_id",
                         string("Bundle identifier, for example com.apple.mobilesafari."),
@@ -823,9 +860,10 @@ impl Tool {
                         "terminate_running",
                         boolean("Quit a running copy first so the app starts fresh."),
                     ),
-                ])),
-                &["bundle_id"],
-            ),
+                ]));
+                properties.extend(super::app_actions::launch_input_properties());
+                object(properties, &["bundle_id"])
+            }
             Self::TerminateApp | Self::UninstallApp => object(
                 with_device(props(&[(
                     "bundle_id",
@@ -966,6 +1004,11 @@ impl Tool {
             | Self::SetLocation
             | Self::ClearLocation
             | Self::PlayRoute => super::settings::input_schema(self),
+            Self::SendPushNotification
+            | Self::SetAppPermission
+            | Self::SetStatusBar
+            | Self::ClearStatusBar
+            | Self::ResetKeychain => super::app_actions::input_schema(self),
             Self::DownloadAppData => object(
                 with_device(props(&[
                     ("bundle_id", string("Bundle identifier of the app.")),
@@ -1182,7 +1225,8 @@ pub fn instructions() -> &'static str {
      To see how an app's UIKit screens are built (classes, frames, hidden views, view controllers), use the lookin_ tools on apps that embed LookinServer in Debug builds; lookin_status says which do. \
      To see what an app sends over the network, start a capture with network_start (network_status says what a phone still needs), then read it with network_requests and network_request; captured traffic shows credentials as the app sent them. \
      To check an app in Dark Mode, at large text or with an accessibility option on, use get_device_settings and set_device_setting; set_location, clear_location and play_route simulate where the device is. \
-     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view and starting a network capture ask the user first; if they decline, do not retry."
+     To test how an app handles a notification, a refused permission or another language, use send_push_notification, set_app_permission and launch_app with language or locale; set_status_bar with clean before taking screenshots for a store listing, then clear_status_bar. \
+     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view starting a network capture and resetting the keychain ask the user first; if they decline, do not retry."
 }
 
 #[cfg(test)]
@@ -1277,5 +1321,123 @@ mod tests {
         );
         assert!(Tool::OpenUrl.annotations().open_world);
         assert_eq!(Tool::BootDevice.annotations().idempotent, Some(true));
+    }
+
+    #[test]
+    fn the_app_action_tools_are_annotated_and_asked_about_like_their_neighbours() {
+        let tools = [
+            Tool::SendPushNotification,
+            Tool::SetAppPermission,
+            Tool::SetStatusBar,
+            Tool::ClearStatusBar,
+            Tool::ResetKeychain,
+        ];
+        for tool in tools {
+            assert!(
+                tool.is_app_actions() && tool.is_serialized(),
+                "{}",
+                tool.name()
+            );
+            assert!(!tool.annotations().read_only && !tool.annotations().open_world);
+            assert!(tool.description().len() > 40, "{}", tool.name());
+            assert!(tool.input_schema()["properties"]["device"].is_object());
+            // Only the keychain reset asks first, like uninstall_app.
+            assert_eq!(
+                tool.needs_approval(),
+                tool == Tool::ResetKeychain,
+                "{}",
+                tool.name()
+            );
+        }
+        let flags = |tool: Tool| {
+            let annotations = tool.annotations();
+            (annotations.destructive, annotations.idempotent)
+        };
+        assert_eq!(
+            flags(Tool::SendPushNotification),
+            (Some(false), Some(false))
+        );
+        assert_eq!(flags(Tool::SetAppPermission), (Some(false), Some(true)));
+        assert_eq!(flags(Tool::SetStatusBar), (Some(false), Some(true)));
+        assert_eq!(flags(Tool::ClearStatusBar), (Some(false), Some(true)));
+        assert_eq!(flags(Tool::ResetKeychain), (Some(true), Some(false)));
+        // launch_app is as before: not asked about, not destructive.
+        assert!(!Tool::LaunchApp.needs_approval());
+        assert_eq!(flags(Tool::LaunchApp), (Some(false), Some(false)));
+    }
+
+    #[test]
+    fn the_app_action_schemas_list_the_names_the_platform_tools_use() {
+        let names = |schema: &Map<String, Value>, key: &str| -> Vec<String> {
+            schema["properties"][key]["enum"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{key} has no enum"))
+                .iter()
+                .map(|v| v.as_str().unwrap().to_owned())
+                .collect()
+        };
+        let permission = Tool::SetAppPermission.input_schema();
+        assert_eq!(permission["required"], json!(["action", "service"]));
+        assert_eq!(names(&permission, "action"), ["grant", "revoke", "reset"]);
+        assert_eq!(
+            names(&permission, "service"),
+            [
+                "all",
+                "calendar",
+                "contacts-limited",
+                "contacts",
+                "location",
+                "location-always",
+                "photos-add",
+                "photos",
+                "media-library",
+                "microphone",
+                "motion",
+                "reminders",
+                "siri"
+            ]
+        );
+        let status_bar = Tool::SetStatusBar.input_schema();
+        assert!(status_bar.get("required").is_none());
+        assert_eq!(
+            names(&status_bar, "wifi_mode"),
+            ["searching", "failed", "active"]
+        );
+        assert_eq!(status_bar["properties"]["wifi_bars"]["maximum"], 3);
+        assert_eq!(status_bar["properties"]["cellular_bars"]["maximum"], 4);
+        assert_eq!(status_bar["properties"]["battery_level"]["maximum"], 100);
+        assert_eq!(status_bar["properties"]["clean"]["type"], "boolean");
+        assert_eq!(
+            Tool::SendPushNotification.input_schema()["required"],
+            json!(["payload"])
+        );
+        for needle in [
+            "Camera and notification permissions cannot be set",
+            "may quit the app",
+        ] {
+            assert!(
+                Tool::SetAppPermission.description().contains(needle),
+                "{needle}"
+            );
+        }
+        for needle in ["passwords and tokens", "trusting again", "approves"] {
+            assert!(
+                Tool::ResetKeychain.description().contains(needle),
+                "{needle}"
+            );
+        }
+    }
+    #[test]
+    fn the_instructions_tell_an_agent_the_app_actions_exist() {
+        let text = instructions();
+        for needle in [
+            "send_push_notification",
+            "set_app_permission",
+            "set_status_bar with clean",
+            "clear_status_bar",
+            "resetting the keychain",
+        ] {
+            assert!(text.contains(needle), "{needle}");
+        }
     }
 }

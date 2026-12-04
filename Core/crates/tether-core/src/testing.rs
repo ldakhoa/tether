@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 
+use crate::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use crate::device::{DeviceBackend, DeviceSession};
 use crate::keyboard::keystrokes_for;
 use crate::model::*;
@@ -283,6 +284,12 @@ pub enum FakeEvent {
     /// `None` clears the simulated location.
     Location(Option<GeoLocation>),
     Route(Vec<GeoLocation>, f64),
+    /// A push notification: the payload as sent, and the app.
+    Push(Vec<u8>, String),
+    Permission(PermissionChange, PrivacyService, Option<String>),
+    /// `None` removes every status bar override.
+    StatusBar(Option<StatusBarOverride>),
+    KeychainReset,
 }
 
 struct SessionState {
@@ -301,6 +308,12 @@ struct SessionState {
     settings: DeviceSettingsState,
     /// Settings this device cannot change, with the reason.
     unsupported_settings: HashMap<SettingKey, String>,
+    /// Every launch with the options it was given, in order.
+    launches: Vec<(String, AppLaunchOptions)>,
+    /// False for a device that cannot do app actions: they fail with `Unsupported`.
+    app_actions_supported: bool,
+    /// What the status bar is overridden with now.
+    status_bar: Option<StatusBarOverride>,
     /// An element (by identifier) that receives typed text without saying it has focus, like a
     /// backend that cannot report focus.
     hidden_focus: Option<String>,
@@ -345,6 +358,9 @@ impl FakeSession {
                 logs: sample_logs(),
                 settings: sample_settings(),
                 unsupported_settings: HashMap::new(),
+                launches: Vec::new(),
+                app_actions_supported: true,
+                status_bar: None,
                 hidden_focus: None,
                 refuse_unfocused: false,
                 touch_delay: Duration::ZERO,
@@ -409,6 +425,22 @@ impl FakeSession {
 
     pub fn set_logs(&self, logs: Vec<LogEntry>) {
         self.state().logs = logs;
+    }
+
+    /// Every launch so far with the options it was given, oldest first.
+    pub fn launches(&self) -> Vec<(String, AppLaunchOptions)> {
+        self.state().launches.clone()
+    }
+
+    /// Makes push notifications, permissions, the status bar and the keychain unsupported, as
+    /// they are on a physical device.
+    pub fn set_app_actions_supported(&self, supported: bool) {
+        self.state().app_actions_supported = supported;
+    }
+
+    /// What the status bar is overridden with, `None` when it shows the real values.
+    pub fn status_bar_now(&self) -> Option<StatusBarOverride> {
+        self.state().status_bar.clone()
     }
 
     pub fn settings_now(&self) -> DeviceSettingsState {
@@ -540,7 +572,7 @@ impl DeviceSession for FakeSession {
     async fn launch_app(
         &self,
         bundle_id: &str,
-        _options: &AppLaunchOptions,
+        options: &AppLaunchOptions,
     ) -> DeviceResult<Option<i32>> {
         let mut state = self.state();
         if !state.apps.iter().any(|a| a.bundle_id == bundle_id) {
@@ -548,6 +580,7 @@ impl DeviceSession for FakeSession {
                 "{bundle_id} is not installed."
             )));
         }
+        state.launches.push((bundle_id.into(), options.clone()));
         state.events.push(FakeEvent::Launch(bundle_id.into()));
         state.foreground = Some(bundle_id.into());
         Ok(Some(4242))
@@ -710,6 +743,70 @@ impl DeviceSession for FakeSession {
         };
         state.events.push(FakeEvent::Route(route.to_vec(), speed));
         state.settings.simulated_location = Some(first);
+        Ok(())
+    }
+
+    async fn send_push_notification(&self, payload: &[u8], bundle_id: &str) -> DeviceResult<()> {
+        let mut state = self.state();
+        if !state.app_actions_supported {
+            return Err(DeviceError::Unsupported(
+                "sending push notifications".into(),
+            ));
+        }
+        if !state.apps.iter().any(|a| a.bundle_id == bundle_id) {
+            return Err(DeviceError::OperationFailed(format!(
+                "{bundle_id} is not installed."
+            )));
+        }
+        state
+            .events
+            .push(FakeEvent::Push(payload.to_vec(), bundle_id.into()));
+        Ok(())
+    }
+
+    async fn change_permission(
+        &self,
+        change: PermissionChange,
+        service: PrivacyService,
+        bundle_id: Option<&str>,
+    ) -> DeviceResult<()> {
+        let mut state = self.state();
+        if !state.app_actions_supported {
+            return Err(DeviceError::Unsupported("changing permissions".into()));
+        }
+        if bundle_id.is_none() && change != PermissionChange::Reset {
+            return Err(DeviceError::OperationFailed(
+                "Granting or refusing a permission needs an app.".into(),
+            ));
+        }
+        state.events.push(FakeEvent::Permission(
+            change,
+            service,
+            bundle_id.map(str::to_owned),
+        ));
+        Ok(())
+    }
+
+    async fn set_status_bar_override(
+        &self,
+        status_bar: Option<&StatusBarOverride>,
+    ) -> DeviceResult<()> {
+        let mut state = self.state();
+        if !state.app_actions_supported {
+            return Err(DeviceError::Unsupported("overriding the status bar".into()));
+        }
+        let status_bar = status_bar.filter(|s| !s.is_empty()).cloned();
+        state.events.push(FakeEvent::StatusBar(status_bar.clone()));
+        state.status_bar = status_bar;
+        Ok(())
+    }
+
+    async fn reset_keychain(&self) -> DeviceResult<()> {
+        let mut state = self.state();
+        if !state.app_actions_supported {
+            return Err(DeviceError::Unsupported("resetting the keychain".into()));
+        }
+        state.events.push(FakeEvent::KeychainReset);
         Ok(())
     }
 

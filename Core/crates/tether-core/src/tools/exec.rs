@@ -88,6 +88,7 @@ impl Executor<'_> {
         let session = session.as_ref();
         match call {
             ToolCall::Settings(call) => super::settings::run(session, device, call).await,
+            ToolCall::AppActions(call) => super::app_actions::run(session, device, call).await,
             ToolCall::Screenshot { resolution, jpeg } => {
                 let format = if *jpeg {
                     ImageFormat::Jpeg { quality: 0.8 }
@@ -268,12 +269,13 @@ impl Executor<'_> {
                 bundle_id,
                 arguments,
                 terminate_running,
+                overrides,
             } => {
-                let options = AppLaunchOptions {
+                let options = overrides.applied(AppLaunchOptions {
                     arguments: arguments.clone(),
                     environment: Vec::new(),
                     terminate_running: *terminate_running,
-                };
+                });
                 let pid = session.launch_app(bundle_id, &options).await?;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                 Ok(ToolOutput::text(format!("Launched {bundle_id}{pid}.")))

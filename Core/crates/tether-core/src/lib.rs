@@ -9,8 +9,11 @@
 //! - [`lookin`]: view inspection through LookinServer, for the `lookin_*` tools.
 //! - [`network`]: a device's recorded HTTP and HTTPS traffic, for the `network_*` tools.
 //! - [`settings`]: device settings and the simulated location.
+//! - [`app_actions`]: push notifications, permissions, the status bar, the keychain and launch
+//!   overrides, for the app-action tools.
 
 pub mod activity;
+pub mod app_actions;
 pub mod build;
 pub mod crash;
 pub mod device;

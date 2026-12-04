@@ -65,6 +65,7 @@ func makeLiveEnvironment() -> AppEnvironment {
         recording: recording,
         buildService: XcodeBuildService(),
         buildSettings: UserDefaultsBuildSettingsStore(),
+        appActions: UserDefaultsAppActionsStore(),
         reportSummarizer: CrashReportSummarizer(),
         networkCapture: network,
         lookin: lookin,

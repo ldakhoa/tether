@@ -13,6 +13,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
     case reports
     case network
     case build
+    case actions
     case agent
 
     var id: String { rawValue }
@@ -25,6 +26,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
         case .reports: "Reports"
         case .network: "Network"
         case .build: "Build & Run"
+        case .actions: "App Actions"
         case .agent: "Agent"
         }
     }
@@ -37,6 +39,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
         case .reports: "doc.text"
         case .network: "network"
         case .build: "hammer"
+        case .actions: "bolt"
         case .agent: "sparkle"
         }
     }
@@ -44,7 +47,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
     /// The tab comes from TetherInspector, shows one device's session and needs it running.
     var needsSession: Bool {
         switch self {
-        case .settings, .apps, .reports, .network, .build: true
+        case .settings, .apps, .reports, .network, .build, .actions: true
         case .info, .agent: false
         }
     }

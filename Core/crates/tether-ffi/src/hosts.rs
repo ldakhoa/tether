@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+use tether_core::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use tether_core::device::{DeviceBackend, DeviceSession};
 use tether_core::host::{
     self, ActivityOutcome, AgentActivity, AgentClient, ApprovalDecision, ApprovalProvider,
@@ -25,6 +26,7 @@ use tether_core::settings::{
     DeviceSetting, DeviceSettingsState, DeviceSettingsSupport, GeoLocation,
 };
 
+use crate::app_actions::FfiStatusBarOverride;
 use crate::settings::*;
 use crate::types::*;
 
@@ -126,6 +128,27 @@ pub trait FfiSessionHost: Send + Sync {
         route: Vec<FfiGeoLocation>,
         speed: f64,
     ) -> Result<(), FfiDeviceError>;
+
+    /// Delivers a push notification (`payload` is JSON, already checked) to `bundle_id`.
+    async fn send_push_notification(
+        &self,
+        payload: Vec<u8>,
+        bundle_id: String,
+    ) -> Result<(), FfiDeviceError>;
+    /// Grants, revokes or resets a permission. `change` is "grant", "revoke" or "reset" and
+    /// `service` one of the `PrivacyService` raw values; `bundle_id` is `None` for every app.
+    async fn change_permission(
+        &self,
+        change: String,
+        service: String,
+        bundle_id: Option<String>,
+    ) -> Result<(), FfiDeviceError>;
+    /// `None` removes every override.
+    async fn set_status_bar_override(
+        &self,
+        status_bar: Option<FfiStatusBarOverride>,
+    ) -> Result<(), FfiDeviceError>;
+    async fn reset_keychain(&self) -> Result<(), FfiDeviceError>;
 }
 
 pub struct DeviceHostBackend(pub Arc<dyn FfiDeviceHost>);
@@ -339,6 +362,44 @@ impl DeviceSession for SessionAdapter {
             .play_route(route.iter().copied().map(Into::into).collect(), speed)
             .await?)
     }
+
+    async fn send_push_notification(&self, payload: &[u8], bundle_id: &str) -> DeviceResult<()> {
+        Ok(self
+            .0
+            .send_push_notification(payload.to_vec(), bundle_id.to_owned())
+            .await?)
+    }
+
+    async fn change_permission(
+        &self,
+        change: PermissionChange,
+        service: PrivacyService,
+        bundle_id: Option<&str>,
+    ) -> DeviceResult<()> {
+        Ok(self
+            .0
+            .change_permission(
+                change.as_str().to_owned(),
+                service.as_str().to_owned(),
+                bundle_id.map(str::to_owned),
+            )
+            .await?)
+    }
+
+    async fn set_status_bar_override(
+        &self,
+        status_bar: Option<&StatusBarOverride>,
+    ) -> DeviceResult<()> {
+        Ok(self
+            .0
+            .set_status_bar_override(status_bar.map(Into::into))
+            .await?)
+    }
+
+    async fn reset_keychain(&self) -> DeviceResult<()> {
+        Ok(self.0.reset_keychain().await?)
+    }
+
 }
 
 // MARK: People

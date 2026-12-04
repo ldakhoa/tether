@@ -1,6 +1,6 @@
 # Tether core (Rust)
 
-The part of Tether that does not need Apple frameworks: the device model, gestures, the 41 MCP
+The part of Tether that does not need Apple frameworks: the device model, gestures, the 46 MCP
 tools, approvals and handoff, the MCP server on a Unix socket, the crash summariser and Build &
 Run. Platform code (simulator and device backends, screenshots, recording, UI) stays in Swift and
 plugs in through UniFFI foreign traits.
@@ -70,3 +70,10 @@ The opt-in build test generates a tiny iOS app with `/usr/local/bin/tuist` (over
   steps a person must do), `network_requests` and `network_request` read what was recorded,
   `network_clear` forgets it and `network_export_har` writes a HAR file. Captured traffic is shown
   as recorded, credentials included. `ToolHost.lookin` does the same for the `lookin_*` tools.
+- **App actions.** `send_push_notification`, `set_app_permission`, `set_status_bar`,
+  `clear_status_bar` and `reset_keychain` put the app under test into a state, as the window's App
+  Actions tab does; `launch_app` also takes `language`, `locale` and `time_zone` for that launch
+  only. Only `reset_keychain` asks the user first. They reach Swift's `AppActionsSession` through
+  four `FfiSessionHost` methods (enum-like values cross as the raw values both sides share). A
+  device that cannot do an action (everything but a simulator) fails with one sentence naming it.
+  The model, `tether_core::app_actions`, mirrors Swift's `AppActions.swift`; keep them in step.

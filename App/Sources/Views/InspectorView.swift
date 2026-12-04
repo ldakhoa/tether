@@ -16,7 +16,7 @@ struct InspectorView: View {
                 AgentPane(device: device)
             case .info:
                 if let device { DeviceInfoPane(device: device) } else { noDevice }
-            case .settings, .apps, .reports, .network, .build:
+            case .settings, .apps, .reports, .network, .build, .actions:
                 if let device { DeviceSessionTab(device: device, tab: window.inspectorTab) } else { noDevice }
             }
         }
@@ -457,7 +457,7 @@ struct ActivityRow: View {
 
 // MARK: TetherInspector tabs
 
-/// Device Settings, Apps, Reports, Network and Build & Run for a running device. Opens the device's
+/// Device Settings, Apps, Reports, Network, Build & Run and App Actions for a running device. Opens the device's
 /// shared session (the same one the mirror and agents use) and gives each device its own
 /// tab model.
 struct DeviceSessionTab: View {
@@ -544,6 +544,8 @@ struct DeviceSessionTab: View {
             } else {
                 ContentUnavailableView("Build & Run Unavailable", systemImage: tab.systemImage)
             }
+        case .actions:
+            AppActionsTab(session: session, store: environment.appActions)
         case .info, .agent:
             EmptyView()
         }

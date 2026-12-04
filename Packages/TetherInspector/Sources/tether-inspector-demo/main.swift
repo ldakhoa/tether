@@ -7,12 +7,13 @@ import TetherInspectorTesting
 
 // Shows the inspector tabs against a fake device, for looking at them without the app.
 //
-//   tether-inspector-demo [--tab apps|reports|build|settings|network] [--appearance light|dark]
+//   tether-inspector-demo [--tab apps|reports|build|settings|network|actions] [--appearance light|dark]
 //                         [--width 320] [--height 680] [--scenario NAME]
 //
 // Scenarios: apps-installing, apps-install-failed, report, logs, build-running, build-failed,
 // build-succeeded, settings-limited, settings-error, unsupported, network, network-empty,
-// network-setup, network-rejected, network-detail.
+// network-setup, network-rejected, network-detail, actions, actions-problem,
+// actions-unsupported, actions-done.
 // Prints WINDOW_ID=<n> once the window is on screen, for `screencapture -l`.
 
 struct Options {
@@ -73,6 +74,8 @@ final class DemoState {
     let buildService = FakeBuildService()
     let network: NetworkModel
     let networkService: FakeNetworkCaptureService
+    let actionsSession: FakeAppActionsSession
+    let actions: AppActionsModel
 
     init(scenario: String?) {
         let device = FakeBackend.sampleDevices()[0]
@@ -122,8 +125,53 @@ final class DemoState {
             session: usesPhone ? FakeSession(device: FakeBackend.sampleDevices()[2]) : session,
             service: networkService
         )
+        (actionsSession, actions) = Self.makeActions(base: base, scenario: scenario)
         Task { await self.apply(scenario: scenario) }
         startLogFeed(base)
+    }
+
+    /// The App Actions tab on the same apps. The unsupported scenario is a phone, which can only
+    /// open links and relaunch apps.
+    private static func makeActions(base: FakeSession, scenario: String?) -> (FakeAppActionsSession, AppActionsModel) {
+        let session: FakeAppActionsSession
+        if scenario == "actions-unsupported" {
+            let phone = FakeSession(device: FakeBackend.sampleDevices()[2])
+            phone.setApps([
+                AppInfo(bundleID: "com.example.Notes", name: "Notes Demo", version: "1.2", isDeveloperApp: true),
+                AppInfo(bundleID: "com.apple.mobilesafari", name: "Safari", version: "26.3", isSystemApp: true),
+            ])
+            session = FakeAppActionsSession(base: phone, appActions: [])
+        } else {
+            session = FakeAppActionsSession(base: base)
+        }
+        let store = InMemoryAppActionsStore(
+            payloads: [
+                SavedPushPayload(name: "New message", json: PushPayload.example),
+                SavedPushPayload(name: "Silent refresh", json: #"{"aps":{"content-available":1}}"#),
+            ],
+            links: [
+                SavedDeepLink(name: "Product page", url: "notes://product/{id}"),
+                SavedDeepLink(name: "Settings", url: "notes://settings"),
+            ]
+        )
+        let model = AppActionsModel(session: session, store: store)
+        switch scenario {
+        case "actions-problem":
+            model.payloadText = "{\n  \"aps\": {\n    \"alert\": \"Hello\",\n  }\n"
+            model.linkText = "notes://product/{id}?ref={source}"
+            model.placeholderValues = ["id": "42"]
+            model.timeZone = "Mars/Olympus"
+            model.statusBarFields.batteryLevel = "140"
+        case "actions-done":
+            session.statusBar = .clean
+            model.linkText = "notes://product/{id}"
+            model.placeholderValues = ["id": "café & crème"]
+            model.useLocale(LocaleChoice.common.first { $0.language == "fr" })
+            model.timeZone = "Europe/Paris"
+        default:
+            model.linkText = "notes://product/{id}"
+        }
+        return (session, model)
     }
 
     private func apply(scenario: String?) async {
@@ -161,6 +209,12 @@ final class DemoState {
         case "settings-error":
             session.fail(.apply, message: "The simulator didn’t accept the change.")
             await settings.apply(.appearance(.light))
+        case "actions-done":
+            await actions.refresh()
+            await actions.sendPush()
+            await actions.openLink()
+            actionsSession.fail(.changePermission, message: "The simulator couldn’t change the permission.")
+            await actions.changePermission(.grant)
         case "network", "network-detail":
             networkService.loadSampleTraffic(for: network.deviceID)
             await network.startCapture()
@@ -238,6 +292,7 @@ struct DemoInspector: View {
                 case .build: BuildTab(model: state.build)
                 case .settings: DeviceSettingsTab(model: state.settings)
                 case .network: NetworkTab(model: state.network)
+                case .actions: AppActionsTab(model: state.actions)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

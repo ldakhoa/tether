@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
+use crate::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use crate::device::DeviceSession;
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
@@ -250,4 +251,31 @@ impl DeviceSession for UprightSession {
     async fn play_route(&self, route: &[GeoLocation], speed: f64) -> DeviceResult<()> {
         self.inner.play_route(route, speed).await
     }
+
+    async fn send_push_notification(&self, payload: &[u8], bundle_id: &str) -> DeviceResult<()> {
+        self.inner.send_push_notification(payload, bundle_id).await
+    }
+
+    async fn change_permission(
+        &self,
+        change: PermissionChange,
+        service: PrivacyService,
+        bundle_id: Option<&str>,
+    ) -> DeviceResult<()> {
+        self.inner
+            .change_permission(change, service, bundle_id)
+            .await
+    }
+
+    async fn set_status_bar_override(
+        &self,
+        status_bar: Option<&StatusBarOverride>,
+    ) -> DeviceResult<()> {
+        self.inner.set_status_bar_override(status_bar).await
+    }
+
+    async fn reset_keychain(&self) -> DeviceResult<()> {
+        self.inner.reset_keychain().await
+    }
+
 }

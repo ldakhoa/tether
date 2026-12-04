@@ -10,6 +10,7 @@ public enum TetherInspectorTab: String, CaseIterable, Identifiable, Sendable {
     case reports
     case build
     case network
+    case actions
 
     public var id: String { rawValue }
 
@@ -19,6 +20,7 @@ public enum TetherInspectorTab: String, CaseIterable, Identifiable, Sendable {
         case .reports: "Reports"
         case .build: "Build & Run"
         case .network: "Network"
+        case .actions: "App Actions"
         case .settings: "Device Settings"
         }
     }
@@ -29,6 +31,7 @@ public enum TetherInspectorTab: String, CaseIterable, Identifiable, Sendable {
         case .reports: "doc.text.magnifyingglass"
         case .build: "hammer"
         case .network: "network"
+        case .actions: "bolt"
         case .settings: "slider.horizontal.3"
         }
     }

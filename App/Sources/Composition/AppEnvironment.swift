@@ -19,6 +19,8 @@ final class AppEnvironment {
     /// Build & Run, for the inspector's Build tab. Nil hides nothing: the tab says it is unavailable.
     let buildService: (any BuildService)?
     let buildSettings: any BuildSettingsStore
+    /// Saved push payloads and links, and what the App Actions tab remembers per device.
+    let appActions: any AppActionsStore
     /// Explains crash reports in the inspector's Reports tab.
     let reportSummarizer: (any ReportSummarizer)?
     /// Records devices' HTTP and HTTPS traffic, for the inspector's Network tab and the agent
@@ -47,6 +49,7 @@ final class AppEnvironment {
         recording: (any RecordingService)? = nil,
         buildService: (any BuildService)? = nil,
         buildSettings: (any BuildSettingsStore)? = nil,
+        appActions: (any AppActionsStore)? = nil,
         reportSummarizer: (any ReportSummarizer)? = nil,
         networkCapture: (any NetworkCaptureService)? = nil,
         lookin: LookinClient? = nil,
@@ -62,6 +65,7 @@ final class AppEnvironment {
         self.recording = recording
         self.buildService = buildService
         self.buildSettings = buildSettings ?? InMemoryBuildSettingsStore()
+        self.appActions = appActions ?? InMemoryAppActionsStore()
         self.reportSummarizer = reportSummarizer
         self.networkCapture = networkCapture
         self.lookin = lookin

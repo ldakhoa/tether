@@ -5,11 +5,13 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use super::ToolFailure;
+use super::app_actions::{AppActionsCall, parse_launch_overrides};
 use super::args::{Args, expand_tilde};
 use super::catalog::Tool;
 use super::lookin::LookinCall;
 use super::network::NetworkCall;
 use super::settings::SettingsCall;
+use crate::app_actions::LaunchOverrides;
 use crate::host::HandoffReason;
 use crate::model::*;
 use crate::ui::{ElementQuery, format};
@@ -170,6 +172,8 @@ pub enum ToolCall {
         bundle_id: String,
         arguments: Vec<String>,
         terminate_running: bool,
+        /// The language, region and time zone for this launch.
+        overrides: LaunchOverrides,
     },
     TerminateApp {
         bundle_id: String,
@@ -227,6 +231,8 @@ pub enum ToolCall {
     Network(NetworkCall),
     /// `get_device_settings`, `set_device_setting` and the location tools.
     Settings(SettingsCall),
+    /// The push, permission, status bar and keychain tools.
+    AppActions(AppActionsCall),
 }
 
 pub const BUTTON_NAMES: [(&str, HardwareButton); 6] = [
@@ -568,6 +574,7 @@ impl ToolCall {
                 bundle_id: args.required_string("bundle_id")?,
                 arguments: args.string_array("arguments")?.unwrap_or_default(),
                 terminate_running: args.bool("terminate_running")?.unwrap_or(false),
+                overrides: parse_launch_overrides(args)?,
             },
             Tool::TerminateApp => Self::TerminateApp {
                 bundle_id: args.required_string("bundle_id")?,
@@ -612,6 +619,11 @@ impl ToolCall {
             | Tool::SetLocation
             | Tool::ClearLocation
             | Tool::PlayRoute => Self::Settings(SettingsCall::parse(tool, args)?),
+            Tool::SendPushNotification
+            | Tool::SetAppPermission
+            | Tool::SetStatusBar
+            | Tool::ClearStatusBar
+            | Tool::ResetKeychain => Self::AppActions(AppActionsCall::parse(tool, args)?),
             Tool::DownloadAppData => Self::DownloadAppData {
                 bundle_id: args.required_string("bundle_id")?,
                 destination: path_arg("destination")?,
@@ -798,6 +810,7 @@ impl ToolCall {
             Self::Lookin(call) => call.summary(),
             Self::Network(call) => call.summary(),
             Self::Settings(call) => call.summary(),
+            Self::AppActions(call) => call.summary(),
             Self::ListSchemes { project } => format!(
                 "List schemes of {}",
                 last_component(&project.to_string_lossy())

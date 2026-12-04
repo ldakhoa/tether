@@ -10,7 +10,7 @@ import TetherCore
 ///   before it); `-DemoSelect none` selects nothing.
 /// - `-DemoOpenDeviceWindow YES` gives the selected device a window of its own.
 /// - `-DemoOpenSettings YES` opens Settings.
-/// - `-DemoInspectorTab <settings|info|apps|reports|network|build|agent>` picks the inspector tab windows
+/// - `-DemoInspectorTab <settings|info|apps|reports|network|build|actions|agent>` picks the inspector tab windows
 ///   start with.
 /// - `-DemoAppearance light|dark` overrides the system appearance (`-AppleInterfaceStyle Light`
 ///   cannot turn a dark system light).

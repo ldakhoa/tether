@@ -13,6 +13,7 @@
 //!   is not cancelled when its Swift task is (UniFFI cannot do that), so long work that must
 //!   stop on cancellation is an operation object with `cancel()`.
 
+pub mod app_actions;
 pub mod build;
 pub mod crash;
 pub mod hosts;

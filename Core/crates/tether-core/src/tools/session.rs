@@ -261,6 +261,16 @@ impl ToolSession {
                     what,
                 }
             }
+            ToolCall::AppActions(call) => {
+                let Some((title, detail, what)) = call.approval(&client, device) else {
+                    return Ok(None);
+                };
+                Approval {
+                    title,
+                    detail,
+                    what,
+                }
+            }
             _ => return Ok(None),
         }))
     }
