@@ -11,6 +11,8 @@
 //! - [`prompts`] is the `get_alert` and `handle_alert` tools' host, implemented in Swift over
 //!   `TetherPrompts`.
 //! - [`webinspector`] is the web view tools' host, implemented in Swift over `TetherWebInspector`.
+//! - [`window`] is Tether's window, for `select_device`, the mirroring tools and
+//!   `remove_device_from_list`; the app implements it over its own models.
 //! - [`network`] is the `network_*` tools' host, implemented in Swift over `NetworkCaptureService`.
 //! - [`net::FfiNetworkEngine`] is the network capture engine; it runs on a runtime of its own.
 //! - [`accessibility`] is the Accessibility tab's audit and VoiceOver navigator, run on the app's
@@ -36,6 +38,7 @@ pub mod settings;
 pub mod types;
 pub mod user_defaults;
 pub mod webinspector;
+pub mod window;
 
 use std::sync::OnceLock;
 

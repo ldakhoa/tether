@@ -21,6 +21,7 @@ pub mod settings;
 pub mod simulators;
 pub mod user_defaults;
 pub mod webview;
+pub mod window;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -35,6 +36,7 @@ use crate::model::DeviceError;
 use crate::network::NetworkHost;
 use crate::prompts::PromptHost;
 use crate::webinspector::WebInspectorHost;
+use crate::window::WindowHost;
 
 pub use catalog::Tool;
 pub use session::ToolSession;
@@ -170,6 +172,9 @@ pub struct ToolHost {
     pub webinspector: Option<Arc<dyn WebInspectorHost>>,
     /// Records a device's HTTP and HTTPS traffic; `None` disables the `network_*` tools.
     pub network: Option<Arc<dyn NetworkHost>>,
+    /// Tether's window; `None` disables the tools that change what it shows (`select_device`,
+    /// the mirroring tools and `remove_device_from_list`).
+    pub window: Option<Arc<dyn WindowHost>>,
     pub builder: XcodeBuilder,
     /// Every Xcode build on this Mac; `None` disables the `build_history` tool.
     pub build_history: Option<Arc<crate::build_history::BuildHistory>>,
@@ -184,14 +189,15 @@ impl ToolHost {
     pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 
     /// Whether `tools/list` offers `tool`: the `lookin_*` tools need a Lookin host, the
-    /// `network_*` tools a network host, the alert tools a prompt host and the web view tools a
-    /// web inspector host.
+    /// `network_*` tools a network host, the alert tools a prompt host, the web view tools a
+    /// web inspector host and the window tools a window host.
     pub fn offers(&self, tool: Tool) -> bool {
         (self.lookin.is_some() || !tool.is_lookin())
             && (self.prompts.is_some() || !tool.is_alert())
             && (self.webinspector.is_some() || !tool.is_webview())
             && (self.network.is_some() || !tool.is_network())
             && (self.build_history.is_some() || tool != Tool::BuildHistory)
+            && (self.window.is_some() || !tool.is_window())
     }
 
     pub fn new(
@@ -209,6 +215,7 @@ impl ToolHost {
             prompts: None,
             webinspector: None,
             network: None,
+            window: None,
             builder: XcodeBuilder::new(&paths.home),
             build_history: None,
             observer,

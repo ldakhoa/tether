@@ -48,6 +48,10 @@ public final class TetherAgentServer: AgentServer {
         /// app web views) on booted simulators, and run JavaScript in them after approval. Nil:
         /// the tools are not offered.
         public var webInspector: (any WebInspectorService)?
+        /// Serves `select_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` and
+        /// `remove_device_from_list`, which change what the app's window shows. Nil: the tools are
+        /// not offered.
+        public var window: (any AgentWindowControl)?
 
         public init(
             approvalTimeout: Duration = .seconds(120),
@@ -59,7 +63,8 @@ public final class TetherAgentServer: AgentServer {
             lookin: (any LookinService)? = nil,
             network: (any NetworkCaptureService)? = nil,
             prompts: PromptRecognizer? = nil,
-            webInspector: (any WebInspectorService)? = nil
+            webInspector: (any WebInspectorService)? = nil,
+            window: (any AgentWindowControl)? = nil
         ) {
             self.approvalTimeout = approvalTimeout
             self.screenshotsFolder = screenshotsFolder
@@ -71,6 +76,7 @@ public final class TetherAgentServer: AgentServer {
             self.network = network
             self.prompts = prompts
             self.webInspector = webInspector
+            self.window = window
         }
     }
 
@@ -120,7 +126,8 @@ public final class TetherAgentServer: AgentServer {
             lookin: options.lookin.map(LookinAdapter.init),
             network: options.network.map { NetworkAdapter($0, registry: registry) },
             prompts: options.prompts.map { PromptsAdapter($0, registry: registry) },
-            webInspector: options.webInspector.map { WebInspectorAdapter($0, registry: registry) }
+            webInspector: options.webInspector.map { WebInspectorAdapter($0, registry: registry) },
+            window: options.window.map(WindowAdapter.init)
         )
     }
 

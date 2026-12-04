@@ -46,6 +46,7 @@ pub mod ui;
 pub mod upright;
 pub mod user_defaults;
 pub mod webinspector;
+pub mod window;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

@@ -87,6 +87,10 @@ impl Executor<'_> {
             ToolCall::AppFiles(call) => {
                 return super::app_files::run(self.host, require(device)?, call).await;
             }
+            ToolCall::Window(call) => {
+                // The window, not the device: no session is opened.
+                return super::window::run(self.host, require(device)?, call).await;
+            }
             ToolCall::Lookin(call) => {
                 return super::lookin::run(self.host, require(device)?, call).await;
             }
@@ -516,6 +520,7 @@ impl Executor<'_> {
             | ToolCall::Web(_)
             | ToolCall::Simulators(_)
             | ToolCall::AppFiles(_)
+            | ToolCall::Window(_)
             | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
         }
     }

@@ -17,6 +17,7 @@ use crate::network::{FfiNetworkHost, NetworkHostAdapter};
 use crate::prompts::{FfiPromptHost, PromptHostAdapter};
 use crate::types::optional_path;
 use crate::webinspector::{FfiWebInspectorHost, WebInspectorHostAdapter};
+use crate::window::{FfiWindowHost, WindowHostAdapter};
 use crate::{on_runtime, runtime};
 
 /// Everything about a server that is not a host object. Optional fields keep their defaults.
@@ -95,6 +96,7 @@ impl FfiAgentServer {
         network: Option<Arc<dyn FfiNetworkHost>>,
         prompts: Option<Arc<dyn FfiPromptHost>>,
         web_inspector: Option<Arc<dyn FfiWebInspectorHost>>,
+        window: Option<Arc<dyn FfiWindowHost>>,
     ) -> Arc<Self> {
         let _runtime = runtime().enter();
         let registry = DeviceRegistry::new(vec![Arc::new(DeviceHostBackend(devices))]);
@@ -109,6 +111,7 @@ impl FfiAgentServer {
         host.network = network.map(|n| Arc::new(NetworkHostAdapter(n)) as _);
         host.prompts = prompts.map(|p| Arc::new(PromptHostAdapter(p)) as _);
         host.webinspector = web_inspector.map(|w| Arc::new(WebInspectorHostAdapter(w)) as _);
+        host.window = window.map(|w| Arc::new(WindowHostAdapter(w)) as _);
         if let Some(timeout) = config.approval_timeout {
             host.approval_timeout = timeout;
         }

@@ -18,6 +18,7 @@ use super::network::NetworkCall;
 use super::settings::SettingsCall;
 use super::simulators::SimulatorsCall;
 use super::user_defaults::UserDefaultsCall;
+use super::window::WindowCall;
 use crate::app_actions::LaunchOverrides;
 use crate::host::HandoffReason;
 use crate::model::*;
@@ -271,6 +272,8 @@ pub enum ToolCall {
     Navigation(NavigationCall),
     /// `create_simulator` and `delete_simulator`.
     Simulators(SimulatorsCall),
+    /// What Tether's window shows: `select_device`, the mirroring tools, `remove_device_from_list`.
+    Window(WindowCall),
     /// `list_webviews`, `inspect_webview_element`, `get_webview_html`, `get_webview_console` and
     /// `evaluate_webview_js`.
     Web(super::webview::WebCall),
@@ -775,6 +778,11 @@ impl ToolCall {
             Tool::CreateSimulator | Tool::DeleteSimulator => {
                 Self::Simulators(SimulatorsCall::parse(tool, args)?)
             }
+            Tool::SelectDevice
+            | Tool::StartMirroring
+            | Tool::StopMirroring
+            | Tool::ReconnectMirroring
+            | Tool::RemoveDeviceFromList => Self::Window(WindowCall::parse(tool, args)?),
             Tool::ListWebviews
             | Tool::InspectWebviewElement
             | Tool::GetWebviewHtml
@@ -1015,6 +1023,7 @@ impl ToolCall {
             Self::Alert(call) => super::alert::summary(call),
             Self::Navigation(call) => call.summary(),
             Self::Simulators(call) => call.summary(),
+            Self::Window(call) => call.summary(),
             Self::Web(call) => super::webview::summary(call),
             Self::ListSchemes { project } => format!(
                 "List schemes of {}",
