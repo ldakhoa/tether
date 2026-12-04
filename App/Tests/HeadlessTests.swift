@@ -133,6 +133,8 @@ struct HeadlessCommandTests {
         #expect(HeadlessCommand.parse("always 4") == .allowForRun(4))
         #expect(HeadlessCommand.parse("n") == .deny(nil))
         #expect(HeadlessCommand.parse("no 1") == .deny(1))
+        #expect(HeadlessCommand.parse("d") == .dontAskAgain(nil))
+        #expect(HeadlessCommand.parse("d #2") == .dontAskAgain(2))
         #expect(HeadlessCommand.parse("done") == .done(nil))
         #expect(HeadlessCommand.parse("done 2") == .done(2))
         #expect(HeadlessCommand.parse("status") == .status)
@@ -233,7 +235,7 @@ struct HeadlessRoutingTests {
         let harness = Harness()
         let wait = await harness.ask(approval())
         harness.controller.handle(line: "done 1")
-        #expect(harness.lines(.reply).last == "#1 is an approval: type y 1, a 1 or n 1.")
+        #expect(harness.lines(.reply).last == "#1 is an approval: type y 1, a 1, d 1 or n 1.")
         harness.controller.handle(line: "y")
         #expect(await wait.value == .allowOnce)
     }
@@ -347,7 +349,7 @@ struct HeadlessEventTests {
         #expect(started.count == 1)
         #expect(started.first?.contains("MCP server on at /scratch/mcp.sock.") == true)
         #expect(started.first?.contains("Allowed without asking for this run: open_url.") == true)
-        #expect(started.first?.hasSuffix("Answers: y, a, n, done, status, quit.") == true)
+        #expect(started.first?.hasSuffix("Answers: y, a, d, n, done, status, quit.") == true)
 
         harness.controller.devicesChanged([device("A", "iPhone 17 Pro", .shutdown), device("B", "iPad Air", .booted)])
         harness.controller.devicesChanged([device("A", "iPhone 17 Pro", .booted), device("C", "Pixel 9", .shutdown)])
@@ -512,5 +514,172 @@ struct HeadlessLaunchTests {
         #expect(policy.automaticAnswer(for: approval("uninstall_app", "Remove?", erases: true)) == nil)
         #expect(policy.automaticAnswer(for: approval("install_app")) == nil)
         #expect(!policy.allowForThisRun(approval("uninstall_app", "Remove?", erases: true)))
+    }
+}
+
+// MARK: - Requests asked every time
+
+private func script(agent: String = "Claude Code") -> ApprovalRequest {
+    ApprovalRequest(
+        client: AgentClient(name: agent), tool: "evaluate_webview_js", title: "Run JavaScript in a web page on iPhone 17 Pro?",
+        deviceID: "A", askedEveryTime: true, actionKey: "evaluate_webview_js"
+    )
+}
+
+private func copyFile(agent: String = "Claude Code") -> ApprovalRequest {
+    ApprovalRequest(
+        client: AgentClient(name: agent), tool: "write_app_file", title: "Write a.txt in com.example.Notes on iPhone 17 Pro?",
+        deviceID: "A", askedEveryTime: true, actionKey: "write_app_file:source"
+    )
+}
+
+@MainActor
+struct HeadlessAskedEveryTimeTests {
+    @Test func theChoicesLineOffersDAndNoA() async {
+        let harness = Harness()
+        let wait = await harness.ask(script())
+        let line = harness.lines(.approval).first ?? ""
+        #expect(line.contains("y allow once"))
+        #expect(line.contains("d allow once and don\u{2019}t ask again before Claude Code does this"))
+        #expect(line.contains("n deny"))
+        #expect(!line.contains(" a allow"))
+        harness.controller.handle(line: "n")
+        #expect(await wait.value == .deny)
+    }
+
+    @Test func theJSONEventSaysAskedEveryTimeAndWhetherDIsOffered() async {
+        let harness = Harness()
+        let wait = await harness.ask(script())
+        let unknown = await harness.ask(copyFile(agent: AgentClient.unknownName))
+        let events = harness.events.filter { $0.kind == .approval }
+        #expect(events.count == 2)
+        #expect(events[0].fields["asked_every_time"] == .bool(true))
+        #expect(events[0].fields["dont_ask_again_offered"] == .bool(true))
+        #expect(events[0].fields["erases_data"] == .bool(false))
+        #expect(events[0].fields["action"] == .string("evaluate_webview_js"))
+        #expect(events[1].fields["asked_every_time"] == .bool(true))
+        #expect(events[1].fields["dont_ask_again_offered"] == .bool(false))
+        #expect(events[1].fields["action"] == .string("write_app_file:source"))
+        #expect(events[1].message.contains("d is not offered because"))
+        harness.controller.handle(line: "n 1")
+        harness.controller.handle(line: "n 2")
+        _ = await (wait.value, unknown.value)
+    }
+
+    @Test func aRequestThatIsRememberedStillSaysSo() async {
+        let harness = Harness()
+        let wait = await harness.ask(approval("open_url"))
+        let event = harness.events.first { $0.kind == .approval }
+        #expect(event?.fields["asked_every_time"] == .bool(false))
+        #expect(event?.fields["dont_ask_again_offered"] == .bool(false))
+        #expect(event?.message.contains("a allow open_url for this run") == true)
+        harness.controller.handle(line: "n")
+        _ = await wait.value
+    }
+
+    @Test func dAllowsOnceAndSavesTheAgentAndAction() async {
+        let harness = Harness()
+        let wait = await harness.ask(script())
+        harness.controller.handle(line: "d")
+        #expect(await wait.value == .allowAlways)
+        #expect(harness.approvals.policy.alwaysAllowed == [AlwaysAllowed(client: "Claude Code", tool: "evaluate_webview_js")])
+        #expect(harness.lines(.answer).count == 1)
+        #expect(harness.lines(.answer)[0].contains("Settings \u{25B8} Safety"))
+        #expect(harness.events.last?.fields["answer"] == .string("dont_ask_again"))
+        // The next request from that agent is answered ahead of time.
+        #expect(await harness.approvals.decide(script()) == .allowedEarlier)
+        #expect(harness.approvals.pendingCount == 0)
+    }
+
+    @Test func aIsRefusedForTheseAndTheRequestStaysOpen() async {
+        let harness = Harness()
+        let wait = await harness.ask(copyFile())
+        harness.controller.handle(line: "a")
+        #expect(harness.approvals.pendingCount == 1)
+        #expect(harness.approvals.policy.allowedThisRun.isEmpty)
+        let reply = harness.lines(.reply).last ?? ""
+        #expect(reply.contains("there is no a"))
+        #expect(reply.contains("d to allow it once and not be asked about it again"))
+        // Typed with a number, the same.
+        harness.controller.handle(line: "a 1")
+        #expect(harness.approvals.pendingCount == 1)
+        harness.controller.handle(line: "y")
+        #expect(await wait.value == .allowOnce)
+        #expect(harness.approvals.policy.alwaysAllowed.isEmpty)
+    }
+
+    @Test func dIsNotOfferedForAnAgentThatHasNotSaidWhoItIs() async {
+        let harness = Harness()
+        let wait = await harness.ask(script(agent: AgentClient.unknownName))
+        harness.controller.handle(line: "d")
+        #expect(harness.approvals.pendingCount == 1)
+        #expect(harness.lines(.reply).last?.contains("has not said who it is") == true)
+        harness.controller.handle(line: "a")
+        #expect(harness.lines(.reply).last?.contains("there is no a") == true)
+        #expect(harness.lines(.reply).last?.contains("d to allow") == false)
+        harness.controller.handle(line: "y")
+        #expect(await wait.value == .allowOnce)
+        #expect(harness.approvals.policy.alwaysAllowed.isEmpty)
+    }
+
+    @Test func dIsRefusedForErasingAndForARememberedRequest() async {
+        let harness = Harness()
+        let erase = await harness.ask(approval("uninstall_app", "Remove?", erases: true))
+        harness.controller.handle(line: "d")
+        #expect(harness.lines(.reply).last?.contains("erases data") == true)
+        harness.controller.handle(line: "n")
+        #expect(await erase.value == .deny)
+
+        let open = await harness.ask(approval("open_url"))
+        harness.controller.handle(line: "d")
+        #expect(harness.lines(.reply).last?.contains("d is for requests asked every time") == true)
+        harness.controller.handle(line: "n")
+        #expect(await open.value == .deny)
+        #expect(harness.approvals.policy.alwaysAllowed.isEmpty)
+    }
+
+    @Test func aToolNamedInAllowIsNotAskedAndAllDoesNotCoverIt() async {
+        // `--allow evaluate_webview_js` and `--allow write_app_file`, as the core hands them over.
+        let named = Harness(options: HeadlessOptions(allowedTools: ["evaluate_webview_js", "write_app_file", "write_app_file:source"]))
+        #expect(await named.approvals.decide(script()) == .allowedEarlier)
+        #expect(await named.approvals.decide(copyFile()) == .allowedEarlier)
+
+        // `--allow all`: text writes only.
+        let all = Harness(options: HeadlessOptions(allowedTools: ["open_url", "write_app_file"]))
+        #expect(await all.approvals.decide(approval("open_url")) == .allowedEarlier)
+        let wait = await all.ask(copyFile())
+        #expect(all.approvals.pendingCount == 1)
+        all.controller.handle(line: "n")
+        #expect(await wait.value == .deny)
+    }
+
+    @Test func theNotificationOffersAllowDontAskAgainAndDenyAndNoSessionAction() async {
+        let harness = Harness()
+        let wait = await harness.ask(script())
+        await waitUntil { !harness.approvalCenter.posted.isEmpty }
+        let posted = harness.approvalCenter.posted[0]
+        #expect(posted.categoryIdentifier == ApprovalNotification.stoppableCategory)
+        #expect(posted.offersDontAskAgain)
+        // Allow for This Run is not on it; a stray one answers nothing.
+        harness.approvalCenter.respond(posted.requestID, .allowForRun)
+        #expect(harness.approvals.pendingCount == 1)
+        harness.approvalCenter.respond(posted.requestID, .dontAskAgain)
+        #expect(await wait.value == .allowAlways)
+        #expect(harness.approvals.policy.alwaysAllowed == [AlwaysAllowed(client: "Claude Code", tool: "evaluate_webview_js")])
+        #expect(harness.lines(.answer).last?.hasSuffix("(from a notification).") == true)
+    }
+
+    @Test func theNotificationForAnUnidentifiedAgentOffersNoDontAskAgain() async {
+        let harness = Harness()
+        let wait = await harness.ask(copyFile(agent: AgentClient.unknownName))
+        await waitUntil { !harness.approvalCenter.posted.isEmpty }
+        let posted = harness.approvalCenter.posted[0]
+        #expect(posted.categoryIdentifier == ApprovalNotification.erasingCategory)
+        #expect(!posted.offersDontAskAgain)
+        harness.approvalCenter.respond(posted.requestID, .dontAskAgain)
+        #expect(harness.approvals.pendingCount == 1)
+        harness.approvalCenter.respond(posted.requestID, .allow)
+        #expect(await wait.value == .allowOnce)
+        #expect(harness.approvals.policy.alwaysAllowed.isEmpty)
     }
 }

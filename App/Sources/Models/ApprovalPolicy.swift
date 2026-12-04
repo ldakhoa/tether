@@ -6,7 +6,9 @@ import TetherCore
 struct AlwaysAllowed: Codable, Hashable, Identifiable, Sendable {
     /// The agent's client name ("Codex"), as it told the server.
     var client: String
-    /// The tool's name ("install_app").
+    /// The action's key (`ApprovalRequest.actionKey`): the tool's name ("install_app"), or for
+    /// copying a Mac file into an app "write_app_file:source". Entries saved before the key
+    /// existed hold the tool's name, which is the same thing for every tool but that one.
     var tool: String
 
     var id: String { "\(client)\u{1F}\(tool)" }
@@ -22,14 +24,21 @@ struct AlwaysAllowed: Codable, Hashable, Identifiable, Sendable {
 /// An action that erases data is asked every time, whatever is stored here: the core marks such
 /// a request (`ApprovalRequest.erasesData`, from `Tool::erases_data`) and this type never offers,
 /// remembers or answers ahead of time for it.
+///
+/// A request the core marks `askedEveryTime` without `erasesData` (running a script in a web
+/// view, copying a Mac file into an app) is asked every time too, with one way out: the person's
+/// "Don't ask again" for that agent and action (`alwaysAllowed`, by `actionKey`), or `tether
+/// headless --allow` naming the tool (`allowedThisRun`). Nothing else answers it: not the
+/// switch being off, not "a" in the terminal, not an earlier Allow Once.
 @MainActor
 @Observable
 final class ApprovalPolicy {
     private(set) var asksBeforeRiskyActions: Bool
     /// In the order they were chosen.
     private(set) var alwaysAllowed: [AlwaysAllowed]
-    /// Tools allowed without asking for the rest of this run, for any agent: `tether headless
-    /// --allow` and the terminal's `a`. Never saved, and never for an action that erases data.
+    /// Action keys allowed without asking for the rest of this run, for any agent: `tether
+    /// headless --allow` and the terminal's `a`. Never saved. `a` never adds a tool that is asked
+    /// every time; only a name given to `--allow` does, for one that can be stopped.
     private(set) var allowedThisRun: Set<String> = []
 
     private let store: UserDefaults?
@@ -46,16 +55,30 @@ final class ApprovalPolicy {
 
     // MARK: Asking
 
-    /// Whether "Always Allow" can be offered for the request: not for an action that erases data,
-    /// and not for an agent that has not said who it is (any agent could be behind that name).
+    /// Whether "Always Allow" (or "Don't ask again") can be offered for the request: not for an
+    /// action that erases data, and not for an agent that has not said who it is (any agent could
+    /// be behind that name).
     func canAlwaysAllow(_ request: ApprovalRequest) -> Bool {
         !request.erasesData && request.client.isIdentified
+    }
+
+    /// Whether the panel shows the "Don't ask again" checkbox (and the terminal offers `d`): the
+    /// request is asked every time and can be stopped, and the agent said who it is.
+    func canDontAskAgain(_ request: ApprovalRequest) -> Bool {
+        request.canStopAsking && canAlwaysAllow(request)
     }
 
     /// The answer to give without asking, if the person already decided: their earlier "Always",
     /// or the switch being off. Nil means ask.
     func automaticAnswer(for request: ApprovalRequest) -> ApprovalDecision? {
         guard !request.erasesData else { return nil }
+        if request.askedEveryTime {
+            // Only the person's own choice covers it: a "Don't ask again" for this agent, or the
+            // tool named in `--allow`. Not the switch, not an earlier "a", not the session.
+            if allowedThisRun.contains(request.actionKey) { return .allowedEarlier }
+            if canAlwaysAllow(request), alwaysAllowed.contains(Self.entry(for: request)) { return .allowedEarlier }
+            return nil
+        }
         if !asksBeforeRiskyActions { return .allowedWithoutAsking }
         if allowedThisRun.contains(request.tool) { return .allowedEarlier }
         if canAlwaysAllow(request), alwaysAllowed.contains(Self.entry(for: request)) { return .allowedEarlier }
@@ -87,10 +110,11 @@ final class ApprovalPolicy {
     }
 
     /// Allows the request's tool without asking until the app quits. Does nothing for an action
-    /// that erases data. Returns whether it was allowed.
+    /// that is asked every time (it erases data, or the person may stop being asked about it
+    /// with "Don't ask again"). Returns whether it was allowed.
     @discardableResult
     func allowForThisRun(_ request: ApprovalRequest) -> Bool {
-        guard !request.erasesData else { return false }
+        guard !request.askedEveryTime else { return false }
         allowForThisRun(tools: [request.tool])
         return true
     }
@@ -117,6 +141,10 @@ final class ApprovalPolicy {
 
     // MARK: Names
 
+    /// The action key of copying a file from this Mac into an app (`write_app_file` with
+    /// `source`), as the core names it (`COPY_MAC_FILE_KEY`).
+    nonisolated static let copyMacFileKey = "write_app_file:source"
+
     /// What an action is called in the list of always-allowed pairs: "Install apps".
     nonisolated static func actionName(for tool: String) -> String {
         switch tool {
@@ -128,6 +156,8 @@ final class ApprovalPolicy {
         case "network_start": "Capture network traffic"
         case "set_camera_feed": "Replace the camera picture"
         case "evaluate_webview_js": "Run scripts in web views"
+        case "write_app_file": "Write files into apps"
+        case ApprovalPolicy.copyMacFileKey: "Copy Mac files into apps"
         default:
             // A tool added later reads as its name until it is listed above.
             tool.replacingOccurrences(of: "_", with: " ").localizedCapitalized
@@ -137,7 +167,7 @@ final class ApprovalPolicy {
     // MARK: Storage
 
     private static func entry(for request: ApprovalRequest) -> AlwaysAllowed {
-        AlwaysAllowed(client: request.client.name, tool: request.tool)
+        AlwaysAllowed(client: request.client.name, tool: request.actionKey)
     }
 
     private func save() {

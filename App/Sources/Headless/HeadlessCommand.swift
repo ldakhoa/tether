@@ -6,6 +6,9 @@ enum HeadlessCommand: Equatable, Sendable {
     case allow(Int?)
     /// `a`: allow this tool for the rest of the run.
     case allowForRun(Int?)
+    /// `d`: allow once and don't ask again for this agent and action, for a request asked every
+    /// time that the person may stop being asked about.
+    case dontAskAgain(Int?)
     /// `n`: deny an approval, or decline a request for the person.
     case deny(Int?)
     /// `done`: the person finished on the device.
@@ -37,7 +40,8 @@ enum HeadlessCommand: Equatable, Sendable {
         case "y", "yes": answer = HeadlessCommand.allow
         case "a", "always": answer = HeadlessCommand.allowForRun
         case "n", "no": answer = HeadlessCommand.deny
-        case "done", "d": answer = HeadlessCommand.done
+        case "d", "dontask": answer = HeadlessCommand.dontAskAgain
+        case "done": answer = HeadlessCommand.done
         case "status", "s":
             return number == nil ? .status : .unknown(line.trimmingCharacters(in: .whitespacesAndNewlines))
         case "quit", "q", "exit":
@@ -51,5 +55,5 @@ enum HeadlessCommand: Equatable, Sendable {
     }
 
     /// The answers, for `help` and an unknown line.
-    static let summary = "y allow once · a allow this tool for this run · n deny or decline · done finished on the device · status · quit. With several open requests add the number: y 2."
+    static let summary = "y allow once · a allow this tool for this run (not for requests asked every time) · d allow once and don\u{2019}t ask again for this agent (where offered) · n deny or decline · done finished on the device · status · quit. With several open requests add the number: y 2."
 }

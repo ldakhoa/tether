@@ -41,11 +41,42 @@ struct SafetySnapshotTests {
         }
     }
 
+    /// A script in a web view (the box is shown) and a Mac file copied into an app by an agent
+    /// that has not said who it is (no box).
+    @Test func askedEveryTimePanelsRender() async throws {
+        let script = ApprovalRequest(
+            client: AgentClient(name: "Codex"), tool: "evaluate_webview_js",
+            title: "Run JavaScript in a web page on iPhone 17?",
+            detail: "Codex wants to run this in the web page: document.title Script in a page runs as whoever is signed in there and can read its cookies and storage or submit its forms.",
+            deviceID: "A", askedEveryTime: true, actionKey: "evaluate_webview_js"
+        )
+        let copy = ApprovalRequest(
+            client: AgentClient(name: AgentClient.unknownName), tool: "write_app_file",
+            title: "Write seed.db in com.example.Notes on iPhone 17?",
+            detail: "An agent wants to write the file /Users/me/Seeds/seed.db (48 KB) to seed.db in the data folder of com.example.Notes. A file already there is copied to a folder on this Mac first, so it can be put back.",
+            deviceID: "A", askedEveryTime: true, actionKey: "write_app_file:source"
+        )
+        for (request, label, hasBox) in [(script, "approval-script", true), (copy, "approval-copy-file-unidentified", false)] {
+            let center = ApprovalCenter(policy: ApprovalPolicy())
+            #expect(center.policy.canDontAskAgain(request) == hasBox)
+            let waiting = Task { await center.decide(request) }
+            while center.pendingCount < 1 { await Task.yield() }
+            let view = ApprovalView(center: center, deviceName: { _ in "iPhone 17" })
+            for scheme in [ColorScheme.light, .dark] {
+                let name = scheme == .dark ? "dark" : "light"
+                try renderInWindow(view, scheme: scheme, size: CGSize(width: 460, height: 230), name: "\(label)-\(name)")
+            }
+            center.resolveCurrent(with: .deny)
+            #expect(await waiting.value == .deny)
+        }
+    }
+
     // MARK: The Safety section
 
     @Test func safetySectionRenders() throws {
         let pairs = [
             ("Codex", "install_app"), ("Codex", "open_url"), ("Claude Code", "network_start"),
+            ("Codex", "evaluate_webview_js"), ("Codex", "write_app_file:source"),
         ]
         let cases: [(label: String, asks: Bool, entries: Bool)] = [
             ("safety-on", true, false),
@@ -56,14 +87,17 @@ struct SafetySnapshotTests {
             let policy = ApprovalPolicy()
             if item.entries {
                 for (client, tool) in pairs {
-                    policy.alwaysAllow(ApprovalRequest(client: AgentClient(name: client), tool: tool, title: "?"))
+                    policy.alwaysAllow(ApprovalRequest(
+                        client: AgentClient(name: client), tool: tool.hasPrefix("write_app_file") ? "write_app_file" : tool,
+                        title: "?", actionKey: tool
+                    ))
                 }
             }
             policy.setAsksBeforeRiskyActions(item.asks)
             let form = Form { SafetySettingsSection(policy: policy) }.formStyle(.grouped)
             for scheme in [ColorScheme.light, .dark] {
                 let name = scheme == .dark ? "dark" : "light"
-                try renderInWindow(form, scheme: scheme, size: CGSize(width: 560, height: 420), name: "\(item.label)-\(name)")
+                try renderInWindow(form, scheme: scheme, size: CGSize(width: 560, height: 560), name: "\(item.label)-\(name)")
             }
         }
     }

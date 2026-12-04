@@ -115,7 +115,7 @@ final class HeadlessController {
                 message += " Allowed without asking for this run: \(options.allowedTools.joined(separator: ", "))."
             }
             message += options.hasTerminal
-                ? " Answers: y, a, n, done, status, quit."
+                ? " Answers: y, a, d, n, done, status, quit."
                 : " Answer approvals and requests from the Mac notifications."
             emit(.started, message, fields)
         case .failed(let reason) where !hasStarted:
@@ -210,15 +210,27 @@ final class HeadlessController {
         guard numbers[key] == nil else { return }
         let number = add(key)
         let device = request.deviceID.map { dependencies.deviceName($0) ?? $0.rawValue }
-        let choices = request.erasesData
-            ? "y allow once · n deny (it erases data, so it is asked every time)"
-            : "y allow once · a allow \(request.tool) for this run · n deny"
+        let offersDontAskAgain = approvals.policy.canDontAskAgain(request)
+        let choices: String
+        if request.erasesData {
+            choices = "y allow once · n deny (it erases data, so it is asked every time)"
+        } else if request.askedEveryTime {
+            // No `a`: the run is never allowed for a request asked every time.
+            choices = offersDontAskAgain
+                ? "y allow once · d allow once and don\u{2019}t ask again before \(request.client.name) does this · n deny (asked every time unless you choose d)"
+                : "y allow once · n deny (asked every time; d is not offered because \(request.client.name) has not said who it is)"
+        } else {
+            choices = "y allow once · a allow \(request.tool) for this run · n deny"
+        }
         let place = device.map { ", \($0)" } ?? ""
         var fields = requestFields(number, request.id)
         fields["agent"] = .string(request.client.name)
         fields["tool"] = .string(request.tool)
         fields["title"] = .string(request.title)
         fields["erases_data"] = .bool(request.erasesData)
+        fields["asked_every_time"] = .bool(request.askedEveryTime)
+        fields["dont_ask_again_offered"] = .bool(offersDontAskAgain)
+        if request.askedEveryTime { fields["action"] = .string(request.actionKey) }
         if let device = request.deviceID { fields["device"] = .string(device.rawValue) }
         if let detail = request.detail { fields["detail"] = .string(detail) }
         emit(.approval, "#\(number) \(request.client.name) asks: \(request.title) (\(request.tool)\(place)). \(choices)", fields)
@@ -227,7 +239,9 @@ final class HeadlessController {
 
     private func postApprovalNotification(for request: ApprovalRequest, device: String?) {
         guard let center = dependencies.approvalNotifications else { return }
-        let notification = ApprovalNotification.of(request, deviceName: device)
+        let notification = ApprovalNotification.of(
+            request, deviceName: device, offersDontAskAgain: approvals.policy.canDontAskAgain(request)
+        )
         let allowed = dependencies.notificationsAllowed
         let id = request.id
         Task { [weak self] in
@@ -249,6 +263,8 @@ final class HeadlessController {
         case .answered(let decision):
             switch decision {
             case .allowOnce: (what, answer) = ("allowed once", "allow_once")
+            case .allowAlways where request.askedEveryTime:
+                (what, answer) = ("allowed once; \(request.client.name) will not be asked about this again (Settings \u{25B8} Safety undoes it)", "dont_ask_again")
             case .allowForSession, .allowAlways: (what, answer) = ("allowed, and \(request.tool) for the rest of this run", "allow_for_run")
             case .deny: (what, answer) = ("denied", "deny")
             case .allowedEarlier: (what, answer) = ("allowed by an earlier choice", "allowed_earlier")
@@ -302,7 +318,8 @@ final class HeadlessController {
         switch HeadlessCommand.parse(line) {
         case .nothing: return
         case .allow(let number): answerApproval(number, word: "y") { $0.resolve($1, with: .allowOnce) }
-        case .allowForRun(let number): answerApproval(number, word: "a") { $0.allowForThisRun($1) }
+        case .allowForRun(let number): allowForRun(number)
+        case .dontAskAgain(let number): dontAskAgain(number)
         case .deny(let number): deny(number)
         case .done(let number): finishHandoff(number)
         case .status: status()
@@ -320,6 +337,43 @@ final class HeadlessController {
         else { return }
         sources[id] = .terminal
         answer(approvals, id)
+    }
+
+    /// `a`. Not for a request asked every time that the person may stop being asked about: it
+    /// has `d` instead, and the request stays open.
+    private func allowForRun(_ number: Int?) {
+        guard let key = target(number, word: "a", accepts: { if case .approval = $0 { true } else { false } }),
+              case .approval(let id) = key, let request = approvals.requests.first(where: { $0.id == id })
+        else { return }
+        if request.canStopAsking {
+            let label = numbers[key].map { "#\($0)" } ?? "This request"
+            emit(.reply, "\(label) is asked every time, so there is no a. Type y to allow it once, "
+                + (approvals.policy.canDontAskAgain(request) ? "d to allow it once and not be asked about it again, " : "")
+                + "or n to deny.")
+            return
+        }
+        sources[id] = .terminal
+        approvals.allowForThisRun(id)
+    }
+
+    /// `d`: allow once and save "Don't ask again" for the agent and action, where it is offered.
+    private func dontAskAgain(_ number: Int?) {
+        guard let key = target(number, word: "d", accepts: { if case .approval = $0 { true } else { false } }),
+              case .approval(let id) = key, let request = approvals.requests.first(where: { $0.id == id })
+        else { return }
+        let label = numbers[key].map { "#\($0)" } ?? "This request"
+        guard approvals.policy.canDontAskAgain(request) else {
+            if request.erasesData {
+                emit(.reply, "\(label) erases data, so it is asked every time and d is not offered. Type y or n.")
+            } else if request.askedEveryTime {
+                emit(.reply, "d is not offered for \(label): \(request.client.name) has not said who it is, so there is no agent to remember. Type y or n.")
+            } else {
+                emit(.reply, "d is for requests asked every time. Type a to allow \(request.tool) for this run, y to allow once or n to deny.")
+            }
+            return
+        }
+        sources[id] = .terminal
+        approvals.dontAskAgain(id)
     }
 
     private func deny(_ number: Int?) {
@@ -352,7 +406,7 @@ final class HeadlessController {
             }
             guard accepts(key) else {
                 switch key {
-                case .approval: emit(.reply, "#\(number) is an approval: type y \(number), a \(number) or n \(number).")
+                case .approval: emit(.reply, "#\(number) is an approval: type y \(number), a \(number), d \(number) or n \(number).")
                 case .handoff: emit(.reply, "#\(number) is a request for you on the device: type done \(number) when you have finished, or n \(number) to decline.")
                 }
                 return nil
@@ -384,11 +438,20 @@ final class HeadlessController {
     func notificationAnswered(_ id: UUID, _ action: ApprovalNotificationAction) {
         guard numbers[.approval(id)] != nil else { return }
         sources[id] = .notification
+        // A button that cannot apply (a stray Allow for This Run on a request asked every time)
+        // answers nothing, and the request stays open for the terminal.
+        let answered: Bool
         switch action {
-        case .allow: approvals.resolve(id, with: .allowOnce)
-        case .allowForRun: approvals.allowForThisRun(id)
-        case .deny: approvals.resolve(id, with: .deny)
+        case .allow:
+            approvals.resolve(id, with: .allowOnce)
+            answered = true
+        case .allowForRun: answered = approvals.allowForThisRun(id) != nil
+        case .dontAskAgain: answered = approvals.dontAskAgain(id) != nil
+        case .deny:
+            approvals.resolve(id, with: .deny)
+            answered = true
         }
+        if !answered { sources.removeValue(forKey: id) }
     }
 
     // MARK: Status

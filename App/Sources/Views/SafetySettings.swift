@@ -3,7 +3,7 @@ import TetherCore
 import TetherTheme
 
 /// Settings ▸ Agents ▸ Safety: the switch for questions about risky actions, and the agents and
-/// actions the person allowed "Always".
+/// actions the person allowed "Always" or chose "Don't ask again" for.
 struct SafetySettingsSection: View {
     let policy: ApprovalPolicy
     @State private var confirmsTurningOff = false
@@ -74,13 +74,20 @@ struct SafetySettingsSection: View {
             }
         } header: {
             Text("Safety")
+        } footer: {
+            Text(Self.askedEveryTime)
         }
         .id(SettingsItem.askBeforeRiskyActions)
     }
 
     static let turnOffMessage =
         "Agents will install apps, open links, build and run projects and the like on your devices without asking you first. "
-        + "Uninstalling an app, resetting the keychain and deleting a simulator still ask every time."
+        + "Uninstalling an app, resetting the keychain, deleting a simulator, running scripts in web views and copying Mac files into apps still ask every time."
 
-    static let warning = "Installing, opening links, building and the like run at once. Actions that erase data still ask."
+    static let warning = "Installing, opening links, building and the like run at once. Actions that erase data, scripts in web views and copying Mac files into apps still ask."
+
+    /// What is asked every time, and where a "Don't ask again" choice shows up.
+    static let askedEveryTime =
+        "Erasing data (uninstalling an app, resetting the keychain, deleting a simulator) and unpairing a device are asked every time. "
+        + "So are running a script in a web view and copying a file from this Mac into an app, unless you choose \u{201C}Don\u{2019}t ask again\u{201D} for an agent in the panel: that choice shows up in this list, and removing it asks again."
 }

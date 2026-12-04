@@ -239,6 +239,10 @@ final class SystemHandoffNotificationCenter: NSObject, HandoffNotificationCenter
                 identifier: ApprovalNotification.erasingCategory,
                 actions: approvalActions([.allow, .deny]), intentIdentifiers: []
             ),
+            UNNotificationCategory(
+                identifier: ApprovalNotification.stoppableCategory,
+                actions: approvalActions([.allow, .dontAskAgain, .deny]), intentIdentifiers: []
+            ),
         ])
     }
 
@@ -247,7 +251,7 @@ final class SystemHandoffNotificationCenter: NSObject, HandoffNotificationCenter
         content.title = notification.title
         content.subtitle = notification.subtitle
         content.body = notification.body
-        content.categoryIdentifier = notification.erasesData ? ApprovalNotification.erasingCategory : ApprovalNotification.category
+        content.categoryIdentifier = notification.categoryIdentifier
         content.sound = .default
         content.userInfo = [Self.approvalKey: notification.requestID.uuidString]
         let request = UNNotificationRequest(identifier: notification.requestID.uuidString, content: content, trigger: nil)

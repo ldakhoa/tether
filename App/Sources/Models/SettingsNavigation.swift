@@ -85,11 +85,11 @@ extension SettingsItem {
     )
     static let askBeforeRiskyActions = SettingsItem(
         "Ask Before Risky Actions",
-        "Agents ask you before they install apps, open links, build projects and the like. Actions that erase data always ask."
+        "Agents ask you before they install apps, open links, build projects and the like. Actions that erase data, scripts in web views and copying Mac files into apps ask every time."
     )
     static let alwaysAllowedActions = SettingsItem(
         "Always Allowed",
-        "The agents and actions you chose Always for. Remove one to be asked again, or reset them all."
+        "The agents and actions you chose Always or Don’t ask again for. Remove one to be asked again, or reset them all."
     )
     static let disconnectAgents = SettingsItem(
         "Disconnect All Agents",

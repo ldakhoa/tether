@@ -73,71 +73,120 @@ struct ApprovalView: View {
 
     var body: some View {
         if let request = center.current {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "hand.raised.fill")
-                        .font(.system(size: 26))
-                        .foregroundStyle(.theme.accent)
-                        .frame(width: 34)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(request.title)
-                            .font(.headline)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let detail = request.detail {
-                            Text(detail)
-                                .foregroundStyle(.theme.secondaryText)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        requester(request)
-                            .font(.caption)
-                            .foregroundStyle(.theme.secondaryText)
-                            .padding(.top, 2)
-                    }
+            // A card per request, so the "Don't ask again" box starts unticked for each one.
+            ApprovalCard(
+                request: request,
+                pendingCount: center.pendingCount,
+                canDontAskAgain: center.policy.canDontAskAgain(request),
+                canAlwaysAllow: center.policy.canAlwaysAllow(request),
+                deviceName: deviceName,
+                answer: { decision, dontAskAgain in
+                    center.resolveCurrent(with: decision, dontAskAgain: dontAskAgain)
                 }
-                HStack {
-                    if center.pendingCount > 1 {
-                        Text("\(center.pendingCount - 1) more waiting")
-                            .font(.caption)
-                            .foregroundStyle(.theme.secondaryText)
-                    } else if request.erasesData {
-                        Text("Asked every time")
-                            .font(.caption)
-                            .foregroundStyle(.theme.secondaryText)
-                            .help("Tether always asks before an agent erases data. Allowing it once does not allow the next time.")
-                    }
-                    Spacer()
-                    Button("Deny", role: .cancel) { center.resolveCurrent(with: .deny) }
-                        .keyboardShortcut(.cancelAction)
-                    // Data-erasing actions are asked every time, so there is nothing to remember.
-                    if !request.erasesData {
-                        Menu("Allow") {
-                            Button("For This Session") { center.resolveCurrent(with: .allowForSession) }
-                            if center.policy.canAlwaysAllow(request) {
-                                Button("Always for \(request.client.name)") { center.resolveCurrent(with: .allowAlways) }
-                            }
-                        }
-                        .menuStyle(.button)
-                        .fixedSize()
-                    }
-                    Button("Allow Once") { center.resolveCurrent(with: .allowOnce) }
-                        .buttonStyle(.themeProminent)
-                }
-                .controlSize(.large)
-            }
-            .padding([.horizontal, .bottom], 20)
-            .padding(.top, 4)
-            .frame(width: 460)
+            )
             .id(request.id)
         } else {
             Color.clear.frame(width: 460, height: 1)
         }
     }
+}
 
-    private func requester(_ request: ApprovalRequest) -> Text {
-        var parts = ["\(request.client.name) · \(request.tool)"]
+/// One question: what the agent wants, and the buttons. A request that erases data says "Asked
+/// every time". One the person may stop being asked about shows "Don't ask again" at the bottom
+/// left instead of the Allow menu; with an agent that has not said who it is there is nothing to
+/// save the choice for, so the box is left out.
+struct ApprovalCard: View {
+    let request: ApprovalRequest
+    let pendingCount: Int
+    let canDontAskAgain: Bool
+    let canAlwaysAllow: Bool
+    let deviceName: (DeviceID) -> String?
+    let answer: (ApprovalDecision, _ dontAskAgain: Bool) -> Void
+
+    @State private var dontAskAgain = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "hand.raised.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(.theme.accent)
+                    .frame(width: 34)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(request.title)
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let detail = request.detail {
+                        Text(detail)
+                            .foregroundStyle(.theme.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    requester
+                        .font(.caption)
+                        .foregroundStyle(.theme.secondaryText)
+                        .padding(.top, 2)
+                }
+            }
+            HStack {
+                leading
+                Spacer()
+                Button("Deny", role: .cancel) { answer(.deny, false) }
+                    .keyboardShortcut(.cancelAction)
+                // An action asked every time has nothing to remember for the session.
+                if !request.askedEveryTime {
+                    Menu("Allow") {
+                        Button("For This Session") { answer(.allowForSession, false) }
+                        if canAlwaysAllow {
+                            Button("Always for \(request.client.name)") { answer(.allowAlways, false) }
+                        }
+                    }
+                    .menuStyle(.button)
+                    .fixedSize()
+                }
+                Button("Allow Once") { answer(.allowOnce, dontAskAgain && canDontAskAgain) }
+                    .buttonStyle(.themeProminent)
+            }
+            .controlSize(.large)
+        }
+        .padding([.horizontal, .bottom], 20)
+        .padding(.top, 4)
+        .frame(width: 460)
+    }
+
+    /// Bottom left: the box, "Asked every time", or how many more are waiting.
+    @ViewBuilder
+    private var leading: some View {
+        if canDontAskAgain {
+            Toggle("Don\u{2019}t ask again", isOn: $dontAskAgain)
+                .toggleStyle(.checkbox)
+                .controlSize(.regular)
+                .help("Tether won\u{2019}t ask before \(request.client.name) does this again. Undo it in Settings \u{25B8} Safety.")
+        } else if pendingCount > 1 {
+            Text("\(pendingCount - 1) more waiting")
+                .font(.caption)
+                .foregroundStyle(.theme.secondaryText)
+        } else if request.erasesData {
+            Text("Asked every time")
+                .font(.caption)
+                .foregroundStyle(.theme.secondaryText)
+                .help("Tether always asks before an agent erases data. Allowing it once does not allow the next time.")
+        } else if request.askedEveryTime {
+            Text("Asked every time")
+                .font(.caption)
+                .foregroundStyle(.theme.secondaryText)
+                .help("Tether asks every time for this. Don\u{2019}t ask again is not offered because this agent has not said who it is.")
+        }
+    }
+
+    private var requester: Text {
+        var parts = ["\(request.client.name) \u{00B7} \(request.tool)"]
         if let id = request.deviceID {
             parts.append(deviceName(id) ?? id.rawValue)
         }
-        return Text(parts.joined(separator: " · "))
+        // The count shares the line with the box, which takes its place at the bottom left.
+        if canDontAskAgain, pendingCount > 1 {
+            parts.append("\(pendingCount - 1) more waiting")
+        }
+        return Text(parts.joined(separator: " \u{00B7} "))
     }
 }
