@@ -392,6 +392,68 @@ fn alert(p: &Parsed) -> Built {
     plan("handle_alert", args)
 }
 
+// MARK: Web views
+
+const PAGE: Opt = Opt::value(
+    "page",
+    "id",
+    "The web view: an id from `tether webviews`, an app's bundle id, or part of the page's URL or title. Left out, the simulator's only web view.",
+);
+
+/// The words of a selector or an expression: several are one, with spaces between them.
+fn words(p: &Parsed) -> String {
+    p.positionals
+        .iter()
+        .chain(&p.rest)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn webviews(_: &Parsed) -> Built {
+    plan("list_webviews", Map::new())
+}
+
+fn web_element(p: &Parsed) -> Built {
+    let selector = words(p);
+    if selector.trim().is_empty() {
+        return Err("missing CSS selector, for example \"#checkout\"".into());
+    }
+    let mut args = Map::new();
+    args.insert("selector".into(), json!(selector));
+    set_text(&mut args, "page", p.value("page"));
+    plan("inspect_webview_element", args)
+}
+
+fn web_html(p: &Parsed) -> Built {
+    let selector = words(p);
+    let mut args = Map::new();
+    if !selector.trim().is_empty() {
+        args.insert("selector".into(), json!(selector));
+    }
+    set_text(&mut args, "page", p.value("page"));
+    set(&mut args, "max_length", opt_whole(p, "max")?);
+    plan("get_webview_html", args)
+}
+
+fn web_console(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    set_text(&mut args, "page", p.value("page"));
+    set(&mut args, "limit", opt_whole(p, "limit")?);
+    plan("get_webview_console", args)
+}
+
+fn web_eval(p: &Parsed) -> Built {
+    let expression = words(p);
+    if expression.trim().is_empty() {
+        return Err("missing JavaScript expression, for example \"document.title\"".into());
+    }
+    let mut args = Map::new();
+    args.insert("expression".into(), json!(expression));
+    set_text(&mut args, "page", p.value("page"));
+    plan("evaluate_webview_js", args)
+}
+
 fn press(p: &Parsed) -> Built {
     if p.positionals.is_empty() {
         return Err(
@@ -798,6 +860,75 @@ pub static COMMANDS: &[Cmd] = &[
         notes: "stop prints where the movie is.",
         example: "tether record start && tether tap \"Play\" && tether record stop",
         build: record,
+    },
+    Cmd {
+        name: "webviews",
+        group: Group::Screen,
+        summary: "List the web views a simulator can inspect: Safari tabs and apps' web views.",
+        usage: "",
+        options: &[],
+        max_positionals: 0,
+        notes: "Prints each page's id, kind, title and URL, grouped by app. The id goes to --page of the other web commands. An empty list says why: an app's web view is inspectable only when the app sets isInspectable = true. Simulators only.",
+        example: "tether webviews",
+        build: webviews,
+    },
+    Cmd {
+        name: "web-element",
+        group: Group::Screen,
+        summary: "Find an element in a web view by CSS selector and print where to tap it.",
+        usage: "<selector> [--page <id>]",
+        options: &[PAGE],
+        max_positionals: usize::MAX,
+        notes: "Prints the element's tag, attributes, text, its rectangle in the page, how many elements match and the point to tap in the device's points; pass that point to `tether tap --x --y`. An element out of view says so; scroll first. Simulators only.",
+        example: "tether web-element \"#checkout\"\n  tether web-element \"button[type=submit]\" --page com.example.app",
+        build: web_element,
+    },
+    Cmd {
+        name: "web-html",
+        group: Group::Screen,
+        summary: "Print the HTML of an element in a web view, or of the whole page.",
+        usage: "[<selector>] [--page <id>] [--max <characters>]",
+        options: &[
+            PAGE,
+            Opt::value(
+                "max",
+                "characters",
+                "Cut the HTML to this many characters. Default 20000; a note says when it was cut.",
+            ),
+        ],
+        max_positionals: usize::MAX,
+        notes: "Without a selector it prints the document. Simulators only.",
+        example: "tether web-html \"form#login\"\n  tether web-html --page Safari --max 5000",
+        build: web_html,
+    },
+    Cmd {
+        name: "web-console",
+        group: Group::Screen,
+        summary: "Print the messages a web view's page logged to its console.",
+        usage: "[--page <id>] [--limit <n>]",
+        options: &[
+            PAGE,
+            Opt::value(
+                "limit",
+                "n",
+                "Show at most this many of the newest messages. Default 100.",
+            ),
+        ],
+        max_positionals: 0,
+        notes: "Oldest first. The page replays what it logged before Tether attached, up to its own limit. Simulators only.",
+        example: "tether web-console --limit 20",
+        build: web_console,
+    },
+    Cmd {
+        name: "web-eval",
+        group: Group::Screen,
+        summary: "Run JavaScript in a web view and print the result.",
+        usage: "<expression> [--page <id>]",
+        options: &[PAGE],
+        max_positionals: usize::MAX,
+        notes: "Tether asks first, in its window: script in a page runs as whoever is signed in there and can read its cookies and storage. Prints the value as JSON, or the error the script threw. Simulators only.",
+        example: "tether web-eval \"document.title\"\n  tether web-eval \"JSON.stringify(localStorage)\" --page Safari",
+        build: web_eval,
     },
     // Touch and keys
     Cmd {
@@ -1302,6 +1433,101 @@ mod tests {
             assert!(cmd.example.starts_with("tether "), "{}", cmd.name);
             assert!(!cmd.summary.is_empty());
         }
+    }
+
+    #[test]
+    fn the_web_commands_call_their_tools() {
+        assert_eq!(
+            tool_and_args("webviews", &[]),
+            ("list_webviews".into(), json!({}))
+        );
+        assert_eq!(
+            tool_and_args("web-element", &["#checkout"]),
+            (
+                "inspect_webview_element".into(),
+                json!({"selector": "#checkout"})
+            )
+        );
+        assert_eq!(
+            tool_and_args("web-element", &["ul", "li", "--page", "PID:7/1"]),
+            (
+                "inspect_webview_element".into(),
+                json!({"selector": "ul li", "page": "PID:7/1"})
+            )
+        );
+        assert_eq!(
+            tool_and_args("web-html", &[]),
+            ("get_webview_html".into(), json!({}))
+        );
+        assert_eq!(
+            tool_and_args(
+                "web-html",
+                &["form#login", "--max", "500", "--page", "Safari"]
+            ),
+            (
+                "get_webview_html".into(),
+                json!({"selector": "form#login", "max_length": 500, "page": "Safari"})
+            )
+        );
+        assert_eq!(
+            tool_and_args("web-console", &["--limit", "20"]),
+            ("get_webview_console".into(), json!({"limit": 20}))
+        );
+        assert_eq!(
+            tool_and_args("web-console", &["--page", "com.example.app"]),
+            (
+                "get_webview_console".into(),
+                json!({"page": "com.example.app"})
+            )
+        );
+        assert_eq!(
+            tool_and_args("web-eval", &["document.title"]),
+            (
+                "evaluate_webview_js".into(),
+                json!({"expression": "document.title"})
+            )
+        );
+        assert_eq!(
+            tool_and_args(
+                "web-eval",
+                &["1", "+", "1", "--page", "x", "--device", "iPhone"]
+            ),
+            (
+                "evaluate_webview_js".into(),
+                json!({"expression": "1 + 1", "page": "x"})
+            )
+        );
+        // A script that starts with a dash after `--`.
+        assert_eq!(
+            tool_and_args("web-eval", &["--", "-1 + 2"]),
+            (
+                "evaluate_webview_js".into(),
+                json!({"expression": "-1 + 2"})
+            )
+        );
+    }
+
+    #[test]
+    fn the_web_commands_ask_for_what_is_missing_and_reject_bad_numbers() {
+        assert!(
+            plan_for("web-element", &[])
+                .unwrap_err()
+                .contains("missing CSS selector")
+        );
+        assert!(
+            plan_for("web-eval", &[])
+                .unwrap_err()
+                .contains("missing JavaScript expression")
+        );
+        assert!(
+            plan_for("web-html", &["--max", "lots"])
+                .unwrap_err()
+                .contains("--max must be a whole number")
+        );
+        assert!(plan_for("web-console", &["--limit", "-1"]).is_err());
+        assert!(plan_for("web-console", &["extra"]).is_err());
+        assert!(plan_for("webviews", &["extra"]).is_err());
+        assert!(plan_for("web-element", &["a", "--wat"]).is_err());
     }
 
     #[test]

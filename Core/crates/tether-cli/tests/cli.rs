@@ -1057,6 +1057,210 @@ mod alerts {
     }
 }
 
+// MARK: Web views
+
+mod web_views {
+    use tether_core::webinspector::fake::FakeWebInspectorHost;
+    use tether_core::webinspector::*;
+
+    use super::*;
+
+    fn page() -> WebPage {
+        WebPage {
+            id: "PID:7/1".into(),
+            kind: "page".into(),
+            title: "Web Fixture".into(),
+            url: "http://127.0.0.1:8000/index.html".into(),
+            app_name: Some("Fixture".into()),
+            bundle_id: Some("dev.example.Fixture".into()),
+            in_use: false,
+        }
+    }
+
+    fn target() -> WebElement {
+        WebElement {
+            page: page(),
+            tag: "BUTTON".into(),
+            attributes: vec![WebAttribute {
+                name: "id".into(),
+                value: "target".into(),
+            }],
+            text: "Tap me".into(),
+            rect: WebRect {
+                x: 40.0,
+                y: 200.0,
+                width: 120.0,
+                height: 60.0,
+            },
+            viewport: WebViewport {
+                width: 393.0,
+                height: 700.0,
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+            },
+            matches: 1,
+            in_view: true,
+            web_view_frame: Some(WebRect {
+                x: 0.0,
+                y: 122.0,
+                width: 393.0,
+                height: 700.0,
+            }),
+            screen_rect: None,
+            tap_point: Some(WebPoint { x: 100.0, y: 352.0 }),
+        }
+    }
+
+    /// A world whose iPhone has the fixture page, answering approvals with `decision`.
+    fn with_page(decision: ApprovalDecision) -> (World, Arc<FakeWebInspectorHost>) {
+        let host = Arc::new(FakeWebInspectorHost::default());
+        host.list(
+            "FAKE-IPHONE",
+            WebListing {
+                apps: vec![WebApp {
+                    name: Some("Fixture".into()),
+                    bundle_id: Some("dev.example.Fixture".into()),
+                    foreground: true,
+                    pages: vec![page()],
+                    listing_timed_out: false,
+                }],
+                empty: None,
+            },
+        );
+        host.element_for("#target", target());
+        host.html_for("", "<html><body>Hello</body></html>", 0);
+        host.html_for("#target", "<button id=\"target\">Tap me</button>", 1);
+        host.console_of(
+            "FAKE-IPHONE",
+            vec![WebConsoleMessage {
+                level: "log".into(),
+                source: "console-api".into(),
+                text: "fixture loaded".into(),
+                url: None,
+                line: None,
+                repeat_count: 1,
+            }],
+        );
+        host.evaluation_for(
+            "document.title",
+            WebEvaluation {
+                page: page(),
+                js_type: "string".into(),
+                subtype: None,
+                value_json: Some("\"Web Fixture\"".into()),
+                description: None,
+                thrown: false,
+            },
+        );
+        let for_server = host.clone();
+        let world = World::start_with(decision, move |tools| {
+            tools.webinspector = Some(for_server);
+        });
+        (world, host)
+    }
+
+    #[test]
+    fn webviews_lists_the_pages() {
+        let (world, _) = with_page(ApprovalDecision::Deny);
+        let ran = world.tether(&["webviews"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(
+            ran.stdout.contains("PID:7/1: page \"Web Fixture\""),
+            "{}",
+            ran.stdout
+        );
+    }
+
+    #[test]
+    fn web_element_prints_the_point_to_tap() {
+        let (world, host) = with_page(ApprovalDecision::Deny);
+        let ran = world.tether(&["web-element", "#target", "--page", "PID:7/1"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(
+            ran.stdout.contains("tap_point: x 100, y 352"),
+            "{}",
+            ran.stdout
+        );
+        let calls = host.calls();
+        assert_eq!(calls[0].page.as_deref(), Some("PID:7/1"));
+        assert_eq!(calls[0].argument.as_deref(), Some("#target"));
+    }
+
+    #[test]
+    fn a_selector_that_matches_nothing_exits_1_and_says_how_to_look() {
+        let (world, _) = with_page(ApprovalDecision::Deny);
+        let ran = world.tether(&["web-element", "#nothing-here"]);
+        assert_eq!(ran.code, 1, "{}", ran.stderr);
+        assert!(
+            ran.stderr.contains("No element matches \"#nothing-here\""),
+            "{}",
+            ran.stderr
+        );
+        assert!(ran.stderr.contains("get_webview_html"), "{}", ran.stderr);
+    }
+
+    #[test]
+    fn web_html_prints_the_document_or_an_element_cut_to_max() {
+        let (world, _) = with_page(ApprovalDecision::Deny);
+        let ran = world.tether(&["web-html"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(
+            ran.stdout.contains("<html><body>Hello</body></html>"),
+            "{}",
+            ran.stdout
+        );
+        let ran = world.tether(&["web-html", "#target", "--max", "10"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(
+            ran.stdout.contains("<button id\n[Cut at 10 of"),
+            "{}",
+            ran.stdout
+        );
+    }
+
+    #[test]
+    fn web_console_prints_the_messages() {
+        let (world, _) = with_page(ApprovalDecision::Deny);
+        let ran = world.tether(&["web-console", "--limit", "5"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(
+            ran.stdout.contains("[log] fixture loaded"),
+            "{}",
+            ran.stdout
+        );
+    }
+
+    #[test]
+    fn web_eval_runs_after_the_person_allows_it() {
+        let (world, host) = with_page(ApprovalDecision::AllowOnce);
+        let ran = world.tether(&["web-eval", "document.title"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(
+            ran.stdout.contains("value: \"Web Fixture\""),
+            "{}",
+            ran.stdout
+        );
+        assert!(host.calls().iter().any(|c| c.operation == "evaluate"));
+    }
+
+    #[test]
+    fn web_eval_that_the_person_declines_never_reaches_the_page() {
+        let (world, host) = with_page(ApprovalDecision::Deny);
+        let ran = world.tether(&["web-eval", "document.title"]);
+        assert_ne!(ran.code, 0, "{}", ran.stdout);
+        assert!(ran.stderr.contains("declined"), "{}", ran.stderr);
+        assert!(host.calls().is_empty(), "{:?}", host.calls());
+    }
+
+    #[test]
+    fn needs_a_server_that_offers_web_views() {
+        // The default server has no web inspector host.
+        let ran = allow().tether(&["webviews"]);
+        assert_eq!(ran.code, 5, "{}", ran.stderr);
+        assert!(ran.stderr.contains("list_webviews"), "{}", ran.stderr);
+    }
+}
+
 // MARK: The agent skill
 
 mod skill {
@@ -1069,6 +1273,7 @@ mod skill {
     use tether_core::lookin::fake::FakeLookinHost;
     use tether_core::network::fake::FakeNetworkHost;
     use tether_core::prompts::fake::FakePromptHost;
+    use tether_core::webinspector::fake::FakeWebInspectorHost;
 
     use super::*;
 
@@ -1104,6 +1309,7 @@ mod skill {
             host.lookin = Some(Arc::new(FakeLookinHost::default()));
             host.network = Some(Arc::new(FakeNetworkHost::default()));
             host.prompts = Some(Arc::new(FakePromptHost::default()));
+            host.webinspector = Some(Arc::new(FakeWebInspectorHost::default()));
         });
         // A watch makes `rotate_crown` listed, so the skill may name it.
         let mut devices = tether_core::testing::sample_devices("fake");

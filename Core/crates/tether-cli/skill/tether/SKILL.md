@@ -85,6 +85,17 @@ buttons, and whether only the person can answer it) and answered with `handle_al
 the alert's buttons by coordinates, and call `get_alert` after an action that may raise a
 prompt. They work on iOS family devices, not on Android yet.
 
+Web content (Safari, a hybrid app, an in-app browser) is thin in the accessibility tree. On a
+simulator, `list_webviews` shows what can be inspected and gives each page an id for `page`.
+`inspect_webview_element` finds an element by CSS `selector` and returns the point to tap in
+device points: call it, then `tap` at that point, instead of guessing coordinates from a
+screenshot. `get_webview_html` and `get_webview_console` read the markup and the page's console.
+`evaluate_webview_js` runs a script in the page, as whoever is signed in there, so the person is
+asked first; do not use it to read cookies or storage you do not need. An app's web view shows up
+only when the app sets `isInspectable`, and the result says so when it does not. If a page stops
+answering, reload it or relaunch the app. Simulators only; real devices and Android give an
+error.
+
 ## 5. Wait for elements, never sleep
 
 Do not pause for a fixed time. `wait_for` returns as soon as an element with the given

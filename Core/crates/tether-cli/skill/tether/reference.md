@@ -49,6 +49,22 @@ Tether may offer more tools than this file lists.
   label), `device`. Taps that button and says what showed next. Refuses prompts that need the
   person (Face ID, passcode, Apple Account, purchase); ask them with `request_user`.
 
+## Web views (offered when Tether can inspect them; simulators only)
+
+Where a tool takes `page`, give an id from the listing, an app's bundle id, or part of the
+page's URL or title; leave it out when the simulator has one web view.
+
+- `list_webviews`: `device`. Every inspectable page by app: id, kind, title, URL. An empty list
+  says why.
+- `inspect_webview_element`: `selector`* (CSS), `page`, `device`. The first match's tag,
+  attributes, text, rectangle in the page, match count and the point to tap in device points.
+- `get_webview_html`: `selector`, `max_length` (characters, default 20000), `page`, `device`.
+  The outer HTML of the first match, or of the document.
+- `get_webview_console`: `limit` (the newest, default 100), `page`, `device`. The page's console
+  messages, oldest first.
+- `evaluate_webview_js`: `expression`*, `page`, `device`. The result by value, or the error it
+  threw. Asks the person first.
+
 ## Apps
 
 - `list_apps`: `include_system`.
@@ -114,6 +130,7 @@ Tether may offer more tools than this file lists.
 | `tether tap`, `tether double-tap`, `tether long-press`, `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `scroll`, `pinch` |
 | `tether type`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action` |
 | `tether alert [<action>]` | `get_alert`, `handle_alert` |
+| `tether webviews`, `tether web-element <selector> [--page]`, `tether web-html [selector] [--page] [--max]`, `tether web-console [--page] [--limit]`, `tether web-eval <expression> [--page]` | `list_webviews`, `inspect_webview_element`, `get_webview_html`, `get_webview_console`, `evaluate_webview_js` |
 | `tether wait-for <label> [--gone] [--within s]` | `wait_for` |
 | `tether apps`, `tether launch`, `tether terminate`, `tether install`, `tether uninstall`, `tether open-url`, `tether foreground` | `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `open_url`, `get_foreground_app` |
 | `tether crashes`, `tether crash <id>`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |
