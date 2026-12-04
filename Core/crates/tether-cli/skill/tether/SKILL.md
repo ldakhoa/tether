@@ -24,11 +24,11 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
    Boot only what the task needs and leave a device the person already had running as it was.
    `shutdown_device` is for a device you booted and are done with, and only if the task is over.
 4. A real iPhone must be paired and unlocked. If it is locked, use `request_user` (section 9).
-5. `create_simulator` makes a new simulator from a device type (`model`, such as "iPhone 17 Pro")
-   and optionally a runtime (`os_version`, such as "26.3"). It does not boot it; `boot_device`
-   does. `delete_simulator` removes one with every app and all data on it, after the person
-   approves (section 8). It refuses real devices and emulators, and shuts a booted simulator down
-   first. Delete only simulators you created for the task.
+5. `create_simulator` makes a shut-down simulator from a device type (`model`, such as "iPhone 17
+   Pro", and optionally `os_version`); `boot_device` starts it. Add `temporary=true` for one only
+   this task needs: Tether deletes it, unasked, when your connection closes or Tether quits, and
+   you may `delete_simulator` it sooner unasked. Any other deletion asks the person (section 8);
+   delete only your own. A CI job runs `tether simulator run -- <cmd>`; `TETHER_DEVICE` is `device`.
 
 ## 2. Look before you act
 

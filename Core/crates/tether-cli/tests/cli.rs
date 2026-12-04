@@ -2219,3 +2219,227 @@ fn settings_change_goes_through_when_approved() {
         [("slim_simulators".to_owned(), "false".to_owned())]
     );
 }
+
+// MARK: Temporary simulators
+
+/// Waits a moment for `check`: the server deletes a closed connection's simulators in the
+/// background.
+fn within_a_moment(mut check: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if check() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    check()
+}
+
+#[test]
+fn a_temporary_simulator_is_deleted_when_the_connection_that_made_it_closes() {
+    let world = World::start(ApprovalDecision::Deny);
+    let ran = world.tether(&[
+        "call",
+        "create_simulator",
+        "name=TetherTest-Cli-Temp",
+        "model=iPhone 17",
+        "temporary=true",
+    ]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(ran.stdout.contains("temporary"), "{}", ran.stdout);
+    assert_eq!(world.backend.created_temporary(), ["FAKE-CREATED-1"]);
+    // The command is over, so its connection is closed, and Tether deletes the simulator.
+    assert!(
+        within_a_moment(|| world.backend.deleted() == ["FAKE-CREATED-1"]),
+        "{:?}",
+        world.backend.deleted()
+    );
+
+    // One that was not made as temporary stays.
+    let ran = world.tether(&[
+        "call",
+        "create_simulator",
+        "name=TetherTest-Cli-Plain",
+        "model=iPhone 17",
+    ]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(world.backend.deleted(), ["FAKE-CREATED-1"]);
+}
+
+#[test]
+fn simulator_run_makes_boots_runs_and_deletes_a_temporary_simulator() {
+    // Approvals are denied: deleting its own temporary simulator must not ask.
+    let world = World::start(ApprovalDecision::Deny);
+    let ran = world.tether(&[
+        "simulator",
+        "run",
+        "--model",
+        "iPhone 17 Pro",
+        "--os",
+        "26.3",
+        "--name",
+        "TetherTest-Run",
+        "--",
+        "/bin/sh",
+        "-c",
+        "echo \"device=$TETHER_DEVICE\"",
+    ]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(ran.stdout, "device=FAKE-CREATED-1\n");
+    assert_eq!(
+        world.backend.created(),
+        [(
+            "TetherTest-Run".to_owned(),
+            "iPhone 17 Pro".to_owned(),
+            Some("26.3".to_owned())
+        )]
+    );
+    assert_eq!(world.backend.created_temporary(), ["FAKE-CREATED-1"]);
+    assert_eq!(world.backend.deleted(), ["FAKE-CREATED-1"]);
+}
+
+#[test]
+fn simulator_run_exits_with_the_commands_status_and_still_deletes_the_simulator() {
+    let world = World::start(ApprovalDecision::Deny);
+    let ran = world.tether(&["simulator", "run", "--", "/bin/sh", "-c", "exit 7"]);
+    assert_eq!(ran.code, 7, "{}", ran.stderr);
+    assert_eq!(world.backend.deleted(), ["FAKE-CREATED-1"]);
+    // A command that cannot start is told like a shell does, and the simulator still goes.
+    let ran = world.tether(&["simulator", "run", "--", "/nonexistent/tether-test-program"]);
+    assert_eq!(ran.code, 127, "{}", ran.stderr);
+    assert_eq!(
+        world.backend.deleted(),
+        ["FAKE-CREATED-1", "FAKE-CREATED-2"]
+    );
+}
+
+#[test]
+fn simulator_run_uses_a_default_model_and_name_when_given_neither() {
+    let world = World::start(ApprovalDecision::Deny);
+    let ran = world.tether(&["simulator", "run", "--", "/usr/bin/true"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let created = world.backend.created();
+    assert_eq!(created.len(), 1);
+    assert!(created[0].0.starts_with("tether-run-"), "{created:?}");
+    assert_eq!(created[0].1, "iPhone 17 Pro");
+    assert_eq!(created[0].2, None);
+}
+
+#[test]
+fn simulator_run_keep_leaves_the_simulator_and_prints_its_id() {
+    let world = World::start(ApprovalDecision::Deny);
+    let ran = world.tether(&[
+        "simulator",
+        "run",
+        "--keep",
+        "--name",
+        "TetherTest-Keep",
+        "--",
+        "/bin/sh",
+        "-c",
+        "echo ran",
+    ]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(ran.stdout, "ran\nFAKE-CREATED-1\n");
+    // Kept means not temporary: it outlives the connection.
+    assert!(world.backend.created_temporary().is_empty());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(world.backend.deleted().is_empty());
+    let devices = world.tether(&["devices"]);
+    assert!(
+        devices.stdout.contains("TetherTest-Keep"),
+        "{}",
+        devices.stdout
+    );
+}
+
+#[test]
+fn simulator_run_needs_a_command_and_refuses_a_device() {
+    let world = World::start(ApprovalDecision::Deny);
+    for args in [
+        &["simulator", "run"][..],
+        &["simulator", "run", "--"][..],
+        &["simulator"][..],
+        &["simulator", "launch", "--", "true"][..],
+        &["simulator", "run", "--device", "FAKE-IPHONE", "--", "true"][..],
+    ] {
+        let ran = world.tether(args);
+        assert_eq!(ran.code, 2, "{args:?}: {}", ran.stderr);
+    }
+    assert!(world.backend.created().is_empty());
+}
+
+#[test]
+fn simulator_run_passes_a_terminate_signal_to_the_command_and_still_deletes() {
+    let world = World::start(ApprovalDecision::Deny);
+    let ready = world.folder().join("ready");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tether"));
+    command
+        .args(["simulator", "run", "--", "/bin/sh", "-c"])
+        .arg(format!(
+            "trap 'exit 42' TERM; echo up > '{}'; while :; do sleep 0.05; done",
+            ready.display()
+        ))
+        .current_dir(world.folder())
+        .env("TETHER_MCP_SOCKET", &world.socket)
+        .env("TETHER_MCP_NO_LAUNCH", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().unwrap();
+    assert!(
+        within_a_moment(|| ready.exists()),
+        "the command never started"
+    );
+    // Our own child, by the process id we got when we started it.
+    let status = Command::new("/bin/kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let outcome = child.wait().unwrap();
+    assert_eq!(outcome.code(), Some(42));
+    assert_eq!(world.backend.deleted(), ["FAKE-CREATED-1"]);
+}
+
+#[test]
+fn the_device_environment_variable_stands_in_for_the_device_argument() {
+    let world = allow();
+    // Not given and not set: the only booted device is used, as before.
+    let ran = world.tether(&["tap", "--x", "10", "--y", "20"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    assert!(
+        phone
+            .touches()
+            .iter()
+            .any(|(_, p)| p.x == 10.0 && p.y == 20.0)
+    );
+
+    // Set: that device, which the iPad is not booted for, so the command says why.
+    let ran = run(
+        &world.socket,
+        &["tap", "--x", "30", "--y", "40"],
+        &[("TETHER_DEVICE", "FAKE-IPAD")],
+    );
+    assert_ne!(ran.code, 0, "{}", ran.stdout);
+    assert!(
+        !phone.touches().iter().any(|(_, p)| p.x == 30.0),
+        "the tap went to the phone"
+    );
+
+    // An argument beats the variable.
+    let ran = run(
+        &world.socket,
+        &["tap", "--x", "50", "--y", "60", "--device", "FAKE-IPHONE"],
+        &[("TETHER_DEVICE", "FAKE-IPAD")],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        phone
+            .touches()
+            .iter()
+            .any(|(_, p)| p.x == 50.0 && p.y == 60.0)
+    );
+}

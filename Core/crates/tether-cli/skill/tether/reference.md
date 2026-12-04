@@ -11,8 +11,11 @@ Tether may offer more tools than this file lists.
 - `list_devices`: `state` (`booted` | `all`).
 - `boot_device`, `shutdown_device`: `device`*.
 - `create_simulator`: `name`*, `model`* (a device type name or identifier), `os_version`
-  (such as `26.3`). Creates it shut down.
-- `delete_simulator`: `device`*. Asks the person first; simulators only.
+  (such as `26.3`), `temporary` (default false). Creates it shut down. A temporary simulator is
+  deleted, without asking, when the connection that made it closes, when Tether quits, and on
+  Tether's next launch after a crash (by id, never by name). The result says so.
+- `delete_simulator`: `device`*. Asks the person first; simulators only. A temporary simulator
+  that this same connection made is deleted without asking.
 - `remove_device_from_list`: `device`*. Simulators and emulators only; not deleted, and the
   list shows it again while it runs.
 - `unpair_device`: `device`*. A paired real iPhone or iPad only. Closes its mirror and session,
@@ -171,6 +174,7 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 | Command | Tool |
 | --- | --- |
 | `tether devices [--booted]`, `tether boot <device>`, `tether shutdown <device>`, `tether sim-create <name> --model <type> [--os v]`, `tether sim-delete <device>` | `list_devices`, `boot_device`, `shutdown_device`, `create_simulator`, `delete_simulator` |
+| `tether simulator run [--model <type>] [--os v] [--name n] [--keep] -- <command…>` | `create_simulator` (temporary), `boot_device`, then the command with `TETHER_DEVICE=<id>`, then `delete_simulator` |
 | `tether devices select [<device>]`, `tether devices remove <device>`, `tether devices unpair <device>`, `tether mirror start\|stop\|reconnect [<device>]` | `select_device`, `remove_device_from_list`, `unpair_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` |
 | `tether screenshot [-o file]`, `tether elements [--interactive]` | `screenshot`, `describe_ui` |
 | `tether tap`, `tether double-tap`, `tether long-press`, `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `scroll`, `pinch` |
@@ -189,6 +193,19 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 | `tether app open [--hidden \| --headless]`, `tether app quit`, `tether headless`, `tether mcp [status]`, `tether mcp on\|off`, `tether mcp setup claude\|codex [--print] [--headless]`, `tether mcp config` | no tool: they act on Tether itself, without its MCP server |
 
 ## Running Tether headless
+
+## A temporary simulator for one command
+
+`tether simulator run [--model <type>] [--os v] [--name n] [--keep] -- <command…>` makes a
+temporary simulator (`--model` defaults to `iPhone 17 Pro`, `--name` to `tether-run-<pid>`),
+boots it, runs the command with `TETHER_DEVICE=<id>` in its environment, deletes the simulator
+and exits with the command's status. Control-C and termination reach the command, and the
+simulator is still deleted. The connection stays open for the whole run, so Tether also deletes
+the simulator if `tether` is killed. `--keep` makes an ordinary simulator and leaves it: it
+prints the id after the command and does not delete it. Every `tether` command that takes
+`--device` reads `TETHER_DEVICE` when no device is given, so the command's own `tether tap` or
+`tether screenshot` reaches that simulator without naming it. In a CI job:
+`tether simulator run --model "iPhone 17" -- ./run-ui-checks.sh`.
 
 `tether headless` runs Tether in the terminal that started it, with no window, Dock icon or menu
 bar item, and its MCP server on for the run (the saved switch does not change). It prints one

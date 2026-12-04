@@ -56,6 +56,7 @@ pub fn overview(commands: &[Cmd]) -> String {
     text.push_str(
         "  TETHER_MCP_NO_LAUNCH  Set to 1 to never start Tether (same as --no-launch).\n",
     );
+    text.push_str("  TETHER_DEVICE         The device a command acts on when none is given (--device replaces it).\n                        `tether simulator run` sets it for the command it runs.\n");
     text.push_str("\nExamples:\n  tether devices\n  tether screenshot -o home.png\n  tether tap \"Sign In\"\n  tether call list_apps include_system=true --json\n  tether skill install\n");
     text.push_str("\nEvery command has --help with an example. `tether tools` lists every tool\nTether offers; `tether call <tool>` reaches the ones without a command.\n");
     text
@@ -78,7 +79,7 @@ pub fn command(command: &Cmd) -> String {
     let common = COMMON.iter().filter(|option| {
         (command.group != Group::Agents || option.long == "help")
             // `app` and `mcp` act on Tether itself, not on a device.
-            && !(matches!(command.name, "app" | "mcp") && option.long == "device")
+            && !(matches!(command.name, "app" | "mcp" | "simulator") && option.long == "device")
             // headless serves every device, starts Tether itself and runs until it quits.
             && !(command.name == "headless"
                 && matches!(option.long, "device" | "no-launch" | "timeout"))
@@ -87,7 +88,8 @@ pub fn command(command: &Cmd) -> String {
         let mut shortened = *option;
         // The device option is explained once, in the overview; here it is a reminder.
         if shortened.long == "device" {
-            shortened.help = "The device to act on. Left out, the one booted device.";
+            shortened.help =
+                "The device to act on. Left out, $TETHER_DEVICE, else the one booted device.";
         }
         text.push_str(&option_line(&shortened));
         text.push('\n');

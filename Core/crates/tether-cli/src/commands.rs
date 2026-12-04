@@ -405,11 +405,20 @@ fn diagnostics(p: &Parsed) -> Built {
 }
 
 fn device_argument(p: &Parsed) -> Result<Map<String, Value>, String> {
+    device_argument_in(p, crate::simulator_run::device_from_environment())
+}
+
+/// The device a command names, or else `environment`: `TETHER_DEVICE`.
+fn device_argument_in(
+    p: &Parsed,
+    environment: Option<String>,
+) -> Result<Map<String, Value>, String> {
     let name = p
         .positionals
         .first()
         .map(String::as_str)
-        .or_else(|| p.value("device"));
+        .or_else(|| p.value("device"))
+        .or(environment.as_deref());
     let name = name.ok_or("missing device (a name or id from `tether devices`)")?;
     let mut args = Map::new();
     args.insert("device".into(), json!(name));
@@ -438,6 +447,28 @@ fn create_simulator(p: &Parsed) -> Built {
 
 fn delete_simulator(p: &Parsed) -> Built {
     plan("delete_simulator", device_argument(p)?)
+}
+
+fn simulator(p: &Parsed) -> Built {
+    let verb = positional(p, 0, "action (run)")?;
+    if verb != "run" {
+        return Err(format!("unknown action \"{verb}\"; use run"));
+    }
+    if p.value("device").is_some() {
+        return Err("--device makes no sense here: run makes a simulator of its own".into());
+    }
+    if p.rest.is_empty() {
+        return Err("missing the command to run after --".into());
+    }
+    Ok(Plan::of(Action::SimulatorRun(
+        crate::simulator_run::Request {
+            model: p.value("model").map(str::to_owned),
+            os: p.value("os").map(str::to_owned),
+            name: p.value("name").map(str::to_owned),
+            keep: p.has("keep"),
+            command: p.rest.clone(),
+        },
+    )))
 }
 
 // MARK: Screen
@@ -1260,9 +1291,40 @@ pub static COMMANDS: &[Cmd] = &[
         usage: "<device>",
         options: &[],
         max_positionals: 1,
-        notes: "Tether asks the person at the Mac to approve and names the simulator; the command waits for the answer. Exits 4 if they decline. Only simulators can be deleted, and a booted one is shut down first.",
+        notes: "Tether asks the person at the Mac to approve and names the simulator; the command waits for the answer. Exits 4 if they decline. Only simulators can be deleted, and a booted one is shut down first. A temporary simulator that this connection made (`tether simulator run`, or create_simulator with temporary) is deleted without asking.",
         example: "tether sim-delete \"Checkout flow\"",
         build: delete_simulator,
+    },
+    Cmd {
+        name: "simulator",
+        group: Group::Devices,
+        summary: "Run a command on a temporary simulator that is deleted afterwards.",
+        usage: "run [--model <device type>] [--os <version>] [--name <name>] [--keep] -- <command> [arguments…]",
+        options: &[
+            Opt::value(
+                "model",
+                "device type",
+                "A device type name such as \"iPad (A16)\", or its identifier. Default: iPhone 17 Pro.",
+            ),
+            Opt::value(
+                "os",
+                "version",
+                "The runtime, for example 26.3. Default: the newest that supports the model.",
+            ),
+            Opt::value(
+                "name",
+                "name",
+                "The simulator's name, as `tether devices` shows it. Default: tether-run-<process id>.",
+            ),
+            Opt::flag(
+                "keep",
+                "Keep the simulator after the command: it is not temporary, and its id is printed last.",
+            ),
+        ],
+        max_positionals: 1,
+        notes: "run makes a simulator, boots it, runs the command with TETHER_DEVICE set to its id, deletes the simulator when the command ends and exits with the command's status. The `tether` commands the command runs read TETHER_DEVICE when no device is given, so they reach this simulator. Control-C and SIGTERM reach the command, and the simulator is still deleted. This command keeps its connection to Tether open for the whole run, and Tether deletes a temporary simulator when that connection closes, so a killed command does not leave one behind, and neither does a Tether that quits. Several runs at once each get a simulator of their own. If Tether itself fails before the command starts (the simulator cannot be made or booted), the exit code is Tether's (see `tether --help`). The command is what follows `--`.",
+        example: "tether simulator run -- xcodebuild test -scheme App -destination \"id=$TETHER_DEVICE\"\n  tether simulator run --model \"iPad (A16)\" --os 26.3 -- ./ui-tests.sh",
+        build: simulator,
     },
     Cmd {
         name: "language",
@@ -2788,6 +2850,97 @@ mod tests {
             ("delete_simulator".into(), json!({"device": "ABC"}))
         );
         assert!(refused("sim-delete", &[]).starts_with("missing device"));
+    }
+
+    #[test]
+    fn simulator_run_reads_its_options_and_the_command_after_the_dashes() {
+        let plan = built(
+            "simulator",
+            &[
+                "run",
+                "--model",
+                "iPad (A16)",
+                "--os",
+                "26.3",
+                "--name",
+                "CI",
+                "--keep",
+                "--",
+                "xcodebuild",
+                "test",
+                "-scheme",
+                "App",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            plan.action,
+            Action::SimulatorRun(crate::simulator_run::Request {
+                model: Some("iPad (A16)".into()),
+                os: Some("26.3".into()),
+                name: Some("CI".into()),
+                keep: true,
+                command: ["xcodebuild", "test", "-scheme", "App"]
+                    .map(str::to_owned)
+                    .to_vec(),
+            })
+        );
+        // The command's own options stay its own.
+        let plan = built("simulator", &["run", "--", "ls", "--keep", "-d"]).unwrap();
+        assert_eq!(
+            plan.action,
+            Action::SimulatorRun(crate::simulator_run::Request {
+                command: ["ls", "--keep", "-d"].map(str::to_owned).to_vec(),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            built("simulator", &["run"]).unwrap_err(),
+            "missing the command to run after --"
+        );
+        assert_eq!(
+            built("simulator", &["--", "ls"]).unwrap_err(),
+            "missing action (run)"
+        );
+        assert_eq!(
+            built("simulator", &["stop", "--", "ls"]).unwrap_err(),
+            "unknown action \"stop\"; use run"
+        );
+        assert!(
+            built("simulator", &["run", "--device", "x", "--", "ls"])
+                .unwrap_err()
+                .starts_with("--device makes no sense here")
+        );
+    }
+
+    #[test]
+    fn a_missing_device_comes_from_the_environment() {
+        let none = |args: &[&str]| {
+            let cmd = find("boot").unwrap();
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            let options: Vec<&Opt> = cmd.options.iter().chain(COMMON.iter()).collect();
+            parse(&args, &options).unwrap()
+        };
+        let environment = || crate::simulator_run::device_named(Some(" ABC "));
+        assert_eq!(
+            device_argument_in(&none(&[]), environment()).unwrap()["device"],
+            "ABC"
+        );
+        // A device that was named wins.
+        assert_eq!(
+            device_argument_in(&none(&["Mine"]), environment()).unwrap()["device"],
+            "Mine"
+        );
+        assert_eq!(
+            device_argument_in(&none(&["--device", "Flag"]), environment()).unwrap()["device"],
+            "Flag"
+        );
+        // An empty variable names nothing.
+        assert!(
+            device_argument_in(&none(&[]), crate::simulator_run::device_named(Some("  ")))
+                .unwrap_err()
+                .starts_with("missing device")
+        );
     }
 
     #[test]

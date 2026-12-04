@@ -12,6 +12,7 @@ pub mod headless;
 pub mod help;
 pub mod render;
 pub mod session;
+pub mod simulator_run;
 pub mod skill;
 pub mod spec;
 pub mod status;
@@ -118,7 +119,10 @@ fn globals(parsed: &Parsed) -> Result<Globals, String> {
         None => DEFAULT_TIMEOUT_SECONDS,
     };
     Ok(Globals {
-        device: parsed.value("device").map(str::to_owned),
+        device: parsed
+            .value("device")
+            .map(str::to_owned)
+            .or_else(simulator_run::device_from_environment),
         json: parsed.has("json"),
         options: Options {
             socket: parsed
@@ -218,6 +222,9 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
         Ok(session) => session,
         Err(failure) => return fail(&failure),
     };
+    if let Action::SimulatorRun(request) = &plan.action {
+        return simulator_run::run(request, &mut simulator_run::Live { session });
+    }
     let (name, mut arguments, pairs) = match plan.action {
         Action::Tools => {
             if globals.json {
@@ -235,7 +242,8 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
         | Action::Skill(_)
         | Action::App(_)
         | Action::Mcp(_)
-        | Action::Headless(_) => {
+        | Action::Headless(_)
+        | Action::SimulatorRun(_) => {
             unreachable!("handled above")
         }
     };

@@ -44,7 +44,7 @@ pub const COMMON: &[Opt] = &[
     Opt::value(
         "device",
         "name-or-id",
-        "The device to act on (a name or id from `tether devices`). Left out, the one booted device.",
+        "The device to act on (a name or id from `tether devices`). Left out, $TETHER_DEVICE if it is set, else the one booted device.",
     )
     .short('d'),
     Opt::flag(
@@ -116,6 +116,8 @@ pub enum Action {
     Mcp(crate::app::McpVerb),
     /// `tether headless`: becomes Tether, headless, in this terminal.
     Headless(crate::headless::Request),
+    /// `tether simulator run`: a temporary simulator for one command.
+    SimulatorRun(crate::simulator_run::Request),
     Tools,
     /// Any tool, by name: `key=value` pairs are typed by the tool's own schema.
     Call {
