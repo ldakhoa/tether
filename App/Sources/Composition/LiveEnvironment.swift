@@ -10,6 +10,7 @@ import TetherPrompts
 import TetherRecording
 import TetherRemoteHost
 import TetherSimulator
+import TetherWebInspector
 
 /// Builds the environment the shipping app runs against.
 @MainActor
@@ -59,7 +60,10 @@ func makeLiveEnvironment() -> AppEnvironment {
             lookin: Preferences.offersLookinTools() ? lookin : nil,
             network: network,
             // get_alert and handle_alert read an iOS device's tree for permission prompts.
-            prompts: PromptRecognizer()
+            prompts: PromptRecognizer(),
+            // list_webviews and the tools after it read Safari tabs and inspectable web views
+            // on booted simulators.
+            webInspector: WebInspectorClient()
         )
     )
     return AppEnvironment(

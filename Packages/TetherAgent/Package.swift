@@ -15,6 +15,7 @@ let package = Package(
         .package(path: "../TetherCore"),
         .package(path: "../TetherLookin"),
         .package(path: "../TetherPrompts"),
+        .package(path: "../TetherWebInspector"),
         // Only the opt-in live tests use it: a real simulator's session.
         .package(path: "../TetherSimulator"),
     ],
@@ -39,6 +40,7 @@ let package = Package(
                 .product(name: "TetherCore", package: "TetherCore"),
                 .product(name: "TetherLookin", package: "TetherLookin"),
                 .product(name: "TetherPrompts", package: "TetherPrompts"),
+                .product(name: "TetherWebInspector", package: "TetherWebInspector"),
             ]
         ),
         // Scripted approvals, handoff and recording, for tests and the demo.
@@ -68,6 +70,8 @@ let package = Package(
                 .product(name: "TetherLookinTesting", package: "TetherLookin"),
                 .product(name: "TetherPrompts", package: "TetherPrompts"),
                 .product(name: "TetherPromptsTesting", package: "TetherPrompts"),
+                .product(name: "TetherWebInspector", package: "TetherWebInspector"),
+                .product(name: "TetherWebInspectorTesting", package: "TetherWebInspector"),
                 .product(name: "TetherSimulator", package: "TetherSimulator"),
             ]
         ),

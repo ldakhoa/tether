@@ -16,6 +16,7 @@ pub mod network;
 pub mod session;
 pub mod settings;
 pub mod user_defaults;
+pub mod webview;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ use crate::lookin::LookinHost;
 use crate::model::DeviceError;
 use crate::network::NetworkHost;
 use crate::prompts::PromptHost;
+use crate::webinspector::WebInspectorHost;
 
 pub use catalog::Tool;
 pub use session::ToolSession;
@@ -155,6 +157,9 @@ pub struct ToolHost {
     /// Reads and answers a device's permission prompts and alerts; `None` disables `get_alert` and
     /// `handle_alert`.
     pub prompts: Option<Arc<dyn PromptHost>>,
+    /// Reads and evaluates in a simulator's web views; `None` disables the web view tools
+    /// (`list_webviews` and the rest).
+    pub webinspector: Option<Arc<dyn WebInspectorHost>>,
     /// Records a device's HTTP and HTTPS traffic; `None` disables the `network_*` tools.
     pub network: Option<Arc<dyn NetworkHost>>,
     pub builder: XcodeBuilder,
@@ -171,10 +176,12 @@ impl ToolHost {
     pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 
     /// Whether `tools/list` offers `tool`: the `lookin_*` tools need a Lookin host, the
-    /// `network_*` tools a network host and the alert tools a prompt host.
+    /// `network_*` tools a network host, the alert tools a prompt host and the web view tools a
+    /// web inspector host.
     pub fn offers(&self, tool: Tool) -> bool {
         (self.lookin.is_some() || !tool.is_lookin())
             && (self.prompts.is_some() || !tool.is_alert())
+            && (self.webinspector.is_some() || !tool.is_webview())
             && (self.network.is_some() || !tool.is_network())
             && (self.build_history.is_some() || tool != Tool::BuildHistory)
     }
@@ -192,6 +199,7 @@ impl ToolHost {
             recording: None,
             lookin: None,
             prompts: None,
+            webinspector: None,
             network: None,
             builder: XcodeBuilder::new(&paths.home),
             build_history: None,

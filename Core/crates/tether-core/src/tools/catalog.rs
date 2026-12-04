@@ -16,6 +16,11 @@ pub enum Tool {
     AccessibilityAudit,
     GetAlert,
     HandleAlert,
+    ListWebviews,
+    InspectWebviewElement,
+    GetWebviewHtml,
+    GetWebviewConsole,
+    EvaluateWebviewJs,
     Tap,
     DoubleTap,
     LongPress,
@@ -90,7 +95,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 69] = [
+    pub const ALL: [Self; 74] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -100,6 +105,11 @@ impl Tool {
         Self::AccessibilityAudit,
         Self::GetAlert,
         Self::HandleAlert,
+        Self::ListWebviews,
+        Self::InspectWebviewElement,
+        Self::GetWebviewHtml,
+        Self::GetWebviewConsole,
+        Self::EvaluateWebviewJs,
         Self::Tap,
         Self::DoubleTap,
         Self::LongPress,
@@ -204,6 +214,11 @@ impl Tool {
             Self::DescribeUi => "describe_ui",
             Self::AccessibilityAudit => super::accessibility::NAME,
             Self::GetAlert | Self::HandleAlert => super::alert::name(self),
+            Self::ListWebviews
+            | Self::InspectWebviewElement
+            | Self::GetWebviewHtml
+            | Self::GetWebviewConsole
+            | Self::EvaluateWebviewJs => super::webview::name(self),
             Self::Tap => "tap",
             Self::DoubleTap => "double_tap",
             Self::LongPress => "long_press",
@@ -289,6 +304,11 @@ impl Tool {
                 | Self::RotateCrown
                 | Self::SystemAction
                 | Self::HandleAlert
+                | Self::ListWebviews
+                | Self::InspectWebviewElement
+                | Self::GetWebviewHtml
+                | Self::GetWebviewConsole
+                | Self::EvaluateWebviewJs
                 | Self::LaunchApp
                 | Self::TerminateApp
                 | Self::InstallApp
@@ -325,6 +345,7 @@ impl Tool {
                 | Self::NetworkStart
                 | Self::ResetKeychain
                 | Self::SetCameraFeed
+                | Self::EvaluateWebviewJs
         )
     }
 
@@ -338,6 +359,11 @@ impl Tool {
             Self::DescribeUi => "Describe UI",
             Self::AccessibilityAudit => super::accessibility::TITLE,
             Self::GetAlert | Self::HandleAlert => super::alert::title(self),
+            Self::ListWebviews
+            | Self::InspectWebviewElement
+            | Self::GetWebviewHtml
+            | Self::GetWebviewConsole
+            | Self::EvaluateWebviewJs => super::webview::title(self),
             Self::Tap => "Tap",
             Self::DoubleTap => "Double tap",
             Self::LongPress => "Long press",
@@ -416,6 +442,11 @@ impl Tool {
             }
             Self::AccessibilityAudit => super::accessibility::description(),
             Self::GetAlert | Self::HandleAlert => super::alert::description(self),
+            Self::ListWebviews
+            | Self::InspectWebviewElement
+            | Self::GetWebviewHtml
+            | Self::GetWebviewConsole
+            | Self::EvaluateWebviewJs => super::webview::description(self),
             Self::DescribeUi => {
                 "Read the accessibility tree of the current screen as indented text, one element per line with its role, label, value, identifier and frame in points; use it to find what to tap."
             }
@@ -556,6 +587,10 @@ impl Tool {
                 | Self::DescribeUi
                 | Self::AccessibilityAudit
                 | Self::GetAlert
+                | Self::ListWebviews
+                | Self::InspectWebviewElement
+                | Self::GetWebviewHtml
+                | Self::GetWebviewConsole
                 | Self::WaitFor
                 | Self::ListApps
                 | Self::GetForegroundApp
@@ -594,6 +629,7 @@ impl Tool {
                     | Self::NetworkClear
                     | Self::ResetKeychain
                     | Self::DeleteUserDefault
+                    | Self::EvaluateWebviewJs
             )),
             idempotent: Some(matches!(
                 self,
@@ -614,7 +650,7 @@ impl Tool {
                     | Self::SetUserDefault
                     | Self::DeleteUserDefault
             )),
-            open_world: self == Self::OpenUrl,
+            open_world: matches!(self, Self::OpenUrl | Self::EvaluateWebviewJs),
         }
     }
 
@@ -711,6 +747,11 @@ impl Tool {
             ),
             Self::AccessibilityAudit => super::accessibility::input_schema(),
             Self::GetAlert | Self::HandleAlert => super::alert::input_schema(self),
+            Self::ListWebviews
+            | Self::InspectWebviewElement
+            | Self::GetWebviewHtml
+            | Self::GetWebviewConsole
+            | Self::EvaluateWebviewJs => super::webview::input_schema(self),
             Self::DescribeUi => object(
                 with_device(props(&[(
                     "interactive_only",
@@ -1337,6 +1378,7 @@ pub fn instructions() -> &'static str {
      When you reach something only a person can do (Face ID, a passcode, signing in, a purchase, a captcha), \
      call request_user and wait for them instead of trying to get around it. \
      When a permission prompt or alert may be on screen (after launching an app or opening a camera, location or photo screen), read it with get_alert and answer it with handle_alert instead of tapping its buttons by coordinates; handle_alert never answers one that needs the person (needs_person), so ask them with request_user. \
+     When the screen shows web content (Safari, a hybrid app, an in-app browser), the accessibility tree is thin inside it: list_webviews shows what a simulator can inspect, inspect_webview_element finds an element by CSS selector and gives the point to tap (then call tap with it instead of guessing from a screenshot), get_webview_html and get_webview_console read the markup and the page's console, and evaluate_webview_js runs a script in the page (the user is asked first). \
      To see how an app's UIKit screens are built (classes, frames, hidden views, view controllers), use the lookin_ tools on apps that embed LookinServer in Debug builds; lookin_status says which do. \
      To see what an app sends over the network, start a capture with network_start (network_status says what a phone still needs), then read it with network_requests and network_request; captured traffic shows credentials as the app sent them. \
      To find accessibility problems on a screen (missing or code-like labels, small touch targets, low contrast, layout that breaks at the largest text size), use accessibility_audit. \
@@ -1344,7 +1386,7 @@ pub fn instructions() -> &'static str {
      To test how an app handles a notification, a refused permission or another language, use send_push_notification, set_app_permission and launch_app with language or locale; set_status_bar with clean before taking screenshots for a store listing, then clear_status_bar. \
      To check or set what an app has saved in its UserDefaults (a feature flag, a stored token, the first-launch path), use get_user_defaults, set_user_default and delete_user_default; an app that read a preference at launch keeps its old value until launch_app with terminate_running starts it again. \
      To test an app's camera on a simulator, use set_camera_feed with an image, a video or this Mac's camera and the app's bundle_id; only apps launched that way see it. \
-     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain and showing this Mac's camera ask the user first; if they decline, do not retry."
+     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, showing this Mac's camera and running JavaScript in a web page ask the user first; if they decline, do not retry."
 }
 
 #[cfg(test)]

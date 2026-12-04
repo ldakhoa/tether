@@ -27,6 +27,8 @@ let project = Project(
         .package(path: "Packages/TetherRemote"),
         .package(path: "Packages/TetherSimulator"),
         .package(path: "Packages/TetherTheme"),
+        // Lists and reads simulator web views, for the web view tools.
+        .package(path: "Packages/TetherWebInspector"),
     ],
     settings: .settings(
         base: [
@@ -166,6 +168,7 @@ let project = Project(
                 .package(product: "TetherRemoteHost"),
                 .package(product: "TetherSimulator"),
                 .package(product: "TetherTheme"),
+                .package(product: "TetherWebInspector"),
             ],
             settings: .settings(
                 base: [

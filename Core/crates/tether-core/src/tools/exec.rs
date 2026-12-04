@@ -83,6 +83,9 @@ impl Executor<'_> {
             ToolCall::Alert(call) => {
                 return super::alert::run(self.host, require(device)?, call).await;
             }
+            ToolCall::Web(call) => {
+                return super::webview::run(self.host, require(device)?, call).await;
+            }
             ToolCall::Network(call) => {
                 return super::network::run(self.host, require(device)?, call).await;
             }
@@ -464,6 +467,7 @@ impl Executor<'_> {
             | ToolCall::Network(_)
             | ToolCall::Accessibility(_)
             | ToolCall::Alert(_)
+            | ToolCall::Web(_)
             | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
         }
     }

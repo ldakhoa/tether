@@ -3,6 +3,7 @@ import TetherCore
 internal import TetherCoreFFI
 public import TetherLookin
 public import TetherPrompts
+public import TetherWebInspector
 
 /// The MCP server agents connect to, implemented by Tether's Rust core. It listens on a Unix
 /// socket; each connection is an independent MCP session, so several agents can work at once.
@@ -40,6 +41,10 @@ public final class TetherAgentServer: AgentServer {
         /// accessibility tree for permission prompts and alerts, and answers them by tapping a
         /// button. Nil: the tools are not offered.
         public var prompts: PromptRecognizer?
+        /// Serves the `*_webview*` tools that list and read web views (Safari tabs and inspectable
+        /// app web views) on booted simulators, and run JavaScript in them after approval. Nil:
+        /// the tools are not offered.
+        public var webInspector: (any WebInspectorService)?
 
         public init(
             approvalTimeout: Duration = .seconds(120),
@@ -49,7 +54,8 @@ public final class TetherAgentServer: AgentServer {
             derivedDataFolder: URL? = nil,
             lookin: (any LookinService)? = nil,
             network: (any NetworkCaptureService)? = nil,
-            prompts: PromptRecognizer? = nil
+            prompts: PromptRecognizer? = nil,
+            webInspector: (any WebInspectorService)? = nil
         ) {
             self.approvalTimeout = approvalTimeout
             self.screenshotsFolder = screenshotsFolder
@@ -59,6 +65,7 @@ public final class TetherAgentServer: AgentServer {
             self.lookin = lookin
             self.network = network
             self.prompts = prompts
+            self.webInspector = webInspector
         }
     }
 
@@ -69,7 +76,7 @@ public final class TetherAgentServer: AgentServer {
     /// - Parameters:
     ///   - registry: Where devices and their sessions come from.
     ///   - approvals: Asked before `install_app`, `uninstall_app`, `open_url`,
-    ///     `download_app_data`, `build_and_run`, `lookin_modify_view` and `network_start` run. Cancelling its task withdraws the question.
+    ///     `download_app_data`, `build_and_run`, `lookin_modify_view`, `network_start` and `evaluate_webview_js` run. Cancelling its task withdraws the question.
     ///   - handoff: Asked when an agent calls `request_user`. Nil: the tool reports that nobody
     ///     is watching.
     ///   - recording: Serves `start_recording` and `stop_recording`. Nil: they report that
@@ -106,7 +113,8 @@ public final class TetherAgentServer: AgentServer {
             observer: observer,
             lookin: options.lookin.map(LookinAdapter.init),
             network: options.network.map { NetworkAdapter($0, registry: registry) },
-            prompts: options.prompts.map { PromptsAdapter($0, registry: registry) }
+            prompts: options.prompts.map { PromptsAdapter($0, registry: registry) },
+            webInspector: options.webInspector.map { WebInspectorAdapter($0, registry: registry) }
         )
     }
 

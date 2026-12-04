@@ -9,6 +9,7 @@
 //! - [`build_history`]: every Xcode build on this Mac, for the Build tab and `build_history`.
 //! - [`lookin`]: view inspection through LookinServer, for the `lookin_*` tools.
 //! - [`prompts`]: the system prompt or app alert on a screen, for `get_alert` and `handle_alert`.
+//! - [`webinspector`]: a simulator's web views, for `list_webviews` and the other web tools.
 //! - [`network`]: a device's recorded HTTP and HTTPS traffic, for the `network_*` tools.
 //! - [`settings`]: device settings and the simulated location.
 //! - [`app_actions`]: push notifications, permissions, the status bar, the keychain and launch
@@ -40,6 +41,7 @@ pub mod tools;
 pub mod ui;
 pub mod upright;
 pub mod user_defaults;
+pub mod webinspector;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

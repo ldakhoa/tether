@@ -253,6 +253,9 @@ pub enum ToolCall {
     Accessibility(super::accessibility::AccessibilityCall),
     /// `get_alert` and `handle_alert`.
     Alert(AlertCall),
+    /// `list_webviews`, `inspect_webview_element`, `get_webview_html`, `get_webview_console` and
+    /// `evaluate_webview_js`.
+    Web(super::webview::WebCall),
 }
 
 pub const BUTTON_NAMES: [(&str, HardwareButton); 8] = [
@@ -692,6 +695,11 @@ impl ToolCall {
             }
             Tool::AccessibilityAudit => Self::Accessibility(super::accessibility::parse(args)?),
             Tool::GetAlert | Tool::HandleAlert => Self::Alert(super::alert::parse(tool, args)?),
+            Tool::ListWebviews
+            | Tool::InspectWebviewElement
+            | Tool::GetWebviewHtml
+            | Tool::GetWebviewConsole
+            | Tool::EvaluateWebviewJs => Self::Web(super::webview::parse(tool, args)?),
             Tool::DownloadAppData => Self::DownloadAppData {
                 bundle_id: args.required_string("bundle_id")?,
                 destination: path_arg("destination")?,
@@ -894,6 +902,7 @@ impl ToolCall {
             Self::BuildHistory(call) => super::build_history::summary(call),
             Self::Accessibility(call) => super::accessibility::summary(call),
             Self::Alert(call) => super::alert::summary(call),
+            Self::Web(call) => super::webview::summary(call),
             Self::ListSchemes { project } => format!(
                 "List schemes of {}",
                 last_component(&project.to_string_lossy())

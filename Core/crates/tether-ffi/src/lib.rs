@@ -10,6 +10,7 @@
 //! - [`camera`] is the simulator camera's source and report, for `set_camera_feed`.
 //! - [`prompts`] is the `get_alert` and `handle_alert` tools' host, implemented in Swift over
 //!   `TetherPrompts`.
+//! - [`webinspector`] is the web view tools' host, implemented in Swift over `TetherWebInspector`.
 //! - [`network`] is the `network_*` tools' host, implemented in Swift over `NetworkCaptureService`.
 //! - [`net::FfiNetworkEngine`] is the network capture engine; it runs on a runtime of its own.
 //! - [`accessibility`] is the Accessibility tab's audit and VoiceOver navigator, run on the app's
@@ -33,6 +34,7 @@ pub mod server;
 pub mod settings;
 pub mod types;
 pub mod user_defaults;
+pub mod webinspector;
 
 use std::sync::OnceLock;
 

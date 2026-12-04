@@ -210,6 +210,7 @@ impl ToolSession {
         device: &DeviceDescriptor,
     ) -> Result<Option<Approval>, ToolFailure> {
         let client = locked(&self.client).name.clone();
+        let device_descriptor = device;
         let device = &device.name;
         Ok(Some(match call {
             ToolCall::InstallApp { path } => {
@@ -276,6 +277,20 @@ impl ToolSession {
                 }
             }
             ToolCall::AppActions(call) => {
+                let Some((title, detail, what)) = call.approval(&client, device) else {
+                    return Ok(None);
+                };
+                Approval {
+                    title,
+                    detail,
+                    what,
+                }
+            }
+            ToolCall::Web(call) => {
+                // A device the web tools do not work on gets their error, not a question.
+                if !super::webview::supports(device_descriptor) {
+                    return Ok(None);
+                }
                 let Some((title, detail, what)) = call.approval(&client, device) else {
                     return Ok(None);
                 };
