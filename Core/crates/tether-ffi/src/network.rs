@@ -9,14 +9,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use tether_core::network::{
-    CertificateTrust, NetworkBody, NetworkBodyPart, NetworkCaptureStatus, NetworkError,
-    NetworkHeader, NetworkHost, NetworkKind, NetworkRequest, NetworkResult, NetworkRouting,
-    NetworkState,
+    CertificateTrust, NetworkBody, NetworkBodyPart, NetworkCaptureStatus, NetworkConditions,
+    NetworkError, NetworkHeader, NetworkHost, NetworkKind, NetworkRequest, NetworkResult,
+    NetworkRouting, NetworkState,
 };
 
 use crate::net::{
-    FfiNetworkBody, FfiNetworkBodyPart, FfiNetworkCertificateTrust, FfiNetworkHeader,
-    FfiNetworkRequest, FfiNetworkRequestKind, FfiNetworkRequestState,
+    FfiNetworkBody, FfiNetworkBodyPart, FfiNetworkCertificateTrust, FfiNetworkConditions,
+    FfiNetworkHeader, FfiNetworkRequest, FfiNetworkRequestKind, FfiNetworkRequestState,
 };
 
 /// Who puts the device on the proxy.
@@ -40,6 +40,7 @@ pub struct FfiNetworkCaptureStatus {
     pub has_seen_traffic: bool,
     pub has_downloaded_certificate: bool,
     pub certificate_trust: FfiNetworkCertificateTrust,
+    pub conditions: Option<FfiNetworkConditions>,
 }
 
 /// Mirrors `NetworkError`; each message is written for the agent.
@@ -92,6 +93,12 @@ pub trait FfiNetworkHost: Send + Sync {
         request_ids: Option<Vec<u64>>,
     ) -> Result<Vec<u8>, FfiNetworkHostError>;
     async fn curl_command(&self, request_id: u64) -> Result<String, FfiNetworkHostError>;
+    /// Applies network conditions (None lifts them) and returns the status afterwards.
+    async fn set_conditions(
+        &self,
+        device_id: String,
+        conditions: Option<FfiNetworkConditions>,
+    ) -> Result<FfiNetworkCaptureStatus, FfiNetworkHostError>;
 }
 
 // MARK: Conversions
@@ -156,6 +163,35 @@ impl From<FfiNetworkRequest> for NetworkRequest {
             started_at: r.started_at,
             responded_at: r.responded_at,
             finished_at: r.finished_at,
+            conditions: r.conditions,
+        }
+    }
+}
+
+impl From<FfiNetworkConditions> for NetworkConditions {
+    fn from(c: FfiNetworkConditions) -> Self {
+        Self {
+            label: c.label,
+            latency_ms: c.latency_ms,
+            download_kbps: c.download_kbps,
+            upload_kbps: c.upload_kbps,
+            failure_percent: c.failure_percent,
+            offline: c.offline,
+            hosts: c.hosts,
+        }
+    }
+}
+
+impl From<NetworkConditions> for FfiNetworkConditions {
+    fn from(c: NetworkConditions) -> Self {
+        Self {
+            label: c.label,
+            latency_ms: c.latency_ms,
+            download_kbps: c.download_kbps,
+            upload_kbps: c.upload_kbps,
+            failure_percent: c.failure_percent,
+            offline: c.offline,
+            hosts: c.hosts,
         }
     }
 }
@@ -210,6 +246,7 @@ impl From<FfiNetworkCaptureStatus> for NetworkCaptureStatus {
             has_seen_traffic: s.has_seen_traffic,
             has_downloaded_certificate: s.has_downloaded_certificate,
             certificate_trust: s.certificate_trust.into(),
+            conditions: s.conditions.map(Into::into),
         }
     }
 }
@@ -259,6 +296,18 @@ impl NetworkHost for NetworkHostAdapter {
     async fn curl_command(&self, request_id: u64) -> NetworkResult<String> {
         Ok(self.0.curl_command(request_id).await?)
     }
+
+    async fn set_conditions(
+        &self,
+        device_id: &str,
+        conditions: Option<NetworkConditions>,
+    ) -> NetworkResult<NetworkCaptureStatus> {
+        Ok(self
+            .0
+            .set_conditions(device_id.into(), conditions.map(Into::into))
+            .await?
+            .into())
+    }
 }
 
 #[cfg(test)]
@@ -305,11 +354,36 @@ mod tests {
             started_at: at,
             responded_at: Some(at),
             finished_at: None,
+            conditions: Some("3G, +100 ms".into()),
         };
         let request = NetworkRequest::from(ffi);
         assert_eq!(request.kind, NetworkKind::WebSocket);
         assert_eq!(request.state, NetworkState::Failed("Closed.".into()));
         assert_eq!(request.request_header("accept"), Some("*/*"));
         assert_eq!((request.status, request.finished_at), (Some(101), None));
+        assert_eq!(request.conditions.as_deref(), Some("3G, +100 ms"));
+    }
+}
+
+#[cfg(test)]
+mod condition_tests {
+    use super::*;
+
+    #[test]
+    fn conditions_convert_both_ways() {
+        let core = NetworkConditions {
+            label: "Edge".into(),
+            latency_ms: 400,
+            download_kbps: Some(240),
+            upload_kbps: None,
+            failure_percent: 3,
+            offline: false,
+            hosts: vec!["*.example.com".into()],
+        };
+        let ffi = FfiNetworkConditions::from(core.clone());
+        assert_eq!(NetworkConditions::from(ffi.clone()), core);
+        let engine = tether_net::Conditions::from(ffi.clone());
+        assert_eq!(engine.latency, std::time::Duration::from_millis(400));
+        assert_eq!(FfiNetworkConditions::from(engine), ffi);
     }
 }

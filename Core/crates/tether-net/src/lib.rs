@@ -5,6 +5,7 @@
 //!   export HAR and `curl`, and get Tether's root certificate.
 //! - [`model`]: requests, bodies, events and capture status.
 //! - [`policy`]: which clients the proxy serves and where they may connect.
+//! - [`conditions`]: slow, unreliable or offline network conditions for a device's traffic.
 //!
 //! Each device gets its own listener, so every request belongs to the device whose port it
 //! arrived on. HTTPS is read by answering with certificates signed by a root certificate kept
@@ -12,6 +13,7 @@
 //! that are on the pass-through list go through unread as `tunnel` entries.
 
 mod ca;
+pub mod conditions;
 mod decode;
 mod device;
 mod engine;
@@ -25,6 +27,7 @@ mod store;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub use conditions::Conditions;
 pub use engine::{DEFAULT_PASS_THROUGH, Engine, EngineConfig, StatusUpdates};
 pub use model::{
     Bind, Body, BodyPart, CaptureStatus, CertificateTrust, Event, Header, Request, RequestKind,
@@ -45,6 +48,10 @@ pub enum Error {
     Tls(String),
     #[error("Request {0} is not recorded.")]
     UnknownRequest(u64),
+    #[error("Network conditions apply only while capture is on; start capture first.")]
+    NotCapturing,
+    #[error("{0}")]
+    InvalidConditions(String),
 }
 
 impl Error {

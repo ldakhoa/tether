@@ -1,10 +1,11 @@
 //! Per-device capture state: status, certificate trust and pinned hosts.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::watch;
 
+use crate::conditions::Shaper;
 use crate::model::{CaptureStatus, CertificateTrust};
 
 /// How many refusals in a row, after the device has trusted Tether, mark a host as pinned.
@@ -55,19 +56,22 @@ impl TrustTracker {
     }
 }
 
-/// One device's status and trust, shared by its listener and the engine.
+/// One device's status, trust and network conditions, shared by its listener and the engine.
 pub(crate) struct DeviceState {
     pub id: String,
     status: watch::Sender<CaptureStatus>,
     trust: Mutex<TrustTracker>,
+    /// The network conditions applied to the device's traffic; `seed` drives its failures.
+    pub shaper: Arc<Shaper>,
 }
 
 impl DeviceState {
-    pub fn new(id: &str) -> Self {
+    pub fn new(id: &str, seed: u64) -> Self {
         Self {
             id: id.to_owned(),
             status: watch::Sender::new(CaptureStatus::idle(id)),
             trust: Mutex::default(),
+            shaper: Arc::new(Shaper::new(seed)),
         }
     }
 
@@ -173,7 +177,7 @@ mod tests {
 
     #[test]
     fn reset_forgets_everything() {
-        let d = DeviceState::new("x");
+        let d = DeviceState::new("x", 0);
         d.saw_traffic();
         d.downloaded_certificate();
         assert!(d.status().has_downloaded_certificate);

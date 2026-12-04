@@ -625,7 +625,8 @@ impl ToolCall {
             | Tool::NetworkRequests
             | Tool::NetworkRequest
             | Tool::NetworkClear
-            | Tool::NetworkExportHar => Self::Network(NetworkCall::parse(tool, args, home)?),
+            | Tool::NetworkExportHar
+            | Tool::NetworkSetConditions => Self::Network(NetworkCall::parse(tool, args, home)?),
             Tool::GetDeviceSettings
             | Tool::SetDeviceSetting
             | Tool::SetLocation

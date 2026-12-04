@@ -57,6 +57,13 @@ final class NetworkAdapter: FfiNetworkHost {
     func curlCommand(requestId: UInt64) async throws -> String {
         try await network { try await service.curlCommand(for: requestId) }
     }
+
+    func setConditions(deviceId: String, conditions: FfiNetworkConditions?) async throws -> FfiNetworkCaptureStatus {
+        try await network {
+            FfiNetworkCaptureStatus(
+                try await service.setConditions(conditions.map(NetworkConditions.init), for: DeviceID(deviceId)))
+        }
+    }
 }
 
 /// Runs a service call, turning what it throws into the error the core understands.
@@ -96,7 +103,7 @@ extension FfiNetworkCaptureStatus {
             proxyPort: s.proxyPort.map { UInt16(clamping: $0) },
             certificateDownloadUrl: s.certificateDownloadURL?.absoluteString,
             hasSeenTraffic: s.hasSeenTraffic, hasDownloadedCertificate: s.hasDownloadedCertificate,
-            certificateTrust: trust)
+            certificateTrust: trust, conditions: s.conditions.map(FfiNetworkConditions.init))
     }
 }
 
@@ -122,6 +129,6 @@ extension FfiNetworkRequest {
             requestBodySize: UInt64(clamping: r.requestBodySize), status: r.status.map { UInt16(clamping: $0) },
             responseHeaders: r.responseHeaders.map { FfiNetworkHeader(name: $0.name, value: $0.value) },
             responseBodySize: UInt64(clamping: r.responseBodySize), startedAt: r.startedAt,
-            respondedAt: r.respondedAt, finishedAt: r.finishedAt)
+            respondedAt: r.respondedAt, finishedAt: r.finishedAt, conditions: r.conditions)
     }
 }

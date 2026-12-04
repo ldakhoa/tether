@@ -12,7 +12,7 @@ import TetherInspectorTesting
 //
 // Scenarios: apps-installing, apps-install-failed, report, logs, build-running, build-failed,
 // build-succeeded, settings-limited, settings-error, unsupported, network, network-empty,
-// network-setup, network-rejected, network-detail, actions, actions-problem,
+// network-conditions, network-setup, network-rejected, network-detail, actions, actions-problem,
 // actions-unsupported, actions-done.
 // Prints WINDOW_ID=<n> once the window is on screen, for `screencapture -l`.
 
@@ -223,6 +223,9 @@ final class DemoState {
                 $0.certificateTrust = .trusted
             }
             if scenario == "network-detail" { network.select(1) }
+        case "network-conditions":
+            networkService.loadSampleTraffic(for: network.deviceID)
+            networkService.loadSampleConditions(for: network.deviceID)
         case "network-setup":
             await network.startCapture()
         case "network-rejected":

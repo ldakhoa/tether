@@ -105,6 +105,10 @@ private struct NetworkRequestList: View {
             if model.showsRelaunchHint {
                 RelaunchHint()
             }
+            if model.status.isCapturing {
+                NetworkConditionsCard(model: model)
+                Divider()
+            }
             list
             Divider()
             NetworkStatusBar(model: model)
@@ -285,7 +289,8 @@ struct NetworkStatusBar: View {
             let pending = model.pendingCount
             return pending == 0 ? "Paused" : "Paused · \(pending.formatted()) new"
         }
-        return model.status.isCapturing ? "Capturing" : "Not capturing"
+        guard model.status.isCapturing else { return "Not capturing" }
+        return model.status.conditions.map { "Capturing · \($0.label)" } ?? "Capturing"
     }
 
     private var countText: String {
@@ -323,7 +328,14 @@ struct NetworkRequestRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .trailing, spacing: 1) {
-                Text(durationText)
+                HStack(spacing: 3) {
+                    if request.conditions != nil {
+                        Image(systemName: "tortoise.fill")
+                            .foregroundStyle(.orange)
+                            .imageScale(.small)
+                    }
+                    Text(durationText)
+                }
                 Text(sizeText)
             }
             .font(.caption)
@@ -334,7 +346,7 @@ struct NetworkRequestRow: View {
             .padding(.top, 1)
         }
         .font(.callout)
-        .help(request.url)
+        .help(request.conditions.map { "\(request.url)\nNetwork conditions: \($0)" } ?? request.url)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
     }
@@ -353,6 +365,7 @@ struct NetworkRequestRow: View {
         parts.append(request.statusDescription)
         if !durationText.isEmpty { parts.append(durationText) }
         if !sizeText.isEmpty { parts.append(sizeText) }
+        if let conditions = request.conditions { parts.append("slowed by network conditions: \(conditions)") }
         return parts.joined(separator: ", ")
     }
 }

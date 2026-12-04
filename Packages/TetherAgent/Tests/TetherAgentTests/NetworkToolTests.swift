@@ -13,7 +13,7 @@ extension ProxySuites {
     struct NetworkToolTests {
         static let toolNames = [
             "network_start", "network_stop", "network_status", "network_requests", "network_request",
-            "network_clear", "network_export_har",
+            "network_clear", "network_export_har", "network_set_conditions",
         ]
 
         /// Hands out a routing session for the booted iPhone, wrapping the fake backend otherwise.
@@ -141,6 +141,55 @@ extension ProxySuites {
             #expect(await setup.service.requests(for: "FAKE-IPHONE").isEmpty)
             let empty = try await client.call("network_requests", ["device": device])
             #expect(!empty.text.contains("/v1/items"), "\(empty.text)")
+        }
+
+        @Test func conditionsSlowTrafficThroughTheProxyUntilCaptureStops() async throws {
+            let setup = try setup()
+            defer { try? FileManager.default.removeItem(at: setup.folder) }
+            let http = try TestHTTPServer()
+            defer { http.stop() }
+            let client = try await setup.fixture.started()
+            defer { client.close() }
+            let device: JSON = "FAKE-IPHONE"
+
+            let early = try await client.call("network_set_conditions", ["device": device, "preset": "3g"])
+            #expect(early.isError)
+            #expect(early.text.contains("network_start"), "\(early.text)")
+
+            let started = try await client.call("network_start", ["device": device])
+            #expect(!started.isError, "\(started.text)")
+            let port = try #require(setup.session.routes.first??.proxyPort)
+
+            let set = try await client.call(
+                "network_set_conditions", ["device": device, "preset": "3g", "latency_ms": .number(400)])
+            #expect(!set.isError, "\(set.text)")
+            let status = await setup.service.status(for: "FAKE-IPHONE")
+            #expect(status.conditions?.label == "3G (adjusted)")
+            #expect(status.conditions?.latencyMs == 400)
+            #expect(status.conditions?.downloadKbps == 780)
+            let reported = try await client.call("network_status", ["device": device])
+            #expect(reported.text.contains("Network conditions: 3G (adjusted)"), "\(reported.text)")
+
+            let url = try #require(URL(string: "http://127.0.0.1:\(http.port)/slow"))
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.connectionProxyDictionary = ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": port]
+            let begin = ContinuousClock.now
+            let (_, response) = try await URLSession(configuration: configuration).data(from: url)
+            #expect((response as? HTTPURLResponse)?.statusCode == 200)
+            #expect(ContinuousClock.now - begin >= .milliseconds(400))
+
+            let recorded = await eventually(.seconds(10)) {
+                await setup.service.requests(for: "FAKE-IPHONE").contains { $0.conditions != nil }
+            }
+            #expect(recorded)
+            let note = await setup.service.requests(for: "FAKE-IPHONE").first?.conditions
+            #expect(note?.hasPrefix("3G (adjusted), +400 ms") == true, "\(note ?? "nil")")
+            let list = try await client.call("network_requests", ["device": device])
+            #expect(list.text.contains("conditions: 3G (adjusted)"), "\(list.text)")
+
+            let stopped = try await client.call("network_stop", ["device": device])
+            #expect(!stopped.isError, "\(stopped.text)")
+            #expect(await setup.service.status(for: "FAKE-IPHONE").conditions == nil)
         }
 
         @Test func aDeniedStartStartsNothing() async throws {

@@ -185,6 +185,24 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
         return failures
     }
 
+    // MARK: Conditions
+
+    @discardableResult
+    public func setConditions(_ conditions: NetworkConditions?, for deviceID: DeviceID) async throws
+        -> NetworkCaptureStatus
+    {
+        try await operations.run(deviceID) {
+            do {
+                try await self.engine.setConditions(
+                    deviceId: deviceID.rawValue, conditions: conditions.map(FfiNetworkConditions.init))
+            } catch let error as FfiNetworkEngineError {
+                throw Self.deviceError(error)
+            }
+            self.publish(deviceID)
+            return await self.status(for: deviceID)
+        }
+    }
+
     // MARK: Requests
 
     public func requests(for deviceID: DeviceID) async -> [NetworkRequest] {
@@ -283,7 +301,8 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
             certificateDownloadURL: downloadURL,
             hasSeenTraffic: engine.hasSeenTraffic,
             hasDownloadedCertificate: engine.hasDownloadedCertificate,
-            certificateTrust: trust
+            certificateTrust: trust,
+            conditions: capturing ? engine.conditions.map(NetworkConditions.init) : nil
         )
     }
 
@@ -308,6 +327,10 @@ public final class ProxyNetworkCaptureService: NetworkCaptureService {
                 "Request \(id) is not recorded: it was cleared or dropped to stay within the capture limit. "
                     + "List the requests again for current ids."
             )
+        case .NotCapturing(let message):
+            .operationFailed(message)
+        case .InvalidConditions(let message):
+            .operationFailed(message)
         }
     }
 }
@@ -434,7 +457,24 @@ extension NetworkRequest {
             responseBodySize: Int64(clamping: r.responseBodySize),
             startedAt: r.startedAt,
             respondedAt: r.respondedAt,
-            finishedAt: r.finishedAt
+            finishedAt: r.finishedAt,
+            conditions: r.conditions
         )
+    }
+}
+
+extension NetworkConditions {
+    init(_ c: FfiNetworkConditions) {
+        self.init(
+            label: c.label, latencyMs: c.latencyMs, downloadKbps: c.downloadKbps, uploadKbps: c.uploadKbps,
+            failurePercent: c.failurePercent, offline: c.offline, hosts: c.hosts)
+    }
+}
+
+extension FfiNetworkConditions {
+    init(_ c: NetworkConditions) {
+        self.init(
+            label: c.label, latencyMs: c.latencyMs, downloadKbps: c.downloadKbps, uploadKbps: c.uploadKbps,
+            failurePercent: c.failurePercent, offline: c.offline, hosts: c.hosts)
     }
 }

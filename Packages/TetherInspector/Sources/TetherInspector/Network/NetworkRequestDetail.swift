@@ -28,6 +28,13 @@ struct NetworkRequestDetail: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     summary
+                    if let conditions = request.conditions {
+                        Notice(
+                            systemImage: "tortoise.fill",
+                            tint: .orange,
+                            text: "Network conditions: \(conditions). Tether slowed or failed this on purpose; the timings include it."
+                        )
+                    }
                     if request.kind == .tunnel {
                         Notice(
                             systemImage: "lock.fill",

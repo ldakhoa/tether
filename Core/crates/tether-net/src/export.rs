@@ -109,6 +109,10 @@ fn har_entry(recorded: &Recorded, decode_limit: usize) -> Value {
     if let RequestState::Failed(reason) = &r.state {
         entry["_error"] = json!(reason);
     }
+    if let Some(conditions) = &r.conditions {
+        entry["comment"] = json!(format!("Network conditions applied: {conditions}"));
+        entry["_networkConditions"] = json!(conditions);
+    }
     if recorded.response_body.truncated || recorded.request_body.truncated {
         entry["_truncated"] = json!(true);
     }
@@ -285,6 +289,7 @@ mod tests {
                 started_at: SystemTime::now(),
                 responded_at: Some(SystemTime::now()),
                 finished_at: Some(SystemTime::now()),
+                conditions: None,
             },
             request_body: Capture {
                 data: body.to_vec(),

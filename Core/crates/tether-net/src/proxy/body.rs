@@ -10,6 +10,7 @@ use http_body::{Body, Frame, SizeHint};
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::Incoming;
 
+use crate::conditions::ConnShape;
 use crate::model::{BodyPart, RequestState};
 use crate::store::Store;
 
@@ -28,11 +29,17 @@ pub(crate) fn empty() -> ProxyBody {
 /// A body from one side of the proxy on its way to the other. Each chunk is passed on as it
 /// arrives and also handed to the store. When it is the response body, its end finishes the
 /// request: completed when it ends cleanly, failed when either side breaks off.
+///
+/// A response that ends cleanly is finished when the device has received its last byte, not
+/// when the server has sent it: the connection to the device may be throttled, and the request's
+/// timings should show how long the device waited.
 pub(crate) struct RecordingBody {
     inner: Incoming,
     store: Arc<Store>,
     id: u64,
     part: BodyPart,
+    /// The device's connection, for a response body.
+    client: Option<Arc<ConnShape>>,
     done: bool,
 }
 
@@ -43,8 +50,16 @@ impl RecordingBody {
             store,
             id,
             part,
+            client: None,
             done: false,
         }
+    }
+
+    /// A response body that finishes its request once `client` has flushed it to the device.
+    pub fn response(inner: Incoming, store: Arc<Store>, id: u64, client: Arc<ConnShape>) -> Self {
+        let mut body = Self::new(inner, store, id, BodyPart::Response);
+        body.client = Some(client);
+        body
     }
 
     pub fn boxed(self) -> ProxyBody {
@@ -59,17 +74,41 @@ impl RecordingBody {
         if self.part != BodyPart::Response {
             return;
         }
+        if let (None, Some(client)) = (failure, &self.client) {
+            // The body is out of the server but may still be on its way to the device.
+            let store = Arc::clone(&self.store);
+            let id = self.id;
+            client.on_flushed(move |flushed| {
+                if flushed {
+                    finish_request(&store, id, RequestState::Completed);
+                } else {
+                    finish_request(
+                        &store,
+                        id,
+                        RequestState::Failed(
+                            "The device closed the connection before the response finished."
+                                .to_owned(),
+                        ),
+                    );
+                }
+            });
+            return;
+        }
         let state = match failure {
             None => RequestState::Completed,
             Some(reason) => RequestState::Failed(reason.to_owned()),
         };
-        self.store.update(self.id, |r| {
-            if !r.state.is_finished() {
-                r.state = state;
-                r.finished_at = Some(SystemTime::now());
-            }
-        });
+        finish_request(&self.store, self.id, state);
     }
+}
+
+fn finish_request(store: &Store, id: u64, state: RequestState) {
+    store.update(id, |r| {
+        if !r.state.is_finished() {
+            r.state = state;
+            r.finished_at = Some(SystemTime::now());
+        }
+    });
 }
 
 impl Body for RecordingBody {

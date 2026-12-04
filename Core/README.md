@@ -64,12 +64,14 @@ The opt-in build test generates a tiny iOS app with `/usr/local/bin/tuist` (over
   multi-thread Tokio runtime. Dropping a Rust future that awaits Swift cancels the Swift task;
   Swift cancellation reaches Rust through explicit `cancel()` calls.
 - **Optional tool groups.** Some tools exist only when the host supplies what they need, and
-  `tools/list` leaves them out otherwise. `ToolHost.network` (`NetworkHost`) enables the seven
+  `tools/list` leaves them out otherwise. `ToolHost.network` (`NetworkHost`) enables the eight
   `network_*` tools: `network_start` and `network_stop` turn a device's traffic capture on and off
   (starting asks the user first), `network_status` says what is still needed (on a phone, the
   steps a person must do), `network_requests` and `network_request` read what was recorded,
-  `network_clear` forgets it and `network_export_har` writes a HAR file. Captured traffic is shown
-  as recorded, credentials included. `ToolHost.lookin` does the same for the `lookin_*` tools.
+  `network_clear` forgets it and `network_export_har` writes a HAR file. `network_set_conditions`
+  slows or fails the device's traffic through the proxy (a preset such as 3G or Offline, or
+  latency, bandwidth and failure rate, optionally for some hosts only) until capture stops; the
+  requests it affects are marked. Captured traffic is shown as recorded, credentials included. `ToolHost.lookin` does the same for the `lookin_*` tools.
 - **App actions.** `send_push_notification`, `set_app_permission`, `set_status_bar`,
   `clear_status_bar` and `reset_keychain` put the app under test into a state, as the window's App
   Actions tab does; `launch_app` also takes `language`, `locale` and `time_zone` for that launch

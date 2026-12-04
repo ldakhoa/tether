@@ -109,6 +109,10 @@ pub enum NetworkCall {
     ExportHar {
         path: Option<PathBuf>,
     },
+    /// Apply network conditions, or lift them with `None`.
+    SetConditions {
+        conditions: Option<NetworkConditions>,
+    },
 }
 
 // MARK: Catalog entries
@@ -125,6 +129,7 @@ impl Tool {
                 | Self::NetworkRequest
                 | Self::NetworkClear
                 | Self::NetworkExportHar
+                | Self::NetworkSetConditions
         )
     }
 }
@@ -138,6 +143,7 @@ pub fn name(tool: Tool) -> &'static str {
         Tool::NetworkRequest => "network_request",
         Tool::NetworkClear => "network_clear",
         Tool::NetworkExportHar => "network_export_har",
+        Tool::NetworkSetConditions => "network_set_conditions",
         other => unreachable!("{other:?} is not a network tool"),
     }
 }
@@ -151,6 +157,7 @@ pub fn title(tool: Tool) -> &'static str {
         Tool::NetworkRequest => "Read network request",
         Tool::NetworkClear => "Clear network requests",
         Tool::NetworkExportHar => "Export network requests as HAR",
+        Tool::NetworkSetConditions => "Set network conditions",
         other => unreachable!("{other:?} is not a network tool"),
     }
 }
@@ -164,7 +171,7 @@ pub fn description(tool: Tool) -> &'static str {
             "Stop recording the device's traffic and take a simulator off the proxy; the requests already recorded are kept until network_clear."
         }
         Tool::NetworkStatus => {
-            "Report whether network capture is on for the device, how many requests are recorded, and what is still needed before traffic shows up, including the steps a person must do on a phone."
+            "Report whether network capture is on for the device, how many requests are recorded, which network conditions (slow network, offline) are applied, and what is still needed before traffic shows up, including the steps a person must do on a phone."
         }
         Tool::NetworkRequests => {
             "List the requests recorded for the device, oldest first, one line each with id, method, status, URL, response type, size and duration; filter by URL text, method or status, and pass after_id to see only what happened since the last look."
@@ -177,6 +184,9 @@ pub fn description(tool: Tool) -> &'static str {
         }
         Tool::NetworkExportHar => {
             "Write the device's recorded requests to a HAR 1.2 file on this Mac (~/Downloads by default) and return its path; use it when the user wants the capture kept or opened in another tool. The file holds everything as recorded, credentials included."
+        }
+        Tool::NetworkSetConditions => {
+            "Simulate a slow, unreliable or missing network for the device while capture is on (network_start first): pick a preset (wifi, lte, 3g, edge, very-bad, offline), or set latency_ms, download_kbps, upload_kbps and failure_percent yourself, optionally only for some hosts; preset \"off\" lifts them. Use it to test loading states, timeouts, retries and offline handling. Only traffic through Tether's proxy is affected: on a simulator, apps launched after capture started (relaunch others); on a phone, traffic sent through the Wi-Fi proxy. Other traffic and anything that is not HTTP or HTTPS are untouched. Latency is added once per request and once per new HTTPS connection, bandwidth is shared by all the device's connections, failures reset the connection, and offline resets new connections and closes open ones. Requests slowed or failed this way are marked in network_requests. Conditions end when capture stops."
         }
         other => unreachable!("{other:?} is not a network tool"),
     }
@@ -244,6 +254,38 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
                 "Absolute path of the file to write, ending in .har; or a folder. Default: a .har named after the device and time in ~/Downloads.",
             ),
         ),
+        Tool::NetworkSetConditions => {
+            let mut presets: Vec<&str> = vec!["off"];
+            presets.extend(NetworkConditionsPreset::ALL.map(|p| p.id()));
+            add(
+                "preset",
+                json!({"type": "string", "enum": presets, "description": "Ready-made conditions: \"wifi\" (no limits), \"lte\" (+50 ms, 20 Mbit/s down, 5 Mbit/s up), \"3g\" (+100 ms, 780 kbit/s down, 330 kbit/s up), \"edge\" (+400 ms, 240 kbit/s down, 200 kbit/s up), \"very-bad\" (+500 ms, 1 Mbit/s each way, 10% of connections fail), \"offline\" (every new connection fails at once). \"off\" lifts all conditions. Values given alongside a preset adjust it; without a preset they are custom conditions starting from no change."}),
+            );
+            add(
+                "latency_ms",
+                json!({"type": "integer", "description": "Milliseconds added once per request and once per new HTTPS connection, 0 to 60000."}),
+            );
+            add(
+                "download_kbps",
+                json!({"type": "integer", "description": "Download limit for the whole device, in kbit/s (1000 bits per second), 1 to 10000000; 0 for no limit."}),
+            );
+            add(
+                "upload_kbps",
+                json!({"type": "integer", "description": "Upload limit for the whole device, in kbit/s, 1 to 10000000; 0 for no limit."}),
+            );
+            add(
+                "failure_percent",
+                json!({"type": "integer", "description": "Percent of new requests and connections that fail with a connection error, 0 to 100. Stands in for packet loss, which a proxy cannot cause."}),
+            );
+            add(
+                "offline",
+                json!({"type": "boolean", "description": "True to make every new connection fail at once and close open ones."}),
+            );
+            add(
+                "hosts",
+                json!({"type": "array", "items": {"type": "string"}, "description": "Only traffic to these hosts is affected; the rest runs normally. \"example.com\" covers it and its subdomains, \"*.example.com\" only its subdomains. Default: every host."}),
+            );
+        }
         _ => {}
     }
     let mut schema = Map::new();
@@ -292,6 +334,9 @@ impl NetworkCall {
                     .map_or(DEFAULT_BODY_BYTES, |b| b as usize),
                 curl: args.bool("curl")?.unwrap_or(false),
             },
+            Tool::NetworkSetConditions => Self::SetConditions {
+                conditions: conditions(args)?,
+            },
             Tool::NetworkExportHar => {
                 let path = match args.non_empty("path")? {
                     None => None,
@@ -331,6 +376,10 @@ impl NetworkCall {
             Self::Request { id, .. } => format!("Read network request #{id}"),
             Self::Clear => "Clear network requests".into(),
             Self::ExportHar { .. } => "Export network capture".into(),
+            Self::SetConditions { conditions: None } => "Lift network conditions".into(),
+            Self::SetConditions {
+                conditions: Some(conditions),
+            } => format!("Set network conditions: {}", conditions.label),
         }
     }
 
@@ -345,6 +394,93 @@ impl NetworkCall {
             format!("record the network traffic of {device}"),
         ))
     }
+}
+
+/// The conditions `network_set_conditions` asks for; `None` lifts them.
+fn conditions(args: &Args) -> Result<Option<NetworkConditions>, ToolFailure> {
+    let mut ids: Vec<&str> = vec!["off"];
+    ids.extend(NetworkConditionsPreset::ALL.map(|p| p.id()));
+    let preset = args.choice("preset", &ids)?;
+    let latency = args.int("latency_ms", 0, 60_000)?;
+    let down = args.int("download_kbps", 0, 10_000_000)?;
+    let up = args.int("upload_kbps", 0, 10_000_000)?;
+    let failure = args.int("failure_percent", 0, 100)?;
+    let offline = args.bool("offline")?;
+    let hosts = match args.value("hosts") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::String(text)) => text
+            .split(',')
+            .map(|h| h.trim().to_owned())
+            .filter(|h| !h.is_empty())
+            .collect(),
+        Some(Value::Array(items)) => {
+            let mut hosts = Vec::new();
+            for item in items {
+                let Some(text) = item.as_str() else {
+                    return Err(args.invalid(
+                        "hosts",
+                        "a list of host names such as \"example.com\" or \"*.example.com\"",
+                    ));
+                };
+                if !text.trim().is_empty() {
+                    hosts.push(text.trim().to_owned());
+                }
+            }
+            hosts
+        }
+        Some(_) => {
+            return Err(args.invalid(
+                "hosts",
+                "a list of host names such as \"example.com\" or \"*.example.com\"",
+            ));
+        }
+    };
+    let adjusted = latency.is_some()
+        || down.is_some()
+        || up.is_some()
+        || failure.is_some()
+        || offline.is_some();
+    if preset == Some("off") {
+        if adjusted || !hosts.is_empty() {
+            return Err(ToolFailure::Invalid(
+                "network_set_conditions: \"off\" lifts every condition, so give no other values with it.".into(),
+            ));
+        }
+        return Ok(None);
+    }
+    let mut conditions = match preset.and_then(NetworkConditionsPreset::from_id) {
+        Some(preset) => preset.conditions(),
+        None if adjusted => NetworkConditions {
+            label: "Custom".into(),
+            ..Default::default()
+        },
+        None => {
+            return Err(ToolFailure::Invalid(
+                "network_set_conditions: give a preset (or \"off\"), or at least one of latency_ms, download_kbps, upload_kbps, failure_percent and offline.".into(),
+            ));
+        }
+    };
+    if preset.is_some() && adjusted {
+        conditions.label = format!("{} (adjusted)", conditions.label);
+    }
+    let limit = |kbps: i64| (kbps > 0).then_some(kbps as u32);
+    if let Some(ms) = latency {
+        conditions.latency_ms = ms as u32;
+    }
+    if let Some(kbps) = down {
+        conditions.download_kbps = limit(kbps);
+    }
+    if let Some(kbps) = up {
+        conditions.upload_kbps = limit(kbps);
+    }
+    if let Some(percent) = failure {
+        conditions.failure_percent = percent as u8;
+    }
+    if let Some(offline) = offline {
+        conditions.offline = offline;
+    }
+    conditions.hosts = hosts;
+    Ok(Some(conditions))
 }
 
 /// `#12`, `12` or 12.
@@ -520,6 +656,12 @@ pub fn status_text(device: &str, status: &NetworkCaptureStatus, recorded: Option
             }
         }
     }
+    if let Some(conditions) = &status.conditions {
+        lines.push(format!(
+            "Network conditions: {}. They slow or fail only traffic through Tether's proxy and end when capture stops.",
+            conditions.summary()
+        ));
+    }
     lines.join("\n")
 }
 
@@ -555,7 +697,11 @@ pub fn request_line(request: &NetworkRequest) -> String {
             NetworkState::Completed => "passed through unread".to_owned(),
             NetworkState::Failed(reason) => format!("not read: {reason}"),
         };
-        return format!("#{} | tunnel | {} | {result}", request.id, request.host);
+        let mut line = format!("#{} | tunnel | {} | {result}", request.id, request.host);
+        if let Some(conditions) = &request.conditions {
+            line.push_str(&format!(" | conditions: {conditions}"));
+        }
+        return line;
     }
     let method = if request.kind == NetworkKind::WebSocket {
         format!("{} (WebSocket)", request.method)
@@ -567,14 +713,18 @@ pub fn request_line(request: &NetworkRequest) -> String {
     } else {
         "-".into()
     };
-    format!(
+    let mut line = format!(
         "#{} | {method} | {} | {} | {} | {size} | {}",
         request.id,
         outcome(request),
         cut_url(&request.url),
         request.response_media_type().as_deref().unwrap_or("-"),
         request.duration().map_or("-".into(), duration)
-    )
+    );
+    if let Some(conditions) = &request.conditions {
+        line.push_str(&format!(" | conditions: {conditions}"));
+    }
+    line
 }
 
 /// The lines of `network_requests` for `requests` (oldest first) under `filter`: a count line,
@@ -921,6 +1071,45 @@ pub async fn run(
                 None => format!("Cleared everything recorded on {}.", device.name),
             }))
         }
+        NetworkCall::SetConditions { conditions } => {
+            let current = guarded(network.status(id)).await?;
+            if !current.is_capturing {
+                return Err(ToolFailure::Failed(format!(
+                    "Network capture is off on {}. Conditions apply to traffic through Tether's proxy, so call network_start first.",
+                    device.name
+                )));
+            }
+            let status = guarded(network.set_conditions(id, conditions.clone())).await?;
+            let text = match &status.conditions {
+                None if conditions.is_none() => format!(
+                    "Lifted network conditions on {}; its traffic runs at full speed.",
+                    device.name
+                ),
+                None => format!(
+                    "These conditions change nothing, so none are applied on {}; its traffic runs at full speed.",
+                    device.name
+                ),
+                Some(applied) => {
+                    let scope = match status.routing {
+                        NetworkRouting::Automatic => {
+                            "Only apps launched since capture started go through the proxy; relaunch others (launch_app with terminate_running) for them to be affected."
+                        }
+                        NetworkRouting::Manual => {
+                            "Only traffic the phone sends through its Wi-Fi proxy setting is affected."
+                        }
+                    };
+                    format!(
+                        "Applied network conditions on {}: {}.\nThey affect only HTTP and HTTPS traffic through Tether's proxy; other traffic is untouched. {scope} Affected requests are marked in network_requests. The conditions end when capture stops, or call network_set_conditions with preset \"off\".",
+                        device.name,
+                        applied.summary()
+                    )
+                }
+            };
+            Ok(ToolOutput::text(text).with_summary(match conditions {
+                Some(c) => format!("Set {} network on {}", c.label, device.name),
+                None => format!("Lift network conditions on {}", device.name),
+            }))
+        }
         NetworkCall::ExportHar { path } => {
             let data = guarded(network.export_har(id, None)).await?;
             let explicit_file = path
@@ -999,6 +1188,11 @@ fn request_heading(request: &NetworkRequest, device: &str) -> String {
         if let Some(version) = &request.http_version {
             lines.push(format!("HTTP version: {version}"));
         }
+    }
+    if let Some(conditions) = &request.conditions {
+        lines.push(format!(
+            "Network conditions: {conditions} (Tether slowed or failed this on purpose; the timings include it)"
+        ));
     }
     lines.push(format!("Started: {}", utc(request.started_at)));
     if let Some(time) = request.time_to_response() {
@@ -1345,6 +1539,12 @@ mod tests {
             "{text}"
         );
         assert_eq!(lines.len(), 3);
+        status.conditions = Some(NetworkConditionsPreset::ThreeG.conditions());
+        let text = status_text("Fake iPhone", &status, Some(1));
+        assert!(
+            text.ends_with("Network conditions: 3G: +100 ms latency, 780 kbit/s down, 330 kbit/s up. They slow or fail only traffic through Tether's proxy and end when capture stops."),
+            "{text}"
+        );
     }
 
     fn manual() -> NetworkCaptureStatus {

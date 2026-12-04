@@ -74,6 +74,9 @@ public struct NetworkRequest: Identifiable, Hashable, Sendable {
     public var respondedAt: Date?
     /// When the exchange ended, well or badly.
     public var finishedAt: Date?
+    /// Set when network conditions applied: what they were and the latency they added, e.g.
+    /// "3G, +100 ms, 780 down / 330 up kbit/s". The timings include that delay.
+    public var conditions: String?
 
     public init(
         id: UInt64,
@@ -91,7 +94,8 @@ public struct NetworkRequest: Identifiable, Hashable, Sendable {
         responseBodySize: Int64 = 0,
         startedAt: Date = .now,
         respondedAt: Date? = nil,
-        finishedAt: Date? = nil
+        finishedAt: Date? = nil,
+        conditions: String? = nil
     ) {
         self.id = id
         self.deviceID = deviceID
@@ -109,6 +113,7 @@ public struct NetworkRequest: Identifiable, Hashable, Sendable {
         self.startedAt = startedAt
         self.respondedAt = respondedAt
         self.finishedAt = finishedAt
+        self.conditions = conditions
     }
 }
 
@@ -183,6 +188,104 @@ public enum NetworkEvent: Hashable, Sendable {
     case removed([NetworkRequest.ID])
 }
 
+// MARK: Network conditions
+
+/// How Tether degrades a device's traffic through its capture proxy, to see how an app copes
+/// with a slow or failing network. Only traffic through the proxy is affected, only while
+/// capture is on; the Mac's own network and traffic that bypasses the proxy are not.
+public struct NetworkConditions: Hashable, Sendable, Codable {
+    /// The ready-made conditions. Their values match the core's `NetworkConditionsPreset`; keep
+    /// the two in step.
+    public enum Preset: String, CaseIterable, Identifiable, Sendable, Codable {
+        case wifi
+        case lte
+        case threeG = "3g"
+        case edge
+        case veryBad = "very-bad"
+        case offline
+
+        public var id: String { rawValue }
+
+        public var title: String {
+            switch self {
+            case .wifi: "Wi-Fi"
+            case .lte: "Good 4G (LTE)"
+            case .threeG: "3G"
+            case .edge: "Edge"
+            case .veryBad: "Very Bad Network"
+            case .offline: "Offline"
+            }
+        }
+
+        public var conditions: NetworkConditions {
+            switch self {
+            case .wifi: NetworkConditions(label: title)
+            case .lte: NetworkConditions(label: title, latencyMs: 50, downloadKbps: 20_000, uploadKbps: 5_000)
+            case .threeG: NetworkConditions(label: title, latencyMs: 100, downloadKbps: 780, uploadKbps: 330)
+            case .edge: NetworkConditions(label: title, latencyMs: 400, downloadKbps: 240, uploadKbps: 200)
+            case .veryBad:
+                NetworkConditions(
+                    label: title, latencyMs: 500, downloadKbps: 1_000, uploadKbps: 1_000, failurePercent: 10)
+            case .offline: NetworkConditions(label: title, offline: true)
+            }
+        }
+    }
+
+    /// What the network log calls them, e.g. "3G" or "Custom".
+    public var label: String
+    /// Added once to each request, and once to each new HTTPS connection.
+    public var latencyMs: UInt32
+    /// Limits for the whole device, shared by its connections, in kbit/s. Nil for no limit.
+    public var downloadKbps: UInt32?
+    public var uploadKbps: UInt32?
+    /// Percent (0 to 100) of new requests and HTTPS connections that fail with a connection error.
+    public var failurePercent: UInt8
+    /// Every new connection fails at once, and open ones are closed.
+    public var offline: Bool
+    /// Host patterns ("example.com", "*.example.com") the conditions are limited to; empty for
+    /// every host.
+    public var hosts: [String]
+
+    public init(
+        label: String,
+        latencyMs: UInt32 = 0,
+        downloadKbps: UInt32? = nil,
+        uploadKbps: UInt32? = nil,
+        failurePercent: UInt8 = 0,
+        offline: Bool = false,
+        hosts: [String] = []
+    ) {
+        self.label = label
+        self.latencyMs = latencyMs
+        self.downloadKbps = downloadKbps
+        self.uploadKbps = uploadKbps
+        self.failurePercent = failurePercent
+        self.offline = offline
+        self.hosts = hosts
+    }
+
+    /// True when they change nothing; applying them is the same as lifting conditions.
+    public var isNeutral: Bool {
+        !offline && latencyMs == 0 && downloadKbps == nil && uploadKbps == nil && failurePercent == 0
+    }
+
+    /// One line for people, e.g. "+100 ms · 780 kbit/s down · 330 kbit/s up".
+    public var summary: String {
+        if offline { return "Every new connection fails" }
+        var parts: [String] = []
+        if latencyMs > 0 { parts.append("+\(latencyMs) ms") }
+        if let downloadKbps { parts.append("\(Self.rate(downloadKbps)) down") }
+        if let uploadKbps { parts.append("\(Self.rate(uploadKbps)) up") }
+        if failurePercent > 0 { parts.append("\(failurePercent)% fail") }
+        return parts.isEmpty ? "No changes" : parts.joined(separator: " · ")
+    }
+
+    /// "780 kbit/s", or "20 Mbit/s" for whole megabits.
+    public static func rate(_ kbps: UInt32) -> String {
+        kbps >= 1000 && kbps % 1000 == 0 ? "\(kbps / 1000) Mbit/s" : "\(kbps) kbit/s"
+    }
+}
+
 // MARK: Capture status
 
 public struct NetworkCaptureStatus: Hashable, Sendable {
@@ -218,6 +321,8 @@ public struct NetworkCaptureStatus: Hashable, Sendable {
     /// since capture started. It says nothing about whether the certificate was then installed.
     public var hasDownloadedCertificate: Bool
     public var certificateTrust: CertificateTrust
+    /// The network conditions applied to the device's traffic, while capturing. Nil when none.
+    public var conditions: NetworkConditions?
 
     public init(
         deviceID: DeviceID,
@@ -228,7 +333,8 @@ public struct NetworkCaptureStatus: Hashable, Sendable {
         certificateDownloadURL: URL? = nil,
         hasSeenTraffic: Bool = false,
         hasDownloadedCertificate: Bool = false,
-        certificateTrust: CertificateTrust = .unknown
+        certificateTrust: CertificateTrust = .unknown,
+        conditions: NetworkConditions? = nil
     ) {
         self.deviceID = deviceID
         self.isCapturing = isCapturing
@@ -239,6 +345,7 @@ public struct NetworkCaptureStatus: Hashable, Sendable {
         self.hasSeenTraffic = hasSeenTraffic
         self.hasDownloadedCertificate = hasDownloadedCertificate
         self.certificateTrust = certificateTrust
+        self.conditions = conditions
     }
 }
 
@@ -275,6 +382,21 @@ public protocol NetworkCaptureService: AnyObject, Sendable {
     func curlCommand(for requestID: NetworkRequest.ID) async throws -> String
     /// Tether's root certificate on this Mac, as a PEM file. Created on first use.
     func rootCertificateURL() async throws -> URL
+
+    /// Slows or fails the device's traffic through its proxy, replacing any conditions before;
+    /// nil (or neutral conditions) lifts them. Only while capturing: it throws otherwise, and
+    /// stopping capture lifts them. Returns the status afterwards.
+    @discardableResult
+    func setConditions(_ conditions: NetworkConditions?, for deviceID: DeviceID) async throws -> NetworkCaptureStatus
+}
+
+extension NetworkCaptureService {
+    @discardableResult
+    public func setConditions(_ conditions: NetworkConditions?, for deviceID: DeviceID) async throws
+        -> NetworkCaptureStatus
+    {
+        throw DeviceError.unsupported("network conditions")
+    }
 }
 
 // MARK: Routing

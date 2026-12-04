@@ -85,6 +85,21 @@ public final class NetworkModel {
     /// The person's choice to show or hide the setup guide; nil follows `needsSetup`.
     private var setupGuideChoice: Bool?
 
+    // Network conditions. The draft is what the card shows; `status.conditions` is what applies.
+
+    /// The preset, or custom values, the Conditions card has chosen.
+    public internal(set) var conditionsChoice: ConditionsChoice = .preset(.threeG)
+    /// The custom values as typed; empty means none (no latency, no limit, no failures).
+    public var customLatencyText = ""
+    public var customDownloadText = ""
+    public var customUploadText = ""
+    public var customFailureText = ""
+    /// Host patterns, separated by commas or spaces; empty for every host.
+    public var conditionsHostsText = ""
+    public internal(set) var isApplyingConditions = false
+    /// Why the conditions could not be applied, shown under the card.
+    public var conditionsErrorMessage: String?
+
     public init(session: any DeviceSession, service: any NetworkCaptureService) {
         self.session = session
         self.service = service
@@ -197,6 +212,7 @@ public final class NetworkModel {
 
     public func apply(_ status: NetworkCaptureStatus) {
         if status.isCapturing != self.status.isCapturing { setupGuideChoice = nil }
+        if status.conditions != self.status.conditions { syncConditionsDraft(with: status.conditions) }
         self.status = status
     }
 

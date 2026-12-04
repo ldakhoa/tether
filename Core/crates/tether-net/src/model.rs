@@ -2,6 +2,8 @@
 
 use std::time::SystemTime;
 
+use crate::conditions::Conditions;
+
 /// One header line. Order and repeats are kept as received; names are lowercase.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Header {
@@ -90,6 +92,9 @@ pub struct Request {
     pub responded_at: Option<SystemTime>,
     /// When the exchange ended, well or badly.
     pub finished_at: Option<SystemTime>,
+    /// Set when network conditions applied to this exchange: what they were and the latency
+    /// they added, e.g. "3G, +100 ms, 780 down / 330 up kbit/s". The timings include the delay.
+    pub conditions: Option<String>,
 }
 
 impl Request {
@@ -191,6 +196,8 @@ pub struct CaptureStatus {
     /// `/tether-ca.pem`) from this device's listener since capture started.
     pub has_downloaded_certificate: bool,
     pub certificate_trust: CertificateTrust,
+    /// The network conditions applied to the device's traffic, while capturing.
+    pub conditions: Option<Conditions>,
 }
 
 impl CaptureStatus {
@@ -203,6 +210,7 @@ impl CaptureStatus {
             has_seen_traffic: false,
             has_downloaded_certificate: false,
             certificate_trust: CertificateTrust::Unknown,
+            conditions: None,
         }
     }
 }

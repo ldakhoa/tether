@@ -386,6 +386,7 @@ mod tests {
             started_at: SystemTime::now(),
             responded_at: None,
             finished_at: None,
+            conditions: None,
         }
     }
 

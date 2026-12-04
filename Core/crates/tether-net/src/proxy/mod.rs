@@ -4,11 +4,12 @@
 pub(crate) mod body;
 mod forward;
 mod io;
+mod refuse;
+mod shape;
 mod tunnel;
 mod upstream;
 
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,12 +23,14 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::conditions::ConnShape;
 use crate::device::DeviceState;
 use crate::engine::Inner;
 use crate::policy;
 use crate::setup;
 use body::ProxyBody;
 use forward::{bare_host, forward, text_response};
+use shape::Shaped;
 use upstream::{Proto, Target, TlsTarget, Upstream};
 
 /// What every task serving one client connection shares.
@@ -37,9 +40,25 @@ pub(crate) struct Conn {
     pub device: Arc<DeviceState>,
     /// The client's address, for the target policy.
     pub client: IpAddr,
-    /// Cancelled when the listener stops; ends every task of the connection.
+    /// Cancelled when the listener stops, or when network conditions drop the connection;
+    /// ends every task of the connection.
     pub token: CancellationToken,
+    /// The connection as network conditions see it.
+    pub shape: Arc<ConnShape>,
 }
+
+/// The answer to a request or CONNECT that network conditions failed: the connection is reset
+/// instead of answered, the way a dropped network looks to the device.
+#[derive(Debug)]
+pub(crate) struct Dropped;
+
+impl std::fmt::Display for Dropped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dropped by network conditions")
+    }
+}
+
+impl std::error::Error for Dropped {}
 
 /// Accepts clients on `listener` until `token` is cancelled.
 pub(crate) fn spawn_listener(
@@ -66,14 +85,29 @@ pub(crate) fn spawn_listener(
                 drop(stream);
                 continue;
             }
+            if let Some(conditions) = device.shaper.refusing_new_connections() {
+                // Offline: the connection fails at once, as with no network, once it has said
+                // what it was after so the network log can show it.
+                tokio::spawn(refuse::refuse_offline(
+                    Arc::clone(&inner),
+                    Arc::clone(&device),
+                    conditions,
+                    stream,
+                ));
+                continue;
+            }
             let _ = stream.set_nodelay(true);
+            let token = token.child_token();
+            let shape = Arc::new(ConnShape::new(token.clone()));
+            device.shaper.register(&shape);
+            let stream = Shaped::new(stream, Arc::clone(&device.shaper), Arc::clone(&shape));
             let conn = Conn {
                 inner: Arc::clone(&inner),
                 device: Arc::clone(&device),
                 client: peer.ip().to_canonical(),
                 token: token.clone(),
+                shape,
             };
-            let token = token.clone();
             tokio::spawn(async move {
                 tokio::select! {
                     _ = token.cancelled() => {}
@@ -85,12 +119,12 @@ pub(crate) fn spawn_listener(
 }
 
 /// Serves a connection made to the proxy port itself: proxy requests, CONNECT and the setup page.
-async fn serve_proxy(conn: Conn, stream: TcpStream) {
+async fn serve_proxy(conn: Conn, stream: Shaped<TcpStream>) {
     let upstreams: Arc<Mutex<HashMap<String, Arc<Upstream>>>> = Arc::default();
     let service = service_fn(move |req| {
         let conn = conn.clone();
         let upstreams = Arc::clone(&upstreams);
-        async move { Ok::<_, Infallible>(handle_proxy_request(conn, upstreams, req).await) }
+        async move { handle_proxy_request(conn, upstreams, req).await }
     });
     let _ = hyper::server::conn::http1::Builder::new()
         .preserve_header_case(true)
@@ -104,24 +138,27 @@ async fn handle_proxy_request(
     conn: Conn,
     upstreams: Arc<Mutex<HashMap<String, Arc<Upstream>>>>,
     req: http::Request<Incoming>,
-) -> Response<ProxyBody> {
+) -> Result<Response<ProxyBody>, Dropped> {
     if req.method() == Method::CONNECT {
         return tunnel::handle_connect(conn, req).await;
     }
     let uri = req.uri().clone();
     let (scheme, authority) = match (uri.scheme_str(), uri.authority()) {
-        (None, None) => return setup::serve(&conn, &req),
+        (None, None) => return Ok(setup::serve(&conn, &req)),
         (Some("http"), Some(authority)) => ("http", authority.clone()),
         (Some("https"), Some(authority)) => ("https", authority.clone()),
         _ => {
-            return text_response(
+            return Ok(text_response(
                 StatusCode::BAD_REQUEST,
                 "Tether's proxy takes http:// and https:// addresses.",
-            );
+            ));
         }
     };
     conn.device.saw_traffic();
     let host = bare_host(authority.as_str());
+    // One proxy connection can carry requests to several hosts, one after another; the
+    // bandwidth limit follows the host of the request being served.
+    conn.shape.set_host(&host);
     let tls = scheme == "https";
     let port = authority.port_u16().unwrap_or(if tls { 443 } else { 80 });
     let key = format!("{scheme}://{host}:{port}");
@@ -160,9 +197,7 @@ pub(crate) async fn serve_client<I>(
         let conn = conn.clone();
         let upstream = Arc::clone(&upstream);
         let default_authority = Arc::clone(&default_authority);
-        async move {
-            Ok::<_, Infallible>(forward(&conn, req, scheme, upstream, &default_authority).await)
-        }
+        async move { forward(&conn, req, scheme, upstream, &default_authority).await }
     });
     let io = TokioIo::new(io);
     match proto {

@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 const PHONE: &str = "FAKE-IPHONE";
 const REAL_PHONE: &str = "FAKE-PHONE";
 
-const NETWORK_TOOLS: [&str; 7] = [
+const NETWORK_TOOLS: [&str; 8] = [
     "network_start",
     "network_stop",
     "network_status",
@@ -28,6 +28,7 @@ const NETWORK_TOOLS: [&str; 7] = [
     "network_request",
     "network_clear",
     "network_export_har",
+    "network_set_conditions",
 ];
 
 /// Request `id` started `id` seconds after a fixed instant.
@@ -273,6 +274,37 @@ fn the_catalog_describes_each_tool() {
     assert!(Tool::NetworkStart.needs_approval());
     for tool in Tool::ALL.into_iter().filter(|t| t.is_network()) {
         assert_eq!(tool.needs_approval(), tool == Tool::NetworkStart);
+    }
+    // Conditions change how the device's traffic behaves, so they take its turn, and setting
+    // the same ones twice changes nothing more.
+    let conditions = Tool::NetworkSetConditions.annotations();
+    assert!(!conditions.read_only);
+    assert_eq!(conditions.destructive, Some(false));
+    assert_eq!(conditions.idempotent, Some(true));
+    assert!(Tool::NetworkSetConditions.is_serialized());
+    let schema = Tool::NetworkSetConditions.input_schema();
+    assert_eq!(
+        schema["properties"]["preset"]["enum"],
+        json!(["off", "wifi", "lte", "3g", "edge", "very-bad", "offline"])
+    );
+    for key in [
+        "latency_ms",
+        "download_kbps",
+        "upload_kbps",
+        "failure_percent",
+        "offline",
+        "hosts",
+    ] {
+        assert!(schema["properties"].get(key).is_some(), "{key}");
+    }
+    // The description says what is and is not affected.
+    let description = Tool::NetworkSetConditions.description();
+    for words in [
+        "Only traffic through Tether's proxy",
+        "relaunch others",
+        "Conditions end when capture stops",
+    ] {
+        assert!(description.contains(words), "{words}");
     }
     // Reads are read-only; start and stop take the device's turn like launch_app does.
     for tool in [
@@ -1218,5 +1250,195 @@ async fn batch_can_start_a_capture_and_relaunch() {
     assert_eq!(
         s.h.approvals.asked_titles(),
         ["Record the network traffic of Fake iPhone?"]
+    );
+}
+
+// MARK: Conditions
+
+#[tokio::test]
+async fn conditions_need_capture_first() {
+    let s = setup();
+    s.network.set_status(automatic(PHONE));
+    let message = failure(
+        s.h.call("network_set_conditions", json!({"preset": "3g"}))
+            .await,
+    );
+    assert_eq!(
+        message,
+        "Network capture is off on Fake iPhone. Conditions apply to traffic through Tether's proxy, so call network_start first."
+    );
+    assert!(
+        !s.network
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("conditions"))
+    );
+}
+
+#[tokio::test]
+async fn a_preset_is_applied_and_reported_by_status() {
+    let s = setup();
+    let mut status = automatic(PHONE);
+    status.is_capturing = true;
+    status.proxy_host = Some("127.0.0.1".into());
+    status.proxy_port = Some(9091);
+    s.network.set_status(status);
+    let text =
+        s.h.text("network_set_conditions", json!({"preset": "3g"}))
+            .await;
+    assert!(
+        text.starts_with(
+            "Applied network conditions on Fake iPhone: 3G: +100 ms latency, 780 kbit/s down, 330 kbit/s up.\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("only HTTP and HTTPS traffic through Tether's proxy"),
+        "{text}"
+    );
+    assert!(text.contains("relaunch others"), "{text}");
+    assert!(
+        s.network
+            .calls()
+            .contains(&"conditions FAKE-IPHONE 3G".to_owned())
+    );
+
+    let status = s.h.text("network_status", json!({})).await;
+    assert!(
+        status.contains("Network conditions: 3G: +100 ms latency, 780 kbit/s down, 330 kbit/s up."),
+        "{status}"
+    );
+
+    let text =
+        s.h.text("network_set_conditions", json!({"preset": "off"}))
+            .await;
+    assert_eq!(
+        text,
+        "Lifted network conditions on Fake iPhone; its traffic runs at full speed."
+    );
+    assert!(
+        s.network
+            .calls()
+            .contains(&"conditions FAKE-IPHONE off".to_owned())
+    );
+    let status = s.h.text("network_status", json!({})).await;
+    assert!(!status.contains("Network conditions"), "{status}");
+}
+
+#[tokio::test]
+async fn custom_values_and_hosts_adjust_or_replace_a_preset() {
+    let s = setup();
+    let mut status = automatic(PHONE);
+    status.is_capturing = true;
+    s.network.set_status(status);
+    let text = s
+        .h
+        .text(
+            "network_set_conditions",
+            json!({"latency_ms": 250, "download_kbps": 1500, "failure_percent": 5, "hosts": ["*.example.com"]}),
+        )
+        .await;
+    assert!(
+        text.contains("Custom: +250 ms latency, 1500 kbit/s down, 5% of connections fail; only for *.example.com."),
+        "{text}"
+    );
+    let text = s
+        .h
+        .text(
+            "network_set_conditions",
+            json!({"preset": "edge", "upload_kbps": 0, "hosts": "api.example.com, cdn.example.com"}),
+        )
+        .await;
+    assert!(
+        text.contains("Edge (adjusted): +400 ms latency, 240 kbit/s down; only for api.example.com, cdn.example.com."),
+        "{text}"
+    );
+    let text =
+        s.h.text("network_set_conditions", json!({"preset": "offline"}))
+            .await;
+    assert!(
+        text.contains("Offline: offline (every new connection fails at once)"),
+        "{text}"
+    );
+    // The fake keeps what it is given; the engine treats conditions that change nothing as
+    // none, which the tool reports as full speed.
+    let text =
+        s.h.text("network_set_conditions", json!({"preset": "wifi"}))
+            .await;
+    assert!(text.contains("Wi-Fi: no changes"), "{text}");
+}
+
+#[tokio::test]
+async fn bad_conditions_are_rejected_before_the_host_is_asked() {
+    let s = setup();
+    let mut status = automatic(PHONE);
+    status.is_capturing = true;
+    s.network.set_status(status);
+    for (args, message) in [
+        (
+            json!({}),
+            "network_set_conditions: give a preset (or \"off\"), or at least one of latency_ms, download_kbps, upload_kbps, failure_percent and offline.",
+        ),
+        (
+            json!({"preset": "5g"}),
+            "network_set_conditions: \"preset\" must be one of \"off\", \"wifi\", \"lte\", \"3g\", \"edge\", \"very-bad\", \"offline\".",
+        ),
+        (
+            json!({"preset": "off", "latency_ms": 10}),
+            "network_set_conditions: \"off\" lifts every condition, so give no other values with it.",
+        ),
+        (
+            json!({"failure_percent": 101}),
+            "network_set_conditions: \"failure_percent\" must be a whole number from 0 to 100.",
+        ),
+        (
+            json!({"latency_ms": 60_001}),
+            "network_set_conditions: \"latency_ms\" must be a whole number from 0 to 60000.",
+        ),
+        (
+            json!({"latency_ms": 5, "hosts": [1]}),
+            "network_set_conditions: \"hosts\" must be a list of host names such as \"example.com\" or \"*.example.com\".",
+        ),
+    ] {
+        assert_eq!(
+            invalid(s.h.call("network_set_conditions", args).await),
+            message
+        );
+    }
+    assert!(
+        !s.network
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("conditions"))
+    );
+}
+
+#[tokio::test]
+async fn requests_slowed_by_conditions_are_marked() {
+    let mut slowed = http(
+        1,
+        "GET",
+        "https://api.example.com/v1/items",
+        Some(200),
+        Some("application/json"),
+        10,
+        Some(450),
+    );
+    slowed.conditions = Some("3G, +100 ms, 780 down / 330 up kbit/s".into());
+    let s = setup_with(vec![], vec![slowed]);
+    let list = s.h.text("network_requests", json!({})).await;
+    assert!(
+        list.lines()
+            .nth(1)
+            .unwrap()
+            .ends_with("| 450 ms | conditions: 3G, +100 ms, 780 down / 330 up kbit/s"),
+        "{list}"
+    );
+    let detail =
+        s.h.text("network_request", json!({"id": 1, "body": "none"}))
+            .await;
+    assert!(
+        detail.contains("Network conditions: 3G, +100 ms, 780 down / 330 up kbit/s (Tether slowed or failed this on purpose; the timings include it)"),
+        "{detail}"
     );
 }

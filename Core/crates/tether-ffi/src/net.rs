@@ -14,8 +14,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 use tether_net::{
-    Bind, Body, BodyPart, CaptureStatus, CertificateTrust, Engine, EngineConfig, Event, Header,
-    Request, RequestKind, RequestState,
+    Bind, Body, BodyPart, CaptureStatus, CertificateTrust, Conditions, Engine, EngineConfig, Event,
+    Header, Request, RequestKind, RequestState,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -103,6 +103,55 @@ pub struct FfiNetworkRequest {
     pub started_at: SystemTime,
     pub responded_at: Option<SystemTime>,
     pub finished_at: Option<SystemTime>,
+    /// Set when network conditions applied: what they were and the latency they added.
+    pub conditions: Option<String>,
+}
+
+/// How a device's traffic through the proxy is degraded. Mirrors `NetworkConditions` in
+/// `TetherCore`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiNetworkConditions {
+    /// What the network log calls them, e.g. "3G".
+    pub label: String,
+    /// Added once per request and once per tunnel.
+    pub latency_ms: u32,
+    /// Device-wide limits in kbit/s; None for no limit.
+    pub download_kbps: Option<u32>,
+    pub upload_kbps: Option<u32>,
+    /// Percent of new requests and tunnels that fail with a connection error.
+    pub failure_percent: u8,
+    /// Every new connection fails at once; open ones are closed.
+    pub offline: bool,
+    /// Host patterns the conditions are limited to; empty for every host.
+    pub hosts: Vec<String>,
+}
+
+impl From<Conditions> for FfiNetworkConditions {
+    fn from(c: Conditions) -> Self {
+        Self {
+            label: c.label,
+            latency_ms: u32::try_from(c.latency.as_millis()).unwrap_or(u32::MAX),
+            download_kbps: c.download_kbps,
+            upload_kbps: c.upload_kbps,
+            failure_percent: c.failure_percent,
+            offline: c.offline,
+            hosts: c.hosts,
+        }
+    }
+}
+
+impl From<FfiNetworkConditions> for Conditions {
+    fn from(c: FfiNetworkConditions) -> Self {
+        Self {
+            label: c.label,
+            latency: std::time::Duration::from_millis(u64::from(c.latency_ms)),
+            download_kbps: c.download_kbps,
+            upload_kbps: c.upload_kbps,
+            failure_percent: c.failure_percent,
+            offline: c.offline,
+            hosts: c.hosts,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -188,6 +237,7 @@ impl From<Request> for FfiNetworkRequest {
             started_at: r.started_at,
             responded_at: r.responded_at,
             finished_at: r.finished_at,
+            conditions: r.conditions,
         }
     }
 }
@@ -275,6 +325,8 @@ pub struct FfiNetworkEngineStatus {
     pub has_seen_traffic: bool,
     pub has_downloaded_certificate: bool,
     pub certificate_trust: FfiNetworkCertificateTrust,
+    /// The network conditions applied, while capturing.
+    pub conditions: Option<FfiNetworkConditions>,
 }
 
 impl From<CaptureStatus> for FfiNetworkEngineStatus {
@@ -287,6 +339,7 @@ impl From<CaptureStatus> for FfiNetworkEngineStatus {
             has_seen_traffic: s.has_seen_traffic,
             has_downloaded_certificate: s.has_downloaded_certificate,
             certificate_trust: s.certificate_trust.into(),
+            conditions: s.conditions.map(Into::into),
         }
     }
 }
@@ -316,6 +369,12 @@ pub enum FfiNetworkEngineError {
     Tls { message: String },
     #[error("{message}")]
     UnknownRequest { id: u64, message: String },
+    /// Network conditions were set while the device is not captured.
+    #[error("{message}")]
+    NotCapturing { message: String },
+    /// The conditions' values are out of range; the message says which.
+    #[error("{message}")]
+    InvalidConditions { message: String },
 }
 
 impl From<tether_net::Error> for FfiNetworkEngineError {
@@ -330,6 +389,8 @@ impl From<tether_net::Error> for FfiNetworkEngineError {
             tether_net::Error::Port { port, .. } => Self::Port { port, message },
             tether_net::Error::Tls(_) => Self::Tls { message },
             tether_net::Error::UnknownRequest(id) => Self::UnknownRequest { id, message },
+            tether_net::Error::NotCapturing => Self::NotCapturing { message },
+            tether_net::Error::InvalidConditions(_) => Self::InvalidConditions { message },
         }
     }
 }
@@ -418,6 +479,22 @@ impl FfiNetworkEngine {
     pub async fn stop(&self, device_id: String) {
         let engine = self.engine.clone();
         on_net_runtime(async move { engine.stop(&device_id).await }).await;
+    }
+
+    /// Applies network conditions to the device's traffic through its proxy, replacing any
+    /// before; None lifts them. Only while capturing; stopping capture lifts them.
+    pub async fn set_conditions(
+        &self,
+        device_id: String,
+        conditions: Option<FfiNetworkConditions>,
+    ) -> Result<(), FfiNetworkEngineError> {
+        let engine = self.engine.clone();
+        Ok(on_net_runtime(async move {
+            engine
+                .set_conditions(&device_id, conditions.map(Into::into))
+                .await
+        })
+        .await?)
     }
 
     /// Stops every device's proxy.

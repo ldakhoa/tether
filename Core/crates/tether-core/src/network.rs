@@ -88,6 +88,9 @@ pub struct NetworkRequest {
     pub responded_at: Option<SystemTime>,
     /// When the exchange ended, well or badly.
     pub finished_at: Option<SystemTime>,
+    /// Set when network conditions applied to this exchange: what they were and the latency
+    /// they added, e.g. "3G, +100 ms, 780 down / 330 up kbit/s". The timings include the delay.
+    pub conditions: Option<String>,
 }
 
 impl NetworkRequest {
@@ -117,6 +120,7 @@ impl NetworkRequest {
             started_at,
             responded_at: None,
             finished_at: None,
+            conditions: None,
         }
     }
 
@@ -263,6 +267,9 @@ pub struct NetworkCaptureStatus {
     /// since capture started. It says nothing about whether the certificate was then installed.
     pub has_downloaded_certificate: bool,
     pub certificate_trust: CertificateTrust,
+    /// The network conditions applied to the device's traffic through the proxy, while
+    /// capturing.
+    pub conditions: Option<NetworkConditions>,
 }
 
 impl NetworkCaptureStatus {
@@ -278,6 +285,144 @@ impl NetworkCaptureStatus {
             has_seen_traffic: false,
             has_downloaded_certificate: false,
             certificate_trust: CertificateTrust::Unknown,
+            conditions: None,
+        }
+    }
+}
+
+// MARK: Network conditions
+
+/// How a device's traffic through the proxy is degraded: added latency, bandwidth limits, a
+/// share of connections that fail, or no network at all. Only traffic that goes through
+/// Tether's proxy is affected, and only while capture is on.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct NetworkConditions {
+    /// What the network log calls these conditions, e.g. "3G" or "Custom".
+    pub label: String,
+    /// Added once per request, before it is sent, and once per tunnel, before it opens.
+    pub latency_ms: u32,
+    /// Download limit for the whole device in kbit/s; `None` for no limit.
+    pub download_kbps: Option<u32>,
+    /// Upload limit for the whole device in kbit/s; `None` for no limit.
+    pub upload_kbps: Option<u32>,
+    /// Percent of new requests and tunnels that fail with a connection error (0 to 100),
+    /// standing in for packet loss.
+    pub failure_percent: u8,
+    /// Every new connection, request and tunnel fails at once; open connections are closed.
+    pub offline: bool,
+    /// Host patterns the conditions are limited to; empty for every host. "example.com"
+    /// covers it and its subdomains, "*.example.com" only its subdomains.
+    pub hosts: Vec<String>,
+}
+
+impl NetworkConditions {
+    /// One line for people and agents, e.g. "3G: +100 ms latency, 780 kbit/s down, 330
+    /// kbit/s up".
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if self.offline {
+            parts.push("offline (every new connection fails at once)".to_owned());
+        } else {
+            if self.latency_ms > 0 {
+                parts.push(format!("+{} ms latency", self.latency_ms));
+            }
+            if let Some(down) = self.download_kbps {
+                parts.push(format!("{} down", kbps(down)));
+            }
+            if let Some(up) = self.upload_kbps {
+                parts.push(format!("{} up", kbps(up)));
+            }
+            if self.failure_percent > 0 {
+                parts.push(format!("{}% of connections fail", self.failure_percent));
+            }
+        }
+        if parts.is_empty() {
+            parts.push("no changes".into());
+        }
+        let mut text = format!("{}: {}", self.label, parts.join(", "));
+        if !self.hosts.is_empty() {
+            text.push_str(&format!("; only for {}", self.hosts.join(", ")));
+        }
+        text
+    }
+}
+
+/// "780 kbit/s", "20 Mbit/s".
+fn kbps(value: u32) -> String {
+    if value >= 1000 && value.is_multiple_of(1000) {
+        format!("{} Mbit/s", value / 1000)
+    } else {
+        format!("{value} kbit/s")
+    }
+}
+
+/// Ready-made conditions. The app's Conditions card offers the same ones (see
+/// `NetworkConditions.Preset` in TetherCore's Network.swift); keep the two in step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NetworkConditionsPreset {
+    WiFi,
+    Lte,
+    ThreeG,
+    Edge,
+    VeryBad,
+    Offline,
+}
+
+impl NetworkConditionsPreset {
+    pub const ALL: [Self; 6] = [
+        Self::WiFi,
+        Self::Lte,
+        Self::ThreeG,
+        Self::Edge,
+        Self::VeryBad,
+        Self::Offline,
+    ];
+
+    /// The name tools take, e.g. "3g".
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::WiFi => "wifi",
+            Self::Lte => "lte",
+            Self::ThreeG => "3g",
+            Self::Edge => "edge",
+            Self::VeryBad => "very-bad",
+            Self::Offline => "offline",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::WiFi => "Wi-Fi",
+            Self::Lte => "Good 4G (LTE)",
+            Self::ThreeG => "3G",
+            Self::Edge => "Edge",
+            Self::VeryBad => "Very Bad Network",
+            Self::Offline => "Offline",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        let id = id.trim().to_ascii_lowercase();
+        Self::ALL.into_iter().find(|p| p.id() == id)
+    }
+
+    pub fn conditions(self) -> NetworkConditions {
+        let (latency_ms, down, up, failure_percent, offline) = match self {
+            Self::WiFi => (0, None, None, 0, false),
+            Self::Lte => (50, Some(20_000), Some(5_000), 0, false),
+            Self::ThreeG => (100, Some(780), Some(330), 0, false),
+            Self::Edge => (400, Some(240), Some(200), 0, false),
+            Self::VeryBad => (500, Some(1_000), Some(1_000), 10, false),
+            Self::Offline => (0, None, None, 0, true),
+        };
+        NetworkConditions {
+            label: self.title().into(),
+            latency_ms,
+            download_kbps: down,
+            upload_kbps: up,
+            failure_percent,
+            offline,
+            hosts: Vec::new(),
         }
     }
 }
@@ -338,6 +483,19 @@ pub trait NetworkHost: Send + Sync {
     ) -> NetworkResult<Vec<u8>>;
     /// A `curl` command that repeats the request.
     async fn curl_command(&self, request_id: u64) -> NetworkResult<String>;
+    /// Applies network conditions to the device's traffic through its proxy, replacing any
+    /// before; `None` lifts them. Fails unless capture is on; stopping capture lifts them.
+    /// Returns the status afterwards.
+    async fn set_conditions(
+        &self,
+        device_id: &str,
+        conditions: Option<NetworkConditions>,
+    ) -> NetworkResult<NetworkCaptureStatus> {
+        let _ = (device_id, conditions);
+        Err(NetworkError::Unsupported(
+            "Network conditions are not available in this build of Tether.".into(),
+        ))
+    }
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -391,7 +549,8 @@ pub mod fake {
         }
 
         /// Every call made, oldest first: "status DEVICE", "start DEVICE", "stop DEVICE",
-        /// "requests DEVICE", "body ID part", "clear DEVICE", "export DEVICE", "curl ID".
+        /// "requests DEVICE", "body ID part", "clear DEVICE", "export DEVICE", "curl ID",
+        /// "conditions DEVICE LABEL" (LABEL "off" when lifted).
         pub fn calls(&self) -> Vec<String> {
             self.state().calls.clone()
         }
@@ -450,6 +609,7 @@ pub mod fake {
             let mut state = self.state();
             let mut status = Self::status_of(&state, device_id);
             status.is_capturing = false;
+            status.conditions = None;
             state.statuses.insert(device_id.into(), status);
             Ok(())
         }
@@ -514,6 +674,26 @@ pub mod fake {
                 .ok_or_else(|| NetworkError::NotFound(format!("No request {request_id}.")))?;
             Ok(format!("curl -X {} '{}'", request.method, request.url))
         }
+
+        async fn set_conditions(
+            &self,
+            device_id: &str,
+            conditions: Option<NetworkConditions>,
+        ) -> NetworkResult<NetworkCaptureStatus> {
+            let label = conditions.as_ref().map_or("off", |c| c.label.as_str());
+            self.enter(format!("conditions {device_id} {label}"))?;
+            let mut state = self.state();
+            let mut status = Self::status_of(&state, device_id);
+            if !status.is_capturing {
+                return Err(NetworkError::Failed(
+                    "Network conditions apply only while capture is on; start capture first."
+                        .into(),
+                ));
+            }
+            status.conditions = conditions;
+            state.statuses.insert(device_id.into(), status.clone());
+            Ok(status)
+        }
     }
 }
 
@@ -539,6 +719,37 @@ mod tests {
         assert_eq!(request("https://example.com?a=1").path_and_query(), "/?a=1");
         assert_eq!(request("https://example.com:8443/x").path_and_query(), "/x");
         assert_eq!(request("not a url").path_and_query(), "not a url");
+    }
+
+    #[test]
+    fn presets_and_summaries() {
+        assert_eq!(
+            NetworkConditionsPreset::from_id(" 3G "),
+            Some(NetworkConditionsPreset::ThreeG)
+        );
+        assert_eq!(NetworkConditionsPreset::from_id("5g"), None);
+        assert_eq!(
+            NetworkConditionsPreset::ThreeG.conditions().summary(),
+            "3G: +100 ms latency, 780 kbit/s down, 330 kbit/s up"
+        );
+        assert_eq!(
+            NetworkConditionsPreset::Lte.conditions().summary(),
+            "Good 4G (LTE): +50 ms latency, 20 Mbit/s down, 5 Mbit/s up"
+        );
+        let mut very_bad = NetworkConditionsPreset::VeryBad.conditions();
+        very_bad.hosts = vec!["*.example.com".into()];
+        assert_eq!(
+            very_bad.summary(),
+            "Very Bad Network: +500 ms latency, 1 Mbit/s down, 1 Mbit/s up, 10% of connections fail; only for *.example.com"
+        );
+        assert_eq!(
+            NetworkConditionsPreset::Offline.conditions().summary(),
+            "Offline: offline (every new connection fails at once)"
+        );
+        assert_eq!(
+            NetworkConditionsPreset::WiFi.conditions().summary(),
+            "Wi-Fi: no changes"
+        );
     }
 
     #[test]

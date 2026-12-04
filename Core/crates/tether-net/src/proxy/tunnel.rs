@@ -17,36 +17,66 @@ use super::body::{ProxyBody, empty};
 use super::forward::{bare_host, text_response};
 use super::io::{Rewind, Sniffed, classify, splice};
 use super::upstream::{self, HANDSHAKE_TIMEOUT, Proto, Target, TlsTarget, Upstream};
-use super::{Conn, serve_client};
+use super::{Conn, Dropped, serve_client};
 use crate::model::{Request, RequestKind, RequestState};
 use crate::policy;
+use crate::store::Store;
 
 /// How long to wait for a client's first bytes before treating the tunnel as opaque (some
 /// protocols wait for the server to speak first).
 const SNIFF_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Answers a CONNECT request and handles the tunnel it opens.
+/// Answers a CONNECT request and handles the tunnel it opens. Fails with [`Dropped`] when
+/// network conditions fail the tunnel; the connection is then reset.
 pub(crate) async fn handle_connect(
     conn: Conn,
     mut req: http::Request<Incoming>,
-) -> Response<ProxyBody> {
+) -> Result<Response<ProxyBody>, Dropped> {
     let Some(authority) = req.uri().authority().cloned() else {
-        return text_response(StatusCode::BAD_REQUEST, "CONNECT needs a host and port.");
+        return Ok(text_response(
+            StatusCode::BAD_REQUEST,
+            "CONNECT needs a host and port.",
+        ));
     };
     let host = bare_host(authority.as_str());
     let port = authority.port_u16().unwrap_or(443);
     conn.device.saw_traffic();
+    // The rest of this connection is the tunnel, so its bandwidth follows this host.
+    conn.shape.set_host(&host);
+    let conditions = conn.device.shaper.for_host(&host);
+    let note = conditions.as_ref().map(|c| c.note(c.latency));
+    if let Some(conditions) = &conditions {
+        if let Some(refusal) = conn.device.shaper.refusal(conditions) {
+            let id = record_tunnel(
+                &conn,
+                &host,
+                port,
+                RequestState::Failed(refusal.reason(conditions)),
+            );
+            conn.inner.store.update(id, |r| r.conditions = note.clone());
+            conn.shape.reset();
+            return Err(Dropped);
+        }
+        // Latency is added once per tunnel, before it opens, standing in for the round trips
+        // of setting up a connection. Requests read inside the tunnel get their own.
+        if !conditions.latency.is_zero() {
+            tokio::time::sleep(conditions.latency).await;
+        }
+    }
     let on_upgrade = hyper::upgrade::on(&mut req);
 
     let pass_through = policy::matches_suffix(&host, &conn.inner.config.pass_through_suffixes)
         || conn.device.is_pinned(&host);
     if pass_through {
         let id = record_tunnel(&conn, &host, port, RequestState::Pending);
+        if note.is_some() {
+            conn.inner.store.update(id, |r| r.conditions = note.clone());
+        }
         let server = match upstream::connect_tcp(&conn, &host, port).await {
             Ok(server) => server,
             Err(reason) => {
                 finish(&conn, id, RequestState::Failed(reason.clone()));
-                return text_response(StatusCode::BAD_GATEWAY, &reason);
+                return Ok(text_response(StatusCode::BAD_GATEWAY, &reason));
             }
         };
         mark_connected(&conn, id);
@@ -70,14 +100,14 @@ pub(crate) async fn handle_connect(
                 _ = work => {}
             }
         });
-        return Response::new(empty());
+        return Ok(Response::new(empty()));
     }
 
     tokio::spawn(async move {
         let token = conn.token.clone();
         let work = async {
             if let Ok(client) = on_upgrade.await {
-                inspect_tunnel(conn.clone(), TokioIo::new(client), host, port).await;
+                inspect_tunnel(conn.clone(), TokioIo::new(client), host, port, note).await;
             }
         };
         tokio::select! {
@@ -85,11 +115,11 @@ pub(crate) async fn handle_connect(
             _ = work => {}
         }
     });
-    Response::new(empty())
+    Ok(Response::new(empty()))
 }
 
 /// Looks at the client's first bytes and handles the tunnel accordingly.
-async fn inspect_tunnel<I>(conn: Conn, mut io: I, host: String, port: u16)
+async fn inspect_tunnel<I>(conn: Conn, mut io: I, host: String, port: u16, note: Option<String>)
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -126,16 +156,19 @@ where
             let authority = authority_for("http", &host, port);
             serve_client(conn, io, "http", authority, upstream, Proto::Http1).await;
         }
-        Sniffed::Other => opaque_tunnel(conn, io, host, port).await,
+        Sniffed::Other => opaque_tunnel(conn, io, host, port, note).await,
     }
 }
 
 /// Passes the bytes through unread, recording a `tunnel` entry.
-async fn opaque_tunnel<I>(conn: Conn, client: I, host: String, port: u16)
+async fn opaque_tunnel<I>(conn: Conn, client: I, host: String, port: u16, note: Option<String>)
 where
     I: AsyncRead + AsyncWrite + Unpin,
 {
     let id = record_tunnel(&conn, &host, port, RequestState::Pending);
+    if note.is_some() {
+        conn.inner.store.update(id, |r| r.conditions = note);
+    }
     let server = match upstream::connect_tcp(&conn, &host, port).await {
         Ok(server) => server,
         Err(reason) => return finish(&conn, id, RequestState::Failed(reason)),
@@ -269,11 +302,22 @@ fn tunnel_url(host: &str, port: u16) -> String {
 }
 
 fn record_tunnel(conn: &Conn, host: &str, port: u16, state: RequestState) -> u64 {
+    insert_tunnel(&conn.inner.store, &conn.device.id, host, port, state)
+}
+
+/// Records a tunnel to `host:port` made by `device_id`.
+pub(super) fn insert_tunnel(
+    store: &Store,
+    device_id: &str,
+    host: &str,
+    port: u16,
+    state: RequestState,
+) -> u64 {
     let now = SystemTime::now();
     let finished = state.is_finished().then_some(now);
-    conn.inner.store.insert(Request {
+    store.insert(Request {
         id: 0,
-        device_id: conn.device.id.clone(),
+        device_id: device_id.to_owned(),
         kind: RequestKind::Tunnel,
         state,
         method: "CONNECT".into(),
@@ -288,6 +332,7 @@ fn record_tunnel(conn: &Conn, host: &str, port: u16, state: RequestState) -> u64
         started_at: now,
         responded_at: None,
         finished_at: finished,
+        conditions: None,
     })
 }
 

@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Error;
 use crate::ca::Authority;
+use crate::conditions::Conditions;
 use crate::decode::decode;
 use crate::device::DeviceState;
 use crate::export;
@@ -53,6 +54,9 @@ pub struct EngineConfig {
     pub pass_through_suffixes: Vec<String>,
     /// More root certificates (DER) trusted for servers, besides the system's. For tests.
     pub extra_root_certificates: Vec<Vec<u8>>,
+    /// Seeds the choice of which requests a failure rate fails, so tests can repeat it. None
+    /// seeds from the clock.
+    pub conditions_seed: Option<u64>,
 }
 
 impl EngineConfig {
@@ -69,6 +73,7 @@ impl EngineConfig {
                 .map(|s| (*s).to_owned())
                 .collect(),
             extra_root_certificates: Vec::new(),
+            conditions_seed: None,
         }
     }
 }
@@ -187,10 +192,15 @@ impl Engine {
     }
 
     fn slot(&self, device_id: &str) -> Arc<DeviceSlot> {
+        let seed = self.inner.config.conditions_seed.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64)
+        });
         let mut devices = self.devices();
         Arc::clone(devices.entry(device_id.to_owned()).or_insert_with(|| {
             Arc::new(DeviceSlot {
-                state: Arc::new(DeviceState::new(device_id)),
+                state: Arc::new(DeviceState::new(device_id, seed)),
                 running: tokio::sync::Mutex::const_new(None),
             })
         }))
@@ -260,11 +270,36 @@ impl Engine {
         if let Some(current) = running.take() {
             current.stop().await;
         }
+        slot.state.shaper.set(None);
         slot.state.change_status(|s| {
             s.is_capturing = false;
             s.port = None;
             s.bind = None;
+            s.conditions = None;
         });
+    }
+
+    /// Applies network conditions to the device's traffic through its proxy, replacing any
+    /// before; None lifts them. Only while capturing: stopping capture lifts them too.
+    /// Conditions that change nothing count as none.
+    pub async fn set_conditions(
+        &self,
+        device_id: &str,
+        conditions: Option<Conditions>,
+    ) -> Result<(), Error> {
+        let conditions = conditions
+            .map(Conditions::validated)
+            .transpose()
+            .map_err(Error::InvalidConditions)?
+            .filter(|c| !c.is_neutral());
+        let slot = self.slot(device_id);
+        let running = slot.running.lock().await;
+        if running.is_none() {
+            return Err(Error::NotCapturing);
+        }
+        slot.state.shaper.set(conditions.clone());
+        slot.state.change_status(|s| s.conditions = conditions);
+        Ok(())
     }
 
     /// Stops every device's proxy.

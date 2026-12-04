@@ -13,6 +13,7 @@ public final class FakeNetworkCaptureService: NetworkCaptureService {
         case body(NetworkBodyPart, NetworkRequest.ID)
         case exportHAR(DeviceID, [NetworkRequest.ID]?)
         case curlCommand(NetworkRequest.ID)
+        case setConditions(DeviceID, NetworkConditions?)
     }
 
     private struct State {
@@ -24,6 +25,7 @@ public final class FakeNetworkCaptureService: NetworkCaptureService {
         var startError: String?
         var stopError: String?
         var bodyError: String?
+        var conditionsError: String?
         var startDelay: Duration = .zero
         var calls: [Call] = []
     }
@@ -100,6 +102,8 @@ public final class FakeNetworkCaptureService: NetworkCaptureService {
     public func failStop(with message: String?) { state.withLock { $0.stopError = message } }
     /// Makes `body` throw this message; nil lets it work again.
     public func failBodies(with message: String?) { state.withLock { $0.bodyError = message } }
+    /// Makes `setConditions` throw this message; nil lets it work again.
+    public func failConditions(with message: String?) { state.withLock { $0.conditionsError = message } }
     /// Makes `startCapture` wait this long first.
     public func delayStart(by delay: Duration) { state.withLock { $0.startDelay = delay } }
 
@@ -154,7 +158,27 @@ public final class FakeNetworkCaptureService: NetworkCaptureService {
             return state.stopError
         }
         if let error { throw DeviceError.operationFailed(error) }
-        updateStatus(of: deviceID) { $0.isCapturing = false }
+        updateStatus(of: deviceID) {
+            $0.isCapturing = false
+            $0.conditions = nil
+        }
+    }
+
+    /// Like the real service: only while capturing, and neutral conditions lift them.
+    public func setConditions(_ conditions: NetworkConditions?, for deviceID: DeviceID) async throws
+        -> NetworkCaptureStatus
+    {
+        let error = state.withLock { state in
+            state.calls.append(.setConditions(deviceID, conditions))
+            return state.conditionsError
+        }
+        if let error { throw DeviceError.operationFailed(error) }
+        guard currentStatus(deviceID).isCapturing else {
+            throw DeviceError.operationFailed(
+                "Network conditions apply only while capture is on; start capture first.")
+        }
+        updateStatus(of: deviceID) { $0.conditions = conditions.flatMap { $0.isNeutral ? nil : $0 } }
+        return currentStatus(deviceID)
     }
 
     public func requests(for deviceID: DeviceID) async -> [NetworkRequest] {
@@ -241,6 +265,29 @@ extension FakeNetworkCaptureService {
         setBody(NetworkBody(data: Data(#"{"error":"not_found","message":"No note with id 77."}"#.utf8), contentType: json), .response, of: 4)
         setBody(NetworkBody(data: Data("<html><body><h1>500 Internal Server Error</h1></body></html>".utf8), contentType: "text/html"), .response, of: 5)
         setBody(NetworkBody(data: Data(repeating: 0x7A, count: 65_536), isTruncated: true, contentType: "application/octet-stream"), .response, of: 9)
+    }
+
+    /// Shows capture on with 3G conditions, with two of the sample requests marked as slowed.
+    /// Call after `loadSampleTraffic`.
+    public func loadSampleConditions(for deviceID: DeviceID) {
+        let conditions = NetworkConditions.Preset.threeG.conditions
+        updateStatus(of: deviceID) {
+            $0.isCapturing = true
+            $0.proxyHost = $0.proxyHost ?? ($0.routing == .manual ? "192.168.1.20" : "127.0.0.1")
+            $0.proxyPort = $0.proxyPort ?? 9090
+            $0.hasSeenTraffic = true
+            $0.certificateTrust = .trusted
+            $0.conditions = conditions
+        }
+        let note = "3G, +100 ms, 780 down / 330 up kbit/s"
+        let slowed = state.withLock { state in
+            state.requests[deviceID, default: []].suffix(2).map { request in
+                var request = request
+                request.conditions = note
+                return request
+            }
+        }
+        for request in slowed { emit(request) }
     }
 
     public static func sampleRequests(for deviceID: DeviceID, startingAt start: Date) -> [NetworkRequest] {

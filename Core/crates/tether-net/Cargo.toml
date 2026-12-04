@@ -36,7 +36,7 @@ x509-parser = "=0.18.1"
 [dev-dependencies]
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
-tokio = { workspace = true, features = ["signal"] }
+tokio = { workspace = true, features = ["signal", "test-util"] }
 http-body-util = { version = "=0.1.5", features = ["channel"] }
 
 [lints]

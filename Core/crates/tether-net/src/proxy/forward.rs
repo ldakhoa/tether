@@ -8,10 +8,10 @@ use http::{Method, Response, StatusCode, Uri, Version};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 
-use super::Conn;
 use super::body::{ProxyBody, RecordingBody, empty, full};
 use super::io::splice;
 use super::upstream::{Sender, Upstream};
+use super::{Conn, Dropped};
 use crate::model::{BodyPart, Header, Request, RequestKind, RequestState};
 
 /// Headers that belong to one connection, never forwarded (RFC 9110 section 7.6.1).
@@ -131,19 +131,20 @@ fn describe_send_error(e: &hyper::Error) -> String {
 
 /// Forwards `req` through `upstream` and returns the response to send back to the client.
 /// `scheme` is "http" or "https"; `default_authority` names the server when the request does
-/// not (no Host header and no authority in its URI).
+/// not (no Host header and no authority in its URI). Fails with [`Dropped`] when network
+/// conditions fail the request; the connection is then reset.
 pub(crate) async fn forward(
     conn: &Conn,
     mut req: http::Request<Incoming>,
     scheme: &'static str,
     upstream: Arc<Upstream>,
     default_authority: &str,
-) -> Response<ProxyBody> {
+) -> Result<Response<ProxyBody>, Dropped> {
     if req.method() == Method::CONNECT {
-        return text_response(
+        return Ok(text_response(
             StatusCode::METHOD_NOT_ALLOWED,
             "Tether can't open a tunnel inside a tunnel.",
-        );
+        ));
     }
     let store = &conn.inner.store;
     let authority = req
@@ -174,6 +175,8 @@ pub(crate) async fn forward(
         (false, s) => s,
     };
     let client_version = req.version();
+    let host = bare_host(&authority);
+    let conditions = conn.device.shaper.for_host(&host);
     let id = store.insert(Request {
         id: 0,
         device_id: conn.device.id.clone(),
@@ -185,7 +188,7 @@ pub(crate) async fn forward(
         state: RequestState::Pending,
         method: req.method().as_str().to_owned(),
         url: format!("{shown_scheme}://{authority}{path}"),
-        host: bare_host(&authority),
+        host,
         http_version: version_name(client_version),
         request_headers: header_list(req.headers()),
         request_body_size: 0,
@@ -195,14 +198,30 @@ pub(crate) async fn forward(
         started_at: SystemTime::now(),
         responded_at: None,
         finished_at: None,
+        conditions: conditions.as_ref().map(|c| c.note(c.latency)),
     });
     let fail = |reason: String| {
         store.update(id, |r| {
             r.state = RequestState::Failed(reason.clone());
             r.finished_at = Some(SystemTime::now());
         });
-        text_response(StatusCode::BAD_GATEWAY, &reason)
+        Ok(text_response(StatusCode::BAD_GATEWAY, &reason))
     };
+    if let Some(conditions) = &conditions {
+        if let Some(refusal) = conn.device.shaper.refusal(conditions) {
+            store.update(id, |r| {
+                r.state = RequestState::Failed(refusal.reason(conditions));
+                r.finished_at = Some(SystemTime::now());
+            });
+            conn.shape.reset();
+            return Err(Dropped);
+        }
+        // Latency is added once per request, before it leaves for the server, so it shows in
+        // the request's timings the way a slow round trip would.
+        if !conditions.latency.is_zero() {
+            tokio::time::sleep(conditions.latency).await;
+        }
+    }
 
     let client_upgrade = websocket.then(|| hyper::upgrade::on(&mut req));
     let (mut parts, body) = req.into_parts();
@@ -299,12 +318,13 @@ pub(crate) async fn forward(
             });
         });
         drop(body);
-        return Response::from_parts(parts, empty());
+        return Ok(Response::from_parts(parts, empty()));
     }
 
     strip_hop_by_hop(&mut parts.headers, false);
-    let body = RecordingBody::new(body, Arc::clone(store), id, BodyPart::Response).boxed();
-    Response::from_parts(parts, body)
+    let body =
+        RecordingBody::response(body, Arc::clone(store), id, Arc::clone(&conn.shape)).boxed();
+    Ok(Response::from_parts(parts, body))
 }
 
 #[cfg(test)]

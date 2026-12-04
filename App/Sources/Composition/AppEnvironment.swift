@@ -111,11 +111,13 @@ final class AppEnvironment {
         )
     }
 
-    /// A capture service that already holds sample traffic for the demo's running devices.
+    /// A capture service that already holds sample traffic for the demo's running devices, and
+    /// is capturing with 3G network conditions.
     private static func demoNetworkCapture() -> FakeNetworkCaptureService {
         let service = FakeNetworkCaptureService()
         for device in FakeBackend.sampleDevices() where device.isBooted {
             service.loadSampleTraffic(for: device.id)
+            service.loadSampleConditions(for: device.id)
         }
         return service
     }

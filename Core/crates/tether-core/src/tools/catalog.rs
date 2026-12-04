@@ -58,6 +58,7 @@ pub enum Tool {
     NetworkRequest,
     NetworkClear,
     NetworkExportHar,
+    NetworkSetConditions,
     GetDeviceSettings,
     SetDeviceSetting,
     SetLocation,
@@ -86,7 +87,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 65] = [
+    pub const ALL: [Self; 66] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -138,6 +139,7 @@ impl Tool {
         Self::NetworkRequest,
         Self::NetworkClear,
         Self::NetworkExportHar,
+        Self::NetworkSetConditions,
         Self::GetDeviceSettings,
         Self::SetDeviceSetting,
         Self::SetLocation,
@@ -223,7 +225,8 @@ impl Tool {
             | Self::NetworkRequests
             | Self::NetworkRequest
             | Self::NetworkClear
-            | Self::NetworkExportHar => super::network::name(self),
+            | Self::NetworkExportHar
+            | Self::NetworkSetConditions => super::network::name(self),
             Self::GetDeviceSettings
             | Self::SetDeviceSetting
             | Self::SetLocation
@@ -269,6 +272,7 @@ impl Tool {
                 | Self::LookinModifyView
                 | Self::NetworkStart
                 | Self::NetworkStop
+                | Self::NetworkSetConditions
                 | Self::SetDeviceSetting
                 | Self::SetLocation
                 | Self::ClearLocation
@@ -351,7 +355,8 @@ impl Tool {
             | Self::NetworkRequests
             | Self::NetworkRequest
             | Self::NetworkClear
-            | Self::NetworkExportHar => super::network::title(self),
+            | Self::NetworkExportHar
+            | Self::NetworkSetConditions => super::network::title(self),
             Self::GetDeviceSettings
             | Self::SetDeviceSetting
             | Self::SetLocation
@@ -493,7 +498,8 @@ impl Tool {
             | Self::NetworkRequests
             | Self::NetworkRequest
             | Self::NetworkClear
-            | Self::NetworkExportHar => super::network::description(self),
+            | Self::NetworkExportHar
+            | Self::NetworkSetConditions => super::network::description(self),
             Self::GetDeviceSettings
             | Self::SetDeviceSetting
             | Self::SetLocation
@@ -565,6 +571,7 @@ impl Tool {
                     | Self::LookinModifyView
                     | Self::NetworkStart
                     | Self::NetworkStop
+                    | Self::NetworkSetConditions
                     | Self::NetworkClear
                     | Self::SetDeviceSetting
                     | Self::SetLocation
@@ -1039,7 +1046,8 @@ impl Tool {
             | Self::NetworkRequests
             | Self::NetworkRequest
             | Self::NetworkClear
-            | Self::NetworkExportHar => super::network::input_schema(self),
+            | Self::NetworkExportHar
+            | Self::NetworkSetConditions => super::network::input_schema(self),
             Self::GetDeviceSettings
             | Self::SetDeviceSetting
             | Self::SetLocation
