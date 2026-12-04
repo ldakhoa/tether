@@ -56,6 +56,7 @@ pub fn overview(commands: &[Cmd]) -> String {
     text.push_str(
         "  TETHER_MCP_NO_LAUNCH  Set to 1 to never start Tether (same as --no-launch).\n",
     );
+    text.push_str("  TETHER_BUNDLE_ID      The build of Tether to start, switch and quit: dev.tether.Tether.debug for a\n                        Debug build (for contributors; a tool inside an app uses that app). Default:\n                        the release, dev.tether.Tether. Pair it with --socket.\n");
     text.push_str("  TETHER_DEVICE         The device a command acts on when none is given (--device replaces it).\n                        `tether simulator run` sets it for the command it runs.\n");
     text.push_str("\nExamples:\n  tether devices\n  tether screenshot -o home.png\n  tether tap \"Sign In\"\n  tether call list_apps include_system=true --json\n  tether skill install\n");
     text.push_str("\nEvery command has --help with an example. `tether tools` lists every tool\nTether offers; `tether call <tool>` reaches the ones without a command.\n");

@@ -229,6 +229,7 @@ mod tests {
     /// A Mac whose state file says `state` and that runs nothing.
     fn machine(executable: &Path, state: Option<ServerState>) -> Machine {
         Machine {
+            identity: tether_mcp::AppIdentity::release(),
             socket: PathBuf::from("/scratch/headless.sock"),
             executable: executable.to_path_buf(),
             state: Box::new(move || state.clone()),

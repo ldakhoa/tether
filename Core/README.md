@@ -56,7 +56,9 @@ The opt-in build test generates a tiny iOS app with `/usr/local/bin/tuist` (over
   switched off".
 - **Helper.** `tether-mcp` relays stdio to the socket. `TETHER_MCP_SOCKET` overrides the socket
   path; `TETHER_MCP_NO_LAUNCH=1` stops it launching the app (`open -g -j -b dev.tether.Tether
-  --args --launched-by-agent`). Without a connection every request gets a -32000 error.
+  --args --launched-by-agent`). Without a connection every request gets a -32000 error. A helper
+  inside a Debug build (`dev.tether.Tether.debug`) reaches that build's own socket and app;
+  `TETHER_BUNDLE_ID` points one outside any bundle at it (`tether_core::identity`).
 - **Orientation.** `DeviceOrientation` maps between native and upright points. Screenshots and
   `describe_ui` frames are upright; points from agents are mapped back to native before input.
 - **FFI.** Swift implements `FfiDeviceHost`, `FfiSessionHost`, `FfiApprovalHost`,

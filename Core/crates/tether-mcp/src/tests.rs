@@ -151,7 +151,7 @@ fn plans_the_launch() {
     std::fs::write(&executable, b"").unwrap();
     let bundle = std::fs::canonicalize(folder.join("Tether.app")).unwrap();
     assert_eq!(
-        open_arguments(&executable),
+        open_arguments(&executable, &AppIdentity::release()),
         vec![
             "-g",
             "-j",
@@ -161,7 +161,10 @@ fn plans_the_launch() {
         ]
     );
     assert_eq!(
-        open_arguments(Path::new("/usr/local/bin/tether-mcp")),
+        open_arguments(
+            Path::new("/usr/local/bin/tether-mcp"),
+            &AppIdentity::release()
+        ),
         vec![
             "-g",
             "-j",
@@ -171,8 +174,16 @@ fn plans_the_launch() {
             "--launched-by-agent"
         ]
     );
+    // Outside any bundle, TETHER_BUNDLE_ID's build starts by its own bundle id.
     assert_eq!(
-        open_arguments_for(&executable, true),
+        open_arguments(
+            Path::new("/usr/local/bin/tether-mcp"),
+            &AppIdentity::resolving(Some("dev.tether.Tether.debug"))
+        )[..4],
+        ["-g", "-j", "-b", "dev.tether.Tether.debug"]
+    );
+    assert_eq!(
+        open_arguments_for(&executable, &AppIdentity::release(), true),
         vec![
             "-g",
             "-j",
@@ -206,15 +217,26 @@ fn picks_the_socket_path() {
         }
     };
     assert_eq!(
-        socket_path(env(&[
-            ("TETHER_MCP_SOCKET", "/tmp/x.sock"),
-            ("HOME", "/Users/a")
-        ])),
+        socket_path(
+            &AppIdentity::release(),
+            env(&[("TETHER_MCP_SOCKET", "/tmp/x.sock"), ("HOME", "/Users/a")])
+        ),
         PathBuf::from("/tmp/x.sock")
     );
     assert_eq!(
-        socket_path(env(&[("TETHER_MCP_SOCKET", ""), ("HOME", "/Users/a")])),
+        socket_path(
+            &AppIdentity::release(),
+            env(&[("TETHER_MCP_SOCKET", ""), ("HOME", "/Users/a")])
+        ),
         PathBuf::from("/Users/a/Library/Application Support/Tether/mcp.sock")
+    );
+    // A Debug build's helper reaches the Debug app's own socket.
+    assert_eq!(
+        socket_path(
+            &AppIdentity::resolving(Some("dev.tether.Tether.debug")),
+            env(&[("HOME", "/Users/a")])
+        ),
+        PathBuf::from("/Users/a/Library/Application Support/Tether Debug/mcp.sock")
     );
 }
 

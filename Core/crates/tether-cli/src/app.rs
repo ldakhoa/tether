@@ -19,15 +19,16 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tether_core::statefile::{ServerState, ServerSwitch, read_state};
 use tether_mcp::{
-    BUNDLE_IDENTIFIER, DETACHED_ARGUMENT, HEADLESS_ARGUMENT, HEADLESS_LOG_PATH,
-    LAUNCHED_BY_AGENT_ARGUMENT, OPEN_COMMAND_KEY, SOCKET_ENVIRONMENT_KEY,
+    AppIdentity, DETACHED_ARGUMENT, HEADLESS_ARGUMENT, LAUNCHED_BY_AGENT_ARGUMENT,
+    OPEN_COMMAND_KEY, SOCKET_ENVIRONMENT_KEY,
 };
 
 use crate::session::{self, Options, exit};
 
 /// Tether's preference for the server switch, in its defaults domain.
 pub const SERVER_ENABLED_KEY: &str = "MCPServerEnabled";
-/// The distributed notification Tether quits on. Its object is the target's process id.
+/// The distributed notification the release Tether quits on. Its object is the target's process
+/// id. Each build has its own (`AppIdentity::quit_request`), so a request reaches only that build.
 pub const QUIT_REQUEST: &str = "dev.tether.Tether.quitRequest";
 /// The name agents know the server by.
 pub const SERVER_NAME: &str = "tether";
@@ -129,6 +130,9 @@ pub type Runner = Box<dyn FnMut(&str, &[String]) -> Result<Ran, String>>;
 
 /// The Mac, as these commands see it.
 pub struct Machine {
+    /// The build these commands start, switch and quit: the app this tool is inside, or
+    /// `TETHER_BUNDLE_ID`, or the release.
+    pub identity: AppIdentity,
     pub socket: PathBuf,
     /// The `tether` executable, to find the app bundle and `tether-mcp` around it.
     pub executable: PathBuf,
@@ -151,14 +155,17 @@ impl Machine {
         let context = session::context(options);
         let socket = context.socket_path.clone();
         let state_socket = socket.clone();
+        let identity = AppIdentity::for_helper(&context.executable, |key| std::env::var(key).ok());
+        let quit_request = identity.quit_request();
         Self {
+            identity,
             socket,
             executable: context.executable,
             state: Box::new(move || {
                 read_state(&state_socket).filter(ServerState::process_is_alive)
             }),
             run: Box::new(run_program),
-            post_quit: Box::new(post_quit_request),
+            post_quit: Box::new(move |pid| post_quit_request(&quit_request, pid)),
             open_command: std::env::var(OPEN_COMMAND_KEY)
                 .ok()
                 .filter(|c| !c.is_empty())
@@ -243,14 +250,14 @@ fn no_helper() -> Outcome {
 // MARK: tether app
 
 /// Arguments for `open`: in the background, without a window when `hidden`.
-pub fn open_arguments(executable: &Path, hidden: bool) -> Vec<String> {
+pub fn open_arguments(executable: &Path, identity: &AppIdentity, hidden: bool) -> Vec<String> {
     let mut arguments: Vec<String> = vec!["-g".into()];
     if hidden {
         arguments.push("-j".into());
     }
     match app_bundle(executable) {
         Some(bundle) => arguments.push(bundle.to_string_lossy().trim_end_matches('/').to_owned()),
-        None => arguments.extend(["-b".into(), BUNDLE_IDENTIFIER.into()]),
+        None => arguments.extend(["-b".into(), identity.bundle_identifier().into()]),
     }
     if hidden {
         // Tether then starts without its window when its server is on, as it does for agents.
@@ -261,7 +268,11 @@ pub fn open_arguments(executable: &Path, hidden: bool) -> Vec<String> {
 
 /// Arguments for `open` that start Tether headless with no terminal: a new copy (the state file
 /// said none serves this socket), listening on `socket`.
-pub fn headless_open_arguments(executable: &Path, socket: &Path) -> Vec<String> {
+pub fn headless_open_arguments(
+    executable: &Path,
+    identity: &AppIdentity,
+    socket: &Path,
+) -> Vec<String> {
     let mut arguments: Vec<String> = vec!["-g".into(), "-j".into(), "-n".into()];
     arguments.extend([
         "--env".into(),
@@ -269,7 +280,7 @@ pub fn headless_open_arguments(executable: &Path, socket: &Path) -> Vec<String> 
     ]);
     match app_bundle(executable) {
         Some(bundle) => arguments.push(bundle.to_string_lossy().trim_end_matches('/').to_owned()),
-        None => arguments.extend(["-b".into(), BUNDLE_IDENTIFIER.into()]),
+        None => arguments.extend(["-b".into(), identity.bundle_identifier().into()]),
     }
     arguments.extend([
         "--args".into(),
@@ -280,8 +291,8 @@ pub fn headless_open_arguments(executable: &Path, socket: &Path) -> Vec<String> 
 }
 
 /// Where a headless Tether without a terminal writes its events.
-pub fn headless_log(home: &Path) -> PathBuf {
-    home.join(HEADLESS_LOG_PATH)
+pub fn headless_log(home: &Path, identity: &AppIdentity) -> PathBuf {
+    home.join(identity.headless_log_path())
 }
 
 /// The one sentence a headless start says when another Tether serves the socket.
@@ -317,7 +328,7 @@ fn open(hidden: bool, machine: &mut Machine) -> Outcome {
             server_line(state)
         )]);
     }
-    let arguments = open_arguments(&machine.executable, hidden);
+    let arguments = open_arguments(&machine.executable, &machine.identity, hidden);
     let program = machine.open_command.clone();
     match (machine.run)(&program, &arguments) {
         Ok(ran) if ran.success => {}
@@ -363,7 +374,8 @@ fn open_headless(machine: &mut Machine) -> Outcome {
     if let Some(state) = (machine.state)() {
         return Outcome::failed(exit::ALREADY_RUNNING, already_running(state.pid));
     }
-    let arguments = headless_open_arguments(&machine.executable, &machine.socket);
+    let arguments =
+        headless_open_arguments(&machine.executable, &machine.identity, &machine.socket);
     let program = machine.open_command.clone();
     match (machine.run)(&program, &arguments) {
         Ok(ran) if ran.success => {}
@@ -380,7 +392,7 @@ fn open_headless(machine: &mut Machine) -> Outcome {
         started = (m.state)();
         started.is_some()
     });
-    let log = headless_log(&machine.home);
+    let log = headless_log(&machine.home, &machine.identity);
     match started {
         Some(state) => Outcome::ok([
             format!("Opened Tether headless (pid {}).", state.pid),
@@ -431,7 +443,7 @@ fn quit(machine: &mut Machine) -> Outcome {
 fn saved_switch(machine: &mut Machine) -> Option<bool> {
     let arguments = [
         "read".to_owned(),
-        BUNDLE_IDENTIFIER.to_owned(),
+        machine.identity.bundle_identifier().to_owned(),
         SERVER_ENABLED_KEY.to_owned(),
     ];
     let ran = (machine.run)("/usr/bin/defaults", &arguments).ok()?;
@@ -517,7 +529,7 @@ fn status(json_output: bool, machine: &mut Machine) -> Outcome {
 fn switch(on: bool, machine: &mut Machine) -> Outcome {
     let arguments = [
         "write".to_owned(),
-        BUNDLE_IDENTIFIER.to_owned(),
+        machine.identity.bundle_identifier().to_owned(),
         SERVER_ENABLED_KEY.to_owned(),
         "-bool".to_owned(),
         if on { "true" } else { "false" }.to_owned(),
@@ -716,7 +728,7 @@ fn config(machine: &mut Machine) -> Outcome {
 // MARK: The quit request
 
 #[cfg(target_os = "macos")]
-fn post_quit_request(pid: i32) -> Result<(), String> {
+fn post_quit_request(name: &str, pid: i32) -> Result<(), String> {
     use std::ffi::{CString, c_char, c_void};
 
     type CFTypeRef = *const c_void;
@@ -740,7 +752,7 @@ fn post_quit_request(pid: i32) -> Result<(), String> {
         fn CFRelease(object: CFTypeRef);
     }
 
-    let name = CString::new(QUIT_REQUEST).map_err(|e| e.to_string())?;
+    let name = CString::new(name).map_err(|e| e.to_string())?;
     let object = CString::new(pid.to_string()).map_err(|e| e.to_string())?;
     // SAFETY: CoreFoundation calls with valid C strings; each created string is released once.
     unsafe {
@@ -763,7 +775,7 @@ fn post_quit_request(pid: i32) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn post_quit_request(_: i32) -> Result<(), String> {
+fn post_quit_request(_: &str, _: i32) -> Result<(), String> {
     Err("quitting Tether needs macOS".into())
 }
 
@@ -804,6 +816,7 @@ mod tests {
         let posted = quits.clone();
         Fake {
             machine: Machine {
+                identity: AppIdentity::release(),
                 socket: PathBuf::from("/test/mcp.sock"),
                 executable: executable.to_path_buf(),
                 state: Box::new(move || {
@@ -901,13 +914,16 @@ mod tests {
     fn open_arguments_start_in_the_background_and_hidden_adds_the_agent_launch() {
         let bundle = Bundle::new();
         let app = bundle.app().to_string_lossy().into_owned();
-        assert_eq!(open_arguments(&bundle.cli(), false), ["-g", app.as_str()]);
         assert_eq!(
-            open_arguments(&bundle.cli(), true),
+            open_arguments(&bundle.cli(), &AppIdentity::release(), false),
+            ["-g", app.as_str()]
+        );
+        assert_eq!(
+            open_arguments(&bundle.cli(), &AppIdentity::release(), true),
             ["-g", "-j", app.as_str(), "--args", "--launched-by-agent"]
         );
         assert_eq!(
-            open_arguments(Path::new("/nowhere/tether"), false),
+            open_arguments(Path::new("/nowhere/tether"), &AppIdentity::release(), false),
             ["-g", "-b", "dev.tether.Tether"]
         );
     }
@@ -1145,6 +1161,28 @@ mod tests {
         );
         assert_eq!(f.calls.borrow()[0].1[4], "false");
         assert_eq!(programs(&f.calls), ["/usr/bin/defaults"]);
+    }
+
+    #[test]
+    fn each_build_has_its_own_names() {
+        // The release's, pinned.
+        let release = AppIdentity::release();
+        assert_eq!(release.quit_request(), QUIT_REQUEST);
+        assert_eq!(
+            headless_log(Path::new("/test/home"), &release),
+            PathBuf::from("/test/home/Library/Logs/Tether/Headless.log")
+        );
+        // A Debug build's tool switches, starts and quits only the Debug app.
+        let debug = AppIdentity::resolving(Some("dev.tether.Tether.debug"));
+        assert_eq!(debug.quit_request(), "dev.tether.Tether.debug.quitRequest");
+        assert_eq!(
+            open_arguments(Path::new("/nowhere/tether"), &debug, false),
+            ["-g", "-b", "dev.tether.Tether.debug"]
+        );
+        let mut f = fake(Path::new("/nowhere/tether"), vec![None], ok);
+        f.machine.identity = debug;
+        mcp(McpVerb::Off, false, &mut f.machine);
+        assert_eq!(f.calls.borrow()[0].1[1], "dev.tether.Tether.debug");
     }
 
     #[test]

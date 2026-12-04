@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+pub use tether_core::identity::{AppIdentity, BUNDLE_IDENTIFIER_KEY};
 use tether_core::statefile::{HostState, host_state};
 
 pub const SOCKET_ENVIRONMENT_KEY: &str = "TETHER_MCP_SOCKET";
@@ -19,14 +20,17 @@ pub const SOCKET_ENVIRONMENT_KEY: &str = "TETHER_MCP_SOCKET";
 pub const NO_LAUNCH_KEY: &str = "TETHER_MCP_NO_LAUNCH";
 /// Replaces `/usr/bin/open`, for tests that must not start the real app.
 pub const OPEN_COMMAND_KEY: &str = "TETHER_MCP_OPEN_COMMAND";
-pub const BUNDLE_IDENTIFIER: &str = "dev.tether.Tether";
+/// The release app's. A helper inside an app bundle starts and reaches that app instead, and
+/// `TETHER_BUNDLE_ID` names another build (`AppIdentity::for_helper`).
+pub const BUNDLE_IDENTIFIER: &str = tether_core::identity::RELEASE_BUNDLE_IDENTIFIER;
 pub const LAUNCHED_BY_AGENT_ARGUMENT: &str = "--launched-by-agent";
 /// Tether runs headless: no window, Dock icon or menu bar item, and its MCP server always on.
 pub const HEADLESS_ARGUMENT: &str = "--headless";
 /// With `--headless`: no terminal is attached. Events go to the log file
 /// (`HEADLESS_LOG_PATH` in the home folder) and approvals come as Mac notifications only.
 pub const DETACHED_ARGUMENT: &str = "--detached";
-/// Where a headless Tether without a terminal writes its events, inside the home folder.
+/// Where a headless release Tether without a terminal writes its events, inside the home folder
+/// (`AppIdentity::headless_log_path` for any build).
 pub const HEADLESS_LOG_PATH: &str = "Library/Logs/Tether/Headless.log";
 pub const NOT_CONNECTED_CODE: i64 = -32000;
 
@@ -55,13 +59,17 @@ pub mod failure {
     }
 }
 
-/// `$TETHER_MCP_SOCKET`, else `~/Library/Application Support/Tether/mcp.sock`.
-pub fn socket_path(environment: impl Fn(&str) -> Option<String>) -> PathBuf {
+/// `$TETHER_MCP_SOCKET`, else the build's own: `~/Library/Application Support/Tether/mcp.sock`
+/// for the release.
+pub fn socket_path(
+    identity: &AppIdentity,
+    environment: impl Fn(&str) -> Option<String>,
+) -> PathBuf {
     if let Some(path) = environment(SOCKET_ENVIRONMENT_KEY).filter(|p| !p.is_empty()) {
         return PathBuf::from(path);
     }
     let home = environment("HOME").unwrap_or_else(|| "/".into());
-    Path::new(&home).join("Library/Application Support/Tether/mcp.sock")
+    identity.socket_path(Path::new(&home))
 }
 
 /// The `.app` that contains `executable` (`Something.app/Contents/MacOS/tether-mcp`).
@@ -75,17 +83,21 @@ pub fn app_bundle(executable: &Path) -> Option<PathBuf> {
         .then(|| bundle.to_path_buf())
 }
 
-/// Arguments for `open`: start the containing app hidden, or Tether by bundle id.
-pub fn open_arguments(executable: &Path) -> Vec<String> {
-    open_arguments_for(executable, false)
+/// Arguments for `open`: start the containing app hidden, or the build by bundle id.
+pub fn open_arguments(executable: &Path, identity: &AppIdentity) -> Vec<String> {
+    open_arguments_for(executable, identity, false)
 }
 
 /// Arguments for `open`; `headless` starts Tether headless with no terminal instead of hidden.
-pub fn open_arguments_for(executable: &Path, headless: bool) -> Vec<String> {
+pub fn open_arguments_for(
+    executable: &Path,
+    identity: &AppIdentity,
+    headless: bool,
+) -> Vec<String> {
     let mut arguments: Vec<String> = vec!["-g".into(), "-j".into()];
     match app_bundle(executable) {
         Some(bundle) => arguments.push(bundle.to_string_lossy().trim_end_matches('/').to_owned()),
-        None => arguments.extend(["-b".into(), BUNDLE_IDENTIFIER.into()]),
+        None => arguments.extend(["-b".into(), identity.bundle_identifier().into()]),
     }
     arguments.extend(["--args".into(), LAUNCHED_BY_AGENT_ARGUMENT.into()]);
     if headless {
@@ -137,9 +149,11 @@ impl Context {
     /// The live context; `headless` starts Tether headless when it is not running.
     pub fn live_with(headless: bool) -> Self {
         let environment = |key: &str| std::env::var(key).ok();
-        let socket_path = socket_path(environment);
         let executable = std::env::current_exe()
             .unwrap_or_else(|_| PathBuf::from(std::env::args().next().unwrap_or_default()));
+        // The app this helper is inside, or `TETHER_BUNDLE_ID`, or the release.
+        let identity = AppIdentity::for_helper(&executable, environment);
+        let socket_path = socket_path(&identity, environment);
         let open = environment(OPEN_COMMAND_KEY)
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| "/usr/bin/open".into());
@@ -151,7 +165,7 @@ impl Context {
             launch: Box::new(move |executable| {
                 // `open` must not touch the protocol: no stdin, and its stdout goes nowhere.
                 let status = std::process::Command::new(&open)
-                    .args(open_arguments_for(executable, headless))
+                    .args(open_arguments_for(executable, &identity, headless))
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .status()

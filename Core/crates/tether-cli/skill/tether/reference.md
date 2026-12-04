@@ -238,3 +238,11 @@ reach it, and the file's permissions guard it.
 helper start Tether headless instead of hidden. While Tether is headless the server's
 instructions say so, and the window tools are not offered: show the person screenshots of the
 steps that matter.
+
+## A Debug build of Tether (contributors)
+
+A Debug build is `dev.tether.Tether.debug` ("Tether Debug") with its own socket
+(~/Library/Application Support/Tether Debug/mcp.sock), folders, Keychain items and quit request,
+so it never touches the release app. The `tether` and `tether-mcp` inside it reach it; any other
+copy reaches the release unless `TETHER_BUNDLE_ID=dev.tether.Tether.debug` is set, with
+`--socket` (or `TETHER_MCP_SOCKET`) pointing at the Debug socket.
