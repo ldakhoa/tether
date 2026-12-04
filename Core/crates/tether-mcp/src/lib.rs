@@ -21,6 +21,13 @@ pub const NO_LAUNCH_KEY: &str = "TETHER_MCP_NO_LAUNCH";
 pub const OPEN_COMMAND_KEY: &str = "TETHER_MCP_OPEN_COMMAND";
 pub const BUNDLE_IDENTIFIER: &str = "dev.tether.Tether";
 pub const LAUNCHED_BY_AGENT_ARGUMENT: &str = "--launched-by-agent";
+/// Tether runs headless: no window, Dock icon or menu bar item, and its MCP server always on.
+pub const HEADLESS_ARGUMENT: &str = "--headless";
+/// With `--headless`: no terminal is attached. Events go to the log file
+/// (`HEADLESS_LOG_PATH` in the home folder) and approvals come as Mac notifications only.
+pub const DETACHED_ARGUMENT: &str = "--detached";
+/// Where a headless Tether without a terminal writes its events, inside the home folder.
+pub const HEADLESS_LOG_PATH: &str = "Library/Logs/Tether/Headless.log";
 pub const NOT_CONNECTED_CODE: i64 = -32000;
 
 pub mod failure {
@@ -70,13 +77,38 @@ pub fn app_bundle(executable: &Path) -> Option<PathBuf> {
 
 /// Arguments for `open`: start the containing app hidden, or Tether by bundle id.
 pub fn open_arguments(executable: &Path) -> Vec<String> {
+    open_arguments_for(executable, false)
+}
+
+/// Arguments for `open`; `headless` starts Tether headless with no terminal instead of hidden.
+pub fn open_arguments_for(executable: &Path, headless: bool) -> Vec<String> {
     let mut arguments: Vec<String> = vec!["-g".into(), "-j".into()];
     match app_bundle(executable) {
         Some(bundle) => arguments.push(bundle.to_string_lossy().trim_end_matches('/').to_owned()),
         None => arguments.extend(["-b".into(), BUNDLE_IDENTIFIER.into()]),
     }
     arguments.extend(["--args".into(), LAUNCHED_BY_AGENT_ARGUMENT.into()]);
+    if headless {
+        arguments.extend([HEADLESS_ARGUMENT.into(), DETACHED_ARGUMENT.into()]);
+    }
     arguments
+}
+
+/// The helper's own arguments: `--headless`, or nothing. Returns whether to start Tether
+/// headless.
+pub fn parse_arguments(arguments: &[String]) -> Result<bool, String> {
+    let mut headless = false;
+    for argument in arguments {
+        match argument.as_str() {
+            HEADLESS_ARGUMENT => headless = true,
+            other => {
+                return Err(format!(
+                    "unknown argument \"{other}\"; the only option is {HEADLESS_ARGUMENT}, which starts Tether headless when it is not running"
+                ));
+            }
+        }
+    }
+    Ok(headless)
 }
 
 /// Opens the app bundle at the given path in the background.
@@ -87,6 +119,8 @@ pub struct Context {
     pub socket_path: PathBuf,
     pub executable: PathBuf,
     pub launch_disabled: bool,
+    /// Start Tether headless instead of hidden when it is not running (`tether-mcp --headless`).
+    pub headless: bool,
     pub host_state: Box<dyn Fn() -> HostState>,
     pub launch: Launcher,
     /// How long to wait for the socket of a running app whose server reads as off.
@@ -97,6 +131,11 @@ pub struct Context {
 
 impl Context {
     pub fn live() -> Self {
+        Self::live_with(false)
+    }
+
+    /// The live context; `headless` starts Tether headless when it is not running.
+    pub fn live_with(headless: bool) -> Self {
         let environment = |key: &str| std::env::var(key).ok();
         let socket_path = socket_path(environment);
         let executable = std::env::current_exe()
@@ -107,11 +146,12 @@ impl Context {
         let state_socket = socket_path.clone();
         Self {
             launch_disabled: environment(NO_LAUNCH_KEY).is_some_and(|v| !v.is_empty()),
+            headless,
             host_state: Box::new(move || host_state(&state_socket)),
             launch: Box::new(move |executable| {
                 // `open` must not touch the protocol: no stdin, and its stdout goes nowhere.
                 let status = std::process::Command::new(&open)
-                    .args(open_arguments(executable))
+                    .args(open_arguments_for(executable, headless))
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .status()

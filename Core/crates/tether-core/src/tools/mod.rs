@@ -183,6 +183,9 @@ pub struct ToolHost {
     /// How long an approval question waits for an answer before the call gives up.
     pub approval_timeout: Duration,
     pub paths: HostPaths,
+    /// Tether runs headless (`tether headless`): nobody sees its window or a mirror, so the
+    /// instructions ask agents to show the person screenshots of the steps that matter.
+    pub headless: bool,
 }
 
 impl ToolHost {
@@ -222,6 +225,7 @@ impl ToolHost {
             locks: locks::DeviceLocks::default(),
             approval_timeout: Self::DEFAULT_APPROVAL_TIMEOUT,
             paths,
+            headless: false,
         }
     }
 }

@@ -1535,9 +1535,163 @@ pub fn instructions() -> &'static str {
      Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, deleting a simulator, writing an app's files, showing this Mac's camera and running JavaScript in a web page ask the user first; if they decline, do not retry."
 }
 
+/// What the instructions add while Tether runs headless (`tether headless`).
+pub const HEADLESS_INSTRUCTIONS: &str = "Tether is running headless: it has no window, nobody sees a mirror of the device, and the person answers approvals and request_user in a terminal or from Mac notifications. \
+     At the steps that matter (before and after a change, an error, the end of a task), call screenshot and show the person the image, since it is the only way they see the device. \
+     The window tools (select_device and the mirroring tools) are not offered.";
+
+/// The `initialize` instructions, with the headless paragraph when Tether runs headless.
+pub fn instructions_for(headless: bool) -> String {
+    if headless {
+        format!("{} {HEADLESS_INSTRUCTIONS}", instructions())
+    } else {
+        instructions().to_owned()
+    }
+}
+
+/// The tools `--allow` lets run without asking, for one headless run.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AllowList {
+    /// Run without asking.
+    pub tools: Vec<Tool>,
+    /// Named, but they erase data, so they still ask every time.
+    pub still_ask: Vec<Tool>,
+}
+
+impl AllowList {
+    /// The tool names, comma-separated, as the app takes them.
+    pub fn names(&self) -> String {
+        self.tools
+            .iter()
+            .map(|tool| tool.name())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+/// The tools that ask the person first, in catalog order: what `--allow` accepts.
+pub fn tools_that_ask() -> Vec<Tool> {
+    Tool::ALL
+        .into_iter()
+        .filter(|tool| tool.needs_approval())
+        .collect()
+}
+
+/// Reads `--allow`: `all`, or tool names separated by commas. `all` covers every tool that asks
+/// but the ones that erase data; a tool that erases data may be named, and still asks. A name
+/// that is not a tool that asks is refused with the valid names.
+pub fn parse_allow(text: &str) -> Result<AllowList, String> {
+    let words: Vec<&str> = text
+        .split(',')
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        return Err("--allow needs \"all\" or tool names separated by commas".into());
+    }
+    let mut list = AllowList::default();
+    if words == ["all"] {
+        list.tools = tools_that_ask()
+            .into_iter()
+            .filter(|tool| !tool.erases_data())
+            .collect();
+        return Ok(list);
+    }
+    let valid = || {
+        tools_that_ask()
+            .iter()
+            .map(|tool| tool.name())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    for word in words {
+        let tool = Tool::from_name(word)
+            .filter(|tool| tool.needs_approval())
+            .ok_or_else(|| {
+                if word == "all" {
+                    "--allow all cannot be mixed with tool names".to_owned()
+                } else if Tool::from_name(word).is_some() {
+                    format!(
+                        "--allow: {word} never asks, so there is nothing to allow; the tools that ask are {}",
+                        valid()
+                    )
+                } else {
+                    format!(
+                        "--allow: unknown tool \"{word}\"; the tools that ask are {}",
+                        valid()
+                    )
+                }
+            })?;
+        let target = if tool.erases_data() {
+            &mut list.still_ask
+        } else {
+            &mut list.tools
+        };
+        if !target.contains(&tool) {
+            target.push(tool);
+        }
+    }
+    Ok(list)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headless_instructions_add_the_screenshot_advice_only_while_headless() {
+        assert_eq!(instructions_for(false), instructions());
+        let headless = instructions_for(true);
+        assert!(headless.starts_with(instructions()));
+        assert!(headless.contains("running headless"));
+        assert!(headless.contains("call screenshot and show the person"));
+        assert!(!instructions().contains("headless"));
+    }
+
+    #[test]
+    fn allow_all_covers_the_tools_that_ask_but_not_the_ones_that_erase_data() {
+        let list = parse_allow("all").unwrap();
+        assert!(list.tools.contains(&Tool::InstallApp));
+        assert!(list.tools.contains(&Tool::OpenUrl));
+        for tool in &list.tools {
+            assert!(tool.needs_approval() && !tool.erases_data(), "{tool:?}");
+        }
+        for erasing in [
+            Tool::UninstallApp,
+            Tool::ResetKeychain,
+            Tool::DeleteSimulator,
+        ] {
+            assert!(!list.tools.contains(&erasing));
+        }
+        assert!(list.still_ask.is_empty());
+        assert_eq!(
+            list.tools.len(),
+            tools_that_ask().iter().filter(|t| !t.erases_data()).count()
+        );
+    }
+
+    #[test]
+    fn allow_names_are_checked_against_the_catalog() {
+        let list = parse_allow(" open_url, install_app,open_url ,uninstall_app").unwrap();
+        assert_eq!(list.tools, [Tool::OpenUrl, Tool::InstallApp]);
+        assert_eq!(list.still_ask, [Tool::UninstallApp]);
+        assert_eq!(list.names(), "open_url,install_app");
+
+        let unknown = parse_allow("open_url,fly").unwrap_err();
+        assert!(unknown.contains("unknown tool \"fly\""), "{unknown}");
+        assert!(
+            unknown.contains("install_app, uninstall_app, open_url"),
+            "{unknown}"
+        );
+        let never = parse_allow("tap").unwrap_err();
+        assert!(never.contains("tap never asks"), "{never}");
+        assert!(
+            parse_allow("all,open_url")
+                .unwrap_err()
+                .contains("cannot be mixed")
+        );
+        assert!(parse_allow(" , ").is_err());
+    }
 
     #[test]
     fn names_round_trip_and_are_unique() {

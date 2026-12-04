@@ -34,6 +34,19 @@ final class RecordingWindow: AgentWindowControl {
         #expect(Self.tools.allSatisfy { names.contains($0) })
     }
 
+    @Test func aHeadlessServerOffersNoWindowTools() async throws {
+        let window = RecordingWindow()
+        let fixture = Fixture(options: {
+            $0.window = window
+            $0.headless = true
+        })
+        let client = try await fixture.started()
+        defer { client.close() }
+        let names = try await client.request("tools/list")["tools"]?.array.compactMap { $0["name"]?.string } ?? []
+        #expect(!names.isEmpty)
+        #expect(Self.tools.allSatisfy { !names.contains($0) })
+    }
+
     @Test func eachToolReachesTheWindowWithItsActionAndDevice() async throws {
         let window = RecordingWindow()
         let fixture = Fixture(options: { $0.window = window })

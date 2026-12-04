@@ -38,6 +38,26 @@ struct ServerTests {
         await fixture.server.stop()
     }
 
+    @Test func aHeadlessServerTellsAgentsNobodySeesAMirror() async throws {
+        let plain = Fixture()
+        try await plain.server.start()
+        let plainClient = try MCPTestClient(socket: plain.socketURL)
+        let plainText = try await plainClient.initialize()["instructions"]?.string ?? ""
+        #expect(!plainText.contains("headless"))
+        plainClient.close()
+        await plain.server.stop()
+
+        let headless = Fixture(options: { $0.headless = true })
+        try await headless.server.start()
+        let client = try MCPTestClient(socket: headless.socketURL)
+        let text = try await client.initialize()["instructions"]?.string ?? ""
+        #expect(text.hasPrefix(plainText))
+        #expect(text.contains("Tether is running headless"))
+        #expect(text.contains("call screenshot and show the person"))
+        client.close()
+        await headless.server.stop()
+    }
+
     @Test func statusAndActivityStreams() async throws {
         let fixture = Fixture()
         let statuses = Collector(fixture.server.statusUpdates())

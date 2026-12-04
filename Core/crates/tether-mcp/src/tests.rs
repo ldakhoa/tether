@@ -43,6 +43,7 @@ fn fixture(state: HostState, on_launch: impl Fn(&Path) + 'static) -> Fixture {
         socket_path,
         executable: PathBuf::from("/Applications/Tether.app/Contents/MacOS/tether-mcp"),
         launch_disabled: false,
+        headless: false,
         host_state: Box::new(move || current.get()),
         launch: Box::new(move |executable| {
             recorded.borrow_mut().push(executable.to_path_buf());
@@ -170,7 +171,28 @@ fn plans_the_launch() {
             "--launched-by-agent"
         ]
     );
+    assert_eq!(
+        open_arguments_for(&executable, true),
+        vec![
+            "-g",
+            "-j",
+            bundle.to_str().unwrap(),
+            "--args",
+            "--launched-by-agent",
+            "--headless",
+            "--detached"
+        ]
+    );
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn reads_its_own_arguments() {
+    assert_eq!(parse_arguments(&[]), Ok(false));
+    assert_eq!(parse_arguments(&["--headless".to_owned()]), Ok(true));
+    let error = parse_arguments(&["--port".to_owned(), "8080".to_owned()]).unwrap_err();
+    assert!(error.contains("unknown argument \"--port\""), "{error}");
+    assert!(error.contains("--headless"), "{error}");
 }
 
 #[test]

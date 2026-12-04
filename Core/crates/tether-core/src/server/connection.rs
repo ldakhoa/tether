@@ -61,6 +61,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for HangUpWatcher<R> {
 struct Connection {
     session: Arc<ToolSession>,
     version: String,
+    headless: bool,
 }
 
 pub fn mcp_tool(tool: Tool) -> rmcp::model::Tool {
@@ -106,7 +107,7 @@ impl ServerHandler for Connection {
     fn get_info(&self) -> ServerConfig {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(SERVER_NAME, self.version.clone()))
-            .with_instructions(catalog::instructions())
+            .with_instructions(catalog::instructions_for(self.headless))
     }
 
     async fn initialize(
@@ -192,8 +193,13 @@ pub async fn serve(
         inner: read,
         token: token.clone(),
     };
+    let headless = host.headless;
     let session = Arc::new(ToolSession::new(host, AgentClient::new("Unknown agent")));
-    let handler = Connection { session, version };
+    let handler = Connection {
+        session,
+        version,
+        headless,
+    };
     let transport = AsyncRwTransport::<RoleServer, _, _>::new_server(read, write)
         .with_max_line_length(MAX_LINE);
     if let Ok(running) =

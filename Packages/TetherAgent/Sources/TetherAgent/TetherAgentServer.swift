@@ -52,6 +52,10 @@ public final class TetherAgentServer: AgentServer {
         /// `remove_device_from_list`, which change what the app's window shows. Nil: the tools are
         /// not offered.
         public var window: (any AgentWindowControl)?
+        /// Tether runs headless (`tether headless`): the server's instructions tell agents that
+        /// nobody sees a mirror and ask them to show the person screenshots of the steps that
+        /// matter. The window tools are not offered then, whatever `window` is.
+        public var headless: Bool
 
         public init(
             approvalTimeout: Duration = .seconds(120),
@@ -64,7 +68,8 @@ public final class TetherAgentServer: AgentServer {
             network: (any NetworkCaptureService)? = nil,
             prompts: PromptRecognizer? = nil,
             webInspector: (any WebInspectorService)? = nil,
-            window: (any AgentWindowControl)? = nil
+            window: (any AgentWindowControl)? = nil,
+            headless: Bool = false
         ) {
             self.approvalTimeout = approvalTimeout
             self.screenshotsFolder = screenshotsFolder
@@ -77,6 +82,7 @@ public final class TetherAgentServer: AgentServer {
             self.prompts = prompts
             self.webInspector = webInspector
             self.window = window
+            self.headless = headless
         }
     }
 
@@ -112,7 +118,8 @@ public final class TetherAgentServer: AgentServer {
             downloadsFolder: options.downloadsFolder?.filePath,
             xcodebuildPath: options.xcodebuildURL?.filePath,
             derivedDataRoot: options.derivedDataFolder?.filePath,
-            cachesFolder: options.cachesFolder?.filePath
+            cachesFolder: options.cachesFolder?.filePath,
+            headless: options.headless
         )
         self.socketURL = socketURL
         self.observer = observer
@@ -127,7 +134,8 @@ public final class TetherAgentServer: AgentServer {
             network: options.network.map { NetworkAdapter($0, registry: registry) },
             prompts: options.prompts.map { PromptsAdapter($0, registry: registry) },
             webInspector: options.webInspector.map { WebInspectorAdapter($0, registry: registry) },
-            window: options.window.map(WindowAdapter.init)
+            // Headless, there is no window for these tools to change.
+            window: options.headless ? nil : options.window.map(WindowAdapter.init)
         )
     }
 

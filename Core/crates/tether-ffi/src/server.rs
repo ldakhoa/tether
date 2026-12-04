@@ -39,6 +39,10 @@ pub struct FfiServerConfig {
     /// Where Tether keeps what it saves for an agent that is not a screenshot or a download (the
     /// copies `write_app_file` keeps, the files `read_app_file` saves). `None`: the default.
     pub caches_folder: Option<String>,
+    /// Tether runs headless (`tether headless`): the instructions tell agents nobody sees a
+    /// mirror. False by default.
+    #[uniffi(default = false)]
+    pub headless: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -112,6 +116,7 @@ impl FfiAgentServer {
         host.prompts = prompts.map(|p| Arc::new(PromptHostAdapter(p)) as _);
         host.webinspector = web_inspector.map(|w| Arc::new(WebInspectorHostAdapter(w)) as _);
         host.window = window.map(|w| Arc::new(WindowHostAdapter(w)) as _);
+        host.headless = config.headless;
         if let Some(timeout) = config.approval_timeout {
             host.approval_timeout = timeout;
         }
