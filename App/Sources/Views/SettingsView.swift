@@ -130,6 +130,8 @@ struct GeneralSettingsPane: View {
     @AppStorage(Preferences.showDeviceFrame) private var showDeviceFrame = true
     @AppStorage(Preferences.showTouches) private var showTouches = true
     @AppStorage(Preferences.keyboardCapturePolicy) private var keyboardPolicy = KeyboardCapturePolicy.default.rawValue
+    /// Absent where no updater was set up (previews, snapshots of other sections).
+    @Environment(UpdatesModel.self) private var updates: UpdatesModel?
 
     var body: some View {
         let menuBar = model.menuBar
@@ -155,6 +157,7 @@ struct GeneralSettingsPane: View {
                 }
             }
             LoginItemSection(loginItem: model.loginItem)
+            if let updates { UpdatesSection(updates: updates) }
         }
         .formStyle(.grouped)
         .tint(ThemeStyle(.accent))

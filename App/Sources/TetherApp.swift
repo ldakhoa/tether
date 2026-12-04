@@ -8,6 +8,7 @@ struct TetherApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model: AppModel
     @State private var themes: ThemeStore
+    @State private var updates: UpdatesModel
     private let startsHidden: Bool
 
     init() {
@@ -24,6 +25,10 @@ struct TetherApp: App {
         CompactWindowController.shared.configure(model: model, themes: themes)
         AppDelegate.themes = themes
         AppDelegate.model = model
+        // Never in a debug build, the test host, the demo or an agent's hidden launch.
+        let updates = UpdatesModel.make(options: options, startsHidden: startsHidden)
+        updates.start()
+        _updates = State(initialValue: updates)
         _model = State(initialValue: model)
         _themes = State(initialValue: themes)
     }
@@ -47,6 +52,7 @@ struct TetherApp: App {
             DeviceCommands(model: model)
             LaunchCommands()
             HelpCommands(model: model)
+            UpdateCommands(updates: updates)
         }
 
         // "Open in New Window": one window per device, each with its own zoom and inspector.
@@ -63,6 +69,7 @@ struct TetherApp: App {
         Settings {
             SettingsView(themes: themes)
                 .environment(model)
+                .environment(updates)
                 .tetherTheme(themes, tintsControls: false)
         }
         .windowResizability(.contentSize)

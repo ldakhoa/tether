@@ -27,6 +27,16 @@ extension SettingsItem {
 
     static let openAtLogin = SettingsItem("Open at Login", "Opens Tether when you log in, so agents can reach your devices.")
 
+    static let checkForUpdatesAutomatically = SettingsItem(
+        "Check for Updates Automatically",
+        "Looks for a new version of Tether once a day and asks before installing it."
+    )
+    static let downloadUpdatesAutomatically = SettingsItem(
+        "Download and Install Updates Automatically",
+        "Downloads new versions in the background and installs them when Tether quits or is idle."
+    )
+    static let checkForUpdates = SettingsItem("Check for Updates", "Looks for a new version of Tether now.")
+
     // Appearance
     static let appearance = SettingsItem("Appearance", "Match the system, or always light or dark.")
     static let theme = SettingsItem("Theme", "Colors for every window. Import and export themes as JSON files.")
@@ -161,7 +171,11 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
     /// The settings the pane holds, for search.
     var items: [SettingsItem] {
         switch self {
-        case .general: [.showDeviceFrame, .showTouches, .keyboardShortcuts, .showInMenuBar, .openAtLogin]
+        case .general:
+            [
+                .showDeviceFrame, .showTouches, .keyboardShortcuts, .showInMenuBar, .openAtLogin,
+                .checkForUpdatesAutomatically, .downloadUpdatesAutomatically, .checkForUpdates,
+            ]
         case .appearance: [.appearance, .theme]
         case .simulators: [.slimSimulators, .stopSimulatorsOnQuit, .removedDevices]
         case .capture: [.screenshotFolder, .copyScreenshots, .screenshotFrame, .recordingFormat, .recordingFolder, .recordingFrame]
