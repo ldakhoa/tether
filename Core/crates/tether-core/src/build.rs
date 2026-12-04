@@ -128,11 +128,14 @@ pub struct XcodeBuilder {
 }
 
 impl XcodeBuilder {
-    /// `/usr/bin/xcodebuild`, building under `~/Library/Caches/dev.tether.Tether/Builds`.
+    /// `/usr/bin/xcodebuild`, building under `~/Library/Caches/dev.tether.Tether/Builds` (the
+    /// release's; the app passes its own build's folder).
     pub fn new(home: &Path) -> Self {
         Self {
             xcodebuild: PathBuf::from("/usr/bin/xcodebuild"),
-            derived_data_root: home.join("Library/Caches/dev.tether.Tether/Builds"),
+            derived_data_root: crate::identity::AppIdentity::release()
+                .caches_folder(home)
+                .join("Builds"),
         }
     }
 

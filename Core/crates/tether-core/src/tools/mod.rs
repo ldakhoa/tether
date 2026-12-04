@@ -143,7 +143,8 @@ impl HostPaths {
         Self {
             screenshots: home.join("Pictures/Tether"),
             downloads: home.join("Downloads"),
-            caches: home.join("Library/Caches/dev.tether.Tether"),
+            // The release's; the app passes its own build's folder.
+            caches: crate::identity::AppIdentity::release().caches_folder(&home),
             home,
         }
     }

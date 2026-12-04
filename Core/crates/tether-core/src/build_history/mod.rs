@@ -362,12 +362,14 @@ pub struct HistoryConfig {
 }
 
 impl HistoryConfig {
-    /// `~/Library/Application Support/dev.tether.Tether/BuildHistory/builds.jsonl`, reading
-    /// Xcode's DerivedData and `tether_builds` (Build & Run's folder).
+    /// `~/Library/Application Support/dev.tether.Tether/BuildHistory/builds.jsonl` (the
+    /// release's; the app passes its own build's store), reading Xcode's DerivedData and
+    /// `tether_builds` (Build & Run's folder).
     pub fn for_home(home: &Path, tether_builds: &Path) -> Self {
         Self {
-            store: home
-                .join("Library/Application Support/dev.tether.Tether/BuildHistory/builds.jsonl"),
+            store: crate::identity::AppIdentity::release()
+                .bundle_support_folder(home)
+                .join("BuildHistory/builds.jsonl"),
             roots: LogRoots::Xcode {
                 home: home.to_owned(),
                 tether_builds: tether_builds.to_owned(),

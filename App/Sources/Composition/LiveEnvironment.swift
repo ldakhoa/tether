@@ -42,6 +42,8 @@ func makeLiveEnvironment() -> AppEnvironment {
     // Build & Run in the window and the agent's build_and_run build into the same folder, which
     // Settings ▸ Advanced shows and clears.
     let builds = BuildCache.defaultFolder
+    // The core's folders follow the running build, so a Debug build never writes the release's.
+    let buildHistoryStore = LiveBuildHistoryService.defaultStoreURL(for: Tether.identity)
     let prepareToQuit: @Sendable () async -> Void = {
         // Disconnects paired devices and stops advertising.
         remote.stop()
@@ -85,6 +87,7 @@ func makeLiveEnvironment() -> AppEnvironment {
         options: TetherAgentServer.Options(
             // Settings ▸ MCP can turn the lookin_* tools off; read once, at launch.
             derivedDataFolder: builds,
+            cachesFolder: Tether.identity.cachesDirectory(),
             lookin: Preferences.offersLookinTools() ? lookin : nil,
             network: network,
             // get_alert and handle_alert read an iOS device's tree for permission prompts.
@@ -96,7 +99,8 @@ func makeLiveEnvironment() -> AppEnvironment {
             app: appControl,
             // `tether headless`: no window tools, and the instructions say nobody sees a mirror.
             headless: LaunchOptions.current.headless != nil,
-            screenGate: automation
+            screenGate: automation,
+            buildHistoryStore: buildHistoryStore
         )
     )
     // `tether headless --no-notifications` posts none, and asks for no permission.
@@ -115,7 +119,7 @@ func makeLiveEnvironment() -> AppEnvironment {
         recording: recording,
         buildService: XcodeBuildService(derivedDataFolder: builds),
         buildSettings: UserDefaultsBuildSettingsStore(),
-        buildHistory: LiveBuildHistoryService(),
+        buildHistory: LiveBuildHistoryService(storeURL: buildHistoryStore, buildsFolder: builds),
         appActions: UserDefaultsAppActionsStore(),
         accessibility: LiveAccessibilityService(),
         reportSummarizer: CrashReportSummarizer(),
@@ -143,7 +147,7 @@ func liveBackends(physical: PhysicalDeviceBackend) -> [any DeviceBackend] {
     let android = AndroidBackend()
     Task.detached(priority: .utility) {
         if case .unavailable(let reason, let recovery) = await android.availability() {
-            Logger(subsystem: "dev.tether.Tether", category: "Android")
+            Logger(subsystem: Tether.identity.loggerSubsystem, category: "Android")
                 .info("Android emulators are off: \(reason, privacy: .public) \(recovery ?? "", privacy: .public)")
         }
     }

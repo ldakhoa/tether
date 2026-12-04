@@ -33,6 +33,9 @@ public final class TetherAgentServer: AgentServer {
         /// Where `write_app_file` keeps the copy of a file it replaces and `read_app_file` saves
         /// files that are not text. Nil: `~/Library/Caches/dev.tether.Tether`.
         public var cachesFolder: URL?
+        /// The `build_history` tool's store, shared with the app's Build tab. Nil:
+        /// `~/Library/Application Support/dev.tether.Tether/BuildHistory/builds.jsonl`.
+        public var buildHistoryStore: URL?
         /// Serves the `lookin_*` view inspection tools: pass the app's one shared `LookinClient`
         /// (LookinServer accepts a single client per app). Nil: the tools are not offered.
         public var lookin: (any LookinService)?
@@ -84,7 +87,8 @@ public final class TetherAgentServer: AgentServer {
             app: (any AgentAppControl)? = nil,
             headless: Bool = false,
             screenGate: (any ScreenGate)? = nil,
-            temporarySimulators: TemporarySimulatorRecord = .standard
+            temporarySimulators: TemporarySimulatorRecord = .standard,
+            buildHistoryStore: URL? = nil
         ) {
             self.approvalTimeout = approvalTimeout
             self.screenshotsFolder = screenshotsFolder
@@ -101,6 +105,7 @@ public final class TetherAgentServer: AgentServer {
             self.headless = headless
             self.screenGate = screenGate
             self.temporarySimulators = temporarySimulators
+            self.buildHistoryStore = buildHistoryStore
         }
     }
 
@@ -137,7 +142,8 @@ public final class TetherAgentServer: AgentServer {
             xcodebuildPath: options.xcodebuildURL?.filePath,
             derivedDataRoot: options.derivedDataFolder?.filePath,
             cachesFolder: options.cachesFolder?.filePath,
-            headless: options.headless
+            headless: options.headless,
+            buildHistoryStore: options.buildHistoryStore?.filePath
         )
         self.socketURL = socketURL
         self.observer = observer

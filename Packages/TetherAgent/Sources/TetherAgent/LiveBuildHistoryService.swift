@@ -18,6 +18,7 @@ public final class LiveBuildHistoryService: BuildHistoryService {
 
     /// - Parameters:
     ///   - storeURL: Nil: `~/Library/Application Support/dev.tether.Tether/BuildHistory/builds.jsonl`.
+    ///     The app passes `defaultStoreURL(for:)` of the running build.
     ///   - logFolders: Folders of DerivedData folders to read instead of Xcode's, for tests.
     ///   - buildsFolder: Build & Run's derived data folder (see `XcodeBuildService`). Nil: the default.
     ///   - interval: How often to look for new builds; nil never looks on its own.
@@ -35,6 +36,11 @@ public final class LiveBuildHistoryService: BuildHistoryService {
     deinit {
         watcher.withLock { $0?.cancel() }
         changes.finish()
+    }
+
+    /// The store file a build of Tether keeps: under `bundleSupportDirectory`.
+    public static func defaultStoreURL(for identity: TetherIdentity, support: URL = .applicationSupportDirectory) -> URL {
+        identity.bundleSupportDirectory(base: support).appending(path: "BuildHistory/builds.jsonl")
     }
 
     /// The store file.

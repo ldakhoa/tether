@@ -15,9 +15,11 @@ internal import TetherCoreFFI
 /// Call `stopAllCaptures()` before the app quits so no simulator or emulator is left pointing at
 /// a proxy that is gone.
 public final class ProxyNetworkCaptureService: NetworkCaptureService {
-    /// `~/Library/Application Support/dev.tether.Tether/Network`.
-    public static var defaultDataDirectory: URL {
-        URL.applicationSupportDirectory.appending(path: "dev.tether.Tether/Network", directoryHint: .isDirectory)
+    /// `~/Library/Application Support/dev.tether.Tether/Network` (the release's).
+    public static var defaultDataDirectory: URL { dataDirectory(for: Tether.identity) }
+
+    public static func dataDirectory(for identity: TetherIdentity, support: URL = .applicationSupportDirectory) -> URL {
+        identity.bundleSupportDirectory(base: support).appending(path: "Network", directoryHint: .isDirectory)
     }
 
     /// The Swift side of a device's capture: what the engine does not know.

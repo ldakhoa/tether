@@ -44,6 +44,10 @@ pub struct FfiServerConfig {
     /// mirror. False by default.
     #[uniffi(default = false)]
     pub headless: bool,
+    /// The `build_history` store, shared with the app's Build tab. `None`:
+    /// `~/Library/Application Support/dev.tether.Tether/BuildHistory/builds.jsonl`.
+    #[uniffi(default = None)]
+    pub build_history_store: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -138,10 +142,12 @@ impl FfiAgentServer {
             host.builder.derived_data_root = path;
         }
         // The same history the app's Build tab shows (one per store file in this process).
-        host.build_history = Some(BuildHistory::shared(HistoryConfig::for_home(
-            &host.paths.home,
-            &host.builder.derived_data_root,
-        )));
+        let mut history =
+            HistoryConfig::for_home(&host.paths.home, &host.builder.derived_data_root);
+        if let Some(store) = optional_path(config.build_history_store) {
+            history.store = store;
+        }
+        host.build_history = Some(BuildHistory::shared(history));
         let server = AgentServer::new(
             host,
             PathBuf::from(config.socket_path),
