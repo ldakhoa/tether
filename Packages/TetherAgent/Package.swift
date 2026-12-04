@@ -18,6 +18,8 @@ let package = Package(
         .package(path: "../TetherWebInspector"),
         // Only the opt-in live tests use it: a real simulator's session.
         .package(path: "../TetherSimulator"),
+        // Only the opt-in live tests use it too: a real Android emulator's session.
+        .package(path: "../TetherAndroid"),
     ],
     targets: [
         // libtether_ffi.a (Core/crates/tether-ffi) and its C header.
@@ -73,6 +75,7 @@ let package = Package(
                 .product(name: "TetherWebInspector", package: "TetherWebInspector"),
                 .product(name: "TetherWebInspectorTesting", package: "TetherWebInspector"),
                 .product(name: "TetherSimulator", package: "TetherSimulator"),
+                .product(name: "TetherAndroid", package: "TetherAndroid"),
             ]
         ),
     ],

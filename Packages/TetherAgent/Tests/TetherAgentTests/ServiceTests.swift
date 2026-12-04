@@ -84,7 +84,9 @@ struct ServiceTests {
         #expect(steps == [.openingProject, .building, .installing, .launching])
         #expect(events.all.contains(.log("** BUILD SUCCEEDED **")))
         let fake = try #require(backend.fakeSession(for: "FAKE-IPHONE"))
-        #expect(fake.events.contains(.launch("com.example.Notes")) || fake.events.contains { if case .install = $0 { true } else { false } })
+        // The product is installed after quitting a running copy, then launched.
+        #expect(fake.events == [.terminate("com.example.Notes"), .install(result.productURL), .launch("com.example.Notes")])
+        #expect(try await fake.foregroundApp()?.bundleID == "com.example.Notes")
     }
 
     @Test func aFailedBuildThrowsABuildFailure() async throws {

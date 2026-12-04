@@ -3,7 +3,9 @@ import Synchronization
 import TetherCore
 
 /// A build service that pretends to build: it reports the four steps and a few log lines with
-/// short pauses, then succeeds or fails as told. Records every request.
+/// short pauses, then succeeds or fails as told. Records every request. With `drivesDevice`, it
+/// also does what the real service does at the Installing and Launching steps: quits a running
+/// copy, installs the product and launches it through the session it is given.
 public final class FakeBuildService: BuildService {
     private struct State {
         var schemes: [String]
@@ -13,6 +15,7 @@ public final class FakeBuildService: BuildService {
         var holdAt: BuildStep?
         var stepDelay: Duration
         var linesPerStep: Int
+        var drivesDevice: Bool
         var requests: [BuildRequest] = []
     }
 
@@ -21,9 +24,10 @@ public final class FakeBuildService: BuildService {
     public init(
         schemes: [String] = ["NotesDemo", "NotesDemoWidgets"],
         stepDelay: Duration = .milliseconds(120),
-        linesPerStep: Int = 3
+        linesPerStep: Int = 3,
+        drivesDevice: Bool = false
     ) {
-        state = Mutex(State(schemes: schemes, stepDelay: stepDelay, linesPerStep: max(0, linesPerStep)))
+        state = Mutex(State(schemes: schemes, stepDelay: stepDelay, linesPerStep: max(0, linesPerStep), drivesDevice: drivesDevice))
     }
 
     // MARK: Test control
@@ -69,10 +73,31 @@ public final class FakeBuildService: BuildService {
         let start = clock.now
         let scheme = request.scheme ?? config.schemes.first ?? request.projectURL.deletingPathExtension().lastPathComponent
         let pause = config.stepDelay / max(1, config.linesPerStep)
+        let bundleID = "com.example.\(scheme)"
+        let productURL = URL(filePath: "/tmp/Build/Products/\(request.configuration)-iphonesimulator/\(scheme).app")
 
         for step in BuildStep.allCases {
             try Task.checkCancellation()
             events(.step(step))
+            if config.drivesDevice {
+                switch step {
+                case .installing:
+                    // Not running is fine; the launch below quits a copy that is.
+                    try? await session.terminateApp(bundleID: bundleID)
+                    do {
+                        try await session.installApp(at: productURL)
+                    } catch {
+                        throw BuildFailure(step: .installing, message: "Could not install \(productURL.lastPathComponent): \(error.localizedDescription)")
+                    }
+                case .launching:
+                    do {
+                        try await session.launchApp(bundleID: bundleID, options: AppLaunchOptions(terminateRunning: true))
+                    } catch {
+                        throw BuildFailure(step: .launching, message: "Could not launch \(bundleID): \(error.localizedDescription)")
+                    }
+                case .openingProject, .building: break
+                }
+            }
             for index in 0..<config.linesPerStep {
                 try await Task.sleep(for: pause)
                 events(.log(Self.logLine(step: step, index: index, scheme: scheme, configuration: request.configuration)))
@@ -87,8 +112,8 @@ public final class FakeBuildService: BuildService {
             }
         }
         return BuildResult(
-            bundleID: "com.example.\(scheme)",
-            productURL: URL(filePath: "/tmp/Build/Products/\(request.configuration)-iphonesimulator/\(scheme).app"),
+            bundleID: bundleID,
+            productURL: productURL,
             scheme: scheme,
             duration: clock.now - start
         )

@@ -93,6 +93,46 @@ import TetherInspectorTesting
         #expect(service.requests.first?.configuration == "Debug")
     }
 
+    @Test func aRunInstallsAndLaunchesOnTheDeviceThroughTheService() async throws {
+        let service = FakeBuildService(stepDelay: .milliseconds(10), linesPerStep: 1, drivesDevice: true)
+        let model = BuildModel(session: session, service: service, store: store)
+        await model.chooseProject(project)
+        await model.buildAndRun()
+        let product = URL(filePath: "/tmp/Build/Products/Debug-iphonesimulator/NotesDemo.app")
+        #expect(session.events == [.terminate("com.example.NotesDemo"), .install(product), .launch("com.example.NotesDemo")])
+        #expect(try await session.foregroundApp()?.bundleID == "com.example.NotesDemo")
+        guard case .succeeded(let result) = model.phase else {
+            Issue.record("expected success, got \(model.phase)")
+            return
+        }
+        #expect(result.bundleID == "com.example.NotesDemo")
+        #expect(model.completedSteps == Set(BuildStep.allCases))
+        #expect(model.fullLog.contains("Installing NotesDemo.app"))
+        #expect(model.fullLog.contains("Launching com.example.NotesDemo"))
+
+        // Run again: the running copy is quit first, then installed and launched again.
+        await model.buildAndRun()
+        #expect(session.events.count == 6)
+        #expect(Array(session.events.suffix(3)) == [.terminate("com.example.NotesDemo"), .install(product), .launch("com.example.NotesDemo")])
+    }
+
+    @Test func aDeviceThatCannotInstallFailsAtTheInstallingStep() async {
+        let service = FakeBuildService(stepDelay: .milliseconds(10), linesPerStep: 1, drivesDevice: true)
+        let refusing = ScriptedSession(base: session)
+        refusing.fail(.installApp, message: "The app’s signature isn’t valid for this device.")
+        let model = BuildModel(session: refusing, service: service, store: store)
+        await model.chooseProject(project)
+        await model.buildAndRun()
+        guard case .failed(let failure) = model.phase else {
+            Issue.record("expected a failure, got \(model.phase)")
+            return
+        }
+        #expect(failure.step == .installing)
+        #expect(failure.message.contains("signature isn’t valid"))
+        #expect(model.currentStep == .installing)
+        #expect(!session.events.contains(.launch("com.example.NotesDemo")))
+    }
+
     @Test func showsTheFailureAndItsDetails() async {
         service.fail(with: FakeBuildService.sampleFailure)
         let model = makeModel()

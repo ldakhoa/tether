@@ -167,6 +167,60 @@ async fn builds_installs_and_launches() {
 }
 
 #[tokio::test]
+async fn running_it_again_quits_the_running_copy_first_and_every_step_shows() {
+    let stub = stub();
+    let h = harness(
+        &stub,
+        vec![
+            Some(ApprovalDecision::AllowOnce),
+            Some(ApprovalDecision::AllowOnce),
+        ],
+    );
+    for _ in 0..2 {
+        h.text("build_and_run", json!({"project": stub.project}))
+            .await;
+    }
+    // The copy the first run launched is in the foreground when the second run starts, and
+    // that run quits it, installs again and launches again.
+    let app = stub.folder.join("Products/Notes.app");
+    let bundle = "com.example.Notes.plist".to_owned();
+    let run = vec![
+        FakeEvent::Terminate(bundle.clone()),
+        FakeEvent::Install(app),
+        FakeEvent::Launch(bundle.clone()),
+    ];
+    assert_eq!(h.phone().events(), [run.clone(), run].concat());
+
+    // The activity list shows every step, in order, for each run.
+    let steps: Vec<String> = h
+        .feed
+        .activities
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|a| a.summary.clone())
+        .filter(|line| line.starts_with("Build and run: "))
+        .collect();
+    let one_run = [
+        "Build and run: opening the project",
+        "Build and run: building",
+        "Build and run: installing",
+        "Build and run: launching",
+    ];
+    let mut unique = steps.clone();
+    unique.dedup();
+    for step in one_run {
+        assert_eq!(
+            steps.iter().filter(|line| line.as_str() == step).count(),
+            2,
+            "{step}: {steps:?}"
+        );
+    }
+    let at = |step: &str| unique.iter().position(|line| line == step).unwrap();
+    assert!(at(one_run[1]) < at(one_run[2]) && at(one_run[2]) < at(one_run[3]));
+}
+
+#[tokio::test]
 async fn a_failed_build_reports_the_step_and_the_errors() {
     let stub = stub();
     std::fs::write(&stub.fail, b"").unwrap();
