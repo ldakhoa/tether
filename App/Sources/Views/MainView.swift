@@ -55,6 +55,9 @@ struct MainView: View {
         } message: { message in
             Text(message)
         }
+        .sheet(item: Binding(get: { model.diagnosticsExport }, set: { model.diagnosticsExport = $0 })) { export in
+            DiagnosticsSheet(export: export)
+        }
         .frame(minHeight: WindowLayout.minimumWindowHeight)
         .background {
             WindowAccessor { LayoutLaunch.mainWindowDidAppear($0) }

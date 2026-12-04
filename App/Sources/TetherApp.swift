@@ -46,6 +46,7 @@ struct TetherApp: App {
             SidebarCommands()
             DeviceCommands(model: model)
             LaunchCommands()
+            HelpCommands(model: model)
         }
 
         // "Open in New Window": one window per device, each with its own zoom and inspector.

@@ -83,6 +83,8 @@ final class AppModel {
     let demoAgent: DemoAgent?
     /// Bumped by Find (⌘F) to put the cursor in the sidebar's filter field.
     private(set) var filterFocusRequest = 0
+    /// Help ▸ Export Diagnostics…: the sheet the main window shows while this is set.
+    var diagnosticsExport: DiagnosticsExportModel?
 
     /// One mirror per booted device, shared by every window that shows it.
     private(set) var mirrors: [DeviceID: MirrorModel] = [:]
@@ -246,5 +248,15 @@ final class AppModel {
 
     func requestFilterFocus() {
         filterFocusRequest += 1
+    }
+
+    /// Shows the Export Diagnostics sheet, unless it is already showing.
+    func exportDiagnostics() {
+        guard diagnosticsExport == nil else { return }
+        let registry = environment.registry
+        let socket = environment.serverAddress
+        diagnosticsExport = DiagnosticsExportModel {
+            await DiagnosticsSetup.live(registry: registry, socketURL: socket)
+        }
     }
 }
