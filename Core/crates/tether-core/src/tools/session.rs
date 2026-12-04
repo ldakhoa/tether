@@ -57,6 +57,9 @@ pub fn describe_duration(duration: Duration) -> String {
     }
 }
 
+/// What the activity list says of a failed call whose failure text could repeat typed text.
+const HIDDEN_FAILURE: &str = "Failed. The details are hidden because they could repeat typed text.";
+
 /// A question to put to the user before a call runs.
 struct Approval {
     title: String,
@@ -131,7 +134,7 @@ impl ToolSession {
                 Err(error) => {
                     recorder.begin(parsed.call.summary(), None);
                     let failure = ToolFailure::from(error);
-                    return Err(Self::finish_failure(&mut recorder, failure));
+                    return Err(Self::finish_failure(&mut recorder, failure, false));
                 }
             }
         } else {
@@ -163,14 +166,29 @@ impl ToolSession {
                 recorder.finish(outcome, output.summary.clone());
                 Ok(output)
             }
-            Err(failure) => Err(Self::finish_failure(&mut recorder, failure)),
+            Err(failure) => Err(Self::finish_failure(
+                &mut recorder,
+                failure,
+                parsed.call.carries_typed_text(),
+            )),
         }
     }
 
-    fn finish_failure(recorder: &mut ActivityRecorder, failure: ToolFailure) -> ToolFailure {
+    /// Ends the call in the activity list. `hides_details` is for a call whose arguments are text
+    /// the person may have typed: its failure text can repeat that text (a device's own error, the
+    /// fields filled before the one that failed), and the list must not. The agent still gets the
+    /// whole failure.
+    fn finish_failure(
+        recorder: &mut ActivityRecorder,
+        failure: ToolFailure,
+        hides_details: bool,
+    ) -> ToolFailure {
         let outcome = match &failure {
             ToolFailure::Denied(_) => ActivityOutcome::Denied,
             ToolFailure::Cancelled => ActivityOutcome::Failed("Cancelled".into()),
+            ToolFailure::Invalid(_) | ToolFailure::Failed(_) if hides_details => {
+                ActivityOutcome::Failed(HIDDEN_FAILURE.into())
+            }
             ToolFailure::Invalid(message) | ToolFailure::Failed(message) => {
                 ActivityOutcome::Failed(message.clone())
             }
@@ -458,12 +476,12 @@ impl ToolSession {
                     }
                 }
                 Err(ToolFailure::Cancelled) => {
-                    Self::finish_failure(&mut recorder, ToolFailure::Cancelled);
+                    Self::finish_failure(&mut recorder, ToolFailure::Cancelled, false);
                     return Err(ToolFailure::Cancelled);
                 }
                 Err(failure) => {
                     let message = failure.to_string();
-                    Self::finish_failure(&mut recorder, failure);
+                    Self::finish_failure(&mut recorder, failure, step.call.carries_typed_text());
                     content.push(Content::Text(format!(
                         "Stopped at step {number} of {total} ({}): {message}",
                         step.tool.name()

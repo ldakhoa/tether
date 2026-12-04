@@ -182,9 +182,9 @@ final class MirrorModel {
                 case .action(let action): try await session.perform(action)
                 case .crown(let amount, let duration): try await session.rotateCrown(by: amount, duration: duration)
                 }
-                Self.logger.debug("Delivered \(String(describing: event), privacy: .public)")
+                Self.logger.debug("Delivered \(event.logDescription, privacy: .public)")
             } catch {
-                Self.logger.error("Input \(String(describing: event), privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                Self.logger.error("Input \(event.logDescription, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
                 await self?.inputFailed(event, error)
             }
         }

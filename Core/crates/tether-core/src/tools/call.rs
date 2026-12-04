@@ -889,6 +889,16 @@ impl ToolCall {
         })
     }
 
+    /// Whether the call's arguments are text the person might have typed (a password, a code):
+    /// the activity list shows no failure details for it. See `ToolSession::finish_failure`.
+    pub fn carries_typed_text(&self) -> bool {
+        match self {
+            Self::TypeText { .. } | Self::Fill { .. } => true,
+            Self::UserDefaults(call) => call.carries_secret(),
+            _ => false,
+        }
+    }
+
     /// The line shown in the activity feed while the call runs.
     pub fn summary(&self) -> String {
         let abbreviated = |text: &str| format::quoted(text, 40);
@@ -912,10 +922,12 @@ impl ToolCall {
             Self::Drag { motion, .. } => format!("Drag {}", motion.describe()),
             Self::Pinch { scale, .. } => format!("Pinch ×{}", format::number(*scale)),
             Self::Scroll { direction, .. } => format!("Scroll {}", direction.as_str()),
+            // Only how much, never what: the text may be a password, and the list is on screen.
             Self::TypeText { text, submit } => {
+                let count = text.chars().count();
                 format!(
-                    "Type {}{}",
-                    abbreviated(text),
+                    "Type {count} character{}{}",
+                    if count == 1 { "" } else { "s" },
                     if *submit { " and submit" } else { "" }
                 )
             }
@@ -925,6 +937,12 @@ impl ToolCall {
                 } else {
                     format!("Fill {} fields", fields.len())
                 }
+            }
+            // A single character with at most Shift is typing, one key at a time.
+            Self::PressKey {
+                name, modifiers, ..
+            } if name.chars().count() == 1 && modifiers.iter().all(|m| m == "shift") => {
+                "Press a character key".into()
             }
             Self::PressKey {
                 name, modifiers, ..

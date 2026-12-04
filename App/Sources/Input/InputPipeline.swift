@@ -14,6 +14,16 @@ enum InputEvent: Equatable, Sendable {
     /// Turns the Digital Crown by `amount` crown units over `duration` (see `CrownScroll`).
     case crown(Double, Duration)
 
+    /// The event for a log line: what happened, never what the person typed. Typed text and the
+    /// keys that spell it (a password through a captured keyboard) stay out of the log.
+    var logDescription: String {
+        switch self {
+        case .text(let text): "text (\(text.count) characters)"
+        case .key(_, let phase): "key (\(String(describing: phase)))"
+        default: String(describing: self)
+        }
+    }
+
     var isTouchMove: Bool {
         if case .touch(.moved, _) = self { true } else { false }
     }

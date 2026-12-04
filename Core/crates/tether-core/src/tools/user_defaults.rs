@@ -178,6 +178,13 @@ impl UserDefaultsCall {
         })
     }
 
+    /// Whether the call saves a value under a key that looks like it holds a secret. The summary
+    /// never shows a value, and the activity list shows no failure details for such a call, since
+    /// a failure can repeat the value.
+    pub fn carries_secret(&self) -> bool {
+        matches!(self, Self::Set { key, .. } if looks_secret(key))
+    }
+
     /// The line shown in the activity feed while the call runs.
     pub fn summary(&self) -> String {
         match self {
@@ -191,6 +198,35 @@ impl UserDefaultsCall {
             Self::Delete { bundle_id, key, .. } => format!("Delete {key} from {bundle_id}"),
         }
     }
+}
+
+/// Words in a key that say its value is a secret. Leaning to match too much: a key that only
+/// looks secret merely loses its failure details in the activity list.
+const SECRET_WORDS: [&str; 14] = [
+    "password",
+    "passcode",
+    "passwd",
+    "pwd",
+    "secret",
+    "token",
+    "apikey",
+    "credential",
+    "auth",
+    "cookie",
+    "private",
+    "bearer",
+    "signature",
+    "otp",
+];
+
+/// Whether a preference key looks like it holds a secret ("authToken", "api_key", "user-password").
+pub fn looks_secret(key: &str) -> bool {
+    let squeezed: String = key
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    SECRET_WORDS.iter().any(|word| squeezed.contains(word))
 }
 
 /// `value` as the kind `type` names, then checked. Models send an array or an object as text,
