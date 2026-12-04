@@ -375,6 +375,23 @@ fn type_text(p: &Parsed) -> Built {
     plan("type_text", args)
 }
 
+/// No words read the alert on screen; words answer it (accept, dismiss, a role or a label).
+fn alert(p: &Parsed) -> Built {
+    // Words after `--` count too, so a label that starts with a dash can be named.
+    let words: Vec<&str> = p
+        .positionals
+        .iter()
+        .chain(&p.rest)
+        .map(String::as_str)
+        .collect();
+    if words.is_empty() {
+        return plan("get_alert", Map::new());
+    }
+    let mut args = Map::new();
+    args.insert("action".into(), json!(words.join(" ")));
+    plan("handle_alert", args)
+}
+
 fn press(p: &Parsed) -> Built {
     if p.positionals.is_empty() {
         return Err(
@@ -896,6 +913,17 @@ pub static COMMANDS: &[Cmd] = &[
         build: type_text,
     },
     Cmd {
+        name: "alert",
+        group: Group::Touch,
+        summary: "Show the permission prompt or alert on screen, or answer it.",
+        usage: "[<accept|dismiss|role|label>]",
+        options: &[],
+        max_positionals: usize::MAX,
+        notes: "Without an action it prints the prompt: its kind, buttons and whether only the person holding the device can answer it. With one it taps that button: accept, dismiss, a button role such as allowOnce, or a button's label (several words are one label). A prompt for the person (Face ID, passcode, Apple Account, purchase) is never answered.",
+        example: "tether alert\n  tether alert accept\n  tether alert \"Don't Save\"",
+        build: alert,
+    },
+    Cmd {
         name: "press",
         group: Group::Touch,
         summary: "Press a hardware button, or hold it.",
@@ -1274,6 +1302,29 @@ mod tests {
             assert!(cmd.example.starts_with("tether "), "{}", cmd.name);
             assert!(!cmd.summary.is_empty());
         }
+    }
+
+    #[test]
+    fn alert_reads_without_words_and_answers_with_them() {
+        assert_eq!(tool_and_args("alert", &[]), ("get_alert".into(), json!({})));
+        assert_eq!(
+            tool_and_args("alert", &["accept"]),
+            ("handle_alert".into(), json!({"action": "accept"}))
+        );
+        assert_eq!(
+            tool_and_args("alert", &["Don't", "Save"]),
+            ("handle_alert".into(), json!({"action": "Don't Save"}))
+        );
+        assert_eq!(
+            tool_and_args("alert", &["allowOnce", "--device", "iPhone"]),
+            ("handle_alert".into(), json!({"action": "allowOnce"}))
+        );
+        // A label that starts with a dash needs the usual --.
+        assert_eq!(
+            tool_and_args("alert", &["--", "-1 day"]),
+            ("handle_alert".into(), json!({"action": "-1 day"}))
+        );
+        assert!(plan_for("alert", &["--wat"]).is_err());
     }
 
     #[test]

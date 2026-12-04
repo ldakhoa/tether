@@ -936,6 +936,127 @@ fn verbose_shows_the_protocol_on_stderr() {
     assert!(ran.stderr.contains("← "), "{}", ran.stderr);
 }
 
+// MARK: Alerts
+
+mod alerts {
+    use tether_core::prompts::fake::FakePromptHost;
+    use tether_core::prompts::{Prompt, PromptButton};
+
+    use super::*;
+
+    fn button(label: &str, role: &str) -> PromptButton {
+        PromptButton {
+            label: label.into(),
+            role: role.into(),
+            enabled: true,
+        }
+    }
+
+    fn location() -> Prompt {
+        Prompt {
+            kind: "permission".into(),
+            permission: Some("location".into()),
+            app: Some("Fixture".into()),
+            title: Some("Allow Fixture to use your location?".into()),
+            message: None,
+            buttons: vec![
+                button("Allow Once", "allowOnce"),
+                button("Don't Allow", "dontAllow"),
+            ],
+            needs_person: false,
+        }
+    }
+
+    fn passcode() -> Prompt {
+        Prompt {
+            kind: "passcode".into(),
+            permission: None,
+            app: None,
+            title: Some("Enter Passcode".into()),
+            message: None,
+            buttons: vec![button("Cancel", "cancel")],
+            needs_person: true,
+        }
+    }
+
+    /// A world whose iPhone shows `prompt`, and the host that holds it.
+    fn showing(prompt: Prompt) -> (World, Arc<FakePromptHost>) {
+        let host = Arc::new(FakePromptHost::default());
+        host.show("FAKE-IPHONE", prompt);
+        let for_server = host.clone();
+        let world = World::start_with(ApprovalDecision::Deny, move |tools| {
+            tools.prompts = Some(for_server);
+        });
+        (world, host)
+    }
+
+    #[test]
+    fn prints_the_prompt_on_screen() {
+        let (world, host) = showing(location());
+        let ran = world.tether(&["alert"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(ran.stdout.contains("Allow Once"), "{}", ran.stdout);
+        assert!(ran.stdout.contains("needs_person: false"), "{}", ran.stdout);
+        assert!(host.answers().is_empty());
+    }
+
+    #[test]
+    fn says_so_when_nothing_is_on_screen() {
+        let host = Arc::new(FakePromptHost::default());
+        let for_server = host.clone();
+        let world = World::start_with(ApprovalDecision::Deny, move |tools| {
+            tools.prompts = Some(for_server);
+        });
+        let ran = world.tether(&["alert"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(ran.stdout.contains("No prompt or alert"), "{}", ran.stdout);
+    }
+
+    #[test]
+    fn answers_without_asking_the_person_first() {
+        // The world refuses every approval; answering an alert is a tap and needs none.
+        let (world, host) = showing(location());
+        let ran = world.tether(&["alert", "accept"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(ran.stdout.contains("Allow Once"), "{}", ran.stdout);
+        assert_eq!(host.answers(), [("FAKE-IPHONE".into(), "accept".into())]);
+    }
+
+    #[test]
+    fn several_words_are_one_label() {
+        let (world, host) = showing(location());
+        let ran = world.tether(&["alert", "Don't", "Allow"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert_eq!(host.answers()[0].1, "Don't Allow");
+    }
+
+    #[test]
+    fn a_button_that_is_not_there_exits_1_and_lists_the_buttons() {
+        let (world, _) = showing(location());
+        let ran = world.tether(&["alert", "Maybe"]);
+        assert_eq!(ran.code, 1, "{}", ran.stderr);
+        assert!(ran.stderr.contains("Maybe"), "{}", ran.stderr);
+        assert!(ran.stderr.contains("Don't Allow"), "{}", ran.stderr);
+    }
+
+    #[test]
+    fn a_prompt_for_the_person_is_refused() {
+        let (world, host) = showing(passcode());
+        let ran = world.tether(&["alert", "accept"]);
+        assert_eq!(ran.code, 1, "{}", ran.stderr);
+        assert!(ran.stderr.contains("request_user"), "{}", ran.stderr);
+        assert!(host.answers().is_empty());
+    }
+
+    #[test]
+    fn needs_a_server_that_offers_alerts() {
+        // The default server has no prompt host.
+        let ran = allow().tether(&["alert"]);
+        assert_eq!(ran.code, 5, "{}", ran.stderr);
+        assert!(ran.stderr.contains("get_alert"), "{}", ran.stderr);
+    }
+}
+
 // MARK: The agent skill
 
 mod skill {
@@ -947,6 +1068,7 @@ mod skill {
     use tether_cli::skill as embedded;
     use tether_core::lookin::fake::FakeLookinHost;
     use tether_core::network::fake::FakeNetworkHost;
+    use tether_core::prompts::fake::FakePromptHost;
 
     use super::*;
 
@@ -981,6 +1103,7 @@ mod skill {
         let world = World::start_with(ApprovalDecision::AllowOnce, |host| {
             host.lookin = Some(Arc::new(FakeLookinHost::default()));
             host.network = Some(Arc::new(FakeNetworkHost::default()));
+            host.prompts = Some(Arc::new(FakePromptHost::default()));
         });
         // A watch makes `rotate_crown` listed, so the skill may name it.
         let mut devices = tether_core::testing::sample_devices("fake");

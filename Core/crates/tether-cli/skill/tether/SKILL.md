@@ -79,6 +79,12 @@ front (permission, notification, sign-in), the keyboard may cover a button, the 
 crashed (section 6), or the screen may still be loading. Fix the cause. Do not repeat the same
 tap and hope.
 
+A permission prompt or app alert in front of the screen is read with `get_alert` (its kind,
+buttons, and whether only the person can answer it) and answered with `handle_alert`, whose
+`action` is accept, dismiss, a button's role or a button's label. Use them instead of tapping
+the alert's buttons by coordinates, and call `get_alert` after an action that may raise a
+prompt. They work on iOS family devices, not on Android yet.
+
 ## 5. Wait for elements, never sleep
 
 Do not pause for a fixed time. `wait_for` returns as soon as an element with the given
@@ -135,6 +141,8 @@ Call `request_user` with `message` (one sentence: what they should do, such as "
 purchase with Face ID"), the `device`, and `reason` (`authentication`, `device_locked` or
 `other`). It waits until they say it is done, however long that takes. After "done", read the
 screen again (section 4) before you go on. If they decline, stop and ask how to continue.
+`handle_alert` never answers a prompt like these: when `get_alert` says only the person can
+answer it, ask with `request_user`.
 
 ## 10. Capture network traffic
 

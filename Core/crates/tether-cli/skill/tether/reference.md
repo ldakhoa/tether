@@ -41,6 +41,14 @@ Tether may offer more tools than this file lists.
 - `batch`: `steps`* (each `tool`*, `arguments`, `include_image`); up to 200 steps;
   `batch` and `request_user` cannot be steps.
 
+## Alerts (offered for iOS family devices)
+
+- `get_alert`: `device`. The permission prompt or app alert on screen: kind, permission, app,
+  title, message, buttons (label, role, enabled) and whether only the person can answer it.
+- `handle_alert`: `action`* (accept, dismiss, a button's role such as `allowOnce` or a button's
+  label), `device`. Taps that button and says what showed next. Refuses prompts that need the
+  person (Face ID, passcode, Apple Account, purchase); ask them with `request_user`.
+
 ## Apps
 
 - `list_apps`: `include_system`.
@@ -105,6 +113,7 @@ Tether may offer more tools than this file lists.
 | `tether screenshot [-o file]`, `tether elements [--interactive]` | `screenshot`, `describe_ui` |
 | `tether tap`, `tether double-tap`, `tether long-press`, `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `scroll`, `pinch` |
 | `tether type`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action` |
+| `tether alert [<action>]` | `get_alert`, `handle_alert` |
 | `tether wait-for <label> [--gone] [--within s]` | `wait_for` |
 | `tether apps`, `tether launch`, `tether terminate`, `tether install`, `tether uninstall`, `tether open-url`, `tether foreground` | `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `open_url`, `get_foreground_app` |
 | `tether crashes`, `tether crash <id>`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |
