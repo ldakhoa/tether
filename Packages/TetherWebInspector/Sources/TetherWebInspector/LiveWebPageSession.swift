@@ -11,9 +11,8 @@ import Synchronization
 /// provisional target and commits it (`Target.didCommitProvisionalTarget`); the session follows.
 final class LiveWebPageSession: WebPageSession {
     let page: WebInspectorPage
-    private let connection: RWIConnection
-    /// Names this session in the page's replies (`WIRDestinationKey`).
-    private let sender = UUID().uuidString
+    /// The session's place on the page's connection, which it may share (see `PageLink`).
+    private let member: PageLink.Member
     private let commandTimeout: Duration
     private let state = Mutex(State())
 
@@ -40,29 +39,31 @@ final class LiveWebPageSession: WebPageSession {
     /// The most console messages kept.
     static let consoleLimit = 1000
 
-    private init(page: WebInspectorPage, connection: RWIConnection, commandTimeout: Duration) {
+    private init(page: WebInspectorPage, member: PageLink.Member, commandTimeout: Duration) {
         self.page = page
-        self.connection = connection
+        self.member = member
         self.commandTimeout = commandTimeout
     }
 
     static func attach(
-        page: WebInspectorPage, connection: RWIConnection, timeout: Duration, commandTimeout: Duration
+        page: WebInspectorPage, link: PageLink, timeout: Duration, commandTimeout: Duration
     ) async throws -> LiveWebPageSession {
-        let session = LiveWebPageSession(page: page, connection: connection, commandTimeout: commandTimeout)
-        try await session.start(timeout: timeout)
+        let session = LiveWebPageSession(page: page, member: link.member(), commandTimeout: commandTimeout)
+        do {
+            try await session.start(timeout: timeout)
+        } catch {
+            await session.close()
+            throw error
+        }
         return session
     }
 
     private func start(timeout: Duration) async throws {
         let usesTargets = page.kind == .page
         state.withLock { $0.usesTargets = usesTargets }
-        connection.listen { [weak self] message in self?.handle(message) }
-        connection.onClose { [weak self] in self?.finish(with: WebInspectorError.disconnected) }
-        try connection.send(
-            .socketSetup(
-                connection: connection.identifier, application: page.applicationIdentifier,
-                page: page.pageIdentifier, sender: sender))
+        member.join(
+            receive: { [weak self] json in self?.handle(json) },
+            closed: { [weak self] error in self?.finish(with: error) })
         if usesTargets { _ = try await waitForTarget(timeout: timeout) }
         // Console messages logged before attaching are replayed once the domain is enabled.
         _ = try? await send("Console.enable", nil)
@@ -90,16 +91,9 @@ final class LiveWebPageSession: WebPageSession {
 
     // MARK: Incoming
 
-    private func handle(_ message: InboundMessage) {
-        switch message {
-        case .data(_, let destination, let json) where destination == sender:
-            guard let message = try? InspectorMessage(json: json) else { return }
-            handle(message, from: nil)
-        case .applicationDisconnected(let application) where application == page.applicationIdentifier:
-            finish(with: WebInspectorError.pageClosed)
-        default:
-            break
-        }
+    private func handle(_ json: Data) {
+        guard let message = try? InspectorMessage(json: json) else { return }
+        handle(message, from: nil)
     }
 
     private func handle(_ message: InspectorMessage, from target: String?) {
@@ -194,10 +188,7 @@ final class LiveWebPageSession: WebPageSession {
     }
 
     private func sendData(_ json: Data) throws {
-        try connection.send(
-            .socketData(
-                connection: connection.identifier, application: page.applicationIdentifier,
-                page: page.pageIdentifier, sender: sender, json: json))
+        try member.send(json)
     }
 
     func send(_ method: String, _ params: JSONValue?) async throws -> JSONValue {
@@ -270,17 +261,8 @@ final class LiveWebPageSession: WebPageSession {
     }
 
     func close() async {
-        let wasOpen = state.withLock { !$0.closed }
-        if wasOpen {
-            try? connection.send(
-                .didClose(
-                    connection: connection.identifier, application: page.applicationIdentifier,
-                    page: page.pageIdentifier, sender: sender))
-            // Let the message go out before the socket closes.
-            try? await Task.sleep(for: .milliseconds(100))
-        }
+        await member.leave()
         finish(with: WebInspectorError.disconnected)
-        connection.close()
     }
 
     // MARK: Helpers
@@ -419,9 +401,6 @@ final class LiveWebPageSession: WebPageSession {
     }
 
     func highlight(_ enabled: Bool) async throws {
-        try connection.send(
-            .indicateWebView(
-                connection: connection.identifier, application: page.applicationIdentifier,
-                page: page.pageIdentifier, enabled: enabled))
+        try member.indicate(enabled)
     }
 }

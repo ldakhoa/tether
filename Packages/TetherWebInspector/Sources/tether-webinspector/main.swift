@@ -25,6 +25,13 @@ let usage = """
       reload [--ignore-cache]       Reload the page and wait for it to load.
       navigate <url>                Navigate the page to url and wait for it to load.
       viewport                      Print the page's viewport.
+      frontend [--element <text>] [--console <text> [--trigger <expression>]] [--pick x,y [--top N]]
+                                    Load the system's Web Inspector front end off screen on the
+                                    page and check it: the document in Elements, the console
+                                    message, inspect mode on and off, or a click at screen point
+                                    x,y picking an element (a full-width web view N points down).
+      two-sessions                  Attach a second session to the page while one is attached, from
+                                    this client and from another, and report what the page answers.
 
     Options:
       --udid <udid>                 The simulator (default: the first of $TETHER_SIM_UDIDS).
@@ -45,6 +52,7 @@ struct Arguments {
 
     static let valued: Set<String> = [
         "--udid", "--page", "--record", "--timeout", "--depth", "--frame", "--top", "--seconds", "--trigger",
+        "--element", "--console", "--pick", "--front-end-eval",
     ]
 
     init(_ arguments: [String]) throws {
@@ -176,6 +184,16 @@ func run() async throws {
         page = found
     }
 
+    if command == "frontend" {
+        try await frontEndCheck(service, page: page, parsed: parsed)
+        return
+    }
+
+    if command == "two-sessions" {
+        try await twoSessions(service, page: page, device: device)
+        return
+    }
+
     let session = try await service.attach(to: page)
     print("page \(page.id) \(page.bundleIdentifier ?? "?") \"\(page.title)\" \(page.url)")
     do {
@@ -266,6 +284,54 @@ func perform(_ command: String, _ parsed: Arguments, on session: any WebPageSess
     default:
         throw UsageError(description: "unknown command \(command)\n\n\(usage)")
     }
+}
+
+/// Attaches two sessions to one page, as a second inspector would, and reports which of them the
+/// page answers before, during and after the overlap.
+func twoSessions(_ service: WebInspectorClient, page: WebInspectorPage, device: WebInspectorDevice) async throws {
+    func probe(_ label: String, _ session: any WebPageSession) async {
+        let started = ContinuousClock.now
+        do {
+            let result = try await session.evaluate("6 * 7")
+            print("\(label): answered \(result.text) in \(ContinuousClock.now - started)")
+        } catch {
+            print("\(label): \((error as? LocalizedError)?.errorDescription ?? "\(error)")")
+        }
+    }
+    func inUse() async {
+        let listing = try? await service.listing(on: device)
+        let found = listing?.pages.first { $0.id == page.id }
+        print("listing: \(found.map { $0.isInUse ? "in use" : "not in use" } ?? "page gone")")
+    }
+    let first = try await service.attach(to: page)
+    await probe("first alone", first)
+    await inUse()
+    do {
+        let second = try await service.attach(to: page)
+        print("second attached (same service: shares the first one's connection)")
+        await probe("second", second)
+        await probe("first while second attached", first)
+        await second.close()
+        print("second closed")
+    } catch {
+        print("second: \((error as? LocalizedError)?.errorDescription ?? "\(error)")")
+    }
+    // Another client is what Safari's Web Inspector, or another app, is to this one.
+    do {
+        let other = try await WebInspectorClient().attach(to: page)
+        print("another client attached")
+        await probe("another client", other)
+        await other.close()
+    } catch {
+        print("another client: \((error as? LocalizedError)?.errorDescription ?? "\(error)")")
+    }
+    await probe("first after the second", first)
+    await inUse()
+    await first.close()
+    await inUse()
+    let third = try await service.attach(to: page)
+    await probe("a new session after both", third)
+    await third.close()
 }
 
 func printConsole(_ message: WebConsoleMessage, replayed: Bool) {

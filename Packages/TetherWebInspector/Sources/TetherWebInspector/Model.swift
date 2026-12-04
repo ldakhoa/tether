@@ -450,6 +450,9 @@ public enum WebInspectorError: Error, Equatable, Sendable, LocalizedError {
     case disconnected
     /// The page went away (closed tab, app quit) while attached.
     case pageClosed
+    /// Another inspector is attached to the page, such as Safari's Web Inspector on this Mac or
+    /// another app; the page takes one at a time.
+    case pageInUse
     /// The page answered a command with an error.
     case inspector(method: String, ProtocolError)
     /// The evaluated script threw.
@@ -467,6 +470,8 @@ public enum WebInspectorError: Error, Equatable, Sendable, LocalizedError {
             "The page did not answer \(method). Its web content process may have crashed (a crash report names com.apple.WebKit.WebContent), hung, or been suspended with its app in the background."
         case .disconnected: "The connection to the web inspector service closed."
         case .pageClosed: "The page closed while attached."
+        case .pageInUse:
+            "Another inspector is attached to this page, such as Safari's Web Inspector on this Mac. A page takes one inspector at a time: close the other one, then try again."
         case .inspector(let method, let error): "\(method) failed: \(error.message) (\(error.code))."
         case .javaScript(let message): "The script threw: \(message)"
         case .malformedResponse(let detail): "Unexpected reply from the web inspector: \(detail)"

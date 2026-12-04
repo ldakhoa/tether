@@ -53,6 +53,8 @@ public final class FakeWebInspectorService: WebInspectorService {
         var failure: WebInspectorError?
         var calls: [Call] = []
         var sessions: [FakeWebPageSession] = []
+        var channels: [FakeWebPageChannel] = []
+        var channelResponder: (@Sendable (String) -> [String])?
     }
 
     let state = Mutex(State())
@@ -133,6 +135,38 @@ public final class FakeWebInspectorService: WebInspectorService {
         let session = FakeWebPageSession(page: page, service: self)
         state.withLock { $0.sessions.append(session) }
         return session
+    }
+
+    /// A `FakeWebPageChannel` on a listed page; `channels` has them. Answers nothing until a
+    /// test gives it `respond`, or `channelResponder` is set before it opens.
+    public func openChannel(to page: WebInspectorPage) async throws -> any WebPageChannel {
+        try record(Call("openChannel", page: page.id))
+        let known = state.withLock { state in
+            state.applications[page.device]?.contains { $0.pages.contains { $0.id == page.id } } ?? false
+        }
+        guard known else { throw WebInspectorError.pageNotFound(page.id) }
+        let channel = FakeWebPageChannel(page: page, respond: state.withLock { $0.channelResponder })
+        state.withLock { $0.channels.append(channel) }
+        return channel
+    }
+
+    /// Channels opened so far, closed ones included.
+    public var channels: [FakeWebPageChannel] { state.withLock { $0.channels } }
+
+    /// How channels opened from now on answer the front end.
+    public func setChannelResponder(_ respond: (@Sendable (String) -> [String])?) {
+        state.withLock { $0.channelResponder = respond }
+    }
+
+    /// Removes a page, as a closed tab or a quit app does.
+    public func removePage(_ page: WebInspectorPage) {
+        state.withLock { state in
+            state.applications[page.device] = state.applications[page.device]?.compactMap { app in
+                var app = app
+                app.pages.removeAll { $0.id == page.id }
+                return app.pages.isEmpty ? nil : app
+            }
+        }
     }
 
     func script(for page: WebInspectorPage) -> PageScript {

@@ -380,6 +380,7 @@ extension FfiWebError {
         case .disconnected: self = .Disconnected
         case .pageClosed: self = .PageClosed
         case .unsupportedDevice(let message): self = .Unsupported(message: message)
+        case .pageInUse: self = .Failed(message: error.localizedDescription)
         case .inspector, .javaScript, .malformedResponse:
             self = .Inspector(message: error.localizedDescription)
         }

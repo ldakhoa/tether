@@ -11,6 +11,15 @@ public protocol WebInspectorService: Sendable {
     /// Opens an inspector session on `page`. Close it when done: while attached, the page shows
     /// as in use to other inspectors.
     func attach(to page: WebInspectorPage) async throws -> any WebPageSession
+    /// Opens a raw channel to `page` for a full inspector front end. Sessions and channels the same
+    /// service opens on one page share its connection.
+    func openChannel(to page: WebInspectorPage) async throws -> any WebPageChannel
+}
+
+extension WebInspectorService {
+    public func openChannel(to page: WebInspectorPage) async throws -> any WebPageChannel {
+        throw WebInspectorError.unsupportedDevice("This web inspector service cannot open a channel to a page.")
+    }
 }
 
 /// An element found by a selector.

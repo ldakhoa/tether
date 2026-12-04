@@ -45,6 +45,19 @@ final class ScriptedServer: @unchecked Sendable {
         Thread.detachNewThread { [self] in acceptLoop() }
     }
 
+    /// Lists the page as held by this inspector connection (Safari's Web Inspector, another client).
+    var pageInUseBy: String?
+
+    /// The app quits: every client hears `_rpc_applicationDisconnected:`.
+    func disconnectApplication() {
+        lock.lock()
+        let all = clients
+        lock.unlock()
+        for fd in all {
+            send("_rpc_applicationDisconnected:", ["WIRApplicationIdentifierKey": .string("PID:10")], on: fd)
+        }
+    }
+
     func stop() {
         lock.lock()
         let all = clients + [listener]
@@ -70,6 +83,9 @@ final class ScriptedServer: @unchecked Sendable {
         while true {
             let fd = accept(listener, nil, nil)
             guard fd >= 0 else { return }
+            // A client that hung up must not end the test process with SIGPIPE.
+            var on: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
             lock.lock()
             clients.append(fd)
             lock.unlock()
@@ -144,10 +160,11 @@ final class ScriptedServer: @unchecked Sendable {
                 [
                     "WIRApplicationIdentifierKey": .string("PID:10"),
                     "WIRListingKey": .dictionary([
-                        "1": .dictionary([
-                            "WIRPageIdentifierKey": .integer(1), "WIRTitleKey": .string("Fixture"),
-                            "WIRURLKey": .string("file:///index.html"), "WIRTypeKey": .string("WIRTypeWebPage"),
-                        ])
+                        "1": .dictionary(
+                            [
+                                "WIRPageIdentifierKey": .integer(1), "WIRTitleKey": .string("Fixture"),
+                                "WIRURLKey": .string("file:///index.html"), "WIRTypeKey": .string("WIRTypeWebPage"),
+                            ].merging(pageInUseBy.map { ["WIRConnectionIdentifierKey": .string($0)] } ?? [:]) { a, _ in a })
                     ]),
                 ], on: fd)
         case "_rpc_forwardSocketSetup:":

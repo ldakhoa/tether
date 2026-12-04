@@ -19,6 +19,17 @@ public enum WebScreenMapping {
             width: element.rect.width * scale, height: element.rect.height * scale)
     }
 
+    /// Where a point on the screen is in the page: CSS pixels in the layout viewport, as
+    /// `document.elementFromPoint` takes them (the inverse of `screenRect`). Nil when the point is
+    /// outside `contentFrame`.
+    public static func viewportPoint(of screenPoint: CGPoint, viewport: WebViewport, contentFrame: CGRect) -> CGPoint? {
+        guard contentFrame.width > 0, contentFrame.contains(screenPoint) else { return nil }
+        let scale = viewport.visualWidth > 0 ? contentFrame.width / viewport.visualWidth : 1
+        return CGPoint(
+            x: viewport.visualOffsetX + (screenPoint.x - contentFrame.minX) / scale,
+            y: viewport.visualOffsetY + (screenPoint.y - contentFrame.minY) / scale)
+    }
+
     /// The point to tap the element at: the centre of its part inside both the visual viewport and
     /// `contentFrame`. Nil when none of it is on screen (scroll it into view first).
     public static func tapPoint(of element: WebElementRect, contentFrame: CGRect) -> CGPoint? {

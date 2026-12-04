@@ -99,6 +99,22 @@ import Testing
         #expect(WebScreenMapping.tapPoint(of: element, contentFrame: frame) == CGPoint(x: 100, y: 292))
     }
 
+    @Test func viewportPointInvertsTheMapping() {
+        let frame = CGRect(x: 0, y: 122, width: 402, height: 700)
+        #expect(WebScreenMapping.viewportPoint(of: CGPoint(x: 100, y: 352), viewport: viewport, contentFrame: frame) == CGPoint(x: 100, y: 230))
+        // Outside the web view: nothing to pick.
+        #expect(WebScreenMapping.viewportPoint(of: CGPoint(x: 100, y: 50), viewport: viewport, contentFrame: frame) == nil)
+        // Zoomed 2x and panned: a screen point maps back through the visual viewport.
+        var zoomed = viewport
+        zoomed.visualWidth = 201
+        zoomed.visualHeight = 350
+        zoomed.visualOffsetX = 20
+        zoomed.visualOffsetY = 180
+        zoomed.visualScale = 2
+        let full = CGRect(x: 0, y: 0, width: 402, height: 700)
+        #expect(WebScreenMapping.viewportPoint(of: CGPoint(x: 40, y: 40), viewport: zoomed, contentFrame: full) == CGPoint(x: 40, y: 200))
+    }
+
     @Test func documentRectAddsScroll() {
         var scrolled = viewport
         scrolled.scrollY = 500
