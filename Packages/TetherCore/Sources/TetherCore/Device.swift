@@ -65,6 +65,10 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     /// True for a simulator an agent made for its own session (`create_simulator` with
     /// `temporary`), which Tether deletes when that agent disconnects or Tether quits.
     public var isTemporary: Bool
+    /// The manufacturer's serial number of a real iPhone or iPad, when the backend reports it.
+    /// Shown in the Info tab only. It is deliberately not part of what agents or paired devices
+    /// receive: those bridges copy fields one by one and leave it out.
+    public var serialNumber: String?
 
     public init(
         id: DeviceID,
@@ -79,7 +83,8 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         unavailabilityReason: String? = nil,
         connection: DeviceConnection? = nil,
         isSlim: Bool = false,
-        isTemporary: Bool = false
+        isTemporary: Bool = false,
+        serialNumber: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -94,6 +99,7 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         self.connection = connection
         self.isSlim = isSlim
         self.isTemporary = isTemporary
+        self.serialNumber = serialNumber
     }
 
     public var isBooted: Bool { state == .booted }

@@ -151,6 +151,14 @@ struct DeviceInfoPane: View {
                             .textSelection(.enabled)
                             .truncationMode(.middle)
                     }
+                    if let serialNumber = device.serialNumber {
+                        InspectorRow(label: "Serial Number") {
+                            Text(serialNumber)
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                                .truncationMode(.middle)
+                        }
+                    }
                 }
                 if model.offersControlSetup(for: device) {
                     InspectorSectionLabel(title: "Control")

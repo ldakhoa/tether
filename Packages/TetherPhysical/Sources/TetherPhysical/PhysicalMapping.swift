@@ -46,7 +46,9 @@ public enum PhysicalMapping {
             state: reason == nil ? .booted : .unavailable,
             backendID: backendID,
             unavailabilityReason: reason,
-            connection: isSimulator ? nil : connectionKind(transport)
+            connection: isSimulator ? nil : connectionKind(transport),
+            // Only a real device has one; devicectl's simulated devices report none that means anything.
+            serialNumber: isSimulator ? nil : hardware?.serialNumber.flatMap { $0.isEmpty ? nil : $0 }
         )
         return DeviceRecord(
             descriptor: descriptor,

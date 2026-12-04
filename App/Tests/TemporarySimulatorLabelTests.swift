@@ -113,6 +113,22 @@ struct TemporarySimulatorLabelTests {
         }
     }
 
+    /// A real iPhone with a serial number gets the "Serial Number" row beside the UDID; a device
+    /// without one gets none. The demo's physical phone carries an obviously fake serial.
+    @Test func theInfoTabShowsTheSerialNumberOfARealDevice() throws {
+        let demoPhone = try #require(FakeBackend.sampleDevices().first { $0.kind == .physical })
+        #expect(demoPhone.serialNumber == "FAKESERIAL0")
+        #expect(FakeBackend.sampleDevices().filter { $0.kind != .physical }.allSatisfy { $0.serialNumber == nil })
+
+        let model = model()
+        for (name, device) in [("serial", demoPhone), ("no-serial", Self.simulator("iPhone 17 Pro"))] {
+            let pane = DeviceInfoPane(device: device).environment(model)
+            for scheme in [ColorScheme.light, .dark] {
+                try render(pane, scheme: scheme, size: CGSize(width: 340, height: 460), name: "info-\(name)-\(scheme.name)")
+            }
+        }
+    }
+
     /// Renders a hosting view's layer, in a window that is never ordered in.
     private func render(_ view: some View, scheme: ColorScheme, size: CGSize, name: String) throws {
         let themes = ThemeStore(storage: InMemoryThemeStorage())

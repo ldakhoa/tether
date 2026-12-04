@@ -148,6 +148,7 @@ struct DCHardware: Decodable, Hashable, Sendable {
     var reality: String?
     var udid: String?
     var hardwareModel: String?
+    var serialNumber: String?
 }
 
 struct DCSoftware: Decodable, Hashable, Sendable {

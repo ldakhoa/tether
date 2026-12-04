@@ -56,7 +56,7 @@ public final class FakeBackend: DeviceBackend {
             DeviceDescriptor(
                 id: "FAKE-PHONE", name: "Fake Phone", kind: .physical, platform: .iOS, osVersion: "27.1",
                 modelName: "iPhone 18 Pro", modelIdentifier: "iPhone19,2", state: .unavailable, backendID: backendID,
-                unavailabilityReason: "Locked"
+                unavailabilityReason: "Locked", serialNumber: "FAKESERIAL0"
             ),
         ]
     }

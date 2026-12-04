@@ -33,6 +33,14 @@ struct DeviceMappingTests {
         #expect(record.udid == "00000000-000000000000A001")
         #expect(record.isSimulator == false)
         #expect(record.transportType == "localNetwork")
+        #expect(descriptor.serialNumber == "SERIAL0000")
+    }
+
+    @Test func serialNumberIsKeptForRealDevicesOnly() throws {
+        let iPad = try #require(PhysicalMapping.record(for: device(Fixture.iPadID)))
+        #expect(iPad.descriptor.serialNumber == "SERIAL0000")
+        let simulator = try #require(PhysicalMapping.record(for: device(Fixture.simulatorID), includeSimulators: true))
+        #expect(simulator.descriptor.serialNumber == nil)
     }
 
     @Test func unreachableWatchSaysWhatToDo() throws {
