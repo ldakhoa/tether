@@ -21,6 +21,9 @@ final class ServerModel {
     private let defaults: UserDefaults
     @ObservationIgnored private var statusTask: Task<Void, Never>?
     @ObservationIgnored private var lastTransition: Task<Void, Never>?
+    /// Follows the switch when something else changes it: `tether mcp on|off` writes the
+    /// preference, which is how it works while the server is off.
+    @ObservationIgnored private var switchObserver: DefaultsKeyObserver?
 
     init(server: any AgentServer, address: URL? = nil, defaults: UserDefaults = .standard) {
         self.server = server
@@ -43,6 +46,17 @@ final class ServerModel {
             }
         }
         if isEnabled { transition(to: true) }
+        switchObserver = DefaultsKeyObserver(defaults: defaults, key: Self.enabledKey) { [weak self] in
+            self?.switchChangedOutside()
+        }
+    }
+
+    /// The preference changed without `setEnabled`: follow it.
+    private func switchChangedOutside() {
+        let enabled = defaults.bool(forKey: Self.enabledKey)
+        guard enabled != isEnabled else { return }
+        isEnabled = enabled
+        transition(to: enabled)
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -106,5 +120,34 @@ final class ServerModel {
                 self?.startError = nil
             }
         }
+    }
+}
+
+/// Calls back on the main actor when one key of a defaults store changes, in this process or
+/// another one.
+final class DefaultsKeyObserver: NSObject, @unchecked Sendable {
+    private let defaults: UserDefaults
+    private let key: String
+    private let changed: @MainActor () -> Void
+
+    init(defaults: UserDefaults, key: String, changed: @escaping @MainActor () -> Void) {
+        self.defaults = defaults
+        self.key = key
+        self.changed = changed
+        super.init()
+        defaults.addObserver(self, forKeyPath: key, options: [], context: nil)
+    }
+
+    deinit {
+        defaults.removeObserver(self, forKeyPath: key, context: nil)
+    }
+
+    override func observeValue(
+        forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?,
+        context: UnsafeMutableRawPointer?
+    ) {
+        guard keyPath == key else { return }
+        let changed = changed
+        Task { @MainActor in changed() }
     }
 }

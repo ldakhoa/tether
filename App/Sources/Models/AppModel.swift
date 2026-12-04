@@ -108,6 +108,8 @@ final class AppModel {
     @ObservationIgnored private var recordings: [DeviceID: Recording] = [:]
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var approvalPanel: ApprovalPanelController?
+    /// Quits the app when `tether app quit` asks. Not in the test host.
+    @ObservationIgnored private var quitListener: QuitRequestListener?
 
     init(environment: AppEnvironment) {
         self.environment = environment
@@ -202,6 +204,7 @@ final class AppModel {
         approvals.onCurrentChange = { [weak panel] request in panel?.present(request) }
         server.start()
         remote.start()
+        if !LaunchOptions.current.isTestHost { quitListener = QuitRequestListener() }
     }
 
     // MARK: Mirrors
