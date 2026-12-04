@@ -64,7 +64,8 @@ final class ApprovalAdapter: FfiApprovalHost {
         let decision = await provider.decide(
             ApprovalRequest(
                 id: UUID(coreID: request.id), client: AgentClient(request.client), tool: request.tool,
-                title: request.title, detail: request.detail, deviceID: request.deviceId.map { DeviceID($0) }
+                title: request.title, detail: request.detail, deviceID: request.deviceId.map { DeviceID($0) },
+                erasesData: request.erasesData
             )
         )
         return switch decision {
@@ -72,6 +73,8 @@ final class ApprovalAdapter: FfiApprovalHost {
         case .allowForSession: .allowForSession
         case .allowAlways: .allowAlways
         case .deny: .deny
+        case .allowedEarlier: .allowedEarlier
+        case .allowedWithoutAsking: .allowedWithoutAsking
         }
     }
 }

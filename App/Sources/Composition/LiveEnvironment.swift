@@ -15,7 +15,8 @@ import TetherWebInspector
 /// Builds the environment the shipping app runs against.
 @MainActor
 func makeLiveEnvironment() -> AppEnvironment {
-    let approvals = ApprovalCenter()
+    // What the person chose ahead of time (Settings ▸ Agents ▸ Safety) is kept in the preferences.
+    let approvals = ApprovalCenter(policy: ApprovalPolicy(store: .standard))
     let handoffs = HandoffCenter()
     // Real iPhones and iPads get the test runner only after the person sets up control.
     let consent = DriverConsentStore()
@@ -78,6 +79,7 @@ func makeLiveEnvironment() -> AppEnvironment {
         approvals: approvals,
         handoffs: handoffs,
         handoffNotifications: SystemHandoffNotificationCenter(),
+        attention: SystemUserAttention(),
         recording: recording,
         buildService: XcodeBuildService(),
         buildSettings: UserDefaultsBuildSettingsStore(),

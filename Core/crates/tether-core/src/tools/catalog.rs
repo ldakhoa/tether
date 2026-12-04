@@ -366,6 +366,22 @@ impl Tool {
         )
     }
 
+    /// Whether the tool erases data that cannot be got back. The one place that says so: such a
+    /// tool is asked about every time, so a choice to allow it for the session or always is not
+    /// kept (`ToolSession`), and the app neither offers "always" for it nor answers it ahead of
+    /// time (`ApprovalRequest::erases_data`).
+    ///
+    /// A new tool that needs approval is decided here by one question: can its effect be undone
+    /// without the person's own backup? `install_app` replaces an app and keeps its data, and
+    /// `download_app_data`, `build_and_run`, `open_url`, `set_camera_feed`, `network_start`,
+    /// `lookin_modify_view` and `evaluate_webview_js` change a running thing, not stored data.
+    pub fn erases_data(self) -> bool {
+        matches!(
+            self,
+            Self::UninstallApp | Self::ResetKeychain | Self::DeleteSimulator
+        )
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::ListDevices => "List devices",

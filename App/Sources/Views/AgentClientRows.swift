@@ -84,6 +84,38 @@ struct AgentClientRow: View {
     }
 }
 
+/// "Disconnect All Agents": closes every agent's connection at once, in Settings ▸ Agents ▸
+/// Connect an Agent. The server keeps listening, so an agent can connect again.
+struct DisconnectAgentsRow: View {
+    let model: AgentClientsModel
+    let server: ServerModel
+
+    var body: some View {
+        let count = server.connectedAgentCount
+        LabeledContent {
+            Button("Disconnect All") {
+                Task { await model.disconnectAll() }
+            }
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(count == 0)
+        } label: {
+            Text(SettingsItem.disconnectAgents.title)
+            Text(Self.status(count: count, isRunning: server.isRunning))
+        }
+        .padding(.vertical, 2)
+    }
+
+    static func status(count: Int, isRunning: Bool) -> String {
+        guard isRunning else { return "The server is off." }
+        return switch count {
+        case 0: "No agents are connected now."
+        case 1: "1 agent is connected now."
+        default: "\(count) agents are connected now."
+        }
+    }
+}
+
 /// The "Other clients" row: the generic `mcpServers` JSON, copied.
 struct OtherAgentClientsRow: View {
     let model: AgentClientsModel

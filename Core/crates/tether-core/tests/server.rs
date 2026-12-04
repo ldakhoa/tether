@@ -383,3 +383,76 @@ async fn a_path_that_is_too_long_fails_to_start() {
         Some(ServerStatus::Failed(_))
     ));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disconnect_all_ends_calls_in_flight_and_the_server_keeps_accepting() {
+    let s = setup(vec![None, None]);
+    s.server.start().await.unwrap();
+    let (mut first, _) = Client::handshake(&s.path).await;
+    let (mut second, _) = Client::handshake(&s.path).await;
+    eventually(|| s.server.status() == ServerStatus::Running { client_count: 2 }).await;
+    // Each agent waits for the person to answer a question.
+    for client in [&mut first, &mut second] {
+        client
+            .send_request(
+                "tools/call",
+                json!({"name": "open_url", "arguments": {"url": "https://example.com"}}),
+            )
+            .await;
+    }
+    eventually(|| s.approvals.asked.lock().unwrap().len() == 2).await;
+
+    let started = std::time::Instant::now();
+    s.server.disconnect_all().await;
+
+    // The questions are withdrawn, the calls end as cancelled, and both connections close.
+    eventually(|| s.approvals.withdrawn.load(Ordering::SeqCst) == 2).await;
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "took {:?}",
+        started.elapsed()
+    );
+    eventually(|| {
+        let feed = s.feed.finished();
+        feed.len() == 2
+            && feed
+                .iter()
+                .all(|a| a.outcome == ActivityOutcome::Failed("Cancelled".into()))
+    })
+    .await;
+    // (A connection may say "Cancelled." for its call before it closes.)
+    for client in [&mut first, &mut second] {
+        loop {
+            let line = tokio::time::timeout(Duration::from_secs(3), client.lines.next_line())
+                .await
+                .expect("the connection closes");
+            if matches!(line, Ok(None) | Err(_)) {
+                break;
+            }
+        }
+    }
+    eventually(|| s.server.status() == ServerStatus::Running { client_count: 0 }).await;
+
+    // Still listening: an agent connects again and works.
+    assert!(s.path.exists());
+    let (mut again, _) = Client::handshake(&s.path).await;
+    let listed = again.call("list_devices", json!({})).await;
+    assert!(text_of(&listed).starts_with("id | name"));
+    eventually(|| s.server.status() == ServerStatus::Running { client_count: 1 }).await;
+    // Disconnecting again closes that one too, and does nothing when nobody is connected.
+    s.server.disconnect_all().await;
+    eventually(|| s.server.status() == ServerStatus::Running { client_count: 0 }).await;
+    s.server.disconnect_all().await;
+    s.server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disconnect_all_without_a_running_server_does_nothing() {
+    let s = setup(vec![]);
+    s.server.disconnect_all().await;
+    assert_eq!(s.server.status(), ServerStatus::Stopped);
+    s.server.start().await.unwrap();
+    s.server.disconnect_all().await;
+    assert_eq!(s.server.status(), ServerStatus::Running { client_count: 0 });
+    s.server.stop().await;
+}

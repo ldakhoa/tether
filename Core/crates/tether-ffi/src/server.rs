@@ -149,6 +149,13 @@ impl FfiAgentServer {
         on_runtime(async move { server.stop().await }).await;
     }
 
+    /// Closes every agent connection, cancelling their calls and withdrawing their questions to
+    /// the person, and keeps listening: the agents can connect again.
+    pub async fn disconnect_all(&self) {
+        let server = self.server.clone();
+        on_runtime(async move { server.disconnect_all().await }).await;
+    }
+
     pub fn status(&self) -> FfiServerStatus {
         self.server.status().into()
     }

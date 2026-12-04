@@ -37,6 +37,15 @@ enum Preferences {
     /// can answer and tell them (Settings ▸ Agents). Not registered: `DevicePromptMonitor` reads it
     /// only in the live app, so a missing value means on.
     static let alertWhenDeviceNeedsPerson = "AlertWhenDeviceNeedsPerson"
+    /// Bool, default true: ask before an agent does something risky (Settings ▸ Agents ▸ Safety).
+    /// Off answers every approval "Allow Once" at once, except the actions that erase data.
+    static let askBeforeRiskyActions = "AskBeforeRiskyActions"
+    /// Data, JSON `[AlwaysAllowed]`: the agent and action pairs the person chose "Always" for.
+    /// Kept only in the live app; missing means none.
+    static let alwaysAllowedActions = "AlwaysAllowedActions"
+    /// Bool, default true: play a short sound when a request needs the person and Tether is not
+    /// the active app (Settings ▸ Agents ▸ Needs You).
+    static let playSoundForRequests = "PlaySoundForRequests"
 
     /// Dictionary `[hardware UDID: Tether device ID]`: the real iPhones and iPads the person set
     /// up for control (Set Up Control…). Tether installs its test runner only on these. Not
@@ -61,6 +70,8 @@ enum Preferences {
             lookinToolsEnabled: true,
             keyboardCapturePolicy: KeyboardCapturePolicy.default.rawValue,
             stopSimulatorsOnQuit: false,
+            askBeforeRiskyActions: true,
+            playSoundForRequests: true,
             recordingFormat: MovieFormat.mp4.rawValue,
         ])
     }
@@ -86,6 +97,11 @@ enum Preferences {
 
     static func keyboardCapturePolicy(in defaults: UserDefaults = .standard) -> KeyboardCapturePolicy {
         defaults.string(forKey: keyboardCapturePolicy).flatMap(KeyboardCapturePolicy.init(rawValue:)) ?? .default
+    }
+
+    /// Whether a request needing the person plays a sound; true unless they turned it off.
+    static func playsSoundForRequests(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: playSoundForRequests) as? Bool ?? true
     }
 
     static func stopsSimulatorsOnQuit(in defaults: UserDefaults = .standard) -> Bool {

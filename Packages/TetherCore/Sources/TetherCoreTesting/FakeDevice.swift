@@ -696,12 +696,18 @@ public final class FakeAgentServer: AgentServer {
     private let statusBroadcaster = Broadcaster<AgentServerStatus>(delivery: .latestOnly, replaysLatest: true, initial: .stopped)
     private let activityBroadcaster = Broadcaster<AgentActivity>(delivery: .everyValue, replaysLatest: false)
 
+    private let disconnects = Mutex(0)
+
     public init() {}
+
+    /// How many times `disconnectAll()` was called.
+    public var disconnectAllCount: Int { disconnects.withLock { $0 } }
 
     public var status: AgentServerStatus { statusBroadcaster.latest ?? .stopped }
 
     public func start() async throws { statusBroadcaster.send(.running(clientCount: 0)) }
     public func stop() async { statusBroadcaster.send(.stopped) }
+    public func disconnectAll() async { disconnects.withLock { $0 += 1 } }
     public func statusUpdates() -> AsyncStream<AgentServerStatus> { statusBroadcaster.stream() }
     public func activity() -> AsyncStream<AgentActivity> { activityBroadcaster.stream() }
 

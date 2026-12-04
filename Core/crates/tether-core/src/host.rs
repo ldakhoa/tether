@@ -60,6 +60,9 @@ pub struct ApprovalRequest {
     pub title: String,
     pub detail: Option<String>,
     pub device_id: Option<String>,
+    /// The call erases data ([`crate::tools::Tool::erases_data`]). Such an action is asked about
+    /// every time: a provider must not remember or answer it ahead of time.
+    pub erases_data: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,6 +73,12 @@ pub enum ApprovalDecision {
     /// The provider remembers it; to the server it means the same as `AllowForSession`.
     AllowAlways,
     Deny,
+    /// The provider answered without asking, because the person allowed this agent and action
+    /// earlier. Runs the call once; the activity list says why it ran.
+    AllowedEarlier,
+    /// The provider answered without asking, because the person turned off the questions for
+    /// risky actions. Runs the call once; the activity list says why it ran.
+    AllowedWithoutAsking,
 }
 
 /// Asks the user. Dropping the future withdraws the question (the server does that when the

@@ -623,6 +623,7 @@ pub struct FfiApprovalRequest {
     pub title: String,
     pub detail: Option<String>,
     pub device_id: Option<String>,
+    pub erases_data: bool,
 }
 
 impl From<ApprovalRequest> for FfiApprovalRequest {
@@ -634,6 +635,7 @@ impl From<ApprovalRequest> for FfiApprovalRequest {
             title: r.title,
             detail: r.detail,
             device_id: r.device_id,
+            erases_data: r.erases_data,
         }
     }
 }
@@ -644,6 +646,8 @@ pub enum FfiApprovalDecision {
     AllowForSession,
     AllowAlways,
     Deny,
+    AllowedEarlier,
+    AllowedWithoutAsking,
 }
 
 /// Asks the user to approve a call. Cancelling the task withdraws the question.
@@ -663,6 +667,8 @@ impl ApprovalProvider for ApprovalAdapter {
             FfiApprovalDecision::AllowForSession => ApprovalDecision::AllowForSession,
             FfiApprovalDecision::AllowAlways => ApprovalDecision::AllowAlways,
             FfiApprovalDecision::Deny => ApprovalDecision::Deny,
+            FfiApprovalDecision::AllowedEarlier => ApprovalDecision::AllowedEarlier,
+            FfiApprovalDecision::AllowedWithoutAsking => ApprovalDecision::AllowedWithoutAsking,
         }
     }
 }

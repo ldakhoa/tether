@@ -48,19 +48,24 @@ final class AgentClientsModel {
     private var activity: [AgentSetup.Client: State] = [:]
 
     private let service: any AgentConnectionService
+    /// The agent server, for Disconnect All Agents. Nil closes nothing (previews).
+    private let server: (any AgentServer)?
     private let store: UserDefaults?
     @ObservationIgnored private var refreshing: Task<Void, Never>?
 
     /// - Parameters:
     ///   - store: where connections are remembered; nil (the demo, the tests) keeps them in memory.
     ///   - connections: the connections to start with when the store holds none.
+    ///   - server: the agent server that Disconnect All Agents closes the connections of.
     init(
         service: any AgentConnectionService,
         executableURL: URL,
         store: UserDefaults?,
-        connections: [AgentSetup.Client: Connection] = [:]
+        connections: [AgentSetup.Client: Connection] = [:],
+        server: (any AgentServer)? = nil
     ) {
         self.service = service
+        self.server = server
         self.executableURL = executableURL
         self.store = store
         self.connections = store.flatMap(Self.load(from:)) ?? connections
@@ -120,6 +125,12 @@ final class AgentClientsModel {
         case .failed(let reason):
             activity[client] = .failed(reason)
         }
+    }
+
+    /// Closes every agent's connection to the server, ending their calls and withdrawing their
+    /// questions. The server keeps listening, and the agents can connect again.
+    func disconnectAll() async {
+        await server?.disconnectAll()
     }
 
     private func remember(_ client: AgentSetup.Client, _ connection: Connection) {

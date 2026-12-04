@@ -62,6 +62,22 @@ extension SettingsItem {
         "Alert Me When a Device Needs Me",
         "While an agent works on a device, Tether lets you know when it shows a Face ID, passcode, Apple Account or purchase prompt."
     )
+    static let playSoundForRequests = SettingsItem(
+        "Play a Sound",
+        "A short sound when an agent needs you and Tether is in the background. The Dock icon bounces once either way."
+    )
+    static let askBeforeRiskyActions = SettingsItem(
+        "Ask Before Risky Actions",
+        "Agents ask you before they install apps, open links, build projects and the like. Actions that erase data always ask."
+    )
+    static let alwaysAllowedActions = SettingsItem(
+        "Always Allowed",
+        "The agents and actions you chose Always for. Remove one to be asked again, or reset them all."
+    )
+    static let disconnectAgents = SettingsItem(
+        "Disconnect All Agents",
+        "Closes every agent’s connection now and cancels what they are doing. The server keeps running, and agents can connect again."
+    )
     static let serverStatus = SettingsItem("Status", "Whether the server is running, its socket and the helper agents launch.")
     static let connectAgent = SettingsItem(
         "Connect an Agent",
@@ -125,7 +141,11 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .appearance: [.appearance, .theme]
         case .simulators: [.slimSimulators, .stopSimulatorsOnQuit]
         case .capture: [.screenshotFolder, .copyScreenshots, .screenshotFrame, .recordingFormat, .recordingFolder, .recordingFrame]
-        case .agents: [.mcpServer, .lookinTools, .serverStatus, .alertWhenDeviceNeedsMe, .connectAgent, .commandLineTool, .agentSkill]
+        case .agents:
+            [
+                .mcpServer, .lookinTools, .serverStatus, .askBeforeRiskyActions, .alwaysAllowedActions,
+                .alertWhenDeviceNeedsMe, .playSoundForRequests, .connectAgent, .disconnectAgents, .commandLineTool, .agentSkill,
+            ]
         case .remote: [.remoteControl, .pairDevice, .pairedDevices]
         }
     }

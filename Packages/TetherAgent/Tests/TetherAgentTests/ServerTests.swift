@@ -162,4 +162,43 @@ struct ServerTests {
         server = nil
         #expect(await eventually { !FileManager.default.fileExists(atPath: socket.path(percentEncoded: false)) })
     }
+
+    @Test func disconnectAllClosesEveryAgentAndTheServerKeepsListening() async throws {
+        // Both agents wait for the person: one on an approval, one on a request for their turn.
+        let fixture = Fixture(approvals: [.wait], handoff: [.wait])
+        let first = try await fixture.started()
+        let second = try await fixture.connect(name: "second-agent")
+        #expect(await eventually { fixture.server.status == .running(clientCount: 2) })
+
+        async let approval = first.call("open_url", ["url": "https://example.com"])
+        async let handoff = second.call("request_user", ["message": "Sign in with your Apple Account"])
+        #expect(await eventually { fixture.approvals.requests.count == 1 && fixture.handoff.requests.count == 1 })
+
+        await fixture.server.disconnectAll()
+
+        // The calls end, the questions are withdrawn, and both connections are closed.
+        #expect(await eventually(.seconds(2)) { fixture.approvals.withdrawnCount == 1 })
+        #expect(await eventually(.seconds(2)) { fixture.handoff.withdrawnCount == 1 })
+        #expect(await eventually { first.isClosed && second.isClosed })
+        _ = try? await approval
+        _ = try? await handoff
+        #expect(await eventually { fixture.server.status == .running(clientCount: 0) })
+
+        // Still listening: an agent connects again and works.
+        #expect(FileManager.default.fileExists(atPath: fixture.socketURL.path(percentEncoded: false)))
+        let again = try await fixture.connect(name: "returning-agent")
+        #expect(try await again.call("list_devices").text.contains("Fake iPhone"))
+        again.close()
+        await fixture.server.stop()
+    }
+
+    @Test func disconnectAllWithNothingRunningDoesNothing() async throws {
+        let fixture = Fixture()
+        await fixture.server.disconnectAll()
+        #expect(fixture.server.status == .stopped)
+        try await fixture.server.start()
+        await fixture.server.disconnectAll()
+        #expect(fixture.server.status == .running(clientCount: 0))
+        await fixture.server.stop()
+    }
 }

@@ -23,6 +23,9 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 
 struct Running {
     shutdown: CancellationToken,
+    /// The token the connections accepted now are children of. Cancelling it closes them all and
+    /// leaves the listener alone; the next connections get a fresh one.
+    connections: Arc<Mutex<CancellationToken>>,
     accept: tokio::task::JoinHandle<()>,
 }
 
@@ -96,21 +99,48 @@ impl AgentServer {
         );
 
         let shutdown = CancellationToken::new();
+        let connections = Arc::new(Mutex::new(shutdown.child_token()));
         let accept = tokio::spawn(accept_loop(
             listener,
             self.host.clone(),
             self.version.clone(),
             self.status.clone(),
             shutdown.clone(),
+            connections.clone(),
         ));
-        *running = Some(Running { shutdown, accept });
+        *running = Some(Running {
+            shutdown,
+            connections,
+            accept,
+        });
         Ok(())
+    }
+
+    /// Closes every agent connection now and keeps listening, so the agents can connect again.
+    /// Calls in flight end, and so do the questions they put to the person (approvals and
+    /// requests for the person's turn). Does nothing when the server is not running.
+    pub async fn disconnect_all(&self) {
+        let running = self.running.lock().await;
+        let Some(running) = running.as_ref() else {
+            return;
+        };
+        let mut token = running
+            .connections
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        // Under the lock, so the accept loop hands a connection either the old token (closed
+        // now) or the new one, never one that is already cancelled.
+        token.cancel();
+        *token = running.shutdown.child_token();
     }
 
     /// Closes every connection (cancelling their calls) and removes the socket file.
     pub async fn stop(&self) {
         let mut running = self.running.lock().await;
-        let Some(Running { shutdown, accept }) = running.take() else {
+        let Some(Running {
+            shutdown, accept, ..
+        }) = running.take()
+        else {
             return;
         };
         shutdown.cancel();
@@ -134,6 +164,7 @@ async fn accept_loop(
     version: String,
     status: Arc<Mutex<ServerStatus>>,
     shutdown: CancellationToken,
+    parent: Arc<Mutex<CancellationToken>>,
 ) {
     let mut connections = JoinSet::new();
     let publish = |count: usize| {
@@ -151,7 +182,8 @@ async fn accept_loop(
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
                     socket::disable_sigpipe(&stream);
-                    connections.spawn(connection::serve(host.clone(), stream, version.clone(), shutdown.clone()));
+                    let token = parent.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                    connections.spawn(connection::serve(host.clone(), stream, version.clone(), token));
                     publish(connections.len());
                 }
                 // Out of file descriptors and the like: back off rather than spin.

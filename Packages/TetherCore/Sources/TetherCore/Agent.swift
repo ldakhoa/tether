@@ -7,6 +7,14 @@ public struct AgentClient: Identifiable, Hashable, Sendable, Codable {
     public var name: String
     public var version: String?
 
+    /// The name an agent has until it says who it is (the core's default).
+    public static let unknownName = "Unknown agent"
+
+    /// Whether the agent said who it is, so its name can stand for it.
+    public var isIdentified: Bool {
+        !name.isEmpty && name != Self.unknownName
+    }
+
     public init(id: UUID = UUID(), name: String, version: String? = nil) {
         self.id = id
         self.name = name
@@ -66,6 +74,11 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable, Codable {
     public var title: String
     public var detail: String?
     public var deviceID: DeviceID?
+    /// The action erases data that cannot be got back (uninstalling an app, resetting the
+    /// keychain, deleting a simulator). The core decides this (`Tool::erases_data`). Such a
+    /// request is asked every time: never offer "always", never remember it, never answer it
+    /// ahead of time.
+    public var erasesData: Bool
 
     public init(
         id: UUID = UUID(),
@@ -73,7 +86,8 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable, Codable {
         tool: String,
         title: String,
         detail: String? = nil,
-        deviceID: DeviceID? = nil
+        deviceID: DeviceID? = nil,
+        erasesData: Bool = false
     ) {
         self.id = id
         self.client = client
@@ -81,6 +95,7 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable, Codable {
         self.title = title
         self.detail = detail
         self.deviceID = deviceID
+        self.erasesData = erasesData
     }
 }
 
@@ -92,6 +107,12 @@ public enum ApprovalDecision: String, Sendable, Codable {
     /// the server it means the same as `allowForSession`.
     case allowAlways
     case deny
+    /// The provider answered without asking: the person allowed this agent and action earlier.
+    /// The call runs once, and the activity list says why.
+    case allowedEarlier
+    /// The provider answered without asking: the person turned off the questions for risky
+    /// actions. The call runs once, and the activity list says why.
+    case allowedWithoutAsking
 }
 
 /// Asks the user. The app implements this with a dialog; headless hosts supply a fixed policy.
@@ -123,6 +144,11 @@ public protocol AgentServer: AnyObject, Sendable {
 
     func start() async throws
     func stop() async
+
+    /// Closes every agent connection at once and keeps listening, so the agents can connect
+    /// again. Their calls in flight end, and their pending approvals and requests for the
+    /// person's turn are withdrawn. Does nothing when the server is not running.
+    func disconnectAll() async
 
     /// Yields the current status immediately, then every change.
     func statusUpdates() -> AsyncStream<AgentServerStatus>

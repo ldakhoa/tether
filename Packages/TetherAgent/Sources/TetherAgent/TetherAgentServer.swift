@@ -135,6 +135,12 @@ public final class TetherAgentServer: AgentServer {
         await core.stop()
     }
 
+    /// Closes every agent connection, ending their calls and withdrawing their approvals and
+    /// requests for the person, and keeps listening: the agents can connect again.
+    public func disconnectAll() async {
+        await core.disconnectAll()
+    }
+
     public func statusUpdates() -> AsyncStream<AgentServerStatus> {
         observer.statuses.stream()
     }

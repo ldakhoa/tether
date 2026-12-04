@@ -73,6 +73,15 @@ final class ServerModel {
         address.map { ($0.path(percentEncoded: false) as NSString).abbreviatingWithTildeInPath }
     }
 
+    /// How many agents are connected now; 0 when the server is not running.
+    var connectedAgentCount: Int {
+        if case .running(let count) = status { count } else { 0 }
+    }
+
+    var isRunning: Bool {
+        if case .running = status { true } else { false }
+    }
+
     var isHealthy: Bool {
         if startError != nil { return false }
         if case .failed = status { return false }

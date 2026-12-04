@@ -83,6 +83,9 @@ final class AppModel {
     let handoffNotifier: HandoffNotifier
     /// Settings ▸ Agents ▸ Alert Me When a Device Needs Me: watches devices agents work on.
     let promptMonitor: DevicePromptMonitor
+    /// The Dock bounce and the sound for an approval or a handoff request that arrives while
+    /// Tether is in the background.
+    let attention: AttentionRequester
     /// The Settings pane another window asked to show.
     let settingsRequest = SettingsPaneRequest()
     /// Present only when the app runs on the fake agent server.
@@ -121,7 +124,8 @@ final class AppModel {
             store: store,
             connections: options.usesDemo && !options.isTestHost
                 ? AgentClientsModel.demoConnections(helperPath: helper.path(percentEncoded: false))
-                : [:]
+                : [:],
+            server: environment.agentServer
         )
         commandLine = CommandLineToolModel.live { text in
             NSPasteboard.general.clearContents()
@@ -131,6 +135,7 @@ final class AppModel {
             DemoAgent(server: $0, registry: environment.registry, approvals: environment.approvals, recorder: environment.recording)
         }
         handoffNotifier = HandoffNotifier(center: environment.handoffNotifications)
+        attention = AttentionRequester(attention: environment.attention, defaults: store ?? .standard)
         promptMonitor = DevicePromptMonitor(
             center: environment.handoffs,
             store: store,
@@ -266,12 +271,18 @@ final class AppModel {
     private func connectHandoffs() {
         let notifier = handoffNotifier
         let handoffs = handoffs
+        let attention = attention
+        // An approval that has to wait for the person calls them too, like a handoff request.
+        approvals.onRequestQueued = { [weak attention] _ in attention?.requestArrived() }
         notifier.isAppActive = { NSApp?.isActive ?? false }
         notifier.isShown = { [weak self] id in self?.isShowing(id) ?? false }
         notifier.deviceName = { [weak self] id in self?.devices.device(id)?.name }
         notifier.answer = { [weak handoffs] id, outcome in handoffs?.answer(id, with: outcome) }
         notifier.show = { [weak self] id in self?.showHandoff(on: id) }
-        handoffs.onAdd = { [weak notifier] item in notifier?.requestAdded(item) }
+        handoffs.onAdd = { [weak notifier, weak attention] item in
+            notifier?.requestAdded(item)
+            attention?.requestArrived()
+        }
         handoffs.onRemove = { [weak notifier] item, _ in notifier?.requestRemoved(item) }
         // The setting asks for notification permission when the person turns it on.
         promptMonitor.onEnable = { [weak notifier] in

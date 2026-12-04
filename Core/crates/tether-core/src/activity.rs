@@ -8,6 +8,8 @@ use crate::host::{ActivityOutcome, AgentActivity, AgentClient, ServerObserver};
 pub struct ActivityRecorder {
     observer: Arc<dyn ServerObserver>,
     activity: AgentActivity,
+    /// Said after the summary on every publish, e.g. why no question was asked.
+    note: Option<String>,
     started: bool,
     finished: bool,
 }
@@ -27,6 +29,7 @@ impl ActivityRecorder {
         Self {
             observer,
             activity,
+            note: None,
             started: false,
             finished: false,
         }
@@ -38,14 +41,31 @@ impl ActivityRecorder {
         self.activity.started_at = SystemTime::now();
         self.activity.outcome = ActivityOutcome::Running;
         self.started = true;
-        self.observer.activity(self.activity.clone());
+        self.publish();
+    }
+
+    /// Adds a note after the summary ("allowed by an earlier choice"), in what is shown now
+    /// and in every later line of this call.
+    pub fn note(&mut self, note: impl Into<String>) {
+        self.note = Some(note.into());
+        if self.started {
+            self.publish();
+        }
+    }
+
+    fn publish(&self) {
+        let mut shown = self.activity.clone();
+        if let Some(note) = &self.note {
+            shown.summary = format!("{} · {note}", shown.summary);
+        }
+        self.observer.activity(shown);
     }
 
     /// Republishes the running activity with a new line, e.g. a build moving to its next step.
     pub fn progress(&mut self, summary: String) {
         if self.started && !self.finished {
             self.activity.summary = summary;
-            self.observer.activity(self.activity.clone());
+            self.publish();
         }
     }
 
@@ -62,7 +82,7 @@ impl ActivityRecorder {
         self.activity.outcome = outcome;
         self.activity.finished_at = Some(SystemTime::now());
         self.finished = true;
-        self.observer.activity(self.activity.clone());
+        self.publish();
     }
 }
 

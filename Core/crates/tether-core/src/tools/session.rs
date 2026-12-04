@@ -150,7 +150,8 @@ impl ToolSession {
             call => {
                 let recorder = Mutex::new(&mut recorder);
                 let progress = |line: String| locked(&recorder).progress(line);
-                self.run_one(tool, call, device.as_ref(), false, &progress)
+                let note = |line: String| locked(&recorder).note(line);
+                self.run_one(tool, call, device.as_ref(), false, &progress, &note)
                     .await
             }
         };
@@ -205,8 +206,9 @@ impl ToolSession {
         device: Option<&DeviceDescriptor>,
         holds_turn: bool,
         progress: &(dyn Fn(String) + Send + Sync),
+        note: &(dyn Fn(String) + Send + Sync),
     ) -> Result<ToolOutput, ToolFailure> {
-        self.require_approval(tool, call, device).await?;
+        self.require_approval(tool, call, device, note).await?;
         if current_cancellation().is_some_and(|t| t.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
         }
@@ -347,6 +349,7 @@ impl ToolSession {
         tool: Tool,
         call: &ToolCall,
         device: Option<&DeviceDescriptor>,
+        note: &(dyn Fn(String) + Send + Sync),
     ) -> Result<(), ToolFailure> {
         let Some(device) = device else { return Ok(()) };
         if !tool.needs_approval() {
@@ -355,9 +358,9 @@ impl ToolSession {
         let Some(approval) = self.approval(call, device)? else {
             return Ok(());
         };
-        // An answer for the session covers every tool but this one: allowing one deletion must not
-        // allow the next, which may name another simulator.
-        let remembered = tool != Tool::DeleteSimulator;
+        // An answer for the session covers every tool but the ones that erase data: allowing one
+        // deletion must not allow the next, which may name another simulator or app.
+        let remembered = !tool.erases_data();
         if remembered && locked(&self.approved).contains(&tool) {
             return Ok(());
         }
@@ -368,6 +371,7 @@ impl ToolSession {
             title: approval.title,
             detail: Some(approval.detail),
             device_id: Some(device.id.clone()),
+            erases_data: tool.erases_data(),
         };
         let timeout = self.host.approval_timeout;
         // Dropping the provider's future withdraws the question, on timeout and on cancel alike.
@@ -393,6 +397,14 @@ impl ToolSession {
                 Ok(())
             }
             Ok(ApprovalDecision::AllowOnce) => Ok(()),
+            Ok(ApprovalDecision::AllowedEarlier) => {
+                note("allowed by an earlier choice".into());
+                Ok(())
+            }
+            Ok(ApprovalDecision::AllowedWithoutAsking) => {
+                note("allowed because Ask Before Risky Actions is off".into());
+                Ok(())
+            }
         }
     }
 
@@ -455,7 +467,8 @@ impl ToolSession {
             let result = {
                 let recorder = Mutex::new(&mut recorder);
                 let progress = |line: String| locked(&recorder).progress(line);
-                self.run_one(step.tool, &step.call, device, true, &progress)
+                let note = |line: String| locked(&recorder).note(line);
+                self.run_one(step.tool, &step.call, device, true, &progress, &note)
                     .await
             };
             match result {

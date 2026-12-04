@@ -29,6 +29,9 @@ final class AppEnvironment {
     /// The Mac's notification centre for those requests. Silent in the demo and under tests,
     /// which never ask for permission or post.
     let handoffNotifications: any HandoffNotificationCenter
+    /// The Dock icon and the sound that call the person to a request while Tether is in the
+    /// background. Silent in the demo and under tests, which never bounce the Dock or play sounds.
+    let attention: any UserAttention
     /// Screen recording, shared with the agent server.
     let recording: (any RecordingService)?
     /// Build & Run, for the inspector's Build tab. Nil hides nothing: the tab says it is unavailable.
@@ -74,6 +77,7 @@ final class AppEnvironment {
         approvals: ApprovalCenter,
         handoffs: HandoffCenter? = nil,
         handoffNotifications: (any HandoffNotificationCenter)? = nil,
+        attention: (any UserAttention)? = nil,
         recording: (any RecordingService)? = nil,
         buildService: (any BuildService)? = nil,
         buildSettings: (any BuildSettingsStore)? = nil,
@@ -95,6 +99,7 @@ final class AppEnvironment {
         self.approvals = approvals
         self.handoffs = handoffs ?? HandoffCenter()
         self.handoffNotifications = handoffNotifications ?? SilentHandoffNotificationCenter()
+        self.attention = attention ?? SilentUserAttention()
         self.recording = recording
         self.buildService = buildService
         self.buildSettings = buildSettings ?? InMemoryBuildSettingsStore()

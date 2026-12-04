@@ -1,0 +1,134 @@
+import Foundation
+import Observation
+import TetherCore
+
+/// One agent and one kind of action the person chose "Always Allow" for.
+struct AlwaysAllowed: Codable, Hashable, Identifiable, Sendable {
+    /// The agent's client name ("Codex"), as it told the server.
+    var client: String
+    /// The tool's name ("install_app").
+    var tool: String
+
+    var id: String { "\(client)\u{1F}\(tool)" }
+
+    /// "Codex · Install apps".
+    var title: String { "\(client) · \(ApprovalPolicy.actionName(for: tool))" }
+}
+
+/// What the person decided ahead of time about agents' risky actions: the "Ask Before Risky
+/// Actions" switch and the agent and action pairs allowed always. `ApprovalCenter` asks it
+/// before it puts a question on screen.
+///
+/// An action that erases data is asked every time, whatever is stored here: the core marks such
+/// a request (`ApprovalRequest.erasesData`, from `Tool::erases_data`) and this type never offers,
+/// remembers or answers ahead of time for it.
+@MainActor
+@Observable
+final class ApprovalPolicy {
+    private(set) var asksBeforeRiskyActions: Bool
+    /// In the order they were chosen.
+    private(set) var alwaysAllowed: [AlwaysAllowed]
+
+    private let store: UserDefaults?
+    /// Called after a choice changed what is answered ahead of time.
+    @ObservationIgnored var onChange: (() -> Void)?
+
+    /// - Parameter store: where the choices are kept; nil (the demo, the tests) keeps them in
+    ///   memory and starts from the defaults.
+    init(store: UserDefaults? = nil) {
+        self.store = store
+        asksBeforeRiskyActions = store?.object(forKey: Preferences.askBeforeRiskyActions) as? Bool ?? true
+        alwaysAllowed = store.flatMap(Self.load(from:)) ?? []
+    }
+
+    // MARK: Asking
+
+    /// Whether "Always Allow" can be offered for the request: not for an action that erases data,
+    /// and not for an agent that has not said who it is (any agent could be behind that name).
+    func canAlwaysAllow(_ request: ApprovalRequest) -> Bool {
+        !request.erasesData && request.client.isIdentified
+    }
+
+    /// The answer to give without asking, if the person already decided: their earlier "Always",
+    /// or the switch being off. Nil means ask.
+    func automaticAnswer(for request: ApprovalRequest) -> ApprovalDecision? {
+        guard !request.erasesData else { return nil }
+        if !asksBeforeRiskyActions { return .allowedWithoutAsking }
+        if canAlwaysAllow(request), alwaysAllowed.contains(Self.entry(for: request)) { return .allowedEarlier }
+        return nil
+    }
+
+    // MARK: Changing
+
+    /// Remembers "always" for the request's agent and action. Does nothing when it cannot be
+    /// offered. Returns whether it was remembered.
+    @discardableResult
+    func alwaysAllow(_ request: ApprovalRequest) -> Bool {
+        guard canAlwaysAllow(request) else { return false }
+        let entry = Self.entry(for: request)
+        if !alwaysAllowed.contains(entry) {
+            alwaysAllowed.append(entry)
+            save()
+            onChange?()
+        }
+        return true
+    }
+
+    func remove(_ entry: AlwaysAllowed) {
+        guard alwaysAllowed.contains(entry) else { return }
+        alwaysAllowed.removeAll { $0 == entry }
+        save()
+    }
+
+    /// Forgets every "always".
+    func reset() {
+        guard !alwaysAllowed.isEmpty else { return }
+        alwaysAllowed = []
+        save()
+    }
+
+    func setAsksBeforeRiskyActions(_ asks: Bool) {
+        guard asks != asksBeforeRiskyActions else { return }
+        asksBeforeRiskyActions = asks
+        store?.set(asks, forKey: Preferences.askBeforeRiskyActions)
+        onChange?()
+    }
+
+    // MARK: Names
+
+    /// What an action is called in the list of always-allowed pairs: "Install apps".
+    nonisolated static func actionName(for tool: String) -> String {
+        switch tool {
+        case "install_app": "Install apps"
+        case "open_url": "Open links"
+        case "download_app_data": "Download app data"
+        case "build_and_run": "Build and run projects"
+        case "lookin_modify_view": "Change views in a running app"
+        case "network_start": "Capture network traffic"
+        case "set_camera_feed": "Replace the camera picture"
+        case "evaluate_webview_js": "Run scripts in web views"
+        default:
+            // A tool added later reads as its name until it is listed above.
+            tool.replacingOccurrences(of: "_", with: " ").localizedCapitalized
+        }
+    }
+
+    // MARK: Storage
+
+    private static func entry(for request: ApprovalRequest) -> AlwaysAllowed {
+        AlwaysAllowed(client: request.client.name, tool: request.tool)
+    }
+
+    private func save() {
+        guard let store else { return }
+        if alwaysAllowed.isEmpty {
+            store.removeObject(forKey: Preferences.alwaysAllowedActions)
+        } else if let data = try? JSONEncoder().encode(alwaysAllowed) {
+            store.set(data, forKey: Preferences.alwaysAllowedActions)
+        }
+    }
+
+    private static func load(from store: UserDefaults) -> [AlwaysAllowed]? {
+        store.data(forKey: Preferences.alwaysAllowedActions).flatMap { try? JSONDecoder().decode([AlwaysAllowed].self, from: $0) }
+    }
+}

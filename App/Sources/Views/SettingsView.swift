@@ -110,7 +110,7 @@ struct SettingsPaneLabel: View {
 }
 
 /// A setting's title with its description under it, from the shared catalog.
-private struct ItemLabel: View {
+struct ItemLabel: View {
     let item: SettingsItem
 
     init(_ item: SettingsItem) {
@@ -326,11 +326,13 @@ struct AgentSettingsPane: View {
                         PathText(path: executableURL.path(percentEncoded: false))
                     }
                 }
+                SafetySettingsSection(policy: model.approvals.policy)
                 NeedsYouSettingsSection(monitor: model.promptMonitor, notifier: model.handoffNotifier)
                 Section {
                     ForEach(AgentClientsModel.connectableClients) { client in
                         AgentClientRow(client: client, model: model.agentClients)
                     }
+                    DisconnectAgentsRow(model: model.agentClients, server: server)
                     OtherAgentClientsRow(model: model.agentClients)
                 } header: {
                     Text(SettingsItem.connectAgent.title)
@@ -370,6 +372,7 @@ struct AgentSettingsPane: View {
 struct NeedsYouSettingsSection: View {
     let monitor: DevicePromptMonitor
     let notifier: HandoffNotifier
+    @AppStorage(Preferences.playSoundForRequests) private var playsSound = true
 
     var body: some View {
         Section {
@@ -377,6 +380,8 @@ struct NeedsYouSettingsSection: View {
                 ItemLabel(.alertWhenDeviceNeedsMe)
             }
             .tint(ThemeStyle(.accent))
+            Toggle(isOn: $playsSound) { ItemLabel(.playSoundForRequests) }
+                .tint(ThemeStyle(.accent))
             if notifier.permission == .denied {
                 LabeledContent {
                     Button("Open Notification Settings…") { notifier.openSystemSettings() }

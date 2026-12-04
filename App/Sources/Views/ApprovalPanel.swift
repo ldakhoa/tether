@@ -99,11 +99,26 @@ struct ApprovalView: View {
                         Text("\(center.pendingCount - 1) more waiting")
                             .font(.caption)
                             .foregroundStyle(.theme.secondaryText)
+                    } else if request.erasesData {
+                        Text("Asked every time")
+                            .font(.caption)
+                            .foregroundStyle(.theme.secondaryText)
+                            .help("Tether always asks before an agent erases data. Allowing it once does not allow the next time.")
                     }
                     Spacer()
                     Button("Deny", role: .cancel) { center.resolveCurrent(with: .deny) }
                         .keyboardShortcut(.cancelAction)
-                    Button("Allow for This Session") { center.resolveCurrent(with: .allowForSession) }
+                    // Data-erasing actions are asked every time, so there is nothing to remember.
+                    if !request.erasesData {
+                        Menu("Allow") {
+                            Button("For This Session") { center.resolveCurrent(with: .allowForSession) }
+                            if center.policy.canAlwaysAllow(request) {
+                                Button("Always for \(request.client.name)") { center.resolveCurrent(with: .allowAlways) }
+                            }
+                        }
+                        .menuStyle(.button)
+                        .fixedSize()
+                    }
                     Button("Allow Once") { center.resolveCurrent(with: .allowOnce) }
                         .buttonStyle(.themeProminent)
                 }
