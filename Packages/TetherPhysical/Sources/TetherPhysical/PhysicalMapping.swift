@@ -115,6 +115,13 @@ public enum PhysicalMapping {
 
     // MARK: Capabilities
 
+    /// Whether these are the features of a device whose connection is down. `devicectl list
+    /// devices` then lists only what can be done before connecting (connect, unpair, tags), not
+    /// what the device can do; the full list appears once a command has connected it.
+    static func wasListedBeforeConnecting(features: Set<String>) -> Bool {
+        features.contains("com.apple.coredevice.feature.connectdevice")
+    }
+
     /// What the device can do through devicectl alone, from the CoreDevice features it reports.
     /// Input and the UI tree come from the driver and are added by the session.
     static func capabilities(features: Set<String>) -> DeviceCapabilities {

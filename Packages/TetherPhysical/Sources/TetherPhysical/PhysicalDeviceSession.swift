@@ -68,6 +68,15 @@ public final class PhysicalDeviceSession: DeviceSession {
         let info = PhysicalMapping.displayInfo(displays) ?? DisplayInfo(pixelSize: CGSize(width: 1179, height: 2556), scale: 3)
         let orientation = PhysicalMapping.orientation(displays.orientation?.currentDeviceNonFlatOrientation) ?? .portrait
 
+        // A device whose connection was down when it was listed (a Wi-Fi device left idle) came
+        // with none of its features. Reading the display connected it, so ask again.
+        var record = record
+        if PhysicalMapping.wasListedBeforeConnecting(features: record.features),
+            let features = await backend.featuresOnceConnected(of: record.descriptor.id)
+        {
+            record.features = features
+        }
+
         let driver: DriverManager? =
             backend.allowsDriver(on: record)
             ? record.udid.map {

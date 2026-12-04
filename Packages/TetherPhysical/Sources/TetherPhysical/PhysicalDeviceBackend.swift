@@ -147,6 +147,25 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         return value
     }
 
+    /// The features `devicectl list devices` gives for a device a command has just connected, and
+    /// nil when it still lists the device as not connected. Remembered for the next session.
+    func featuresOnceConnected(of id: DeviceID) async -> Set<String>? {
+        // The list catches up with the connection within a moment.
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(500)) }
+            guard
+                let list = try? await deviceCtl.run(
+                    ["list", "devices"], as: DeviceListResult.self, operation: "list devices", timeout: .seconds(30)),
+                let device = list.devices.first(where: { $0.identifier == id.rawValue })
+            else { return nil }
+            let features = device.featureIdentifiers
+            if PhysicalMapping.wasListedBeforeConnecting(features: features) { continue }
+            state.withLock { $0.records[id]?.features = features }
+            return features
+        }
+        return nil
+    }
+
     func record(for id: DeviceID) async throws -> PhysicalMapping.DeviceRecord {
         if let record = state.withLock({ $0.records[id] }) { return record }
         _ = try await refreshRecords()

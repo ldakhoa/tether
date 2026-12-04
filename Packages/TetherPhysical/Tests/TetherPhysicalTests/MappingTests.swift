@@ -137,6 +137,18 @@ struct DeviceMappingTests {
         #expect(PhysicalMapping.capabilities(features: try device(Fixture.phoneID).featureIdentifiers).isEmpty)
     }
 
+    @Test func aDeviceListedBeforeItConnectsIsToldApartSoASessionAsksAgain() throws {
+        // The session reads the list again for such a device once its first command connected it.
+        #expect(PhysicalMapping.wasListedBeforeConnecting(features: try device(Fixture.phoneID).featureIdentifiers))
+        #expect(!PhysicalMapping.wasListedBeforeConnecting(features: try device(Fixture.simulatorID).featureIdentifiers))
+        // A connected device offers to disconnect, never to connect.
+        let connected: Set<String> = [
+            "com.apple.coredevice.feature.disconnectdevice", "com.apple.coredevice.feature.capturescreenshot",
+        ]
+        #expect(!PhysicalMapping.wasListedBeforeConnecting(features: connected))
+        #expect(PhysicalMapping.capabilities(features: connected).contains(.display))
+    }
+
     @Test func fileFeaturesGiveAppDataAndReports() {
         let features: Set<String> = ["com.apple.coredevice.feature.transferFiles", "com.apple.coredevice.feature.listFiles"]
         let capabilities = PhysicalMapping.capabilities(features: features)
