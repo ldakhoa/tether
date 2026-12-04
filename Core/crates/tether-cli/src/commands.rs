@@ -677,7 +677,7 @@ fn install(p: &Parsed) -> Built {
     let mut args = Map::new();
     args.insert(
         "path".into(),
-        json!(absolute(positional(p, 0, "path to a .app or .ipa")?)),
+        json!(absolute(positional(p, 0, "path to a .app, .ipa or .apk")?)),
     );
     plan("install_app", args)
 }
@@ -1428,7 +1428,7 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "install",
         group: Group::Apps,
-        summary: "Install a .app or .ipa from this Mac (asks you in Tether first).",
+        summary: "Install a .app, .ipa or .apk from this Mac (asks you in Tether first).",
         usage: "<path>",
         options: &[],
         max_positionals: 1,

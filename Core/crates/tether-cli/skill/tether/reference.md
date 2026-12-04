@@ -77,7 +77,7 @@ page's URL or title; leave it out when the simulator has one web view.
 - `list_apps`: `include_system`, `running_only`.
 - `launch_app`: `bundle_id` or `name`, `arguments`, `environment`, `terminate_running`.
 - `terminate_app`, `uninstall_app`: `bundle_id`*.
-- `install_app`: `path`* (absolute, a `.app` or `.ipa`).
+- `install_app`: `path`* (absolute: a `.app` or `.ipa` for Apple devices, an `.apk` for Android).
 - `open_url`: `url`*.
 - `download_app_data`: `bundle_id`*, `destination` (an absolute folder).
 - `start_recording`: `path` (.mov or .mp4).

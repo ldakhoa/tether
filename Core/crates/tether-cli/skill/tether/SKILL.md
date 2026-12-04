@@ -126,8 +126,8 @@ timeout is information, so read the screen and the logs before retrying.
   apps match, it lists them), optional `arguments`, `environment` (names and values for the
   launched process; simulators only) and `terminate_running=true` to start from a clean launch.
   `terminate_app` quits one.
-- `install_app` takes the absolute `path` of a `.app` or `.ipa` and `uninstall_app` removes an
-  app and its data. Both ask the person first (section 8).
+- `install_app` takes the absolute `path` of a `.app`, `.ipa` or (Android) `.apk`; a wrong kind is
+  refused. `uninstall_app` removes an app and its data. Both ask the person first (section 8).
 - `open_url` opens a web page or deep link, after the person approves.
 - `read_logs` reads the system log. Filter hard: `process`, `subsystem`, `text`, `level`
   (default `notice`; use `error` or `fault` to find trouble), `last_seconds` and `limit`. An
