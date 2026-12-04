@@ -293,12 +293,6 @@ extension DeviceGroup {
 struct AgentPane: View {
     let device: DeviceDescriptor?
     @Environment(AppModel.self) private var model
-    @State private var client: AgentSetup.Client = .claudeCode
-    @State private var copied = false
-
-    private var executableURL: URL {
-        AgentSetup.executableURL(inAppBundle: Bundle.main.bundleURL)
-    }
 
     var body: some View {
         let server = model.server
@@ -329,42 +323,10 @@ struct AgentPane: View {
                 .padding(.vertical, 9)
             }
             .padding(.top, 10)
-            InspectorSectionLabel(title: "Connect an Agent")
-            VStack(alignment: .leading, spacing: 8) {
-                Picker("Client", selection: $client) {
-                    Text("Claude Code").tag(AgentSetup.Client.claudeCode)
-                    Text("Codex").tag(AgentSetup.Client.codex)
-                    Text("Manual").tag(AgentSetup.Client.manual)
-                }
-                .pickerStyle(.segmented)
-                .tint(ThemeStyle(.accent))
-                .labelsHidden()
-                Text(AgentSetup.snippet(for: client, executableURL: executableURL))
-                    .font(.caption.monospaced())
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
-                    .background(.theme.windowBackground, in: .rect(cornerRadius: 8))
-                HStack {
-                    Text(client == .manual ? "Add it to your client’s MCP settings." : "Run it in Terminal.")
-                        .font(.caption)
-                        .foregroundStyle(.theme.secondaryText)
-                    Spacer()
-                    Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(AgentSetup.snippet(for: client, executableURL: executableURL), forType: .string)
-                        copied = true
-                    }
-                    .controlSize(.small)
-                    .task(id: copied) {
-                        guard copied else { return }
-                        try? await Task.sleep(for: .seconds(1.5))
-                        copied = false
-                    }
-                }
+            InspectorCard {
+                ConnectAgentRow()
             }
-            .padding(6)
-            .background(.theme.hoverFill, in: .rect(cornerRadius: 12, style: .continuous))
+            .padding(.top, 8)
             HStack {
                 InspectorSectionLabel(title: "Activity")
                 Button("Clear") { model.activity.clear() }
@@ -398,6 +360,33 @@ struct AgentPane: View {
         guard server.isHealthy else { return .red }
         if case .running = server.status { return .green }
         return .secondary
+    }
+}
+
+/// Points to Settings ▸ Agents, where agents are connected.
+struct ConnectAgentRow: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Connect an Agent")
+                Text("Claude Code, Codex, Cursor, VS Code and more")
+                    .font(.caption)
+                    .foregroundStyle(.theme.secondaryText)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 6)
+            Button("Set Up…") {
+                model.settingsRequest.open(.agents, scrollingTo: .connectAgent)
+                openSettings()
+            }
+            .controlSize(.small)
+            .fixedSize()
+            .help("Open Settings ▸ Agents")
+        }
+        .padding(.vertical, 9)
     }
 }
 

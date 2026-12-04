@@ -69,6 +69,10 @@ final class AppModel {
     let remote: RemoteModel
     /// Whether Tether shows an item in the menu bar.
     let menuBar: MenuBarSetting
+    /// Settings ▸ Agents ▸ Connect an Agent.
+    let agentClients: AgentClientsModel
+    /// The Settings pane another window asked to show.
+    let settingsRequest = SettingsPaneRequest()
     /// Present only when the app runs on the fake agent server.
     let demoAgent: DemoAgent?
     /// Bumped by Find (⌘F) to put the cursor in the sidebar's filter field.
@@ -91,6 +95,16 @@ final class AppModel {
         // `-DemoRemote` turns the fake on; it never starts the real server.
         remote = RemoteModel(service: environment.remoteControl, store: store, enabled: options.usesDemo && options.layout.remoteDemo != nil)
         menuBar = MenuBarSetting(store: store, shown: options.layout.showsMenuBar ?? false)
+        let helper = AgentSetup.executableURL(inAppBundle: Bundle.main.bundleURL)
+        // The demo starts from a fixed mix of states, so its screenshots never depend on this Mac.
+        agentClients = AgentClientsModel(
+            service: environment.agentConnections,
+            executableURL: helper,
+            store: store,
+            connections: options.usesDemo && !options.isTestHost
+                ? AgentClientsModel.demoConnections(helperPath: helper.path(percentEncoded: false))
+                : [:]
+        )
         demoAgent = (environment.agentServer as? FakeAgentServer).map {
             DemoAgent(server: $0, registry: environment.registry, approvals: environment.approvals, recorder: environment.recording)
         }

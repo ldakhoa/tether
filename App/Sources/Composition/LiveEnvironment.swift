@@ -69,6 +69,7 @@ func makeLiveEnvironment() -> AppEnvironment {
         networkCapture: network,
         lookin: lookin,
         remoteControl: remote,
+        agentConnections: LiveAgentConnectionService.live(),
         prepareToQuit: prepareToQuit,
         allowsAutomaticClipboard: true
     )

@@ -7,6 +7,7 @@ import TetherTheme
 /// app (`SettingsPaneMemory`).
 struct SettingsView: View {
     let themes: ThemeStore
+    @Environment(AppModel.self) private var model
     @State private var navigation: SettingsNavigation
     private let memory = SettingsPaneMemory()
 
@@ -36,6 +37,13 @@ struct SettingsView: View {
         // A fixed size, as settings windows have; a pane taller than this scrolls.
         .frame(width: Self.width, height: Self.height)
         .onChange(of: navigation.selection) { _, pane in memory.remember(pane) }
+        // A pane another window asked for (the inspector's Agent tab opens Agents).
+        .onAppear(perform: showRequestedPane)
+        .onChange(of: model.settingsRequest.serial) { showRequestedPane() }
+    }
+
+    private func showRequestedPane() {
+        if let pane = model.settingsRequest.takePane() { navigation.show(pane) }
     }
 
     private var sidebar: some View {
@@ -263,45 +271,54 @@ struct AgentSettingsPane: View {
 
     var body: some View {
         let server = model.server
-        Form {
-            Section("MCP Server") {
-                Toggle(isOn: Binding(get: { server.isEnabled }, set: { server.setEnabled($0) })) {
-                    ItemLabel(.mcpServer)
-                }
-                .tint(ThemeStyle(.accent))
-                Toggle(isOn: $offersLookinTools) { ItemLabel(.lookinTools) }
+        ScrollViewReader { scroller in
+            Form {
+                Section("MCP Server") {
+                    Toggle(isOn: Binding(get: { server.isEnabled }, set: { server.setEnabled($0) })) {
+                        ItemLabel(.mcpServer)
+                    }
                     .tint(ThemeStyle(.accent))
-                LabeledContent("Status") {
-                    StatusLine(text: server.statusText, color: statusColor(server), healthy: server.isHealthy)
-                }
-                if let address = server.addressText {
-                    LabeledContent("Socket") {
-                        PathText(path: address)
+                    Toggle(isOn: $offersLookinTools) { ItemLabel(.lookinTools) }
+                        .tint(ThemeStyle(.accent))
+                    LabeledContent("Status") {
+                        StatusLine(text: server.statusText, color: statusColor(server), healthy: server.isHealthy)
+                    }
+                    if let address = server.addressText {
+                        LabeledContent("Socket") {
+                            PathText(path: address)
+                        }
+                    }
+                    LabeledContent("Helper") {
+                        PathText(path: executableURL.path(percentEncoded: false))
                     }
                 }
-                LabeledContent("Helper") {
-                    PathText(path: executableURL.path(percentEncoded: false))
+                Section {
+                    ForEach(AgentClientsModel.connectableClients) { client in
+                        AgentClientRow(client: client, model: model.agentClients)
+                    }
+                    OtherAgentClientsRow(model: model.agentClients)
+                } header: {
+                    Text(SettingsItem.connectAgent.title)
+                } footer: {
+                    if !FileManager.default.isExecutableFile(atPath: executableURL.path(percentEncoded: false)) {
+                        Label("This build doesn’t include the \(Tether.mcpExecutableName) helper yet.",
+                              systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.theme.secondaryText)
+                    }
                 }
+                .id(SettingsItem.connectAgent)
             }
-            Section {
-                ForEach(AgentSetup.Client.allCases) { client in
-                    SetupSnippet(
-                        title: client.displayName,
-                        text: AgentSetup.snippet(for: client, executableURL: executableURL)
-                    )
-                }
-            } header: {
-                Text(SettingsItem.connectAgent.title)
-            } footer: {
-                if !FileManager.default.isExecutableFile(atPath: executableURL.path(percentEncoded: false)) {
-                    Label("This build doesn’t include the \(Tether.mcpExecutableName) helper yet.",
-                          systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.theme.secondaryText)
-                }
+            .formStyle(.grouped)
+            .task { model.agentClients.refresh() }
+            // The inspector's Agent tab asks for this section; it is below the fold.
+            .task(id: model.settingsRequest.serial) {
+                guard let item = model.settingsRequest.takeItem(in: .agents) else { return }
+                // Let the form lay out first, or there is nothing to scroll to.
+                try? await Task.sleep(for: .milliseconds(100))
+                scroller.scrollTo(item, anchor: .top)
             }
         }
-        .formStyle(.grouped)
     }
 
     private func statusColor(_ server: ServerModel) -> Color {
@@ -343,38 +360,5 @@ struct PathText: View {
             .truncationMode(.middle)
             .multilineTextAlignment(.trailing)
             .help(path)
-    }
-}
-
-struct SetupSnippet: View {
-    let title: String
-    let text: String
-    @State private var copied = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title).font(.headline)
-                Spacer()
-                Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                    copied = true
-                }
-                .controlSize(.small)
-                .task(id: copied) {
-                    guard copied else { return }
-                    try? await Task.sleep(for: .seconds(1.5))
-                    copied = false
-                }
-            }
-            Text(text)
-                .font(.callout.monospaced())
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
-                .background(.theme.controlFill, in: .rect(cornerRadius: 6))
-        }
-        .padding(.vertical, 2)
     }
 }

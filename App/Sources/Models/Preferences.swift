@@ -30,6 +30,9 @@ enum Preferences {
     static let remoteControlEnabled = "RemoteControlEnabled"
     /// Bool, default false: show Tether's item in the menu bar (Settings ▸ General).
     static let showInMenuBar = "ShowInMenuBar"
+    /// Data, JSON `[client raw value: AgentClientsModel.Connection]`: the helper path each agent
+    /// was connected with from Settings ▸ Agents. Kept only in the live app.
+    static let connectedAgentClients = "ConnectedAgentClients"
 
     static var defaultScreenshotFolder: URL { .desktopDirectory }
     static var defaultRecordingFolder: URL { URL.moviesDirectory.appending(path: "Tether", directoryHint: .isDirectory) }

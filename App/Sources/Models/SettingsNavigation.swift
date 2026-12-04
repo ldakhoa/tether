@@ -52,7 +52,10 @@ extension SettingsItem {
         "Agents can read the view hierarchy of apps that include LookinServer. Takes effect the next time Tether starts."
     )
     static let serverStatus = SettingsItem("Status", "Whether the server is running, its socket and the helper agents launch.")
-    static let connectAgent = SettingsItem("Connect an Agent", "Setup for Claude Code, Codex and other MCP clients.")
+    static let connectAgent = SettingsItem(
+        "Connect an Agent",
+        "Connect Claude Code, Codex, Cursor, VS Code or Antigravity, or copy the setup for other MCP clients."
+    )
 
     // Remote
     static let remoteControl = SettingsItem(
@@ -171,6 +174,43 @@ struct SettingsNavigation: Equatable, Sendable {
     mutating func select(_ pane: SettingsPane) {
         guard visiblePanes.contains(pane) else { return }
         selection = pane
+    }
+
+    /// Opens a pane another part of the app asked for, clearing a search that hides it.
+    mutating func show(_ pane: SettingsPane) {
+        if !visiblePanes.contains(pane) { query = "" }
+        selection = pane
+    }
+}
+
+/// Asks the Settings window for a pane, and optionally a section in it, from elsewhere in the app
+/// (the inspector's Agent tab opens Settings ▸ Agents ▸ Connect an Agent). The window takes the
+/// pane when it appears, or at once if it is open; the pane then scrolls to the section.
+@MainActor
+@Observable
+final class SettingsPaneRequest {
+    private var pane: SettingsPane?
+    private var item: (pane: SettingsPane, item: SettingsItem)?
+    /// Bumped by every request, for the window to notice one while it is open.
+    private(set) var serial = 0
+
+    func open(_ pane: SettingsPane, scrollingTo item: SettingsItem? = nil) {
+        self.pane = pane
+        self.item = item.map { (pane, $0) }
+        serial += 1
+    }
+
+    /// The pane asked for since the last call, once.
+    func takePane() -> SettingsPane? {
+        defer { pane = nil }
+        return pane
+    }
+
+    /// The section of `pane` to scroll to, once.
+    func takeItem(in pane: SettingsPane) -> SettingsItem? {
+        guard let item, item.pane == pane else { return nil }
+        self.item = nil
+        return item.item
     }
 }
 

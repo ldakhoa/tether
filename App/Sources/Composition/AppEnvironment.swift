@@ -31,6 +31,9 @@ final class AppEnvironment {
     /// Serves the devices to paired iPhones and iPads (Settings ▸ Remote). A fake in the demo and
     /// under tests, which never touch the network or the Keychain.
     let remoteControl: any RemoteControlService
+    /// Connects Claude Code, Codex, Cursor, VS Code and Antigravity for the person. A fake in the
+    /// demo and under tests, which never run their CLIs, open their links or edit their settings.
+    let agentConnections: any AgentConnectionService
     /// Run before the app quits, e.g. to take simulators off the capture proxy.
     let prepareToQuit: (@Sendable () async -> Void)?
     /// False in the demo and under tests: nothing they do may reach the Mac's clipboard on its own.
@@ -48,6 +51,7 @@ final class AppEnvironment {
         networkCapture: (any NetworkCaptureService)? = nil,
         lookin: LookinClient? = nil,
         remoteControl: (any RemoteControlService)? = nil,
+        agentConnections: (any AgentConnectionService)? = nil,
         prepareToQuit: (@Sendable () async -> Void)? = nil,
         allowsAutomaticClipboard: Bool = false
     ) {
@@ -62,6 +66,7 @@ final class AppEnvironment {
         self.networkCapture = networkCapture
         self.lookin = lookin
         self.remoteControl = remoteControl ?? FakeRemoteControl()
+        self.agentConnections = agentConnections ?? FakeAgentConnectionService()
         self.prepareToQuit = prepareToQuit
         self.allowsAutomaticClipboard = allowsAutomaticClipboard
     }
@@ -83,6 +88,7 @@ final class AppEnvironment {
             buildSettings: InMemoryBuildSettingsStore(),
             networkCapture: demoNetworkCapture(),
             remoteControl: FakeRemoteControl.demo(),
+            agentConnections: FakeAgentConnectionService.demo(),
             allowsAutomaticClipboard: false
         )
     }

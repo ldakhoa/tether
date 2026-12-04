@@ -153,6 +153,10 @@ import TetherCoreTesting
 }
 
 @Suite struct AgentSetupTests {
+    /// A path with a space and a double quote, the hard case for shells, JSON and URLs.
+    static let awkward = URL(filePath: #"/Applications/My "Apps"/Tether.app/Contents/MacOS/tether-mcp"#)
+    static var awkwardPath: String { awkward.path(percentEncoded: false) }
+
     @Test func quotesTheBundledExecutablePath() throws {
         let executable = AgentSetup.executableURL(inAppBundle: URL(filePath: "/Applications/My Apps/Tether.app"))
         #expect(executable.path(percentEncoded: false) == "/Applications/My Apps/Tether.app/Contents/MacOS/tether-mcp")
@@ -160,10 +164,132 @@ import TetherCoreTesting
             AgentSetup.snippet(for: .claudeCode, executableURL: executable)
                 == #"claude mcp add --scope user tether -- "/Applications/My Apps/Tether.app/Contents/MacOS/tether-mcp""#
         )
+        #expect(
+            AgentSetup.snippet(for: .codex, executableURL: Self.awkward)
+                == #"codex mcp add tether -- "/Applications/My \"Apps\"/Tether.app/Contents/MacOS/tether-mcp""#
+        )
+    }
 
-        let json = AgentSetup.snippet(for: .manual, executableURL: executable)
-        let decoded = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: [String: [String: Any]]]
-        #expect(decoded?["mcpServers"]?["tether"]?["command"] as? String == executable.path(percentEncoded: false))
+    @Test func listsTheClientsWithOtherClientsLast() {
+        #expect(AgentSetup.Client.allCases == [.claudeCode, .codex, .cursor, .vsCode, .antigravity, .manual])
+        #expect(AgentSetup.Client.allCases.allSatisfy { !$0.displayName.isEmpty && !$0.snippetHint.isEmpty })
+    }
+
+    @Test(arguments: [AgentSetup.Client.cursor, .antigravity, .manual])
+    func jsonSnippetsUseMcpServers(client: AgentSetup.Client) throws {
+        let json = AgentSetup.snippet(for: client, executableURL: Self.awkward)
+        let decoded = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: [String: [String: Any]]])
+        #expect(decoded.keys.sorted() == ["mcpServers"])
+        let entry = try #require(decoded["mcpServers"]?["tether"])
+        #expect(entry["command"] as? String == Self.awkwardPath)
+        #expect((entry["args"] as? [String]) == [])
+    }
+
+    @Test func vsCodeSnippetUsesServersWithAType() throws {
+        let json = AgentSetup.snippet(for: .vsCode, executableURL: Self.awkward)
+        let decoded = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: [String: [String: Any]]])
+        let entry = try #require(decoded["servers"]?["tether"])
+        #expect(decoded["mcpServers"] == nil)
+        #expect(entry["type"] as? String == "stdio")
+        #expect(entry["command"] as? String == Self.awkwardPath)
+    }
+
+    @Test func describesHowEachClientIsConnected() throws {
+        let path = Self.awkwardPath
+        #expect(AgentSetup.installation(for: .claudeCode, executableURL: Self.awkward) == .commands([
+            .init(tool: "claude", arguments: ["mcp", "remove", "--scope", "user", "tether"], ignoresFailure: true),
+            .init(tool: "claude", arguments: ["mcp", "add", "--scope", "user", "tether", "--", path]),
+        ]))
+        #expect(AgentSetup.installation(for: .codex, executableURL: Self.awkward) == .commands([
+            .init(tool: "codex", arguments: ["mcp", "add", "tether", "--", path]),
+        ]))
+        #expect(AgentSetup.installation(for: .cursor, executableURL: Self.awkward)
+            == .link(AgentSetup.cursorInstallURL(executableURL: Self.awkward)))
+        #expect(AgentSetup.installation(for: .vsCode, executableURL: Self.awkward)
+            == .link(AgentSetup.vsCodeInstallURL(executableURL: Self.awkward)))
+        #expect(AgentSetup.installation(for: .antigravity, executableURL: Self.awkward)
+            == .configFile(relativePath: ".gemini/config/mcp_config.json"))
+        #expect(AgentSetup.installation(for: .manual, executableURL: Self.awkward) == nil)
+    }
+
+    @Test func cursorLinkCarriesTheServerEntryAsBase64() throws {
+        let url = AgentSetup.cursorInstallURL(executableURL: Self.awkward)
+        #expect(url.absoluteString.hasPrefix("cursor://anysphere.cursor-deeplink/mcp/install?name=tether&config="))
+        let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(items.first { $0.name == "name" }?.value == "tether")
+        let config = try #require(items.first { $0.name == "config" }?.value)
+        let data = try #require(Data(base64Encoded: config))
+        let entry = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(entry["command"] as? String == Self.awkwardPath)
+        #expect((entry["args"] as? [String]) == [])
+        #expect(entry.count == 2)
+    }
+
+    @Test func vsCodeLinkCarriesThePercentEncodedServer() throws {
+        let url = AgentSetup.vsCodeInstallURL(executableURL: Self.awkward)
+        let text = url.absoluteString
+        #expect(text.hasPrefix("vscode:mcp/install?%7B"))
+        let query = try #require(text.split(separator: "?", maxSplits: 1).last.map(String.init))
+        #expect(!query.contains(" ") && !query.contains("\""))
+        let json = try #require(query.removingPercentEncoding)
+        let entry = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        #expect(entry["name"] as? String == "tether")
+        #expect(entry["type"] as? String == "stdio")
+        #expect(entry["command"] as? String == Self.awkwardPath)
+        #expect((entry["args"] as? [String]) == [])
+    }
+
+    private func merged(_ text: String?) throws -> [String: Any] {
+        let data = try AgentSetup.mergingServer(into: text.map { Data($0.utf8) }, executableURL: Self.awkward)
+        return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private func tetherEntry(_ document: [String: Any]) -> [String: Any]? {
+        (document["mcpServers"] as? [String: Any])?["tether"] as? [String: Any]
+    }
+
+    @Test func mergeTreatsMissingAndEmptyFilesAsEmptyObjects() throws {
+        for text in [nil, "", "  \n\t"] as [String?] {
+            let document = try merged(text)
+            #expect(document.keys.sorted() == ["mcpServers"])
+            #expect(tetherEntry(document)?["command"] as? String == Self.awkwardPath)
+            #expect((tetherEntry(document)?["args"] as? [String]) == [])
+        }
+    }
+
+    @Test func mergeKeepsOtherServersAndKeysAndReplacesTether() throws {
+        let existing = """
+        {
+          "theme": {"dark": true},
+          "mcpServers": {
+            "other": {"command": "/usr/local/bin/other", "args": ["--flag"], "env": {"A": "1"}},
+            "tether": {"command": "/old/place/tether-mcp", "args": ["stale"]}
+          }
+        }
+        """
+        let document = try merged(existing)
+        #expect((document["theme"] as? [String: Bool]) == ["dark": true])
+        let servers = try #require(document["mcpServers"] as? [String: Any])
+        #expect(servers.keys.sorted() == ["other", "tether"])
+        let other = try #require(servers["other"] as? [String: Any])
+        #expect(other["command"] as? String == "/usr/local/bin/other")
+        #expect((other["args"] as? [String]) == ["--flag"])
+        #expect((other["env"] as? [String: String]) == ["A": "1"])
+        #expect(tetherEntry(document)?["command"] as? String == Self.awkwardPath)
+        #expect((tetherEntry(document)?["args"] as? [String]) == [])
+    }
+
+    @Test(arguments: ["{not json", "[]", "// note\n{}", "\"text\"", "{\"mcpServers\": {} } trailing"])
+    func mergeRefusesWhatIsNotAJSONObject(text: String) {
+        #expect(throws: AgentSetup.ConfigFileError.notAJSONObject) {
+            try AgentSetup.mergingServer(into: Data(text.utf8), executableURL: Self.awkward)
+        }
+    }
+
+    @Test func mergeRefusesServersThatAreNotAnObject() {
+        #expect(throws: AgentSetup.ConfigFileError.serversNotAnObject) {
+            try AgentSetup.mergingServer(into: Data(#"{"mcpServers": []}"#.utf8), executableURL: Self.awkward)
+        }
     }
 }
 
