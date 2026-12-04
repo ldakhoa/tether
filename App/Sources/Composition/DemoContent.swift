@@ -1,0 +1,158 @@
+import Foundation
+import Synchronization
+import TetherCore
+import TetherCoreTesting
+
+/// `-DemoLongContent YES`: the demo's running devices get what a real, well-used iPhone has:
+/// many crash and spin reports with long process and file names from the last few days, and
+/// about 80 apps, some with long names and bundle IDs. The names are invented (example.com-style
+/// bundle IDs) or Apple's own apps. For checking that the inspector fits its column.
+enum DemoContent {
+    static let longContentKey = "DemoLongContent"
+
+    /// Whether `-DemoLongContent` asks for the long content.
+    static func wantsLongContent(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Bool {
+        !options.isTestHost && defaults.bool(forKey: longContentKey)
+    }
+
+    /// The demo backend, with the long content when the launch arguments ask for it.
+    static func backend(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> any DeviceBackend {
+        let fake = FakeBackend()
+        return wantsLongContent(options: options, defaults: defaults) ? LongContentBackend(base: fake) : fake
+    }
+
+    /// Crash and spin reports from widget extensions and other long-named processes, newest
+    /// first: seconds, hours and days old.
+    static func reports(now: Date = Date()) -> [DiagnosticReport] {
+        let processes: [(name: String, bundleID: String, age: TimeInterval)] = [
+            ("ExampleDesktopWidgetExtension", "com.example.desktop.widgets", 30),
+            ("ExampleCompanionNotificationSvc", "com.example.companion.notifications", 21 * 3600),
+            ("ExampleTravelPlannerWidgetsExt", "com.example.travel.planner.widgets", 27 * 3600),
+            ("ExampleDesktopWidget", "com.example.desktop", 2 * 86_400),
+            ("NotesDemo", "com.example.Notes", 2 * 86_400 + 3600),
+            ("ExampleFieldServiceCompanion", "com.example.enterprise.fieldservice", 3 * 86_400),
+            ("ExampleDesktopWidgetExtension", "com.example.desktop.widgets", 4 * 86_400),
+            ("Recipes", "com.example.Recipes", 5 * 86_400),
+        ]
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        var reports: [DiagnosticReport] = []
+        // Five rounds a week apart, as a phone that has been in use for a month has.
+        let rounds = (0..<5).flatMap { round in
+            processes.map { ($0.name, $0.bundleID, $0.age + Double(round) * 7 * 86_400) }
+        }
+        for (index, process) in rounds.enumerated() {
+            let (name, bundleID, age) = process
+            let date = now.addingTimeInterval(-age)
+            let stem = "\(name)-\(formatter.string(from: date)).000"
+            reports.append(DiagnosticReport(
+                id: "\(stem).ips", kind: .crash, name: "\(stem).ips", processName: name,
+                bundleID: bundleID, date: date
+            ))
+            if index.isMultiple(of: 2) {
+                let spinDate = date.addingTimeInterval(-600)
+                let spinStem = "\(name)-\(formatter.string(from: spinDate)).000"
+                reports.append(DiagnosticReport(
+                    id: "\(spinStem).spin", kind: .hang, name: "\(spinStem).spin", processName: name,
+                    bundleID: bundleID, date: spinDate
+                ))
+            }
+        }
+        reports.append(DiagnosticReport(
+            id: "JetsamEvent-diagnostic.ips", kind: .diagnostic, name: "JetsamEvent-2026-12-01-090000.ips",
+            processName: "JetsamEvent", date: now.addingTimeInterval(-3 * 86_400)
+        ))
+        return reports
+    }
+
+    /// Four developer apps and about 76 others: Apple's apps and invented ones.
+    static func apps() -> [AppInfo] {
+        let developer = [
+            AppInfo(bundleID: "com.example.Notes", name: "Notes Demo", version: "1.2", isDeveloperApp: true),
+            AppInfo(bundleID: "com.example.Recipes", name: "Recipes", version: "3.0", isDeveloperApp: true),
+            AppInfo(
+                bundleID: "com.example.travel.planner.companion.internal-beta", name: "Example Travel Planner Companion",
+                version: "0.9", isDeveloperApp: true
+            ),
+            AppInfo(bundleID: "com.example.widgetlab", name: "Widget Lab", version: "1.0", isDeveloperApp: true),
+        ]
+        let apple: [(String, String)] = [
+            ("App Store", "com.apple.AppStore"), ("Books", "com.apple.iBooks"), ("Calculator", "com.apple.calculator"),
+            ("Calendar", "com.apple.mobilecal"), ("Camera", "com.apple.camera"), ("Clock", "com.apple.mobiletimer"),
+            ("Compass", "com.apple.compass"), ("Contacts", "com.apple.MobileAddressBook"),
+            ("FaceTime", "com.apple.facetime"), ("Files", "com.apple.DocumentsApp"), ("Find My", "com.apple.findmy"),
+            ("Fitness", "com.apple.Fitness"), ("Freeform", "com.apple.freeform"), ("Health", "com.apple.Health"),
+            ("Home", "com.apple.Home"), ("Journal", "com.apple.journal"), ("Magnifier", "com.apple.Magnifier"),
+            ("Mail", "com.apple.mobilemail"), ("Maps", "com.apple.Maps"), ("Measure", "com.apple.measure"),
+            ("Messages", "com.apple.MobileSMS"), ("Music", "com.apple.Music"), ("Notes", "com.apple.mobilenotes"),
+            ("Passwords", "com.apple.Passwords"), ("Phone", "com.apple.mobilephone"), ("Photos", "com.apple.mobileslideshow"),
+            ("Podcasts", "com.apple.podcasts"), ("Preview", "com.apple.Preview"), ("Reminders", "com.apple.reminders"),
+            ("Safari", "com.apple.mobilesafari"), ("Settings", "com.apple.Preferences"), ("Shortcuts", "com.apple.shortcuts"),
+            ("Stocks", "com.apple.stocks"), ("Tips", "com.apple.tips"), ("Translate", "com.apple.Translate"),
+            ("TV", "com.apple.tv"), ("Voice Memos", "com.apple.VoiceMemos"), ("Wallet", "com.apple.Passbook"),
+            ("Weather", "com.apple.weather"),
+        ]
+        let invented: [(String, String)] = [
+            ("Example Bank", "com.example.bank"), ("Example Bank Business", "com.example.bank.business"),
+            ("Café Finder", "com.example.cafe-finder"), ("Crème Brûlée Recipes", "com.example.creme-brulee"),
+            ("Zürich Transit", "com.example.zurich-transit"), ("Example Pizza", "com.example.pizza"),
+            ("Example Enterprise Field Service Companion", "com.example.enterprise.fieldservice.companion.production"),
+            ("Sample Weather Pro", "com.example.sample.weather.pro"), ("Example Chat", "com.example.chat"),
+            ("Example Photo Editor", "com.example.photo-editor"), ("Example Podcasts Plus", "com.example.podcasts.plus"),
+            ("Example Fitness Coach", "com.example.fitness.coach"), ("Example Language Tutor", "com.example.language.tutor"),
+            ("Example Grocery List", "com.example.groceries"), ("Example Ride", "com.example.ride"),
+            ("Example Airline", "com.example.airline"), ("Example Hotel Stays", "com.example.hotel.stays"),
+            ("Example Parking", "com.example.parking"), ("Example Scanner", "com.example.scanner"),
+            ("Example Password Vault for Teams and Families", "com.example.password-vault.teams-and-families"),
+            ("Example Meditation", "com.example.meditation"), ("Example Sleep Sounds", "com.example.sleep.sounds"),
+            ("Example Budget", "com.example.budget"), ("Example Invoices", "com.example.invoices"),
+            ("Example Smart Home Bridge Configuration Utility", "com.example.smarthome.bridge.configuration.utility"),
+            ("Example Calendar Sync", "com.example.calendar.sync"), ("Example News", "com.example.news"),
+            ("Example Radio", "com.example.radio"), ("Example Puzzles", "com.example.puzzles"),
+            ("Example Chess", "com.example.chess"), ("Example Sketchbook", "com.example.sketchbook"),
+            ("Example Recipes Plus", "com.example.recipes.plus"), ("Example Plant Care", "com.example.plantcare"),
+            ("Example Pet Vet", "com.example.petvet"), ("Example Library", "com.example.library"),
+            ("Example Museum Guide", "com.example.museum.guide"), ("Example Train Tickets", "com.example.train.tickets"),
+        ]
+        return developer
+            + apple.map { AppInfo(bundleID: $0.1, name: $0.0, version: "26.3", isSystemApp: true) }
+            + invented.map { AppInfo(bundleID: $0.1, name: $0.0, version: "2.4") }
+    }
+}
+
+/// The fake backend, whose sessions get `DemoContent`'s reports and apps when they open.
+final class LongContentBackend: DeviceBackend {
+    private let base: FakeBackend
+    private let seeded = Mutex<Set<DeviceID>>([])
+
+    init(base: FakeBackend) { self.base = base }
+
+    var id: String { base.id }
+    var displayName: String { base.displayName }
+    var supportsDeviceManagement: Bool { base.supportsDeviceManagement }
+
+    func availability() async -> BackendAvailability { await base.availability() }
+    func devices() async throws -> [DeviceDescriptor] { try await base.devices() }
+    func deviceChanges() -> AsyncStream<[DeviceDescriptor]> { base.deviceChanges() }
+    func boot(_ id: DeviceID) async throws { try await base.boot(id) }
+    func boot(_ id: DeviceID, options: BootOptions) async throws { try await base.boot(id, options: options) }
+    func shutdown(_ id: DeviceID) async throws { try await base.shutdown(id) }
+    func catalog() async throws -> DeviceCatalog { try await base.catalog() }
+
+    func createDevice(name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID) async throws -> DeviceDescriptor {
+        try await base.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
+    }
+
+    func renameDevice(_ id: DeviceID, to name: String) async throws { try await base.renameDevice(id, to: name) }
+    func deleteDevice(_ id: DeviceID) async throws { try await base.deleteDevice(id) }
+
+    func openSession(for id: DeviceID) async throws -> any DeviceSession {
+        let session = try await base.openSession(for: id)
+        if let fake = session as? FakeSession, seeded.withLock({ $0.insert(id).inserted }) {
+            fake.setReports(DemoContent.reports())
+            fake.setApps(DemoContent.apps())
+        }
+        return session
+    }
+}

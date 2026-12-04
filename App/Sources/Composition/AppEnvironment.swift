@@ -95,7 +95,7 @@ final class AppEnvironment {
     /// In-memory devices and a server that only reports what it is told.
     static func demo() -> AppEnvironment {
         AppEnvironment(
-            registry: DeviceRegistry(backends: [FakeBackend()]),
+            registry: DeviceRegistry(backends: [DemoContent.backend()]),
             agentServer: FakeAgentServer(),
             serverAddress: Tether.mcpSocketURL,
             approvals: ApprovalCenter(),

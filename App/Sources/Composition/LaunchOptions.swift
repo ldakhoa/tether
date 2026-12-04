@@ -50,12 +50,13 @@ struct LaunchOptions: Equatable, Sendable {
 /// - `-DemoMenuBar YES`: show the menu bar item (it is off by default; the demo remembers neither).
 /// - `-DemoSnapshot <path.png>`: once the windows have settled, render one window to a PNG,
 ///   write `<path>.json` beside it with the pane widths and toolbar overflow, then quit.
-/// - `-DemoSnapshotWindow main|compact|device|settings|sheet`: the window to render (default
-///   `main`, or `compact` with `-DemoCompact YES`); `sheet` is the sheet open on any window.
+/// - `-DemoSnapshotWindow main|compact|device|settings|sheet|popover`: the window to render
+///   (default `main`, or `compact` with `-DemoCompact YES`); `sheet` is the sheet open on any
+///   window, `popover` the popover open on any window.
 /// - `-DemoSnapshotDelay <seconds>`: how long to let the windows settle first (default 2.5).
 struct LayoutLaunchOptions: Equatable, Sendable {
     enum SnapshotWindow: String, Sendable {
-        case main, compact, device, settings, sheet
+        case main, compact, device, settings, sheet, popover
     }
 
     enum RemoteDemo: String, Sendable {

@@ -561,7 +561,7 @@ struct DeviceSessionTab: View {
                 ContentUnavailableView("Build & Run Unavailable", systemImage: tab.systemImage)
             }
         case .actions:
-            AppActionsTab(session: session, store: environment.appActions)
+            AppActionsTab(session: session, store: environment.appActions, targetPickerQuery: DemoLaunchState.targetAppPickerQuery())
         case .accessibility:
             if let service = environment.accessibility {
                 AccessibilityTab(session: session, service: service) { [window] highlights in

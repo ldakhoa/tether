@@ -86,6 +86,7 @@ enum LayoutLaunch {
         case .device: return visible.first { id($0).hasPrefix(WindowID.device) }
         case .settings: return visible.first { id($0).localizedCaseInsensitiveContains("settings") }
         case .sheet: return NSApp.windows.lazy.compactMap(\.attachedSheet).first { $0.isVisible }
+        case .popover: return NSApp.windows.first { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }
         }
     }
 }

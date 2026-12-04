@@ -13,6 +13,11 @@ import TetherCore
 /// - `-DemoInspectorTab <settings|info|apps|reports|network|build|actions|accessibility|agent>` picks the inspector
 ///   tab windows start with.
 /// - `-DemoUserDefaults <bundle id>` opens that app's User Defaults sheet in the Apps tab.
+/// - `-DemoTargetAppPicker YES` opens the Target App picker in App Actions once the apps load;
+///   `-DemoTargetAppSearch <text>` also types a search into it. Photograph it with
+///   `-DemoSnapshotWindow popover`.
+/// - `-DemoLongContent YES` gives the demo's running devices long reports and about 80 apps
+///   (see `DemoContent`).
 /// - `-DemoAppearance light|dark` overrides the system appearance (`-AppleInterfaceStyle Light`
 ///   cannot turn a dark system light).
 ///
@@ -25,6 +30,8 @@ enum DemoLaunchState {
     static let inspectorTabKey = "DemoInspectorTab"
     static let appearanceKey = "DemoAppearance"
     static let userDefaultsKey = "DemoUserDefaults"
+    static let targetAppPickerKey = "DemoTargetAppPicker"
+    static let targetAppSearchKey = "DemoTargetAppSearch"
 
     private static var hasApplied = false
 
@@ -44,6 +51,12 @@ enum DemoLaunchState {
     static func userDefaultsApp(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> String? {
         guard !options.isTestHost else { return nil }
         return defaults.string(forKey: userDefaultsKey).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The search to open the Target App picker with, if `-DemoTargetAppPicker` asks for it.
+    static func targetAppPickerQuery(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> String? {
+        guard !options.isTestHost, defaults.bool(forKey: targetAppPickerKey) else { return nil }
+        return defaults.string(forKey: targetAppSearchKey) ?? ""
     }
 
     /// The appearance `-DemoAppearance` names, if any.
