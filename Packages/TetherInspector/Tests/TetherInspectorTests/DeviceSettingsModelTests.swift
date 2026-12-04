@@ -29,6 +29,7 @@ import TetherInspectorTesting
         .showBorders(true),
         .reduceTransparency(true),
         .voiceOver(true),
+        .slowAnimations(true),
         .colorFilter(.deuteranopia),
         .liquidGlass(0.75),
         .volume(0.2),
@@ -49,6 +50,7 @@ import TetherInspectorTesting
         case .showBorders(let value): #expect(state.showBorders == value)
         case .reduceTransparency(let value): #expect(state.reduceTransparency == value)
         case .voiceOver(let value): #expect(state.voiceOver == value)
+        case .slowAnimations(let value): #expect(state.slowAnimations == value)
         case .colorFilter(let value): #expect(state.colorFilter == value)
         case .liquidGlass(let value): #expect(state.liquidGlass == value)
         case .volume(let value): #expect(state.volume == value)
@@ -67,6 +69,7 @@ import TetherInspectorTesting
         .showBorders(true),
         .reduceTransparency(true),
         .voiceOver(true),
+        .slowAnimations(true),
         .colorFilter(.grayscale),
         .liquidGlass(1),
         .volume(0.9),

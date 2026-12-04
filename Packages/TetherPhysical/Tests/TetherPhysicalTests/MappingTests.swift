@@ -286,6 +286,7 @@ struct SettingsMappingTests {
         // devicectl cannot read these: they stay unknown.
         #expect(state.voiceOver == nil)
         #expect(state.volume == nil)
+        #expect(state.slowAnimations == nil)
         #expect(state.audioOutput == nil)
         #expect(state.audioInput == nil)
         #expect(state.simulatedLocation == nil)
@@ -338,6 +339,7 @@ struct SettingsMappingTests {
         )
         #expect(PhysicalMapping.appearanceArguments(.voiceOver(true)).isEmpty)
         #expect(PhysicalMapping.appearanceArguments(.volume(0.5)).isEmpty)
+        #expect(PhysicalMapping.appearanceArguments(.slowAnimations(true)).isEmpty)
     }
 }
 

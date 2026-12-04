@@ -128,6 +128,9 @@ private struct DeviceSettingsContent: View {
         RowDivider()
         toggleRow("VoiceOver", systemImage: "accessibility", keyPath: \.voiceOver, field: .voiceOver,
                   apply: DeviceSetting.voiceOver)
+        RowDivider()
+        toggleRow("Slow Animations", systemImage: "tortoise", keyPath: \.slowAnimations, field: .slowAnimations,
+                  apply: DeviceSetting.slowAnimations)
     }
 
     private var textSizeRow: some View {

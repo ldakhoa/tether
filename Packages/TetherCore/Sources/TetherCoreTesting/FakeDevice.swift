@@ -209,7 +209,7 @@ public final class FakeSession: DeviceSession {
         var unsupportedSettings: [DeviceSettingKey: String] = [:]
         var settings = DeviceSettingsState(
             appearance: .light, contentSize: .large, increaseContrast: false, reduceMotion: false,
-            reduceTransparency: false, showBorders: false, voiceOver: false, colorFilter: ColorFilter.none,
+            reduceTransparency: false, showBorders: false, voiceOver: false, slowAnimations: false, colorFilter: ColorFilter.none,
             liquidGlass: 0, volume: 0.5, audioOutput: .system, audioInput: .system
         )
     }
@@ -708,6 +708,7 @@ extension DeviceSettingsState {
         case .reduceTransparency: copy.reduceTransparency = nil
         case .showBorders: copy.showBorders = nil
         case .voiceOver: copy.voiceOver = nil
+        case .slowAnimations: copy.slowAnimations = nil
         case .colorFilter: copy.colorFilter = nil
         case .liquidGlass: copy.liquidGlass = nil
         case .volume: copy.volume = nil

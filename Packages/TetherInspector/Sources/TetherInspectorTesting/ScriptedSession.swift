@@ -175,6 +175,7 @@ public final class ScriptedSession: DeviceSession {
         if hidden.contains(.showBorders) { settings.showBorders = nil }
         if hidden.contains(.reduceTransparency) { settings.reduceTransparency = nil }
         if hidden.contains(.voiceOver) { settings.voiceOver = nil }
+        if hidden.contains(.slowAnimations) { settings.slowAnimations = nil }
         if hidden.contains(.colorFilter) { settings.colorFilter = nil }
         if hidden.contains(.liquidGlass) { settings.liquidGlass = nil }
         if hidden.contains(.volume) { settings.volume = nil }

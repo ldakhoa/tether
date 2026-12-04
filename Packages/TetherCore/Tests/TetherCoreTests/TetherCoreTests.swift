@@ -582,14 +582,14 @@ private final class OneFingerSession: DeviceSession, @unchecked Sendable {
         let session = FakeSession(device: FakeBackend.sampleDevices(backendID: "fake")[0])
         let changes: [DeviceSetting] = [
             .appearance(.dark), .contentSize(.accessibilityLarge), .increaseContrast(true), .reduceMotion(true),
-            .reduceTransparency(true), .showBorders(true), .voiceOver(true), .colorFilter(.deuteranopia),
+            .reduceTransparency(true), .showBorders(true), .voiceOver(true), .slowAnimations(true), .colorFilter(.deuteranopia),
             .liquidGlass(0.75), .volume(0.25), .audioOutput(.device(uid: "speaker")), .audioInput(.device(uid: "mic")),
         ]
         for change in changes { try await session.apply(change) }
 
         let expected = DeviceSettingsState(
             appearance: .dark, contentSize: .accessibilityLarge, increaseContrast: true, reduceMotion: true,
-            reduceTransparency: true, showBorders: true, voiceOver: true, colorFilter: .deuteranopia,
+            reduceTransparency: true, showBorders: true, voiceOver: true, slowAnimations: true, colorFilter: .deuteranopia,
             liquidGlass: 0.75, volume: 0.25, audioOutput: .device(uid: "speaker"), audioInput: .device(uid: "mic")
         )
         #expect(try await session.settings() == expected)
@@ -599,6 +599,15 @@ private final class OneFingerSession: DeviceSession, @unchecked Sendable {
         let state = DeviceSettingsState().applying(.volume(1.5)).applying(.liquidGlass(-2))
         #expect(state.volume == 1)
         #expect(state.liquidGlass == 0)
+    }
+
+    @Test func slowAnimationsHasItsOwnKeyAndIsSupportedWhenReported() {
+        let state = DeviceSettingsState().applying(.slowAnimations(true))
+        #expect(state.slowAnimations == true)
+        #expect(state.reports(.slowAnimations))
+        #expect(DeviceSetting.slowAnimations(false).key == .slowAnimations)
+        #expect(DeviceSettingsSupport.inferred(from: state, supportsLocation: false).isSupported(.slowAnimations))
+        #expect(!DeviceSettingsSupport.inferred(from: DeviceSettingsState(), supportsLocation: false).isSupported(.slowAnimations))
     }
 
     @Test func aSessionSaysHowItReachesItsDevice() async {

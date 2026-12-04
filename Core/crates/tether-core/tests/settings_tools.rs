@@ -95,6 +95,7 @@ fn the_new_tools_are_described_for_an_agent_and_need_no_approval() {
             "reduce_transparency",
             "show_borders",
             "voice_over",
+            "slow_animations",
             "color_filter",
             "liquid_glass",
             "volume"
@@ -141,6 +142,7 @@ async fn reads_every_setting_and_what_is_supported() {
             "reduce_transparency: off",
             "show_borders: off",
             "voice_over: off",
+            "slow_animations: off",
             "color_filter: none",
             "liquid_glass: 0",
             "volume: 0.5",
@@ -239,6 +241,10 @@ async fn every_setting_takes_its_own_kind_of_value() {
             "show_borders: on",
         ),
         (
+            json!({"setting": "slow_animations", "value": true}),
+            "slow_animations: on",
+        ),
+        (
             json!({"setting": "color_filter", "value": "grayscale"}),
             "color_filter: grayscale",
         ),
@@ -253,7 +259,7 @@ async fn every_setting_takes_its_own_kind_of_value() {
         let text = h.text("get_device_settings", json!({})).await;
         assert!(text.lines().any(|l| l == expected), "{expected} in\n{text}");
     }
-    assert_eq!(changes(&h).len(), 8);
+    assert_eq!(changes(&h).len(), 9);
 }
 
 #[tokio::test]
@@ -276,6 +282,31 @@ async fn voice_over_comes_with_a_warning_about_tapping() {
 }
 
 #[tokio::test]
+async fn slow_animations_comes_with_a_note_to_wait_longer_and_to_turn_it_off() {
+    let h = Harness::new(vec![]);
+    let on = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "slow_animations", "value": true}),
+        )
+        .await;
+    assert!(
+        on.contains("The device reports slow_animations: on."),
+        "{on}"
+    );
+    assert!(on.contains("ten times longer"), "{on}");
+    assert_eq!(h.phone().settings_now().slow_animations, Some(true));
+    let off = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "slow_animations", "value": false}),
+        )
+        .await;
+    assert!(!off.contains("ten times"), "{off}");
+    assert_eq!(h.phone().settings_now().slow_animations, Some(false));
+}
+
+#[tokio::test]
 async fn an_unsupported_setting_fails_naming_what_is_supported() {
     let h = Harness::new(vec![]);
     h.phone().set_unsupported_settings(volume_unsupported());
@@ -288,7 +319,7 @@ async fn an_unsupported_setting_fails_naming_what_is_supported() {
     );
     assert!(
         message.ends_with(
-            " cannot change volume: The iOS Simulator plays at the Mac's volume. It can change: appearance, text_size, increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over, color_filter, liquid_glass."
+            " cannot change volume: The iOS Simulator plays at the Mac's volume. It can change: appearance, text_size, increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over, slow_animations, color_filter, liquid_glass."
         ),
         "{message}"
     );

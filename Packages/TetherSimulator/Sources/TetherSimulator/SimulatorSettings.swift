@@ -9,6 +9,14 @@ import TetherSimulatorBridge
 // - reduce motion, reduce transparency, show borders: the guest's com.apple.Accessibility
 //   preference that Settings writes, then the Darwin notifications Settings posts so running apps
 //   pick the change up at once (UIAccessibility's status notifications fire in apps).
+// - slow animations: the Darwin notification state `com.apple.UIKit.SimulatorSlowMotionAnimationState`
+//   (1 slow, 0 normal), the one Simulator and Device Hub set from their "Slow Animations" item.
+//   Measured on iOS 26.3 with a probe app that times a 0.5 s UIView animation and reads
+//   UIAnimationDragCoefficient(): state 1 and a post of the notification gave a coefficient of 10 and
+//   a 5.0 s animation, state 0 and a post gave 1 and 0.5 s again. The state is only read when the
+//   notification arrives or an app starts, so writing it without posting changes nothing in a
+//   running app, and an app launched while it is 1 starts slow. `notifyutil -g` reads it back. It
+//   lives in the simulator's notifyd, so a reboot resets it to normal.
 // - audio output and input: CoreSimulator's audio routing port, the one behind Simulator.app's
 //   I/O > Audio Output / Audio Input menus.
 // - VoiceOver, colour filters, Liquid Glass and volume cannot be changed on a simulator: see
@@ -33,6 +41,9 @@ struct AccessibilitySwitch: Sendable, Equatable {
 }
 
 enum SimulatorSettings {
+    /// The notification UIKit watches for slow animations; its state is 1 while they are slow.
+    static let slowAnimationsNotification = "com.apple.UIKit.SimulatorSlowMotionAnimationState"
+
     /// Reads the settings through `simctl ui`, the accessibility preferences and the audio port,
     /// concurrently. A setting the simulator cannot report stays nil.
     static func read(simctl: Simctl, guest: SimulatorGuest, audio: TSBAudioRoutes?, location: GeoLocation?) async throws -> DeviceSettingsState {
@@ -41,6 +52,7 @@ enum SimulatorSettings {
         async let contentSize = simctl.run(["ui", udid, "content_size"], timeout: .seconds(20))
         async let contrast = simctl.run(["ui", udid, "increase_contrast"], timeout: .seconds(20))
         async let accessibility = guest.exportDomain(SimulatorGuest.accessibilityDomain)
+        async let slowAnimations = guest.notificationState(SimulatorSettings.slowAnimationsNotification)
 
         var state = DeviceSettingsState()
         state.appearance = parseAppearance(try await appearance)
@@ -50,6 +62,7 @@ enum SimulatorSettings {
         state.reduceMotion = switchValue(.reduceMotion, in: preferences)
         state.reduceTransparency = switchValue(.reduceTransparency, in: preferences)
         state.showBorders = switchValue(.showBorders, in: preferences)
+        state.slowAnimations = (try? await slowAnimations).map { $0 != 0 }
         if let audio {
             state.audioOutput = try? audioRoute(fromUID: audio.hostDeviceUID(forInput: false))
             state.audioInput = try? audioRoute(fromUID: audio.hostDeviceUID(forInput: true))
@@ -73,6 +86,8 @@ enum SimulatorSettings {
             try await set(.reduceTransparency, to: value, guest: guest)
         case .showBorders(let value):
             try await set(.showBorders, to: value, guest: guest)
+        case .slowAnimations(let value):
+            try await guest.setNotificationState(SimulatorSettings.slowAnimationsNotification, to: value ? 1 : 0)
         case .audioOutput(let route):
             try await setAudio(route, input: false, routes: try await audio())
         case .audioInput(let route):
@@ -116,6 +131,7 @@ enum SimulatorSettings {
             .reduceMotion: "The simulator's accessibility preferences could not be read.",
             .reduceTransparency: "The simulator's accessibility preferences could not be read.",
             .showBorders: "The simulator's accessibility preferences could not be read.",
+            .slowAnimations: "The simulator's Darwin notification state could not be read.",
         ]
         for (key, reason) in readable {
             support[key] = state.reports(key) ? .supported : .unsupported(reason: reason)

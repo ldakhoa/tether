@@ -149,6 +149,8 @@ pub enum DeviceSetting {
     /// Outlines around buttons and controls.
     ShowBorders(bool),
     VoiceOver(bool),
+    /// Plays the device's animations about ten times slower, so a transition can be watched.
+    SlowAnimations(bool),
     ColorFilter(ColorFilter),
     /// How strongly the glass material is tinted, 0 (clear) to 1 (most opaque).
     LiquidGlass(f64),
@@ -167,6 +169,7 @@ pub enum SettingKey {
     ReduceTransparency,
     ShowBorders,
     VoiceOver,
+    SlowAnimations,
     ColorFilter,
     LiquidGlass,
     Volume,
@@ -175,7 +178,7 @@ pub enum SettingKey {
 }
 
 impl SettingKey {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Appearance,
         Self::ContentSize,
         Self::IncreaseContrast,
@@ -183,6 +186,7 @@ impl SettingKey {
         Self::ReduceTransparency,
         Self::ShowBorders,
         Self::VoiceOver,
+        Self::SlowAnimations,
         Self::ColorFilter,
         Self::LiquidGlass,
         Self::Volume,
@@ -200,6 +204,7 @@ impl SettingKey {
             Self::ReduceTransparency => "reduce_transparency",
             Self::ShowBorders => "show_borders",
             Self::VoiceOver => "voice_over",
+            Self::SlowAnimations => "slow_animations",
             Self::ColorFilter => "color_filter",
             Self::LiquidGlass => "liquid_glass",
             Self::Volume => "volume",
@@ -225,6 +230,7 @@ impl DeviceSetting {
             Self::ReduceTransparency(_) => SettingKey::ReduceTransparency,
             Self::ShowBorders(_) => SettingKey::ShowBorders,
             Self::VoiceOver(_) => SettingKey::VoiceOver,
+            Self::SlowAnimations(_) => SettingKey::SlowAnimations,
             Self::ColorFilter(_) => SettingKey::ColorFilter,
             Self::LiquidGlass(_) => SettingKey::LiquidGlass,
             Self::Volume(_) => SettingKey::Volume,
@@ -241,7 +247,8 @@ impl DeviceSetting {
             | Self::ReduceMotion(on)
             | Self::ReduceTransparency(on)
             | Self::ShowBorders(on)
-            | Self::VoiceOver(on) => on_off(*on),
+            | Self::VoiceOver(on)
+            | Self::SlowAnimations(on) => on_off(*on),
             Self::LiquidGlass(value) | Self::Volume(value) => fraction(*value),
         }
     }
@@ -266,6 +273,7 @@ pub struct DeviceSettingsState {
     pub reduce_transparency: Option<bool>,
     pub show_borders: Option<bool>,
     pub voice_over: Option<bool>,
+    pub slow_animations: Option<bool>,
     pub color_filter: Option<ColorFilter>,
     pub liquid_glass: Option<f64>,
     pub volume: Option<f64>,
@@ -293,6 +301,7 @@ impl DeviceSettingsState {
             SettingKey::ReduceTransparency => self.reduce_transparency.map(on_off),
             SettingKey::ShowBorders => self.show_borders.map(on_off),
             SettingKey::VoiceOver => self.voice_over.map(on_off),
+            SettingKey::SlowAnimations => self.slow_animations.map(on_off),
             SettingKey::ColorFilter => self.color_filter.map(|v| v.as_str().into()),
             SettingKey::LiquidGlass => self.liquid_glass.map(fraction),
             SettingKey::Volume => self.volume.map(fraction),
@@ -402,6 +411,11 @@ mod tests {
         assert_eq!(DeviceSetting::LiquidGlass(1.0).value_text(), "1");
         assert_eq!(DeviceSetting::LiquidGlass(0.0).value_text(), "0");
         assert_eq!(DeviceSetting::VoiceOver(true).value_text(), "on");
+        assert_eq!(DeviceSetting::SlowAnimations(false).value_text(), "off");
+        assert_eq!(
+            DeviceSetting::SlowAnimations(true).key().tool_name(),
+            "slow_animations"
+        );
         assert_eq!(
             DeviceSetting::ContentSize(ContentSize::AccessibilityLarge).value_text(),
             "accessibility-large"

@@ -142,6 +142,7 @@ extension DeviceSetting {
             case .reduceTransparency(let on): .reduceTransparency(on)
             case .showBorders(let on): .showBorders(on)
             case .voiceOver(let on): .voiceOver(on)
+            case .slowAnimations(let on): .slowAnimations(on)
             case .colorFilter(let value): .colorFilter(ColorFilter(value))
             case .liquidGlass(let value): .liquidGlass(value)
             case .volume(let value): .volume(value)
@@ -159,6 +160,7 @@ extension FfiSettingsState {
             reduceTransparency: state.reduceTransparency,
             showBorders: state.showBorders,
             voiceOver: state.voiceOver,
+            slowAnimations: state.slowAnimations,
             colorFilter: state.colorFilter.map(FfiColorFilter.init),
             liquidGlass: state.liquidGlass,
             volume: state.volume,
@@ -178,6 +180,7 @@ extension FfiSettingKey {
         case .reduceTransparency: self = .reduceTransparency
         case .showBorders: self = .showBorders
         case .voiceOver: self = .voiceOver
+        case .slowAnimations: self = .slowAnimations
         case .colorFilter: self = .colorFilter
         case .liquidGlass: self = .liquidGlass
         case .volume: self = .volume

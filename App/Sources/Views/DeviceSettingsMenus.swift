@@ -50,6 +50,9 @@ struct DeviceSettingsMenus: View {
                 }
             }
         }
+        if let slow = settings.state?.slowAnimations {
+            Toggle("Slow Animations", isOn: Binding(get: { slow }, set: { apply(.slowAnimations($0)) }))
+        }
         if let volume = settings.state?.volume {
             Menu("Sound") {
                 let level = DeviceMenuSettings.nearestVolumeLevel(to: volume)

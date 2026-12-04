@@ -76,10 +76,10 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::GetDeviceSettings => {
-            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, colour filter, Liquid Glass, volume and the simulated location) and say which of them this device can change; simulators and phones differ, so call it before set_device_setting."
+            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass, volume and the simulated location) and say which of them this device can change; simulators and phones differ, so call it before set_device_setting."
         }
         Tool::SetDeviceSetting => {
-            "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text or with an accessibility option on. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back."
+            "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text, with an accessibility option on or with its animations slowed to watch a transition. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back."
         }
         Tool::SetLocation => {
             "Tell the device it is at a latitude and longitude, so apps that use location see that place; it stays until clear_location or another location replaces it."
@@ -115,7 +115,7 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             properties.insert(
                 "value".into(),
                 json!({"description": format!(
-                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders and voice_over: true or false. color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1."
+                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over and slow_animations: true or false (slow_animations plays every animation about ten times slower, on simulators only). color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1."
                 )}),
             );
         }
@@ -303,6 +303,7 @@ fn parse_setting(args: &Args) -> Result<DeviceSetting, ToolFailure> {
         SettingKey::ReduceTransparency => DeviceSetting::ReduceTransparency(on_off()?),
         SettingKey::ShowBorders => DeviceSetting::ShowBorders(on_off()?),
         SettingKey::VoiceOver => DeviceSetting::VoiceOver(on_off()?),
+        SettingKey::SlowAnimations => DeviceSetting::SlowAnimations(on_off()?),
         SettingKey::LiquidGlass => DeviceSetting::LiquidGlass(fraction()?),
         SettingKey::Volume => DeviceSetting::Volume(fraction()?),
         SettingKey::SimulatedLocation => unreachable!("not a changeable setting"),
@@ -431,6 +432,11 @@ pub async fn run(
             if matches!(setting, DeviceSetting::VoiceOver(true)) {
                 text.push_str(
                     " With VoiceOver on, one tap only selects an element and a double tap activates it; set voice_over to false when you are done.",
+                );
+            }
+            if matches!(setting, DeviceSetting::SlowAnimations(true)) {
+                text.push_str(
+                    " Every animation now takes about ten times longer, so wait longer after a tap before reading the screen; set slow_animations to false when you are done. It resets when the simulator restarts.",
                 );
             }
             Ok(ToolOutput::text(text)
@@ -635,6 +641,10 @@ mod tests {
         assert_eq!(
             setting(json!({"setting": "voice_over", "value": "off"})).unwrap(),
             DeviceSetting::VoiceOver(false)
+        );
+        assert_eq!(
+            setting(json!({"setting": "slow_animations", "value": "on"})).unwrap(),
+            DeviceSetting::SlowAnimations(true)
         );
         assert_eq!(
             setting(json!({"setting": "color_filter", "value": "deuteranopia"})).unwrap(),

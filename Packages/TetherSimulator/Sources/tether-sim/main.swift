@@ -35,7 +35,7 @@ let usage = """
       settings <device> [--json]               appearance, text size, accessibility, audio, location
       set <device> <setting> <value>           appearance light|dark, contentSize <size>,
                                                increaseContrast|reduceMotion|reduceTransparency|
-                                               showBorders|voiceOver on|off, colorFilter <filter>,
+                                               showBorders|voiceOver|slowAnimations on|off, colorFilter <filter>,
                                                liquidGlass|volume <0…1>, audioOutput|audioInput system|<uid>
       audio-devices                            the Mac's audio devices and their UIDs
       location <device> set <lat> <lon>
@@ -627,6 +627,7 @@ func printSettings(_ state: DeviceSettingsState) {
         reduceTransparency: \(show(state.reduceTransparency))
         showBorders:        \(show(state.showBorders))
         voiceOver:          \(show(state.voiceOver))
+        slowAnimations:     \(show(state.slowAnimations))
         colorFilter:        \(show(state.colorFilter?.rawValue))
         liquidGlass:        \(show(state.liquidGlass))
         volume:             \(show(state.volume))
@@ -659,6 +660,7 @@ func parseSetting(_ name: String, _ value: String) throws -> DeviceSetting {
     case "reduceTransparency": return .reduceTransparency(try flag())
     case "showBorders": return .showBorders(try flag())
     case "voiceOver": return .voiceOver(try flag())
+    case "slowAnimations": return .slowAnimations(try flag())
     case "colorFilter":
         guard let filter = ColorFilter(rawValue: value) else { fail("Unknown filter. Use one of: \(ColorFilter.allCases.map(\.rawValue).joined(separator: ", ")).") }
         return .colorFilter(filter)

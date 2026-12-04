@@ -123,6 +123,16 @@ struct SimulatorSettingsParsingTests {
         #expect(SimulatorGuest.dictionary(fromPlist: "") == nil)
     }
 
+    @Test func notifyutilStatePrintsNameAndValue() {
+        let name = SimulatorSettings.slowAnimationsNotification
+        #expect(SimulatorGuest.notificationState(fromNotifyutil: "\(name) 1\n", name: name) == 1)
+        #expect(SimulatorGuest.notificationState(fromNotifyutil: "\(name) 0\n", name: name) == 0)
+        #expect(SimulatorGuest.notificationState(fromNotifyutil: "\(name) 18446744073709551615", name: name) == UInt64.max)
+        #expect(SimulatorGuest.notificationState(fromNotifyutil: "other 1\n", name: name) == nil)
+        #expect(SimulatorGuest.notificationState(fromNotifyutil: "", name: name) == nil)
+        #expect(SimulatorGuest.notificationState(fromNotifyutil: "\(name) off", name: name) == nil)
+    }
+
     @Test func defaultsBooleans() {
         #expect(SimulatorGuest.bool(fromDefaults: "1\n") == true)
         #expect(SimulatorGuest.bool(fromDefaults: "0") == false)

@@ -169,6 +169,7 @@ pub enum FfiDeviceSetting {
     ReduceTransparency { on: bool },
     ShowBorders { on: bool },
     VoiceOver { on: bool },
+    SlowAnimations { on: bool },
     ColorFilter { value: FfiColorFilter },
     LiquidGlass { value: f64 },
     Volume { value: f64 },
@@ -188,6 +189,7 @@ impl From<DeviceSetting> for FfiDeviceSetting {
             DeviceSetting::ReduceTransparency(on) => Self::ReduceTransparency { on },
             DeviceSetting::ShowBorders(on) => Self::ShowBorders { on },
             DeviceSetting::VoiceOver(on) => Self::VoiceOver { on },
+            DeviceSetting::SlowAnimations(on) => Self::SlowAnimations { on },
             DeviceSetting::ColorFilter(value) => Self::ColorFilter {
                 value: value.into(),
             },
@@ -207,6 +209,7 @@ pub struct FfiSettingsState {
     pub reduce_transparency: Option<bool>,
     pub show_borders: Option<bool>,
     pub voice_over: Option<bool>,
+    pub slow_animations: Option<bool>,
     pub color_filter: Option<FfiColorFilter>,
     pub liquid_glass: Option<f64>,
     pub volume: Option<f64>,
@@ -223,6 +226,7 @@ impl From<FfiSettingsState> for DeviceSettingsState {
             reduce_transparency: state.reduce_transparency,
             show_borders: state.show_borders,
             voice_over: state.voice_over,
+            slow_animations: state.slow_animations,
             color_filter: state.color_filter.map(Into::into),
             liquid_glass: state.liquid_glass,
             volume: state.volume,
@@ -241,6 +245,7 @@ pub enum FfiSettingKey {
     ReduceTransparency,
     ShowBorders,
     VoiceOver,
+    SlowAnimations,
     ColorFilter,
     LiquidGlass,
     Volume,
@@ -257,6 +262,7 @@ impl From<FfiSettingKey> for SettingKey {
             FfiSettingKey::ReduceTransparency => Self::ReduceTransparency,
             FfiSettingKey::ShowBorders => Self::ShowBorders,
             FfiSettingKey::VoiceOver => Self::VoiceOver,
+            FfiSettingKey::SlowAnimations => Self::SlowAnimations,
             FfiSettingKey::ColorFilter => Self::ColorFilter,
             FfiSettingKey::LiquidGlass => Self::LiquidGlass,
             FfiSettingKey::Volume => Self::Volume,
@@ -337,6 +343,7 @@ mod tests {
         let state: DeviceSettingsState = FfiSettingsState {
             appearance: Some(FfiAppearance::Light),
             content_size: Some(FfiContentSize::AccessibilityLarge),
+            slow_animations: Some(true),
             simulated_location: Some(FfiGeoLocation {
                 latitude: 10.0,
                 longitude: 20.0,
@@ -347,7 +354,16 @@ mod tests {
         assert_eq!(state.appearance, Some(Appearance::Light));
         assert_eq!(state.content_size, Some(ContentSize::AccessibilityLarge));
         assert_eq!(state.simulated_location, Some(GeoLocation::new(10.0, 20.0)));
+        assert_eq!(state.slow_animations, Some(true));
         assert_eq!(state.volume, None);
+        assert_eq!(
+            FfiDeviceSetting::from(DeviceSetting::SlowAnimations(true)),
+            FfiDeviceSetting::SlowAnimations { on: true }
+        );
+        assert_eq!(
+            SettingKey::from(FfiSettingKey::SlowAnimations),
+            SettingKey::SlowAnimations
+        );
 
         let support: DeviceSettingsSupport = FfiSettingsSupport {
             entries: vec![

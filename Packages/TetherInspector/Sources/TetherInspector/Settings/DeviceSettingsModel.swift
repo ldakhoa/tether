@@ -80,7 +80,7 @@ public final class DeviceSettingsModel {
     /// One field of `DeviceSettingsState` that a control changes.
     public enum SettingField: Hashable, Sendable, CaseIterable {
         case appearance, liquidGlass, colorFilter, contentSize, reduceMotion, increaseContrast
-        case showBorders, reduceTransparency, voiceOver, volume, audioOutput, audioInput
+        case showBorders, reduceTransparency, voiceOver, slowAnimations, volume, audioOutput, audioInput
 
         public init(_ setting: DeviceSetting) {
             switch setting {
@@ -93,6 +93,7 @@ public final class DeviceSettingsModel {
             case .showBorders: self = .showBorders
             case .reduceTransparency: self = .reduceTransparency
             case .voiceOver: self = .voiceOver
+            case .slowAnimations: self = .slowAnimations
             case .volume: self = .volume
             case .audioOutput: self = .audioOutput
             case .audioInput: self = .audioInput
@@ -111,6 +112,7 @@ public final class DeviceSettingsModel {
             case .showBorders: state.showBorders != nil
             case .reduceTransparency: state.reduceTransparency != nil
             case .voiceOver: state.voiceOver != nil
+            case .slowAnimations: state.slowAnimations != nil
             case .volume: state.volume != nil
             case .audioOutput: state.audioOutput != nil
             case .audioInput: state.audioInput != nil

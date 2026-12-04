@@ -253,6 +253,9 @@ enum FixtureApp {
                     NotificationCenter.default.addObserver(self, selector: #selector(updateSettings), name: name, object: nil)
                 }
                 updateSettings()
+                // Slow animations arrive as a Darwin notification with no UIAccessibility
+                // counterpart, so the label is refreshed on a timer to show UIKit's drag coefficient.
+                Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.updateSettings() }
 
                 // The live tests grant location access with `simctl privacy`, so no prompt shows.
                 locationLabel.accessibilityIdentifier = "location"
@@ -286,7 +289,13 @@ enum FixtureApp {
                 let borders = UIAccessibility.buttonShapesEnabled ? "on" : "off"
                 let voiceOver = UIAccessibility.isVoiceOverRunning ? "on" : "off"
                 let grayscale = UIAccessibility.isGrayscaleEnabled ? "on" : "off"
-                settingsLabel.text = "style=\(style) contrast=\(contrast) motion=\(motion) size=\(traits.preferredContentSizeCategory.rawValue) transparency=\(transparency) borders=\(borders) voiceover=\(voiceOver) grayscale=\(grayscale)"
+                // UIKit's own animation speed factor: 1 normally, 10 while Slow Animations is on.
+                typealias DragFunction = @convention(c) () -> Float
+                var drag = 1.0
+                if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "UIAnimationDragCoefficient") {
+                    drag = Double(unsafeBitCast(symbol, to: DragFunction.self)())
+                }
+                settingsLabel.text = "style=\(style) contrast=\(contrast) motion=\(motion) size=\(traits.preferredContentSizeCategory.rawValue) transparency=\(transparency) borders=\(borders) voiceover=\(voiceOver) grayscale=\(grayscale) drag=\(Int(drag))"
             }
 
             @objc func pinched(_ recognizer: UIPinchGestureRecognizer) {

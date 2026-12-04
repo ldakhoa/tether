@@ -78,6 +78,9 @@ public enum DeviceSetting: Hashable, Sendable, Codable {
     /// Outlines around buttons and controls ("Show Borders" in Accessibility).
     case showBorders(Bool)
     case voiceOver(Bool)
+    /// Plays the device's animations about ten times slower, so a transition can be watched
+    /// ("Slow Animations" in Simulator and Device Hub).
+    case slowAnimations(Bool)
     case colorFilter(ColorFilter)
     /// How strongly the system's glass material is tinted, 0 (clear) to 1 (most opaque).
     case liquidGlass(Double)
@@ -98,6 +101,7 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
     public var reduceTransparency: Bool?
     public var showBorders: Bool?
     public var voiceOver: Bool?
+    public var slowAnimations: Bool?
     public var colorFilter: ColorFilter?
     public var liquidGlass: Double?
     public var volume: Double?
@@ -113,6 +117,7 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         reduceTransparency: Bool? = nil,
         showBorders: Bool? = nil,
         voiceOver: Bool? = nil,
+        slowAnimations: Bool? = nil,
         colorFilter: ColorFilter? = nil,
         liquidGlass: Double? = nil,
         volume: Double? = nil,
@@ -127,6 +132,7 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         self.reduceTransparency = reduceTransparency
         self.showBorders = showBorders
         self.voiceOver = voiceOver
+        self.slowAnimations = slowAnimations
         self.colorFilter = colorFilter
         self.liquidGlass = liquidGlass
         self.volume = volume
@@ -145,6 +151,7 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         case .reduceTransparency(let value): copy.reduceTransparency = value
         case .showBorders(let value): copy.showBorders = value
         case .voiceOver(let value): copy.voiceOver = value
+        case .slowAnimations(let value): copy.slowAnimations = value
         case .colorFilter(let value): copy.colorFilter = value
         case .liquidGlass(let value): copy.liquidGlass = min(max(value, 0), 1)
         case .volume(let value): copy.volume = min(max(value, 0), 1)
@@ -185,6 +192,7 @@ public enum DeviceSettingKey: String, Sendable, Codable, CodingKeyRepresentable,
     case reduceTransparency
     case showBorders
     case voiceOver
+    case slowAnimations
     case colorFilter
     case liquidGlass
     case volume
@@ -205,6 +213,7 @@ extension DeviceSetting {
         case .reduceTransparency: .reduceTransparency
         case .showBorders: .showBorders
         case .voiceOver: .voiceOver
+        case .slowAnimations: .slowAnimations
         case .colorFilter: .colorFilter
         case .liquidGlass: .liquidGlass
         case .volume: .volume
@@ -226,6 +235,7 @@ extension DeviceSettingsState {
         case .reduceTransparency: reduceTransparency != nil
         case .showBorders: showBorders != nil
         case .voiceOver: voiceOver != nil
+        case .slowAnimations: slowAnimations != nil
         case .colorFilter: colorFilter != nil
         case .liquidGlass: liquidGlass != nil
         case .volume: volume != nil

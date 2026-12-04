@@ -272,6 +272,34 @@ struct SimulatorFeatureLiveTests {
         }
     }
 
+    /// Slow Animations is a Darwin notification state, so the proof is UIKit's own animation speed
+    /// factor in the fixture app: 10 while on, 1 when off, changing while the app keeps running.
+    @Test func slowAnimationsTurnOnAndOffAndTheRunningAppFollows() async throws {
+        try await withSession { session in
+            let support = await session.settingsSupport()
+            #expect(support.isSupported(.slowAnimations))
+            let original = try await session.settings().slowAnimations ?? false
+            try await launchFixture(session)
+            do {
+                try await session.apply(.slowAnimations(false))
+                #expect(try await session.settings().slowAnimations == false)
+                _ = try await element(id: "settings", in: session) { text(of: $0).hasSuffix("drag=1") }
+
+                try await session.apply(.slowAnimations(true))
+                #expect(try await session.settings().slowAnimations == true)
+                _ = try await element(id: "settings", in: session) { text(of: $0).hasSuffix("drag=10") }
+
+                try await session.apply(.slowAnimations(false))
+                #expect(try await session.settings().slowAnimations == false)
+                _ = try await element(id: "settings", in: session) { text(of: $0).hasSuffix("drag=1") }
+            } catch {
+                try? await session.apply(.slowAnimations(original))
+                throw error
+            }
+            try await session.apply(.slowAnimations(original))
+        }
+    }
+
     @Test func locationReachesTheAppAndAnotherProcess() async throws {
         try await withSession { session in
             try await ensureFixture(session)

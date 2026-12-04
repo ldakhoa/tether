@@ -258,9 +258,12 @@ struct SimulatorSettingsSupportTests {
         var state = DeviceSettingsState()
         state.appearance = .dark
         state.reduceMotion = false
+        state.slowAnimations = false
         let support = SimulatorSettings.support(state: state, audioAvailable: false, locationReason: nil)
         #expect(support.isSupported(.appearance))
         #expect(support.isSupported(.reduceMotion))
+        #expect(support.isSupported(.slowAnimations))
+        #expect(SimulatorSettings.support(state: DeviceSettingsState(), audioAvailable: false, locationReason: nil).reason(for: .slowAnimations)?.isEmpty == false)
         #expect(support.isSupported(.simulatedLocation))
         #expect(!support.isSupported(.contentSize))
         #expect(support.reason(for: .audioOutput)?.contains("audio routing") == true)

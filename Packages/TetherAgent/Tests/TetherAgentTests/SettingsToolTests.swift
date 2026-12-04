@@ -48,6 +48,7 @@ struct SettingsToolTests {
             (["setting": "reduce_transparency", "value": true], .reduceTransparency(true)),
             (["setting": "show_borders", "value": true], .showBorders(true)),
             (["setting": "voice_over", "value": true], .voiceOver(true)),
+            (["setting": "slow_animations", "value": true], .slowAnimations(true)),
             (["setting": "color_filter", "value": "deuteranopia"], .colorFilter(.deuteranopia)),
             (["setting": "liquid_glass", "value": 0.75], .liquidGlass(0.75)),
             (["setting": "volume", "value": 0.25], .volume(0.25)),
@@ -62,6 +63,7 @@ struct SettingsToolTests {
         #expect(state.contentSize == .accessibilityExtraLarge)
         #expect(state.colorFilter == .deuteranopia)
         #expect(state.volume == 0.25)
+        #expect(state.slowAnimations == true)
     }
 
     @Test func anUnsupportedSettingFailsNamingWhatIsSupported() async throws {

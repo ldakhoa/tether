@@ -55,6 +55,28 @@ struct SimulatorGuest: Sendable {
         }
     }
 
+    /// The state value of a Darwin notification, which `notifyutil -g` prints as "name value".
+    /// Nil when the notification has no readable state.
+    func notificationState(_ name: String) async throws -> UInt64? {
+        let output = try await spawn(["notifyutil", "-g", name], operation: "to read \(name)")
+        return SimulatorGuest.notificationState(fromNotifyutil: output.standardOutput, name: name)
+    }
+
+    /// Sets a notification's state and then posts it: apps read the state when the post arrives,
+    /// and the state alone changes nothing in a running app.
+    func setNotificationState(_ name: String, to value: UInt64) async throws {
+        try await spawn(["notifyutil", "-s", name, String(value)], operation: "to set \(name)")
+        try await post([name])
+    }
+
+    static func notificationState(fromNotifyutil text: String, name: String) -> UInt64? {
+        for line in text.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: " ")
+            if parts.count == 2, parts[0] == name { return UInt64(parts[1]) }
+        }
+        return nil
+    }
+
     /// `defaults read` prints booleans as 1 or 0.
     static func bool(fromDefaults text: String) -> Bool? {
         switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
