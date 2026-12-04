@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tether_core::tools::catalog::{AllowList, parse_allow};
+use tether_core::tools::catalog::{AllowList, Tool, parse_allow};
 use tether_mcp::{HEADLESS_ARGUMENT, SOCKET_ENVIRONMENT_KEY};
 
 use crate::app::{Machine, Outcome, already_running, app_bundle};
@@ -110,8 +110,13 @@ pub fn plan(request: &Request, output: Output, machine: &Machine) -> Result<Laun
         .still_ask
         .iter()
         .map(|tool| {
+            let why = if *tool == Tool::UnpairDevice {
+                "cannot be undone from this Mac"
+            } else {
+                "erases data"
+            };
             format!(
-                "{} erases data, so Tether still asks before it runs.",
+                "{} {why}, so Tether still asks before it runs.",
                 tool.name()
             )
         })
@@ -366,6 +371,25 @@ mod tests {
             ["delete_simulator erases data, so Tether still asks before it runs."]
         );
 
+        // Unpairing is named the same way and still asks, with its own reason.
+        let unpair = plan(
+            &Request {
+                allow: Some("unpair_device,open_url".into()),
+                notifications: true,
+            },
+            Output::default(),
+            &machine(&cli, None),
+        )
+        .unwrap();
+        assert_eq!(
+            unpair.arguments,
+            ["--headless", "--headless-allow", "open_url"]
+        );
+        assert_eq!(
+            unpair.notes,
+            ["unpair_device cannot be undone from this Mac, so Tether still asks before it runs."]
+        );
+
         let all = plan(
             &Request {
                 allow: Some("all".into()),
@@ -377,7 +401,12 @@ mod tests {
         .unwrap();
         let names = all.arguments.last().unwrap();
         assert!(names.contains("install_app") && names.contains("open_url"));
-        for erasing in ["uninstall_app", "reset_keychain", "delete_simulator"] {
+        for erasing in [
+            "uninstall_app",
+            "reset_keychain",
+            "delete_simulator",
+            "unpair_device",
+        ] {
             assert!(!names.split(',').any(|n| n == erasing), "{names}");
         }
     }

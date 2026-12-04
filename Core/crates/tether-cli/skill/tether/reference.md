@@ -15,6 +15,10 @@ Tether may offer more tools than this file lists.
 - `delete_simulator`: `device`*. Asks the person first; simulators only.
 - `remove_device_from_list`: `device`*. Simulators and emulators only; not deleted, and the
   list shows it again while it runs.
+- `unpair_device`: `device`*. A paired real iPhone or iPad only. Closes its mirror and session,
+  then this Mac stops trusting it (a cable and Trust on the device bring it back). Always asks
+  the person; no answer for the session, always-allowed entry or `--allow all` covers it. Only when
+  the person asks.
 
 ## Tether's window (rarely needed; for the person watching)
 
@@ -167,7 +171,7 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 | Command | Tool |
 | --- | --- |
 | `tether devices [--booted]`, `tether boot <device>`, `tether shutdown <device>`, `tether sim-create <name> --model <type> [--os v]`, `tether sim-delete <device>` | `list_devices`, `boot_device`, `shutdown_device`, `create_simulator`, `delete_simulator` |
-| `tether devices select [<device>]`, `tether devices remove <device>`, `tether mirror start\|stop\|reconnect [<device>]` | `select_device`, `remove_device_from_list`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` |
+| `tether devices select [<device>]`, `tether devices remove <device>`, `tether devices unpair <device>`, `tether mirror start\|stop\|reconnect [<device>]` | `select_device`, `remove_device_from_list`, `unpair_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` |
 | `tether screenshot [-o file]`, `tether elements [--interactive]` | `screenshot`, `describe_ui` |
 | `tether tap`, `tether double-tap`, `tether long-press`, `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `scroll`, `pinch` |
 | `tether type`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether back`, `tether hide-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `go_back`, `hide_keyboard` |

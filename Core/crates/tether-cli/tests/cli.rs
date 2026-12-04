@@ -2076,6 +2076,87 @@ fn window_commands_reach_the_window() {
     );
 }
 
+/// Answers every question the same way and counts them.
+struct CountingApprovals {
+    decision: ApprovalDecision,
+    asked: std::sync::Mutex<Vec<(String, bool)>>,
+}
+
+#[async_trait]
+impl tether_core::host::ApprovalProvider for CountingApprovals {
+    async fn decide(&self, request: tether_core::host::ApprovalRequest) -> ApprovalDecision {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((request.tool, request.erases_data));
+        self.decision
+    }
+}
+
+#[test]
+fn unpair_always_asks_and_is_refused_for_what_cannot_be_unpaired() {
+    use tether_core::window::WindowAction;
+    use tether_core::window::fake::FakeWindowHost;
+
+    // Allowed for the session, and still asked each time.
+    let window = Arc::new(FakeWindowHost::default());
+    let approvals = Arc::new(CountingApprovals {
+        decision: ApprovalDecision::AllowForSession,
+        asked: Default::default(),
+    });
+    let (host, counted) = (window.clone(), approvals.clone());
+    let world = World::start_with(ApprovalDecision::AllowOnce, move |h| {
+        h.window = Some(host);
+        h.approvals = counted;
+    });
+    for _ in 0..2 {
+        let ran = world.tether(&["devices", "unpair", "Fake Phone"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert_eq!(ran.stdout.trim(), "Did unpairDevice for FAKE-PHONE.");
+    }
+    assert_eq!(
+        *approvals.asked.lock().unwrap(),
+        vec![("unpair_device".to_owned(), true); 2]
+    );
+    assert_eq!(
+        window.calls(),
+        vec![(WindowAction::UnpairDevice, "FAKE-PHONE".to_owned()); 2]
+    );
+
+    // A simulator is refused before anyone is asked or the window is.
+    let ran = world.tether(&["devices", "unpair", "Fake iPad"]);
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.stderr.contains("simulator or emulator"),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(approvals.asked.lock().unwrap().len(), 2);
+    assert_eq!(window.calls().len(), 2);
+
+    // A device must be named; the one booted device is never the default.
+    let ran = world.tether(&["devices", "unpair"]);
+    assert_eq!(ran.code, 2);
+    assert!(
+        ran.stderr.contains("missing device to unpair"),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(window.calls().len(), 2);
+}
+
+#[test]
+fn declining_unpair_exits_with_the_declined_code_and_leaves_the_device_alone() {
+    use tether_core::window::fake::FakeWindowHost;
+
+    let window = Arc::new(FakeWindowHost::default());
+    let host = window.clone();
+    let world = World::start_with(ApprovalDecision::Deny, move |h| h.window = Some(host));
+    let ran = world.tether(&["devices", "unpair", "Fake Phone"]);
+    assert_eq!(ran.code, 4, "{}{}", ran.stdout, ran.stderr);
+    assert!(window.calls().is_empty());
+}
+
 #[test]
 fn settings_and_diagnostics_commands_reach_the_app() {
     use tether_core::app_host::fake::FakeAppHost;

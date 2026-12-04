@@ -327,8 +327,16 @@ fn devices(p: &Parsed) -> Built {
             }
             plan("remove_device_from_list", args)
         }
+        // Always asks the person (the tool erases nothing but cannot be undone from this Mac).
+        "unpair" => {
+            let args = optional_device(p, 1);
+            if args.is_empty() {
+                return Err("missing device to unpair (a name or id from `tether devices`)".into());
+            }
+            plan("unpair_device", args)
+        }
         other => Err(format!(
-            "unknown action \"{other}\"; use list, select or remove"
+            "unknown action \"{other}\"; use list, select, remove or unpair"
         )),
     }
 }
@@ -1193,12 +1201,12 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "devices",
         group: Group::Devices,
-        summary: "List devices, select one in Tether's window, or remove one from the list.",
-        usage: "[list [--booted] | select [<device>] | remove <device>]",
+        summary: "List devices, select one in Tether's window, remove one from the list, or unpair a real one.",
+        usage: "[list [--booted] | select [<device>] | remove <device> | unpair <device>]",
         options: &[Opt::flag("booted", "Only devices that are running.")],
         max_positionals: 2,
-        notes: "select shows the device in Tether's sidebar; every other command works whether or not the window shows it. remove takes a simulator or emulator off the list without deleting it (Settings ▸ Simulators ▸ Removed Devices puts it back); real devices cannot be removed.",
-        example: "tether devices --booted\n  tether devices select \"iPhone 17\"\n  tether devices remove \"iPad Air (old)\"",
+        notes: "select shows the device in Tether's sidebar; every other command works whether or not the window shows it. remove takes a simulator or emulator off the list without deleting it (Settings ▸ Simulators ▸ Removed Devices puts it back); real devices cannot be removed. unpair makes this Mac stop trusting a real iPhone or iPad (using it again needs a cable and Trust on the device); it always asks the person in Tether's window, even with --allow all, so use it only when they ask. It needs the device named, and refuses simulators, emulators and devices that are not paired.",
+        example: "tether devices --booted\n  tether devices select \"iPhone 17\"\n  tether devices remove \"iPad Air (old)\"\n  tether devices unpair \"Work iPhone\"",
         build: devices,
     },
     Cmd {
@@ -2062,6 +2070,21 @@ mod tests {
                 .unwrap_err()
                 .contains("missing device")
         );
+        assert_eq!(
+            tool_and_args("devices", &["unpair", "Test Phone"]),
+            ("unpair_device".into(), json!({"device": "Test Phone"}))
+        );
+        assert_eq!(
+            tool_and_args("devices", &["unpair", "-d", "Test Phone"]),
+            ("unpair_device".into(), json!({"device": "Test Phone"}))
+        );
+        // Never the one booted device: a device must be named.
+        assert!(
+            plan_for("devices", &["unpair"])
+                .unwrap_err()
+                .contains("missing device to unpair")
+        );
+        assert!(plan_for("devices", &["unpair", "--booted"]).is_err());
         assert!(plan_for("devices", &["select", "--booted"]).is_err());
         assert!(
             plan_for("devices", &["hide", "x"])
