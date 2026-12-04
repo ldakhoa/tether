@@ -175,8 +175,8 @@ answer it, ask with `request_user`.
 ## 10. Capture network traffic
 
 1. `network_start` asks the person first, then records the device's HTTP and HTTPS traffic.
-   Simulators are routed automatically. For a phone, `network_status` says what is still
-   missing (a Wi-Fi proxy, a trusted certificate): relay those steps to the person.
+   Simulators and Android emulators are routed automatically. For a phone, or an emulator that
+   cannot trust the certificate itself, `network_status` says what is missing: relay it.
 2. Do the thing in the app, then `network_requests` lists what was recorded, oldest first.
    Narrow it with `url_contains`, `method` or `status` (`"404"`, `"4xx"` or `"error"`). Pass
    `after_id` to see only what is new since your last look.

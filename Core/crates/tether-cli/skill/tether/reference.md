@@ -109,6 +109,11 @@ page's URL or title; leave it out when the simulator has one web view.
 
 ## Network capture (offered when Tether can record traffic)
 
+Simulators and Android emulators are routed automatically. On an emulator Tether puts its
+certificate in the system store when the image allows root (google_apis images do), so HTTPS is
+read in apps that trust system certificates; otherwise `network_status` gives the person one
+step, after which only apps that trust user certificates (such as Chrome) are read.
+
 - `network_start`, `network_stop`, `network_status`, `network_clear`.
 - `network_requests`: `url_contains`, `method`, `status`, `after_id`, `limit`.
 - `network_request`: `id`*, `body` (`none` | `request` | `response` | `both`),
