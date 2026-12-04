@@ -15,7 +15,7 @@ struct WindowLayoutTests {
         #expect(WindowLayout.canvasWidth(windowWidth: 400, showsSidebar: true, showsInspector: true) == 64)
     }
 
-    @Test func theNarrowestCanvasStillHoldsTheOverflowButton() {
+    @Test @MainActor func theNarrowestCanvasStillHoldsTheOverflowButton() {
         // The overflow (») button is a 36-point toolbar button with about 8 points of margin on
         // each side; anything narrower lets it, and the title, slide under the inspector's tabs.
         #expect(WindowLayout.minimumCanvasWidth >= 36 + 2 * 8)
