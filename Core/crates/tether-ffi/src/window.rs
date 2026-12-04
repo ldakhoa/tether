@@ -1,5 +1,5 @@
 //! Tether's window: the foreign trait the app implements for `select_device`, the mirroring
-//! tools, `remove_device_from_list` and `unpair_device`, its records, and the adapter that makes it a
+//! tools, `remove_device_from_list`, `unpair_device` and `open_web_inspector`, its records, and the adapter that makes it a
 //! `tether-core` `WindowHost`.
 //!
 //! The app does the work on its own models (the sidebar's selection, each device's mirror, the
@@ -18,6 +18,7 @@ pub enum FfiWindowAction {
     ReconnectMirroring,
     RemoveFromList,
     UnpairDevice,
+    OpenWebInspector,
 }
 
 impl From<WindowAction> for FfiWindowAction {
@@ -29,6 +30,7 @@ impl From<WindowAction> for FfiWindowAction {
             WindowAction::ReconnectMirroring => Self::ReconnectMirroring,
             WindowAction::RemoveFromList => Self::RemoveFromList,
             WindowAction::UnpairDevice => Self::UnpairDevice,
+            WindowAction::OpenWebInspector => Self::OpenWebInspector,
         }
     }
 }
@@ -37,6 +39,9 @@ impl From<WindowAction> for FfiWindowAction {
 pub struct FfiWindowRequest {
     pub action: FfiWindowAction,
     pub device_id: String,
+    /// The web view an action names (`open_web_inspector`), as the web view tools take it; nil
+    /// for the device's only one, and for actions that name none.
+    pub page: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -72,9 +77,19 @@ pub struct WindowHostAdapter(pub Arc<dyn FfiWindowHost>);
 #[async_trait]
 impl WindowHost for WindowHostAdapter {
     async fn perform(&self, action: WindowAction, device_id: &str) -> Result<String, String> {
+        self.perform_on_page(action, device_id, None).await
+    }
+
+    async fn perform_on_page(
+        &self,
+        action: WindowAction,
+        device_id: &str,
+        page: Option<&str>,
+    ) -> Result<String, String> {
         let request = FfiWindowRequest {
             action: action.into(),
             device_id: device_id.to_owned(),
+            page: page.map(str::to_owned),
         };
         match self.0.perform(request).await {
             Ok(reply) => Ok(reply.message),
@@ -137,8 +152,32 @@ mod tests {
                 FfiWindowAction::ReconnectMirroring,
                 FfiWindowAction::RemoveFromList,
                 FfiWindowAction::UnpairDevice,
+                FfiWindowAction::OpenWebInspector,
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_page_reaches_the_host() {
+        let recorder = Arc::new(Recorder::default());
+        let adapter = WindowHostAdapter(recorder.clone());
+        let text = adapter
+            .perform_on_page(WindowAction::OpenWebInspector, "SIM-1", Some("PID:7/1"))
+            .await
+            .unwrap();
+        assert_eq!(text, "OpenWebInspector SIM-1");
+        adapter
+            .perform(WindowAction::SelectDevice, "SIM-1")
+            .await
+            .unwrap();
+        let pages: Vec<Option<String>> = recorder
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.page.clone())
+            .collect();
+        assert_eq!(pages, [Some("PID:7/1".to_owned()), None]);
     }
 
     #[tokio::test]

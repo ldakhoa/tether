@@ -184,6 +184,8 @@ final class AppModel {
                     setup.update(device)
                 }
                 self.promptMonitor.devicesChanged(booted: Set(list.filter(\.isBooted).map(\.id)))
+                // An open Web Views window says when its simulator starts or shuts down.
+                for device in list { self.environment.webInspector?.deviceChanged(device) }
                 if list.isEmpty { await self.devices.refreshAvailability() }
             }
         })

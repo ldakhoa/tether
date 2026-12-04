@@ -162,6 +162,7 @@ impl WindowCall {
             WindowAction::ReconnectMirroring => "Reconnect mirroring",
             WindowAction::RemoveFromList => "Remove device from list",
             WindowAction::UnpairDevice => "Unpair device",
+            WindowAction::OpenWebInspector => "Open the Web Inspector",
         }
         .into()
     }
@@ -236,6 +237,7 @@ pub async fn run(
         WindowAction::ReconnectMirroring => format!("Reconnect mirroring {}", device.name),
         WindowAction::RemoveFromList => format!("Remove {} from the list", device.name),
         WindowAction::UnpairDevice => format!("Unpair {}", device.name),
+        WindowAction::OpenWebInspector => format!("Open the Web Inspector for {}", device.name),
     };
     Ok(ToolOutput::text(text).with_summary(summary))
 }

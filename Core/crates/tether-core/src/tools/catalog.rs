@@ -21,6 +21,7 @@ pub enum Tool {
     GetWebviewHtml,
     GetWebviewConsole,
     EvaluateWebviewJs,
+    OpenWebInspector,
     Tap,
     DoubleTap,
     LongPress,
@@ -113,7 +114,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 92] = [
+    pub const ALL: [Self; 93] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -128,6 +129,7 @@ impl Tool {
         Self::GetWebviewHtml,
         Self::GetWebviewConsole,
         Self::EvaluateWebviewJs,
+        Self::OpenWebInspector,
         Self::Tap,
         Self::DoubleTap,
         Self::LongPress,
@@ -254,7 +256,8 @@ impl Tool {
             | Self::InspectWebviewElement
             | Self::GetWebviewHtml
             | Self::GetWebviewConsole
-            | Self::EvaluateWebviewJs => super::webview::name(self),
+            | Self::EvaluateWebviewJs
+            | Self::OpenWebInspector => super::webview::name(self),
             Self::Tap => "tap",
             Self::DoubleTap => "double_tap",
             Self::LongPress => "long_press",
@@ -472,7 +475,8 @@ impl Tool {
             | Self::InspectWebviewElement
             | Self::GetWebviewHtml
             | Self::GetWebviewConsole
-            | Self::EvaluateWebviewJs => super::webview::title(self),
+            | Self::EvaluateWebviewJs
+            | Self::OpenWebInspector => super::webview::title(self),
             Self::Tap => "Tap",
             Self::DoubleTap => "Double tap",
             Self::LongPress => "Long press",
@@ -570,7 +574,8 @@ impl Tool {
             | Self::InspectWebviewElement
             | Self::GetWebviewHtml
             | Self::GetWebviewConsole
-            | Self::EvaluateWebviewJs => super::webview::description(self),
+            | Self::EvaluateWebviewJs
+            | Self::OpenWebInspector => super::webview::description(self),
             Self::DescribeUi => {
                 "Read the accessibility tree of the current screen as indented text, one element per line with its role, label, value, identifier and frame in points; use it to find what to tap."
             }
@@ -801,6 +806,7 @@ impl Tool {
                     | Self::HideKeyboard
                     | Self::SetDeviceLanguage
                     | Self::WriteAppFile
+                    | Self::OpenWebInspector
                     | Self::SelectDevice
                     | Self::StartMirroring
                     | Self::StopMirroring
@@ -908,7 +914,8 @@ impl Tool {
             | Self::InspectWebviewElement
             | Self::GetWebviewHtml
             | Self::GetWebviewConsole
-            | Self::EvaluateWebviewJs => super::webview::input_schema(self),
+            | Self::EvaluateWebviewJs
+            | Self::OpenWebInspector => super::webview::input_schema(self),
             Self::DescribeUi => object(
                 with_device(props(&[(
                     "interactive_only",

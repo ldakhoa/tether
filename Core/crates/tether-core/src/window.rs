@@ -1,6 +1,6 @@
 //! Tether's window, for the tools that change what it shows: which device is selected, whether
-//! a device's mirror runs, which devices its list leaves out, and which real devices this Mac
-//! trusts.
+//! a device's mirror runs, which devices its list leaves out, which real devices this Mac
+//! trusts, and the Web Inspector windows it shows for a device's web views.
 //!
 //! These act on the app, not the device: an agent reads and drives a device the same whether or
 //! not a window shows it. The app implements [`WindowHost`] and answers with a sentence that says
@@ -24,16 +24,20 @@ pub enum WindowAction {
     /// Make this Mac stop trusting a real iPhone or iPad, as Unpair… does. The device is not
     /// touched beyond that, but using it again needs a cable and Trust on the device.
     UnpairDevice,
+    /// Open the Web Inspector window for one of the device's web views, or bring it forward, as
+    /// Inspect Web Views… and Inspect do. It names the web view (`perform_on_page`).
+    OpenWebInspector,
 }
 
 impl WindowAction {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::SelectDevice,
         Self::StartMirroring,
         Self::StopMirroring,
         Self::ReconnectMirroring,
         Self::RemoveFromList,
         Self::UnpairDevice,
+        Self::OpenWebInspector,
     ];
 
     /// The name the foreign side uses: `selectDevice`, `startMirroring`, …
@@ -45,6 +49,7 @@ impl WindowAction {
             Self::ReconnectMirroring => "reconnectMirroring",
             Self::RemoveFromList => "removeFromList",
             Self::UnpairDevice => "unpairDevice",
+            Self::OpenWebInspector => "openWebInspector",
         }
     }
 
@@ -59,6 +64,18 @@ pub trait WindowHost: Send + Sync {
     /// Does `action` for the device and returns one or two sentences on what happened, saying
     /// so when no window shows the device. A refusal is a sentence too.
     async fn perform(&self, action: WindowAction, device_id: &str) -> Result<String, String>;
+
+    /// Does `action` for one page of the device: `page` names a web view as the web view tools
+    /// take it (`None`: the device's only one). Actions that name no page ignore it.
+    async fn perform_on_page(
+        &self,
+        action: WindowAction,
+        device_id: &str,
+        page: Option<&str>,
+    ) -> Result<String, String> {
+        let _ = page;
+        self.perform(action, device_id).await
+    }
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -72,6 +89,7 @@ pub mod fake {
     #[derive(Default)]
     pub struct FakeWindowHost {
         calls: Mutex<Vec<(WindowAction, String)>>,
+        pages: Mutex<Vec<Option<String>>>,
         refusal: Mutex<Option<String>>,
     }
 
@@ -79,6 +97,11 @@ pub mod fake {
         /// What it was asked, in order.
         pub fn calls(&self) -> Vec<(WindowAction, String)> {
             self.calls.lock().unwrap().clone()
+        }
+
+        /// The page each call named, in the order of `calls`.
+        pub fn pages(&self) -> Vec<Option<String>> {
+            self.pages.lock().unwrap().clone()
         }
 
         /// Every later call fails with `message`.
@@ -90,10 +113,20 @@ pub mod fake {
     #[async_trait]
     impl WindowHost for FakeWindowHost {
         async fn perform(&self, action: WindowAction, device_id: &str) -> Result<String, String> {
+            self.perform_on_page(action, device_id, None).await
+        }
+
+        async fn perform_on_page(
+            &self,
+            action: WindowAction,
+            device_id: &str,
+            page: Option<&str>,
+        ) -> Result<String, String> {
             self.calls
                 .lock()
                 .unwrap()
                 .push((action, device_id.to_owned()));
+            self.pages.lock().unwrap().push(page.map(str::to_owned));
             match self.refusal.lock().unwrap().clone() {
                 Some(message) => Err(message),
                 None => Ok(format!("Did {} for {device_id}.", action.as_str())),

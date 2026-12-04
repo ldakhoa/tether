@@ -5,6 +5,7 @@ import TetherInspector
 import TetherInspectorTesting
 import TetherLookin
 import TetherRemoteHost
+import TetherWebInspector
 
 /// What Set Up Control… works with: who consented, which teams can sign, and the service that
 /// builds, starts and removes the test runner.
@@ -89,6 +90,10 @@ final class AppEnvironment {
     /// (`get_tether_settings`, `set_tether_setting`, `export_diagnostics`); `AppModel` connects it
     /// to its models. Nil in the demo and under tests, whose server has no tools.
     let appControl: AgentAppRelay?
+    /// Inspect Web Views… and `open_web_inspector`: the Web Views and Web Inspector windows. Nil
+    /// in the demo and under tests, which never reach the simulators' inspector service; the menu
+    /// item is then disabled.
+    let webInspector: WebInspectorUI?
 
     init(
         registry: DeviceRegistry,
@@ -116,6 +121,7 @@ final class AppEnvironment {
         loginItems: (any LoginItemService)? = nil,
         buildCacheFolder: URL? = nil,
         simulatorPairs: (@Sendable () async -> [SimulatorPair])? = nil,
+        webInspector: (any WebInspectorService)? = nil,
         windowControl: AgentWindowRelay? = nil,
         appControl: AgentAppRelay? = nil
     ) {
@@ -149,6 +155,7 @@ final class AppEnvironment {
         self.simulatorPairs = simulatorPairs
         self.windowControl = windowControl
         self.appControl = appControl
+        self.webInspector = webInspector.map { WebInspectorUI(service: $0, registry: registry) }
     }
 
     /// Whether saving a screenshot copies it too, from the setting and `allowsAutomaticClipboard`.

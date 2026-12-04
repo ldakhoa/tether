@@ -33,7 +33,29 @@ final class AgentWindowRelay: AgentWindowControl {
         case .reconnectMirroring: return try reconnect(device, in: model)
         case .removeFromList: return try remove(device, in: model)
         case .unpairDevice: return try await unpair(device, in: model)
+        case .openWebInspector: return try await openWebInspector(on: id, page: nil)
         }
+    }
+
+    /// `open_web_inspector`: opens (or brings forward) the Web Inspector window for the page, and
+    /// answers with the window's title.
+    func openWebInspector(on id: DeviceID, page: String?) async throws -> String {
+        guard let model else { throw AgentWindowRefusal("Tether is still starting; try again in a moment.") }
+        guard let device = model.devices.device(id) else {
+            throw AgentWindowRefusal("Tether does not list \(id.rawValue); list_devices shows what it has.")
+        }
+        guard let inspector = model.environment.webInspector else {
+            throw AgentWindowRefusal("This Tether cannot show a Web Inspector window.")
+        }
+        let title: String
+        do {
+            title = try await inspector.open(page, on: device)
+        } catch let refusal as AgentWindowRefusal {
+            throw refusal
+        } catch {
+            throw AgentWindowRefusal(error.localizedDescription)
+        }
+        return "Opened the Web Inspector window “\(title)” for the user. To measure the page, use inspect_webview_element."
     }
 
     // MARK: Actions

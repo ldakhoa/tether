@@ -217,6 +217,8 @@ let project = Project(
                 .package(product: "TetherSimulator"),
                 .package(product: "TetherTheme"),
                 .package(product: "TetherWebInspector"),
+                // Inspect Web Views… and the Web Inspector window.
+                .package(product: "TetherWebInspectorWindows"),
                 .package(product: "Sparkle"),
             ],
             settings: .settings(

@@ -1,10 +1,14 @@
 //! The web view tools: `list_webviews`, `inspect_webview_element`, `get_webview_html`,
-//! `get_webview_console` and `evaluate_webview_js`.
+//! `get_webview_console`, `evaluate_webview_js` and `open_web_inspector`.
 //!
 //! The host attaches to a page of a simulator's web inspector service for the length of one call;
 //! this module parses the arguments, asks it, and words what comes back, including what to do
 //! next when a page is not found, not answering or not inspectable. Running a script is the one
 //! call that asks the user first: script in a page runs as whoever is signed in there.
+//!
+//! `open_web_inspector` reads nothing: it asks Tether's window to show the person the Web
+//! Inspector for a page, so it needs the window host as well, and says so when Tether runs
+//! headless.
 //!
 //! Only simulators for now. A real device or an Android device gets an error that says so.
 
@@ -16,6 +20,7 @@ use super::{ToolFailure, ToolHost, ToolOutput};
 use crate::device::current_cancellation;
 use crate::model::{DeviceDescriptor, DeviceKind};
 use crate::webinspector::*;
+use crate::window::WindowAction;
 
 /// How many characters of HTML `get_webview_html` returns without `max_length`.
 pub const DEFAULT_HTML_LENGTH: usize = 20_000;
@@ -49,6 +54,8 @@ pub enum WebCall {
         page: Option<String>,
         expression: String,
     },
+    /// `open_web_inspector`.
+    Open { page: Option<String> },
 }
 
 impl WebCall {
@@ -59,6 +66,7 @@ impl WebCall {
             Self::Html { .. } => Tool::GetWebviewHtml,
             Self::Console { .. } => Tool::GetWebviewConsole,
             Self::Evaluate { .. } => Tool::EvaluateWebviewJs,
+            Self::Open { .. } => Tool::OpenWebInspector,
         }
     }
 
@@ -95,6 +103,7 @@ impl Tool {
                 | Self::GetWebviewHtml
                 | Self::GetWebviewConsole
                 | Self::EvaluateWebviewJs
+                | Self::OpenWebInspector
         )
     }
 }
@@ -111,6 +120,7 @@ pub fn name(tool: Tool) -> &'static str {
         Tool::GetWebviewHtml => "get_webview_html",
         Tool::GetWebviewConsole => "get_webview_console",
         Tool::EvaluateWebviewJs => "evaluate_webview_js",
+        Tool::OpenWebInspector => "open_web_inspector",
         other => unreachable!("{other:?} is not a web view tool"),
     }
 }
@@ -122,6 +132,7 @@ pub fn title(tool: Tool) -> &'static str {
         Tool::GetWebviewHtml => "Get web view HTML",
         Tool::GetWebviewConsole => "Get web view console",
         Tool::EvaluateWebviewJs => "Evaluate web view JavaScript",
+        Tool::OpenWebInspector => "Open Web Inspector",
         other => unreachable!("{other:?} is not a web view tool"),
     }
 }
@@ -142,6 +153,9 @@ pub fn description(tool: Tool) -> &'static str {
         }
         Tool::EvaluateWebviewJs => {
             "Run a JavaScript expression in a web view's page and return the result by value (its type and its value as JSON, or its description when it cannot be returned by value), or the error it threw. Use it for what the other web tools cannot show: computed styles, storage, a form's state, scrolling an element into view (element.scrollIntoView()), or checking that a tap reached the page. The script runs as whoever is signed in in that page, can read its cookies and storage and can submit its forms or change its data, so the user is asked each time unless they chose not to be asked again for this agent: do not batch many scripts expecting one approval. page is an id from list_webviews (or a bundle id, or part of the page's URL or title) and may be left out when the simulator has exactly one web view. Works on iOS-family simulators, not on real devices or Android yet."
+        }
+        Tool::OpenWebInspector => {
+            "Show the person a web view in the Web Inspector (Elements, Console, Network, Sources and the rest) in a window of Tether's own next to the mirror, or bring that window forward when it is open, and return its title. It is for showing the person the page: to measure or read a page yourself use inspect_webview_element, get_webview_html and get_webview_console. It asks no one, since it only opens a window. page is an id from list_webviews (or a bundle id, or part of the page's URL or title) and may be left out when the simulator has exactly one web view. Needs Tether's window, so not when Tether runs headless. Works on iOS-family simulators, not on real devices or Android yet."
         }
         other => unreachable!("{other:?} is not a web view tool"),
     }
@@ -235,6 +249,7 @@ pub fn parse(tool: Tool, args: &Args) -> Result<WebCall, ToolFailure> {
             }
             Ok(WebCall::Evaluate { page, expression })
         }
+        Tool::OpenWebInspector => Ok(WebCall::Open { page }),
         other => unreachable!("{other:?} is not a web view tool"),
     }
 }
@@ -255,6 +270,7 @@ pub fn summary(call: &WebCall) -> String {
         WebCall::Evaluate { expression, .. } => {
             format!("Run JavaScript in a web view: {}", shorten(expression, 80))
         }
+        WebCall::Open { .. } => "Open the Web Inspector".into(),
     }
 }
 
@@ -674,6 +690,9 @@ pub async fn run(
             "Inspecting web views is not available in this build of Tether.".into(),
         ));
     };
+    if matches!(call, WebCall::Open { .. }) && host.window.is_none() {
+        return Err(ToolFailure::Failed(HEADLESS_OPEN.into()));
+    }
     if !supports(device) {
         return Err(ToolFailure::Failed(format!(
             "{} works on simulators only for now: {} is {}. On this device read the screen with describe_ui and screenshot.",
@@ -752,8 +771,24 @@ pub async fn run(
             Ok(ToolOutput::text(format_evaluation(&evaluation, shown))
                 .with_summary(format!("Ran JavaScript: {}", shorten(expression, 60))))
         }
+        WebCall::Open { page } => {
+            let Some(window) = host.window.as_ref() else {
+                return Err(ToolFailure::Failed(HEADLESS_OPEN.into()));
+            };
+            let text = window
+                .perform_on_page(WindowAction::OpenWebInspector, id, page.as_deref())
+                .await
+                .map_err(ToolFailure::Failed)?;
+            Ok(
+                ToolOutput::text(text)
+                    .with_summary(format!("Opened the Web Inspector for {shown}")),
+            )
+        }
     }
 }
+
+/// Why `open_web_inspector` cannot work without Tether's window.
+const HEADLESS_OPEN: &str = "open_web_inspector shows the person a Web Inspector window, so it needs Tether's window, and this Tether has none (it is running headless). To measure or read the page, use inspect_webview_element, get_webview_html and get_webview_console.";
 
 #[cfg(test)]
 mod tests {

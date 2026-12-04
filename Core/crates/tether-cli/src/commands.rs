@@ -642,8 +642,17 @@ fn words(p: &Parsed) -> String {
         .join(" ")
 }
 
-fn webviews(_: &Parsed) -> Built {
-    plan("list_webviews", Map::new())
+fn webviews(p: &Parsed) -> Built {
+    match p.positionals.first().map(String::as_str) {
+        None => plan("list_webviews", Map::new()),
+        Some("open") => {
+            let mut args = Map::new();
+            let page = p.positionals.get(1).map(String::as_str).or(p.value("page"));
+            set_text(&mut args, "page", page);
+            plan("open_web_inspector", args)
+        }
+        Some(other) => Err(format!("webviews takes open or nothing, not \"{other}\"")),
+    }
 }
 
 fn web_element(p: &Parsed) -> Built {
@@ -1439,12 +1448,12 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "webviews",
         group: Group::Screen,
-        summary: "List the web views a simulator can inspect: Safari tabs and apps' web views.",
-        usage: "",
-        options: &[],
-        max_positionals: 0,
-        notes: "Prints each page's id, kind, title and URL, grouped by app. The id goes to --page of the other web commands. An empty list says why: an app's web view is inspectable only when the app sets isInspectable = true. Simulators only.",
-        example: "tether webviews",
+        summary: "List the web views a simulator can inspect, or open one in the Web Inspector.",
+        usage: "[open [<id>]]",
+        options: &[PAGE],
+        max_positionals: 2,
+        notes: "Alone, prints each page's id, kind, title and URL, grouped by app. The id goes to --page of the other web commands. An empty list says why: an app's web view is inspectable only when the app sets isInspectable = true. open <id> shows the person that page in Tether's Web Inspector window (Elements, Console, Network…), or brings the window forward, and prints its title; it needs Tether's window, so not with a headless Tether. Simulators only.",
+        example: "tether webviews\n  tether webviews open PID:7/1",
         build: webviews,
     },
     Cmd {
@@ -2462,6 +2471,18 @@ mod tests {
             ("list_webviews".into(), json!({}))
         );
         assert_eq!(
+            tool_and_args("webviews", &["open", "PID:7/1"]),
+            ("open_web_inspector".into(), json!({"page": "PID:7/1"}))
+        );
+        assert_eq!(
+            tool_and_args("webviews", &["open"]),
+            ("open_web_inspector".into(), json!({}))
+        );
+        assert_eq!(
+            tool_and_args("webviews", &["open", "--page", "Safari"]),
+            ("open_web_inspector".into(), json!({"page": "Safari"}))
+        );
+        assert_eq!(
             tool_and_args("web-element", &["#checkout"]),
             (
                 "inspect_webview_element".into(),
@@ -2546,7 +2567,12 @@ mod tests {
         );
         assert!(plan_for("web-console", &["--limit", "-1"]).is_err());
         assert!(plan_for("web-console", &["extra"]).is_err());
-        assert!(plan_for("webviews", &["extra"]).is_err());
+        assert!(
+            plan_for("webviews", &["extra"])
+                .unwrap_err()
+                .contains("webviews takes open or nothing")
+        );
+        assert!(plan_for("webviews", &["open", "a", "b"]).is_err());
         assert!(plan_for("web-element", &["a", "--wat"]).is_err());
     }
 

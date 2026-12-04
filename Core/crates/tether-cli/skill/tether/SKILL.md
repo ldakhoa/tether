@@ -108,7 +108,7 @@ screenshot. `get_webview_html` and `get_webview_console` read the markup and the
 asked each time unless they chose not to be asked again (so do not batch scripts, and `write_app_file` with `source` is the same); do not use it to read cookies or storage you do not need. An app's web view shows up
 only when the app sets `isInspectable`, and the result says so when it does not. If a page stops
 answering, reload it or relaunch the app. Simulators only; real devices and Android give an
-error.
+error. To show the person a page, `open_web_inspector` opens it in Tether's Web Inspector window.
 
 ## 5. Wait for elements, never sleep
 

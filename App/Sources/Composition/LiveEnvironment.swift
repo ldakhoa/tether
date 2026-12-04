@@ -76,6 +76,9 @@ func makeLiveEnvironment() -> AppEnvironment {
         mode: Preferences.automationMode(), store: KeychainPasscodeStore(), person: handoffs,
         unlockers: LiveServices.unlockers(registry: registry)
     )
+    // One inspector client for the agent's web view tools and the Web Inspector window, so they
+    // share a page's one inspector connection.
+    let webInspector = WebInspectorClient()
     let server = TetherAgentServer(
         registry: registry,
         approvals: approvals,
@@ -94,7 +97,7 @@ func makeLiveEnvironment() -> AppEnvironment {
             prompts: PromptRecognizer(),
             // list_webviews and the tools after it read Safari tabs and inspectable web views
             // on booted simulators.
-            webInspector: WebInspectorClient(),
+            webInspector: webInspector,
             window: window,
             app: appControl,
             // `tether headless`: no window tools, and the instructions say nobody sees a mirror.
@@ -133,6 +136,7 @@ func makeLiveEnvironment() -> AppEnvironment {
         loginItems: SystemLoginItemService(),
         buildCacheFolder: builds,
         simulatorPairs: SimulatorPairs.live,
+        webInspector: webInspector,
         windowControl: window,
         appControl: appControl
     )

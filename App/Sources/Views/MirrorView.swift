@@ -152,6 +152,7 @@ struct MirrorSurface: NSViewRepresentable {
     @AppStorage(Preferences.gridColor) private var gridColor = GridSettings.defaultColor
     @AppStorage(Preferences.gridOpacity) private var gridOpacity = GridSettings.defaultOpacity
     @AppStorage(Preferences.showRulers) private var showsRulers = false
+    @Environment(AppModel.self) private var appModel: AppModel?
 
     func makeNSView(context: Context) -> MirrorNSView {
         let view = MirrorNSView()
@@ -195,6 +196,10 @@ struct MirrorSurface: NSViewRepresentable {
             designOverlay: designOverlay
         ))
         view.pointerTool = window.designTools.pointerTool
+        // The Web Inspector's element picker takes the mouse while its page is in inspect mode.
+        if window.designTools.pointerTool == nil, let picker = appModel?.environment.webInspector?.picker(for: mirror.device.id) {
+            view.pointerTool = picker
+        }
     }
 
     private var designOverlay: DesignOverlayConfiguration {

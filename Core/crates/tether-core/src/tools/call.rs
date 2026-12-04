@@ -797,7 +797,8 @@ impl ToolCall {
             | Tool::InspectWebviewElement
             | Tool::GetWebviewHtml
             | Tool::GetWebviewConsole
-            | Tool::EvaluateWebviewJs => Self::Web(super::webview::parse(tool, args)?),
+            | Tool::EvaluateWebviewJs
+            | Tool::OpenWebInspector => Self::Web(super::webview::parse(tool, args)?),
             Tool::DownloadAppData => Self::DownloadAppData {
                 bundle_id: args.required_string("bundle_id")?,
                 destination: path_arg("destination")?,

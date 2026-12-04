@@ -3,7 +3,7 @@ public import TetherCore
 internal import TetherCoreFFI
 
 /// What an agent asks Tether's window to do with one device: `select_device`, the mirroring
-/// tools, `remove_device_from_list` and `unpair_device`.
+/// tools, `remove_device_from_list`, `unpair_device` and `open_web_inspector`.
 public enum AgentWindowAction: String, CaseIterable, Sendable {
     /// Select the device in the sidebar, as clicking it does.
     case selectDevice
@@ -18,6 +18,9 @@ public enum AgentWindowAction: String, CaseIterable, Sendable {
     /// Make this Mac stop trusting a real iPhone or iPad, as Unpair… does. The person has been
     /// asked first; the device's mirror and session are closed before it is unpaired.
     case unpairDevice
+    /// Open the Web Inspector window for one of the device's web views, or bring it forward, as
+    /// Inspect does in the Web Views window. Goes to `AgentWindowControl.openWebInspector`.
+    case openWebInspector
 }
 
 /// Why the window could not do what an agent asked, as a sentence the agent reads.
@@ -33,6 +36,15 @@ public struct AgentWindowRefusal: LocalizedError, Equatable, Sendable {
 /// window shows the device. Throw `AgentWindowRefusal` (or any error) to refuse.
 public protocol AgentWindowControl: AnyObject, Sendable {
     @MainActor func perform(_ action: AgentWindowAction, on device: DeviceID) async throws -> String
+    /// `open_web_inspector`: shows the Web Inspector window for the web view `page` names (as the
+    /// web view tools take it; nil for the device's only one) and returns the window's title.
+    @MainActor func openWebInspector(on device: DeviceID, page: String?) async throws -> String
+}
+
+extension AgentWindowControl {
+    @MainActor public func openWebInspector(on device: DeviceID, page: String?) async throws -> String {
+        throw AgentWindowRefusal("This Tether cannot show a Web Inspector window.")
+    }
 }
 
 /// `AgentWindowControl` as the core's window host.
@@ -46,7 +58,13 @@ final class WindowAdapter: FfiWindowHost {
     func perform(request: FfiWindowRequest) async throws -> FfiWindowReply {
         let action = AgentWindowAction(request.action)
         do {
-            let message = try await control.perform(action, on: DeviceID(request.deviceId))
+            let device = DeviceID(request.deviceId)
+            let message =
+                if action == .openWebInspector {
+                    try await control.openWebInspector(on: device, page: request.page)
+                } else {
+                    try await control.perform(action, on: device)
+                }
             return FfiWindowReply(message: message)
         } catch {
             throw FfiWindowError.Refused(message: error.localizedDescription)
@@ -63,6 +81,7 @@ extension AgentWindowAction {
         case .reconnectMirroring: self = .reconnectMirroring
         case .removeFromList: self = .removeFromList
         case .unpairDevice: self = .unpairDevice
+        case .openWebInspector: self = .openWebInspector
         }
     }
 }

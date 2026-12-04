@@ -96,6 +96,9 @@ page's URL or title; leave it out when the simulator has one web view.
 - `evaluate_webview_js`: `expression`*, `page`, `device`. The result by value, or the error it
   threw. Asks the person every time, unless they ticked Don't ask again for this agent (Settings ▸
   Safety undoes it); no answer for the session or `--allow all` covers it.
+- `open_web_inspector`: `page`, `device`. Shows the person the page in Tether's Web Inspector
+  window (or brings it forward) and returns the window's title. For the person: measure pages
+  with `inspect_webview_element`. Needs Tether's window, so it fails when Tether runs headless.
 
 ## Apps
 
@@ -186,7 +189,7 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 | `tether tap`, `tether double-tap`, `tether long-press`, `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `scroll`, `pinch` |
 | `tether type`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether fold <closed\|half-open\|open\|degrees>`, `tether back`, `tether hide-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `set_device_setting`, `go_back`, `hide_keyboard` |
 | `tether alert [<action>]` | `get_alert`, `handle_alert` |
-| `tether webviews`, `tether web-element <selector> [--page]`, `tether web-html [selector] [--page] [--max]`, `tether web-console [--page] [--limit]`, `tether web-eval <expression> [--page]` | `list_webviews`, `inspect_webview_element`, `get_webview_html`, `get_webview_console`, `evaluate_webview_js` |
+| `tether webviews`, `tether webviews open [id]`, `tether web-element <selector> [--page]`, `tether web-html [selector] [--page] [--max]`, `tether web-console [--page] [--limit]`, `tether web-eval <expression> [--page]` | `list_webviews`, `open_web_inspector`, `inspect_webview_element`, `get_webview_html`, `get_webview_console`, `evaluate_webview_js` |
 | `tether wait-for <label> [--gone] [--within s]` | `wait_for` |
 | `tether apps [--system] [--running]`, `tether launch`, `tether terminate`, `tether install`, `tether uninstall`, `tether open-url`, `tether foreground` | `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `open_url`, `get_foreground_app` |
 | `tether crashes`, `tether crash <id>`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |

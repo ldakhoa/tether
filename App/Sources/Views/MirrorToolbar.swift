@@ -283,6 +283,7 @@ struct MoreMenu: View {
     var body: some View {
         Menu {
             DeviceActionItems(mirror: mirror, window: window)
+            InspectWebViewsButton(device: mirror.device)
             Divider()
             Button("Reconnect") { mirror.reconnect() }
         } label: {
