@@ -481,6 +481,44 @@ struct MirrorPolishSnapshotTests {
         }
     }
 
+    @Test func mcpPillAndPopoverRender() async throws {
+        let model = AppModel(environment: AppEnvironment(
+            registry: DeviceRegistry(backends: [FakeBackend(devices: [])]), agentServer: FakeAgentServer(),
+            approvals: ApprovalCenter()
+        ))
+        let agent = AgentClient(name: "Claude Code", version: "2.1")
+        let now = Date()
+        let calls: [(String, String, AgentActivity.Outcome)] = [
+            ("tap", "Tap “Sign In” at (196, 540)", .running),
+            ("type_text", "Type “hello@example.com”", .succeeded),
+            ("screenshot", "Screenshot of the whole screen", .succeeded),
+            ("launch_app", "Launch com.example.Notes", .failed("The app is not installed on this device.")),
+        ]
+        for (index, call) in calls.enumerated().reversed() {
+            let started = now.addingTimeInterval(-Double(index) * 7)
+            model.activity.apply(AgentActivity(
+                client: agent, tool: call.0, summary: call.1, deviceID: "PHONE", startedAt: started,
+                finishedAt: call.2 == .running ? nil : started.addingTimeInterval(0.4), outcome: call.2
+            ))
+        }
+        let window = WindowState(isDeviceWindow: true, showsInspector: false)
+        for scheme in [ColorScheme.light, .dark] {
+            let suffix = scheme == .dark ? "dark" : "light"
+            try renderInWindow(
+                MCPPopover(deviceID: "PHONE") {}.environment(model), scheme: scheme,
+                size: CGSize(width: 320, height: 420), name: "mcp-popover-\(suffix)"
+            )
+            try renderInWindow(
+                MCPPopover(deviceID: "OTHER") {}.environment(model), scheme: scheme,
+                size: CGSize(width: 320, height: 260), name: "mcp-popover-empty-\(suffix)"
+            )
+            try renderInWindow(
+                MCPPill(window: window, deviceID: "PHONE").environment(model).padding(8), scheme: scheme,
+                size: CGSize(width: 110, height: 54), name: "mcp-pill-\(suffix)"
+            )
+        }
+    }
+
     /// Renders the mirror's layers in a window that is never ordered in.
     private func render(_ view: MirrorNSView, dark: Bool, name: String) throws {
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

@@ -415,29 +415,7 @@ struct AgentPane: View {
         let server = model.server
         VStack(alignment: .leading, spacing: 4) {
             InspectorCard {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("MCP Server")
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(serverColor(server))
-                                .frame(width: 6, height: 6)
-                            Text(server.statusText)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .textSelection(.enabled)
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.theme.secondaryText)
-                    }
-                    Spacer()
-                    Toggle("MCP Server", isOn: Binding(get: { server.isEnabled }, set: { server.setEnabled($0) }))
-                        .toggleStyle(.switch)
-                        .tint(ThemeStyle(.accent))
-                        .labelsHidden()
-                        .controlSize(.small)
-                }
-                .padding(.vertical, 9)
+                MCPServerRow(server: server)
             }
             .padding(.top, 10)
             InspectorCard {
@@ -472,8 +450,39 @@ struct AgentPane: View {
         }
         .padding(.horizontal, 12)
     }
+}
 
-    private func serverColor(_ server: ServerModel) -> Color {
+/// "MCP Server", its status and its switch, in the Agent tab and the MCP pill's popover.
+struct MCPServerRow: View {
+    let server: ServerModel
+
+    var body: some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("MCP Server")
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 6, height: 6)
+                    Text(server.statusText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+                .font(.caption)
+                .foregroundStyle(.theme.secondaryText)
+            }
+            Spacer()
+            Toggle("MCP Server", isOn: Binding(get: { server.isEnabled }, set: { server.setEnabled($0) }))
+                .toggleStyle(.switch)
+                .tint(ThemeStyle(.accent))
+                .labelsHidden()
+                .controlSize(.small)
+        }
+        .padding(.vertical, 9)
+    }
+
+    private var statusColor: Color {
         guard server.isHealthy else { return .red }
         if case .running = server.status { return .green }
         return .secondary

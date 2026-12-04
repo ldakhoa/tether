@@ -81,7 +81,7 @@ struct MirrorBottomBar: View {
                     MoreMenu(mirror: mirror, window: window)
                 }
                 if model.server.isEnabled {
-                    MCPPill(window: window)
+                    MCPPill(window: window, deviceID: mirror.deviceID)
                 }
             }
         }
@@ -347,17 +347,22 @@ struct MoreMenu: View {
     }
 }
 
-/// Shown while the MCP server is on, filled with the theme's accent; opens the Agent tab.
+/// Shown while the MCP server is on, filled with the theme's accent. Opens a popover with the
+/// server's state, what agents did on this device, and the ways to connect or disconnect them.
 struct MCPPill: View {
     let window: WindowState
+    let deviceID: DeviceID
+    @Environment(AppModel.self) private var model
+    @State private var showsPopover = false
 
     var body: some View {
+        let isDriving = model.activity.activeDevices.contains(deviceID)
         Button {
-            window.inspectorTab = .agent
-            window.showsInspector = true
+            showsPopover.toggle()
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "sparkle")
+                    .symbolEffect(.pulse, isActive: isDriving)
                 Text("MCP")
             }
             .font(.system(size: 13, weight: .semibold))
@@ -368,7 +373,80 @@ struct MCPPill: View {
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
-        .help("Show Agent Activity")
+        .help(model.server.statusText)
+        .accessibilityLabel("MCP Server")
+        .accessibilityValue(model.server.statusText)
+        .popover(isPresented: $showsPopover, arrowEdge: .top) {
+            MCPPopover(deviceID: deviceID) {
+                showsPopover = false
+                window.inspectorTab = .agent
+                window.showsInspector = true
+            }
+        }
+    }
+}
+
+/// The MCP pill's popover: the server, the agents connected to it, their latest calls on this
+/// device, and the way to the full activity list.
+struct MCPPopover: View {
+    let deviceID: DeviceID
+    let showAllActivity: () -> Void
+    @Environment(AppModel.self) private var model
+    @Environment(\.openSettings) private var openSettings
+
+    static let recentLimit = 5
+
+    var body: some View {
+        let server = model.server
+        let recent = Array(model.activity.entries(for: deviceID).prefix(Self.recentLimit))
+        VStack(alignment: .leading, spacing: 0) {
+            InspectorCard {
+                MCPServerRow(server: server)
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Agents")
+                        Text(DisconnectAgentsRow.status(count: server.connectedAgentCount, isRunning: server.isRunning))
+                            .font(.caption)
+                            .foregroundStyle(.theme.secondaryText)
+                    }
+                    Spacer(minLength: 6)
+                    Button("Disconnect All") {
+                        Task { await model.agentClients.disconnectAll() }
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(server.connectedAgentCount == 0)
+                    .help("Close every agent’s connection. They can connect again.")
+                }
+                .padding(.vertical, 9)
+            }
+            InspectorSectionLabel(title: "On This Device")
+            if recent.isEmpty {
+                Text("No agent has acted on this device yet.")
+                    .font(.callout)
+                    .foregroundStyle(.theme.secondaryText)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+            } else {
+                InspectorCard {
+                    ForEach(recent) { entry in
+                        ActivityRow(activity: entry)
+                    }
+                }
+            }
+            HStack {
+                Button("Connect an Agent…") {
+                    model.settingsRequest.open(.agents, scrollingTo: .connectAgent)
+                    openSettings()
+                }
+                Spacer()
+                Button("Show All Activity", action: showAllActivity)
+            }
+            .controlSize(.small)
+            .padding(.top, 12)
+        }
+        .padding(12)
+        .frame(width: 320)
     }
 }
 
