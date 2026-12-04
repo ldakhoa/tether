@@ -24,6 +24,11 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
    Boot only what the task needs and leave a device the person already had running as it was.
    `shutdown_device` is for a device you booted and are done with, and only if the task is over.
 4. A real iPhone must be paired and unlocked. If it is locked, use `request_user` (section 9).
+5. `create_simulator` makes a new simulator from a device type (`model`, such as "iPhone 17 Pro")
+   and optionally a runtime (`os_version`, such as "26.3"). It does not boot it; `boot_device`
+   does. `delete_simulator` removes one with every app and all data on it, after the person
+   approves (section 8). It refuses real devices and emulators, and shuts a booted simulator down
+   first. Delete only simulators you created for the task.
 
 ## 2. Look before you act
 
@@ -58,6 +63,15 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
   what is further down; `distance` is a fraction of the screen), `swipe` for a precise
   stroke (give `from_x`, `from_y`, `to_x`, `to_y`, or `path` for a curve), `drag` for
   drag-and-drop and reordering, `pinch` (`scale` above 1 zooms in).
+- `go_back` goes back one screen: Android's Back key, Apple TV's Menu button, and on iPhone and
+  iPad the navigation bar's back button when the tree shows one, otherwise a swipe in from the
+  left edge. The result says which it did; read the screen to see whether it worked.
+- `hide_keyboard` dismisses the on-screen keyboard and says whether one was showing. On iOS it
+  taps the keyboard's own hide or Done key, and does not press Go, Search, Send or Next because
+  those submit; the result says so when it leaves the keyboard up.
+- `rotate` turns a simulator or an Android emulator (`orientation` is `portrait`,
+  `landscape_left`, `landscape_right`, `portrait_upside_down`, or `left` or `right` for a quarter
+  turn from where it is) and returns the orientation it ended in. Real devices give an error.
 - `press_button` is the hardware (`home`, `lock`, `volume_up`, `volume_down`, `siri`,
   `app_switcher`, and on Apple Watch `side` and `action`; `hold_ms` holds it). On a watch, `home`
   presses the Digital Crown and `rotate_crown` turns it to scroll; `system_action` opens Control Center, Notification Center or Spotlight,
@@ -106,9 +120,12 @@ timeout is information, so read the screen and the logs before retrying.
 
 ## 6. Apps, logs and crashes
 
-- `list_apps` gives bundle ids (`include_system=true` adds the OS's own apps).
-- `launch_app` takes a `bundle_id`, optional `arguments`, and `terminate_running=true` to start
-  from a clean launch. `terminate_app` quits one.
+- `list_apps` gives bundle ids (`include_system=true` adds the OS's own apps;
+  `running_only=true` lists only the apps running now, where the device can tell).
+- `launch_app` takes a `bundle_id` or the app's display `name` (case does not matter; if several
+  apps match, it lists them), optional `arguments`, `environment` (names and values for the
+  launched process; simulators only) and `terminate_running=true` to start from a clean launch.
+  `terminate_app` quits one.
 - `install_app` takes the absolute `path` of a `.app` or `.ipa` and `uninstall_app` removes an
   app and its data. Both ask the person first (section 8).
 - `open_url` opens a web page or deep link, after the person approves.
@@ -134,8 +151,8 @@ timeout is information, so read the screen and the logs before retrying.
 
 ## 8. When a tool needs the person's approval
 
-`install_app`, `uninstall_app`, `open_url`, `download_app_data`, `build_and_run`,
-`lookin_modify_view` and `network_start` make Tether ask the person in its window, and wait for
+`install_app`, `uninstall_app`, `delete_simulator`, `open_url`, `download_app_data`,
+`build_and_run`, `lookin_modify_view` and `network_start` make Tether ask the person in its window, and wait for
 their answer. That wait is normal; a prompt can take a while.
 
 If the result starts with "The user declined to ", the person said no. **Stop.** Do not retry,
@@ -197,7 +214,7 @@ you did not start the task with unless the person asked.
 ## 14. From a shell, a script or CI: the `tether` command
 
 The `tether` command reaches the same tools: `tether devices`, `tether elements`,
-`tether tap "Sign In"`, `tether wait-for "Welcome" --within 20`, `tether screenshot -o shot.png`,
+`tether tap "Sign In"`, `tether back`, `tether rotate landscape-left`, `tether wait-for "Welcome" --within 20`, `tether screenshot -o shot.png`,
 `tether logs --level error --last 60`, `tether build-run <project> --scheme <name>`. Anything
 without its own command: `tether call <tool> key=value …` (or `--args '<json>'`). `tether tools`
 lists what this Tether offers and `tether <command> --help` shows an example. Results go to

@@ -240,6 +240,22 @@ fn shutdown(p: &Parsed) -> Built {
     plan("shutdown_device", device_argument(p)?)
 }
 
+fn create_simulator(p: &Parsed) -> Built {
+    let name = positional(p, 0, "name for the new simulator")?;
+    let model = p
+        .value("model")
+        .ok_or("missing --model, a device type such as \"iPhone 17 Pro\"")?;
+    let mut args = Map::new();
+    args.insert("name".into(), json!(name));
+    args.insert("model".into(), json!(model));
+    set_text(&mut args, "os_version", p.value("os"));
+    plan("create_simulator", args)
+}
+
+fn delete_simulator(p: &Parsed) -> Built {
+    plan("delete_simulator", device_argument(p)?)
+}
+
 // MARK: Screen
 
 fn screenshot(p: &Parsed) -> Built {
@@ -467,6 +483,26 @@ fn press(p: &Parsed) -> Built {
     plan("press_button", args)
 }
 
+fn rotate(p: &Parsed) -> Built {
+    if p.positionals.is_empty() {
+        return Err(
+            "missing orientation: portrait, landscape-left, landscape-right, portrait-upside-down, left or right"
+                .into(),
+        );
+    }
+    let mut args = Map::new();
+    args.insert("orientation".into(), json!(snake(&p.positionals)));
+    plan("rotate", args)
+}
+
+fn back(_: &Parsed) -> Built {
+    plan("go_back", Map::new())
+}
+
+fn hide_keyboard(_: &Parsed) -> Built {
+    plan("hide_keyboard", Map::new())
+}
+
 fn crown(p: &Parsed) -> Built {
     let amount = number(
         positional(p, 0, "amount in crown units (100 scrolls about three rows)")?,
@@ -586,9 +622,10 @@ fn fill(p: &Parsed) -> Built {
 
 // MARK: Apps
 
-fn apps(p: &Parsed) -> Built {
+fn apps_with_running(p: &Parsed) -> Built {
     let mut args = Map::new();
     set_flag(&mut args, "include_system", p.has("system"));
+    set_flag(&mut args, "running_only", p.has("running"));
     plan("list_apps", args)
 }
 
@@ -599,7 +636,28 @@ fn bundle(p: &Parsed) -> Result<Map<String, Value>, String> {
 }
 
 fn launch(p: &Parsed) -> Built {
-    let mut args = bundle(p)?;
+    let mut args = Map::new();
+    match (p.positionals.first(), p.value("name")) {
+        (Some(bundle_id), None) => {
+            args.insert("bundle_id".into(), json!(bundle_id));
+        }
+        (None, Some(name)) => {
+            args.insert("name".into(), json!(name));
+        }
+        (None, None) => return Err("missing app: a bundle id, or --name <app name>".into()),
+        (Some(_), Some(_)) => return Err("give a bundle id or --name, not both".into()),
+    }
+    let mut environment = Map::new();
+    for pair in p.values("env") {
+        let (name, value) = pair
+            .split_once('=')
+            .filter(|(name, _)| !name.is_empty())
+            .ok_or_else(|| format!("--env must be NAME=VALUE, not \"{pair}\""))?;
+        environment.insert(name.into(), json!(value));
+    }
+    if !environment.is_empty() {
+        args.insert("environment".into(), Value::Object(environment));
+    }
     if !p.rest.is_empty() {
         args.insert("arguments".into(), json!(p.rest));
     }
@@ -811,6 +869,39 @@ pub static COMMANDS: &[Cmd] = &[
         notes: "",
         example: "tether shutdown \"iPhone 17\"",
         build: shutdown,
+    },
+    Cmd {
+        name: "sim-create",
+        group: Group::Devices,
+        summary: "Create a simulator without booting it; print its id.",
+        usage: "<name> --model <device type> [--os <version>]",
+        options: &[
+            Opt::value(
+                "model",
+                "device type",
+                "A device type name such as \"iPhone 17 Pro\", or its identifier.",
+            ),
+            Opt::value(
+                "os",
+                "version",
+                "The runtime, for example 26.3. Default: the newest that supports the model.",
+            ),
+        ],
+        max_positionals: 1,
+        notes: "`tether boot` starts the new simulator.",
+        example: "tether sim-create \"Checkout flow\" --model \"iPhone 17 Pro\" --os 26.3",
+        build: create_simulator,
+    },
+    Cmd {
+        name: "sim-delete",
+        group: Group::Devices,
+        summary: "Delete a simulator and everything in it (asks you in Tether first).",
+        usage: "<device>",
+        options: &[],
+        max_positionals: 1,
+        notes: "Tether asks the person at the Mac to approve and names the simulator; the command waits for the answer. Exits 4 if they decline. Only simulators can be deleted, and a booted one is shut down first.",
+        example: "tether sim-delete \"Checkout flow\"",
+        build: delete_simulator,
     },
     // Screen
     Cmd {
@@ -1070,6 +1161,39 @@ pub static COMMANDS: &[Cmd] = &[
         build: press,
     },
     Cmd {
+        name: "rotate",
+        group: Group::Touch,
+        summary: "Turn a simulator or an Android emulator.",
+        usage: "<portrait|landscape-left|landscape-right|portrait-upside-down|left|right>",
+        options: &[],
+        max_positionals: 2,
+        notes: "left and right turn a quarter from where the device is. It prints the orientation the device ended in. Real devices cannot be turned from here.",
+        example: "tether rotate landscape-left\n  tether rotate right",
+        build: rotate,
+    },
+    Cmd {
+        name: "back",
+        group: Group::Touch,
+        summary: "Go back one screen.",
+        usage: "",
+        options: &[],
+        max_positionals: 0,
+        notes: "Android: the Back key. Apple TV: the Menu button. iPhone and iPad: the navigation bar's back button when the accessibility tree shows one, otherwise a swipe in from the left edge. It says which it did.",
+        example: "tether back",
+        build: back,
+    },
+    Cmd {
+        name: "hide-keyboard",
+        group: Group::Touch,
+        summary: "Dismiss the on-screen keyboard.",
+        usage: "",
+        options: &[],
+        max_positionals: 0,
+        notes: "It says whether a keyboard was showing. On an iPhone or iPad it taps the keyboard's Hide keyboard, Done or return key, and leaves a keyboard whose only key is Go, Search, Send or Next up, because those submit.",
+        example: "tether hide-keyboard",
+        build: hide_keyboard,
+    },
+    Cmd {
         name: "crown",
         group: Group::Touch,
         summary: "Turn an Apple Watch's Digital Crown.",
@@ -1151,28 +1275,43 @@ pub static COMMANDS: &[Cmd] = &[
         name: "apps",
         group: Group::Apps,
         summary: "List the installed apps with their bundle ids.",
-        usage: "[--system]",
-        options: &[Opt::flag(
-            "system",
-            "Include the apps that ship with the OS.",
-        )],
+        usage: "[--system] [--running]",
+        options: &[
+            Opt::flag("system", "Include the apps that ship with the OS."),
+            Opt::flag(
+                "running",
+                "Only the apps running now (system apps included), where the device can tell.",
+            ),
+        ],
         max_positionals: 0,
         notes: "",
-        example: "tether apps",
-        build: apps,
+        example: "tether apps\n  tether apps --running",
+        build: apps_with_running,
     },
     Cmd {
         name: "launch",
         group: Group::Apps,
         summary: "Launch an app, optionally with launch arguments.",
-        usage: "<bundle id> [--restart] [-- arguments…]",
-        options: &[Opt::flag(
-            "restart",
-            "Quit a running copy first, so the app starts fresh.",
-        )],
+        usage: "<bundle id> | --name <app name> [--env NAME=VALUE]… [--restart] [-- arguments…]",
+        options: &[
+            Opt::flag(
+                "restart",
+                "Quit a running copy first, so the app starts fresh.",
+            ),
+            Opt::value(
+                "name",
+                "app name",
+                "Launch the app called this on the home screen (case does not matter) instead of giving a bundle id.",
+            ),
+            Opt::value(
+                "env",
+                "NAME=VALUE",
+                "An environment variable for the app; repeat for several. Simulators only.",
+            ),
+        ],
         max_positionals: 1,
         notes: "Everything after -- goes to the app as launch arguments.",
-        example: "tether launch com.example.Notes --restart -- -ResetData YES",
+        example: "tether launch com.example.Notes --restart -- -ResetData YES\n  tether launch --name Settings\n  tether launch com.example.Notes --env API_URL=http://localhost:8080",
         build: launch,
     },
     Cmd {
@@ -1685,6 +1824,130 @@ mod tests {
             )
         );
         assert!(plan_for("fill", &["no equals sign"]).is_err());
+    }
+
+    fn refused(command: &str, args: &[&str]) -> String {
+        plan_for(command, args).unwrap_err()
+    }
+
+    #[test]
+    fn rotate_back_and_hide_keyboard() {
+        for (word, expected) in [
+            ("portrait", "portrait"),
+            ("landscape-left", "landscape_left"),
+            ("Landscape-Right", "landscape_right"),
+            ("portrait-upside-down", "portrait_upside_down"),
+            ("left", "left"),
+            ("right", "right"),
+        ] {
+            assert_eq!(
+                tool_and_args("rotate", &[word]),
+                ("rotate".into(), json!({"orientation": expected})),
+                "{word}"
+            );
+        }
+        assert!(refused("rotate", &[]).starts_with("missing orientation: portrait"));
+        assert_eq!(tool_and_args("back", &[]), ("go_back".into(), json!({})));
+        assert_eq!(
+            tool_and_args("hide-keyboard", &[]),
+            ("hide_keyboard".into(), json!({}))
+        );
+    }
+
+    #[test]
+    fn launch_by_name_with_environment_and_the_running_filter() {
+        assert_eq!(
+            tool_and_args("launch", &["--name", "Settings"]),
+            ("launch_app".into(), json!({"name": "Settings"}))
+        );
+        assert_eq!(
+            tool_and_args(
+                "launch",
+                &[
+                    "com.example.Notes",
+                    "--env",
+                    "API_URL=http://localhost:8080?a=b",
+                    "--env",
+                    "DEBUG=",
+                    "--",
+                    "-x"
+                ]
+            ),
+            (
+                "launch_app".into(),
+                json!({
+                    "bundle_id": "com.example.Notes",
+                    "environment": {"API_URL": "http://localhost:8080?a=b", "DEBUG": ""},
+                    "arguments": ["-x"]
+                })
+            )
+        );
+        assert_eq!(
+            refused("launch", &[]),
+            "missing app: a bundle id, or --name <app name>"
+        );
+        assert_eq!(
+            refused("launch", &["a.b", "--name", "Settings"]),
+            "give a bundle id or --name, not both"
+        );
+        assert_eq!(
+            refused("launch", &["a.b", "--env", "NOEQUALS"]),
+            "--env must be NAME=VALUE, not \"NOEQUALS\""
+        );
+        assert_eq!(
+            refused("launch", &["a.b", "--env", "=x"]),
+            "--env must be NAME=VALUE, not \"=x\""
+        );
+        assert_eq!(
+            tool_and_args("apps", &["--running"]),
+            ("list_apps".into(), json!({"running_only": true}))
+        );
+        assert_eq!(
+            tool_and_args("apps", &["--system", "--running"]),
+            (
+                "list_apps".into(),
+                json!({"include_system": true, "running_only": true})
+            )
+        );
+        assert_eq!(tool_and_args("apps", &[]), ("list_apps".into(), json!({})));
+    }
+
+    #[test]
+    fn creating_and_deleting_simulators() {
+        assert_eq!(
+            tool_and_args(
+                "sim-create",
+                &["Checkout flow", "--model", "iPhone 17 Pro", "--os", "26.3"]
+            ),
+            (
+                "create_simulator".into(),
+                json!({"name": "Checkout flow", "model": "iPhone 17 Pro", "os_version": "26.3"})
+            )
+        );
+        assert_eq!(
+            tool_and_args("sim-create", &["Plain", "--model", "iPad (A16)"]),
+            (
+                "create_simulator".into(),
+                json!({"name": "Plain", "model": "iPad (A16)"})
+            )
+        );
+        assert_eq!(
+            refused("sim-create", &["--model", "iPhone 17"]),
+            "missing name for the new simulator"
+        );
+        assert!(refused("sim-create", &["Plain"]).starts_with("missing --model"));
+        assert_eq!(
+            tool_and_args("sim-delete", &["Checkout flow"]),
+            (
+                "delete_simulator".into(),
+                json!({"device": "Checkout flow"})
+            )
+        );
+        assert_eq!(
+            tool_and_args("sim-delete", &["--device", "ABC"]),
+            ("delete_simulator".into(), json!({"device": "ABC"}))
+        );
+        assert!(refused("sim-delete", &[]).starts_with("missing device"));
     }
 
     #[test]

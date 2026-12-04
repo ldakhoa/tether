@@ -10,6 +10,9 @@ Tether may offer more tools than this file lists.
 
 - `list_devices`: `state` (`booted` | `all`).
 - `boot_device`, `shutdown_device`: `device`*.
+- `create_simulator`: `name`*, `model`* (a device type name or identifier), `os_version`
+  (such as `26.3`). Creates it shut down.
+- `delete_simulator`: `device`*. Asks the person first; simulators only.
 
 ## Looking
 
@@ -31,6 +34,10 @@ Tether may offer more tools than this file lists.
 - `fill`: `fields`* (each `label` or `identifier`, `text`*, `clear`), `submit`.
 - `press_key`: `key`* (return, escape, tab, space, delete, an arrow, home, end, pageup,
   pagedown or one character), `modifiers` (`shift`, `control`, `option`, `command`).
+- `go_back`.
+- `hide_keyboard`.
+- `rotate`: `orientation`* (`portrait`, `landscape_left`, `landscape_right`,
+  `portrait_upside_down`, `left`, `right`). Simulators and Android emulators.
 - `press_button`: `button`* (`home`, `lock`, `volume_up`, `volume_down`, `siri`, `app_switcher`,
   `side`, `action`), `hold_ms` (hold before releasing, 1 to 10000).
 - `rotate_crown` (Apple Watch only; listed while a watch is known): `amount`* (crown units,
@@ -67,8 +74,8 @@ page's URL or title; leave it out when the simulator has one web view.
 
 ## Apps
 
-- `list_apps`: `include_system`.
-- `launch_app`: `bundle_id`*, `arguments`, `terminate_running`.
+- `list_apps`: `include_system`, `running_only`.
+- `launch_app`: `bundle_id` or `name`, `arguments`, `environment`, `terminate_running`.
 - `terminate_app`, `uninstall_app`: `bundle_id`*.
 - `install_app`: `path`* (absolute, a `.app` or `.ipa`).
 - `open_url`: `url`*.
@@ -125,14 +132,14 @@ page's URL or title; leave it out when the simulator has one web view.
 
 | Command | Tool |
 | --- | --- |
-| `tether devices [--booted]`, `tether boot <device>`, `tether shutdown <device>` | `list_devices`, `boot_device`, `shutdown_device` |
+| `tether devices [--booted]`, `tether boot <device>`, `tether shutdown <device>`, `tether sim-create <name> --model <type> [--os v]`, `tether sim-delete <device>` | `list_devices`, `boot_device`, `shutdown_device`, `create_simulator`, `delete_simulator` |
 | `tether screenshot [-o file]`, `tether elements [--interactive]` | `screenshot`, `describe_ui` |
 | `tether tap`, `tether double-tap`, `tether long-press`, `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `scroll`, `pinch` |
-| `tether type`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action` |
+| `tether type`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether back`, `tether hide-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `go_back`, `hide_keyboard` |
 | `tether alert [<action>]` | `get_alert`, `handle_alert` |
 | `tether webviews`, `tether web-element <selector> [--page]`, `tether web-html [selector] [--page] [--max]`, `tether web-console [--page] [--limit]`, `tether web-eval <expression> [--page]` | `list_webviews`, `inspect_webview_element`, `get_webview_html`, `get_webview_console`, `evaluate_webview_js` |
 | `tether wait-for <label> [--gone] [--within s]` | `wait_for` |
-| `tether apps`, `tether launch`, `tether terminate`, `tether install`, `tether uninstall`, `tether open-url`, `tether foreground` | `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `open_url`, `get_foreground_app` |
+| `tether apps [--system] [--running]`, `tether launch`, `tether terminate`, `tether install`, `tether uninstall`, `tether open-url`, `tether foreground` | `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `open_url`, `get_foreground_app` |
 | `tether crashes`, `tether crash <id>`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |
 | `tether record start`, `tether record stop` | `start_recording`, `stop_recording` |
 | `tether schemes <project>`, `tether build-run <project>` | `list_schemes`, `build_and_run` |
