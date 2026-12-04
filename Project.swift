@@ -29,6 +29,9 @@ let project = Project(
         .package(path: "Packages/TetherTheme"),
         // Lists and reads simulator web views, for the web view tools.
         .package(path: "Packages/TetherWebInspector"),
+        // App updates: Check for Updates… and Settings ▸ General ▸ Updates. Pinned to one release;
+        // Scripts/release-mac.sh uses the sign_update tool from the same package.
+        .remote(url: "https://github.com/sparkle-project/Sparkle", requirement: .exact("2.10.1")),
     ],
     settings: .settings(
         base: [
@@ -59,6 +62,11 @@ let project = Project(
                 "NSCameraUsageDescription": "Tether shows the screen of an iPhone or iPad connected to this Mac, which macOS treats as camera access, and can show this Mac's camera to apps on a simulator when you choose it.",
                 "NSHumanReadableCopyright": "",
                 "NSPrincipalClass": "NSApplication",
+                // The updater's feed and the key updates are signed with, from the build settings
+                // below. Automatic checks start on, without asking first.
+                "SUFeedURL": "$(TETHER_UPDATE_FEED_URL)",
+                "SUPublicEDKey": "$(TETHER_UPDATE_PUBLIC_KEY)",
+                "SUEnableAutomaticChecks": true,
             ]),
             sources: ["App/Sources/**"],
             resources: ["App/Resources/**"],
@@ -196,6 +204,7 @@ let project = Project(
                 .package(product: "TetherSimulator"),
                 .package(product: "TetherTheme"),
                 .package(product: "TetherWebInspector"),
+                .package(product: "Sparkle"),
             ],
             settings: .settings(
                 base: [
@@ -205,6 +214,13 @@ let project = Project(
                     "SWIFT_TREAT_WARNINGS_AS_ERRORS": "YES",
                     "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
                     "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
+                    // Where the updater looks for new versions: the appcast attached to the latest
+                    // release in the repository's GitHub Releases. A fork changes it here.
+                    "TETHER_UPDATE_FEED_URL": "https://github.com/ldakhoa/tether/releases/latest/download/appcast.xml",
+                    // The EdDSA public key updates are signed with (Sparkle's generate_keys prints
+                    // it; see Scripts/release-mac.sh). While it is empty the updater stays off and
+                    // Check for Updates… says updates are not set up in this build.
+                    "TETHER_UPDATE_PUBLIC_KEY": "",
                 ]
             )
         ),
