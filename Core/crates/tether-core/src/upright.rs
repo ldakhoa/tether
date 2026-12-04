@@ -13,8 +13,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use crate::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
+use crate::app_files::{AppContainer, AppFileEntry};
 use crate::camera::{CameraFeedReport, CameraSource};
 use crate::device::DeviceSession;
+use crate::locale::{DeviceLocale, LocaleChange};
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
 use crate::settings::*;
@@ -346,5 +348,56 @@ impl DeviceSession for UprightSession {
         key: &str,
     ) -> DeviceResult<bool> {
         self.inner.remove_user_default(bundle_id, domain, key).await
+    }
+
+    async fn locale(&self) -> DeviceResult<DeviceLocale> {
+        self.inner.locale().await
+    }
+
+    async fn set_locale(&self, locale: &DeviceLocale) -> DeviceResult<LocaleChange> {
+        self.inner.set_locale(locale).await
+    }
+
+    async fn list_app_files(
+        &self,
+        bundle_id: &str,
+        container: &AppContainer,
+        path: &str,
+    ) -> DeviceResult<Vec<AppFileEntry>> {
+        self.inner.list_app_files(bundle_id, container, path).await
+    }
+
+    async fn app_file_info(
+        &self,
+        bundle_id: &str,
+        container: &AppContainer,
+        path: &str,
+    ) -> DeviceResult<Option<AppFileEntry>> {
+        self.inner.app_file_info(bundle_id, container, path).await
+    }
+
+    async fn pull_app_file(
+        &self,
+        bundle_id: &str,
+        container: &AppContainer,
+        path: &str,
+        destination: &Path,
+        limit: Option<u64>,
+    ) -> DeviceResult<u64> {
+        self.inner
+            .pull_app_file(bundle_id, container, path, destination, limit)
+            .await
+    }
+
+    async fn push_app_file(
+        &self,
+        bundle_id: &str,
+        container: &AppContainer,
+        path: &str,
+        source: &Path,
+    ) -> DeviceResult<()> {
+        self.inner
+            .push_app_file(bundle_id, container, path, source)
+            .await
     }
 }

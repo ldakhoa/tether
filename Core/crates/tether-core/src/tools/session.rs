@@ -17,7 +17,7 @@ use crate::host::{
     ActivityOutcome, AgentClient, ApprovalDecision, ApprovalRequest, HandoffOutcome, HandoffReason,
     HandoffRequest,
 };
-use crate::model::DeviceDescriptor;
+use crate::model::{DeviceDescriptor, DeviceKind};
 
 pub struct ToolSession {
     host: Arc<ToolHost>,
@@ -319,6 +319,21 @@ impl ToolSession {
             ToolCall::Web(call) => {
                 // A device the web tools do not work on gets their error, not a question.
                 if !super::webview::supports(device_descriptor) {
+                    return Ok(None);
+                }
+                let Some((title, detail, what)) = call.approval(&client, device) else {
+                    return Ok(None);
+                };
+                Approval {
+                    title,
+                    detail,
+                    what,
+                }
+            }
+            ToolCall::AppFiles(call) => {
+                // A real device gets the one-sentence error, not a question about a write that
+                // cannot happen.
+                if device_descriptor.kind == DeviceKind::Physical {
                     return Ok(None);
                 }
                 let Some((title, detail, what)) = call.approval(&client, device) else {

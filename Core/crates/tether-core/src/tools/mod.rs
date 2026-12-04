@@ -4,12 +4,14 @@
 pub mod accessibility;
 pub mod alert;
 pub mod app_actions;
+pub mod app_files;
 pub mod args;
 pub mod build_history;
 pub mod call;
 pub mod camera;
 pub mod catalog;
 pub mod exec;
+pub mod language;
 pub mod locks;
 pub mod lookin;
 pub mod navigation;
@@ -127,6 +129,9 @@ pub struct HostPaths {
     pub screenshots: PathBuf,
     /// Where `download_app_data` writes without a destination.
     pub downloads: PathBuf,
+    /// Tether's own folder under the user's Caches: where `write_app_file` keeps a file it replaced
+    /// (`Replaced/<device>/<bundle id>/<time>/…`) and `read_app_file` saves files that are not text.
+    pub caches: PathBuf,
 }
 
 impl HostPaths {
@@ -134,6 +139,7 @@ impl HostPaths {
         Self {
             screenshots: home.join("Pictures/Tether"),
             downloads: home.join("Downloads"),
+            caches: home.join("Library/Caches/dev.tether.Tether"),
             home,
         }
     }

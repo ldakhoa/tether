@@ -86,6 +86,10 @@ pub enum Tool {
     HideKeyboard,
     CreateSimulator,
     DeleteSimulator,
+    SetDeviceLanguage,
+    ListAppFiles,
+    ReadAppFile,
+    WriteAppFile,
 }
 
 /// Annotations as MCP reports them. Read-only tools leave destructive and idempotent unset,
@@ -100,7 +104,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 79] = [
+    pub const ALL: [Self; 83] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -180,6 +184,10 @@ impl Tool {
         Self::HideKeyboard,
         Self::CreateSimulator,
         Self::DeleteSimulator,
+        Self::SetDeviceLanguage,
+        Self::ListAppFiles,
+        Self::ReadAppFile,
+        Self::WriteAppFile,
     ];
 
     /// The view inspection tools, offered only when the host has LookinServer access.
@@ -291,6 +299,10 @@ impl Tool {
             }
             Self::Rotate | Self::GoBack | Self::HideKeyboard => super::navigation::name(self),
             Self::CreateSimulator | Self::DeleteSimulator => super::simulators::name(self),
+            Self::SetDeviceLanguage => super::language::NAME,
+            Self::ListAppFiles | Self::ReadAppFile | Self::WriteAppFile => {
+                super::app_files::name(self)
+            }
         }
     }
 
@@ -346,6 +358,8 @@ impl Tool {
                 | Self::GoBack
                 | Self::HideKeyboard
                 | Self::DeleteSimulator
+                | Self::SetDeviceLanguage
+                | Self::WriteAppFile
         )
     }
 
@@ -363,6 +377,7 @@ impl Tool {
                 | Self::SetCameraFeed
                 | Self::EvaluateWebviewJs
                 | Self::DeleteSimulator
+                | Self::WriteAppFile
         )
     }
 
@@ -375,6 +390,9 @@ impl Tool {
     /// without the person's own backup? `install_app` replaces an app and keeps its data, and
     /// `download_app_data`, `build_and_run`, `open_url`, `set_camera_feed`, `network_start`,
     /// `lookin_modify_view` and `evaluate_webview_js` change a running thing, not stored data.
+    /// `write_app_file` changes stored data, but before it replaces a file it keeps the old one on
+    /// this Mac (`Replaced/<device>/<bundle id>/<time>/…` in Tether's Caches folder) and says where,
+    /// so the replacement can be undone without a backup of the person's own: it is not in this list.
     pub fn erases_data(self) -> bool {
         matches!(
             self,
@@ -459,6 +477,10 @@ impl Tool {
             }
             Self::Rotate | Self::GoBack | Self::HideKeyboard => super::navigation::title(self),
             Self::CreateSimulator | Self::DeleteSimulator => super::simulators::title(self),
+            Self::SetDeviceLanguage => super::language::TITLE,
+            Self::ListAppFiles | Self::ReadAppFile | Self::WriteAppFile => {
+                super::app_files::title(self)
+            }
         }
     }
 
@@ -531,7 +553,7 @@ impl Tool {
                 "List the apps installed on the device with their names and bundle ids, and mark the ones running now. running_only lists just the apps running now, system apps included, on devices that can tell which apps run."
             }
             Self::LaunchApp => {
-                "Launch an app by bundle id or by its name as the home screen shows it (case does not matter; when several apps share the name they are listed so you can pick a bundle_id), optionally with launch arguments, with environment variables for the launched process (simulators only), in another language or region for that launch only, and after quitting a running copy."
+                "Launch an app by bundle id or by its name as the home screen shows it (case does not matter; when several apps share the name they are listed so you can pick a bundle_id), optionally with launch arguments, with environment variables for the launched process (simulators only), in another language or region for that launch only (language and locale; they leave the device alone, so use them to try one app, and use set_device_language to change the whole device), and after quitting a running copy."
             }
             Self::TerminateApp => "Quit a running app by bundle id.",
             Self::InstallApp => {
@@ -617,6 +639,10 @@ impl Tool {
                 super::navigation::description(self)
             }
             Self::CreateSimulator | Self::DeleteSimulator => super::simulators::description(self),
+            Self::SetDeviceLanguage => super::language::DESCRIPTION,
+            Self::ListAppFiles | Self::ReadAppFile | Self::WriteAppFile => {
+                super::app_files::description(self)
+            }
         }
     }
 
@@ -650,6 +676,8 @@ impl Tool {
                 | Self::NetworkRequest
                 | Self::GetDeviceSettings
                 | Self::GetUserDefaults
+                | Self::ListAppFiles
+                | Self::ReadAppFile
         );
         if read_only {
             return Annotations {
@@ -693,6 +721,8 @@ impl Tool {
                     | Self::DeleteUserDefault
                     | Self::Rotate
                     | Self::HideKeyboard
+                    | Self::SetDeviceLanguage
+                    | Self::WriteAppFile
             )),
             open_world: matches!(self, Self::OpenUrl | Self::EvaluateWebviewJs),
         }
@@ -1235,6 +1265,10 @@ impl Tool {
                 super::navigation::input_schema(self)
             }
             Self::CreateSimulator | Self::DeleteSimulator => super::simulators::input_schema(self),
+            Self::SetDeviceLanguage => super::language::input_schema(),
+            Self::ListAppFiles | Self::ReadAppFile | Self::WriteAppFile => {
+                super::app_files::input_schema(self)
+            }
             Self::DownloadAppData => object(
                 with_device(props(&[
                     ("bundle_id", string("Bundle identifier of the app.")),
@@ -1457,9 +1491,11 @@ pub fn instructions() -> &'static str {
      To check an app in Dark Mode, at large text or with an accessibility option on, use get_device_settings and set_device_setting; set_location, clear_location and play_route simulate where the device is. \
      To test how an app handles a notification, a refused permission or another language, use send_push_notification, set_app_permission and launch_app with language or locale; set_status_bar with clean before taking screenshots for a store listing, then clear_status_bar. \
      To check or set what an app has saved in its UserDefaults (a feature flag, a stored token, the first-launch path), use get_user_defaults, set_user_default and delete_user_default; an app that read a preference at launch keeps its old value until launch_app with terminate_running starts it again. \
+     To see an app in another language and region for good, use set_device_language (the whole device changes and get_device_settings shows it; set the old language back afterwards); launch_app with language or locale changes one launch of one app only. \
+     To see or change the files an app keeps (a saved document, a cached response, a database), use list_app_files, read_app_file and write_app_file on a simulator or an Android emulator; write_app_file asks the user first and keeps a file it replaces on this Mac. \
      To test an app's camera on a simulator, use set_camera_feed with an image, a video or this Mac's camera and the app's bundle_id; only apps launched that way see it. \
      To turn a simulator or an Android emulator, use rotate; go_back goes back one screen (Android's Back key, the navigation bar's back button or a swipe from the left edge on an iPhone or iPad) and hide_keyboard closes the on-screen keyboard; each says what it did, so check the screen afterwards. launch_app takes an app's name instead of its bundle_id and, on simulators, environment variables for the app; list_apps with running_only shows what is running. create_simulator makes a new simulator (boot_device starts it) and delete_simulator removes one with everything in it. \
-     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, deleting a simulator, showing this Mac's camera and running JavaScript in a web page ask the user first; if they decline, do not retry."
+     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, deleting a simulator, writing an app's files, showing this Mac's camera and running JavaScript in a web page ask the user first; if they decline, do not retry."
 }
 
 #[cfg(test)]

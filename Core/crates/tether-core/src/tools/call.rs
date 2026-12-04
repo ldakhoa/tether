@@ -7,9 +7,11 @@ use serde_json::{Map, Value};
 use super::ToolFailure;
 use super::alert::AlertCall;
 use super::app_actions::{AppActionsCall, parse_launch_overrides};
+use super::app_files::AppFilesCall;
 use super::args::{Args, expand_tilde};
 use super::camera::CameraCall;
 use super::catalog::Tool;
+use super::language::LanguageCall;
 use super::lookin::LookinCall;
 use super::navigation::NavigationCall;
 use super::network::NetworkCall;
@@ -255,6 +257,10 @@ pub enum ToolCall {
     Camera(CameraCall),
     /// `get_user_defaults`, `set_user_default` and `delete_user_default`.
     UserDefaults(UserDefaultsCall),
+    /// `set_device_language`.
+    Language(LanguageCall),
+    /// `list_app_files`, `read_app_file` and `write_app_file`.
+    AppFiles(AppFilesCall),
     /// `build_history`.
     BuildHistory(super::build_history::BuildHistoryCall),
     /// `accessibility_audit`.
@@ -754,6 +760,10 @@ impl ToolCall {
             Tool::GetUserDefaults | Tool::SetUserDefault | Tool::DeleteUserDefault => {
                 Self::UserDefaults(UserDefaultsCall::parse(tool, args)?)
             }
+            Tool::SetDeviceLanguage => Self::Language(LanguageCall::parse(args)?),
+            Tool::ListAppFiles | Tool::ReadAppFile | Tool::WriteAppFile => {
+                Self::AppFiles(AppFilesCall::parse(tool, args, home)?)
+            }
             Tool::BuildHistory => {
                 Self::BuildHistory(super::build_history::parse(args, chrono::Local::now())?)
             }
@@ -998,6 +1008,8 @@ impl ToolCall {
             Self::AppActions(call) => call.summary(),
             Self::Camera(call) => call.summary(),
             Self::UserDefaults(call) => call.summary(),
+            Self::Language(call) => call.summary(),
+            Self::AppFiles(call) => call.summary(),
             Self::BuildHistory(call) => super::build_history::summary(call),
             Self::Accessibility(call) => super::accessibility::summary(call),
             Self::Alert(call) => super::alert::summary(call),

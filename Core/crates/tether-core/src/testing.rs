@@ -8,9 +8,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 
 use crate::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
+use crate::app_files::{AppContainer, AppFileEntry, FileKind};
 use crate::camera::{CameraFeedReport, CameraSource};
 use crate::device::{DeviceBackend, DeviceSession};
 use crate::keyboard::keystrokes_for;
+use crate::locale::{DeviceLocale, LocaleChange};
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
 use crate::settings::*;
@@ -313,6 +315,20 @@ pub enum FakeEvent {
     UserDefaultSet(String, String, String, serde_json::Value),
     /// A preference deleted: app, domain and key.
     UserDefaultRemoved(String, String, String),
+    /// The language and region were set.
+    LocaleSet(DeviceLocale),
+    /// A file written into an app's container: app, path and size.
+    AppFileWritten(String, String, u64),
+}
+
+/// A file in the fake's app containers.
+#[derive(Clone)]
+struct FakeFile {
+    data: Vec<u8>,
+    modified: i64,
+    /// Makes a link: listings show it as a link and pulls and pushes through it are refused, as
+    /// a real backend refuses one that leaves the container.
+    link: bool,
 }
 
 struct SessionState {
@@ -358,6 +374,31 @@ struct SessionState {
     running: Option<Vec<String>>,
     /// Whether the device's own keyboard is up (Android, which hides it by itself).
     keyboard_up: bool,
+    /// The language and region; `None` for a device that cannot read or change them.
+    locale: Option<DeviceLocale>,
+    /// What `set_locale` reports it restarted.
+    locale_change: LocaleChange,
+    /// Files by app and container, then by path relative to the container. Folders are the
+    /// paths above the files.
+    files: HashMap<(String, AppContainer), std::collections::BTreeMap<String, FakeFile>>,
+    /// False for a device that cannot reach app containers.
+    files_supported: bool,
+    /// Makes `pull_app_file` fail with this message, to test what happens when a copy cannot be
+    /// kept.
+    pull_failure: Option<String>,
+}
+
+fn fake_file_entry(name: &str, file: &FakeFile) -> AppFileEntry {
+    AppFileEntry {
+        name: name.to_owned(),
+        kind: if file.link {
+            FileKind::Link
+        } else {
+            FileKind::File
+        },
+        size: file.data.len() as u64,
+        modified: Some(file.modified),
+    }
 }
 
 /// The domains of an installed app. An app that is not installed, or has none saved, is an error
@@ -447,6 +488,11 @@ impl FakeSession {
                 tree_after_tap: None,
                 running: Some(Vec::new()),
                 keyboard_up: false,
+                locale: None,
+                locale_change: LocaleChange::default(),
+                files: HashMap::new(),
+                files_supported: true,
+                pull_failure: None,
             }),
         }
     }
@@ -594,6 +640,74 @@ impl FakeSession {
             .entries
             .get(key)
             .cloned()
+    }
+
+    /// Gives the device a language and region, and what `set_locale` says it restarted. Without
+    /// this the device cannot read or change them.
+    pub fn set_locale_support(&self, locale: DeviceLocale, change: LocaleChange) {
+        let mut state = self.state();
+        state.locale = Some(locale);
+        state.locale_change = change;
+    }
+
+    /// The language and region now.
+    pub fn locale_now(&self) -> Option<DeviceLocale> {
+        self.state().locale.clone()
+    }
+
+    /// Puts a file in an app's container (the fake does not check that the app is installed).
+    pub fn add_app_file(&self, bundle_id: &str, container: &AppContainer, path: &str, data: &[u8]) {
+        self.state()
+            .files
+            .entry((bundle_id.to_owned(), container.clone()))
+            .or_default()
+            .insert(
+                path.to_owned(),
+                FakeFile {
+                    data: data.to_vec(),
+                    modified: 1_796_292_000,
+                    link: false,
+                },
+            );
+    }
+
+    /// Puts a link in an app's container that points outside it.
+    pub fn add_app_link(&self, bundle_id: &str, container: &AppContainer, path: &str) {
+        self.state()
+            .files
+            .entry((bundle_id.to_owned(), container.clone()))
+            .or_default()
+            .insert(
+                path.to_owned(),
+                FakeFile {
+                    data: Vec::new(),
+                    modified: 1_796_292_000,
+                    link: true,
+                },
+            );
+    }
+
+    /// What the file at `path` holds now.
+    pub fn app_file_now(
+        &self,
+        bundle_id: &str,
+        container: &AppContainer,
+        path: &str,
+    ) -> Option<Vec<u8>> {
+        self.state()
+            .files
+            .get(&(bundle_id.to_owned(), container.clone()))?
+            .get(path)
+            .map(|file| file.data.clone())
+    }
+
+    pub fn set_app_files_supported(&self, supported: bool) {
+        self.state().files_supported = supported;
+    }
+
+    /// Makes every pull fail with `message`, or work again with `None`.
+    pub fn set_pull_failure(&self, message: Option<&str>) {
+        self.state().pull_failure = message.map(str::to_owned);
     }
 
     /// What the status bar is overridden with, `None` when it shows the real values.
@@ -1162,6 +1276,173 @@ impl DeviceSession for FakeSession {
             ));
         }
         Ok(existed)
+    }
+
+    async fn locale(&self) -> DeviceResult<DeviceLocale> {
+        self.state()
+            .locale
+            .clone()
+            .ok_or_else(|| DeviceError::Unsupported("reading the language".into()))
+    }
+
+    async fn set_locale(&self, locale: &DeviceLocale) -> DeviceResult<LocaleChange> {
+        let mut state = self.state();
+        if state.locale.is_none() {
+            return Err(DeviceError::Unsupported("changing the language".into()));
+        }
+        state.locale = Some(locale.clone());
+        state.events.push(FakeEvent::LocaleSet(locale.clone()));
+        Ok(state.locale_change.clone())
+    }
+
+    async fn list_app_files(
+        &self,
+        bundle_id: &str,
+        container: &AppContainer,
+        path: &str,
+    ) -> DeviceResult<Vec<AppFileEntry>> {
+        let state = self.state();
+        if !state.files_supported {
+            return Err(DeviceError::Unsupported("listing an app's files".into()));
+        }
+        let files = state.files.get(&(bundle_id.to_owned(), container.clone()));
+        let prefix = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{path}/")
+        };
+        let mut entries: Vec<AppFileEntry> = Vec::new();
+        let mut folders: Vec<String> = Vec::new();
+        for (key, file) in files.into_iter().flatten() {
+            let Some(rest) = key.strip_prefix(&prefix) else {
+                continue;
+            };
+            match rest.split_once('/') {
+                Some((folder, _)) => {
+                    if !folders.iter().any(|known| known == folder) {
+                        folders.push(folder.to_owned());
+                        entries.push(AppFileEntry {
+                            name: folder.to_owned(),
+                            kind: FileKind::Folder,
+                            size: 0,
+                            modified: Some(file.modified),
+                        });
+                    }
+                }
+                None => entries.push(fake_file_entry(rest, file)),
+            }
+        }
+        if entries.is_empty() && !path.is_empty() {
+            let is_file = files.is_some_and(|files| files.contains_key(path));
+            return Err(DeviceError::OperationFailed(if is_file {
+                format!("{path} is a file, not a folder.")
+            } else {
+                format!("There is no folder {path} in the container.")
+            }));
+        }
+        Ok(entries)
+    }
+
+    async fn app_file_info(
+        &self,
+        bundle_id: &str,
+        container: &AppContainer,
+        path: &str,
+    ) -> DeviceResult<Option<AppFileEntry>> {
+        let state = self.state();
+        if !state.files_supported {
+            return Err(DeviceError::Unsupported("reading an app's files".into()));
+        }
+        let Some(files) = state.files.get(&(bundle_id.to_owned(), container.clone())) else {
+            return Ok(None);
+        };
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if let Some(file) = files.get(path) {
+            return Ok(Some(fake_file_entry(name, file)));
+        }
+        let prefix = format!("{path}/");
+        Ok(files
+            .keys()
+            .any(|key| key.starts_with(&prefix))
+            .then(|| AppFileEntry {
+                name: name.to_owned(),
+                kind: FileKind::Folder,
+                size: 0,
+                modified: None,
+            }))
+    }
+
+    async fn pull_app_file(
+        &self,
+        bundle_id: &str,
+        container: &AppContainer,
+        path: &str,
+        destination: &Path,
+        limit: Option<u64>,
+    ) -> DeviceResult<u64> {
+        let data = {
+            let state = self.state();
+            if !state.files_supported {
+                return Err(DeviceError::Unsupported("reading an app's files".into()));
+            }
+            if let Some(message) = &state.pull_failure {
+                return Err(DeviceError::OperationFailed(message.clone()));
+            }
+            let file = state
+                .files
+                .get(&(bundle_id.to_owned(), container.clone()))
+                .and_then(|files| files.get(path))
+                .ok_or_else(|| DeviceError::OperationFailed(format!("There is no file {path}.")))?;
+            if file.link {
+                return Err(DeviceError::OperationFailed(format!(
+                    "{path} is a link that leaves the app's container."
+                )));
+            }
+            let end = limit.map_or(file.data.len(), |limit| file.data.len().min(limit as usize));
+            file.data[..end].to_vec()
+        };
+        std::fs::write(destination, &data)
+            .map_err(|error| DeviceError::OperationFailed(error.to_string()))?;
+        Ok(data.len() as u64)
+    }
+
+    async fn push_app_file(
+        &self,
+        bundle_id: &str,
+        container: &AppContainer,
+        path: &str,
+        source: &Path,
+    ) -> DeviceResult<()> {
+        let data = std::fs::read(source)
+            .map_err(|error| DeviceError::OperationFailed(error.to_string()))?;
+        let mut state = self.state();
+        if !state.files_supported {
+            return Err(DeviceError::Unsupported("writing an app's files".into()));
+        }
+        let size = data.len() as u64;
+        let files = state
+            .files
+            .entry((bundle_id.to_owned(), container.clone()))
+            .or_default();
+        if files.get(path).is_some_and(|file| file.link) {
+            return Err(DeviceError::OperationFailed(format!(
+                "{path} is a link that leaves the app's container."
+            )));
+        }
+        files.insert(
+            path.to_owned(),
+            FakeFile {
+                data,
+                modified: 1_796_300_000,
+                link: false,
+            },
+        );
+        state.events.push(FakeEvent::AppFileWritten(
+            bundle_id.into(),
+            path.into(),
+            size,
+        ));
+        Ok(())
     }
 
     async fn diagnostic_reports(&self) -> DeviceResult<Vec<DiagnosticReport>> {

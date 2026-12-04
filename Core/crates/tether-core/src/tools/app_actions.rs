@@ -192,11 +192,11 @@ pub fn launch_input_properties() -> Map<String, Value> {
     let mut properties = Map::new();
     properties.insert(
         "language".into(),
-        json!({"type": "string", "description": "Start the app in this language for this launch only, as a language tag such as \"fr\" or \"zh-Hans\". Apps show the language only when they are localised for it."}),
+        json!({"type": "string", "description": "Start the app in this language for this launch only, as a language tag such as \"fr\" or \"zh-Hans\". The device and every other app keep their language; to change the whole device, use set_device_language. Apps show the language only when they are localised for it."}),
     );
     properties.insert(
         "locale".into(),
-        json!({"type": "string", "description": "Start the app with this region for this launch only, as a locale identifier such as \"fr_FR\"; dates, numbers and currency follow it."}),
+        json!({"type": "string", "description": "Start the app with this region for this launch only, as a locale identifier such as \"fr_FR\"; dates, numbers and currency follow it. To change the region of the whole device, use set_device_language."}),
     );
     // TIME ZONE
     properties.insert("time_zone".into(), time_zone_property());

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Writes the small test app the live tests install: Tests/TetherAndroidTests/Fixtures/TetherTestApp.apk.
+"""Writes the small test apps the live tests install: Tests/TetherAndroidTests/Fixtures/TetherTestApp.apk
+and, with --debuggable, TetherDebugApp.apk, the same app with android:debuggable="true" under another
+package name, so `run-as` can open its data folder (the app files tools).
 
 The app has no code (android:hasCode="false"). Its one activity is the framework's own
 android.app.Activity, which shows an empty window titled "Tether Test", so it can be installed,
@@ -7,6 +9,7 @@ launched, stopped and uninstalled without a build toolchain. The manifest is wri
 binary XML here, and the APK is signed (JAR signing, SHA-256) with a throwaway key made by openssl.
 
     python3 Packages/TetherAndroid/Scripts/make-test-apk.py
+    python3 Packages/TetherAndroid/Scripts/make-test-apk.py --debuggable
 """
 
 import base64
@@ -19,12 +22,14 @@ import tempfile
 import zipfile
 
 PACKAGE = "dev.tether.testapp"
+DEBUG_PACKAGE = "dev.tether.testapp.debuggable"
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
 
 # Framework attribute resource ids (android.R.attr).
 ATTR = {
     "label": 0x01010001,
     "name": 0x01010003,
+    "debuggable": 0x0101000F,
     "hasCode": 0x0101000C,
     "exported": 0x01010010,
     "minSdkVersion": 0x0101020C,
@@ -36,33 +41,37 @@ ATTR = {
 TYPE_STRING, TYPE_INT, TYPE_BOOL = 0x03, 0x10, 0x12
 
 # (tag, [(attribute, value)], children). Attributes with an id are android: attributes.
-MANIFEST = (
-    "manifest",
-    [("versionCode", 1), ("versionName", "1.0"), ("package", PACKAGE)],
-    [
-        ("uses-sdk", [("minSdkVersion", 21), ("targetSdkVersion", 29)], []),
-        (
-            "application",
-            [("label", "Tether Test"), ("hasCode", False)],
-            [
-                (
-                    "activity",
-                    [("name", "android.app.Activity"), ("label", "Tether Test"), ("exported", True)],
-                    [
-                        (
-                            "intent-filter",
-                            [],
-                            [
-                                ("action", [("name", "android.intent.action.MAIN")], []),
-                                ("category", [("name", "android.intent.category.LAUNCHER")], []),
-                            ],
-                        )
-                    ],
-                )
-            ],
-        ),
-    ],
-)
+def manifest(package, debuggable):
+    application = [("label", "Tether Test"), ("hasCode", False)]
+    if debuggable:
+        application.insert(0, ("debuggable", True))
+    return (
+        "manifest",
+        [("versionCode", 1), ("versionName", "1.0"), ("package", package)],
+        [
+            ("uses-sdk", [("minSdkVersion", 21), ("targetSdkVersion", 29)], []),
+            (
+                "application",
+                application,
+                [
+                    (
+                        "activity",
+                        [("name", "android.app.Activity"), ("label", "Tether Test"), ("exported", True)],
+                        [
+                            (
+                                "intent-filter",
+                                [],
+                                [
+                                    ("action", [("name", "android.intent.action.MAIN")], []),
+                                    ("category", [("name", "android.intent.category.LAUNCHER")], []),
+                                ],
+                            )
+                        ],
+                    )
+                ],
+            ),
+        ],
+    )
 
 
 def binary_xml(root):
@@ -163,15 +172,18 @@ def sign(files, work):
 
 
 def main():
+    debuggable = "--debuggable" in sys.argv[1:]
     here = os.path.dirname(os.path.abspath(__file__))
-    out = os.path.join(here, "..", "Tests", "TetherAndroidTests", "Fixtures", "TetherTestApp.apk")
-    files = [("AndroidManifest.xml", binary_xml(MANIFEST))]
+    name = "TetherDebugApp.apk" if debuggable else "TetherTestApp.apk"
+    out = os.path.join(here, "..", "Tests", "TetherAndroidTests", "Fixtures", name)
+    package = DEBUG_PACKAGE if debuggable else PACKAGE
+    files = [("AndroidManifest.xml", binary_xml(manifest(package, debuggable)))]
     with tempfile.TemporaryDirectory() as work:
-        manifest, sf, sig = sign(files, work)
+        manifest_file, sf, sig = sign(files, work)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as apk:
-        for name, data in files:
-            apk.writestr(name, data)
-        apk.writestr("META-INF/MANIFEST.MF", manifest)
+        for entry, data in files:
+            apk.writestr(entry, data)
+        apk.writestr("META-INF/MANIFEST.MF", manifest_file)
         apk.writestr("META-INF/CERT.SF", sf)
         apk.writestr("META-INF/CERT.RSA", sig)
     print(os.path.normpath(out), os.path.getsize(out), "bytes")

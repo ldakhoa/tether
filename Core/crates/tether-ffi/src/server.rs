@@ -35,6 +35,9 @@ pub struct FfiServerConfig {
     pub xcodebuild_path: Option<String>,
     /// `~/Library/Caches/dev.tether.Tether/Builds` by default.
     pub derived_data_root: Option<String>,
+    /// Where Tether keeps what it saves for an agent that is not a screenshot or a download (the
+    /// copies `write_app_file` keeps, the files `read_app_file` saves). `None`: the default.
+    pub caches_folder: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -113,6 +116,7 @@ impl FfiAgentServer {
         host.paths = HostPaths {
             screenshots: optional_path(config.screenshots_folder).unwrap_or(defaults.screenshots),
             downloads: optional_path(config.downloads_folder).unwrap_or(defaults.downloads),
+            caches: optional_path(config.caches_folder).unwrap_or(defaults.caches),
             home: defaults.home,
         };
         host.builder = XcodeBuilder::new(&host.paths.home);

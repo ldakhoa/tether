@@ -147,6 +147,9 @@ async fn reads_every_setting_and_what_is_supported() {
             "liquid_glass: 0",
             "volume: 0.5",
             "location: not simulated (the device uses its own)",
+            // The sample device cannot read or change its language and region.
+            "This device cannot change:",
+            "- language and region: this device does not support it.",
             "Change one with set_device_setting; use set_location, clear_location and play_route for the location.",
         ],
         "{text}"

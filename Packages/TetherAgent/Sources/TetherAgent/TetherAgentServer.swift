@@ -30,6 +30,9 @@ public final class TetherAgentServer: AgentServer {
         public var xcodebuildURL: URL?
         /// Where builds keep their derived data. Nil: `~/Library/Caches/dev.tether.Tether/Builds`.
         public var derivedDataFolder: URL?
+        /// Where `write_app_file` keeps the copy of a file it replaces and `read_app_file` saves
+        /// files that are not text. Nil: `~/Library/Caches/dev.tether.Tether`.
+        public var cachesFolder: URL?
         /// Serves the `lookin_*` view inspection tools: pass the app's one shared `LookinClient`
         /// (LookinServer accepts a single client per app). Nil: the tools are not offered.
         public var lookin: (any LookinService)?
@@ -52,6 +55,7 @@ public final class TetherAgentServer: AgentServer {
             downloadsFolder: URL? = nil,
             xcodebuildURL: URL? = nil,
             derivedDataFolder: URL? = nil,
+            cachesFolder: URL? = nil,
             lookin: (any LookinService)? = nil,
             network: (any NetworkCaptureService)? = nil,
             prompts: PromptRecognizer? = nil,
@@ -62,6 +66,7 @@ public final class TetherAgentServer: AgentServer {
             self.downloadsFolder = downloadsFolder
             self.xcodebuildURL = xcodebuildURL
             self.derivedDataFolder = derivedDataFolder
+            self.cachesFolder = cachesFolder
             self.lookin = lookin
             self.network = network
             self.prompts = prompts
@@ -100,7 +105,8 @@ public final class TetherAgentServer: AgentServer {
             screenshotsFolder: options.screenshotsFolder?.filePath,
             downloadsFolder: options.downloadsFolder?.filePath,
             xcodebuildPath: options.xcodebuildURL?.filePath,
-            derivedDataRoot: options.derivedDataFolder?.filePath
+            derivedDataRoot: options.derivedDataFolder?.filePath,
+            cachesFolder: options.cachesFolder?.filePath
         )
         self.socketURL = socketURL
         self.observer = observer

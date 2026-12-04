@@ -16,12 +16,15 @@
 //!   overrides, for the app-action tools.
 //! - [`camera`]: the simulator camera fed from this Mac, for `set_camera_feed`.
 //! - [`user_defaults`]: an app's saved preferences, for the `*_user_default*` tools.
+//! - [`locale`]: a device's language and region, for `set_device_language`.
+//! - [`app_files`]: files in an app's containers, for the `*_app_file*` tools.
 //! - [`accessibility`]: the accessibility audit and the VoiceOver navigator, for the
 //!   Accessibility tab and `accessibility_audit`.
 
 pub mod accessibility;
 pub mod activity;
 pub mod app_actions;
+pub mod app_files;
 pub mod build;
 pub mod build_history;
 pub mod camera;
@@ -29,6 +32,7 @@ pub mod crash;
 pub mod device;
 pub mod host;
 pub mod keyboard;
+pub mod locale;
 pub mod lookin;
 pub mod model;
 pub mod network;

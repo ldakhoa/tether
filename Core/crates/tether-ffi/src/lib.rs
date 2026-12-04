@@ -26,6 +26,7 @@ pub mod build_history;
 pub mod camera;
 pub mod crash;
 pub mod hosts;
+pub mod locale_files;
 pub mod lookin;
 pub mod net;
 pub mod network;

@@ -13,8 +13,10 @@ use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 use crate::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
+use crate::app_files::{AppContainer, AppFileEntry};
 use crate::camera::{CameraFeedReport, CameraSource};
 use crate::keyboard::keystrokes_for;
+use crate::locale::{DeviceLocale, LocaleChange};
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
 use crate::settings::*;
@@ -598,6 +600,70 @@ pub trait DeviceSession: Send + Sync {
         Err(DeviceError::Unsupported(
             "changing an app's preferences".into(),
         ))
+    }
+
+    // MARK: Language and region
+
+    /// The language and region the device is set to now.
+    async fn locale(&self) -> DeviceResult<DeviceLocale> {
+        Err(DeviceError::Unsupported("reading the language".into()))
+    }
+
+    /// Sets the device's language and region and restarts what has to restart to show them.
+    /// Apps launched afterwards use them; the report says what else the device did.
+    async fn set_locale(&self, _locale: &DeviceLocale) -> DeviceResult<LocaleChange> {
+        Err(DeviceError::Unsupported("changing the language".into()))
+    }
+
+    // MARK: App files
+
+    /// The files and folders directly inside `path` (relative to the container, already
+    /// checked; empty is the container itself), in no particular order. Fails when the app is
+    /// not installed, has no such container, or `path` is not a folder.
+    async fn list_app_files(
+        &self,
+        _bundle_id: &str,
+        _container: &AppContainer,
+        _path: &str,
+    ) -> DeviceResult<Vec<AppFileEntry>> {
+        Err(DeviceError::Unsupported("listing an app's files".into()))
+    }
+
+    /// What is at `path`, or `None` when nothing is. A link is described, not followed.
+    async fn app_file_info(
+        &self,
+        _bundle_id: &str,
+        _container: &AppContainer,
+        _path: &str,
+    ) -> DeviceResult<Option<AppFileEntry>> {
+        Err(DeviceError::Unsupported("reading an app's files".into()))
+    }
+
+    /// Copies the file at `path` to `destination` on this Mac (replacing what is there), at most
+    /// `limit` bytes of it, and returns how many bytes were copied. Fails for a folder, and for
+    /// a path whose real location, links followed, is outside the container.
+    async fn pull_app_file(
+        &self,
+        _bundle_id: &str,
+        _container: &AppContainer,
+        _path: &str,
+        _destination: &Path,
+        _limit: Option<u64>,
+    ) -> DeviceResult<u64> {
+        Err(DeviceError::Unsupported("reading an app's files".into()))
+    }
+
+    /// Copies the file `source` on this Mac to `path`, replacing a file there and creating the
+    /// folders above it. Fails when `path` is a folder or its real location, links followed, is
+    /// outside the container.
+    async fn push_app_file(
+        &self,
+        _bundle_id: &str,
+        _container: &AppContainer,
+        _path: &str,
+        _source: &Path,
+    ) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("writing an app's files".into()))
     }
 }
 

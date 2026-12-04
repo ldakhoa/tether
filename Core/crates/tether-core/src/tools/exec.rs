@@ -84,6 +84,9 @@ impl Executor<'_> {
                 let session = self.host.registry.session(&device.id).await?;
                 return super::navigation::rotate(session.as_ref(), device, *target).await;
             }
+            ToolCall::AppFiles(call) => {
+                return super::app_files::run(self.host, require(device)?, call).await;
+            }
             ToolCall::Lookin(call) => {
                 return super::lookin::run(self.host, require(device)?, call).await;
             }
@@ -115,6 +118,7 @@ impl Executor<'_> {
             ToolCall::Navigation(call) => super::navigation::run(session, device, call).await,
             ToolCall::Camera(call) => super::camera::run(session, device, call).await,
             ToolCall::UserDefaults(call) => super::user_defaults::run(session, device, call).await,
+            ToolCall::Language(call) => super::language::run(session, device, call).await,
             ToolCall::Screenshot { resolution, jpeg } => {
                 let format = if *jpeg {
                     ImageFormat::Jpeg { quality: 0.8 }
@@ -511,6 +515,7 @@ impl Executor<'_> {
             | ToolCall::Alert(_)
             | ToolCall::Web(_)
             | ToolCall::Simulators(_)
+            | ToolCall::AppFiles(_)
             | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
         }
     }

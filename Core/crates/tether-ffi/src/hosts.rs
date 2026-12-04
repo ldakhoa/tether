@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use tether_core::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
+use tether_core::app_files::{AppContainer, AppFileEntry};
 use tether_core::camera::{CameraFeedReport, CameraSource};
 use tether_core::device::{DeviceBackend, DeviceSession};
 use tether_core::host::{
@@ -21,6 +22,7 @@ use tether_core::host::{
     ApprovalRequest, HandoffOutcome, HandoffProvider, HandoffReason, HandoffRequest,
     RecordingService, ServerObserver, ServerStatus,
 };
+use tether_core::locale::{DeviceLocale, LocaleChange};
 use tether_core::model::*;
 use tether_core::orientation::DeviceOrientation;
 use tether_core::settings::{
@@ -30,6 +32,7 @@ use tether_core::user_defaults::DomainContents;
 
 use crate::app_actions::FfiStatusBarOverride;
 use crate::camera::{FfiCameraFeedReport, FfiCameraSource};
+use crate::locale_files::*;
 use crate::settings::*;
 use crate::types::*;
 use crate::user_defaults::FfiDefaultsDomainContents;
@@ -219,6 +222,45 @@ pub trait FfiSessionHost: Send + Sync {
         domain: Option<String>,
         key: String,
     ) -> Result<bool, FfiDeviceError>;
+
+    /// The language and region the device is set to.
+    async fn locale(&self) -> Result<FfiDeviceLocale, FfiDeviceError>;
+    /// Sets them and restarts what has to restart to show them; says what it restarted.
+    async fn set_locale(&self, locale: FfiDeviceLocale) -> Result<FfiLocaleChange, FfiDeviceError>;
+
+    /// What is directly inside `path` of an app's container: its data container, or the app
+    /// group container `group` names.
+    async fn list_app_files(
+        &self,
+        bundle_id: String,
+        group: Option<String>,
+        path: String,
+    ) -> Result<Vec<FfiAppFileEntry>, FfiDeviceError>;
+    /// What is at `path`, `None` when nothing is.
+    async fn app_file_info(
+        &self,
+        bundle_id: String,
+        group: Option<String>,
+        path: String,
+    ) -> Result<Option<FfiAppFileEntry>, FfiDeviceError>;
+    /// Copies the file to `destination` on this Mac, at most `limit` bytes; returns the bytes
+    /// copied.
+    async fn pull_app_file(
+        &self,
+        bundle_id: String,
+        group: Option<String>,
+        path: String,
+        destination: String,
+        limit: Option<u64>,
+    ) -> Result<u64, FfiDeviceError>;
+    /// Copies the file `source` on this Mac to `path`, replacing what is there.
+    async fn push_app_file(
+        &self,
+        bundle_id: String,
+        group: Option<String>,
+        path: String,
+        source: String,
+    ) -> Result<(), FfiDeviceError>;
 }
 
 pub struct DeviceHostBackend(pub Arc<dyn FfiDeviceHost>);
@@ -590,6 +632,80 @@ impl DeviceSession for SessionAdapter {
                 bundle_id.to_owned(),
                 domain.map(str::to_owned),
                 key.to_owned(),
+            )
+            .await?)
+    }
+
+    async fn locale(&self) -> DeviceResult<DeviceLocale> {
+        Ok(self.0.locale().await?.into())
+    }
+
+    async fn set_locale(&self, locale: &DeviceLocale) -> DeviceResult<LocaleChange> {
+        Ok(self.0.set_locale(locale.into()).await?.into())
+    }
+
+    async fn list_app_files(
+        &self,
+        bundle_id: &str,
+        container: &AppContainer,
+        path: &str,
+    ) -> DeviceResult<Vec<AppFileEntry>> {
+        Ok(self
+            .0
+            .list_app_files(bundle_id.to_owned(), group_of(container), path.to_owned())
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    async fn app_file_info(
+        &self,
+        bundle_id: &str,
+        container: &AppContainer,
+        path: &str,
+    ) -> DeviceResult<Option<AppFileEntry>> {
+        Ok(self
+            .0
+            .app_file_info(bundle_id.to_owned(), group_of(container), path.to_owned())
+            .await?
+            .map(Into::into))
+    }
+
+    async fn pull_app_file(
+        &self,
+        bundle_id: &str,
+        container: &AppContainer,
+        path: &str,
+        destination: &Path,
+        limit: Option<u64>,
+    ) -> DeviceResult<u64> {
+        Ok(self
+            .0
+            .pull_app_file(
+                bundle_id.to_owned(),
+                group_of(container),
+                path.to_owned(),
+                path_string(destination),
+                limit,
+            )
+            .await?)
+    }
+
+    async fn push_app_file(
+        &self,
+        bundle_id: &str,
+        container: &AppContainer,
+        path: &str,
+        source: &Path,
+    ) -> DeviceResult<()> {
+        Ok(self
+            .0
+            .push_app_file(
+                bundle_id.to_owned(),
+                group_of(container),
+                path.to_owned(),
+                path_string(source),
             )
             .await?)
     }

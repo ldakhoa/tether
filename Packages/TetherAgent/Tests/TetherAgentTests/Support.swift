@@ -284,7 +284,8 @@ final class Fixture: Sendable {
             screenshotsFolder: folder.appending(path: "Screenshots"),
             downloadsFolder: folder.appending(path: "Downloads"),
             xcodebuildURL: URL(filePath: "/usr/bin/false"),
-            derivedDataFolder: folder.appending(path: "Derived")
+            derivedDataFolder: folder.appending(path: "Derived"),
+            cachesFolder: folder.appending(path: "Caches")
         )
         options(&settings)
         server = TetherAgentServer(

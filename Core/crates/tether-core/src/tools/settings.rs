@@ -543,6 +543,14 @@ async fn get(
             Err(error) => lines.push(format!("posture: unknown ({error})")),
         }
     }
+    let locale = session.locale().await;
+    if matches!(locale, Err(DeviceError::Cancelled)) {
+        return Err(ToolFailure::Cancelled);
+    }
+    let locale_known = locale.is_ok();
+    let (locale_lines, locale_cannot) = super::language::settings_lines(device, locale);
+    lines.extend(locale_lines);
+    cannot.extend(locale_cannot);
     if let Some(error) = read_error {
         lines.push(format!("The device could not read its settings: {error}"));
     }
@@ -555,6 +563,9 @@ async fn get(
             "Change one with set_device_setting; use set_location, clear_location and play_route for the location."
                 .into(),
         );
+    }
+    if locale_known {
+        lines.push("Change the language and region with set_device_language.".into());
     }
     Ok(ToolOutput::text(lines.join("\n")))
 }
