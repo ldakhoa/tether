@@ -6,6 +6,13 @@ let deploymentTarget: DeploymentTargets = .macOS("26.0")
 /// Bug…. A fork changes this one line.
 let repositoryURL = "https://github.com/ldakhoa/tether"
 
+/// The release app's bundle identifier. A Debug build is `dev.tether.Tether.debug`, named
+/// "Tether Debug": its own preferences, folders, socket, Keychain items and quit request, so it
+/// can run beside the release app without touching it (`TetherIdentity` in TetherCore and
+/// `tether_core::identity` derive every name from the running bundle).
+let releaseBundleID = "dev.tether.Tether"
+let debugBundleID = releaseBundleID + ".debug"
+
 let project = Project(
     name: "Tether",
     options: .options(
@@ -53,10 +60,10 @@ let project = Project(
             name: "Tether",
             destinations: .macOS,
             product: .app,
-            bundleId: "dev.tether.Tether",
+            bundleId: releaseBundleID,
             deploymentTargets: deploymentTarget,
             infoPlist: .extendingDefault(with: [
-                "CFBundleDisplayName": "Tether",
+                "CFBundleDisplayName": "$(TETHER_DISPLAY_NAME)",
                 "CFBundleShortVersionString": "0.1.0",
                 "CFBundleVersion": "1",
                 "LSApplicationCategoryType": "public.app-category.developer-tools",
@@ -231,6 +238,17 @@ let project = Project(
                     // it; see Scripts/release-mac.sh). While it is empty the updater stays off and
                     // Check for Updates… says updates are not set up in this build.
                     "TETHER_UPDATE_PUBLIC_KEY": "",
+                    // The name in the Dock, notifications and privacy prompts.
+                    "TETHER_DISPLAY_NAME": "Tether",
+                ],
+                configurations: [
+                    // A Debug build is a different app to macOS. It never updates:
+                    // `UpdateAvailability` makes no Sparkle updater in a debug build.
+                    .debug(name: .debug, settings: [
+                        "PRODUCT_BUNDLE_IDENTIFIER": .string(debugBundleID),
+                        "TETHER_DISPLAY_NAME": "Tether Debug",
+                    ]),
+                    .release(name: .release, settings: [:]),
                 ]
             )
         ),
@@ -244,7 +262,12 @@ let project = Project(
             sources: ["App/Tests/**"],
             dependencies: [
                 .target(name: "Tether"),
-            ]
+            ],
+            // Runs inside the Debug app, so it follows the Debug identifiers.
+            settings: .settings(configurations: [
+                .debug(name: .debug, settings: ["PRODUCT_BUNDLE_IDENTIFIER": .string(debugBundleID + ".tests")]),
+                .release(name: .release, settings: [:]),
+            ])
         ),
     ],
     schemes: [

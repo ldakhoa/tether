@@ -272,8 +272,10 @@ struct BuildCacheTests {
     }
 
     @Test func theFolderIsTheOneTheBuilderUses() {
-        let path = BuildCache.defaultFolder.path(percentEncoded: false)
-        #expect(path.hasSuffix("/Library/Caches/dev.tether.Tether/Builds/") || path.hasSuffix("/Library/Caches/dev.tether.Tether/Builds"))
+        let caches = URL(filePath: "/Users/a/Library/Caches", directoryHint: .isDirectory)
+        #expect(BuildCache.folder(for: .release, caches: caches).path(percentEncoded: false) == "/Users/a/Library/Caches/dev.tether.Tether/Builds/")
+        // The test host is the Debug app, which builds in its own folder.
+        #expect(BuildCache.defaultFolder.path(percentEncoded: false).hasSuffix("/Library/Caches/dev.tether.Tether.debug/Builds/"))
         // The test host's environment never points at it.
         #expect(AppEnvironment.demo().buildCacheFolder != BuildCache.defaultFolder)
     }

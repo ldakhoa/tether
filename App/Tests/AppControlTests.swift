@@ -201,6 +201,11 @@ struct QuitRequestListenerTests {
     }
 
     @Test func theNameIsTheOneTheCommandPosts() {
-        #expect(QuitRequestListener.name.rawValue == "dev.tether.Tether.quitRequest")
+        // The release app's, as `tether app quit` posts it (`QUIT_REQUEST` in the command).
+        #expect(TetherIdentity.release.quitRequestName == "dev.tether.Tether.quitRequest")
+        // The running build listens to its own: this test host is the Debug app.
+        #expect(QuitRequestListener.name.rawValue == Tether.identity.quitRequestName)
+        #expect(Tether.identity.bundleIdentifier == "dev.tether.Tether.debug")
+        #expect(QuitRequestListener.name.rawValue == "dev.tether.Tether.debug.quitRequest")
     }
 }

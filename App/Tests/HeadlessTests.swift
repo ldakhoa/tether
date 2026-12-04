@@ -470,7 +470,8 @@ struct HeadlessLaunchTests {
         let terminal = HeadlessOptions(arguments: ["Tether", "--headless", "--headless-no-notifications", "--headless-verbose"])
         #expect(terminal?.postsNotifications == false)
         #expect(terminal?.verbose == true)
-        #expect(HeadlessOptions.logURL(home: URL(filePath: "/home/x")).path(percentEncoded: false) == "/home/x/Library/Logs/Tether/Headless.log")
+        // The running build's log: the test host is the Debug app (the release's is pinned in TetherIdentityTests).
+        #expect(HeadlessOptions.logURL(home: URL(filePath: "/home/x")).path(percentEncoded: false) == "/home/x/Library/Logs/Tether Debug/Headless.log")
     }
 
     @Test func aNormalLaunchIsNotHeadless() {
