@@ -91,6 +91,21 @@ struct LaunchSelectionTests {
         #expect(list.selection == DeviceID(rawValue: "Phone"))
     }
 
+    @Test func theNamedDeviceBeatsTheOneRememberedFromTheLastLaunch() {
+        let defaults = scratchDefaults()
+        let last = DeviceListModel(registry: DeviceRegistry(backends: []), store: defaults)
+        last.apply([device("Phone", kind: .physical), device("TetherTest")])
+        last.selection = DeviceID(rawValue: "Phone")
+
+        let list = DeviceListModel(registry: DeviceRegistry(backends: []), store: defaults)
+        list.selectAtLaunch(.device(named: "TetherTest"))
+        list.apply([device("Phone", kind: .physical), device("TetherTest")])
+        #expect(list.selection == DeviceID(rawValue: "TetherTest"))
+        // The remembered phone must not take the selection back when the list updates.
+        list.apply([device("Phone", kind: .physical), device("TetherTest")])
+        #expect(list.selection == DeviceID(rawValue: "TetherTest"))
+    }
+
     @Test func noneKeepsTheSelectionEmptyUntilTheUserPicks() {
         let list = model()
         list.selectAtLaunch(.nothing)

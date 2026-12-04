@@ -144,6 +144,9 @@ final class DeviceListModel {
         switch choice {
         case .device(let name):
             pendingSelectionName = name
+            // The argument replaces the device remembered from the last launch, which would
+            // otherwise take the selection back at the next list.
+            rememberedSelection = nil
             if hasLoaded { apply(devices) }
         case .nothing:
             pendingSelectionName = nil
