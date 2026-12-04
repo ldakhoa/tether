@@ -83,3 +83,9 @@ The opt-in build test generates a tiny iOS app with `/usr/local/bin/tuist` (over
   It reaches Swift's `CameraFeedSession` through two `FfiSessionHost` methods; the Swift side
   matches a Mac camera's name. The model is `tether_core::camera`; how the camera works is in
   `Packages/TetherSimulator/SimCamera/README.md`.
+- **Accessibility.** `tether_core::accessibility` audits a screen from its accessibility tree and a
+  screenshot (labels, touch targets, estimated text contrast, images, repeated labels, and with
+  `largest_text` the layout at the largest text size, which it always switches back) and works out
+  the order VoiceOver would read it in. The read-only `accessibility_audit` tool and the window's
+  Accessibility tab both run it, the tab through three `tether-ffi` functions that take the Swift
+  session, so an agent and a person see the same findings for the same screen.

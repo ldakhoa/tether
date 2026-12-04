@@ -14,7 +14,10 @@
 //!   overrides, for the app-action tools.
 //! - [`camera`]: the simulator camera fed from this Mac, for `set_camera_feed`.
 //! - [`user_defaults`]: an app's saved preferences, for the `*_user_default*` tools.
+//! - [`accessibility`]: the accessibility audit and the VoiceOver navigator, for the
+//!   Accessibility tab and `accessibility_audit`.
 
+pub mod accessibility;
 pub mod activity;
 pub mod app_actions;
 pub mod build;

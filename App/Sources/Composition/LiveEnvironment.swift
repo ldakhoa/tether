@@ -67,6 +67,7 @@ func makeLiveEnvironment() -> AppEnvironment {
         buildSettings: UserDefaultsBuildSettingsStore(),
         buildHistory: LiveBuildHistoryService(),
         appActions: UserDefaultsAppActionsStore(),
+        accessibility: LiveAccessibilityService(),
         reportSummarizer: CrashReportSummarizer(),
         networkCapture: network,
         lookin: lookin,

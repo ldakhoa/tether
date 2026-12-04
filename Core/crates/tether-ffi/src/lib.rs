@@ -10,10 +10,13 @@
 //! - [`camera`] is the simulator camera's source and report, for `set_camera_feed`.
 //! - [`network`] is the `network_*` tools' host, implemented in Swift over `NetworkCaptureService`.
 //! - [`net::FfiNetworkEngine`] is the network capture engine; it runs on a runtime of its own.
+//! - [`accessibility`] is the Accessibility tab's audit and VoiceOver navigator, run on the app's
+//!   own session.
 //! - Async Rust work runs on one private Tokio runtime ([`runtime`]). An exported async method
 //!   is not cancelled when its Swift task is (UniFFI cannot do that), so long work that must
 //!   stop on cancellation is an operation object with `cancel()`.
 
+pub mod accessibility;
 pub mod app_actions;
 pub mod build;
 pub mod build_history;

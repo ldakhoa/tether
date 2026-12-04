@@ -19,16 +19,16 @@ struct InspectorView: View {
             case .build:
                 // The build history needs no device, so it shows without one or with one shut down.
                 if let device, device.isBooted {
-                    DeviceSessionTab(device: device, tab: .build)
+                    DeviceSessionTab(device: device, tab: .build, window: window)
                 } else if let history = model.environment.buildHistoryModel {
                     BuildHistoryView(model: history)
                 } else if let device {
-                    DeviceSessionTab(device: device, tab: .build)
+                    DeviceSessionTab(device: device, tab: .build, window: window)
                 } else {
                     noDevice
                 }
-            case .settings, .apps, .reports, .network, .actions:
-                if let device { DeviceSessionTab(device: device, tab: window.inspectorTab) } else { noDevice }
+            case .settings, .apps, .reports, .network, .actions, .accessibility:
+                if let device { DeviceSessionTab(device: device, tab: window.inspectorTab, window: window) } else { noDevice }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -474,6 +474,8 @@ struct ActivityRow: View {
 struct DeviceSessionTab: View {
     let device: DeviceDescriptor
     let tab: InspectorTab
+    /// The window whose canvas a tab outlines elements on.
+    let window: WindowState
     @Environment(AppModel.self) private var model
     @State private var loaded: Loaded?
 
@@ -560,6 +562,14 @@ struct DeviceSessionTab: View {
             }
         case .actions:
             AppActionsTab(session: session, store: environment.appActions)
+        case .accessibility:
+            if let service = environment.accessibility {
+                AccessibilityTab(session: session, service: service) { [window] highlights in
+                    window.designTools.showAccessibilityHighlights(highlights)
+                }
+            } else {
+                ContentUnavailableView("Accessibility Unavailable", systemImage: tab.systemImage)
+            }
         case .info, .agent:
             EmptyView()
         }

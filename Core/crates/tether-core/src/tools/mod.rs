@@ -1,6 +1,7 @@
 //! The tools agents call: catalog, argument validation, execution and the per-agent pipeline
 //! (validate → resolve device → approve → take the device's turn → run → report).
 
+pub mod accessibility;
 pub mod app_actions;
 pub mod args;
 pub mod build_history;

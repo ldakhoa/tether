@@ -13,6 +13,7 @@ pub enum Tool {
     Screenshot,
     SaveScreenshot,
     DescribeUi,
+    AccessibilityAudit,
     Tap,
     DoubleTap,
     LongPress,
@@ -85,13 +86,14 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 64] = [
+    pub const ALL: [Self; 65] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
         Self::Screenshot,
         Self::SaveScreenshot,
         Self::DescribeUi,
+        Self::AccessibilityAudit,
         Self::Tap,
         Self::DoubleTap,
         Self::LongPress,
@@ -177,6 +179,7 @@ impl Tool {
             Self::Screenshot => "screenshot",
             Self::SaveScreenshot => "save_screenshot",
             Self::DescribeUi => "describe_ui",
+            Self::AccessibilityAudit => super::accessibility::NAME,
             Self::Tap => "tap",
             Self::DoubleTap => "double_tap",
             Self::LongPress => "long_press",
@@ -304,6 +307,7 @@ impl Tool {
             Self::Screenshot => "Screenshot",
             Self::SaveScreenshot => "Save screenshot",
             Self::DescribeUi => "Describe UI",
+            Self::AccessibilityAudit => super::accessibility::TITLE,
             Self::Tap => "Tap",
             Self::DoubleTap => "Double tap",
             Self::LongPress => "Long press",
@@ -378,6 +382,7 @@ impl Tool {
             Self::SaveScreenshot => {
                 "Save a full-resolution screenshot to a file on this Mac (PNG or JPEG by extension, ~/Pictures/Tether by default) and return its path; use it when the user wants the image kept, not to look at the screen."
             }
+            Self::AccessibilityAudit => super::accessibility::description(),
             Self::DescribeUi => {
                 "Read the accessibility tree of the current screen as indented text, one element per line with its role, label, value, identifier and frame in points; use it to find what to tap."
             }
@@ -512,6 +517,7 @@ impl Tool {
             Self::ListDevices
                 | Self::Screenshot
                 | Self::DescribeUi
+                | Self::AccessibilityAudit
                 | Self::WaitFor
                 | Self::ListApps
                 | Self::GetForegroundApp
@@ -664,6 +670,7 @@ impl Tool {
                 )])),
                 &[],
             ),
+            Self::AccessibilityAudit => super::accessibility::input_schema(),
             Self::DescribeUi => object(
                 with_device(props(&[(
                     "interactive_only",
@@ -1263,6 +1270,7 @@ pub fn instructions() -> &'static str {
      call request_user and wait for them instead of trying to get around it. \
      To see how an app's UIKit screens are built (classes, frames, hidden views, view controllers), use the lookin_ tools on apps that embed LookinServer in Debug builds; lookin_status says which do. \
      To see what an app sends over the network, start a capture with network_start (network_status says what a phone still needs), then read it with network_requests and network_request; captured traffic shows credentials as the app sent them. \
+     To find accessibility problems on a screen (missing or code-like labels, small touch targets, low contrast, layout that breaks at the largest text size), use accessibility_audit. \
      To check an app in Dark Mode, at large text or with an accessibility option on, use get_device_settings and set_device_setting; set_location, clear_location and play_route simulate where the device is. \
      To test how an app handles a notification, a refused permission or another language, use send_push_notification, set_app_permission and launch_app with language or locale; set_status_bar with clean before taking screenshots for a store listing, then clear_status_bar. \
      To check or set what an app has saved in its UserDefaults (a feature flag, a stored token, the first-launch path), use get_user_defaults, set_user_default and delete_user_default; an app that read a preference at launch keeps its old value until launch_app with terminate_running starts it again. \

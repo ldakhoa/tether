@@ -241,6 +241,8 @@ pub enum ToolCall {
     UserDefaults(UserDefaultsCall),
     /// `build_history`.
     BuildHistory(super::build_history::BuildHistoryCall),
+    /// `accessibility_audit`.
+    Accessibility(super::accessibility::AccessibilityCall),
 }
 
 pub const BUTTON_NAMES: [(&str, HardwareButton); 6] = [
@@ -641,6 +643,7 @@ impl ToolCall {
             Tool::BuildHistory => {
                 Self::BuildHistory(super::build_history::parse(args, chrono::Local::now())?)
             }
+            Tool::AccessibilityAudit => Self::Accessibility(super::accessibility::parse(args)?),
             Tool::DownloadAppData => Self::DownloadAppData {
                 bundle_id: args.required_string("bundle_id")?,
                 destination: path_arg("destination")?,
@@ -831,6 +834,7 @@ impl ToolCall {
             Self::Camera(call) => call.summary(),
             Self::UserDefaults(call) => call.summary(),
             Self::BuildHistory(call) => super::build_history::summary(call),
+            Self::Accessibility(call) => super::accessibility::summary(call),
             Self::ListSchemes { project } => format!(
                 "List schemes of {}",
                 last_component(&project.to_string_lossy())

@@ -26,6 +26,9 @@ final class AppEnvironment {
     private(set) lazy var buildHistoryModel: BuildHistoryModel? = buildHistory.map { BuildHistoryModel(service: $0) }
     /// Saved push payloads and links, and what the App Actions tab remembers per device.
     let appActions: any AppActionsStore
+    /// The Accessibility tab's audit and VoiceOver navigator; the live one runs the same core code
+    /// as the `accessibility_audit` agent tool. Nil: the tab says it is unavailable.
+    let accessibility: (any AccessibilityService)?
     /// Explains crash reports in the inspector's Reports tab.
     let reportSummarizer: (any ReportSummarizer)?
     /// Records devices' HTTP and HTTPS traffic, for the inspector's Network tab and the agent
@@ -56,6 +59,7 @@ final class AppEnvironment {
         buildSettings: (any BuildSettingsStore)? = nil,
         buildHistory: (any BuildHistoryService)? = nil,
         appActions: (any AppActionsStore)? = nil,
+        accessibility: (any AccessibilityService)? = nil,
         reportSummarizer: (any ReportSummarizer)? = nil,
         networkCapture: (any NetworkCaptureService)? = nil,
         lookin: LookinClient? = nil,
@@ -73,6 +77,7 @@ final class AppEnvironment {
         self.buildSettings = buildSettings ?? InMemoryBuildSettingsStore()
         self.buildHistory = buildHistory
         self.appActions = appActions ?? InMemoryAppActionsStore()
+        self.accessibility = accessibility
         self.reportSummarizer = reportSummarizer
         self.networkCapture = networkCapture
         self.lookin = lookin
@@ -98,6 +103,7 @@ final class AppEnvironment {
             buildService: FakeBuildService(),
             buildSettings: InMemoryBuildSettingsStore(),
             buildHistory: FakeBuildHistoryService.demo(),
+            accessibility: FakeAccessibilityService.demo(),
             networkCapture: demoNetworkCapture(),
             remoteControl: FakeRemoteControl.demo(),
             agentConnections: FakeAgentConnectionService.demo(),

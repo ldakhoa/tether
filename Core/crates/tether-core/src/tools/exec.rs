@@ -83,6 +83,10 @@ impl Executor<'_> {
             ToolCall::Network(call) => {
                 return super::network::run(self.host, require(device)?, call).await;
             }
+            ToolCall::Accessibility(call) => {
+                return super::accessibility::run(self.host, require(device)?, call, holds_turn)
+                    .await;
+            }
             _ => {}
         }
 
@@ -425,6 +429,7 @@ impl Executor<'_> {
             | ToolCall::Batch { .. }
             | ToolCall::Lookin(_)
             | ToolCall::Network(_)
+            | ToolCall::Accessibility(_)
             | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
         }
     }

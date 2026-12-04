@@ -154,7 +154,7 @@ struct LiveCompositionTests {
     }
 
     @Test func deviceTabsNeedASession() {
-        #expect(InspectorTab.allCases.filter(\.needsSession) == [.settings, .apps, .reports, .network, .build, .actions])
+        #expect(InspectorTab.allCases.filter(\.needsSession) == [.settings, .apps, .reports, .network, .build, .actions, .accessibility])
     }
 }
 
