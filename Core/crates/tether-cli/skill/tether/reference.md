@@ -21,6 +21,15 @@ Tether may offer more tools than this file lists.
 - `select_device`: `device`. Selects it in Tether's sidebar.
 - `start_mirroring`, `stop_mirroring`, `reconnect_mirroring`: `device`. Booted devices only;
   stopping leaves the device running.
+- `get_tether_settings`: no arguments. Settings an agent may read, one JSON line each (key, value,
+  accepted values), and the keys only the person changes.
+- `set_tether_setting` (asks the person; names the old and new value): `key`*, `value`*. Only a few
+  harmless settings: appearance, sound for requests, slim simulators, menu bar item, device
+  frame, show touches, and screenshot and recording options. Safety, Automation, remote access, the
+  MCP switch, login item, command-line tool and updates are refused, naming the Settings pane.
+- `export_diagnostics`: `folder` (an absolute path; default ~/Downloads). Writes the scrubbed
+  diagnostics zip of Help ▸ Export Diagnostics… and returns its path and sections. No approval, no
+  window, nothing sent.
 
 ## Looking
 
@@ -169,6 +178,7 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 | `tether crashes`, `tether crash <id>`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |
 | `tether app-files <bundle id> [folder]`, `tether app-file-read <bundle id> <path> [--to path]`, `tether app-file-write <bundle id> <path> (--text t \| --from file)` | `list_app_files`, `read_app_file`, `write_app_file` |
 | `tether language <language \| locale> [--region code]` | `set_device_language` |
+| `tether settings`, `tether settings set <key> <value>`, `tether diagnostics [--output folder]` | `get_tether_settings`, `set_tether_setting`, `export_diagnostics` |
 | `tether record start`, `tether record stop` | `start_recording`, `stop_recording` |
 | `tether schemes <project>`, `tether build-run <project>` | `list_schemes`, `build_and_run` |
 | `tether call <tool> key=value …` | any tool, including the network, view inspection and settings tools |

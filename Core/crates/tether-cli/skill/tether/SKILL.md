@@ -44,7 +44,7 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
   divide by the scale the result reports. Use `format="jpeg"` when size matters.
 - `save_screenshot` writes a full-resolution file to disk for the person to keep, not for you to look at.
 - `get_foreground_app` says which app is in front, which settles "did that open Safari?".
-- Tether's window is the person's: use `select_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` and `remove_device_from_list` only when they ask.
+- Tether's window is the person's: use `select_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` and `remove_device_from_list` only when they ask. Likewise `get_tether_settings` and `set_tether_setting` (a few harmless settings; asks first), and `export_diagnostics` (a scrubbed zip for a bug report; never opens a window).
 
 ## 3. Act by label first
 
@@ -152,7 +152,7 @@ timeout is information, so read the screen and the logs before retrying.
 ## 8. When a tool needs the person's approval
 
 `install_app`, `uninstall_app`, `delete_simulator`, `open_url`, `download_app_data`,
-`write_app_file`, `build_and_run`, `lookin_modify_view` and `network_start` make Tether ask the person (in its window, or
+`write_app_file`, `build_and_run`, `lookin_modify_view`, `set_tether_setting` and `network_start` make Tether ask the person (in its window, or
 in a terminal or a notification when headless) and wait for their answer. That wait is normal.
 
 If the result starts with "The user declined to ", the person said no. **Stop.** Do not retry,

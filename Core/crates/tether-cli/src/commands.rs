@@ -360,6 +360,42 @@ fn mirror(p: &Parsed) -> Built {
     plan(tool, optional_device(p, 1))
 }
 
+// MARK: Settings and diagnostics
+
+fn settings(p: &Parsed) -> Built {
+    let verb = p.positionals.first().map(String::as_str).unwrap_or("list");
+    match verb {
+        "list" => {
+            if p.positionals.len() > 1 {
+                return Err(format!("unexpected argument \"{}\"", p.positionals[1]));
+            }
+            plan("get_tether_settings", Map::new())
+        }
+        "set" => {
+            let key = positional(p, 1, "setting key (see `tether settings`)")?;
+            let value = positional(p, 2, "value")?;
+            if p.positionals.len() > 3 {
+                return Err(format!("unexpected argument \"{}\"", p.positionals[3]));
+            }
+            let mut args = Map::new();
+            args.insert("key".into(), json!(key));
+            args.insert("value".into(), json!(value));
+            plan("set_tether_setting", args)
+        }
+        other => Err(format!("unknown action \"{other}\"; use list or set")),
+    }
+}
+
+fn diagnostics(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    set_text(
+        &mut args,
+        "folder",
+        p.value("output").map(absolute).as_deref(),
+    );
+    plan("export_diagnostics", args)
+}
+
 fn device_argument(p: &Parsed) -> Result<Map<String, Value>, String> {
     let name = p
         .positionals
@@ -1125,6 +1161,33 @@ pub static COMMANDS: &[Cmd] = &[
         notes: "Values are typed by the tool's schema: label=123 stays text for a text argument, x=12 is a number. Images in the result are saved to files.",
         example: "tether call tap label=\"Sign In\"\n  tether call batch --args '{\"steps\":[{\"tool\":\"tap\",\"arguments\":{\"label\":\"Sign In\"}}]}'",
         build: call,
+    },
+    Cmd {
+        name: "settings",
+        group: Group::Control,
+        summary: "List the Tether settings an agent may read, or change one.",
+        usage: "[list] | set <key> <value>",
+        options: &[],
+        max_positionals: 3,
+        notes: "list shows each setting's key, value, accepted values and a line about it, and names the settings only the person changes. set asks the person at the Mac to approve, naming the setting, the old value and the new one; the command waits for the answer and exits 4 if they decline. Only harmless settings can be changed, and the change reaches the running app at once. Safety, Automation, remote access, the MCP switch, login item, command-line tool and updates are refused, with the pane where the person changes them.",
+        example: "tether settings\n  tether settings set appearance dark\n  tether settings set slim_simulators off",
+        build: settings,
+    },
+    Cmd {
+        name: "diagnostics",
+        group: Group::Control,
+        summary: "Write Tether's scrubbed diagnostics zip to a folder; print its path.",
+        usage: "[--output <folder>]",
+        options: &[Opt::value(
+            "output",
+            "folder",
+            "The folder to write into (created when missing). Default: the Downloads folder.",
+        )
+        .short('o')],
+        max_positionals: 0,
+        notes: "The same file as Help ▸ Export Diagnostics…: names, the user name, the home folder, serial numbers and device identifiers are removed. It needs no approval, opens no window or Finder, and sends nothing anywhere; the person attaches it to a bug report themselves.",
+        example: "tether diagnostics\n  tether diagnostics --output ./reports",
+        build: diagnostics,
     },
     // Devices
     Cmd {
@@ -2023,6 +2086,52 @@ mod tests {
         }
         assert!(plan_for("mirror", &[]).is_err());
         assert!(plan_for("mirror", &["pause"]).is_err());
+    }
+
+    #[test]
+    fn settings_lists_and_sets() {
+        assert_eq!(
+            tool_and_args("settings", &[]),
+            ("get_tether_settings".into(), json!({}))
+        );
+        assert_eq!(
+            tool_and_args("settings", &["list"]),
+            ("get_tether_settings".into(), json!({}))
+        );
+        assert_eq!(
+            tool_and_args("settings", &["set", "appearance", "dark"]),
+            (
+                "set_tether_setting".into(),
+                json!({"key": "appearance", "value": "dark"})
+            )
+        );
+        assert!(plan_for("settings", &["set"]).is_err());
+        assert!(plan_for("settings", &["set", "appearance"]).is_err());
+        assert!(plan_for("settings", &["set", "a", "b", "c"]).is_err());
+        assert!(plan_for("settings", &["list", "x"]).is_err());
+        assert!(
+            plan_for("settings", &["reset", "x"])
+                .unwrap_err()
+                .contains("use list or set")
+        );
+    }
+
+    #[test]
+    fn diagnostics_writes_to_the_default_or_a_given_folder() {
+        assert_eq!(
+            tool_and_args("diagnostics", &[]),
+            ("export_diagnostics".into(), json!({}))
+        );
+        assert_eq!(
+            tool_and_args("diagnostics", &["--output", "/tmp/reports"]),
+            (
+                "export_diagnostics".into(),
+                json!({"folder": "/tmp/reports"})
+            )
+        );
+        let (_, args) = tool_and_args("diagnostics", &["-o", "reports"]);
+        assert!(args["folder"].as_str().unwrap().starts_with('/'));
+        assert!(plan_for("diagnostics", &["extra"]).is_err());
     }
 
     #[test]

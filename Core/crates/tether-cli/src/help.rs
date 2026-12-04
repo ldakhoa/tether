@@ -47,7 +47,7 @@ pub fn overview(commands: &[Cmd]) -> String {
         text.push('\n');
     }
     text.push_str("  -V, --version               Print the version.\n");
-    text.push_str("\nTether asks you in its window before it installs, removes, opens URLs, copies app data\nor builds; the command waits for your answer, up to --timeout.\n");
+    text.push_str("\nTether asks you in its window before it installs, removes, opens URLs, copies app data,\nchanges its settings or builds; the command waits for your answer, up to --timeout.\n");
     text.push_str("\nImages in a result (screenshots) are saved to files, never printed.\n");
     text.push('\n');
     text.push_str(EXIT_CODES);

@@ -1313,6 +1313,7 @@ mod skill {
             host.window = Some(Arc::new(
                 tether_core::window::fake::FakeWindowHost::default(),
             ));
+            host.app = Some(Arc::new(tether_core::app_host::fake::FakeAppHost::default()));
         });
         // A watch makes `rotate_crown` listed, so the skill may name it.
         let mut devices = tether_core::testing::sample_devices("fake");
@@ -2072,5 +2073,68 @@ fn window_commands_reach_the_window() {
             (WindowAction::StopMirroring, "FAKE-IPHONE".to_owned()),
             (WindowAction::RemoveFromList, "FAKE-IPAD".to_owned()),
         ]
+    );
+}
+
+#[test]
+fn settings_and_diagnostics_commands_reach_the_app() {
+    use tether_core::app_host::fake::FakeAppHost;
+
+    let app = Arc::new(FakeAppHost::default());
+    let host = app.clone();
+    // The world declines every approval, so a change must be asked for and fail with exit 4.
+    let world = World::start_with(ApprovalDecision::Deny, move |h| h.app = Some(host));
+
+    let ran = world.tether(&["settings"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(ran.stdout.contains("\"appearance\""), "{}", ran.stdout);
+    assert!(
+        ran.stdout.contains("only_the_person_changes"),
+        "{}",
+        ran.stdout
+    );
+
+    let ran = world.tether(&["settings", "set", "appearance", "dark"]);
+    assert_eq!(ran.code, 4, "{}{}", ran.stdout, ran.stderr);
+    assert!(app.changes().is_empty());
+
+    // Refused before anything is asked, naming the pane.
+    let ran = world.tether(&["settings", "set", "ask_before_risky_actions", "off"]);
+    assert_eq!(ran.code, 1);
+    assert!(ran.stderr.contains("Settings ▸"), "{}", ran.stderr);
+    let ran = world.tether(&["settings", "set", "nonsense", "on"]);
+    assert_eq!(ran.code, 1);
+    assert!(ran.stderr.contains("appearance"), "{}", ran.stderr);
+    assert!(app.changes().is_empty());
+
+    // Diagnostics need no approval; the default folder is the scratch downloads folder.
+    let ran = world.tether(&["diagnostics"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        ran.stdout.contains("Wrote Tether's diagnostics to"),
+        "{}",
+        ran.stdout
+    );
+    let ran = world.tether(&["diagnostics", "--output", "reports"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let exports = app.exports();
+    assert_eq!(exports.len(), 2);
+    assert!(exports[1].ends_with("/reports"), "{exports:?}");
+    assert!(world.folder().join("reports").is_dir());
+}
+
+#[test]
+fn settings_change_goes_through_when_approved() {
+    use tether_core::app_host::fake::FakeAppHost;
+
+    let app = Arc::new(FakeAppHost::default());
+    let host = app.clone();
+    let world = World::start_with(ApprovalDecision::AllowOnce, move |h| h.app = Some(host));
+    let ran = world.tether(&["settings", "set", "slim_simulators", "off"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(ran.stdout.contains("Changed"), "{}", ran.stdout);
+    assert_eq!(
+        app.changes(),
+        [("slim_simulators".to_owned(), "false".to_owned())]
     );
 }
