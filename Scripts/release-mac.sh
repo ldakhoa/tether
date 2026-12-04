@@ -28,7 +28,8 @@
 #         xcrun notarytool store-credentials tether-notary --apple-id <Apple ID> --team-id <team>
 #     which asks for an app-specific password from account.apple.com.
 #
-# App updates (Sparkle 2). The app reads its feed from TETHER_UPDATE_FEED_URL in Project.swift:
+# App updates (Sparkle 2). The app reads its feed from TETHER_UPDATE_FEED_URL in Project.swift
+# (built from `repositoryURL` there):
 # the appcast.xml attached to the newest release in the repository's GitHub Releases. Updates are
 # signed with an EdDSA key; the app holds the public half (TETHER_UPDATE_PUBLIC_KEY in
 # Project.swift) and, while that is empty, does not update at all. Once per project:

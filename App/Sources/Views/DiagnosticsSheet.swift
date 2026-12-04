@@ -2,9 +2,11 @@ import AppKit
 import SwiftUI
 import TetherDiagnostics
 
-/// Help ▸ Export Diagnostics…
+/// Help ▸ Export Diagnostics… and Report a Bug…
 struct HelpCommands: Commands {
     let model: AppModel
+    /// The bug report page; nil leaves Report a Bug… out of the menu.
+    var reportPage: URL? = BugReport.liveURL
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
@@ -13,6 +15,12 @@ struct HelpCommands: Commands {
             Button("Export Diagnostics…") {
                 model.showMainWindow(openWindow)
                 model.exportDiagnostics()
+            }
+            if let reportPage {
+                Button("Report a Bug…") {
+                    model.showMainWindow(openWindow)
+                    model.exportDiagnostics(reportingTo: reportPage)
+                }
             }
         }
     }
@@ -26,7 +34,7 @@ struct DiagnosticsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Export Diagnostics")
+                Text(export.issuePage == nil ? "Export Diagnostics" : "Report a Bug")
                     .font(.headline)
                 Text(
                     "Tether collects its settings, logs and crash reports and what it knows about this Mac, its developer tools and devices into one file. Names, your user name, your home folder, serial numbers and device identifiers are removed before anything is saved, and nothing is sent anywhere."
@@ -34,6 +42,12 @@ struct DiagnosticsSheet: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+                if export.issuePage != nil {
+                    Text("After you save, Tether shows the file in Finder and opens the bug report page in your browser. Attach the file there and send the report yourself; Tether sends nothing.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(20)
 
@@ -68,7 +82,7 @@ struct DiagnosticsSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Save…") { save() }
+                Button(export.issuePage == nil ? "Save…" : "Save and Report…") { save() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(export.report == nil || export.isBusy)
             }
@@ -130,6 +144,7 @@ struct DiagnosticsSheet: View {
         Task {
             if let saved = await export.save(to: url) {
                 NSWorkspace.shared.activateFileViewerSelecting([saved])
+                if let page = export.issuePage { NSWorkspace.shared.open(page) }
                 dismiss()
             }
         }

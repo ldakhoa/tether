@@ -387,12 +387,13 @@ final class AppModel {
         filterFocusRequest += 1
     }
 
-    /// Shows the Export Diagnostics sheet, unless it is already showing.
-    func exportDiagnostics() {
+    /// Shows the Export Diagnostics sheet, unless it is already showing. With `reportingTo`, it is
+    /// Report a Bug…: after the person saves, the file is shown in Finder and that page opens.
+    func exportDiagnostics(reportingTo issuePage: URL? = nil) {
         guard diagnosticsExport == nil else { return }
         let registry = environment.registry
         let socket = environment.serverAddress
-        diagnosticsExport = DiagnosticsExportModel {
+        diagnosticsExport = DiagnosticsExportModel(issuePage: issuePage) {
             await DiagnosticsSetup.live(registry: registry, socketURL: socket)
         }
     }

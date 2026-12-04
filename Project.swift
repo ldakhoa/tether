@@ -2,6 +2,10 @@ import ProjectDescription
 
 let deploymentTarget: DeploymentTargets = .macOS("26.0")
 
+/// The GitHub repository the app's public pages come from: the update feed and Help ▸ Report a
+/// Bug…. A fork changes this one line.
+let repositoryURL = "https://github.com/ldakhoa/tether"
+
 let project = Project(
     name: "Tether",
     options: .options(
@@ -66,6 +70,8 @@ let project = Project(
                 // below. Automatic checks start on, without asking first.
                 "SUFeedURL": "$(TETHER_UPDATE_FEED_URL)",
                 "SUPublicEDKey": "$(TETHER_UPDATE_PUBLIC_KEY)",
+                // Help ▸ Report a Bug… opens this page. Empty: the menu item is not shown.
+                "TetherNewIssueURL": "$(TETHER_NEW_ISSUE_URL)",
                 "SUEnableAutomaticChecks": true,
             ]),
             sources: ["App/Sources/**"],
@@ -215,8 +221,12 @@ let project = Project(
                     "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
                     "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
                     // Where the updater looks for new versions: the appcast attached to the latest
-                    // release in the repository's GitHub Releases. A fork changes it here.
-                    "TETHER_UPDATE_FEED_URL": "https://github.com/ldakhoa/tether/releases/latest/download/appcast.xml",
+                    // release in the repository's GitHub Releases. A fork changes `repositoryURL`.
+                    "TETHER_UPDATE_FEED_URL": .string(repositoryURL + "/releases/latest/download/appcast.xml"),
+                    // Where Help ▸ Report a Bug… sends the person: the repository's new-issue page.
+                    // Nothing is sent from the app; the person attaches the diagnostics and submits.
+                    // Set it to "" to remove the menu item.
+                    "TETHER_NEW_ISSUE_URL": .string(repositoryURL + "/issues/new"),
                     // The EdDSA public key updates are signed with (Sparkle's generate_keys prints
                     // it; see Scripts/release-mac.sh). While it is empty the updater stays off and
                     // Check for Updates… says updates are not set up in this build.

@@ -88,13 +88,18 @@ final class DiagnosticsExportModel: Identifiable {
     private(set) var phase: Phase = .collecting
     private let makeConfiguration: @Sendable () async -> DiagnosticsConfiguration
     private let sources: [any DiagnosticSource]?
+    /// Help ▸ Report a Bug…: the page the sheet opens in the browser after the file is saved and
+    /// shown in Finder. Nil for a plain export.
+    let issuePage: URL?
 
     init(
         sources: [any DiagnosticSource]? = nil,
+        issuePage: URL? = nil,
         configuration: @escaping @Sendable () async -> DiagnosticsConfiguration
     ) {
         self.makeConfiguration = configuration
         self.sources = sources
+        self.issuePage = issuePage
     }
 
     var report: DiagnosticsReport? {
