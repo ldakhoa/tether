@@ -5,9 +5,12 @@ import Foundation
 public enum FrontEndProbe {
     /// True once the front end has loaded and has the page's target.
     public static let loaded = "return window.__frontendCompletedLoad === true && WI.targetsAvailable()"
-    /// The URL of the document Elements shows, or null.
-    public static let documentURL =
-        "return WI.domManager._document ? WI.domManager._document.documentURL : null"
+    /// Shows Elements and returns the URL once its tree has a document.
+    public static let documentURL = """
+        if (!WI.isShowingElementsTab()) WI.showElementsTab();
+        const view = WI.tabBrowser.selectedTabContentView;
+        return view?.contentBrowser?.currentContentView?.domTreeOutline?.rootDOMNode?.documentURL ?? null;
+        """
     /// Uncaught errors in the front end.
     public static let uncaughtErrors = "return (window.__uncaughtExceptions || []).length"
     /// Whether the front end has the page in inspect mode.

@@ -188,13 +188,16 @@ func evaluate(_ webView: WKWebView, _ script: String) async -> Any? {
         #expect(methods.contains("Console.enable"))
         #expect(channel.sent.contains { $0.contains("Target.setPauseOnStart") || $0.contains("Target.resume") })
 
-        // Elements gets the document; the console shows what the page logged.
-        try await waitUntil("the document") {
-            await evaluate(webView, FrontEndProbe.documentURL) as? String == ScriptedBackend.url
-        }
+        // The console shows what the page logged. Start the document check with Console
+        // selected, as it can be when opening an inspector with restored tab settings.
         try await waitUntil("the console message") {
             await evaluate(webView, FrontEndProbe.consoleShows("hello from the page")) as? Bool == true
         }
+        #expect(await evaluate(webView, "return WI.isShowingConsoleTab()") as? Bool == true)
+        try await waitUntil("the document in Elements") {
+            await evaluate(webView, FrontEndProbe.documentURL) as? String == ScriptedBackend.url
+        }
+        #expect(await evaluate(webView, "return WI.isShowingElementsTab()") as? Bool == true)
 
         // The picker: the front end sends DOM.setInspectModeEnabled, and the relay notices.
         frontEnd.setInspectMode(true)
