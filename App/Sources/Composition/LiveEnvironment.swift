@@ -22,6 +22,9 @@ func makeLiveEnvironment() -> AppEnvironment {
     let consent = DriverConsentStore()
     let physical = PhysicalDeviceBackend(options: LiveServices.physicalOptions(consent: consent, projectCopy: .live()))
     let registry = DeviceRegistry(backends: liveBackends(physical: physical))
+    // A Tether that crashed, or was killed, left its temporary simulators on the record: delete them
+    // now, by id. A running Tether's are never touched (the record names who made each).
+    Task.detached { await TemporarySimulatorRecord.standard.deleteLeftovers(using: registry) }
     let control = LiveDeviceControlService(registry: registry, backend: physical, consent: consent)
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     // One recorder for the mirror's record button and the agent's start_recording, so either
@@ -46,6 +49,9 @@ func makeLiveEnvironment() -> AppEnvironment {
         if let network { _ = await network.stopAllCaptures() }
         // Frees the apps for the Lookin app or another client.
         await lookin.disconnectAll()
+        // Simulators an agent made as temporary go with the app, by id. Quitting waits only a few
+        // seconds for this; what it misses stays on the record and goes at the next launch.
+        await TemporarySimulatorRecord.standard.deleteOwn(using: registry)
         // Settings ▸ General ▸ Shut Down Simulators When Tether Quits.
         if Preferences.stopsSimulatorsOnQuit() {
             let running = await registry.refresh().filter { $0.kind == .simulator && $0.isBooted }

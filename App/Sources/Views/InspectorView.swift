@@ -385,6 +385,16 @@ struct ActionsCard: View {
     }
 }
 
+extension DeviceDescriptor {
+    /// The sidebar row's second line: the model of a real device, else the kind. A simulator an
+    /// agent made as temporary says so, since Tether deletes it when the agent is done.
+    var sidebarSubtitle: String {
+        if kind == .physical { return modelName }
+        if isTemporary && kind == .simulator { return "Temporary Simulator" }
+        return DeviceGroup(kind: kind).singularTitle
+    }
+}
+
 extension DeviceGroup {
     var singularTitle: String {
         switch self {

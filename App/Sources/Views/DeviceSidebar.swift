@@ -423,7 +423,7 @@ struct DeviceRow: View {
                         HandoffBadge(item: handoff)
                     }
                 }
-                Text(device.kind == .physical ? device.modelName : DeviceGroup(kind: device.kind).singularTitle)
+                Text(device.sidebarSubtitle)
                     .font(.caption)
                     .foregroundStyle(.theme.secondaryText)
                     .lineLimit(1)

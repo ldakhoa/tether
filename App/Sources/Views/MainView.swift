@@ -141,7 +141,7 @@ extension DeviceDescriptor {
     /// How the device is reached: "Simulator", "USB", "Wi-Fi"…
     var connectionName: String {
         switch kind {
-        case .simulator: "Simulator"
+        case .simulator: isTemporary ? "Temporary Simulator" : "Simulator"
         case .emulator: "Emulator"
         case .physical:
             switch connection {
