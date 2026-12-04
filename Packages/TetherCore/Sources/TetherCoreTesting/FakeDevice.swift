@@ -15,6 +15,20 @@ public final class FakeBackend: DeviceBackend {
         var devices: [DeviceDescriptor]
         var sessions: [DeviceID: FakeSession] = [:]
         var createdCount = 0
+        var unpairings: [Unpairing] = []
+        var unpairFailure: DeviceError?
+    }
+
+    /// One call to `unpairDevice`, with whether the device's session had been closed by then.
+    public struct Unpairing: Hashable, Sendable {
+        public var id: DeviceID
+        /// Nil when the device had no session.
+        public var sessionWasClosed: Bool?
+
+        public init(id: DeviceID, sessionWasClosed: Bool? = nil) {
+            self.id = id
+            self.sessionWasClosed = sessionWasClosed
+        }
     }
 
     private let state: Mutex<State>
@@ -131,6 +145,33 @@ public final class FakeBackend: DeviceBackend {
             return state.devices
         }
         changes.send(devices)
+    }
+
+    public func unpairDevice(_ id: DeviceID) async throws {
+        let failure = state.withLock { state -> DeviceError? in
+            state.unpairings.append(Unpairing(id: id, sessionWasClosed: state.sessions[id]?.isInvalidated))
+            return state.unpairFailure
+        }
+        if let failure { throw failure }
+        guard let device = state.withLock({ $0.devices.first { $0.id == id } }) else {
+            throw DeviceError.deviceNotFound(id.rawValue)
+        }
+        guard device.canBeUnpaired else {
+            throw DeviceError.operationFailed("\(device.name) is not a paired iPhone or iPad.")
+        }
+        try update(id) { device in
+            device.state = .unavailable
+            device.unavailabilityReason = DeviceDescriptor.notPairedReason
+        }
+        state.withLock { _ = $0.sessions.removeValue(forKey: id) }
+    }
+
+    /// Every `unpairDevice` call, in order.
+    public var unpairings: [Unpairing] { state.withLock { $0.unpairings } }
+
+    /// Every later `unpairDevice` call fails with `error` (nil: succeeds again).
+    public func failUnpairing(with error: DeviceError?) {
+        state.withLock { $0.unpairFailure = error }
     }
 
     public func openSession(for id: DeviceID) async throws -> any DeviceSession {

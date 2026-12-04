@@ -92,6 +92,34 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     }
 
     public var isBooted: Bool { state == .booted }
+
+    /// Why a real device is listed while this Mac does not trust it. The Rust model words it the
+    /// same (`DeviceDescriptor::NOT_PAIRED_REASON`), and both sides test that they agree.
+    public static let notPairedReason = "Not paired with this Mac: connect it with a cable, unlock it and tap Trust."
+
+    /// A real device this Mac does not trust: it needs a cable and Trust on the device.
+    public var isNotPaired: Bool {
+        kind == .physical && unavailabilityReason == Self.notPairedReason
+    }
+
+    /// Why Unpair… and `unpair_device` do not apply to this device, in one sentence; nil for a
+    /// real iPhone or iPad this Mac trusts. The Rust core words these the same.
+    public var unpairRefusal: String? {
+        if kind != .physical {
+            return "\(name) is a simulator or emulator, which is not paired with this Mac; only a real iPhone or iPad can be unpaired."
+        }
+        if platform != .iOS && platform != .iPadOS {
+            return "\(name) is not an iPhone or iPad, and only those can be unpaired from Tether."
+        }
+        if isNotPaired {
+            return "\(name) is not paired with this Mac, so there is nothing to unpair; to pair it, connect it with a cable, unlock it and tap Trust."
+        }
+        return nil
+    }
+
+    /// A real iPhone or iPad this Mac trusts, which Unpair… and `unpair_device` can make it stop
+    /// trusting. Simulators, emulators, watches, TVs and devices that are not paired are not.
+    public var canBeUnpaired: Bool { unpairRefusal == nil }
 }
 
 public struct AppInfo: Identifiable, Hashable, Sendable, Codable {

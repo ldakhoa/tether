@@ -82,7 +82,7 @@ public enum PhysicalMapping {
         let connection = device.properties?.connection
         let pairing = connection?.pairingState ?? device.connectionProperties?.pairingState
         if let pairing, pairing != "paired" {
-            return "Not paired with this Mac: connect it with a cable, unlock it and tap Trust."
+            return DeviceDescriptor.notPairedReason
         }
         let state = connection?.state
         let transport = connection?.transportType ?? device.connectionProperties?.transportType

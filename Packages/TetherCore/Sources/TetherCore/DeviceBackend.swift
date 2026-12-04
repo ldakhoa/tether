@@ -41,6 +41,12 @@ public protocol DeviceBackend: AnyObject, Sendable {
     func renameDevice(_ id: DeviceID, to name: String) async throws
     /// Deletes the device and its data, shutting it down first when it is running.
     func deleteDevice(_ id: DeviceID) async throws
+
+    // MARK: Pairing
+
+    /// Makes this Mac stop trusting a real device: it lists as not paired afterwards, and using it
+    /// again needs a cable and Trust on the device. Throws for a device that is not paired.
+    func unpairDevice(_ id: DeviceID) async throws
 }
 
 extension DeviceBackend {
@@ -74,5 +80,9 @@ extension DeviceBackend {
 
     public func deleteDevice(_ id: DeviceID) async throws {
         throw DeviceError.unsupported("deleting devices")
+    }
+
+    public func unpairDevice(_ id: DeviceID) async throws {
+        throw DeviceError.unsupported("unpairing")
     }
 }

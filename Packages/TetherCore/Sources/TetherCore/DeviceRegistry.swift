@@ -169,6 +169,15 @@ public actor DeviceRegistry {
         await refresh()
     }
 
+    /// Closes the device's session, then asks its backend to unpair it, so nothing is using the
+    /// device when it stops trusting this Mac.
+    public func unpairDevice(_ id: DeviceID) async throws {
+        let backend = try await backend(owning: id)
+        await closeSession(for: id)
+        try await backend.unpairDevice(id)
+        await refresh()
+    }
+
     /// The shared session for a booted device, opened on first use.
     public func session(for id: DeviceID) async throws -> any DeviceSession {
         if let existing = sessions[id] {

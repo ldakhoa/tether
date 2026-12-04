@@ -93,14 +93,24 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         var monitor: USBDeviceMonitor?
         var subscribers = 0
         var refreshRequested = false
+        /// Devices just unpaired, so a list that still shows them as paired for a moment (or no
+        /// longer shows them) does not bring the Unpair… item back.
+        var recentlyUnpaired: [DeviceID: (record: PhysicalMapping.DeviceRecord, at: ContinuousClock.Instant)] = [:]
     }
 
     private let state = Mutex(State())
     private static let lockStateLifetime = Duration.seconds(30)
+    private static let unpairedOverrideLifetime = Duration.seconds(60)
 
     public init(options: PhysicalBackendOptions = PhysicalBackendOptions()) {
         self.options = options
         self.deviceCtl = DeviceCtl(environment: options.environment)
+    }
+
+    /// For tests: the same backend with devicectl replaced.
+    init(options: PhysicalBackendOptions = PhysicalBackendOptions(), deviceCtl: DeviceCtl) {
+        self.options = options
+        self.deviceCtl = deviceCtl
     }
 
     deinit {
@@ -146,11 +156,38 @@ public final class PhysicalDeviceBackend: DeviceBackend {
             }
             records.append(record)
         }
+        records = applyingRecentUnpairings(to: records)
         let sorted = records.sorted { $0.descriptor.name.localizedStandardCompare($1.descriptor.name) == .orderedAscending }
         state.withLock { state in
             state.records = Dictionary(sorted.map { ($0.descriptor.id, $0) }, uniquingKeysWith: { $1 })
         }
         return sorted
+    }
+
+    /// Lists a device unpaired within the last minute as not paired, whatever devicectl still says,
+    /// and keeps it listed if devicectl has stopped listing it.
+    private func applyingRecentUnpairings(to records: [PhysicalMapping.DeviceRecord]) -> [PhysicalMapping.DeviceRecord] {
+        state.withLock { state in
+            let now = ContinuousClock.now
+            state.recentlyUnpaired = state.recentlyUnpaired.filter { now - $0.value.at < Self.unpairedOverrideLifetime }
+            guard !state.recentlyUnpaired.isEmpty else { return records }
+            var result = records.map { record -> PhysicalMapping.DeviceRecord in
+                guard state.recentlyUnpaired[record.descriptor.id] != nil else { return record }
+                return Self.markedNotPaired(record)
+            }
+            for (id, entry) in state.recentlyUnpaired where !result.contains(where: { $0.descriptor.id == id }) {
+                result.append(entry.record)
+            }
+            return result
+        }
+    }
+
+    static func markedNotPaired(_ record: PhysicalMapping.DeviceRecord) -> PhysicalMapping.DeviceRecord {
+        var record = record
+        record.descriptor.state = .unavailable
+        record.descriptor.unavailabilityReason = DeviceDescriptor.notPairedReason
+        record.descriptor.connection = nil
+        return record
     }
 
     /// The device's lock state, cached for a while; nil when it cannot be read (simulators,
@@ -322,6 +359,28 @@ public final class PhysicalDeviceBackend: DeviceBackend {
             if text.contains("not installed") || text.contains("no app") || text.contains("could not be found") { return }
             throw error
         }
+    }
+
+    /// Makes this Mac stop trusting a real iPhone or iPad (`devicectl manage unpair`). The device's
+    /// session must be closed first (the registry does that). Afterwards the device is listed as
+    /// not paired, and it needs a cable and Trust to be used again.
+    public func unpairDevice(_ id: DeviceID) async throws {
+        let record = try await record(for: id)
+        if let refusal = record.descriptor.unpairRefusal { throw DeviceError.operationFailed(refusal) }
+        let name = record.descriptor.name
+        try await deviceCtl.check(
+            ["manage", "unpair", "--device", id.rawValue],
+            operation: "unpair \(name)", deviceName: name, timeout: .seconds(60)
+        )
+        let unpaired = Self.markedNotPaired(record)
+        let devices = state.withLock { state -> [DeviceDescriptor] in
+            state.recentlyUnpaired[id] = (unpaired, .now)
+            state.records[id] = unpaired
+            state.lockStates[id] = nil
+            return state.records.values.map(\.descriptor)
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
+        broadcaster.send(devices)
     }
 
     /// Whether the device is locked right now; nil when that cannot be read.

@@ -6,6 +6,15 @@ import TetherCore
 struct DeviceCtl: Sendable {
     /// Extra environment, e.g. `DEVELOPER_DIR`.
     var environment: [String: String] = [:]
+    /// Starts a process and waits for it. Tests replace it to see the arguments `xcrun` is given
+    /// without running anything.
+    var runner: Runner = DeviceCtl.runProcess
+
+    typealias Runner = @Sendable (_ executable: URL, _ arguments: [String], _ environment: [String: String], _ timeout: Duration) async throws -> ProcessOutput
+
+    static let runProcess: Runner = { executable, arguments, environment, timeout in
+        try await Subprocess.run(executable, arguments: arguments, environment: environment, timeout: timeout)
+    }
 
     /// Runs `devicectl <arguments>` and decodes the `result` object.
     ///
@@ -46,12 +55,7 @@ struct DeviceCtl: Sendable {
 
         let seconds = max(1, Int(timeout.components.seconds))
         let fullArguments = ["devicectl"] + arguments + ["--json-output", jsonURL.path, "--quiet", "--timeout", String(seconds)]
-        let output = try await Subprocess.run(
-            Subprocess.xcrun,
-            arguments: fullArguments,
-            environment: environment,
-            timeout: timeout + .seconds(15)
-        )
+        let output = try await runner(Subprocess.xcrun, fullArguments, environment, timeout + .seconds(15))
 
         guard let data = try? Data(contentsOf: jsonURL), !data.isEmpty else {
             throw Self.failureWithoutJSON(output, operation: operation)
