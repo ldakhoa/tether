@@ -64,17 +64,9 @@ private struct ReportsContent: View {
         .task { await model.refresh() }
     }
 
+    /// Not a segmented `Picker`: its four equal segments would ask for more than the column.
     private var sectionPicker: some View {
-        picker
-            .pickerStyle(.segmented)
-            .labelsHidden()
-        .controlSize(.small)
-    }
-
-    private var picker: some View {
-        Picker("Section", selection: $model.section) {
-            ForEach(ReportsModel.Section.allCases) { Text($0.title).tag($0) }
-        }
+        SegmentedPicker("Section", values: ReportsModel.Section.allCases, selection: $model.section, title: \.title)
     }
 }
 
