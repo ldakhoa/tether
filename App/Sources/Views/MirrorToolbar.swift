@@ -376,38 +376,47 @@ struct MCPPill: View {
 struct DeviceActionItems: View {
     let mirror: MirrorModel?
     let window: WindowState?
+    /// The device's platform, for the names of its buttons; the mirror's when nil.
+    var platform: DevicePlatform?
     var showsShortcuts = false
 
     var body: some View {
+        let platform = platform ?? mirror?.device.platform
         Section("System") {
             action("Control Center", .controlCenter)
             action("Notification Center", .notificationCenter)
             action("Spotlight Search", .spotlight)
         }
         Section("Buttons") {
-            button("Volume Up", .volumeUp, shortcut: .upArrow, modifiers: .command)
-            button("Volume Down", .volumeDown, shortcut: .downArrow, modifiers: .command)
+            button("Volume Up", .volumeUp, shortcut: .volumeUp)
+            button("Volume Down", .volumeDown, shortcut: .volumeDown)
             action("Mute", .toggleMute)
-            button("Siri", .siri, shortcut: "h", modifiers: [.command, .option, .shift])
-            button("Lock", .lock, shortcut: "l", modifiers: .command)
+            // Android's names for the same buttons, with the same shortcuts.
+            if MenuShortcut.assistant.isShown(for: platform) {
+                button("Assistant", .siri, shortcut: .assistant)
+                button("Power", .lock, shortcut: .power)
+            } else {
+                button("Siri", .siri, shortcut: .siri)
+                button("Lock", .lock, shortcut: .lock)
+            }
         }
         Divider()
-        action("Shake", .shake, shortcut: "z", modifiers: [.command, .control])
+        action("Shake", .shake, shortcut: .shake)
         Button("Type Text…") { window?.isTypingText = true }
             .disabled(mirror?.canType != true || window == nil)
     }
 
     @ViewBuilder
-    private func button(_ title: String, _ button: HardwareButton, shortcut: KeyEquivalent, modifiers: EventModifiers) -> some View {
+    private func button(_ title: String, _ button: HardwareButton, shortcut: MenuShortcut) -> some View {
         Button(title) { mirror?.press(button) }
             .disabled(mirror?.canPressButtons != true)
-            .keyboardShortcut(showsShortcuts ? KeyboardShortcut(shortcut, modifiers: modifiers) : nil)
+            .menuShortcut(showsShortcuts ? shortcut : nil)
     }
 
     @ViewBuilder
-    private func action(_ title: String, _ action: SystemAction, shortcut: KeyEquivalent? = nil, modifiers: EventModifiers = []) -> some View {
+    private func action(_ title: String, _ action: SystemAction, shortcut: MenuShortcut? = nil) -> some View {
         Button(title) { mirror?.perform(action) }
             .disabled(mirror?.canPerform(action) != true)
-            .keyboardShortcut(showsShortcuts ? shortcut.map { KeyboardShortcut($0, modifiers: modifiers) } : nil)
+            .menuShortcut(showsShortcuts ? shortcut : nil)
     }
 }

@@ -307,21 +307,21 @@ struct DesignToolsMenu: View {
     var body: some View {
         Menu("Design Tools") {
             Toggle("Show Grid", isOn: $showsGrid)
-                .keyboardShortcut("g", modifiers: [.command, .control])
+                .menuShortcut(.showGrid)
             Toggle("Show Rulers", isOn: $showsRulers)
-                .keyboardShortcut("r", modifiers: [.command, .control])
+                .menuShortcut(.showRulers)
             Toggle("Measure", isOn: measuring)
-                .keyboardShortcut("m", modifiers: [.command, .control])
+                .menuShortcut(.measure)
                 .disabled(window == nil)
             Toggle("Magnifier", isOn: magnifying)
-                .keyboardShortcut("l", modifiers: [.command, .control])
+                .menuShortcut(.magnifier)
                 .disabled(window == nil)
             Divider()
             Button("Compare with Design…") { window?.designTools.chooseComparison() }
-                .keyboardShortcut("o", modifiers: [.command, .control])
+                .menuShortcut(.compareWithDesign)
                 .disabled(window == nil)
             Toggle("Show Design", isOn: designVisible)
-                .keyboardShortcut("h", modifiers: [.command, .control])
+                .menuShortcut(.showDesign)
                 .disabled(window?.designTools.comparison == nil)
             Button("Remove Design") { window?.designTools.removeComparison() }
                 .disabled(window?.designTools.comparison == nil)

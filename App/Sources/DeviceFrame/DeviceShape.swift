@@ -20,6 +20,16 @@ enum FrameControl: Hashable, Sendable {
         case .action(let action): action.rawValue
         }
     }
+
+    /// Holding a button for at least this long holds it on the device; a shorter click presses it.
+    static let holdThreshold = Duration.milliseconds(500)
+}
+
+/// What a click on the drawn device sends: a press, or a hold for as long as the mouse button
+/// was down.
+enum FrameClick: Equatable, Sendable {
+    case press(FrameControl)
+    case hold(HardwareButton, Duration)
 }
 
 /// The outline of a device drawn around its screen, in device points of the portrait (native)
@@ -35,6 +45,10 @@ struct DeviceShape: Equatable, Sendable {
         case generic
         /// No body at all: the "Show Device Frame" setting is off.
         case screenOnly
+        /// Apple Watch: the Digital Crown and the side button on the right.
+        case watch
+        /// Apple Watch Ultra: the crown and side button, and the Action button on the left.
+        case watchWithActionButton
     }
 
     enum Edge: Equatable, Sendable {
@@ -50,6 +64,10 @@ struct DeviceShape: Equatable, Sendable {
         var center: CGFloat
         var length: CGFloat
         var control: FrameControl
+        /// How far the button stands out from the body; the Digital Crown stands out further.
+        var depth: CGFloat = DeviceShape.buttonDepth
+        /// Holding the mouse button on it holds the device's button (a watch's buttons).
+        var holds = false
     }
 
     enum Cutout: Equatable, Sendable {
@@ -92,7 +110,18 @@ struct DeviceShape: Equatable, Sendable {
     var hasHomeButton: Bool { homeButtonDiameter != nil }
 
     /// Room around the body for the buttons, so the drawing never sticks out of its canvas.
-    var margin: CGFloat { hasFrame ? Self.buttonDepth + 1 : 0 }
+    var margin: CGFloat { hasFrame ? (buttons.map(\.depth).max() ?? Self.buttonDepth) + 1 : 0 }
+
+    /// What a click of `heldFor` on `control` sends. A button that `holds` and was held for at
+    /// least `FrameControl.holdThreshold` is held on the device for as long.
+    func click(on control: FrameControl, heldFor duration: Duration) -> FrameClick {
+        if case .button(let button) = control, duration >= FrameControl.holdThreshold,
+           buttons.contains(where: { $0.control == control && $0.holds })
+        {
+            return .hold(button, duration)
+        }
+        return .press(control)
+    }
 
     static func screenOnly(cornerRadius: CGFloat) -> DeviceShape {
         DeviceShape(
@@ -157,6 +186,11 @@ enum DeviceShapeCatalog {
             ])
         },
         Rule(family: .tablet) { device, _ in device.platform == .iPadOS },
+        // Watches. Only the Ultra has the Action button.
+        Rule(family: .watchWithActionButton) { device, _ in
+            device.platform == .watchOS && nameContains(device, ["Ultra"])
+        },
+        Rule(family: .watch) { device, _ in device.platform == .watchOS },
     ]
 
     private static func identifierMajor(_ device: DeviceDescriptor, prefix: String) -> Int? {
@@ -230,9 +264,34 @@ extension DeviceShape {
                 family: family, insets: .uniform(inset), screenCornerRadius: radius, bodyCornerRadius: radius + inset,
                 bandWidth: max(2, inset * 0.2), cutout: .none, homeButtonDiameter: nil, buttons: []
             )
+        case .watch, .watchWithActionButton:
+            // Measured from a 46 mm Series watch (208 pt wide); the Ultra's bezel is a little
+            // wider and its screen's corners tighter.
+            let ultra = family == .watchWithActionButton
+            let u = width / 208
+            let insets = Insets.uniform((ultra ? 20 : 16) * u)
+            return DeviceShape(
+                family: family, insets: insets, screenCornerRadius: (ultra ? 30 : 40) * u,
+                bodyCornerRadius: (ultra ? 46 : 54) * u, bandWidth: 4 * u, cutout: .none, homeButtonDiameter: nil,
+                buttons: watchButtons(screenHeight: screenSize.height, insets: insets, unit: u, actionButton: ultra)
+            )
         case .screenOnly:
             return .screenOnly(cornerRadius: width * 0.06)
         }
+    }
+
+    /// The Digital Crown above the side button on the right edge, and on an Ultra the Action
+    /// button on the left. Pressing the crown is Home. Each can be held.
+    private static func watchButtons(screenHeight: CGFloat, insets: Insets, unit u: CGFloat, actionButton: Bool) -> [SideButton] {
+        let body = screenHeight + insets.top + insets.bottom
+        var buttons = [
+            SideButton(edge: .right, center: body * 0.30, length: body * 0.17, control: .button(.home), depth: 10 * u, holds: true),
+            SideButton(edge: .right, center: body * 0.62, length: body * 0.24, control: .button(.side), holds: true),
+        ]
+        if actionButton {
+            buttons.append(SideButton(edge: .left, center: body * 0.33, length: body * 0.17, control: .button(.action), holds: true))
+        }
+        return buttons
     }
 
     /// Ring/silent (or Action) and volume on the left, the side button on the right.

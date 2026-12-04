@@ -179,6 +179,8 @@ final class MirrorModel {
                 case .key(let key, let phase): try await session.sendKey(key, phase: phase)
                 case .text(let text): try await session.typeText(text)
                 case .button(let button): try await session.pressButton(button)
+                case .buttonHold(let button, let duration): try await session.holdButton(button, duration: duration)
+                case .back: try await session.systemBack()
                 case .action(let action): try await session.perform(action)
                 case .crown(let amount, let duration): try await session.rotateCrown(by: amount, duration: duration)
                 }
@@ -230,7 +232,8 @@ final class MirrorModel {
         switch event {
         case .touch, .touches, .key, .crown: return
         case .text: what = "Could not type the text"
-        case .button(let button): what = "Could not press \(FrameControl.button(button).title)"
+        case .button(let button), .buttonHold(let button, _): what = "Could not press \(FrameControl.button(button).title)"
+        case .back: what = "Could not go back"
         case .action(let action): what = "Could not open \(action.title)"
         }
         show(Notice(title: what, message: error.localizedDescription, isError: true))
@@ -301,6 +304,22 @@ final class MirrorModel {
         }
     }
 
+    /// A click on the drawn device: a press, or a button held as long as the click.
+    func click(_ click: FrameClick) {
+        switch click {
+        case .press(let control): trigger(control)
+        case .hold(let button, let duration):
+            guard canPressButtons else { return }
+            input?.send(.buttonHold(button, duration))
+        }
+    }
+
+    /// Android's Back (Device ▸ Back).
+    func back() {
+        guard canGoBack else { return }
+        input?.send(.back)
+    }
+
     func rotateLeft() { rotate(to: orientation.rotatedLeft) }
     func rotateRight() { rotate(to: orientation.rotatedRight) }
 
@@ -323,6 +342,8 @@ final class MirrorModel {
     }
 
     var canPressButtons: Bool { session != nil && capabilities.contains(.hardwareButtons) }
+    /// Android has a system Back; iPhone and iPad go back inside the app.
+    var canGoBack: Bool { canPressButtons && device.platform == .android }
     var canRotate: Bool { session != nil && capabilities.contains(.rotation) }
     var canType: Bool { session != nil && capabilities.contains(.keyboard) }
     var canMultiTouch: Bool { capabilities.contains(.multiTouch) }

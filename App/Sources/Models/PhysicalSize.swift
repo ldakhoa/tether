@@ -7,13 +7,14 @@ import TetherCore
 /// the Mac screen the window is on.
 enum PhysicalSize {
     /// Device points per inch of screen, by body: 460 ppi at 3× for current iPhones, 326 ppi at
-    /// 2× for Home-button iPhones, 264 ppi at 2× for iPads. Close enough for the odd model
+    /// 2× for Home-button iPhones and watches, 264 ppi at 2× for iPads. Close enough for the odd model
     /// (an iPad mini is 326 ppi), and only a zoom level.
     static func devicePointsPerInch(_ family: DeviceShape.Family) -> CGFloat {
         switch family {
         case .phoneWithIsland, .phoneWithNotch: 460.0 / 3
         case .phoneWithHomeButton: 326.0 / 2
         case .tablet, .tabletWithHomeButton: 264.0 / 2
+        case .watch, .watchWithActionButton: 326.0 / 2
         case .generic, .screenOnly: 160
         }
     }

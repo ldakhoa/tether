@@ -30,7 +30,8 @@ final class MirrorNSView: NSView {
     }
 
     var onInput: ((InputEvent) -> Void)?
-    var onControl: ((FrameControl) -> Void)?
+    /// A click on a button of the drawn device: a press, or a hold as long as the click.
+    var onControl: ((FrameClick) -> Void)?
     var onPaste: ((String) -> Void)?
     var onCopy: (() -> Void)?
     var onScaleChange: ((CGFloat) -> Void)?
@@ -81,7 +82,8 @@ final class MirrorNSView: NSView {
         case touch
         /// The right button is down: a long press.
         case longPress(since: ContinuousClock.Instant)
-        case control(FrameControl)
+        /// The left button is down on a button of the drawn device.
+        case control(FrameControl, since: ContinuousClock.Instant)
     }
 
     private var pointer = Pointer.none
@@ -432,7 +434,7 @@ final class MirrorNSView: NSView {
         guard let geometry else { return }
         let location = location(of: event)
         if let control = geometry.control(at: location) {
-            pointer = .control(control)
+            pointer = .control(control, since: .now)
             frameLayers.setPressed(control)
         } else if let point = geometry.displayPoint(for: location) ?? geometry.homeGestureStart(at: location) {
             pointer = .touch
@@ -455,7 +457,7 @@ final class MirrorNSView: NSView {
         switch pointer {
         case .touch:
             if let point = geometry.clampedDisplayPoint(for: location) { sendTouch(.moved, at: point) }
-        case .control(let control):
+        case .control(let control, _):
             // Like a button: dragging off it lets go, dragging back presses it again.
             frameLayers.setPressed(geometry.control(at: location) == control ? control : nil)
         case .none, .longPress:
@@ -476,9 +478,11 @@ final class MirrorNSView: NSView {
         case .touch:
             let point = geometry?.clampedDisplayPoint(for: location) ?? lastTouchPoint
             sendTouch(.ended, at: point)
-        case .control(let control):
+        case .control(let control, let since):
             frameLayers.setPressed(nil)
-            if geometry?.control(at: location) == control { onControl?(control) }
+            if let geometry, geometry.control(at: location) == control {
+                onControl?(geometry.shape.click(on: control, heldFor: .now - since))
+            }
         case .none, .longPress:
             break
         }

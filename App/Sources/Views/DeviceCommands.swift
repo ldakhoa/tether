@@ -38,20 +38,33 @@ struct DeviceCommands: Commands {
     var body: some Commands {
         CommandMenu("Device") {
             let mirror = mirror
+            let platform = device?.platform
             Button("Home") { mirror?.press(.home) }
-                .keyboardShortcut("h", modifiers: [.command, .shift])
+                .menuShortcut(.home)
                 .disabled(mirror?.canPressButtons != true)
-            Button("App Switcher") { mirror?.press(.appSwitcher) }
-                .keyboardShortcut("h", modifiers: [.command, .shift, .control])
-                .disabled(mirror?.canPressButtons != true)
+            if MenuShortcut.back.isShown(for: platform) {
+                Button("Back") { mirror?.back() }
+                    .menuShortcut(.back)
+                    .disabled(mirror?.canGoBack != true)
+            }
+            if MenuShortcut.recents.isShown(for: platform) {
+                // Android's Overview button: the app switcher.
+                Button("Recents") { mirror?.press(.appSwitcher) }
+                    .menuShortcut(.recents)
+                    .disabled(mirror?.canPressButtons != true)
+            } else {
+                Button("App Switcher") { mirror?.press(.appSwitcher) }
+                    .menuShortcut(.appSwitcher)
+                    .disabled(mirror?.canPressButtons != true)
+            }
             Divider()
-            DeviceActionItems(mirror: mirror, window: mirror == nil ? nil : target?.window, showsShortcuts: true)
+            DeviceActionItems(mirror: mirror, window: mirror == nil ? nil : target?.window, platform: platform, showsShortcuts: true)
             Divider()
             Button("Rotate Left") { mirror?.rotateLeft() }
-                .keyboardShortcut(.leftArrow, modifiers: .command)
+                .menuShortcut(.rotateLeft)
                 .disabled(mirror?.canRotate != true)
             Button("Rotate Right") { mirror?.rotateRight() }
-                .keyboardShortcut(.rightArrow, modifiers: .command)
+                .menuShortcut(.rotateRight)
                 .disabled(mirror?.canRotate != true)
             DesignToolsMenu(window: target?.window)
             if let settings = target?.window.deviceSettings, settings.deviceID == device?.id {
@@ -60,25 +73,25 @@ struct DeviceCommands: Commands {
             }
             Divider()
             Button("Screenshot") { mirror?.saveScreenshot() }
-                .keyboardShortcut("s", modifiers: .command)
+                .menuShortcut(.screenshot)
                 .disabled(mirror?.canCaptureScreen != true)
             // The other choice from the Capture setting's default.
             Button(screenshotsIncludeFrame ? "Screenshot without Frame" : "Screenshot with Frame") {
                 mirror?.saveScreenshot(withFrame: !screenshotsIncludeFrame)
             }
-            .keyboardShortcut("s", modifiers: [.command, .option])
+            .menuShortcut(.screenshotOtherFrame)
             .disabled(mirror?.canCaptureScreen != true)
             Button(mirror?.recording == nil ? "Start Recording" : "Stop Recording") { mirror?.toggleRecording() }
-                .keyboardShortcut("r", modifiers: [.command, .option])
+                .menuShortcut(.recording)
                 .disabled(mirror == nil || (mirror?.canRecord != true && mirror?.recording == nil))
             Divider()
             Button("Reconnect") { mirror?.reconnect() }
-                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .menuShortcut(.reconnect)
                 .disabled(mirror == nil)
             Button("Open in New Window") {
                 if let device { model.openDeviceWindow(device.id, openWindow) }
             }
-            .keyboardShortcut("n", modifiers: [.command, .option])
+            .menuShortcut(.openInNewWindow)
             .disabled(device?.isBooted != true)
             if let device, model.devices.canManage(device) {
                 Button("Rename…") {
@@ -132,31 +145,31 @@ struct DeviceCommands: Commands {
 
         CommandGroup(after: .pasteboard) {
             Button("Copy Screen") { mirror?.copyScreen() }
-                .keyboardShortcut("c", modifiers: [.command, .control])
+                .menuShortcut(.copyScreen)
                 .disabled(mirror?.canCaptureScreen != true)
             Button(screenshotsIncludeFrame ? "Copy Screen without Frame" : "Copy Screen with Frame") {
                 mirror?.copyScreen(withFrame: !screenshotsIncludeFrame)
             }
-            .keyboardShortcut("c", modifiers: [.command, .control, .option])
+            .menuShortcut(.copyScreenOtherFrame)
             .disabled(mirror?.canCaptureScreen != true)
         }
 
         CommandGroup(after: .textEditing) {
             Button("Filter Devices") { model.requestFilterFocus() }
-                .keyboardShortcut("f", modifiers: .command)
+                .menuShortcut(.filterDevices)
         }
 
         CommandGroup(after: .toolbar) {
             let window = target?.window
             let canZoom = mirror?.display != nil && window != nil
             Button("Zoom In") { window?.zoomIn() }
-                .keyboardShortcut("=", modifiers: .command)
+                .menuShortcut(.zoomIn)
                 .disabled(!canZoom || window?.canZoomIn != true)
             Button("Zoom Out") { window?.zoomOut() }
-                .keyboardShortcut("-", modifiers: .command)
+                .menuShortcut(.zoomOut)
                 .disabled(!canZoom || window?.canZoomOut != true)
             Button("Actual Size") { window?.actualSize() }
-                .keyboardShortcut("0", modifiers: .command)
+                .menuShortcut(.actualSize)
                 .disabled(!canZoom)
             Button("Physical Size") {
                 if let device {
@@ -164,10 +177,10 @@ struct DeviceCommands: Commands {
                         for: device, displaySize: mirror?.displayInfo?.pointSize, screen: NSApp.keyWindow?.screen))
                 }
             }
-            .keyboardShortcut("1", modifiers: .command)
+            .menuShortcut(.physicalSize)
             .disabled(!canZoom)
             Button("Zoom to Fit") { window?.fitToWindow() }
-                .keyboardShortcut("9", modifiers: .command)
+                .menuShortcut(.zoomToFit)
                 .disabled(!canZoom)
             Divider()
             Toggle("Show Device Frame", isOn: $showsDeviceFrame)
@@ -186,7 +199,7 @@ struct DeviceCommands: Commands {
             Button(window?.showsInspector == true ? "Hide Inspector" : "Show Inspector") {
                 window?.showsInspector.toggle()
             }
-            .keyboardShortcut(InspectorShortcut.toggle)
+            .menuShortcut(.toggleInspector)
             .disabled(window == nil || window?.isCompact == true)
             Menu("Inspectors") {
                 ForEach(Array(InspectorTab.allCases.enumerated()), id: \.element) { index, tab in

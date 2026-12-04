@@ -209,7 +209,7 @@ struct MirrorGeometry: Equatable, Sendable {
 
     /// A side button's rectangle in canvas points, from the body's edge outwards.
     func buttonRect(_ button: DeviceShape.SideButton) -> CGRect {
-        let depth = DeviceShape.buttonDepth
+        let depth = button.depth
         // The button starts a little inside the body so there is no seam.
         let overlap: CGFloat = 1
         switch button.edge {

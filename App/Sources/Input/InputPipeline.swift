@@ -10,6 +10,10 @@ enum InputEvent: Equatable, Sendable {
     case key(HIDKey, KeyPhase)
     case text(String)
     case button(HardwareButton)
+    /// Presses a button, holds it for the duration, then lets go.
+    case buttonHold(HardwareButton, Duration)
+    /// Android's Back.
+    case back
     case action(SystemAction)
     /// Turns the Digital Crown by `amount` crown units over `duration` (see `CrownScroll`).
     case crown(Double, Duration)

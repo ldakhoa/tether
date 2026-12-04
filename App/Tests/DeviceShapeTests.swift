@@ -46,15 +46,21 @@ struct DeviceShapeTests {
         #expect(DeviceShapeCatalog.family(for: iPad, screenSize: size) == family)
     }
 
+    @Test func watchesGetAWatchAndOnlyAnUltraHasTheActionButton() {
+        let watch = device("Apple Watch Series 11 (46mm)", "Watch7,1", platform: .watchOS)
+        #expect(DeviceShapeCatalog.family(for: watch, screenSize: CGSize(width: 208, height: 248)) == .watch)
+        let ultra = device("Apple Watch Ultra 2 (49mm)", "Watch7,5", platform: .watchOS)
+        #expect(DeviceShapeCatalog.family(for: ultra, screenSize: CGSize(width: 205, height: 251)) == .watchWithActionButton)
+    }
+
     @Test func otherPlatformsFallBackToTheGenericShape() {
-        let watch = device("Apple Watch Series 11", "Watch7,1", platform: .watchOS)
-        #expect(DeviceShapeCatalog.family(for: watch, screenSize: CGSize(width: 208, height: 248)) == .generic)
         let android = device("Pixel 9", nil, platform: .android)
         #expect(DeviceShapeCatalog.family(for: android, screenSize: CGSize(width: 412, height: 915)) == .generic)
     }
 
     @Test(arguments: [
         DeviceShape.Family.phoneWithIsland, .phoneWithNotch, .phoneWithHomeButton, .tablet, .tabletWithHomeButton, .generic,
+        .watch, .watchWithActionButton,
     ])
     func everyFramedShapeIsConsistent(family: DeviceShape.Family) {
         let size = CGSize(width: 400, height: 860)
