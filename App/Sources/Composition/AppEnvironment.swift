@@ -85,6 +85,10 @@ final class AppEnvironment {
     /// `remove_device_from_list`); `AppModel` connects it to its models. Nil in the demo and
     /// under tests, whose server has no tools.
     let windowControl: AgentWindowRelay?
+    /// What the agent server's settings and diagnostics tools act through
+    /// (`get_tether_settings`, `set_tether_setting`, `export_diagnostics`); `AppModel` connects it
+    /// to its models. Nil in the demo and under tests, whose server has no tools.
+    let appControl: AgentAppRelay?
 
     init(
         registry: DeviceRegistry,
@@ -112,7 +116,8 @@ final class AppEnvironment {
         loginItems: (any LoginItemService)? = nil,
         buildCacheFolder: URL? = nil,
         simulatorPairs: (@Sendable () async -> [SimulatorPair])? = nil,
-        windowControl: AgentWindowRelay? = nil
+        windowControl: AgentWindowRelay? = nil,
+        appControl: AgentAppRelay? = nil
     ) {
         self.registry = registry
         self.agentServer = agentServer
@@ -143,6 +148,7 @@ final class AppEnvironment {
             ?? FileManager.default.temporaryDirectory.appending(path: "Tether Demo Builds", directoryHint: .isDirectory)
         self.simulatorPairs = simulatorPairs
         self.windowControl = windowControl
+        self.appControl = appControl
     }
 
     /// Whether saving a screenshot copies it too, from the setting and `allowsAutomaticClipboard`.

@@ -26,6 +26,7 @@ struct TetherApp: App {
         let themes = AppThemes.makeStore(options: options)
         CompactWindowController.shared.configure(model: model, themes: themes)
         AppDelegate.themes = themes
+        model.environment.appControl?.themes = themes
         AppDelegate.model = model
         // Never in a debug build, the test host, the demo or an agent's hidden launch.
         let updates = UpdatesModel.make(options: options, startsHidden: startsHidden)

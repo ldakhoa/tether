@@ -156,6 +156,7 @@ final class AppModel {
         connectHandoffs()
         connectDeviceControl()
         environment.windowControl?.model = self
+        environment.appControl?.model = self
     }
 
     isolated deinit {

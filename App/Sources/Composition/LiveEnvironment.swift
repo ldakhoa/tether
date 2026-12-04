@@ -58,6 +58,9 @@ func makeLiveEnvironment() -> AppEnvironment {
     }
     // select_device, the mirroring tools and remove_device_from_list act on the app's models.
     let window = AgentWindowRelay()
+    // get_tether_settings, set_tether_setting and export_diagnostics act on the app's settings and
+    // diagnostics; they work headless too.
+    let appControl = AgentAppRelay()
     // Settings ▸ Automation: unlocks a locked device before an agent's input reaches it, and
     // answers its passcode prompt, with the passcode saved in the Keychain, when the person allows
     // it; else the person is asked, as before.
@@ -84,6 +87,7 @@ func makeLiveEnvironment() -> AppEnvironment {
             // on booted simulators.
             webInspector: WebInspectorClient(),
             window: window,
+            app: appControl,
             // `tether headless`: no window tools, and the instructions say nobody sees a mirror.
             headless: LaunchOptions.current.headless != nil,
             screenGate: automation
@@ -119,7 +123,8 @@ func makeLiveEnvironment() -> AppEnvironment {
         loginItems: SystemLoginItemService(),
         buildCacheFolder: builds,
         simulatorPairs: SimulatorPairs.live,
-        windowControl: window
+        windowControl: window,
+        appControl: appControl
     )
 }
 
