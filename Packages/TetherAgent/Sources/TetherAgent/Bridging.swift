@@ -153,6 +153,18 @@ extension HardwareButton {
     }
 }
 
+extension DevicePosture {
+    init(_ posture: FfiDevicePosture) {
+        self =
+            switch posture {
+            case .closed: .closed
+            case .halfOpen: .halfOpen
+            case .open: .open
+            case .unknown: .unknown
+            }
+    }
+}
+
 extension FfiDevicePosture {
     init(_ posture: DevicePosture) {
         self =
@@ -178,8 +190,20 @@ extension FfiPostureState {
                     name: display.name,
                     info: FfiDisplayInfo(pixelWidth: display.info.pixelSize.width, pixelHeight: display.info.pixelSize.height, scale: display.info.scale)
                 )
-            }
+            },
+            hingeAngle: state.hingeAngle,
+            angleSettable: state.angleSettable
         )
+    }
+}
+
+extension FoldRequest {
+    init(_ request: FfiFoldRequest) {
+        self =
+            switch request {
+            case .posture(let posture): .posture(DevicePosture(posture))
+            case .hingeAngle(let degrees): .hingeAngle(degrees)
+            }
     }
 }
 

@@ -156,6 +156,11 @@ final class MirrorNSView: NSView {
 
     func show(_ display: (any DeviceDisplay)?) {
         if let display, let current = self.display, display === current { return }
+        // A foldable swaps one live display for the other when it folds: fade between the two
+        // devices instead of jumping.
+        if display != nil, self.display != nil {
+            frameLayers.container.add(Self.displayChangeTransition(), forKey: "displayChange")
+        }
         frameTask?.cancel()
         frameTask = nil
         self.display = display
@@ -176,6 +181,17 @@ final class MirrorNSView: NSView {
     func stop() {
         releaseHeldInput()
         show(nil)
+    }
+
+    /// How long the fade between a foldable's displays takes.
+    static let displayChangeDuration: CFTimeInterval = 0.3
+
+    static func displayChangeTransition() -> CATransition {
+        let transition = CATransition()
+        transition.type = .fade
+        transition.duration = displayChangeDuration
+        transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        return transition
     }
 
     // `-[CALayer setContentsChanged]` exists but is not in the public headers.

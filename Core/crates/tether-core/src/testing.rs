@@ -283,6 +283,8 @@ pub enum FakeEvent {
     HeldButton(HardwareButton, Duration),
     /// The Digital Crown turned by an amount over a duration.
     Crown(f64, Duration),
+    /// A foldable asked to fold or unfold.
+    Fold(FoldRequest),
     SystemAction(SystemAction),
     Screenshot(ScreenshotRequest),
     Launch(String),
@@ -887,6 +889,32 @@ impl DeviceSession for FakeSession {
             .posture
             .clone()
             .ok_or_else(|| DeviceError::Unsupported("folding".into()))
+    }
+
+    /// Takes the posture asked for, as the simulator does, when the state says it can be set.
+    async fn fold(&self, request: FoldRequest) -> DeviceResult<()> {
+        let mut state = self.state();
+        let Some(posture) = state.posture.as_mut() else {
+            return Err(DeviceError::Unsupported("folding".into()));
+        };
+        let angle = match request {
+            FoldRequest::Posture(target) if posture.settable.contains(&target) => {
+                target.preset_angle()
+            }
+            FoldRequest::HingeAngle(degrees) if posture.angle_settable => Some(degrees),
+            _ => {
+                let reason = posture
+                    .unsupported_reason
+                    .clone()
+                    .unwrap_or_else(|| "this posture cannot be set".into());
+                return Err(DeviceError::Unsupported(reason));
+            }
+        };
+        posture.hinge_angle = angle;
+        posture.posture = angle.map_or(DevicePosture::Unknown, DevicePosture::for_hinge_angle);
+        drop(state);
+        self.record(FakeEvent::Fold(request));
+        Ok(())
     }
 
     async fn perform(&self, action: SystemAction) -> DeviceResult<()> {

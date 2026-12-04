@@ -325,6 +325,50 @@ impl DevicePosture {
             Self::Unknown => "unknown",
         }
     }
+
+    /// The posture an agent names, ignoring case; "half-open" and "partially_open" read as
+    /// `HalfOpen`. `Unknown` is never a request.
+    pub fn from_request(word: &str) -> Option<Self> {
+        match word.trim().to_lowercase().replace(['-', ' '], "_").as_str() {
+            "closed" | "close" => Some(Self::Closed),
+            "half_open" | "partially_open" => Some(Self::HalfOpen),
+            "open" | "flat" => Some(Self::Open),
+            _ => None,
+        }
+    }
+
+    /// The hinge angle Xcode's presets use for this posture: closed 0°, partially open 130°,
+    /// open 180°.
+    pub fn preset_angle(self) -> Option<f64> {
+        match self {
+            Self::Closed => Some(0.0),
+            Self::HalfOpen => Some(130.0),
+            Self::Open => Some(HINGE_MAX_DEGREES),
+            Self::Unknown => None,
+        }
+    }
+
+    /// The posture a hinge angle reads as: closed up to 5°, open from 175°.
+    pub fn for_hinge_angle(degrees: f64) -> Self {
+        if degrees <= 5.0 {
+            Self::Closed
+        } else if degrees >= 175.0 {
+            Self::Open
+        } else {
+            Self::HalfOpen
+        }
+    }
+}
+
+/// The hinge opens from 0° (closed) to 180° (flat).
+pub const HINGE_MAX_DEGREES: f64 = 180.0;
+
+/// What an agent or the toolbar asks a foldable to do.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FoldRequest {
+    Posture(DevicePosture),
+    /// Degrees from 0 (closed) to `HINGE_MAX_DEGREES` (flat).
+    HingeAngle(f64),
 }
 
 /// The display a foldable shows now.
@@ -347,6 +391,10 @@ pub struct PostureState {
     pub unsupported_reason: Option<String>,
     /// The display shown now, when the backend knows it.
     pub display: Option<ActiveDisplay>,
+    /// The hinge angle in degrees (0 closed, 180 flat), when the backend knows it.
+    pub hinge_angle: Option<f64>,
+    /// Whether any angle from 0 to 180 can be set, not only the postures in `settable`.
+    pub angle_settable: bool,
 }
 
 // MARK: Input
@@ -844,6 +892,39 @@ mod tests {
         .map(|p| p.tool_name())
         .collect();
         assert_eq!(names, ["closed", "half_open", "open", "unknown"]);
+    }
+
+    #[test]
+    fn fold_requests_read_postures_and_angles() {
+        assert_eq!(
+            DevicePosture::from_request("Closed"),
+            Some(DevicePosture::Closed)
+        );
+        assert_eq!(
+            DevicePosture::from_request("half-open"),
+            Some(DevicePosture::HalfOpen)
+        );
+        assert_eq!(
+            DevicePosture::from_request("Partially Open"),
+            Some(DevicePosture::HalfOpen)
+        );
+        assert_eq!(
+            DevicePosture::from_request(" open "),
+            Some(DevicePosture::Open)
+        );
+        assert_eq!(DevicePosture::from_request("unknown"), None);
+        assert_eq!(DevicePosture::HalfOpen.preset_angle(), Some(130.0));
+        assert_eq!(DevicePosture::Unknown.preset_angle(), None);
+        for (angle, posture) in [
+            (0.0, DevicePosture::Closed),
+            (5.0, DevicePosture::Closed),
+            (45.0, DevicePosture::HalfOpen),
+            (130.0, DevicePosture::HalfOpen),
+            (175.0, DevicePosture::Open),
+            (180.0, DevicePosture::Open),
+        ] {
+            assert_eq!(DevicePosture::for_hinge_angle(angle), posture, "{angle}");
+        }
     }
 
     #[test]

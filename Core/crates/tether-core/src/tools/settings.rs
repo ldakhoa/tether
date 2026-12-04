@@ -16,7 +16,10 @@ use super::args::Args;
 use super::catalog::Tool;
 use super::{ToolFailure, ToolOutput};
 use crate::device::DeviceSession;
-use crate::model::{Capabilities, DeviceDescriptor, DeviceError, PostureState};
+use crate::model::{
+    Capabilities, DeviceDescriptor, DeviceError, DevicePosture, FoldRequest, HINGE_MAX_DEGREES,
+    PostureState,
+};
 use crate::settings::*;
 
 /// A route is at most this many points.
@@ -31,9 +34,14 @@ pub const DEFAULT_SPEED: f64 = 10.0;
 pub enum SettingsCall {
     Get,
     Set(DeviceSetting),
+    /// `posture` or `hinge_angle` on a foldable.
+    Fold(FoldRequest),
     SetLocation(GeoLocation),
     ClearLocation,
-    PlayRoute { route: Vec<GeoLocation>, speed: f64 },
+    PlayRoute {
+        route: Vec<GeoLocation>,
+        speed: f64,
+    },
 }
 
 // MARK: Catalog entries
@@ -79,7 +87,7 @@ pub fn description(tool: Tool) -> &'static str {
             "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass, volume and the simulated location) and say which of them this device can change; simulators and phones differ, so call it before set_device_setting. On a foldable (iPhone Duo) it also gives the posture and the display in use (Cover when closed, Inner when open), whose size coordinates are in."
         }
         Tool::SetDeviceSetting => {
-            "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text, with an accessibility option on or with its animations slowed to watch a transition. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back."
+            "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text, with an accessibility option on or with its animations slowed to watch a transition. On a foldable (iPhone Duo) posture and hinge_angle fold or unfold it, which switches between the cover and the inner display. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back."
         }
         Tool::SetLocation => {
             "Tell the device it is at a latitude and longitude, so apps that use location see that place; it stays until clear_location or another location replaces it."
@@ -104,9 +112,7 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
     match tool {
         Tool::SetDeviceSetting => {
             required.extend(["setting", "value"]);
-            let names: Vec<&str> = SettingKey::changeable()
-                .map(SettingKey::tool_name)
-                .collect();
+            let names = setting_names();
             properties.insert(
                 "setting".into(),
                 json!({"type": "string", "description": "The setting to change; get_device_settings says which ones the device supports.", "enum": names}),
@@ -115,7 +121,7 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             properties.insert(
                 "value".into(),
                 json!({"description": format!(
-                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over and slow_animations: true or false (slow_animations plays every animation about ten times slower, on simulators only). color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1."
+                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over and slow_animations: true or false (slow_animations plays every animation about ten times slower, on simulators only). color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1. posture (foldables): \"closed\", \"half_open\" or \"open\". hinge_angle (foldables): degrees from 0 (closed) to 180 (flat)."
                 )}),
             );
         }
@@ -172,7 +178,10 @@ impl SettingsCall {
         Ok(match tool {
             Tool::GetDeviceSettings => Self::Get,
             Tool::ClearLocation => Self::ClearLocation,
-            Tool::SetDeviceSetting => Self::Set(parse_setting(args)?),
+            Tool::SetDeviceSetting => match parse_fold(args)? {
+                Some(request) => Self::Fold(request),
+                None => Self::Set(parse_setting(args)?),
+            },
             Tool::SetLocation => Self::SetLocation(GeoLocation::new(
                 coordinate(args, "latitude", 90.0)?,
                 coordinate(args, "longitude", 180.0)?,
@@ -206,6 +215,7 @@ impl SettingsCall {
                 setting.key().tool_name(),
                 setting.value_text()
             ),
+            Self::Fold(request) => format!("Set {}", fold_text(*request)),
             Self::SetLocation(location) => format!("Set location to {}", location.describe()),
             Self::ClearLocation => "Clear location".into(),
             Self::PlayRoute { route, .. } => format!("Play route of {} points", route.len()),
@@ -222,16 +232,73 @@ fn coordinate(args: &Args, key: &str, limit: f64) -> Result<f64, ToolFailure> {
     Ok(value)
 }
 
-fn parse_setting(args: &Args) -> Result<DeviceSetting, ToolFailure> {
-    let names: Vec<&'static str> = SettingKey::changeable()
+/// The settings `set_device_setting` takes: the device settings, then the two a foldable adds.
+fn setting_names() -> Vec<&'static str> {
+    SettingKey::changeable()
         .map(SettingKey::tool_name)
-        .collect();
+        .chain([POSTURE, HINGE_ANGLE])
+        .collect()
+}
+
+const POSTURE: &str = "posture";
+const HINGE_ANGLE: &str = "hinge_angle";
+
+/// "posture to open" or "hinge_angle to 130°", for the feed and the answer.
+fn fold_text(request: FoldRequest) -> String {
+    match request {
+        FoldRequest::Posture(posture) => format!("{POSTURE} to {}", posture.tool_name()),
+        FoldRequest::HingeAngle(degrees) => {
+            format!("{HINGE_ANGLE} to {}°", crate::ui::format::number(degrees))
+        }
+    }
+}
+
+/// `posture` or `hinge_angle`, or None for any other setting.
+fn parse_fold(args: &Args) -> Result<Option<FoldRequest>, ToolFailure> {
+    let names = setting_names();
+    let Some(name) = args.choice("setting", &names)? else {
+        return Err(args.required_error("setting"));
+    };
+    if name != POSTURE && name != HINGE_ANGLE {
+        return Ok(None);
+    }
+    let Some(value) = args.value("value") else {
+        return Err(args.required_error("value"));
+    };
+    if name == POSTURE {
+        return value
+            .as_str()
+            .and_then(DevicePosture::from_request)
+            .map(|posture| Some(FoldRequest::Posture(posture)))
+            .ok_or_else(|| {
+                args.invalid(
+                    "value",
+                    "one of \"closed\", \"half_open\", \"open\" for posture",
+                )
+            });
+    }
+    let degrees = match value {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().trim_end_matches('°').trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    match degrees {
+        Some(d) if (0.0..=HINGE_MAX_DEGREES).contains(&d) => Ok(Some(FoldRequest::HingeAngle(d))),
+        _ => Err(args.invalid(
+            "value",
+            &format!("a number of degrees from 0 to {HINGE_MAX_DEGREES} for hinge_angle"),
+        )),
+    }
+}
+
+fn parse_setting(args: &Args) -> Result<DeviceSetting, ToolFailure> {
+    let names = setting_names();
     let Some(name) = args.choice("setting", &names)? else {
         return Err(args.required_error("setting"));
     };
     let key = SettingKey::changeable()
         .find(|key| key.tool_name() == name)
-        .expect("listed");
+        .expect("listed; posture and hinge_angle are parsed by parse_fold");
     let Some(value) = args.value("value") else {
         return Err(args.required_error("value"));
     };
@@ -442,6 +509,7 @@ pub async fn run(
             Ok(ToolOutput::text(text)
                 .with_summary(format!("Set {name} to {value} on {}", device.name)))
         }
+        SettingsCall::Fold(request) => fold(session, device, *request).await,
         SettingsCall::SetLocation(location) => {
             require_location(session, device).await?;
             session
@@ -487,6 +555,52 @@ pub async fn run(
             )))
         }
     }
+}
+
+/// Folds or unfolds a foldable, then says what it reports: the posture, the hinge angle and the
+/// display now in use.
+async fn fold(
+    session: &dyn DeviceSession,
+    device: &DeviceDescriptor,
+    request: FoldRequest,
+) -> Result<ToolOutput, ToolFailure> {
+    let what = fold_text(request);
+    if !session.capabilities().contains(Capabilities::FOLDABLE) {
+        return Err(ToolFailure::Failed(format!(
+            "{} cannot fold: only a foldable device (iPhone Duo) has a posture.",
+            device.name
+        )));
+    }
+    let state = session.posture_state().await.map_err(device_failure)?;
+    let allowed = match request {
+        FoldRequest::Posture(posture) => state.settable.contains(&posture),
+        FoldRequest::HingeAngle(_) => state.angle_settable,
+    };
+    if !allowed {
+        let reason = state
+            .unsupported_reason
+            .as_deref()
+            .map(sentence)
+            .unwrap_or_else(|| "This device cannot fold or unfold from here.".into());
+        return Err(ToolFailure::Failed(format!(
+            "{} cannot set {what}: {reason}",
+            device.name
+        )));
+    }
+    session.fold(request).await.map_err(device_failure)?;
+    let mut text = format!("Set {what} on {}.", device.name);
+    match session.posture_state().await {
+        Ok(after) => {
+            text.push_str(" The device reports:");
+            for line in posture_lines(&after) {
+                text.push('\n');
+                text.push_str(&line);
+            }
+        }
+        Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
+        Err(error) => text.push_str(&format!(" It could not report its posture: {error}")),
+    }
+    Ok(ToolOutput::text(text).with_summary(format!("Set {what} on {}", device.name)))
 }
 
 async fn require_location(
@@ -585,6 +699,20 @@ pub fn posture_lines(state: &PostureState) -> Vec<String> {
         let settable: Vec<&str> = state.settable.iter().map(|p| p.tool_name()).collect();
         format!("posture: {posture} (can be set to {})", settable.join(", "))
     }];
+    match (state.hinge_angle, state.angle_settable) {
+        (Some(angle), true) => lines.push(format!(
+            "hinge_angle: {}° (0 closed to 180 flat; can be set)",
+            crate::ui::format::number(angle)
+        )),
+        (Some(angle), false) => lines.push(format!(
+            "hinge_angle: {}° (0 closed to 180 flat)",
+            crate::ui::format::number(angle)
+        )),
+        (None, true) => {
+            lines.push("hinge_angle: unknown (0 closed to 180 flat; can be set)".into())
+        }
+        (None, false) => {}
+    }
     if let Some(display) = &state.display {
         let points = display.info.point_size();
         lines.push(format!(

@@ -711,6 +711,41 @@ fn rotate(p: &Parsed) -> Built {
     plan("rotate", args)
 }
 
+/// `closed`, `half-open` or `open`, or a hinge angle in degrees.
+fn fold(p: &Parsed) -> Built {
+    let word = positional(
+        p,
+        0,
+        "posture or hinge angle: closed, half-open, open, or degrees from 0 to 180",
+    )?;
+    if p.positionals.len() > 1 {
+        return Err(format!("unexpected argument \"{}\"", p.positionals[1]));
+    }
+    let mut args = Map::new();
+    if let Ok(degrees) = number(word.trim_end_matches('°'), "hinge angle") {
+        if !(0.0..=180.0).contains(&degrees) {
+            return Err(format!(
+                "the hinge angle must be from 0 (closed) to 180 (flat), not {word}"
+            ));
+        }
+        args.insert("setting".into(), json!("hinge_angle"));
+        args.insert("value".into(), number_value(degrees));
+    } else {
+        let posture = snake(std::slice::from_ref(&word.to_owned()));
+        if !matches!(
+            posture.as_str(),
+            "closed" | "half_open" | "partially_open" | "open"
+        ) {
+            return Err(format!(
+                "unknown posture \"{word}\"; use closed, half-open, open or an angle from 0 to 180"
+            ));
+        }
+        args.insert("setting".into(), json!("posture"));
+        args.insert("value".into(), json!(posture));
+    }
+    plan("set_device_setting", args)
+}
+
 fn back(_: &Parsed) -> Built {
     plan("go_back", Map::new())
 }
@@ -1619,6 +1654,17 @@ pub static COMMANDS: &[Cmd] = &[
         notes: "left and right turn a quarter from where the device is. It prints the orientation the device ended in. Real devices cannot be turned from here.",
         example: "tether rotate landscape-left\n  tether rotate right",
         build: rotate,
+    },
+    Cmd {
+        name: "fold",
+        group: Group::Touch,
+        summary: "Fold or unfold an iPhone Duo: a posture or a hinge angle.",
+        usage: "<closed|half-open|open|degrees>",
+        options: &[],
+        max_positionals: 1,
+        notes: "closed lights the cover display, half-open (130°) and open (180°) the inner one; a number sets the hinge from 0 (closed) to 180 (flat). It waits for the display to change and prints the posture, the hinge angle and the display in use; coordinates for touches are on that display. `tether call get_device_settings` reads them without changing anything. Devices that do not fold refuse it, and so do iPhone Duo simulators, which cannot be folded from outside.",
+        example: "tether fold open\n  tether fold 90",
+        build: fold,
     },
     Cmd {
         name: "back",
@@ -2683,6 +2729,26 @@ mod tests {
         }
         assert!(refused("rotate", &[]).starts_with("missing orientation: portrait"));
         assert_eq!(tool_and_args("back", &[]), ("go_back".into(), json!({})));
+        for (word, setting, value) in [
+            ("closed", "posture", json!("closed")),
+            ("Half-Open", "posture", json!("half_open")),
+            ("open", "posture", json!("open")),
+            ("90", "hinge_angle", json!(90)),
+            ("130°", "hinge_angle", json!(130)),
+            ("172.5", "hinge_angle", json!(172.5)),
+        ] {
+            assert_eq!(
+                tool_and_args("fold", &[word]),
+                (
+                    "set_device_setting".into(),
+                    json!({"setting": setting, "value": value})
+                ),
+                "{word}"
+            );
+        }
+        assert!(refused("fold", &[]).starts_with("missing posture or hinge angle"));
+        assert!(refused("fold", &["sideways"]).starts_with("unknown posture"));
+        assert!(refused("fold", &["200"]).contains("from 0 (closed) to 180 (flat)"));
         assert_eq!(
             tool_and_args("hide-keyboard", &[]),
             ("hide_keyboard".into(), json!({}))

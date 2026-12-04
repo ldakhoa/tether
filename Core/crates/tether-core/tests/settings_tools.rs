@@ -98,7 +98,9 @@ fn the_new_tools_are_described_for_an_agent_and_need_no_approval() {
             "slow_animations",
             "color_filter",
             "liquid_glass",
-            "volume"
+            "volume",
+            "posture",
+            "hinge_angle"
         ]
     );
     assert_eq!(schema["required"], json!(["setting", "value"]));

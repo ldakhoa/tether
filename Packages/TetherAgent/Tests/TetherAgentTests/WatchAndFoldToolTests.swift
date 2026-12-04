@@ -64,4 +64,43 @@ struct WatchAndFoldToolTests {
         #expect(result.text.contains("\nposture: closed (cannot be changed: Posture is read-only here.)"), "\(result.text)")
         #expect(result.text.contains("\ndisplay: Cover (screen 1), 466x678 points at 3x"), "\(result.text)")
     }
+
+    @Test func anAgentFoldsAFoldableThroughTheSettingsTool() async throws {
+        let fixture = Fixture()
+        let client = try await fixture.started()
+        defer { client.close() }
+        let phone = try await fixture.phone()
+        let cover = ActiveDisplay(id: 1, name: "Cover", info: DisplayInfo(pixelSize: CGSize(width: 1398, height: 2034), scale: 3))
+        phone.makeFoldable(
+            PostureState(posture: .closed, settable: [.closed, .halfOpen, .open], hingeAngle: 0, angleSettable: true),
+            display: cover
+        )
+
+        let settings = try await client.call("get_device_settings")
+        #expect(settings.text.contains("\nhinge_angle: 0° (0 closed to 180 flat; can be set)"), "\(settings.text)")
+
+        let open = try await client.call("set_device_setting", ["setting": "posture", "value": "open"])
+        #expect(!open.isError, "\(open.text)")
+        #expect(open.text.contains("posture: open"), "\(open.text)")
+        #expect(open.text.contains("hinge_angle: 180°"), "\(open.text)")
+        let angle = try await client.call("set_device_setting", ["setting": "hinge_angle", "value": 90])
+        #expect(angle.text.contains("posture: half_open"), "\(angle.text)")
+
+        let events = phone.events.filter { if case .fold = $0 { true } else { false } }
+        #expect(events == [.fold(.posture(.open)), .fold(.hingeAngle(90))])
+    }
+
+    @Test func aReadOnlyFoldableRefusesWithItsReason() async throws {
+        let fixture = Fixture()
+        let client = try await fixture.started()
+        defer { client.close() }
+        let phone = try await fixture.phone()
+        let cover = ActiveDisplay(id: 1, name: "Cover", info: DisplayInfo(pixelSize: CGSize(width: 1398, height: 2034), scale: 3))
+        phone.makeFoldable(PostureState(posture: .closed, unsupportedReason: "No hinge control here"), display: cover)
+
+        let result = try await client.call("set_device_setting", ["setting": "posture", "value": "open"])
+        #expect(result.isError)
+        #expect(result.text.hasSuffix("cannot set posture to open: No hinge control here."), "\(result.text)")
+        #expect(!phone.events.contains { if case .fold = $0 { true } else { false } })
+    }
 }

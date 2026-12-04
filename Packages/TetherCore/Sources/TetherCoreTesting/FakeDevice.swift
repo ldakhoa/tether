@@ -226,6 +226,7 @@ public final class FakeSession: DeviceSession {
         case heldButton(HardwareButton, Duration)
         /// The Digital Crown turned by an amount over a duration.
         case crown(Double, Duration)
+        case fold(FoldRequest)
         case systemAction(SystemAction)
         case downloadAppData(String)
         case replaceAppData(String)
@@ -504,6 +505,25 @@ public final class FakeSession: DeviceSession {
     public func postureState() async throws -> PostureState {
         guard let fold = state.withLock({ $0.fold }) else { throw DeviceError.unsupported("folding") }
         return fold.state
+    }
+
+    /// Takes the posture or angle asked for when the state says it can be set, as a simulator
+    /// does, and fails with the state's reason otherwise.
+    public func fold(_ request: FoldRequest) async throws {
+        try state.withLock { state in
+            guard var fold = state.fold else { throw DeviceError.unsupported("folding") }
+            let allowed = switch request {
+            case .posture(let posture): fold.state.settable.contains(posture)
+            case .hingeAngle: fold.state.angleSettable
+            }
+            guard allowed, let angle = request.angle else {
+                throw DeviceError.unsupported(fold.state.unsupportedReason ?? "this posture cannot be set")
+            }
+            fold.state.hingeAngle = angle
+            fold.state.posture = DevicePosture(hingeAngle: angle)
+            state.fold = fold
+        }
+        record(.fold(request))
     }
 
     public func activeDisplayUpdates() -> AsyncStream<ActiveDisplay> {

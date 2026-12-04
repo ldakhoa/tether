@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import TetherCore
 import TetherSimulatorBridge
@@ -85,9 +86,79 @@ struct FoldableDisplayTests {
         #expect(SimulatorSession.displayName(screenName: "tv", screenID: 2) == "Display 2")
     }
 
-    @Test func theReasonPostureIsReadOnlyIsOneSentence() {
+    @Test func theReasonThePostureCannotBeSetIsOneSentence() {
         let reason = SimulatorSession.postureUnsupportedReason
         #expect(reason.hasSuffix("."))
-        #expect(reason.contains("fold or unfold"))
+        #expect(reason.contains("hinge"))
+        // The iOS 27.1 simulator ignores the hinge report, so no simulator offers to fold.
+        #expect(!SimulatorSession.guestFoldsOnHingeReports)
+    }
+
+    @Test func withTheHingeServiceEveryPresetAndAngleCanBeSet() {
+        let state = SimulatorSession.postureState(screenName: "primary", hingeAngle: nil, canSetHinge: true)
+        #expect(state.posture == .closed)
+        #expect(state.hingeAngle == 0)
+        #expect(state.settable == [.closed, .halfOpen, .open])
+        #expect(state.angleSettable)
+        #expect(state.unsupportedReason == nil)
+    }
+
+    @Test func withoutItThePostureIsReadOnlyWithTheReason() {
+        let state = SimulatorSession.postureState(screenName: "primary-1", hingeAngle: nil, canSetHinge: false)
+        #expect(state.posture == .open)
+        #expect(state.hingeAngle == nil)
+        #expect(state.settable.isEmpty)
+        #expect(!state.angleSettable)
+        #expect(state.unsupportedReason == SimulatorSession.postureUnsupportedReason)
+    }
+
+    @Test func theAngleSetCountsWhileTheLitScreenAgrees() {
+        let partly = SimulatorSession.postureState(screenName: "primary-1", hingeAngle: 130, canSetHinge: true)
+        #expect(partly.posture == .halfOpen)
+        #expect(partly.hingeAngle == 130)
+        // The cover is lit although the hinge was opened: the guest did not follow, so the
+        // angle is not trusted.
+        let disagreeing = SimulatorSession.postureState(screenName: "primary", hingeAngle: 130, canSetHinge: true)
+        #expect(disagreeing.posture == .closed)
+        #expect(disagreeing.hingeAngle == 0)
+        let closedButInnerLit = SimulatorSession.postureState(screenName: "primary-1", hingeAngle: 0, canSetHinge: true)
+        #expect(closedButInnerLit.posture == .open)
+        #expect(closedButInnerLit.hingeAngle == nil)
+    }
+}
+
+/// What Tether sends to set the hinge: Xcode's own vendor-defined report.
+struct HingeReportTests {
+    @Test(arguments: [0.0, 90.0, 130.0, 180.0])
+    func theReportNamesTheHingeSliderAndTheAngle(degrees: Double) throws {
+        let summary = TSBHingeMessageSummary(degrees)
+        #expect(summary["messageType"] as? String == "IndigoVendorDefinedEvent")
+        #expect(summary["featureIdentifier"] as? String == "com.apple.coredevice.feature.remote.hid.vendordefined")
+        #expect((summary["usagePage"] as? NSNumber)?.intValue == 0xFF61)
+        #expect((summary["usage"] as? NSNumber)?.intValue == 0x5B)
+        #expect((summary["version"] as? NSNumber)?.intValue == 0)
+        let report = try #require(summary["report"] as? [String: Any])
+        #expect(report["provider"] as? String == "com.apple.Virtualization.VirtualMachines")
+        #expect(report["source"] as? String == "hinge-slider-control")
+        #expect(report["type"] as? String == "range")
+        #expect((report["value"] as? NSNumber)?.doubleValue == degrees)
+    }
+
+    @Test func anglesOutsideTheHingesTravelAreClamped() {
+        let high = TSBHingeMessageSummary(400)["report"] as? [String: Any]
+        let low = TSBHingeMessageSummary(-20)["report"] as? [String: Any]
+        #expect((high?["value"] as? NSNumber)?.doubleValue == 180)
+        #expect((low?["value"] as? NSNumber)?.doubleValue == 0)
+    }
+
+    @Test func requestsTurnIntoXcodesPresetAngles() {
+        #expect(FoldRequest.posture(.closed).angle == 0)
+        #expect(FoldRequest.posture(.halfOpen).angle == 130)
+        #expect(FoldRequest.posture(.open).angle == 180)
+        #expect(FoldRequest.posture(.unknown).angle == nil)
+        #expect(FoldRequest.hingeAngle(200).angle == 180)
+        #expect(DevicePosture(hingeAngle: 3) == .closed)
+        #expect(DevicePosture(hingeAngle: 90) == .halfOpen)
+        #expect(DevicePosture(hingeAngle: 176) == .open)
     }
 }

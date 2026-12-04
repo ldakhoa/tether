@@ -148,6 +148,10 @@ final class SessionAdapter: FfiSessionHost {
         }
     }
 
+    func fold(request: FfiFoldRequest) async throws {
+        try await bridging { try await session.fold(FoldRequest(request)) }
+    }
+
     func perform(action: FfiSystemAction) async throws {
         try await bridging { try await session.perform(SystemAction(action)) }
     }

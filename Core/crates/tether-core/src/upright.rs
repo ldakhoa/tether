@@ -187,6 +187,10 @@ impl DeviceSession for UprightSession {
         self.inner.posture_state().await
     }
 
+    async fn fold(&self, request: FoldRequest) -> DeviceResult<()> {
+        self.inner.fold(request).await
+    }
+
     async fn perform(&self, action: SystemAction) -> DeviceResult<()> {
         self.inner.perform(action).await
     }

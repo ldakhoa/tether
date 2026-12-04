@@ -149,11 +149,14 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 
 ## Settings and location
 
-- `get_device_settings`. On a foldable (iPhone Duo) it adds the posture and the display in use;
-  the posture is read-only on simulators.
+- `get_device_settings`. On a foldable (iPhone Duo) it adds the posture, the hinge angle and the
+  display in use (Cover when closed, Inner when open), whose points touches use.
 - `set_device_setting`: `setting`* (`appearance`, `text_size`, `increase_contrast`,
   `reduce_motion`, `reduce_transparency`, `show_borders`, `voice_over`, `color_filter`,
-  `liquid_glass`, `volume`), `value`* (its description lists what each takes).
+  `liquid_glass`, `volume`; on a foldable `posture`: "closed", "half_open" (130°) or "open"
+  (180°), and `hinge_angle`: degrees from 0 to 180), `value`* (its description lists what each
+  takes). Folding waits for the display to change and answers with the posture, the angle and
+  the display now in use. iPhone Duo simulators cannot be folded from outside and refuse both.
 - `set_location`: `latitude`*, `longitude`*.
 - `clear_location`.
 - `play_route`: `points`* (each `latitude`, `longitude`), `speed` (metres per second).
@@ -181,7 +184,7 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 | `tether devices select [<device>]`, `tether devices remove <device>`, `tether devices unpair <device>`, `tether mirror start\|stop\|reconnect [<device>]` | `select_device`, `remove_device_from_list`, `unpair_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` |
 | `tether screenshot [-o file]`, `tether elements [--interactive]` | `screenshot`, `describe_ui` |
 | `tether tap`, `tether double-tap`, `tether long-press`, `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `scroll`, `pinch` |
-| `tether type`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether back`, `tether hide-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `go_back`, `hide_keyboard` |
+| `tether type`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether fold <closed\|half-open\|open\|degrees>`, `tether back`, `tether hide-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `set_device_setting`, `go_back`, `hide_keyboard` |
 | `tether alert [<action>]` | `get_alert`, `handle_alert` |
 | `tether webviews`, `tether web-element <selector> [--page]`, `tether web-html [selector] [--page] [--max]`, `tether web-console [--page] [--limit]`, `tether web-eval <expression> [--page]` | `list_webviews`, `inspect_webview_element`, `get_webview_html`, `get_webview_console`, `evaluate_webview_js` |
 | `tether wait-for <label> [--gone] [--within s]` | `wait_for` |

@@ -211,6 +211,10 @@ pub struct FfiPostureState {
     pub settable: Vec<FfiDevicePosture>,
     pub unsupported_reason: Option<String>,
     pub display: Option<FfiActiveDisplay>,
+    /// Degrees from 0 (closed) to 180 (flat), when known.
+    pub hinge_angle: Option<f64>,
+    /// Whether any angle from 0 to 180 can be set.
+    pub angle_settable: bool,
 }
 
 impl From<FfiPostureState> for model::PostureState {
@@ -224,6 +228,37 @@ impl From<FfiPostureState> for model::PostureState {
                 name: display.name,
                 info: display.info.into(),
             }),
+            hinge_angle: state.hinge_angle,
+            angle_settable: state.angle_settable,
+        }
+    }
+}
+
+/// `TetherCore.FoldRequest`: a posture, or a hinge angle in degrees.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum FfiFoldRequest {
+    Posture { posture: FfiDevicePosture },
+    HingeAngle { degrees: f64 },
+}
+
+impl From<model::FoldRequest> for FfiFoldRequest {
+    fn from(request: model::FoldRequest) -> Self {
+        match request {
+            model::FoldRequest::Posture(posture) => Self::Posture {
+                posture: posture.into(),
+            },
+            model::FoldRequest::HingeAngle(degrees) => Self::HingeAngle { degrees },
+        }
+    }
+}
+
+impl From<model::DevicePosture> for FfiDevicePosture {
+    fn from(p: model::DevicePosture) -> Self {
+        match p {
+            model::DevicePosture::Closed => Self::Closed,
+            model::DevicePosture::HalfOpen => Self::HalfOpen,
+            model::DevicePosture::Open => Self::Open,
+            model::DevicePosture::Unknown => Self::Unknown,
         }
     }
 }

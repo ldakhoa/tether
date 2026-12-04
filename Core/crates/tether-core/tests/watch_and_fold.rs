@@ -1,5 +1,6 @@
 //! Apple Watch controls (`press_button` with `side`, `action` and `hold_ms`, `rotate_crown`) and
-//! the read-only posture of a foldable in `get_device_settings`, against the scripted host.
+//! the posture of a foldable in `get_device_settings` and `set_device_setting`, against the
+//! scripted host.
 
 mod common;
 
@@ -178,6 +179,8 @@ async fn a_foldable_reports_its_posture_and_display_with_its_settings() {
         settable: vec![],
         unsupported_reason: Some("This Xcode gives no way to fold a simulator".into()),
         display: Some(cover()),
+        hinge_angle: None,
+        angle_settable: false,
     });
     let text = h.text("get_device_settings", json!({})).await;
     assert!(
@@ -199,9 +202,164 @@ fn posture_lines_name_what_can_be_set() {
         settable: vec![DevicePosture::Closed, DevicePosture::Open],
         unsupported_reason: None,
         display: None,
+        hinge_angle: None,
+        angle_settable: false,
     });
     assert_eq!(
         lines,
         vec!["posture: half_open (can be set to closed, open)"]
+    );
+}
+
+fn settable_foldable() -> PostureState {
+    PostureState {
+        posture: DevicePosture::Closed,
+        settable: vec![
+            DevicePosture::Closed,
+            DevicePosture::HalfOpen,
+            DevicePosture::Open,
+        ],
+        unsupported_reason: None,
+        display: Some(cover()),
+        hinge_angle: Some(0.0),
+        angle_settable: true,
+    }
+}
+
+#[test]
+fn posture_lines_show_the_hinge_angle() {
+    let lines = tether_core::tools::settings::posture_lines(&settable_foldable());
+    assert_eq!(
+        lines[0],
+        "posture: closed (can be set to closed, half_open, open)"
+    );
+    assert!(
+        lines.contains(&"hinge_angle: 0° (0 closed to 180 flat; can be set)".to_owned()),
+        "{lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn set_device_setting_folds_a_foldable_to_a_posture() {
+    let h = Harness::new(vec![]);
+    h.phone().set_posture_state(settable_foldable());
+    let text = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "posture", "value": "Half Open"}),
+        )
+        .await;
+    assert!(text.starts_with("Set posture to half_open on "), "{text}");
+    assert!(text.contains("posture: half_open"), "{text}");
+    assert!(text.contains("hinge_angle: 130°"), "{text}");
+    assert!(
+        h.phone()
+            .events()
+            .contains(&FakeEvent::Fold(FoldRequest::Posture(
+                DevicePosture::HalfOpen
+            )))
+    );
+}
+
+#[tokio::test]
+async fn set_device_setting_sets_the_hinge_angle() {
+    let h = Harness::new(vec![]);
+    h.phone().set_posture_state(settable_foldable());
+    let text = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "hinge_angle", "value": 90}),
+        )
+        .await;
+    assert!(text.contains("hinge_angle: 90°"), "{text}");
+    assert!(text.contains("posture: half_open"), "{text}");
+    let text = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "hinge_angle", "value": "180"}),
+        )
+        .await;
+    assert!(text.contains("posture: open"), "{text}");
+    assert!(
+        h.phone()
+            .events()
+            .contains(&FakeEvent::Fold(FoldRequest::HingeAngle(180.0)))
+    );
+}
+
+#[tokio::test]
+async fn fold_values_are_checked_before_the_device_is_asked() {
+    let h = Harness::new(vec![]);
+    h.phone().set_posture_state(settable_foldable());
+    for (setting, value, expected) in [
+        (
+            "posture",
+            json!("sideways"),
+            "\"closed\", \"half_open\", \"open\"",
+        ),
+        (
+            "posture",
+            json!("unknown"),
+            "\"closed\", \"half_open\", \"open\"",
+        ),
+        ("hinge_angle", json!(200), "from 0 to 180"),
+        ("hinge_angle", json!(-1), "from 0 to 180"),
+        ("hinge_angle", json!(true), "from 0 to 180"),
+    ] {
+        let failure = h
+            .call(
+                "set_device_setting",
+                json!({"setting": setting, "value": value}),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&failure, ToolFailure::Invalid(message) if message.contains(expected)),
+            "{setting} {failure}"
+        );
+    }
+    assert!(
+        !h.phone()
+            .events()
+            .iter()
+            .any(|e| matches!(e, FakeEvent::Fold(_)))
+    );
+}
+
+#[tokio::test]
+async fn folding_fails_with_the_reason_where_it_cannot() {
+    let h = Harness::new(vec![]);
+    let failure = h
+        .call(
+            "set_device_setting",
+            json!({"setting": "posture", "value": "open"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        failure.to_string().contains("only a foldable device"),
+        "{failure}"
+    );
+
+    h.phone().set_posture_state(PostureState {
+        posture: DevicePosture::Closed,
+        settable: vec![],
+        unsupported_reason: Some("This simulator cannot be folded from outside".into()),
+        display: Some(cover()),
+        hinge_angle: None,
+        angle_settable: false,
+    });
+    let failure = h
+        .call(
+            "set_device_setting",
+            json!({"setting": "hinge_angle", "value": 90}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        failure.to_string().contains(
+            "cannot set hinge_angle to 90°: This simulator cannot be folded from outside."
+        ),
+        "{failure}"
     );
 }

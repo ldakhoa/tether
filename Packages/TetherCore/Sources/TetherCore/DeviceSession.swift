@@ -26,7 +26,7 @@ public struct DeviceCapabilities: OptionSet, Hashable, Sendable {
     /// `setSimulatedLocation(_:)` and `playRoute(_:speed:)` work.
     public static let location = DeviceCapabilities(rawValue: 1 << 14)
     /// The device folds and has more than one built-in display. `postureState()` and
-    /// `activeDisplayUpdates()` work; whether `setPosture(_:)` does is in `PostureState.settable`.
+    /// `activeDisplayUpdates()` work; whether `fold(_:)` does is in `PostureState.settable`.
     public static let foldable = DeviceCapabilities(rawValue: 1 << 15)
     /// `rotateCrown(by:duration:)` works (Apple Watch).
     public static let digitalCrown = DeviceCapabilities(rawValue: 1 << 16)
@@ -95,9 +95,9 @@ public protocol DeviceSession: AnyObject, Sendable {
 
     /// The posture now and which postures can be set.
     func postureState() async throws -> PostureState
-    /// Folds or unfolds the device. Returns once the display that goes with `posture` is lit and
-    /// `display` streams it.
-    func setPosture(_ posture: DevicePosture) async throws
+    /// Folds or unfolds the device to a posture or a hinge angle. Returns once the display that
+    /// goes with it is lit and `activeDisplayUpdates()` has streamed it.
+    func fold(_ request: FoldRequest) async throws
     /// The display shown now, then every change. A foldable switches displays when it is folded
     /// or unfolded: `display.info` (size, scale) changes with it, touches go to the new display,
     /// and the mirror must re-read `display.info` and refit its window. One element and finish for
@@ -232,7 +232,7 @@ extension DeviceSession {
         throw DeviceError.unsupported("folding")
     }
 
-    public func setPosture(_ posture: DevicePosture) async throws {
+    public func fold(_ request: FoldRequest) async throws {
         throw DeviceError.unsupported("folding")
     }
 

@@ -36,8 +36,10 @@ final class MirrorModel {
     private(set) var orientation: DeviceOrientation = .portrait
     /// Which built-in display is shown, on a device with more than one ("Cover", "Inner").
     private(set) var activeDisplayName: String?
-    /// A foldable's posture, read-only; nil for other devices.
+    /// A foldable's posture; nil for other devices.
     private(set) var posture: PostureState?
+    /// The fold asked for and not yet finished, so the bar shows it at once.
+    private(set) var pendingFold: FoldRequest?
     /// The recording in progress, whoever started it.
     private(set) var recording: Recording?
     /// How many windows show this device now.
@@ -50,6 +52,7 @@ final class MirrorModel {
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var orientationTask: Task<Void, Never>?
     @ObservationIgnored private var activeDisplayTask: Task<Void, Never>?
+    @ObservationIgnored private var foldTask: Task<Void, Never>?
     @ObservationIgnored private var input: InputPipeline?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     private nonisolated static let logger = Logger(subsystem: Tether.identity.loggerSubsystem, category: "Mirror")
@@ -216,6 +219,9 @@ final class MirrorModel {
         orientationTask = nil
         activeDisplayTask?.cancel()
         activeDisplayTask = nil
+        foldTask?.cancel()
+        foldTask = nil
+        pendingFold = nil
         activeDisplayName = nil
         posture = nil
         input?.stop()
@@ -338,6 +344,38 @@ final class MirrorModel {
             } catch {
                 show(Notice(title: "Could not rotate", message: error.localizedDescription, isError: true))
             }
+        }
+    }
+
+    /// Folds or unfolds a foldable (the posture control and the Device menu). A newer request
+    /// replaces one still waiting, so dragging the hinge slider sends only where it stops.
+    func fold(_ request: FoldRequest) {
+        guard let session, canFold(request) else { return }
+        pendingFold = request
+        foldTask?.cancel()
+        foldTask = Task { [weak self] in
+            do {
+                try await session.fold(request)
+                let state = try? await session.postureState()
+                guard let self, !Task.isCancelled else { return }
+                if let state { self.posture = state }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.show(Notice(title: "Could not fold the device", message: error.localizedDescription, isError: true))
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.pendingFold = nil
+        }
+    }
+
+    /// Whether the device takes `request`: a foldable that says it can be set that way.
+    func canFold(_ request: FoldRequest) -> Bool {
+        guard session != nil, let posture else { return false }
+        switch request {
+        case .posture(let target): return posture.settable.contains(target)
+        case .hingeAngle: return posture.angleSettable
         }
     }
 

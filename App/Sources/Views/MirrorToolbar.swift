@@ -76,7 +76,7 @@ struct MirrorBottomBar: View {
                     RotateButton(mirror: mirror)
                     RotateMenu(mirror: mirror)
                     if let posture = mirror.posture {
-                        PostureIndicator(state: posture, display: mirror.activeDisplayName)
+                        PostureButton(mirror: mirror, state: posture)
                     }
                     MoreMenu(mirror: mirror, window: window)
                 }
@@ -95,53 +95,6 @@ struct MirrorBottomBar: View {
         .buttonStyle(CapsuleIconButtonStyle())
         .disabled(!enabled)
         .help(title)
-    }
-}
-
-/// How a foldable is folded, shown but not changed: no simulator can be folded from outside it.
-/// The help tag says why, so the missing control is not a mystery.
-struct PostureIndicator: View {
-    let state: PostureState
-    let display: String?
-
-    var body: some View {
-        Image(systemName: Self.symbol(state.posture))
-            .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(.secondary)
-            .frame(width: 30, height: 30)
-            .contentShape(.circle)
-            .help(Self.help(state, display: display))
-            .accessibilityElement()
-            .accessibilityLabel(Self.title(state.posture))
-            .accessibilityValue(display ?? "")
-            .accessibilityHint(state.unsupportedReason ?? "")
-    }
-
-    nonisolated static func symbol(_ posture: DevicePosture) -> String {
-        switch posture {
-        case .closed: "rectangle.portrait"
-        case .halfOpen: "book"
-        case .open: "rectangle.split.2x1"
-        case .unknown: "questionmark.square.dashed"
-        }
-    }
-
-    nonisolated static func title(_ posture: DevicePosture) -> String {
-        switch posture {
-        case .closed: "Closed"
-        case .halfOpen: "Half Open"
-        case .open: "Open"
-        case .unknown: "Posture Unknown"
-        }
-    }
-
-    /// "Closed, showing the Cover display. The posture can’t be changed here: <reason>"
-    nonisolated static func help(_ state: PostureState, display: String?) -> String {
-        var lines = [title(state.posture) + (display.map { ", showing the \($0) display." } ?? ".")]
-        if state.settable.isEmpty {
-            lines.append("The posture can’t be changed here" + (state.unsupportedReason.map { ": \($0)" } ?? "."))
-        }
-        return lines.joined(separator: " ")
     }
 }
 

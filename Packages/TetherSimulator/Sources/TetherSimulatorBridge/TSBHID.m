@@ -2,6 +2,8 @@
 
 #import "TSBPrivate.h"
 
+#import <IOKit/IOCFSerialize.h>
+#import <IOKit/IOCFUnserialize.h>
 #import <dlfcn.h>
 #import <mach/mach_time.h>
 #import <malloc/malloc.h>
@@ -188,6 +190,50 @@ static xpc_object_t TSBDTUHIDCrownMessage(double delta) {
     return TSBDTUHIDMessageForFeature("IndigoScrollEvent", TSBDTUHIDScrollFeature, NO, payload);
 }
 
+// A foldable's hinge, as Xcode sets it: a vendor-defined report (usage page 0xFF61, usage 0x5B)
+// whose data is a binary-serialized dictionary naming the control and the angle in degrees.
+static NSString *const TSBDTUHIDVendorDefinedFeature = @"com.apple.coredevice.feature.remote.hid.vendordefined";
+static const uint64_t TSBHingeUsagePage = 0xFF61;
+static const uint64_t TSBHingeUsage = 0x5B;
+
+static NSDictionary *TSBHingeReport(double degrees) {
+    return @{
+        @"provider" : @"com.apple.Virtualization.VirtualMachines",
+        @"source" : @"hinge-slider-control",
+        @"type" : @"range",
+        @"value" : @(degrees),
+    };
+}
+
+static xpc_object_t TSBDTUHIDHingeMessage(double degrees) {
+    CFDataRef data = IOCFSerialize((__bridge CFTypeRef)TSBHingeReport(degrees), kIOCFSerializeToBinary);
+    if (!data) return nil;
+    xpc_object_t payload = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_uint64(payload, "usagePage", TSBHingeUsagePage);
+    xpc_dictionary_set_uint64(payload, "usage", TSBHingeUsage);
+    xpc_dictionary_set_uint64(payload, "version", 0);
+    xpc_dictionary_set_data(payload, "data", CFDataGetBytePtr(data), (size_t)CFDataGetLength(data));
+    CFRelease(data);
+    return TSBDTUHIDMessageForFeature("IndigoVendorDefinedEvent", TSBDTUHIDVendorDefinedFeature, NO, payload);
+}
+
+NSDictionary<NSString *, id> *TSBHingeMessageSummary(double degrees) {
+    xpc_object_t message = TSBDTUHIDHingeMessage(MIN(MAX(degrees, 0), 180));
+    if (!message) return @{};
+    xpc_object_t payload = xpc_dictionary_get_value(message, "payload");
+    size_t length = 0;
+    const void *bytes = xpc_dictionary_get_data(payload, "data", &length);
+    id report = bytes ? CFBridgingRelease(IOCFUnserializeBinary(bytes, length, kCFAllocatorDefault, 0, NULL)) : nil;
+    return @{
+        @"messageType" : @(xpc_dictionary_get_string(message, "messageType") ?: ""),
+        @"featureIdentifier" : @(xpc_dictionary_get_string(message, "featureIdentifier") ?: ""),
+        @"usagePage" : @(xpc_dictionary_get_uint64(payload, "usagePage")),
+        @"usage" : @(xpc_dictionary_get_uint64(payload, "usage")),
+        @"version" : @(xpc_dictionary_get_uint64(payload, "version")),
+        @"report" : report ?: @{},
+    };
+}
+
 static xpc_object_t TSBDTUHIDPoint(double x, double y) {
     xpc_object_t point = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_double(point, "x", x);
@@ -257,6 +303,15 @@ xpc_connection_t TSBConnectToGuestService(id simDevice, NSString *service, NSErr
 }
 
 // MARK: - Client
+
+/// Nil when the HID service accepted the hinge report.
+static NSError *_Nullable TSBHingeReplyError(xpc_object_t reply) {
+    if (xpc_get_type(reply) == XPC_TYPE_ERROR) {
+        const char *description = xpc_dictionary_get_string(reply, XPC_ERROR_KEY_DESCRIPTION);
+        return TSBMakeError(TSBErrorOperationFailed, [NSString stringWithFormat:@"The simulator's HID service did not answer the hinge report (%s).", description ?: "connection error"], nil);
+    }
+    return nil;
+}
 
 @implementation TSBHIDClient {
     dispatch_queue_t _queue;      // serializes every send, so input keeps its call order
@@ -622,6 +677,33 @@ static NSError *TSBInvalidatedError(void) {
         return NULL;
     }
              completion:completion];
+}
+
+- (BOOL)supportsHinge {
+    return _connection != nil;
+}
+
+- (void)sendHingeAngle:(double)degrees completion:(void (^)(NSError *))completion {
+    if (!_connection) {
+        completion(TSBMakeError(TSBErrorOperationFailed, @"This Xcode's simulator input has no hinge control.", nil));
+        return;
+    }
+    double clamped = MIN(MAX(degrees, 0), 180);
+    dispatch_async(_queue, ^{
+        if ([self isInvalidated] || !self->_connection) {
+            completion(TSBInvalidatedError());
+            return;
+        }
+        xpc_object_t message = TSBDTUHIDHingeMessage(clamped);
+        if (!message) {
+            completion(TSBMakeError(TSBErrorOperationFailed, @"Could not encode the hinge report.", nil));
+            return;
+        }
+        self->_sentSinceDrain = YES;
+        xpc_connection_send_message_with_reply(self->_connection, message, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(xpc_object_t reply) {
+            completion(TSBHingeReplyError(reply));
+        });
+    });
 }
 
 - (void)sendCrownRotation:(double)delta completion:(void (^)(NSError *))completion {

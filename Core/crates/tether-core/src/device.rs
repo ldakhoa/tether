@@ -350,6 +350,12 @@ pub trait DeviceSession: Send + Sync {
         Err(DeviceError::Unsupported("folding".into()))
     }
 
+    /// Folds or unfolds a foldable to a posture or a hinge angle; returns once the display that
+    /// goes with it is lit.
+    async fn fold(&self, _request: FoldRequest) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("folding".into()))
+    }
+
     /// Control Center, Notification Center and Spotlight are opened with the edge swipes a
     /// finger would use, on devices without a Home button. The rest are unsupported.
     async fn perform(&self, action: SystemAction) -> DeviceResult<()> {

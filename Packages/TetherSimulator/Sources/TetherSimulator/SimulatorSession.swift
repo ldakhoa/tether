@@ -125,20 +125,75 @@ public final class SimulatorSession: DeviceSession {
 
     // MARK: Posture
 
-    /// Why `setPosture` cannot work, from what was found on Xcode 27.2 with the iOS 27.1 runtime
-    /// (see .reference/duo/REPORT.md): there is no host API, and SpringBoard's display tool
-    /// service refuses every client without an entitlement only internal builds carry.
-    static let postureUnsupportedReason = "This Xcode gives no way to fold or unfold a simulator from outside it: CoreSimulator has no hinge control, and the guest's display tool service only answers Apple-internal clients."
+    /// Whether the guest folds when the hinge report arrives. The report is the one Xcode's
+    /// Device Hub sends (`TSBHingeMessageSummary`), and the simulator's HID server passes it to the
+    /// guest, but on the iOS 27.1 simulator nothing acts on it: the reader in locationd never
+    /// starts, and the cover display stays lit at every angle. Until a runtime folds, the posture
+    /// is read-only and says why.
+    static let guestFoldsOnHingeReports = false
+
+    /// Why the hinge cannot be set from Tether.
+    static let postureUnsupportedReason =
+        "The iPhone Duo simulator can’t be folded from outside: it ignores the hinge angle sent to it, so it stays as it booted."
+
+    private var canSetHinge: Bool { Self.guestFoldsOnHingeReports && hid?.supportsHinge == true }
+
+    /// The hinge angle Tether last set; nil until then (a simulator boots closed).
+    private let hingeAngle = Mutex<Double?>(nil)
 
     public func postureState() async throws -> PostureState {
         guard capabilities.contains(.foldable), let display = simulatorDisplay else { throw DeviceError.unsupported("folding") }
-        return PostureState(posture: Self.posture(of: display), settable: [], unsupportedReason: Self.postureUnsupportedReason)
+        return Self.postureState(screenName: display.screenName, hingeAngle: hingeAngle.withLock { $0 }, canSetHinge: canSetHinge)
     }
 
-    public func setPosture(_ posture: DevicePosture) async throws {
-        guard capabilities.contains(.foldable) else { throw DeviceError.unsupported("folding") }
-        throw DeviceError.unsupported("folding or unfolding: \(Self.postureUnsupportedReason)")
+    /// The posture from the lit screen and the angle Tether set. The host cannot read the hinge,
+    /// so the angle counts only while the lit screen agrees with it; the cover alone means 0°.
+    static func postureState(screenName: String?, hingeAngle: Double?, canSetHinge: Bool) -> PostureState {
+        let lit = posture(screenName: screenName)
+        var angle = hingeAngle
+        if let set = angle, lit != .unknown, (DevicePosture(hingeAngle: set) == .closed) != (lit == .closed) { angle = nil }
+        if angle == nil && lit == .closed { angle = 0 }
+        return PostureState(
+            posture: angle.map(DevicePosture.init(hingeAngle:)) ?? lit,
+            settable: canSetHinge ? Set(DevicePosture.presets) : [],
+            unsupportedReason: canSetHinge ? nil : postureUnsupportedReason,
+            hingeAngle: angle,
+            angleSettable: canSetHinge
+        )
     }
+
+    /// Sets the hinge, then follows the screen the guest lights for the new angle.
+    public func fold(_ request: FoldRequest) async throws {
+        guard capabilities.contains(.foldable) else { throw DeviceError.unsupported("folding") }
+        guard let hid, canSetHinge else { throw DeviceError.unsupported("folding or unfolding: \(Self.postureUnsupportedReason)") }
+        guard let angle = request.angle else { throw DeviceError.operationFailed("An unknown posture cannot be set.") }
+        try checkOpen()
+        try await send("setting the hinge") { completion in
+            hid.sendHingeAngle(angle, completion: completion)
+        }
+        hingeAngle.withLock { $0 = angle }
+        try await waitForLitScreen(closed: DevicePosture(hingeAngle: angle) == .closed)
+    }
+
+    /// Follows the screen the guest lights after a fold, for at most `timeout`.
+    private func waitForLitScreen(closed: Bool, timeout: Duration = .seconds(6)) async throws {
+        let wanted = closed ? Self.coverScreenName : Self.innerScreenName
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        while clock.now < deadline {
+            await followLitScreen()
+            if let display = simulatorDisplay, display.screenName == wanted, display.isLit {
+                await display.waitForChangeToSettle()
+                return
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let name = Self.displayName(screenName: wanted, screenID: 0)
+        throw DeviceError.operationFailed("The simulator did not light its \(name) display within \(timeout.components.seconds) seconds.")
+    }
+
+    static let coverScreenName = "primary"
+    static let innerScreenName = "primary-1"
 
     public func activeDisplayUpdates() -> AsyncStream<ActiveDisplay> {
         activeDisplays.stream()

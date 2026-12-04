@@ -20,6 +20,8 @@ let package = Package(
                 .linkedFramework("Foundation"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("IOSurface"),
+                // IOCFSerialize, for the hinge report a foldable's HID service reads.
+                .linkedFramework("IOKit"),
             ]
         ),
         // The frame file shared with the camera library injected into simulator apps

@@ -120,6 +120,8 @@ pub trait FfiSessionHost: Send + Sync {
     async fn rotate_crown(&self, amount: f64, duration: Duration) -> Result<(), FfiDeviceError>;
     /// A foldable's posture and the display it shows; unsupported on other devices.
     async fn posture_state(&self) -> Result<FfiPostureState, FfiDeviceError>;
+    /// Folds or unfolds a foldable; returns once the display that goes with it is lit.
+    async fn fold(&self, request: FfiFoldRequest) -> Result<(), FfiDeviceError>;
     async fn perform(&self, action: FfiSystemAction) -> Result<(), FfiDeviceError>;
 
     /// The accessibility tree, flattened depth-first with parents first.
@@ -418,6 +420,10 @@ impl DeviceSession for SessionAdapter {
 
     async fn posture_state(&self) -> DeviceResult<PostureState> {
         Ok(self.0.posture_state().await?.into())
+    }
+
+    async fn fold(&self, request: FoldRequest) -> DeviceResult<()> {
+        Ok(self.0.fold(request.into()).await?)
     }
 
     async fn perform(&self, action: SystemAction) -> DeviceResult<()> {

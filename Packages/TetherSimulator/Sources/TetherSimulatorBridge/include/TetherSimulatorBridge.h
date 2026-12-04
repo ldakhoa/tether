@@ -183,10 +183,22 @@ NS_SWIFT_SENDABLE
 /// one step on its own barely registers. Units are the guest's; 10 steps of 1.0 moved a SwiftUI
 /// crown value at medium sensitivity by about 0.36 on watchOS 10.2.
 - (void)sendCrownRotation:(double)delta completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
+/// YES when the hinge of a foldable can be set (the dtuhidd transport).
+@property (nonatomic, readonly) BOOL supportsHinge;
+/// Opens a foldable's hinge to `degrees` (0 closed, 180 flat), as Xcode's hinge slider does: a
+/// vendor-defined HID report that the guest's HID service hands to the hinge sensor. `completion`
+/// runs once the service has answered; the display that goes with the new angle lights shortly
+/// after.
+- (void)sendHingeAngle:(double)degrees completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
 /// Waits briefly for input already sent to be delivered, then releases the connection. Later
 /// sends fail with TSBErrorInvalidated.
 - (void)invalidate;
 @end
+
+/// What `-[TSBHIDClient sendHingeAngle:completion:]` sends for `degrees`, for tests: the
+/// message type, feature identifier, usage page, usage and version, and the report decoded
+/// again under "report".
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *TSBHingeMessageSummary(double degrees);
 
 /// The guest's device-orientation service (`dthidd`, Xcode 27 and later): the orientation the
 /// simulated accelerometer reports, as UIDeviceOrientation names ("portrait", "landscapeLeft",

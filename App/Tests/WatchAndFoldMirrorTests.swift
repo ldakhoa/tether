@@ -62,19 +62,20 @@ struct FoldableMirrorTests {
         #expect(device.titleSubtitle(showing: "") == "iOS 27.1")
     }
 
-    @Test func theIndicatorSaysWhyThePostureCannotChange() {
-        let closed = PostureState(posture: .closed, unsupportedReason: "No hinge control.")
-        #expect(PostureIndicator.help(closed, display: "Cover")
-            == "Closed, showing the Cover display. The posture can’t be changed here: No hinge control.")
-        #expect(PostureIndicator.help(PostureState(posture: .open), display: nil)
-            == "Open. The posture can’t be changed here.")
-        let settable = PostureState(posture: .halfOpen, settable: [.open, .closed])
-        #expect(PostureIndicator.help(settable, display: "Inner") == "Half Open, showing the Inner display.")
+    @Test func thePostureControlSaysWhyItCannotChange() {
+        let closed = PostureBarState(state: PostureState(posture: .closed, unsupportedReason: "No hinge control."), display: "Cover")
+        #expect(!closed.isEnabled)
+        #expect(closed.help == "Closed, showing the Cover display. The posture can’t be changed here: No hinge control.")
+        let open = PostureBarState(state: PostureState(posture: .open), display: nil)
+        #expect(open.help == "Open. The posture can’t be changed here: \(PostureBarState.defaultReason)")
+        let settable = PostureBarState(state: PostureState(posture: .halfOpen, settable: [.open, .closed]), display: "Inner")
+        #expect(settable.isEnabled)
+        #expect(settable.help == "Partially Open, showing the Inner display. Click to fold or unfold.")
     }
 
     @Test func everyPostureHasASymbolAndATitle() {
-        let symbols = Set(DevicePosture.allCases.map(PostureIndicator.symbol))
-        let titles = Set(DevicePosture.allCases.map(PostureIndicator.title))
+        let symbols = Set(DevicePosture.allCases.map(PostureBarState.symbol))
+        let titles = Set(DevicePosture.allCases.map(PostureBarState.title))
         #expect(symbols.count == DevicePosture.allCases.count)
         #expect(titles.count == DevicePosture.allCases.count)
     }
