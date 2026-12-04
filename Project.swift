@@ -74,7 +74,7 @@ let project = Project(
                     """,
                     name: "Build Rust core",
                     inputPaths: ["$(SRCROOT)/Core/Cargo.lock", "$(SRCROOT)/Core/crates"],
-                    outputPaths: ["$(SRCROOT)/Core/build/tether-mcp"],
+                    outputPaths: ["$(SRCROOT)/Core/build/tether-mcp", "$(SRCROOT)/Core/build/tether"],
                     basedOnDependencyAnalysis: false
                 ),
                 // Agents launch this helper by its path inside the bundle.
@@ -86,6 +86,37 @@ let project = Project(
                     name: "Embed tether-mcp",
                     inputPaths: ["$(SRCROOT)/Core/build/tether-mcp"],
                     outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(EXECUTABLE_FOLDER_PATH)/tether-mcp"]
+                ),
+                // The `tether` command-line tool. Settings ▸ Agents links ~/.local/bin/tether to
+                // it. Signed here because Xcode signs only the app itself; the release script
+                // signs it again with the Developer ID.
+                .post(
+                    script: """
+                    set -euo pipefail
+                    helpers="${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
+                    mkdir -p "$helpers"
+                    cp -f "${SRCROOT}/Core/build/tether" "$helpers/tether"
+                    codesign --force --identifier dev.tether.tether --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$helpers/tether"
+                    """,
+                    name: "Embed tether command-line tool",
+                    inputPaths: ["$(SRCROOT)/Core/build/tether"],
+                    outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/tether"]
+                ),
+                // The agent skill that teaches agents the tools; Settings ▸ Agents installs it.
+                .post(
+                    script: """
+                    set -euo pipefail
+                    skill="${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/AgentSkill/tether"
+                    rm -rf "$skill"
+                    mkdir -p "$skill"
+                    ditto "${SRCROOT}/Core/crates/tether-cli/skill/tether" "$skill"
+                    """,
+                    name: "Embed agent skill",
+                    inputPaths: [
+                        "$(SRCROOT)/Core/crates/tether-cli/skill/tether/SKILL.md",
+                        "$(SRCROOT)/Core/crates/tether-cli/skill/tether/reference.md",
+                    ],
+                    outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AgentSkill/tether/SKILL.md"]
                 ),
                 // The simulator camera: a library for the iOS Simulator that Tether injects into
                 // apps it launches with the camera on (Packages/TetherSimulator/SimCamera). The

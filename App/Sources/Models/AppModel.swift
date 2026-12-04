@@ -77,6 +77,8 @@ final class AppModel {
     let menuBar: MenuBarSetting
     /// Settings ▸ Agents ▸ Connect an Agent.
     let agentClients: AgentClientsModel
+    /// Settings ▸ Agents ▸ Command-Line Tool and Agent Skill.
+    let commandLine: CommandLineToolModel
     /// The Settings pane another window asked to show.
     let settingsRequest = SettingsPaneRequest()
     /// Present only when the app runs on the fake agent server.
@@ -113,6 +115,10 @@ final class AppModel {
                 ? AgentClientsModel.demoConnections(helperPath: helper.path(percentEncoded: false))
                 : [:]
         )
+        commandLine = CommandLineToolModel.live { text in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
         demoAgent = (environment.agentServer as? FakeAgentServer).map {
             DemoAgent(server: $0, registry: environment.registry, approvals: environment.approvals, recorder: environment.recording)
         }

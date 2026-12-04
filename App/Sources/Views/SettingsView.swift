@@ -342,9 +342,11 @@ struct AgentSettingsPane: View {
                     }
                 }
                 .id(SettingsItem.connectAgent)
+                CommandLineToolSections(model: model.commandLine)
             }
             .formStyle(.grouped)
             .task { model.agentClients.refresh() }
+            .task { await model.commandLine.refresh() }
             // The inspector's Agent tab asks for this section; it is below the fold.
             .task(id: model.settingsRequest.serial) {
                 guard let item = model.settingsRequest.takeItem(in: .agents) else { return }

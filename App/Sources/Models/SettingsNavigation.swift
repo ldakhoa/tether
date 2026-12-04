@@ -63,6 +63,14 @@ extension SettingsItem {
         "Connect an Agent",
         "Connect Claude Code, Codex, Cursor, VS Code or Antigravity, or copy the setup for other MCP clients."
     )
+    static let commandLineTool = SettingsItem(
+        "Command-Line Tool",
+        "Install the tether command in ~/.local/bin to drive devices from Terminal, scripts or CI."
+    )
+    static let agentSkill = SettingsItem(
+        "Agent Skill",
+        "Install the skill that teaches Claude Code and Codex how to use Tether’s tools."
+    )
 
     // Remote
     static let remoteControl = SettingsItem(
@@ -113,7 +121,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .appearance: [.appearance, .theme]
         case .simulators: [.slimSimulators, .stopSimulatorsOnQuit]
         case .capture: [.screenshotFolder, .copyScreenshots, .screenshotFrame, .recordingFormat, .recordingFolder, .recordingFrame]
-        case .agents: [.mcpServer, .lookinTools, .serverStatus, .connectAgent]
+        case .agents: [.mcpServer, .lookinTools, .serverStatus, .connectAgent, .commandLineTool, .agentSkill]
         case .remote: [.remoteControl, .pairDevice, .pairedDevices]
         }
     }

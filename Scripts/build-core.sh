@@ -8,6 +8,7 @@
 #   Packages/TetherAgent/Frameworks/TetherCoreRust.xcframework   static libtether_ffi + C header
 #   Packages/TetherAgent/Sources/TetherCoreFFI/TetherCoreFFI.swift   generated UniFFI bindings
 #   Core/build/tether-mcp                                          the stdio MCP helper
+#   Core/build/tether                                              the `tether` command-line tool
 #
 # Needs rustup's toolchain (~/.cargo/bin) with the aarch64-apple-darwin target, and Xcode.
 set -euo pipefail
@@ -36,7 +37,7 @@ fi
 echo "==> cargo build ($PROFILE, $TARGET)"
 # shellcheck disable=SC2086
 cargo build --manifest-path "$CORE/Cargo.toml" --target "$TARGET" $CARGO_PROFILE_FLAG \
-    -p tether-ffi -p tether-mcp
+    -p tether-ffi -p tether-mcp -p tether-cli
 cargo build --manifest-path "$CORE/Cargo.toml" -p uniffi-bindgen-swift --quiet
 
 LIBRARY="$CORE/target/$TARGET/$PROFILE/libtether_ffi.a"
@@ -47,12 +48,17 @@ XCFRAMEWORK="$PACKAGE/Frameworks/TetherCoreRust.xcframework"
 SWIFT_DIR="$PACKAGE/Sources/TetherCoreFFI"
 mkdir -p "$STAMP_DIR" "$PACKAGE/Frameworks" "$SWIFT_DIR"
 
-# The helper: copy when it changed, so its modification time means something to Xcode.
-if ! cmp -s "$HELPER" "$STAMP_DIR/tether-mcp"; then
-    echo "==> Core/build/tether-mcp"
-    cp -f "$HELPER" "$STAMP_DIR/tether-mcp.tmp"
-    mv -f "$STAMP_DIR/tether-mcp.tmp" "$STAMP_DIR/tether-mcp"
-fi
+# The helpers: copy when they changed, so their modification times mean something to Xcode.
+CLI="$CORE/target/$TARGET/$PROFILE/tether"
+for pair in "$HELPER:tether-mcp" "$CLI:tether"; do
+    source="${pair%%:*}"
+    name="${pair##*:}"
+    if ! cmp -s "$source" "$STAMP_DIR/$name"; then
+        echo "==> Core/build/$name"
+        cp -f "$source" "$STAMP_DIR/$name.tmp"
+        mv -f "$STAMP_DIR/$name.tmp" "$STAMP_DIR/$name"
+    fi
+done
 
 # Bindings and XCFramework, when the library is newer than what was made from it last time
 # (or the profile changed).
