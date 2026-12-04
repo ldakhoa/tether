@@ -72,6 +72,35 @@ struct TemporarySimulatorLabelTests {
         }
     }
 
+    /// The device list's rows in each state, and a selected one, as Device Hub draws them.
+    @Test func theDeviceRowsRender() throws {
+        let model = model()
+        let tablet = DeviceDescriptor(
+            id: "id-ipad", name: "iPad Pro 13-inch (M5)", kind: .simulator, platform: .iPadOS, osVersion: "26.3",
+            modelName: "iPad Pro 13-inch (M5)", state: .shutdown, backendID: "test")
+        let phone = DeviceDescriptor(
+            id: "id-phone", name: "Test iPhone", kind: .physical, platform: .iOS, osVersion: "27.2", modelName: "iPhone 18 Pro",
+            state: .booted, backendID: "test", connection: .usb)
+        let emulator = DeviceDescriptor(
+            id: "id-pixel", name: "Pixel 9", kind: .emulator, platform: .android, osVersion: "15", modelName: "Pixel 9",
+            state: .shutdown, backendID: "test")
+        let rows = VStack(alignment: .leading, spacing: 4) {
+            DeviceRow(device: Self.simulator("iPhone 17 Pro"))
+                .padding(.horizontal, 8)
+                .background(Color.accentColor, in: .rect(cornerRadius: 8))
+                .environment(\.backgroundProminence, .increased)
+            DeviceRow(device: Self.simulator("iPhone 17", state: .shutdown)).padding(.horizontal, 8)
+            DeviceRow(device: tablet).padding(.horizontal, 8)
+            DeviceRow(device: phone).padding(.horizontal, 8)
+            DeviceRow(device: emulator).padding(.horizontal, 8)
+        }
+        .padding(8)
+        .environment(model)
+        for scheme in [ColorScheme.light, .dark] {
+            try render(rows, scheme: scheme, size: CGSize(width: 260, height: 270), name: "sidebar-rows-\(scheme.name)")
+        }
+    }
+
     @Test func theInfoTabRenders() throws {
         let model = model()
         let pane = DeviceInfoPane(device: Self.simulator("tether-run-4821", temporary: true)).environment(model)

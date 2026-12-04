@@ -316,17 +316,21 @@ struct FilterField<Accessory: View>: View {
     }
 }
 
-/// A 32-point round tile with a device glyph, as Xcode's Device Hub draws its device list: a
-/// running device is filled with the accent on a brighter tile, a stopped one is a dim outline.
+/// A round tile with a device glyph, as Xcode's Device Hub draws its device list: a running
+/// phone or tablet has a lit screen inside a dark bezel, a stopped one is a dim outline. On a
+/// selected row the tile turns light, so the glyph stays clear on the selection.
 struct DeviceTile: View {
+    static let size: CGFloat = 36
+
     let systemImage: String
     var isActive = false
     var status: DeviceStatus?
+    @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
         Circle()
-            .fill(isActive ? .theme.pressedFill : .theme.hoverFill)
-            .frame(width: 32, height: 32)
+            .fill(prominence == .increased ? AnyShapeStyle(.white.opacity(0.75)) : AnyShapeStyle(.theme.pressedFill))
+            .frame(width: Self.size, height: Self.size)
             .overlay {
                 DeviceGlyph(systemImage: systemImage, isActive: isActive)
             }
@@ -339,8 +343,8 @@ struct DeviceTile: View {
     }
 }
 
-/// The glyph on a `DeviceTile`. Phones and tablets are drawn here, because their symbols have
-/// no filled variant; every other device uses its symbol.
+/// The glyph on a `DeviceTile`. Phones and tablets are drawn here, as Device Hub draws them:
+/// their symbols have no lit-screen variant. Every other device uses its symbol.
 private struct DeviceGlyph: View {
     let systemImage: String
     let isActive: Bool
@@ -358,33 +362,39 @@ private struct DeviceGlyph: View {
 
         var size: CGSize {
             switch self {
-            case .phone: CGSize(width: 11, height: 19)
-            case .tablet: CGSize(width: 15, height: 19)
+            case .phone: CGSize(width: 13, height: 23)
+            case .tablet: CGSize(width: 18, height: 23)
             }
         }
     }
 
     var body: some View {
         if let drawn = Drawn(systemImage: systemImage) {
-            let outline = RoundedRectangle(cornerRadius: 3, style: .continuous)
-            // The bezel and the marks on the screen: near black over the accent, dim otherwise.
+            let outline = RoundedRectangle(cornerRadius: drawn == .phone ? 3.5 : 3, style: .continuous)
+            // The bezel and the marks on the screen: near black around a lit screen, dim otherwise.
             let line = isActive ? AnyShapeStyle(Color.black.opacity(0.85)) : AnyShapeStyle(.theme.tertiaryText)
             outline
                 .fill(isActive ? AnyShapeStyle(.theme.accent) : AnyShapeStyle(.clear))
-                .overlay { outline.strokeBorder(line, lineWidth: 1) }
+                // The screen's light: brighter towards the bottom, as on Device Hub's glyphs.
+                .overlay {
+                    if isActive {
+                        outline.fill(LinearGradient(colors: [.white.opacity(0), .white.opacity(0.35)], startPoint: .top, endPoint: .bottom))
+                    }
+                }
+                .overlay { outline.strokeBorder(line, lineWidth: 1.25) }
                 .overlay(alignment: .top) {
                     if drawn == .phone {
-                        Capsule().fill(line).frame(width: 3.5, height: 1.25).padding(.top, 2.25)
+                        Capsule().fill(line).frame(width: 4, height: 1.5).padding(.top, 2.5)
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    Capsule().fill(line).frame(width: 4.5, height: 1).padding(.bottom, 2.25)
+                    Capsule().fill(line).frame(width: 5, height: 1.25).padding(.bottom, 2.5)
                 }
                 .frame(width: drawn.size.width, height: drawn.size.height)
         } else {
             Image(systemName: systemImage)
                 .symbolVariant(isActive ? .fill : .none)
-                .font(.system(size: 15))
+                .font(.system(size: 17))
                 .foregroundStyle(isActive ? AnyShapeStyle(.theme.accent) : AnyShapeStyle(.theme.tertiaryText))
         }
     }
@@ -393,6 +403,12 @@ private struct DeviceGlyph: View {
 struct DeviceRow: View {
     let device: DeviceDescriptor
     @Environment(AppModel.self) private var model
+    @Environment(\.backgroundProminence) private var prominence
+
+    /// The theme's secondary text, or the system's on a selected row so it stays legible there.
+    private var secondary: AnyShapeStyle {
+        prominence == .increased ? AnyShapeStyle(.secondary) : AnyShapeStyle(.theme.secondaryText)
+    }
 
     var body: some View {
         let status = model.status(of: device)
@@ -410,6 +426,7 @@ struct DeviceRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     Text(device.name)
+                        .fontWeight(.medium)
                         .lineLimit(1)
                     if isAgentActive {
                         Image(systemName: "sparkles")
@@ -424,20 +441,20 @@ struct DeviceRow: View {
                     }
                 }
                 Text(device.sidebarSubtitle)
-                    .font(.caption)
-                    .foregroundStyle(.theme.secondaryText)
+                    .font(.subheadline)
+                    .foregroundStyle(secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 2) {
                 Text(device.osVersion)
-                    .font(.caption2)
-                    .foregroundStyle(.theme.secondaryText)
+                    .font(.subheadline)
+                    .foregroundStyle(secondary)
                     .monospacedDigit()
                 if device.kind == .physical, let connection = device.connection {
                     Image(systemName: connection == .usb ? "cable.connector" : "wifi")
                         .font(.system(size: 9))
-                        .foregroundStyle(.theme.secondaryText)
+                        .foregroundStyle(secondary)
                         .help(device.connectionName)
                 }
             }
@@ -456,8 +473,9 @@ struct NoDevicesRow: View {
             DeviceTile(systemImage: "cable.connector")
             VStack(alignment: .leading, spacing: 1) {
                 Text("No devices")
+                    .fontWeight(.medium)
                 Text("Connect an iPhone or iPad")
-                    .font(.caption)
+                    .font(.subheadline)
                     .foregroundStyle(.theme.secondaryText)
             }
         }
