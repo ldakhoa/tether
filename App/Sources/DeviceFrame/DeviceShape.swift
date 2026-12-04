@@ -60,6 +60,41 @@ struct DeviceShape: Equatable, Sendable {
         case watch
         /// Apple Watch Ultra: the crown and side button, and the Action button on the left.
         case watchWithActionButton
+        /// iPhone Duo closed: the cover display, the hinge's spine along the left edge.
+        case foldableCover
+        /// iPhone Duo open: the inner display, folding across its middle.
+        case foldableInner
+    }
+
+    /// Corner radii that differ from corner to corner.
+    struct Corners: Equatable, Sendable {
+        var topLeft: CGFloat
+        var topRight: CGFloat
+        var bottomRight: CGFloat
+        var bottomLeft: CGFloat
+
+        static func uniform(_ value: CGFloat) -> Corners {
+            Corners(topLeft: value, topRight: value, bottomRight: value, bottomLeft: value)
+        }
+
+        func inset(by amount: CGFloat) -> Corners {
+            Corners(topLeft: max(0, topLeft - amount), topRight: max(0, topRight - amount),
+                    bottomRight: max(0, bottomRight - amount), bottomLeft: max(0, bottomLeft - amount))
+        }
+
+        func scaled(by scale: CGFloat) -> Corners {
+            Corners(topLeft: topLeft * scale, topRight: topRight * scale, bottomRight: bottomRight * scale,
+                    bottomLeft: bottomLeft * scale)
+        }
+    }
+
+    /// Where a foldable folds, drawn on the body.
+    enum Hinge: Equatable, Sendable {
+        /// Closed: the folded hinge shows as a spine of this width along the body's left edge.
+        case spine(width: CGFloat)
+        /// Open: the fold runs across the screen's middle, marked by a short line in the bezel on
+        /// each side.
+        case crease
     }
 
     enum Edge: Equatable, Sendable {
@@ -101,6 +136,12 @@ struct DeviceShape: Equatable, Sendable {
     /// Diameter of the round Home button centred in the bottom inset, if there is one.
     var homeButtonDiameter: CGFloat?
     var buttons: [SideButton]
+    /// Per-corner radii of the screen, when its corners differ (the cover display of iPhone Duo is
+    /// square on the hinge side). Nil: every corner is `screenCornerRadius`.
+    var screenCorners: Corners? = nil
+    /// Per-corner radii of the body, when they differ. Nil: every corner is `bodyCornerRadius`.
+    var bodyCorners: Corners? = nil
+    var hinge: Hinge? = nil
 
     struct Insets: Equatable, Sendable {
         var top: CGFloat
@@ -143,7 +184,12 @@ struct DeviceShape: Equatable, Sendable {
     }
 
     /// The same screen without the body around it.
-    var withoutFrame: DeviceShape { .screenOnly(cornerRadius: screenCornerRadius) }
+    var withoutFrame: DeviceShape {
+        var shape = DeviceShape.screenOnly(cornerRadius: screenCornerRadius)
+        shape.screenCorners = screenCorners
+        shape.bodyCorners = screenCorners
+        return shape
+    }
 }
 
 // MARK: Choosing a shape
@@ -166,6 +212,10 @@ enum DeviceShapeCatalog {
     }
 
     static let rules: [Rule] = [
+        // iPhone Duo folds: closed it shows the cover display, open the larger inner display. Both
+        // screens are nearly 4:3, so it must come before the Home-button rule.
+        Rule(family: .foldableInner) { device, size in isFoldable(device) && min(size.width, size.height) >= innerDisplayMinimumWidth },
+        Rule(family: .foldableCover) { device, _ in isFoldable(device) },
         // Phones. The hardware identifier is the most reliable signal, then the name, then the
         // screen's shape (Home-button phones are 16:9, the rest are taller).
         Rule(family: .phoneWithHomeButton) { device, size in
@@ -204,6 +254,15 @@ enum DeviceShapeCatalog {
         },
         Rule(family: .watch) { device, _ in device.platform == .watchOS },
     ]
+
+    /// The inner display of iPhone Duo is 669 points wide, the cover display 466.
+    static let innerDisplayMinimumWidth: CGFloat = 560
+
+    static func isFoldable(_ device: DeviceDescriptor) -> Bool {
+        guard device.platform == .iOS else { return false }
+        if let identifier = device.modelIdentifier, identifier == "iPhone19,4" { return true }
+        return nameContains(device, ["iPhone Duo"])
+    }
 
     private static func identifierMajor(_ device: DeviceDescriptor, prefix: String) -> Int? {
         guard let identifier = device.modelIdentifier, identifier.hasPrefix(prefix) else { return nil }
@@ -286,6 +345,38 @@ extension DeviceShape {
                 family: family, insets: insets, screenCornerRadius: (ultra ? 30 : 40) * u,
                 bodyCornerRadius: (ultra ? 46 : 54) * u, bandWidth: 4 * u, cutout: .none, homeButtonDiameter: nil,
                 buttons: watchButtons(screenHeight: screenSize.height, insets: insets, unit: u, actionButton: ultra)
+            )
+        case .foldableCover:
+            // Measured from the cover display (466 by 678 points): narrow bezels, the hinge's
+            // spine on the left, and the volume buttons on the top edge.
+            let u = width / 466
+            let screen = Corners(topLeft: 8 * u, topRight: 59 * u, bottomRight: 59 * u, bottomLeft: 8 * u)
+            return DeviceShape(
+                family: family, insets: Insets(top: 14 * u, left: 26 * u, bottom: 14 * u, right: 22 * u),
+                screenCornerRadius: 59 * u, bodyCornerRadius: 80 * u, bandWidth: 3 * u, cutout: .none,
+                homeButtonDiameter: nil,
+                buttons: [
+                    SideButton(edge: .top, center: 269 * u, length: 66 * u, control: .button(.volumeDown)),
+                    SideButton(edge: .top, center: 349 * u, length: 66 * u, control: .button(.volumeUp)),
+                    SideButton(edge: .right, center: 258 * u, length: 113 * u, control: .button(.lock), holds: true),
+                ],
+                screenCorners: screen,
+                bodyCorners: Corners(topLeft: 18 * u, topRight: 80 * u, bottomRight: 80 * u, bottomLeft: 18 * u),
+                hinge: .spine(width: 9 * u)
+            )
+        case .foldableInner:
+            // Measured from the inner display (669 by 951 points, as its pixels lie): even
+            // bezels, the fold across the middle, volume on the left and the side button on top.
+            let u = width / 669
+            return DeviceShape(
+                family: family, insets: .uniform(17 * u), screenCornerRadius: 55 * u, bodyCornerRadius: 72 * u,
+                bandWidth: 3 * u, cutout: .none, homeButtonDiameter: nil,
+                buttons: [
+                    SideButton(edge: .left, center: 147 * u, length: 66 * u, control: .button(.volumeUp)),
+                    SideButton(edge: .left, center: 221 * u, length: 66 * u, control: .button(.volumeDown)),
+                    SideButton(edge: .top, center: 252 * u, length: 113 * u, control: .button(.lock), holds: true),
+                ],
+                hinge: .crease
             )
         case .screenOnly:
             return .screenOnly(cornerRadius: width * 0.06)

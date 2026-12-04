@@ -81,6 +81,9 @@ enum DeviceFrameRenderer {
     private static func screenPath(_ geometry: MirrorGeometry) -> CGPath {
         let s = geometry.scale
         let screen = geometry.screenInCanvas.scaled(by: s)
+        if let corners = geometry.shape.screenCorners {
+            return corners.scaled(by: s).path(in: screen, continuous: true)
+        }
         return RoundedRectangle(cornerRadius: geometry.shape.screenCornerRadius * s, style: .continuous).path(in: screen).cgPath
     }
 
@@ -99,7 +102,8 @@ enum DeviceFrameRenderer {
 
         let body = geometry.bodyInCanvas.scaled(by: s)
         let bodyRadius = min(shape.bodyCornerRadius * s, body.width / 2, body.height / 2)
-        let bodyPath = CGPath(roundedRect: body, cornerWidth: bodyRadius, cornerHeight: bodyRadius, transform: nil)
+        let bodyPath = shape.bodyCorners.map { $0.scaled(by: s).path(in: body, continuous: false) }
+            ?? CGPath(roundedRect: body, cornerWidth: bodyRadius, cornerHeight: bodyRadius, transform: nil)
         context.addPath(bodyPath)
         context.setFillColor(palette.body.cgColor)
         context.fillPath()
@@ -111,7 +115,11 @@ enum DeviceFrameRenderer {
             let innerRadius = max(0, shape.bodyCornerRadius * s - band)
             let ring = CGMutablePath()
             ring.addPath(bodyPath)
-            ring.addRoundedRect(in: inner, cornerWidth: min(innerRadius, inner.width / 2), cornerHeight: min(innerRadius, inner.height / 2))
+            if let corners = shape.bodyCorners {
+                ring.addPath(corners.scaled(by: s).inset(by: band).path(in: inner, continuous: false))
+            } else {
+                ring.addRoundedRect(in: inner, cornerWidth: min(innerRadius, inner.width / 2), cornerHeight: min(innerRadius, inner.height / 2))
+            }
             if let gradient = CGGradient(colorsSpace: colorSpace, colors: palette.metal.map(\.cgColor) as CFArray, locations: [0, 1]) {
                 context.saveGState()
                 context.addPath(ring)
@@ -120,6 +128,12 @@ enum DeviceFrameRenderer {
                 context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: canvasHeight), options: [])
                 context.restoreGState()
             }
+        }
+
+        if shape.hasFrame, let hinge = DeviceFrameLayers.hingePath(geometry) {
+            context.addPath(hinge)
+            context.setFillColor(palette.hinge.cgColor)
+            context.fillPath()
         }
 
         // The screen: a hole the picture shows through.
@@ -182,5 +196,18 @@ enum DeviceFrameRenderer {
     @MainActor
     static var prefersDark: Bool {
         NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+}
+
+extension DeviceShape.Corners {
+    /// A rectangle with these corners, in a top-left coordinate system. `continuous` gives the
+    /// screen's smooth corners; the body's are circular, as for the other devices.
+    func path(in rect: CGRect, continuous: Bool) -> CGPath {
+        let limit = min(rect.width, rect.height) / 2
+        return UnevenRoundedRectangle(
+            topLeadingRadius: min(topLeft, limit), bottomLeadingRadius: min(bottomLeft, limit),
+            bottomTrailingRadius: min(bottomRight, limit), topTrailingRadius: min(topRight, limit),
+            style: continuous ? .continuous : .circular
+        ).path(in: rect).cgPath
     }
 }

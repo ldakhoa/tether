@@ -18,6 +18,10 @@ final class DeviceFrameLayers {
     private let bandMask = CAShapeLayer()
     private let detailLayer = CAShapeLayer()
     private let homeButtonLayer = CAShapeLayer()
+    /// The spine or fold line of a foldable.
+    private let hingeLayer = CAShapeLayer()
+    /// Clips the screen when its corners differ (`DeviceShape.screenCorners`).
+    private let screenMask = CAShapeLayer()
     private var buttonLayers: [CAShapeLayer] = []
 
     private var geometry: MirrorGeometry?
@@ -45,7 +49,7 @@ final class DeviceFrameLayers {
         detailLayer.fillColor = NSColor.black.cgColor
         homeButtonLayer.fillColor = NSColor(white: 0.05, alpha: 1).cgColor
 
-        for layer in [buttonsLayer, baseLayer, bandLayer, screenLayer, detailLayer, homeButtonLayer, touchesLayer] {
+        for layer in [buttonsLayer, baseLayer, bandLayer, hingeLayer, screenLayer, detailLayer, homeButtonLayer, touchesLayer] {
             container.addSublayer(layer)
         }
         touchesLayer.masksToBounds = false
@@ -74,7 +78,8 @@ final class DeviceFrameLayers {
         container.bounds = CGRect(x: 0, y: 0, width: geometry.canvasSize.width * s, height: geometry.canvasSize.height * s)
 
         let body = geometry.bodyInCanvas.scaled(by: s)
-        let bodyPath = CGPath(roundedRect: body, cornerWidth: shape.bodyCornerRadius * s, cornerHeight: shape.bodyCornerRadius * s, transform: nil)
+        let bodyPath = shape.bodyCorners.map { $0.scaled(by: s).path(in: body, continuous: false) }
+            ?? CGPath(roundedRect: body, cornerWidth: shape.bodyCornerRadius * s, cornerHeight: shape.bodyCornerRadius * s, transform: nil)
         baseLayer.frame = container.bounds
         baseLayer.path = bodyPath
         baseLayer.shadowPath = bodyPath
@@ -87,14 +92,29 @@ final class DeviceFrameLayers {
         let innerRadius = max(0, shape.bodyCornerRadius * s - band)
         let ring = CGMutablePath()
         ring.addPath(bodyPath)
-        ring.addRoundedRect(in: inner, cornerWidth: innerRadius, cornerHeight: innerRadius)
+        if let corners = shape.bodyCorners {
+            ring.addPath(corners.scaled(by: s).inset(by: band).path(in: inner, continuous: false))
+        } else {
+            ring.addRoundedRect(in: inner, cornerWidth: innerRadius, cornerHeight: innerRadius)
+        }
         bandMask.path = ring
         bandLayer.startPoint = CGPoint(x: 0.5, y: 0)
         bandLayer.endPoint = CGPoint(x: 0.5, y: 1)
 
         screenLayer.frame = geometry.screenInCanvas.scaled(by: s)
-        screenLayer.cornerRadius = shape.screenCornerRadius * s
+        if let corners = shape.screenCorners {
+            screenLayer.cornerRadius = 0
+            screenMask.frame = screenLayer.bounds
+            screenMask.path = corners.scaled(by: s).path(in: screenLayer.bounds, continuous: true)
+            screenLayer.mask = screenMask
+        } else {
+            screenLayer.mask = nil
+            screenLayer.cornerRadius = shape.screenCornerRadius * s
+        }
         touchesLayer.frame = screenLayer.frame
+
+        hingeLayer.frame = container.bounds
+        hingeLayer.path = shape.hasFrame ? Self.hingePath(geometry) : nil
 
         detailLayer.frame = container.bounds
         detailLayer.path = shape.hasFrame ? Self.detailPath(geometry) : nil
@@ -185,6 +205,29 @@ final class DeviceFrameLayers {
         return path
     }
 
+    /// The spine of a closed foldable along the body's left edge, or the short lines in the
+    /// bezel where an open one folds, in canvas points times the scale. Nil for other devices.
+    nonisolated static func hingePath(_ geometry: MirrorGeometry) -> CGPath? {
+        guard let hinge = geometry.shape.hinge else { return nil }
+        let s = geometry.scale
+        let body = geometry.bodyInCanvas
+        let path = CGMutablePath()
+        switch hinge {
+        case .spine(let width):
+            let inset = geometry.shape.bandWidth
+            let spine = CGRect(x: body.minX, y: body.minY + inset, width: width, height: body.height - 2 * inset).scaled(by: s)
+            path.addRoundedRect(in: spine, cornerWidth: spine.width / 2, cornerHeight: spine.width / 2)
+        case .crease:
+            let screen = geometry.screenInCanvas
+            let thickness: CGFloat = 1
+            let left = CGRect(x: body.minX, y: screen.midY - thickness / 2, width: screen.minX - body.minX, height: thickness)
+            let right = CGRect(x: screen.maxX, y: screen.midY - thickness / 2, width: body.maxX - screen.maxX, height: thickness)
+            path.addRect(left.scaled(by: s))
+            path.addRect(right.scaled(by: s))
+        }
+        return path
+    }
+
     private func applyColors() {
         CATransaction.begin()
         CATransaction.setDisableActions(pressed == nil)
@@ -194,6 +237,7 @@ final class DeviceFrameLayers {
         baseLayer.shadowOpacity = isDark ? 0.5 : 0.3
         detailLayer.fillColor = palette.detail(hasHomeButton: geometry?.shape.hasHomeButton == true).cgColor
         let pressedHome = pressed == .button(.home)
+        hingeLayer.fillColor = palette.hinge.cgColor
         homeButtonLayer.fillColor = palette.homeButtonFill(pressed: pressedHome).cgColor
         homeButtonLayer.strokeColor = palette.homeButtonRing(pressed: pressedHome).cgColor
         if let buttons = geometry?.shape.buttons {
@@ -222,6 +266,9 @@ struct DeviceFramePalette {
     func detail(hasHomeButton: Bool) -> NSColor {
         hasHomeButton ? NSColor(white: 0.16, alpha: 1) : .black
     }
+
+    /// A foldable's spine and fold lines.
+    var hinge: NSColor { NSColor(white: dark ? 0.36 : 0.40, alpha: 1) }
 
     func homeButtonFill(pressed: Bool) -> NSColor { NSColor(white: pressed ? 0.2 : 0.05, alpha: 1) }
     func homeButtonRing(pressed: Bool) -> NSColor { NSColor(white: pressed ? 0.55 : 0.32, alpha: 1) }

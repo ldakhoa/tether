@@ -11,7 +11,7 @@ enum PhysicalSize {
     /// (an iPad mini is 326 ppi), and only a zoom level.
     static func devicePointsPerInch(_ family: DeviceShape.Family) -> CGFloat {
         switch family {
-        case .phoneWithIsland, .phoneWithNotch: 460.0 / 3
+        case .phoneWithIsland, .phoneWithNotch, .foldableCover, .foldableInner: 460.0 / 3
         case .phoneWithHomeButton: 326.0 / 2
         case .tablet, .tabletWithHomeButton: 264.0 / 2
         case .watch, .watchWithActionButton: 326.0 / 2
