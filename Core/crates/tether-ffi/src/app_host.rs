@@ -1,0 +1,230 @@
+//! Tether's own settings and diagnostics: the foreign trait the app implements for
+//! `get_tether_settings`, `set_tether_setting` and `export_diagnostics`, its records, and the
+//! adapter that makes it a `tether-core` `AppHost`.
+//!
+//! Rust owns which settings exist and which an agent may change (`tether_core::app_host`); the
+//! app applies a change on the models Settings uses and writes the diagnostics zip.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use tether_core::app_host::{AppHost, DiagnosticsExport, DiagnosticsSection, SettingReading};
+
+/// One setting's current value: `"true"`, `"false"` or the word a choice holds.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSettingReading {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiDiagnosticsSection {
+    pub title: String,
+    /// `collected`, `partly collected`, `failed` or `not collected`.
+    pub status: String,
+    pub files: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiDiagnosticsExport {
+    /// The zip that was written.
+    pub path: String,
+    pub bytes: u64,
+    pub sections: Vec<FfiDiagnosticsSection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum FfiAppError {
+    /// The app could not do it; the message says why, for the agent.
+    #[error("{message}")]
+    Refused { message: String },
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for FfiAppError {
+    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Refused {
+            message: format!("Tether's settings failed unexpectedly: {}", error.reason),
+        }
+    }
+}
+
+/// Tether's settings and diagnostics, implemented in Swift by `AppAdapter` over the app's
+/// `AgentAppControl`.
+#[uniffi::export(with_foreign)]
+#[async_trait]
+pub trait FfiAppHost: Send + Sync {
+    /// The current value of every setting an agent may change.
+    async fn read_settings(&self) -> Result<Vec<FfiSettingReading>, FfiAppError>;
+
+    /// Changes one of those settings; `value` is `"true"`, `"false"` or a choice's word. Answers
+    /// with one sentence on what happened.
+    async fn change_setting(&self, key: String, value: String) -> Result<String, FfiAppError>;
+
+    /// Writes the scrubbed diagnostics zip into `folder`, which exists, and says what it holds.
+    /// Opens no window and no Finder.
+    async fn export_diagnostics(&self, folder: String)
+    -> Result<FfiDiagnosticsExport, FfiAppError>;
+}
+
+pub struct AppHostAdapter(pub Arc<dyn FfiAppHost>);
+
+fn message(error: FfiAppError) -> String {
+    match error {
+        FfiAppError::Refused { message } => message,
+    }
+}
+
+#[async_trait]
+impl AppHost for AppHostAdapter {
+    async fn read_settings(&self) -> Result<Vec<SettingReading>, String> {
+        let readings = self.0.read_settings().await.map_err(message)?;
+        Ok(readings
+            .into_iter()
+            .map(|r| SettingReading {
+                key: r.key,
+                value: r.value,
+            })
+            .collect())
+    }
+
+    async fn change_setting(&self, key: &str, value: &str) -> Result<String, String> {
+        self.0
+            .change_setting(key.to_owned(), value.to_owned())
+            .await
+            .map_err(message)
+    }
+
+    async fn export_diagnostics(&self, folder: &str) -> Result<DiagnosticsExport, String> {
+        let export = self
+            .0
+            .export_diagnostics(folder.to_owned())
+            .await
+            .map_err(message)?;
+        Ok(DiagnosticsExport {
+            path: export.path,
+            bytes: export.bytes,
+            sections: export
+                .sections
+                .into_iter()
+                .map(|s| DiagnosticsSection {
+                    title: s.title,
+                    status: s.status,
+                    files: s.files,
+                })
+                .collect(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Recorder {
+        changes: Mutex<Vec<(String, String)>>,
+        folders: Mutex<Vec<String>>,
+        refuses: bool,
+    }
+
+    #[async_trait]
+    impl FfiAppHost for Recorder {
+        async fn read_settings(&self) -> Result<Vec<FfiSettingReading>, FfiAppError> {
+            if self.refuses {
+                return Err(FfiAppError::Refused {
+                    message: "Still starting.".into(),
+                });
+            }
+            Ok(vec![FfiSettingReading {
+                key: "appearance".into(),
+                value: "dark".into(),
+            }])
+        }
+
+        async fn change_setting(&self, key: String, value: String) -> Result<String, FfiAppError> {
+            if self.refuses {
+                return Err(FfiAppError::Refused {
+                    message: "Still starting.".into(),
+                });
+            }
+            self.changes.lock().unwrap().push((key.clone(), value));
+            Ok(format!("Changed {key}."))
+        }
+
+        async fn export_diagnostics(
+            &self,
+            folder: String,
+        ) -> Result<FfiDiagnosticsExport, FfiAppError> {
+            if self.refuses {
+                return Err(FfiAppError::Refused {
+                    message: "Still starting.".into(),
+                });
+            }
+            self.folders.lock().unwrap().push(folder.clone());
+            Ok(FfiDiagnosticsExport {
+                path: format!("{folder}/d.zip"),
+                bytes: 10,
+                sections: vec![FfiDiagnosticsSection {
+                    title: "System".into(),
+                    status: "collected".into(),
+                    files: 3,
+                }],
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn readings_changes_and_exports_reach_the_host_and_come_back() {
+        let recorder = Arc::new(Recorder::default());
+        let adapter = AppHostAdapter(recorder.clone());
+        assert_eq!(
+            adapter.read_settings().await.unwrap(),
+            [SettingReading {
+                key: "appearance".into(),
+                value: "dark".into()
+            }]
+        );
+        assert_eq!(
+            adapter.change_setting("show_touches", "false").await,
+            Ok("Changed show_touches.".to_owned())
+        );
+        assert_eq!(
+            *recorder.changes.lock().unwrap(),
+            [("show_touches".to_owned(), "false".to_owned())]
+        );
+        let export = adapter.export_diagnostics("/scratch").await.unwrap();
+        assert_eq!(export.path, "/scratch/d.zip");
+        assert_eq!(export.bytes, 10);
+        assert_eq!(
+            export.sections,
+            [DiagnosticsSection {
+                title: "System".into(),
+                status: "collected".into(),
+                files: 3
+            }]
+        );
+        assert_eq!(*recorder.folders.lock().unwrap(), ["/scratch"]);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_the_message() {
+        let adapter = AppHostAdapter(Arc::new(Recorder {
+            refuses: true,
+            ..Recorder::default()
+        }));
+        assert_eq!(
+            adapter.read_settings().await,
+            Err("Still starting.".to_owned())
+        );
+        assert_eq!(
+            adapter.change_setting("appearance", "dark").await,
+            Err("Still starting.".to_owned())
+        );
+        assert_eq!(
+            adapter.export_diagnostics("/x").await,
+            Err("Still starting.".to_owned())
+        );
+    }
+}

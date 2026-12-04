@@ -91,6 +91,10 @@ impl Executor<'_> {
                 // The window, not the device: no session is opened.
                 return super::window::run(self.host, require(device)?, call).await;
             }
+            ToolCall::Tether(call) => {
+                // Tether itself, not a device: no session is opened.
+                return super::tether_app::run(self.host, call).await;
+            }
             ToolCall::Lookin(call) => {
                 return super::lookin::run(self.host, require(device)?, call).await;
             }
@@ -521,6 +525,7 @@ impl Executor<'_> {
             | ToolCall::Simulators(_)
             | ToolCall::AppFiles(_)
             | ToolCall::Window(_)
+            | ToolCall::Tether(_)
             | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
         }
     }

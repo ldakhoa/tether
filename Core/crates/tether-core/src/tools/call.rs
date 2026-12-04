@@ -17,6 +17,7 @@ use super::navigation::NavigationCall;
 use super::network::NetworkCall;
 use super::settings::SettingsCall;
 use super::simulators::SimulatorsCall;
+use super::tether_app::TetherCall;
 use super::user_defaults::UserDefaultsCall;
 use super::window::WindowCall;
 use crate::app_actions::LaunchOverrides;
@@ -274,6 +275,9 @@ pub enum ToolCall {
     Simulators(SimulatorsCall),
     /// What Tether's window shows: `select_device`, the mirroring tools, `remove_device_from_list`.
     Window(WindowCall),
+    /// Tether's own settings and diagnostics: `get_tether_settings`, `set_tether_setting` and
+    /// `export_diagnostics`.
+    Tether(TetherCall),
     /// `list_webviews`, `inspect_webview_element`, `get_webview_html`, `get_webview_console` and
     /// `evaluate_webview_js`.
     Web(super::webview::WebCall),
@@ -338,6 +342,7 @@ impl ParsedCall {
             ToolCall::ListDevices { .. }
             | ToolCall::ListSchemes { .. }
             | ToolCall::BuildHistory(_)
+            | ToolCall::Tether(_)
             | ToolCall::Simulators(SimulatorsCall::Create { .. }) => false,
             ToolCall::RequestUser { .. } => self.device.is_some(),
             _ => true,
@@ -783,6 +788,9 @@ impl ToolCall {
             | Tool::StopMirroring
             | Tool::ReconnectMirroring
             | Tool::RemoveDeviceFromList => Self::Window(WindowCall::parse(tool, args)?),
+            Tool::GetTetherSettings | Tool::SetTetherSetting | Tool::ExportDiagnostics => {
+                Self::Tether(TetherCall::parse(tool, args, home)?)
+            }
             Tool::ListWebviews
             | Tool::InspectWebviewElement
             | Tool::GetWebviewHtml
@@ -872,6 +880,9 @@ impl ToolCall {
                             | Tool::RequestUser
                             | Tool::CreateSimulator
                             | Tool::DeleteSimulator
+                            | Tool::GetTetherSettings
+                            | Tool::SetTetherSetting
+                            | Tool::ExportDiagnostics
                     ) {
                         return Err(step_error(format!(
                             "{tool_name} cannot run inside a batch."
@@ -1024,6 +1035,7 @@ impl ToolCall {
             Self::Navigation(call) => call.summary(),
             Self::Simulators(call) => call.summary(),
             Self::Window(call) => call.summary(),
+            Self::Tether(call) => call.summary(),
             Self::Web(call) => super::webview::summary(call),
             Self::ListSchemes { project } => format!(
                 "List schemes of {}",

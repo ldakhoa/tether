@@ -11,6 +11,7 @@ use tether_core::server::AgentServer;
 use tether_core::server::socket::SocketError;
 use tether_core::tools::{HostPaths, ToolHost};
 
+use crate::app_host::{AppHostAdapter, FfiAppHost};
 use crate::hosts::*;
 use crate::lookin::{FfiLookinHost, LookinHostAdapter};
 use crate::network::{FfiNetworkHost, NetworkHostAdapter};
@@ -101,6 +102,7 @@ impl FfiAgentServer {
         prompts: Option<Arc<dyn FfiPromptHost>>,
         web_inspector: Option<Arc<dyn FfiWebInspectorHost>>,
         window: Option<Arc<dyn FfiWindowHost>>,
+        app: Option<Arc<dyn FfiAppHost>>,
     ) -> Arc<Self> {
         let _runtime = runtime().enter();
         let registry = DeviceRegistry::new(vec![Arc::new(DeviceHostBackend(devices))]);
@@ -116,6 +118,7 @@ impl FfiAgentServer {
         host.prompts = prompts.map(|p| Arc::new(PromptHostAdapter(p)) as _);
         host.webinspector = web_inspector.map(|w| Arc::new(WebInspectorHostAdapter(w)) as _);
         host.window = window.map(|w| Arc::new(WindowHostAdapter(w)) as _);
+        host.app = app.map(|a| Arc::new(AppHostAdapter(a)) as _);
         host.headless = config.headless;
         if let Some(timeout) = config.approval_timeout {
             host.approval_timeout = timeout;

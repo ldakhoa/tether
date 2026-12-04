@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 
 use super::call::{BatchStep, ParsedCall, ToolCall, last_component};
 use super::exec::Executor;
+use super::tether_app::TetherCall;
 use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput};
 use crate::activity::ActivityRecorder;
 use crate::device::current_cancellation;
@@ -360,6 +361,27 @@ impl ToolSession {
         }))
     }
 
+    /// The question for a call that takes no device: changing one of Tether's own settings,
+    /// which names the setting, its old value and the new one. Nothing to ask when the value
+    /// would not change.
+    async fn approval_without_device(
+        &self,
+        call: &ToolCall,
+    ) -> Result<Option<Approval>, ToolFailure> {
+        let ToolCall::Tether(call @ TetherCall::SetSetting { spec, .. }) = call else {
+            return Ok(None);
+        };
+        let current = super::tether_app::current_value(&self.host, spec).await?;
+        let client = locked(&self.client).name.clone();
+        Ok(call
+            .approval(&client, &current)
+            .map(|(title, detail, what)| Approval {
+                title,
+                detail,
+                what,
+            }))
+    }
+
     async fn require_approval(
         &self,
         tool: Tool,
@@ -367,11 +389,14 @@ impl ToolSession {
         device: Option<&DeviceDescriptor>,
         note: &(dyn Fn(String) + Send + Sync),
     ) -> Result<(), ToolFailure> {
-        let Some(device) = device else { return Ok(()) };
         if !tool.needs_approval() {
             return Ok(());
         }
-        let Some(approval) = self.approval(call, device)? else {
+        let approval = match device {
+            Some(device) => self.approval(call, device)?,
+            None => self.approval_without_device(call).await?,
+        };
+        let Some(approval) = approval else {
             return Ok(());
         };
         // An answer for the session covers every tool but the ones that erase data: allowing one
@@ -386,7 +411,7 @@ impl ToolSession {
             tool: tool.name().to_owned(),
             title: approval.title,
             detail: Some(approval.detail),
-            device_id: Some(device.id.clone()),
+            device_id: device.map(|d| d.id.clone()),
             erases_data: tool.erases_data(),
         };
         let timeout = self.host.approval_timeout;

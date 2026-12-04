@@ -18,6 +18,8 @@
 //! - [`user_defaults`]: an app's saved preferences, for the `*_user_default*` tools.
 //! - [`locale`]: a device's language and region, for `set_device_language`.
 //! - [`app_files`]: files in an app's containers, for the `*_app_file*` tools.
+//! - [`app_host`]: Tether's own settings and diagnostics, for `get_tether_settings`,
+//!   `set_tether_setting` and `export_diagnostics`.
 //! - [`accessibility`]: the accessibility audit and the VoiceOver navigator, for the
 //!   Accessibility tab and `accessibility_audit`.
 
@@ -25,6 +27,7 @@ pub mod accessibility;
 pub mod activity;
 pub mod app_actions;
 pub mod app_files;
+pub mod app_host;
 pub mod build;
 pub mod build_history;
 pub mod camera;

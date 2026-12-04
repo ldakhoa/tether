@@ -19,6 +19,7 @@ pub mod network;
 pub mod session;
 pub mod settings;
 pub mod simulators;
+pub mod tether_app;
 pub mod user_defaults;
 pub mod webview;
 pub mod window;
@@ -28,6 +29,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::app_host::AppHost;
 use crate::build::XcodeBuilder;
 use crate::device::DeviceRegistry;
 use crate::host::{ApprovalProvider, HandoffProvider, RecordingService, ServerObserver};
@@ -175,6 +177,9 @@ pub struct ToolHost {
     /// Tether's window; `None` disables the tools that change what it shows (`select_device`,
     /// the mirroring tools and `remove_device_from_list`).
     pub window: Option<Arc<dyn WindowHost>>,
+    /// Tether's own settings and diagnostics; `None` disables `get_tether_settings`,
+    /// `set_tether_setting` and `export_diagnostics`. Offered headless too: they need no window.
+    pub app: Option<Arc<dyn AppHost>>,
     pub builder: XcodeBuilder,
     /// Every Xcode build on this Mac; `None` disables the `build_history` tool.
     pub build_history: Option<Arc<crate::build_history::BuildHistory>>,
@@ -193,7 +198,7 @@ impl ToolHost {
 
     /// Whether `tools/list` offers `tool`: the `lookin_*` tools need a Lookin host, the
     /// `network_*` tools a network host, the alert tools a prompt host, the web view tools a
-    /// web inspector host and the window tools a window host.
+    /// web inspector host, the window tools a window host and the Tether tools an app host.
     pub fn offers(&self, tool: Tool) -> bool {
         (self.lookin.is_some() || !tool.is_lookin())
             && (self.prompts.is_some() || !tool.is_alert())
@@ -201,6 +206,7 @@ impl ToolHost {
             && (self.network.is_some() || !tool.is_network())
             && (self.build_history.is_some() || tool != Tool::BuildHistory)
             && (self.window.is_some() || !tool.is_window())
+            && (self.app.is_some() || !tool.is_tether_app())
     }
 
     pub fn new(
@@ -219,6 +225,7 @@ impl ToolHost {
             webinspector: None,
             network: None,
             window: None,
+            app: None,
             builder: XcodeBuilder::new(&paths.home),
             build_history: None,
             observer,

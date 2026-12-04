@@ -52,6 +52,10 @@ public final class TetherAgentServer: AgentServer {
         /// `remove_device_from_list`, which change what the app's window shows. Nil: the tools are
         /// not offered.
         public var window: (any AgentWindowControl)?
+        /// Serves `get_tether_settings`, `set_tether_setting` and `export_diagnostics`: the app's
+        /// own settings and its diagnostics zip. Offered headless too. Nil: the tools are not
+        /// offered.
+        public var app: (any AgentAppControl)?
         /// Tether runs headless (`tether headless`): the server's instructions tell agents that
         /// nobody sees a mirror and ask them to show the person screenshots of the steps that
         /// matter. The window tools are not offered then, whatever `window` is.
@@ -73,6 +77,7 @@ public final class TetherAgentServer: AgentServer {
             prompts: PromptRecognizer? = nil,
             webInspector: (any WebInspectorService)? = nil,
             window: (any AgentWindowControl)? = nil,
+            app: (any AgentAppControl)? = nil,
             headless: Bool = false,
             screenGate: (any ScreenGate)? = nil
         ) {
@@ -87,6 +92,7 @@ public final class TetherAgentServer: AgentServer {
             self.prompts = prompts
             self.webInspector = webInspector
             self.window = window
+            self.app = app
             self.headless = headless
             self.screenGate = screenGate
         }
@@ -141,7 +147,9 @@ public final class TetherAgentServer: AgentServer {
             prompts: options.prompts.map { PromptsAdapter($0, registry: registry) },
             webInspector: options.webInspector.map { WebInspectorAdapter($0, registry: registry) },
             // Headless, there is no window for these tools to change.
-            window: options.headless ? nil : options.window.map(WindowAdapter.init)
+            window: options.headless ? nil : options.window.map(WindowAdapter.init),
+            // Settings and diagnostics exist headless too.
+            app: options.app.map(AppAdapter.init)
         )
     }
 

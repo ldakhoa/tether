@@ -95,6 +95,9 @@ pub enum Tool {
     StopMirroring,
     ReconnectMirroring,
     RemoveDeviceFromList,
+    GetTetherSettings,
+    SetTetherSetting,
+    ExportDiagnostics,
 }
 
 /// Annotations as MCP reports them. Read-only tools leave destructive and idempotent unset,
@@ -109,7 +112,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 88] = [
+    pub const ALL: [Self; 91] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -198,6 +201,9 @@ impl Tool {
         Self::StopMirroring,
         Self::ReconnectMirroring,
         Self::RemoveDeviceFromList,
+        Self::GetTetherSettings,
+        Self::SetTetherSetting,
+        Self::ExportDiagnostics,
     ];
 
     /// The view inspection tools, offered only when the host has LookinServer access.
@@ -318,6 +324,9 @@ impl Tool {
             | Self::StopMirroring
             | Self::ReconnectMirroring
             | Self::RemoveDeviceFromList => super::window::name(self),
+            Self::GetTetherSettings | Self::SetTetherSetting | Self::ExportDiagnostics => {
+                super::tether_app::name(self)
+            }
         }
     }
 
@@ -393,6 +402,7 @@ impl Tool {
                 | Self::EvaluateWebviewJs
                 | Self::DeleteSimulator
                 | Self::WriteAppFile
+                | Self::SetTetherSetting
         )
     }
 
@@ -501,6 +511,9 @@ impl Tool {
             | Self::StopMirroring
             | Self::ReconnectMirroring
             | Self::RemoveDeviceFromList => super::window::title(self),
+            Self::GetTetherSettings | Self::SetTetherSetting | Self::ExportDiagnostics => {
+                super::tether_app::title(self)
+            }
         }
     }
 
@@ -668,6 +681,9 @@ impl Tool {
             | Self::StopMirroring
             | Self::ReconnectMirroring
             | Self::RemoveDeviceFromList => super::window::description(self),
+            Self::GetTetherSettings | Self::SetTetherSetting | Self::ExportDiagnostics => {
+                super::tether_app::description(self)
+            }
         }
     }
 
@@ -700,6 +716,7 @@ impl Tool {
                 | Self::NetworkRequests
                 | Self::NetworkRequest
                 | Self::GetDeviceSettings
+                | Self::GetTetherSettings
                 | Self::GetUserDefaults
                 | Self::ListAppFiles
                 | Self::ReadAppFile
@@ -752,6 +769,7 @@ impl Tool {
                     | Self::StartMirroring
                     | Self::StopMirroring
                     | Self::RemoveDeviceFromList
+                    | Self::SetTetherSetting
             )),
             open_world: matches!(self, Self::OpenUrl | Self::EvaluateWebviewJs),
         }
@@ -1305,6 +1323,9 @@ impl Tool {
             | Self::StopMirroring
             | Self::ReconnectMirroring
             | Self::RemoveDeviceFromList => super::window::input_schema(self),
+            Self::GetTetherSettings | Self::SetTetherSetting | Self::ExportDiagnostics => {
+                super::tether_app::input_schema(self)
+            }
             Self::DownloadAppData => object(
                 with_device(props(&[
                     ("bundle_id", string("Bundle identifier of the app.")),
@@ -1532,7 +1553,8 @@ pub fn instructions() -> &'static str {
      To test an app's camera on a simulator, use set_camera_feed with an image, a video or this Mac's camera and the app's bundle_id; only apps launched that way see it. \
      To turn a simulator or an Android emulator, use rotate; go_back goes back one screen (Android's Back key, the navigation bar's back button or a swipe from the left edge on an iPhone or iPad) and hide_keyboard closes the on-screen keyboard; each says what it did, so check the screen afterwards. launch_app takes an app's name instead of its bundle_id and, on simulators, environment variables for the app; list_apps with running_only shows what is running. create_simulator makes a new simulator (boot_device starts it) and delete_simulator removes one with everything in it. \
      Tether's window is for the person watching; no tool needs it. When the user asks, select_device shows a device there, start_mirroring and stop_mirroring start and stop its mirror, reconnect_mirroring fixes a frozen one and remove_device_from_list tidies the list. \
-     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, deleting a simulator, writing an app's files, showing this Mac's camera and running JavaScript in a web page ask the user first; if they decline, do not retry."
+     get_tether_settings lists the settings of Tether itself an agent may change and set_tether_setting changes one after the user approves; export_diagnostics writes Tether's scrubbed diagnostics to a zip on this Mac for a bug report, and sends nothing anywhere. \
+     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, deleting a simulator, writing an app's files, showing this Mac's camera, changing one of Tether's settings and running JavaScript in a web page ask the user first; if they decline, do not retry."
 }
 
 /// What the instructions add while Tether runs headless (`tether headless`).
