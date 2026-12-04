@@ -21,7 +21,8 @@ public struct DriverDestination: Hashable, Sendable {
 }
 
 /// How to build and sign the driver. Nothing here is stored in the repo: the team and bundle
-/// prefix come from the environment at run time.
+/// prefix come from the app's preferences (`resolved(team:bundlePrefix:projectURL:environment:)`)
+/// or, for the command-line tools and tests, from the environment.
 public struct DriverConfiguration: Hashable, Sendable {
     /// `Driver/TetherDriver.xcodeproj`.
     public var projectURL: URL
@@ -44,20 +45,79 @@ public struct DriverConfiguration: Hashable, Sendable {
         self.bundlePrefix = bundlePrefix
     }
 
+    /// The prefix the project uses when none is given.
+    public static let projectBundlePrefix = "dev.tether.driver"
+
+    /// The runner's name in the test target; the installed app is `<prefix>.<name>.xctrunner`.
+    static let runnerTargetName = "TetherDriverUITests"
+
     /// Reads the team and prefix from `TETHER_DEVELOPMENT_TEAM` and `TETHER_BUNDLE_PREFIX`, and
     /// finds the project next to this source file unless `TETHER_DRIVER_PROJECT` says otherwise.
     public static func fromEnvironment(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> DriverConfiguration {
-        let project = environment[projectVariable].map { URL(filePath: $0) } ?? defaultProjectURL
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
+        let project = environment[projectVariable].flatMap { $0.isEmpty ? nil : URL(filePath: $0) } ?? defaultProjectURL
         return DriverConfiguration(
             projectURL: project,
-            derivedDataURL: caches.appending(path: "dev.tether.physical/DriverDerivedData", directoryHint: .isDirectory),
-            developmentTeam: environment[teamVariable].flatMap { $0.isEmpty ? nil : $0 },
-            bundlePrefix: environment[bundlePrefixVariable].flatMap { $0.isEmpty ? nil : $0 }
+            derivedDataURL: defaultDerivedDataURL,
+            developmentTeam: nonEmpty(environment[teamVariable]),
+            bundlePrefix: nonEmpty(environment[bundlePrefixVariable])
         )
     }
 
-    /// `Packages/TetherPhysical/Driver/TetherDriver.xcodeproj`, found from this file's path.
+    /// The app's choice: the team and prefix the person chose and the project the app copied
+    /// out of its bundle, each falling back to the environment and then to the defaults. A team
+    /// without a prefix gets `defaultBundlePrefix(forTeam:)`.
+    public static func resolved(
+        team: String?,
+        bundlePrefix: String?,
+        projectURL: URL?,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> DriverConfiguration {
+        var configuration = fromEnvironment(environment)
+        if let projectURL { configuration.projectURL = projectURL }
+        if let team = nonEmpty(team) {
+            configuration.developmentTeam = team
+            configuration.bundlePrefix = nonEmpty(bundlePrefix) ?? defaultBundlePrefix(forTeam: team)
+        } else if let bundlePrefix = nonEmpty(bundlePrefix) {
+            configuration.bundlePrefix = bundlePrefix
+        }
+        return configuration
+    }
+
+    /// `dev.tether.driver.<team, lowercased>`: bundle identifiers are unique across every team,
+    /// so a prefix shared by everyone could be taken; one with the team in it is the team's own.
+    public static func defaultBundlePrefix(forTeam team: String) -> String {
+        let cleaned = team.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        return cleaned.isEmpty ? projectBundlePrefix : "\(projectBundlePrefix).\(cleaned)"
+    }
+
+    /// Whether `prefix` can start a bundle identifier: letters, digits, hyphens and dots, in
+    /// parts that are not empty.
+    public static func isValidBundlePrefix(_ prefix: String) -> Bool {
+        let parts = prefix.split(separator: ".", omittingEmptySubsequences: false)
+        guard !parts.isEmpty else { return false }
+        return parts.allSatisfy { part in
+            !part.isEmpty && part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }
+    }
+
+    /// The bundle identifier of the runner as installed on a device.
+    public var runnerBundleID: String {
+        "\(bundlePrefix ?? Self.projectBundlePrefix).\(Self.runnerTargetName).xctrunner"
+    }
+
+    /// `~/Library/Caches/dev.tether.physical/DriverDerivedData`.
+    public static var defaultDerivedDataURL: URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
+        return caches.appending(path: "dev.tether.physical/DriverDerivedData", directoryHint: .isDirectory)
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        return value
+    }
+
+    /// `Packages/TetherPhysical/Driver/TetherDriver.xcodeproj`, found from this file's path: for
+    /// the package's own tests and tools. The app builds from a copy it carries.
     public static var defaultProjectURL: URL {
         URL(filePath: #filePath)
             .deletingLastPathComponent()  // Driver
@@ -79,7 +139,7 @@ public struct DriverConfiguration: Hashable, Sendable {
         } else {
             guard let developmentTeam else {
                 throw DeviceError.operationFailed(
-                    "Building the input driver for a device needs your Apple developer team. Set \(Self.teamVariable) to your team ID (Xcode › Settings › Accounts) and \(Self.bundlePrefixVariable) to a bundle ID prefix you own, e.g. com.example."
+                    "Building the input driver for a device needs your Apple developer team. In Tether, choose Set Up Control… on the device and pick a team; for the command-line tools, set \(Self.teamVariable) to your team ID (Xcode › Settings › Accounts) and \(Self.bundlePrefixVariable) to a bundle ID prefix you own, e.g. com.example."
                 )
             }
             settings.append("DEVELOPMENT_TEAM=\(developmentTeam)")
@@ -148,11 +208,15 @@ public actor DriverManager {
             "xcodebuild", "build-for-testing",
             "-project", configuration.projectURL.path,
             "-scheme", "TetherDriver",
-            "-destination", destination.isSimulator ? destination.xcodebuildDestination : "generic/platform=iOS",
+            // The device itself rather than any iOS device, so automatic signing can register it
+            // with the team and put it in the profile when it is not there yet.
+            "-destination", destination.xcodebuildDestination,
             "-derivedDataPath", configuration.derivedDataURL.path,
             "-quiet",
         ]
-        if !destination.isSimulator { arguments.append("-allowProvisioningUpdates") }
+        if !destination.isSimulator {
+            arguments += ["-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration"]
+        }
         arguments += try configuration.buildSettings(for: destination)
         return arguments
     }
@@ -166,9 +230,12 @@ public actor DriverManager {
         status = .building
         let output = try await Subprocess.run(Subprocess.xcrun, arguments: try buildArguments(), timeout: .seconds(900))
         guard output.succeeded, let testRun = builtTestRun() else {
-            let message = Self.lastErrorLines(output.standardErrorText + "\n" + output.standardOutputText)
+            let text = output.standardErrorText + "\n" + output.standardOutputText
             status = .failed("build failed")
-            throw DeviceError.operationFailed("Building the input driver failed: \(message)")
+            if let advice = Self.buildFailureAdvice(text) {
+                throw DeviceError.operationFailed("Building the input driver failed. \(advice)")
+            }
+            throw DeviceError.operationFailed("Building the input driver failed: \(Self.lastErrorLines(text))")
         }
         status = .stopped
         return testRun
@@ -180,6 +247,43 @@ public actor DriverManager {
         let errors = lines.filter { $0.contains("error:") }
         let chosen = errors.isEmpty ? Array(lines.suffix(5)) : Array(errors.prefix(5))
         return chosen.joined(separator: "\n")
+    }
+
+    /// What the person has to do when xcodebuild could not sign the driver, in plain words, or
+    /// nil when the output names no signing problem Tether knows.
+    public static func buildFailureAdvice(_ output: String) -> String? {
+        let text = output.lowercased()
+        if text.contains("no account for team") || text.contains("no accounts") || text.contains("add an account")
+            || text.contains("not signed in") || text.contains("sign in with your apple")
+        {
+            return "Xcode has no Apple Account for this team on this Mac. Open Xcode › Settings › Accounts, add the account the team belongs to, and try again."
+        }
+        if text.contains("requires a development team") || text.contains("no team") && text.contains("signing") {
+            return "Signing needs a team. Choose the Apple developer team to sign with, and try again."
+        }
+        if text.contains("failed to register bundle identifier") || text.contains("cannot be registered")
+            || text.contains("is not available") && text.contains("bundle identifier")
+        {
+            return "Apple would not register the runner's bundle identifier for this team; another team may own it. Choose a different bundle ID prefix, and try again."
+        }
+        if text.contains("maximum number of") || text.contains("too many") && text.contains("app id") {
+            return "The team has reached Apple's limit on new app IDs for now (a Personal Team may create only a few a week). Use a bundle ID prefix the team already has, or try again later."
+        }
+        if text.contains("device") && (text.contains("not registered") || text.contains("isn't registered") || text.contains("register the device")) {
+            return "The device is not registered with this team and Xcode could not register it. Open Xcode with the device connected, let it register the device under Settings › Accounts, and try again."
+        }
+        if text.contains("no profiles for") || text.contains("no provisioning profile") || text.contains("provisioning profile")
+            && (text.contains("doesn't include") || text.contains("does not include") || text.contains("expired"))
+        {
+            return "Xcode could not make a provisioning profile for the runner. Check the team's account in Xcode › Settings › Accounts (a Personal Team's profiles expire after 7 days), then try again."
+        }
+        if text.contains("no signing certificate") || text.contains("no certificate") || text.contains("certificate") && text.contains("revoked") {
+            return "There is no valid Apple Development certificate for this team on this Mac. Open Xcode › Settings › Accounts, choose the team and Manage Certificates, add an Apple Development certificate, and try again."
+        }
+        if text.contains("errsecinternalcomponent") || text.contains("user interaction is not allowed") {
+            return "macOS did not let codesign use the signing key. Unlock the login keychain, allow codesign to use the key when macOS asks (Always Allow), and try again."
+        }
+        return nil
     }
 
     /// What the person has to do on the device when the driver could not start for a reason
@@ -198,6 +302,12 @@ public actor DriverManager {
         }
         if text.contains("explicitly trusted") {
             return "The device does not trust this developer yet. On the device, open Settings › General › VPN & Device Management, choose the developer, tap Trust, and start again."
+        }
+        if text.contains("developer mode is disabled") || text.contains("developer mode disabled") || text.contains("developer mode is not enabled") {
+            return "Developer Mode is off on the device. Turn it on in Settings › Privacy & Security › Developer Mode, restart the device when asked, and start again."
+        }
+        if text.contains("device is locked") || text.contains("device was locked") || text.contains("is passcode protected") {
+            return "The device is locked. Unlock it, keep it awake, and start again."
         }
         return nil
     }

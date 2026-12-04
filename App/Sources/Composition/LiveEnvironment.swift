@@ -17,7 +17,11 @@ import TetherWebInspector
 func makeLiveEnvironment() -> AppEnvironment {
     let approvals = ApprovalCenter()
     let handoffs = HandoffCenter()
-    let registry = DeviceRegistry(backends: liveBackends())
+    // Real iPhones and iPads get the test runner only after the person sets up control.
+    let consent = DriverConsentStore()
+    let physical = PhysicalDeviceBackend(options: LiveServices.physicalOptions(consent: consent, projectCopy: .live()))
+    let registry = DeviceRegistry(backends: liveBackends(physical: physical))
+    let control = LiveDeviceControlService(registry: registry, backend: physical, consent: consent)
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     // One recorder for the mirror's record button and the agent's start_recording, so either
     // side sees and can stop what the other started.
@@ -86,11 +90,12 @@ func makeLiveEnvironment() -> AppEnvironment {
         remoteControl: remote,
         agentConnections: LiveAgentConnectionService.live(),
         prepareToQuit: prepareToQuit,
-        allowsAutomaticClipboard: true
+        allowsAutomaticClipboard: true,
+        deviceControl: DeviceControlServices(consent: consent, teams: XcodeAccountTeams(), service: control)
     )
 }
 
-func liveBackends() -> [any DeviceBackend] {
+func liveBackends(physical: PhysicalDeviceBackend) -> [any DeviceBackend] {
     // A slim boot that a crashed Tether left half done would make the next boot slim too.
     SimulatorSlimBoot.recoverInterruptedBoots()
     // Android emulators from the Android SDK, when this Mac has one. Without it the backend lists
@@ -103,18 +108,23 @@ func liveBackends() -> [any DeviceBackend] {
                 .info("Android emulators are off: \(reason, privacy: .public) \(recovery ?? "", privacy: .public)")
         }
     }
-    return [SimulatorBackend(), PhysicalDeviceBackend(options: LiveServices.physicalOptions), android]
+    return [SimulatorBackend(), physical, android]
 }
 
 enum LiveServices {
-    /// Real iPhones and iPads. Input needs an XCUITest runner installed on the device, and
-    /// Tether never installs one on its own, so the driver stays off; the mirror is the
-    /// screenshot loop, which needs no camera permission.
-    static let physicalOptions = PhysicalBackendOptions(
-        includeSimulators: false,
-        driverPolicy: .never,
-        mirror: .screenshots
-    )
+    /// Real iPhones and iPads. Input needs an XCUITest runner installed on the device, which
+    /// Tether does only on devices the person set up (Set Up Control…), signed with the team
+    /// they chose and built from the project the app carries. The mirror is the screenshot loop,
+    /// which needs no camera permission.
+    static func physicalOptions(consent: DriverConsentStore, projectCopy: DriverProjectCopy?) -> PhysicalBackendOptions {
+        PhysicalBackendOptions(
+            includeSimulators: false,
+            driverPolicy: .consented(consent),
+            // Read when a session opens on a device with consent; copies the project then.
+            driverConfiguration: { consent.configuration(projectURL: try? projectCopy?.prepare()) },
+            mirror: .screenshots
+        )
+    }
 
     /// The recorder's options from the Capture settings, read when each recording starts.
     @Sendable static func recordingOptions(defaults: UserDefaults = .standard) -> RecordingOptions {

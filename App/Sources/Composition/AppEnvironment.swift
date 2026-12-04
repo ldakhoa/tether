@@ -6,6 +6,15 @@ import TetherInspectorTesting
 import TetherLookin
 import TetherRemoteHost
 
+/// What Set Up Control… works with: who consented, which teams can sign, and the service that
+/// builds, starts and removes the test runner.
+@MainActor
+struct DeviceControlServices {
+    let consent: DriverConsentStore
+    let teams: any SigningTeamSource
+    let service: any DeviceControlService
+}
+
 /// The services the UI talks to. Built once at launch.
 @MainActor
 final class AppEnvironment {
@@ -54,6 +63,9 @@ final class AppEnvironment {
     let prepareToQuit: (@Sendable () async -> Void)?
     /// False in the demo and under tests: nothing they do may reach the Mac's clipboard on its own.
     let allowsAutomaticClipboard: Bool
+    /// Set Up Control… for real iPhones and iPads. Nil in the demo and under tests, which never
+    /// build or install the test runner.
+    let deviceControl: DeviceControlServices?
 
     init(
         registry: DeviceRegistry,
@@ -74,7 +86,8 @@ final class AppEnvironment {
         remoteControl: (any RemoteControlService)? = nil,
         agentConnections: (any AgentConnectionService)? = nil,
         prepareToQuit: (@Sendable () async -> Void)? = nil,
-        allowsAutomaticClipboard: Bool = false
+        allowsAutomaticClipboard: Bool = false,
+        deviceControl: DeviceControlServices? = nil
     ) {
         self.registry = registry
         self.agentServer = agentServer
@@ -95,6 +108,7 @@ final class AppEnvironment {
         self.agentConnections = agentConnections ?? FakeAgentConnectionService()
         self.prepareToQuit = prepareToQuit
         self.allowsAutomaticClipboard = allowsAutomaticClipboard
+        self.deviceControl = deviceControl
     }
 
     /// Whether saving a screenshot copies it too, from the setting and `allowsAutomaticClipboard`.

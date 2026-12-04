@@ -19,6 +19,8 @@ public final class PhysicalDeviceSession: DeviceSession {
     let deviceCtl: DeviceCtl
     /// Nil when the options do not allow a driver on this device.
     public let driver: DriverManager?
+    /// Why there is no driver and how to get one, for the errors input gives without it.
+    private let driverSetupHint: String
     let displayInfo: DisplayInfo
     private let mirrorDescription: String
     private let orientations: Broadcaster<DeviceOrientation>
@@ -40,6 +42,7 @@ public final class PhysicalDeviceSession: DeviceSession {
         record: PhysicalMapping.DeviceRecord,
         deviceCtl: DeviceCtl,
         driver: DriverManager?,
+        driverSetupHint: String,
         displayInfo: DisplayInfo,
         orientation: DeviceOrientation,
         captureDisplay: ScreenCaptureDisplay?,
@@ -50,6 +53,7 @@ public final class PhysicalDeviceSession: DeviceSession {
         self.device = record.descriptor
         self.deviceCtl = deviceCtl
         self.driver = driver
+        self.driverSetupHint = driverSetupHint
         self.displayInfo = displayInfo
         self.orientations = Broadcaster(delivery: .latestOnly, replaysLatest: true, initial: orientation)
         self.captureDisplay = captureDisplay
@@ -80,7 +84,7 @@ public final class PhysicalDeviceSession: DeviceSession {
         let driver: DriverManager? =
             backend.allowsDriver(on: record)
             ? record.udid.map {
-                DriverManager(destination: DriverDestination(udid: $0, isSimulator: record.isSimulator), configuration: backend.options.driverConfiguration)
+                DriverManager(destination: DriverDestination(udid: $0, isSimulator: record.isSimulator), configuration: backend.options.driverConfiguration())
             }
             : nil
 
@@ -101,6 +105,7 @@ public final class PhysicalDeviceSession: DeviceSession {
             record: record,
             deviceCtl: deviceCtl,
             driver: driver,
+            driverSetupHint: backend.options.driverPolicy.setupHint,
             displayInfo: info,
             orientation: orientation,
             captureDisplay: capture,
@@ -223,7 +228,7 @@ public final class PhysicalDeviceSession: DeviceSession {
             throw DeviceError.unsupported(
                 record.isSimulator
                     ? operation
-                    : "\(operation) (it needs the Tether input driver installed on the device; set \(DriverConfiguration.teamVariable) and allow the driver)"
+                    : "\(operation) (\(driverSetupHint))"
             )
         }
         return driver

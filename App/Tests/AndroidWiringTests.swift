@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import TetherAndroid
 import TetherCore
+import TetherPhysical
 @testable import Tether
 
 /// Android emulators in the sidebar: their own group, and no nagging on a Mac without the SDK.
@@ -54,7 +55,7 @@ struct AndroidWiringTests {
 struct AndroidLiveListingTests {
     @Test func liveBackendsListTheRunningEmulator() async throws {
         let avd = try #require(ProcessInfo.processInfo.environment["TETHER_EMULATOR_AVD"])
-        let backends = liveBackends()
+        let backends = liveBackends(physical: PhysicalDeviceBackend(options: PhysicalBackendOptions(driverPolicy: .never)))
         #expect(backends.contains { $0.id == AndroidBackend.backendID })
         let registry = DeviceRegistry(backends: backends)
         var listed: DeviceDescriptor?

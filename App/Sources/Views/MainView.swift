@@ -58,6 +58,9 @@ struct MainView: View {
         .sheet(item: Binding(get: { model.diagnosticsExport }, set: { model.diagnosticsExport = $0 })) { export in
             DiagnosticsSheet(export: export)
         }
+        .sheet(item: Binding(get: { model.deviceControlSetup }, set: { model.deviceControlSetup = $0 })) { setup in
+            DeviceControlSheet(setup: setup)
+        }
         .frame(minHeight: WindowLayout.minimumWindowHeight)
         .background {
             WindowAccessor { LayoutLaunch.mainWindowDidAppear($0) }

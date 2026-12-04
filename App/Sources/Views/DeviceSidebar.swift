@@ -156,6 +156,11 @@ struct DeviceSidebar: View {
             .disabled(mirror == nil)
         Button("Stop Mirroring") { mirror?.stopMirroring() }
             .disabled(mirror == nil || mirror?.phase == .stopped)
+        if model.offersControlSetup(for: device) {
+            Button(model.control(of: device) == .setUp ? "Control Settings…" : "Set Up Control…") {
+                model.setUpControl(of: device)
+            }
+        }
         Divider()
         Button("Copy UDID") {
             NSPasteboard.general.clearContents()

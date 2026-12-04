@@ -38,6 +38,16 @@ enum Preferences {
     /// only in the live app, so a missing value means on.
     static let alertWhenDeviceNeedsPerson = "AlertWhenDeviceNeedsPerson"
 
+    /// Dictionary `[hardware UDID: Tether device ID]`: the real iPhones and iPads the person set
+    /// up for control (Set Up Control…). Tether installs its test runner only on these. Not
+    /// registered: missing means none. Read by `DriverConsentStore`.
+    static let controlledDevices = "ControlledDevices"
+    /// String: the Apple developer team that signs the test runner. Not registered.
+    static let driverTeamID = "DriverTeamID"
+    /// String: the runner's bundle ID prefix when the person changed it; missing or empty means
+    /// the one derived from the team. Not registered.
+    static let driverBundlePrefix = "DriverBundlePrefix"
+
     static var defaultScreenshotFolder: URL { .desktopDirectory }
     static var defaultRecordingFolder: URL { URL.moviesDirectory.appending(path: "Tether", directoryHint: .isDirectory) }
 

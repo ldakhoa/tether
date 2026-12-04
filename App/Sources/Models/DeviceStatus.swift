@@ -61,6 +61,40 @@ enum DeviceStatus: Equatable, Sendable {
     }
 }
 
+/// Whether Tether can tap and type on a real iPhone or iPad: only once the person set up control,
+/// which installs Tether's test runner on it.
+enum DeviceControlState: Equatable, Sendable {
+    /// Simulators, emulators and devices that never need setting up.
+    case notApplicable
+    /// A real device Tether mirrors but cannot control.
+    case viewOnly
+    /// The person set up control; the runner starts when input or the UI tree is needed.
+    case setUp
+
+    static func of(_ device: DeviceDescriptor, isSetUp: Bool) -> DeviceControlState {
+        guard device.kind == .physical, device.platform == .iOS || device.platform == .iPadOS else { return .notApplicable }
+        return isSetUp ? .setUp : .viewOnly
+    }
+
+    var title: String {
+        switch self {
+        case .notApplicable: "Built in"
+        case .viewOnly: "View only"
+        case .setUp: "Set up"
+        }
+    }
+
+    /// What to do about it, for the Info tab and the mirror's notice.
+    var advice: String? {
+        switch self {
+        case .viewOnly: Self.viewOnlyAdvice
+        case .notApplicable, .setUp: nil
+        }
+    }
+
+    static let viewOnlyAdvice = "Control isn’t set up on this device. Choose Device › Set Up Control… to let Tether and agents tap and type on it."
+}
+
 /// The sidebar's filter: every word must appear in the name, model or OS.
 enum DeviceFilter {
     static func matches(_ device: DeviceDescriptor, query: String) -> Bool {

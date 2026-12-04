@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import TetherCore
 import TetherCoreTesting
+import TetherPhysical
 @testable import Tether
 
 private func scratchDefaults() -> UserDefaults {
@@ -127,11 +128,23 @@ struct LaunchSelectionTests {
 
 @MainActor
 struct LiveCompositionTests {
-    @Test func realDevicesNeverGetTheDriverAndMirrorByScreenshots() {
-        let options = LiveServices.physicalOptions
-        #expect(options.driverPolicy == .never)
+    @Test func realDevicesGetTheDriverOnlyWithConsentAndMirrorByScreenshots() throws {
+        let defaults = scratchDefaults()
+        let consent = DriverConsentStore(defaults: defaults)
+        let options = LiveServices.physicalOptions(consent: consent, projectCopy: nil)
+        guard case .consented(let policy) = options.driverPolicy else {
+            Issue.record("Expected the consent policy, got \(options.driverPolicy)")
+            return
+        }
+        #expect(!policy.allowsDriver(onDeviceWithUDID: "00008000-000A"))
+        consent.grant(udid: "00008000-000A", deviceID: DeviceID("core-a"))
+        #expect(policy.allowsDriver(onDeviceWithUDID: "00008000-000A"))
         #expect(options.mirror == .screenshots)
         #expect(!options.includeSimulators)
+        // The team chosen in the sheet signs the runner.
+        consent.teamID = "TEAMID0000"
+        #expect(options.driverConfiguration().developmentTeam == "TEAMID0000")
+        #expect(options.driverConfiguration().bundlePrefix == "dev.tether.driver.teamid0000")
     }
 
     @Test func recordingOptionsFollowTheCaptureSettings() {
@@ -149,7 +162,7 @@ struct LiveCompositionTests {
     @Test func inputReasonOnlyWhenTouchIsMissing() {
         #expect(MirrorModel.inputUnavailableReason(kind: .physical, capabilities: [.touch, .display]) == nil)
         let physical = MirrorModel.inputUnavailableReason(kind: .physical, capabilities: [.display])
-        #expect(physical?.contains("test runner") == true)
+        #expect(physical?.contains("Set Up Control…") == true)
         #expect(MirrorModel.inputUnavailableReason(kind: .simulator, capabilities: [.display]) == "This device doesn’t accept input.")
     }
 

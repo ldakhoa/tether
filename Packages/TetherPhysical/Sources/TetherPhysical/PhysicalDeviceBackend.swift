@@ -10,7 +10,9 @@ public struct PhysicalBackendOptions: Sendable {
     /// When the XCUITest driver may be built, installed and started on a device. Starting it on
     /// a physical device installs a test runner there, so the app should ask first.
     public var driverPolicy: DriverPolicy
-    public var driverConfiguration: DriverConfiguration
+    /// How to build and sign the driver, read each time a session opens, so a team chosen after
+    /// launch applies to the next session.
+    public var driverConfiguration: @Sendable () -> DriverConfiguration
     /// How often to look for Wi-Fi devices coming and going. USB changes arrive at once through
     /// IOKit notifications; devicectl has no notification for network devices.
     public var pollInterval: Duration
@@ -19,13 +21,25 @@ public struct PhysicalBackendOptions: Sendable {
     /// Extra environment for every `xcrun` call, e.g. `DEVELOPER_DIR`.
     public var environment: [String: String]
 
-    public enum DriverPolicy: Sendable, Hashable {
+    public enum DriverPolicy: Sendable {
         /// Never: input and the UI tree throw `.unsupported`.
         case never
         /// On simulators only (the default, because installing on a phone needs consent).
         case simulatorsOnly
         /// Start it the first time input or the UI tree is asked for.
         case onDemand
+        /// On simulators, and on the real devices the person set up: `consent` says which.
+        case consented(any DriverConsent)
+
+        /// What an agent is told when input or the UI tree is asked for on a device the policy
+        /// keeps the driver off.
+        var setupHint: String {
+            switch self {
+            case .consented(let consent): consent.setupHint
+            case .never, .simulatorsOnly, .onDemand:
+                "it needs the Tether input driver installed on the device; set \(DriverConfiguration.teamVariable) and allow the driver"
+            }
+        }
     }
 
     public enum MirrorPolicy: Sendable, Hashable {
@@ -38,7 +52,7 @@ public struct PhysicalBackendOptions: Sendable {
     public init(
         includeSimulators: Bool = false,
         driverPolicy: DriverPolicy = .simulatorsOnly,
-        driverConfiguration: DriverConfiguration = .fromEnvironment(),
+        driverConfiguration: @escaping @Sendable () -> DriverConfiguration = { .fromEnvironment() },
         pollInterval: Duration = .seconds(30),
         mirror: MirrorPolicy = .automatic,
         environment: [String: String] = [:]
@@ -50,6 +64,16 @@ public struct PhysicalBackendOptions: Sendable {
         self.mirror = mirror
         self.environment = environment
     }
+}
+
+/// Which real devices the person agreed to have Tether's driver (an XCUITest runner) installed
+/// and run on. Asked each time a session opens, from any thread.
+public protocol DriverConsent: Sendable {
+    /// Whether the device with this hardware UDID may get the driver.
+    func allowsDriver(onDeviceWithUDID udid: String) -> Bool
+    /// The words after "This device does not support touch input" for a device without
+    /// consent, naming what the person does to give it: "control is not set up; …".
+    var setupHint: String { get }
 }
 
 /// Physical iPhones and iPads, through `xcrun devicectl` and an XCUITest driver.
@@ -282,13 +306,43 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         return [passcode, unlocked].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
+    /// Removes the driver's runner from a device, for when the person takes control away. The
+    /// driver must be stopped first (close the device's session). Removing a runner that is not
+    /// installed succeeds.
+    public func removeDriver(from id: DeviceID, configuration: DriverConfiguration) async throws {
+        let name = (try? await record(for: id))?.descriptor.name
+        do {
+            try await deviceCtl.check(
+                ["device", "uninstall", "app", "--device", id.rawValue, configuration.runnerBundleID],
+                operation: "remove Tether's test runner", deviceName: name, timeout: .seconds(120)
+            )
+        } catch let error as DeviceError {
+            // devicectl reports a runner that is not there as an error; it is gone either way.
+            let text = error.localizedDescription.lowercased()
+            if text.contains("not installed") || text.contains("no app") || text.contains("could not be found") { return }
+            throw error
+        }
+    }
+
+    /// Whether the device is locked right now; nil when that cannot be read.
+    public func isLocked(_ id: DeviceID) async -> Bool? {
+        await lockState(for: id)?.passcodeRequired
+    }
+
     /// Whether a driver may run on this device under the options.
     func allowsDriver(on record: PhysicalMapping.DeviceRecord) -> Bool {
-        guard record.udid != nil else { return false }
-        switch options.driverPolicy {
-        case .never: return false
-        case .simulatorsOnly: return record.isSimulator
-        case .onDemand: return record.isSimulator || options.driverConfiguration.developmentTeam != nil
+        guard let udid = record.udid else { return false }
+        return Self.allowsDriver(policy: options.driverPolicy, udid: udid, isSimulator: record.isSimulator) {
+            options.driverConfiguration().developmentTeam != nil
+        }
+    }
+
+    static func allowsDriver(policy: PhysicalBackendOptions.DriverPolicy, udid: String, isSimulator: Bool, hasTeam: () -> Bool) -> Bool {
+        switch policy {
+        case .never: false
+        case .simulatorsOnly: isSimulator
+        case .onDemand: isSimulator || hasTeam()
+        case .consented(let consent): isSimulator || consent.allowsDriver(onDeviceWithUDID: udid)
         }
     }
 }

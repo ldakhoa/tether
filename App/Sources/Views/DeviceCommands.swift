@@ -73,6 +73,13 @@ struct DeviceCommands: Commands {
                 }
                 .disabled(model.devices.isTransitioning(device.id))
             }
+            if let device, model.offersControlSetup(for: device) {
+                Divider()
+                Button(model.control(of: device) == .setUp ? "Control Settings…" : "Set Up Control…") {
+                    model.showMainWindow(openWindow)
+                    model.setUpControl(of: device)
+                }
+            }
             if let device, device.kind != .physical {
                 Divider()
                 if device.state == .booted {

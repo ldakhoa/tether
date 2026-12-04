@@ -122,6 +122,33 @@ let project = Project(
                     ],
                     outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AgentSkill/tether/SKILL.md"]
                 ),
+                // The test runner's Xcode project, which Tether builds (from a copy in Application
+                // Support) to control a real iPhone or iPad the person set up. Only the project and
+                // its sources, laid out as in the package because the project reaches
+                // `../Sources/TetherPhysical/Driver/DriverWire.swift`: no user data or build products.
+                .post(
+                    script: """
+                    set -euo pipefail
+                    package="${SRCROOT}/Packages/TetherPhysical"
+                    driver="${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/DriverProject"
+                    mkdir -p "$driver/Driver" "$driver/Sources/TetherPhysical/Driver"
+                    rsync -a --delete --exclude xcuserdata --exclude build --exclude .DS_Store --exclude .gitignore \
+                        "$package/Driver/" "$driver/Driver/"
+                    cp -f "$package/Sources/TetherPhysical/Driver/DriverWire.swift" "$driver/Sources/TetherPhysical/Driver/DriverWire.swift"
+                    """,
+                    name: "Embed driver project",
+                    inputPaths: [
+                        "$(SRCROOT)/Packages/TetherPhysical/Driver/TetherDriver.xcodeproj/project.pbxproj",
+                        "$(SRCROOT)/Packages/TetherPhysical/Driver/TetherDriverUITests/DriverServer.swift",
+                        "$(SRCROOT)/Packages/TetherPhysical/Driver/TetherDriverUITests/DriverActions.swift",
+                        "$(SRCROOT)/Packages/TetherPhysical/Driver/TetherDriverUITests/DriverTests.swift",
+                        "$(SRCROOT)/Packages/TetherPhysical/Sources/TetherPhysical/Driver/DriverWire.swift",
+                    ],
+                    outputPaths: [
+                        "$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DriverProject/Driver/TetherDriver.xcodeproj/project.pbxproj",
+                        "$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/DriverProject/Sources/TetherPhysical/Driver/DriverWire.swift",
+                    ]
+                ),
                 // The simulator camera: a library for the iOS Simulator that Tether injects into
                 // apps it launches with the camera on (Packages/TetherSimulator/SimCamera). The
                 // script is a no-op when its sources have not changed.

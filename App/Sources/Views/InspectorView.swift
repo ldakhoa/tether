@@ -140,6 +140,10 @@ struct DeviceInfoPane: View {
                             .truncationMode(.middle)
                     }
                 }
+                if model.offersControlSetup(for: device) {
+                    InspectorSectionLabel(title: "Control")
+                    ControlCard(device: device, state: model.control(of: device))
+                }
                 if device.state == .unavailable, let reason = device.unavailabilityReason {
                     InspectorSectionLabel(title: "Status")
                     InspectorCard {
@@ -159,6 +163,33 @@ struct DeviceInfoPane: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 16)
+        }
+    }
+}
+
+/// Whether Tether can tap and type on a real device, and the way to set it up or remove it.
+struct ControlCard: View {
+    let device: DeviceDescriptor
+    let state: DeviceControlState
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        InspectorCard {
+            InspectorRow(label: "Input") {
+                Text(state == .setUp ? "Tether’s test runner" : "View only")
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(state == .setUp
+                     ? "Agents can tap, type and read the screen’s elements. The runner starts when it’s needed."
+                     : "Tether shows the screen but can’t tap or type. Setting up control installs Tether’s test runner on this device.")
+                    .font(.callout)
+                    .foregroundStyle(.theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(state == .setUp ? "Control Settings…" : "Set Up Control…") {
+                    model.setUpControl(of: device)
+                }
+            }
+            .padding(.vertical, 9)
         }
     }
 }

@@ -139,6 +139,18 @@ final class MirrorModel {
         }
     }
 
+    /// Moves to the registry's current session without closing it: after control was set up or
+    /// removed, the device's session was replaced by one with (or without) the test runner.
+    func reattach() {
+        let previous = phase
+        detach()
+        switch previous {
+        // Nobody is watching, or the person stopped mirroring: connect when they come back.
+        case .idle, .stopped: phase = previous
+        case .connecting, .live, .failed: connect()
+        }
+    }
+
     /// Stops showing the device. The session stays open for agents.
     func stopMirroring() {
         detach()
@@ -246,12 +258,12 @@ final class MirrorModel {
         return Self.inputUnavailableReason(kind: device.kind, capabilities: capabilities)
     }
 
-    /// A real device needs an XCUITest runner on it for input, and Tether never installs one
-    /// without being asked; there is no way to ask yet.
+    /// A real device needs an XCUITest runner on it for input, which Tether installs only when
+    /// the person sets up control.
     static func inputUnavailableReason(kind: DeviceKind, capabilities: DeviceCapabilities) -> String? {
         guard !capabilities.contains(.touch) else { return nil }
         return kind == .physical
-            ? "Input on a real device needs Tether’s test runner installed on it, which this version doesn’t do."
+            ? DeviceControlState.viewOnlyAdvice
             : "This device doesn’t accept input."
     }
 

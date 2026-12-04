@@ -91,6 +91,10 @@ final class AppModel {
     private(set) var filterFocusRequest = 0
     /// Help ▸ Export Diagnostics…: the sheet the main window shows while this is set.
     var diagnosticsExport: DiagnosticsExportModel?
+    /// Set Up Control…: the sheet the main window shows while this is set.
+    var deviceControlSetup: DeviceControlSetupModel?
+    /// The real devices the person set up for control.
+    private(set) var controlledDevices: Set<DeviceID> = []
 
     /// One mirror per booted device, shared by every window that shows it.
     private(set) var mirrors: [DeviceID: MirrorModel] = [:]
@@ -133,6 +137,7 @@ final class AppModel {
             source: DevicePromptMonitor.liveSource(registry: environment.registry)
         )
         connectHandoffs()
+        connectDeviceControl()
     }
 
     isolated deinit {
@@ -156,6 +161,9 @@ final class AppModel {
                 guard let self else { return }
                 self.devices.apply(list)
                 self.syncMirrors(with: list)
+                if let setup = self.deviceControlSetup, let device = list.first(where: { $0.id == setup.device.id }) {
+                    setup.update(device)
+                }
                 self.promptMonitor.devicesChanged(booted: Set(list.filter(\.isBooted).map(\.id)))
                 if list.isEmpty { await self.devices.refreshAvailability() }
             }
@@ -285,6 +293,43 @@ final class AppModel {
         if let deviceID, devices.device(deviceID) != nil { devices.selection = deviceID }
         LaunchHook.openMainWindow()
         NSApp?.activate()
+    }
+
+    // MARK: Device control
+
+    /// Whether Set Up Control… applies: a real iPhone or iPad, in an app that can install the
+    /// runner.
+    func offersControlSetup(for device: DeviceDescriptor) -> Bool {
+        environment.deviceControl != nil && device.kind == .physical
+            && (device.platform == .iOS || device.platform == .iPadOS)
+    }
+
+    /// Whether Tether may install and run its test runner on the device.
+    func control(of device: DeviceDescriptor) -> DeviceControlState {
+        DeviceControlState.of(device, isSetUp: controlledDevices.contains(device.id))
+    }
+
+    /// Shows the Set Up Control sheet for the device (or the device's control, when it is set up).
+    func setUpControl(of device: DeviceDescriptor) {
+        guard let services = environment.deviceControl, offersControlSetup(for: device) else { return }
+        if let current = deviceControlSetup, current.device.id == device.id { return }
+        let setup = DeviceControlSetupModel(device: device, service: services.service, teams: services.teams, consent: services.consent)
+        setup.consentChanged = { [weak self] in self?.refreshControlledDevices() }
+        deviceControlSetup = setup
+    }
+
+    private func connectDeviceControl() {
+        guard let services = environment.deviceControl else { return }
+        refreshControlledDevices()
+        if let live = services.service as? LiveDeviceControlService {
+            // The setup opens a new session with the driver; the mirror moves to it.
+            live.sessionChanged = { [weak self] id in self?.mirrors[id]?.reattach() }
+        }
+    }
+
+    private func refreshControlledDevices() {
+        let ids = environment.deviceControl?.consent.deviceIDs ?? []
+        if ids != controlledDevices { controlledDevices = ids }
     }
 
     // MARK: Windows
