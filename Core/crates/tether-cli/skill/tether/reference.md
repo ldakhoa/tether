@@ -94,7 +94,8 @@ page's URL or title; leave it out when the simulator has one web view.
 - `get_webview_console`: `limit` (the newest, default 100), `page`, `device`. The page's console
   messages, oldest first.
 - `evaluate_webview_js`: `expression`*, `page`, `device`. The result by value, or the error it
-  threw. Asks the person first.
+  threw. Asks the person every time, unless they ticked Don't ask again for this agent (Settings ▸
+  Safety undoes it); no answer for the session or `--allow all` covers it.
 
 ## Apps
 
@@ -167,7 +168,9 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 - `read_app_file`: `bundle_id`*, `path`*, `group`, `max_chars` (default 20000), `destination`
   (an absolute path on the Mac: a folder or the file to write).
 - `write_app_file` (asks the person; a replaced file is kept on the Mac first): `bundle_id`*,
-  `path`*, `group`, and `content` (text) or `source` (an absolute path on the Mac).
+  `path`*, `group`, and `content` (text) or `source` (an absolute path on the Mac). With `source`
+  it asks every time, unless the person ticked Don't ask again for this agent; an "always" for
+  `content` writes does not cover it.
 
 ## The `tether` command for each tool
 
@@ -215,14 +218,16 @@ refuses with exit status 6 and leaves that copy alone; `tether app quit` stops t
 and `--socket <path>` runs a second one beside it.
 
 The person answers in the terminal: **y** allows once, **a** allows the tool for the rest of the
-run, **n** denies an approval or declines a request, **done** says a request for the person is
+run (not for `evaluate_webview_js` or `write_app_file` with `source`, which take **d**, don't ask
+again for that agent, instead), **n** denies an approval or declines a request, **done** says a request for the person is
 finished, **status** shows the server and the devices, **quit** quits. Open requests are numbered;
 with several open, add the number (`y 2`). Approvals and requests also come as Mac notifications
 with buttons; whichever answer comes first wins and the other goes away.
 
 Options: `--allow all` or `--allow open_url,install_app` runs those tools without asking for this
-run (an action that erases data still asks; an unknown name is refused with the valid ones
-listed); `--json` prints one JSON object per line; `--verbose` adds the app's log;
+run (an action that erases data still asks; `--allow all` leaves out `evaluate_webview_js` and
+`write_app_file` with `source`, so name them to allow them; an unknown name is refused with the
+valid ones listed); `--json` prints one JSON object per line; `--verbose` adds the app's log;
 `--no-notifications` answers only in the terminal; `--socket <path>` sets where the MCP server
 listens. It is a Unix socket, not a port: only processes on this Mac that can open the file
 reach it, and the file's permissions guard it.

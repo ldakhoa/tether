@@ -1158,7 +1158,7 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::value(
                 "allow",
                 "all|tools",
-                "Let these tools run without asking, for this run only (all: every tool that asks). Tools that erase data still ask.",
+                "Let these tools run without asking, for this run only (all: every tool that asks, except evaluate_webview_js and write_app_file with source: name those to allow them). Tools that erase data still ask.",
             ),
             Opt::flag(
                 "no-notifications",
@@ -1166,7 +1166,7 @@ pub static COMMANDS: &[Cmd] = &[
             ),
         ],
         max_positionals: 0,
-        notes: "Prints one line per event: devices as they come and go, each agent tool call, approvals, requests for you, start and stop (--json: one JSON object per line; --verbose adds the app's log). The MCP server is on for the whole run, whatever Settings ▸ MCP says, and that setting does not change. Type an answer when asked: y allows once, a allows that tool for the rest of the run, n denies (or declines a request), done says you finished on the device, status shows the server and devices, quit quits. With several open requests, add the number shown: y 2. Approvals and requests also come as Mac notifications; whichever you answer first wins. Control-C quits as Quit Tether does. It refuses (exit 6) while another Tether serves the socket: quit that one with `tether app quit`, or pass --socket to run beside it. Tether listens on a Unix socket, so there is no port. `tether app open --headless` runs it in the background instead, with its events in a log file.",
+        notes: "Prints one line per event: devices as they come and go, each agent tool call, approvals, requests for you, start and stop (--json: one JSON object per line; --verbose adds the app's log). The MCP server is on for the whole run, whatever Settings ▸ MCP says, and that setting does not change. Type an answer when asked: y allows once, a allows that tool for the rest of the run, n denies (or declines a request); evaluate_webview_js and write_app_file with source are asked every time, so they take y, d (don't ask again for that agent, saved) and n, with no a; done says you finished on the device, status shows the server and devices, quit quits. With several open requests, add the number shown: y 2. Approvals and requests also come as Mac notifications; whichever you answer first wins. Control-C quits as Quit Tether does. It refuses (exit 6) while another Tether serves the socket: quit that one with `tether app quit`, or pass --socket to run beside it. Tether listens on a Unix socket, so there is no port. `tether app open --headless` runs it in the background instead, with its events in a log file.",
         example: "tether headless
   tether headless --allow install_app,open_url --json
   tether headless --socket /tmp/tether-ci/mcp.sock",
@@ -2300,6 +2300,22 @@ mod tests {
         assert!(built("mcp", &["on", "--print"]).is_err());
         assert!(built("mcp", &["on", "now"]).is_err());
         assert!(built("mcp", &["toggle"]).is_err());
+    }
+
+    #[test]
+    fn help_for_headless_says_which_actions_are_asked_every_time() {
+        let command = COMMANDS.iter().find(|c| c.name == "headless").unwrap();
+        let help = crate::help::command(command);
+        assert!(
+            help.contains("evaluate_webview_js and write_app_file with source"),
+            "{help}"
+        );
+        assert!(
+            help.contains("d (don't ask again for that agent, saved)"),
+            "{help}"
+        );
+        assert!(help.contains("with no a"), "{help}");
+        assert!(help.contains("name those to allow them"), "{help}");
     }
 
     #[test]

@@ -105,7 +105,7 @@ simulator, `list_webviews` shows what can be inspected and gives each page an id
 device points: call it, then `tap` at that point, instead of guessing coordinates from a
 screenshot. `get_webview_html` and `get_webview_console` read the markup and the page's console.
 `evaluate_webview_js` runs a script in the page, as whoever is signed in there, so the person is
-asked first; do not use it to read cookies or storage you do not need. An app's web view shows up
+asked each time unless they chose not to be asked again (so do not batch scripts, and `write_app_file` with `source` is the same); do not use it to read cookies or storage you do not need. An app's web view shows up
 only when the app sets `isInspectable`, and the result says so when it does not. If a page stops
 answering, reload it or relaunch the app. Simulators only; real devices and Android give an
 error.

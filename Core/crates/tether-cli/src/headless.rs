@@ -106,7 +106,7 @@ pub fn plan(request: &Request, output: Output, machine: &Machine) -> Result<Laun
     if !allowed.tools.is_empty() {
         arguments.extend([ALLOW_ARGUMENT.to_owned(), allowed.names()]);
     }
-    let notes = allowed
+    let mut notes: Vec<String> = allowed
         .still_ask
         .iter()
         .map(|tool| {
@@ -121,6 +121,24 @@ pub fn plan(request: &Request, output: Output, machine: &Machine) -> Result<Laun
             )
         })
         .collect();
+    // `all` leaves out what is asked every time unless the person stopped the question.
+    if !allowed.left_out.is_empty() {
+        let left_out: Vec<String> = allowed
+            .left_out
+            .iter()
+            .map(|tool| {
+                if tool.action_key(true) == tool.name() {
+                    tool.name().to_owned()
+                } else {
+                    format!("{} with source", tool.name())
+                }
+            })
+            .collect();
+        notes.push(format!(
+            "--allow all leaves out {}: asked every time unless you name the tool in --allow or choose Don't ask again.",
+            left_out.join(" and ")
+        ));
+    }
     Ok(Launch {
         program,
         arguments,
@@ -409,6 +427,50 @@ mod tests {
         ] {
             assert!(!names.split(',').any(|n| n == erasing), "{names}");
         }
+        // `all` leaves out what is asked every time unless stopped, and says so.
+        assert!(
+            !names.split(',').any(|n| n == "evaluate_webview_js"),
+            "{names}"
+        );
+        assert!(
+            !names.split(',').any(|n| n == "write_app_file:source"),
+            "{names}"
+        );
+        assert!(names.split(',').any(|n| n == "write_app_file"), "{names}");
+        assert_eq!(
+            all.notes,
+            [
+                "--allow all leaves out evaluate_webview_js and write_app_file with source: asked every time unless you name the tool in --allow or choose Don't ask again."
+            ]
+        );
+    }
+
+    #[test]
+    fn naming_a_tool_asked_every_time_allows_it_for_the_run() {
+        let (_bundle, cli, _) = with_app();
+        let named = plan(
+            &Request {
+                allow: Some("evaluate_webview_js,write_app_file,uninstall_app".into()),
+                notifications: true,
+            },
+            Output::default(),
+            &machine(&cli, None),
+        )
+        .unwrap();
+        // Named, so allowed for the run; `write_app_file` covers `source` too. The erasing tool
+        // is still dropped, and nothing says `all` left anything out.
+        assert_eq!(
+            named.arguments,
+            [
+                "--headless",
+                "--headless-allow",
+                "evaluate_webview_js,write_app_file,write_app_file:source"
+            ]
+        );
+        assert_eq!(
+            named.notes,
+            ["uninstall_app erases data, so Tether still asks before it runs."]
+        );
     }
 
     #[test]
