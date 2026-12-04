@@ -43,9 +43,24 @@ struct MirrorView: View {
         .clipped()
         .onAppear { mirror.addViewer() }
         .onDisappear { mirror.removeViewer() }
+        .onChange(of: window.designTools.comparison?.url) { warnIfDesignDoesNotFit() }
         .sheet(isPresented: $window.isTypingText) {
             TypeTextSheet(mirror: mirror)
         }
+    }
+}
+
+extension MirrorView {
+    /// A design of another shape than the screen still shows, drawn from the top; say so once.
+    private func warnIfDesignDoesNotFit() {
+        guard let design = window.designTools.comparison, let info = mirror.displayInfo else { return }
+        let screen = mirror.orientation.uprightSize(for: info.pointSize)
+        guard design.mismatchWarning(screenSize: screen) != nil else { return }
+        mirror.show(MirrorModel.Notice(
+            title: "Design Is Not the Screen’s Shape",
+            message: "\(design.name) is drawn as wide as the screen, from the top.",
+            isError: true
+        ))
     }
 }
 
@@ -123,6 +138,11 @@ struct MirrorSurface: NSViewRepresentable {
     @AppStorage(Preferences.showDeviceFrame) private var showsFrame = true
     @AppStorage(Preferences.showTouches) private var showsTouches = true
     @AppStorage(Preferences.keyboardCapturePolicy) private var shortcutPolicy = KeyboardCapturePolicy.default.rawValue
+    @AppStorage(Preferences.showGrid) private var showsGrid = false
+    @AppStorage(Preferences.gridSpacing) private var gridSpacing = GridSettings.defaultSpacing
+    @AppStorage(Preferences.gridColor) private var gridColor = GridSettings.defaultColor
+    @AppStorage(Preferences.gridOpacity) private var gridOpacity = GridSettings.defaultOpacity
+    @AppStorage(Preferences.showRulers) private var showsRulers = false
 
     func makeNSView(context: Context) -> MirrorNSView {
         let view = MirrorNSView()
@@ -136,6 +156,13 @@ struct MirrorSurface: NSViewRepresentable {
         }
         view.onResizedByHand = { [weak window] in window?.windowWasResizedByHand() }
         view.onReleaseKeyboard = { [weak window] in window?.capturesKeyboard = false }
+        view.onDropDesignImage = { [weak window] url in window?.designTools.loadComparison(from: url) }
+        view.onScriptCommand = { [weak mirror] command in
+            switch command {
+            case .screenshot: mirror?.saveScreenshot()
+            case .record: mirror?.toggleRecording()
+            }
+        }
         return view
     }
 
@@ -152,8 +179,28 @@ struct MirrorSurface: NSViewRepresentable {
             sizesWindowToDevice: window.isDeviceWindow,
             placeholderDisplaySize: mirror.device.placeholderScreenSize,
             capturesKeyboard: window.capturesKeyboard && mirror.canType,
-            shortcutPolicy: KeyboardCapturePolicy(rawValue: shortcutPolicy) ?? .default
+            shortcutPolicy: KeyboardCapturePolicy(rawValue: shortcutPolicy) ?? .default,
+            designOverlay: designOverlay
         ))
+        view.pointerTool = window.designTools.pointerTool
+    }
+
+    private var designOverlay: DesignOverlayConfiguration {
+        let tools = window.designTools
+        let comparison = tools.comparison.flatMap { design in
+            design.isVisible
+                ? DesignOverlayConfiguration.Comparison(image: design.image, size: design.size, opacity: design.opacity, blend: design.blend)
+                : nil
+        }
+        return DesignOverlayConfiguration(
+            grid: showsGrid
+                ? .init(spacing: GridSettings.clampedSpacing(gridSpacing), color: GridSettings.color(hex: gridColor), opacity: gridOpacity)
+                : nil,
+            showsRulers: showsRulers,
+            comparison: comparison,
+            highlights: tools.highlights,
+            pixelsPerPoint: mirror.displayInfo.map { CGFloat($0.scale) } ?? 3
+        )
     }
 
     static func dismantleNSView(_ view: MirrorNSView, coordinator: ()) {

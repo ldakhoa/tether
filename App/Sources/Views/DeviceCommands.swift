@@ -38,6 +38,7 @@ struct DeviceCommands: Commands {
             Button("Rotate Right") { mirror?.rotateRight() }
                 .keyboardShortcut(.rightArrow, modifiers: .command)
                 .disabled(mirror?.canRotate != true)
+            DesignToolsMenu(window: target?.window)
             if let settings = target?.window.deviceSettings, settings.deviceID == device?.id {
                 Divider()
                 DeviceSettingsMenus(settings: settings)

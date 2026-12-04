@@ -23,6 +23,8 @@ final class MirrorNSView: NSView {
         /// Capture Keyboard: shortcuts go to the device too, per `shortcutPolicy`.
         var capturesKeyboard = false
         var shortcutPolicy = KeyboardCapturePolicy.default
+        /// The grid, rulers, design image and highlights drawn over the screen.
+        var designOverlay = DesignOverlayConfiguration()
     }
 
     var onInput: ((InputEvent) -> Void)?
@@ -33,8 +35,34 @@ final class MirrorNSView: NSView {
     var onResizedByHand: (() -> Void)?
     /// Escape was held, or focus moved elsewhere: the keyboard is no longer captured.
     var onReleaseKeyboard: (() -> Void)?
+    /// An image or PDF was dropped on the mirror: a design to compare the screen with.
+    var onDropDesignImage: ((URL) -> Void)?
+    /// A launch-argument script asks for a capture (see `PointerScript`).
+    var onScriptCommand: ((PointerScript.Command) -> Void)?
+
+    /// The tool that takes mouse input instead of the device, or nil. See `CanvasPointerTool`.
+    var pointerTool: (any CanvasPointerTool)? {
+        didSet {
+            guard pointerTool !== oldValue else { return }
+            oldValue?.detach(from: designOverlay.toolLayer)
+            // A finger still down on the device lifts before the tool takes over.
+            if pointerTool != nil { releaseHeldInput() }
+            window?.invalidateCursorRects(for: self)
+            drawPointerTool()
+            if pointerTool?.wantsKeyEvents == true {
+                // Arrow keys and Escape go to the tool, so the mirror takes the keyboard once
+                // SwiftUI has finished the update that set the tool.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.pointerTool?.wantsKeyEvents == true, let window = self.window else { return }
+                    if window.firstResponder !== self { window.makeFirstResponder(self) }
+                }
+            }
+        }
+    }
 
     private let frameLayers = DeviceFrameLayers()
+    private let designOverlay = DesignOverlayLayers()
+    private var trackingArea: NSTrackingArea?
     private var display: (any DeviceDisplay)?
     private var frameTask: Task<Void, Never>?
     private var currentSurface: IOSurface?
@@ -73,6 +101,11 @@ final class MirrorNSView: NSView {
         wantsLayer = true
         layerContentsRedrawPolicy = .never
         layer?.addSublayer(frameLayers.container)
+        layer?.addSublayer(designOverlay.comparisonLayer)
+        layer?.addSublayer(designOverlay.container)
+        // The design image's Difference blend is a Core Image compositing filter.
+        layerUsesCoreImageFilters = true
+        registerForDraggedTypes([.fileURL])
         updateColors()
     }
 
@@ -100,6 +133,7 @@ final class MirrorNSView: NSView {
         if !new.capturesKeyboard { escapeHold?.cancel() }
         if new.device != old.device || new.showsFrame != old.showsFrame { shape = nil }
         if !new.showsTouches { clearDots() }
+        designOverlay.apply(new.designOverlay)
         needsLayout = true
         // A new zoom, a turn or the frame going on or off changes the device's size: the
         // window follows. A turn keeps the scale the device is drawn at now. Zoomed to fit in
@@ -159,6 +193,7 @@ final class MirrorNSView: NSView {
             currentSurface = frame.surface
         }
         CATransaction.commit()
+        if pointerTool?.redrawsWithEachFrame == true { drawPointerTool() }
     }
 
     /// Core Animation shows nothing for a surface whose rows are not 64-byte aligned, so such
@@ -241,6 +276,14 @@ final class MirrorNSView: NSView {
             frameLayers.container.add(animation, forKey: "rotation")
         }
         layoutDots()
+        designOverlay.layout(geometry)
+        if !geometry.isEmpty { PointerScript.startIfRequested(in: self) }
+        if delta != 0, previous != nil, window != nil {
+            // The overlay is drawn upright, not turned with the device: it fades in once the
+            // device has turned.
+            designOverlay.fadeInAfterTurn()
+        }
+        drawPointerTool()
         CATransaction.commit()
 
         if previous?.scale != geometry.scale { onScaleChange?(geometry.scale) }
@@ -377,6 +420,13 @@ final class MirrorNSView: NSView {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         endOtherGestures()
+        if let tool = pointerTool {
+            if let pointer = canvasPointer(for: event), let canvas = toolContext() {
+                tool.pointerDown(pointer, canvas: canvas)
+                drawPointerTool()
+            }
+            return
+        }
         guard let geometry else { return }
         let location = location(of: event)
         if let control = geometry.control(at: location) {
@@ -389,6 +439,15 @@ final class MirrorNSView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if let tool = pointerTool {
+            if let pointer = canvasPointer(for: event), let canvas = toolContext() {
+                tool.pointerDragged(pointer, canvas: canvas)
+                drawPointerTool()
+            }
+            updateRulerPointer(for: event)
+            return
+        }
+        updateRulerPointer(for: event)
         guard let geometry else { return }
         let location = location(of: event)
         switch pointer {
@@ -403,6 +462,13 @@ final class MirrorNSView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let tool = pointerTool {
+            if let pointer = canvasPointer(for: event), let canvas = toolContext() {
+                tool.pointerUp(pointer, canvas: canvas)
+                drawPointerTool()
+            }
+            return
+        }
         let location = location(of: event)
         switch pointer {
         case .touch:
@@ -422,12 +488,20 @@ final class MirrorNSView: NSView {
     override func rightMouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         endOtherGestures()
+        if let tool = pointerTool {
+            if let pointer = canvasPointer(for: event), let canvas = toolContext() {
+                tool.secondaryClick(pointer, canvas: canvas)
+                drawPointerTool()
+            }
+            return
+        }
         guard let point = geometry?.displayPoint(for: location(of: event)) else { return }
         pointer = .longPress(since: .now)
         sendTouch(.began, at: point)
     }
 
     override func rightMouseDragged(with event: NSEvent) {
+        updateRulerPointer(for: event)
         guard case .longPress = pointer, let point = geometry?.clampedDisplayPoint(for: location(of: event)) else { return }
         sendTouch(.moved, at: point)
     }
@@ -465,11 +539,126 @@ final class MirrorNSView: NSView {
         convert(event.locationInWindow, from: nil)
     }
 
+    // MARK: Design tools
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        // Moves over the mirror drive the rulers' pointer marks and a tool's hover.
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        updateRulerPointer(for: event)
+        guard let tool = pointerTool, let pointer = canvasPointer(for: event), let canvas = toolContext() else { return }
+        tool.pointerMoved(pointer, canvas: canvas)
+        drawPointerTool()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        designOverlay.setPointer(nil)
+        guard let tool = pointerTool, let canvas = toolContext() else { return }
+        tool.pointerExited(canvas: canvas)
+        drawPointerTool()
+    }
+
+    override func resetCursorRects() {
+        if let tool = pointerTool { addCursorRect(bounds, cursor: tool.cursor) }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        designOverlay.setBackingScale(window?.backingScaleFactor ?? 2)
+        drawPointerTool()
+    }
+
+    private func updateRulerPointer(for event: NSEvent) {
+        guard configuration.designOverlay.showsRulers, let geometry, !geometry.isEmpty else { return }
+        designOverlay.setPointer(geometry.uprightPoint(forView: location(of: event)))
+    }
+
+    /// Where an upright device point is drawn in this view; nil before the screen is laid out.
+    func viewPoint(forUpright point: CGPoint) -> CGPoint? {
+        guard let geometry, !geometry.isEmpty else { return nil }
+        return geometry.viewPoint(forUpright: point)
+    }
+
+    private func canvasPointer(for event: NSEvent) -> CanvasPointer? {
+        guard let geometry, !geometry.isEmpty else { return nil }
+        let point = geometry.uprightPoint(forView: location(of: event))
+        let size = geometry.uprightScreenSize
+        let clamped = CGPoint(x: min(max(point.x, 0), size.width), y: min(max(point.y, 0), size.height))
+        return CanvasPointer(
+            location: point,
+            clampedLocation: clamped,
+            isOnScreen: clamped == point,
+            modifiers: event.modifierFlags.intersection(.deviceIndependentFlagsMask),
+            clickCount: event.type == .mouseMoved ? 0 : event.clickCount
+        )
+    }
+
+    private func toolContext() -> CanvasToolContext? {
+        guard let geometry, !geometry.isEmpty else { return nil }
+        return CanvasToolContext(
+            screenSize: geometry.uprightScreenSize,
+            scale: geometry.scale,
+            pixelsPerPoint: display?.info.scale ?? configuration.designOverlay.pixelsPerPoint,
+            backingScale: window?.backingScaleFactor ?? 2,
+            pixels: framePixels(geometry)
+        )
+    }
+
+    private func framePixels(_ geometry: MirrorGeometry) -> FramePixels? {
+        guard let surface = alignedCopy?.surface ?? currentSurface else { return nil }
+        return FramePixels(
+            surface: surface,
+            displaySize: geometry.displaySize,
+            orientation: geometry.orientation,
+            colorSpace: display?.info.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        )
+    }
+
+    private func drawPointerTool() {
+        guard let tool = pointerTool, let canvas = toolContext() else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        tool.draw(in: designOverlay.toolLayer, canvas: canvas)
+        CATransaction.commit()
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        designImageURL(in: sender) == nil ? [] : .copy
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        designImageURL(in: sender) == nil ? [] : .copy
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard let url = designImageURL(in: sender) else { return false }
+        onDropDesignImage?(url)
+        return true
+    }
+
+    /// The image or PDF being dragged, when it is one and there is a screen to put it on.
+    private func designImageURL(in info: any NSDraggingInfo) -> URL? {
+        guard onDropDesignImage != nil, geometry?.isEmpty == false,
+              let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              urls.count == 1, let url = urls.first, DesignToolsState.isDesignImage(url)
+        else { return nil }
+        return url
+    }
+
     // MARK: Scrolling
 
     /// Two-finger scrolling and the scroll wheel drag the content with one finger.
     override func scrollWheel(with event: NSEvent) {
-        guard let geometry, !geometry.isEmpty, pinch.isActive == false, case .none = pointer, longPressRelease == nil else { return }
+        guard pointerTool == nil, let geometry, !geometry.isEmpty, pinch.isActive == false, case .none = pointer,
+              longPressRelease == nil
+        else { return }
         let location = location(of: event)
         let phase = GesturePhase(event.phase)
         let momentum = GesturePhase(event.momentumPhase)
@@ -506,7 +695,7 @@ final class MirrorNSView: NSView {
     // MARK: Pinch and rotate
 
     override func magnify(with event: NSEvent) {
-        guard configuration.canMultiTouch, let geometry, !geometry.isEmpty, case .none = pointer else { return }
+        guard pointerTool == nil, configuration.canMultiTouch, let geometry, !geometry.isEmpty, case .none = pointer else { return }
         if !pinch.isActive {
             guard geometry.displayPoint(for: location(of: event)) != nil else { return }
             finishScroll()
@@ -516,7 +705,7 @@ final class MirrorNSView: NSView {
     }
 
     override func rotate(with event: NSEvent) {
-        guard configuration.canMultiTouch, let geometry, !geometry.isEmpty, case .none = pointer else { return }
+        guard pointerTool == nil, configuration.canMultiTouch, let geometry, !geometry.isEmpty, case .none = pointer else { return }
         if !pinch.isActive {
             guard geometry.displayPoint(for: location(of: event)) != nil else { return }
             finishScroll()
@@ -549,6 +738,10 @@ final class MirrorNSView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if let tool = pointerTool, let canvas = toolContext(), tool.keyDown(event, canvas: canvas) {
+            drawPointerTool()
+            return
+        }
         if configuration.capturesKeyboard, event.keyCode == Self.escapeKeyCode, !event.isARepeat {
             // Escape still reaches the device; held down, it releases the keyboard.
             escapeHold?.cancel()

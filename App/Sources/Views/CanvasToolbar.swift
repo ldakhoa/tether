@@ -3,7 +3,7 @@ import SwiftUI
 import TetherCore
 
 /// The canvas's controls in the title bar, right of the title: Capture Keyboard, the zoom
-/// control, then the device frame, the compact-window button and More Actions. When the canvas
+/// control, then the design tools, the device frame, the compact-window button and More Actions. When the canvas
 /// narrows the system moves them into the overflow (») menu, in `CanvasToolbarGroup` order;
 /// Capture Keyboard stays longest.
 struct CanvasToolbar: ToolbarContent {
@@ -24,6 +24,7 @@ struct CanvasToolbar: ToolbarContent {
         .overflowPriority(.zoom)
 
         ToolbarItemGroup(placement: .primaryAction) {
+            DesignToolsButton(window: window, device: device)
             DeviceFrameToggle()
             if offersCompactWindow {
                 CompactWindowButton(device: device)

@@ -24,6 +24,8 @@ final class WindowState {
     private(set) var deviceID: DeviceID?
     /// The device's settings, for the Device menu while this window is key.
     let deviceSettings = DeviceMenuSettings()
+    /// Measure, the design image and highlights over this window's screen.
+    let designTools = DesignToolsState()
     @ObservationIgnored var zoomMemory: ZoomMemory = .shared
 
     /// The compact window: the device and its action bar only.
