@@ -112,17 +112,23 @@ final class DriverActions {
     /// The element with keyboard focus. Typing when nothing has focus is an XCTest failure,
     /// which would end the test and with it the driver, so it is checked first.
     private func focusedElement(bundleID: String?) throws -> XCUIElement {
-        var apps: [XCUIApplication] = []
+        var bundleIDs: [String] = []
         if let bundleID {
-            apps.append(XCUIApplication(bundleIdentifier: bundleID))
+            bundleIDs.append(bundleID)
         } else {
-            apps.append(foregroundApplication(candidates: []))
-            apps.append(springboard)  // System alerts belong to SpringBoard.
+            bundleIDs.append(foregroundBundleID(candidates: []) ?? Self.springboardID)
+            bundleIDs.append(Self.springboardID)  // System alerts belong to SpringBoard.
             // Spotlight's search field lives in its own process.
-            apps.append(XCUIApplication(bundleIdentifier: "com.apple.Spotlight"))
+            bundleIDs.append("com.apple.Spotlight")
         }
         let focused = NSPredicate(format: "hasKeyboardFocus == true")
-        for app in apps {
+        var seen = Set<String>()
+        for bundleID in bundleIDs where seen.insert(bundleID).inserted {
+            // The foreground fallback can already be SpringBoard. Query each process only
+            // once, and avoid resolving an accessibility tree for an app that is not running
+            // (notably Spotlight); XCTest can spend seconds trying to resolve that query.
+            let app = XCUIApplication(bundleIdentifier: bundleID)
+            guard app.state != .notRunning else { continue }
             let element = app.descendants(matching: .any).matching(focused).firstMatch
             if element.exists { return element }
         }

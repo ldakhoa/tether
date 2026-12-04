@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OSLog
 import XCTest
 
 /// The driver: one UI test that serves requests from the Mac until it is told to stop.
@@ -8,6 +9,8 @@ import XCTest
 /// with `TEST_RUNNER_TETHER_DRIVER_TOKEN` (and optionally `TEST_RUNNER_TETHER_DRIVER_PORT`) in
 /// its environment.
 final class DriverTests: XCTestCase {
+    private static let timingLog = Logger(subsystem: "dev.tether.physical", category: "DriverTiming")
+
     @MainActor
     func testServe() throws {
         continueAfterFailure = true
@@ -55,9 +58,17 @@ final class DriverTests: XCTestCase {
         let box = ResponseBox()
         let done = DispatchSemaphore(value: 0)
         let body = request.body
+        let queuedAt = ContinuousClock.now
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
+                let startedAt = ContinuousClock.now
                 box.response = perform(path, body: body, actions: actions)
+                let finishedAt = ContinuousClock.now
+                let queueTime = queuedAt.duration(to: startedAt)
+                let actionTime = startedAt.duration(to: finishedAt)
+                // Do not log request bodies or responses: they can contain typed text,
+                // application identifiers and screen contents.
+                timingLog.info("\(path.rawValue, privacy: .public) queue=\(String(describing: queueTime), privacy: .public) action=\(String(describing: actionTime), privacy: .public)")
             }
             done.signal()
         }
