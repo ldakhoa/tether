@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import TetherCore
+import TetherSimulator
 
 struct BackendStatus: Identifiable, Equatable, Sendable {
     let name: String
@@ -79,6 +80,16 @@ final class DeviceListModel {
         static let sort = "SidebarSort"
         static let groups = "SidebarGroups"
         static let collapsed = "SidebarCollapsedSections"
+        /// Simulator ID to whether it starts slim, from Restart as Slim or Full Simulator.
+        static let slimChoices = "SimulatorSlimChoices"
+    }
+
+    /// How each simulator was last restarted from its Info tab: slim (true) or full. A
+    /// simulator not in it starts as `Preferences.startSimulatorsSlim` says.
+    private(set) var slimChoices: [DeviceID: Bool] = [:] {
+        didSet {
+            store?.set(Dictionary(uniqueKeysWithValues: slimChoices.map { ($0.key.rawValue, $0.value) }), forKey: Keys.slimChoices)
+        }
     }
 
     init(registry: DeviceRegistry, store: UserDefaults? = LaunchOptions.current.usesDemo ? nil : .standard) {
@@ -91,6 +102,8 @@ final class DeviceListModel {
         groupFilter = store.string(forKey: Keys.groups).flatMap(DeviceGroupFilter.init(rawValue:)) ?? .all
         collapsedSections = Set(store.stringArray(forKey: Keys.collapsed) ?? [])
         hiddenIDs = Set((store.stringArray(forKey: Preferences.hiddenDevices) ?? []).map(DeviceID.init(rawValue:)))
+        let choices = store.dictionary(forKey: Keys.slimChoices) as? [String: Bool] ?? [:]
+        slimChoices = Dictionary(uniqueKeysWithValues: choices.map { (DeviceID(rawValue: $0.key), $0.value) })
     }
 
     /// The sections as the sidebar shows them: filtered, sorted, unavailable devices apart.
@@ -227,9 +240,14 @@ final class DeviceListModel {
         return state == .booting || state == .shuttingDown
     }
 
-    /// Starts a device, slim when the setting says so.
-    func boot(_ id: DeviceID, slim: Bool = UserDefaults.standard.bool(forKey: Preferences.startSimulatorsSlim)) {
-        let options = BootOptions(slim: slim)
+    /// Whether `id` starts slim: as the person last restarted it, or as the setting says.
+    func startsSlim(_ id: DeviceID) -> Bool {
+        slimChoices[id] ?? (store ?? .standard).bool(forKey: Preferences.startSimulatorsSlim)
+    }
+
+    /// Starts a device, slim when `startsSlim` says so.
+    func boot(_ id: DeviceID, slim: Bool? = nil) {
+        let options = BootOptions(slim: slim ?? startsSlim(id))
         perform(on: id, failure: "Could not start the device") { try await $0.boot(id, options: options) }
     }
 
@@ -237,21 +255,21 @@ final class DeviceListModel {
         perform(on: id, failure: "Could not shut down the device") { try await $0.shutdown(id) }
     }
 
-    /// Shuts the device down and starts it again, slim when the setting says so.
-    func restart(_ id: DeviceID, slim: Bool = UserDefaults.standard.bool(forKey: Preferences.startSimulatorsSlim)) {
-        let options = BootOptions(slim: slim)
+    /// Shuts the device down and starts it again, slim when `startsSlim` says so.
+    func restart(_ id: DeviceID, slim: Bool? = nil) {
+        let options = BootOptions(slim: slim ?? startsSlim(id))
         perform(on: id, failure: "Could not restart the device") { registry in
             try await registry.shutdown(id)
             try await registry.boot(id, options: options)
         }
     }
 
-    /// Shuts a slim device down and starts it again with every service.
-    func restartWithAllServices(_ id: DeviceID) {
-        perform(on: id, failure: "Could not restart the device") { registry in
-            try await registry.shutdown(id)
-            try await registry.boot(id, options: BootOptions(slim: false))
-        }
+    /// Restart as Slim (or Full) Simulator: restarts the simulator that way and remembers the
+    /// choice, so it starts that way from now on.
+    func restart(_ id: DeviceID, choosingSlim slim: Bool) {
+        guard !transitioning.contains(id) else { return }
+        slimChoices[id] = slim
+        restart(id, slim: slim)
     }
 
     // MARK: Creating and removing devices
@@ -282,6 +300,7 @@ final class DeviceListModel {
     }
 
     func delete(_ id: DeviceID) {
+        slimChoices[id] = nil
         perform(on: id, failure: "Could not delete the device") { try await $0.deleteDevice(id) }
     }
 
@@ -301,5 +320,13 @@ final class DeviceListModel {
             }
             transitioning.remove(id)
         }
+    }
+}
+
+extension DeviceDescriptor {
+    /// A simulator whose runtime Tether can start slim (`SimulatorSlimBoot`); others start full
+    /// whatever is asked.
+    var canStartSlim: Bool {
+        kind == .simulator && SimulatorSlimBoot.supports(platform: platform.rawValue, runtimeVersion: osVersion)
     }
 }

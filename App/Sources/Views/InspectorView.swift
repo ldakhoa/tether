@@ -104,6 +104,12 @@ struct DeviceInfoPane: View {
     let device: DeviceDescriptor
     @Environment(AppModel.self) private var model
     @State private var showsSlimDetails = false
+    @State private var pairedPhone: SimulatorPair?
+
+    init(device: DeviceDescriptor, pairedPhone: SimulatorPair? = nil) {
+        self.device = device
+        _pairedPhone = State(initialValue: pairedPhone)
+    }
 
     var body: some View {
         ScrollView {
@@ -113,24 +119,30 @@ struct DeviceInfoPane: View {
                     InspectorRow("Name", device.name)
                     InspectorRow("Model", device.modelIdentifier.map { "\(device.modelName) (\($0))" } ?? device.modelName)
                     InspectorRow(device.platform.displayName, device.osVersion)
-                    if device.kind != .physical, device.isBooted {
+                    if let screen = DeviceInfoText.screen(model.existingMirror(for: device.id)?.displayInfo) {
+                        InspectorRow("Screen", screen)
+                    }
+                    if device.kind == .simulator, device.isBooted {
                         InspectorRow(label: "Version") {
                             HStack(spacing: 4) {
                                 Text(device.isSlim ? "Slim" : "Full")
-                                if device.isSlim {
+                                if device.isSlim || device.canStartSlim {
                                     Button {
                                         showsSlimDetails = true
                                     } label: {
                                         Image(systemName: "info.circle")
                                     }
                                     .buttonStyle(.borderless)
-                                    .help("About Slim Simulators")
+                                    .help(device.isSlim ? "About Slim Simulators" : "About Full Simulators")
                                     .popover(isPresented: $showsSlimDetails, arrowEdge: .leading) {
                                         SlimDetails(device: device)
                                     }
                                 }
                             }
                         }
+                    }
+                    if let pairedPhone {
+                        InspectorRow("Paired iPhone", model.devices.device(pairedPhone.phone)?.name ?? pairedPhone.phoneName)
                     }
                     InspectorRow("Connection", device.connectionName)
                     InspectorRow(label: "UDID") {
@@ -164,6 +176,43 @@ struct DeviceInfoPane: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 16)
         }
+        .task(id: device.id) {
+            guard DeviceInfoText.mayHavePairedPhone(device), let pairs = model.environment.simulatorPairs else {
+                pairedPhone = nil
+                return
+            }
+            let pair = DeviceInfoText.pairedPhone(of: device, in: await pairs())
+            guard !Task.isCancelled else { return }
+            pairedPhone = pair
+        }
+    }
+}
+
+/// The Info tab's wording for what it shows.
+enum DeviceInfoText {
+    /// A watch simulator, which simctl may report paired with an iPhone simulator.
+    static func mayHavePairedPhone(_ device: DeviceDescriptor) -> Bool {
+        device.platform == .watchOS && device.kind == .simulator
+    }
+
+    /// The iPhone simulator `device` is paired with, when simctl reports one.
+    static func pairedPhone(of device: DeviceDescriptor, in pairs: [SimulatorPair]) -> SimulatorPair? {
+        guard mayHavePairedPhone(device) else { return nil }
+        return pairs.first { $0.watch == device.id }
+    }
+
+    /// "402 × 874 pt, 1206 × 2622 px, @3x"; nil when the display is not known.
+    static func screen(_ info: DisplayInfo?) -> String? {
+        guard let info, info.scale > 0, info.pixelSize.width >= 1, info.pixelSize.height >= 1 else { return nil }
+        let points = info.pointSize
+        let scale = info.scale.formatted(.number.precision(.fractionLength(0...3)).locale(Locale(identifier: "en_US_POSIX")))
+        // No-break spaces inside each measurement, so a narrow inspector wraps only between them.
+        let measures = [
+            "\(Int(points.width.rounded())) × \(Int(points.height.rounded())) pt",
+            "\(Int(info.pixelSize.width)) × \(Int(info.pixelSize.height)) px",
+            "@\(scale)x",
+        ]
+        return measures.map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }.joined(separator: ", ")
     }
 }
 
@@ -194,7 +243,8 @@ struct ControlCard: View {
     }
 }
 
-/// Which services a slim simulator runs without, and the way back to a full one.
+/// What a slim or full simulator is, and the way to the other. The choice is remembered: the
+/// simulator starts that way from then on.
 struct SlimDetails: View {
     let device: DeviceDescriptor
     @Environment(AppModel.self) private var model
@@ -202,20 +252,38 @@ struct SlimDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Slim Simulator")
+            Text(Self.title(device))
                 .font(.headline)
-            Text("Started without background services that testing rarely needs, such as Siri, Spotlight indexing, iCloud and analytics. It starts sooner and uses less memory.")
+            Text(Self.explanation(device))
                 .font(.callout)
                 .foregroundStyle(.theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Restart as Full Simulator") {
-                model.devices.restartWithAllServices(device.id)
+            Button(Self.restartTitle(device)) {
+                model.devices.restart(device.id, choosingSlim: !device.isSlim)
                 dismiss()
             }
             .disabled(model.devices.isTransitioning(device.id))
+            Text("Tether starts this simulator the same way from now on.")
+                .font(.caption)
+                .foregroundStyle(.theme.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(16)
         .frame(width: 280)
+    }
+
+    static func title(_ device: DeviceDescriptor) -> String {
+        device.isSlim ? "Slim Simulator" : "Full Simulator"
+    }
+
+    static func explanation(_ device: DeviceDescriptor) -> String {
+        device.isSlim
+            ? "Started without background services that testing rarely needs, such as Siri, Spotlight indexing, iCloud and analytics. It starts sooner and uses less memory."
+            : "Runs every background service. A slim simulator leaves out services that testing rarely needs, such as Siri, Spotlight indexing, iCloud and analytics, so it starts sooner and uses less memory."
+    }
+
+    static func restartTitle(_ device: DeviceDescriptor) -> String {
+        device.isSlim ? "Restart as Full Simulator" : "Restart as Slim Simulator"
     }
 }
 
@@ -230,9 +298,6 @@ struct SessionCard: View {
             if let engine = diagnostics?.engine { InspectorRow("Engine", engine) }
             if let source = diagnostics?.mirror { InspectorRow("Mirror", source) }
             if let quality = diagnostics?.quality { InspectorRow("Quality", quality) }
-            if let info = mirror.displayInfo {
-                InspectorRow("Resolution", "\(Int(info.pixelSize.width))×\(Int(info.pixelSize.height))")
-            }
             if mirror.display != nil {
                 InspectorRow("Frame rate", framesPerSecond.map { "\($0) fps" } ?? "–")
             }

@@ -21,8 +21,9 @@ public enum SimulatorSlimBoot {
     /// iPads, watches, TVs and Vision Pro were not measured and boot full.
     static let measuredRuntimes: Set<String> = ["26.3"]
 
-    /// Whether a device on this platform and runtime may boot slim.
-    static func supports(platform: String?, runtimeVersion: String?) -> Bool {
+    /// Whether a device on this platform (`DevicePlatform.rawValue`) and runtime may boot slim.
+    /// Public so the app offers Restart as Slim Simulator only where a slim boot takes.
+    public static func supports(platform: String?, runtimeVersion: String?) -> Bool {
         guard platform == "iOS", let runtimeVersion else { return false }
         let parts = runtimeVersion.split(separator: ".")
         guard parts.count >= 2 else { return false }

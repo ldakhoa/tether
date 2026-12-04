@@ -75,6 +75,9 @@ final class AppEnvironment {
     /// Where Build & Run builds (Settings ▸ Advanced ▸ Build Cache). The demo and tests get a
     /// folder of their own in the temporary folder, so they never clear the real one.
     let buildCacheFolder: URL
+    /// Which watch simulators are paired with which iPhone simulators, for the Info tab. Nil in
+    /// the demo and under tests, which never run simctl.
+    let simulatorPairs: (@Sendable () async -> [SimulatorPair])?
 
     init(
         registry: DeviceRegistry,
@@ -99,7 +102,8 @@ final class AppEnvironment {
         allowsAutomaticClipboard: Bool = false,
         deviceControl: DeviceControlServices? = nil,
         loginItems: (any LoginItemService)? = nil,
-        buildCacheFolder: URL? = nil
+        buildCacheFolder: URL? = nil,
+        simulatorPairs: (@Sendable () async -> [SimulatorPair])? = nil
     ) {
         self.registry = registry
         self.agentServer = agentServer
@@ -125,6 +129,7 @@ final class AppEnvironment {
         self.loginItems = loginItems ?? FakeLoginItemService()
         self.buildCacheFolder = buildCacheFolder
             ?? FileManager.default.temporaryDirectory.appending(path: "Tether Demo Builds", directoryHint: .isDirectory)
+        self.simulatorPairs = simulatorPairs
     }
 
     /// Whether saving a screenshot copies it too, from the setting and `allowsAutomaticClipboard`.

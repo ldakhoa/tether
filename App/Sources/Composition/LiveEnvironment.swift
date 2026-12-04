@@ -99,7 +99,8 @@ func makeLiveEnvironment() -> AppEnvironment {
         allowsAutomaticClipboard: true,
         deviceControl: DeviceControlServices(consent: consent, teams: XcodeAccountTeams(), service: control),
         loginItems: SystemLoginItemService(),
-        buildCacheFolder: builds
+        buildCacheFolder: builds,
+        simulatorPairs: SimulatorPairs.live
     )
 }
 
