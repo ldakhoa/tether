@@ -175,7 +175,7 @@ pub struct ToolHost {
     /// Records a device's HTTP and HTTPS traffic; `None` disables the `network_*` tools.
     pub network: Option<Arc<dyn NetworkHost>>,
     /// Tether's window; `None` disables the tools that change what it shows (`select_device`,
-    /// the mirroring tools and `remove_device_from_list`).
+    /// the mirroring tools, `remove_device_from_list` and `unpair_device`).
     pub window: Option<Arc<dyn WindowHost>>,
     /// Tether's own settings and diagnostics; `None` disables `get_tether_settings`,
     /// `set_tether_setting` and `export_diagnostics`. Offered headless too: they need no window.

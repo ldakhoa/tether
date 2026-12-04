@@ -67,7 +67,8 @@ fn the_actions_that_erase_data_are_these_and_all_of_them_ask() {
         [
             Tool::UninstallApp,
             Tool::ResetKeychain,
-            Tool::DeleteSimulator
+            Tool::DeleteSimulator,
+            Tool::UnpairDevice
         ]
     );
     for tool in erasing {

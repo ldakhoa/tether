@@ -19,6 +19,7 @@ use crate::host::{
     HandoffRequest,
 };
 use crate::model::{DeviceDescriptor, DeviceKind, DevicePlatform};
+use crate::window::WindowAction;
 
 pub struct ToolSession {
     host: Arc<ToolHost>,
@@ -355,6 +356,22 @@ impl ToolSession {
                     title,
                     detail,
                     what,
+                }
+            }
+            ToolCall::Window(call) => {
+                // Only unpairing asks; a device it cannot apply to gets the one-sentence error,
+                // not a question about something that cannot happen.
+                if call.action != WindowAction::UnpairDevice
+                    || super::window::refusal(call.action, device_descriptor).is_some()
+                {
+                    return Ok(None);
+                }
+                Approval {
+                    title: format!("Unpair {device} from this Mac?"),
+                    detail: format!(
+                        "{client} wants this Mac to stop trusting {device}. To use it again, connect it with a cable and tap Trust on the device. Tether cannot undo this."
+                    ),
+                    what: format!("unpair {device}"),
                 }
             }
             _ => return Ok(None),

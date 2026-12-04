@@ -273,7 +273,8 @@ pub enum ToolCall {
     Navigation(NavigationCall),
     /// `create_simulator` and `delete_simulator`.
     Simulators(SimulatorsCall),
-    /// What Tether's window shows: `select_device`, the mirroring tools, `remove_device_from_list`.
+    /// What Tether's window shows or trusts: `select_device`, the mirroring tools,
+    /// `remove_device_from_list`, `unpair_device`.
     Window(WindowCall),
     /// Tether's own settings and diagnostics: `get_tether_settings`, `set_tether_setting` and
     /// `export_diagnostics`.
@@ -787,7 +788,8 @@ impl ToolCall {
             | Tool::StartMirroring
             | Tool::StopMirroring
             | Tool::ReconnectMirroring
-            | Tool::RemoveDeviceFromList => Self::Window(WindowCall::parse(tool, args)?),
+            | Tool::RemoveDeviceFromList
+            | Tool::UnpairDevice => Self::Window(WindowCall::parse(tool, args)?),
             Tool::GetTetherSettings | Tool::SetTetherSetting | Tool::ExportDiagnostics => {
                 Self::Tether(TetherCall::parse(tool, args, home)?)
             }

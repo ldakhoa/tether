@@ -221,6 +221,30 @@ final class AppModel {
         mirrors[id]
     }
 
+    /// Unpair… and `unpair_device`: stops the device's mirror, then has this Mac stop trusting it
+    /// (the registry closes the session before devicectl is called). Throws the reason when the
+    /// device cannot be unpaired, or when devicectl fails.
+    func unpairDevice(_ id: DeviceID) async throws {
+        if let device = devices.device(id), let refusal = device.unpairRefusal {
+            throw DeviceError.operationFailed(refusal)
+        }
+        existingMirror(for: id)?.stopMirroring()
+        try await devices.unpairDevice(id)
+        // The device is not running any more; its mirror goes with it.
+        syncMirrors(with: devices.devices)
+    }
+
+    /// Unpair… from the sidebar: the error, if any, reaches the person in the usual alert.
+    func unpair(_ id: DeviceID) {
+        Task {
+            do {
+                try await unpairDevice(id)
+            } catch {
+                devices.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
     /// The title bar's second line for `device`, with the display its mirror shows when the
     /// device has more than one.
     func titleSubtitle(of device: DeviceDescriptor?) -> String {

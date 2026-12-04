@@ -1,5 +1,6 @@
 //! Tether's window, for the tools that change what it shows: which device is selected, whether
-//! a device's mirror runs, and which devices its list leaves out.
+//! a device's mirror runs, which devices its list leaves out, and which real devices this Mac
+//! trusts.
 //!
 //! These act on the app, not the device: an agent reads and drives a device the same whether or
 //! not a window shows it. The app implements [`WindowHost`] and answers with a sentence that says
@@ -20,15 +21,19 @@ pub enum WindowAction {
     ReconnectMirroring,
     /// Leave the device out of the list, as Remove from List does. It is not deleted.
     RemoveFromList,
+    /// Make this Mac stop trusting a real iPhone or iPad, as Unpair… does. The device is not
+    /// touched beyond that, but using it again needs a cable and Trust on the device.
+    UnpairDevice,
 }
 
 impl WindowAction {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::SelectDevice,
         Self::StartMirroring,
         Self::StopMirroring,
         Self::ReconnectMirroring,
         Self::RemoveFromList,
+        Self::UnpairDevice,
     ];
 
     /// The name the foreign side uses: `selectDevice`, `startMirroring`, …
@@ -39,6 +44,7 @@ impl WindowAction {
             Self::StopMirroring => "stopMirroring",
             Self::ReconnectMirroring => "reconnectMirroring",
             Self::RemoveFromList => "removeFromList",
+            Self::UnpairDevice => "unpairDevice",
         }
     }
 

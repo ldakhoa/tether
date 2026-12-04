@@ -1,21 +1,24 @@
 //! The tools that change what Tether's window shows: `select_device`, `start_mirroring`,
-//! `stop_mirroring`, `reconnect_mirroring` and `remove_device_from_list`.
+//! `stop_mirroring`, `reconnect_mirroring`, `remove_device_from_list` and `unpair_device`.
 //!
-//! They act on the app, not on the device, so they ask no one and take no turn on the device.
+//! They act on the app, not on the device, so they take no turn on the device, and all but
+//! `unpair_device` ask no one. `unpair_device` always asks (`Tool::erases_data`): it cannot be
+//! undone from this Mac.
 //! Agents rarely need them: every other tool reads and drives a device whether or not a window
 //! shows it. They are for when the person asks to see a device, for a mirror that froze, and for
-//! tidying the list.
+//! tidying the list, and for a real iPhone or iPad the person wants this Mac to stop trusting.
 //!
 //! What can be checked here is checked before the app is asked: a mirror needs a running device,
-//! and a real device cannot be removed from the list (it comes and goes with its cable). The app
-//! answers with a sentence, which says so when no window shows the device.
+//! a real device cannot be removed from the list (it comes and goes with its cable), and only a
+//! paired real iPhone or iPad can be unpaired. The app answers with a sentence, which says so
+//! when no window shows the device.
 
 use serde_json::{Map, Value, json};
 
 use super::args::Args;
 use super::catalog::Tool;
 use super::{ToolFailure, ToolHost, ToolOutput};
-use crate::model::{DeviceDescriptor, DeviceKind};
+use crate::model::{DeviceDescriptor, DeviceKind, DevicePlatform};
 use crate::window::WindowAction;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +38,7 @@ impl Tool {
                 | Self::StopMirroring
                 | Self::ReconnectMirroring
                 | Self::RemoveDeviceFromList
+                | Self::UnpairDevice
         )
     }
 }
@@ -46,6 +50,7 @@ pub fn action(tool: Tool) -> WindowAction {
         Tool::StopMirroring => WindowAction::StopMirroring,
         Tool::ReconnectMirroring => WindowAction::ReconnectMirroring,
         Tool::RemoveDeviceFromList => WindowAction::RemoveFromList,
+        Tool::UnpairDevice => WindowAction::UnpairDevice,
         other => unreachable!("{other:?} is not a window tool"),
     }
 }
@@ -57,6 +62,7 @@ pub fn name(tool: Tool) -> &'static str {
         Tool::StopMirroring => "stop_mirroring",
         Tool::ReconnectMirroring => "reconnect_mirroring",
         Tool::RemoveDeviceFromList => "remove_device_from_list",
+        Tool::UnpairDevice => "unpair_device",
         other => unreachable!("{other:?} is not a window tool"),
     }
 }
@@ -68,6 +74,7 @@ pub fn title(tool: Tool) -> &'static str {
         Tool::StopMirroring => "Stop mirroring",
         Tool::ReconnectMirroring => "Reconnect mirroring",
         Tool::RemoveDeviceFromList => "Remove device from list",
+        Tool::UnpairDevice => "Unpair device",
         other => unreachable!("{other:?} is not a window tool"),
     }
 }
@@ -88,6 +95,9 @@ pub fn description(tool: Tool) -> &'static str {
         }
         Tool::RemoveDeviceFromList => {
             "Remove a simulator or an Android emulator from Tether's device list, as Remove from List does. It is not deleted: list_devices still shows it, the list shows it again while it runs, and the user can put it back in Settings ▸ Simulators ▸ Removed Devices. Real devices cannot be removed; they come and go with their cable. Use it only when the user asks to tidy the list; delete_simulator deletes a simulator for good."
+        }
+        Tool::UnpairDevice => {
+            "Unpair a real iPhone or iPad from this Mac, as Unpair… in Tether's sidebar does: this Mac stops trusting it, Tether closes its mirror and session first, and the device then lists as not paired. It cannot be undone from this Mac: using the device again needs a cable and a tap on Trust on the device. It always asks the person, every time; an answer for the session, an always-allowed entry and --allow all never cover it. Use it only when the user asks to unpair a device. Simulators, emulators and devices that are not paired are refused."
         }
         other => unreachable!("{other:?} is not a window tool"),
     }
@@ -113,6 +123,13 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
                 json!({"type": "string", "description": "Id or name of the simulator or emulator to remove from the list, from list_devices. Required."}),
             );
         }
+        Tool::UnpairDevice => {
+            required.push("device");
+            properties.insert(
+                "device".into(),
+                json!({"type": "string", "description": "Id or name of the paired iPhone or iPad to unpair, from list_devices. Required."}),
+            );
+        }
         other => unreachable!("{other:?} is not a window tool"),
     }
     let mut schema = Map::new();
@@ -126,9 +143,9 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
 
 impl WindowCall {
     pub fn parse(tool: Tool, args: &Args) -> Result<Self, ToolFailure> {
-        if tool == Tool::RemoveDeviceFromList {
+        if matches!(tool, Tool::RemoveDeviceFromList | Tool::UnpairDevice) {
             // `device` is read by the caller; here it only has to be there, so a call can never
-            // remove whichever device happens to be booted.
+            // act on whichever device happens to be booted.
             args.required_string("device")?;
         }
         Ok(Self {
@@ -144,6 +161,7 @@ impl WindowCall {
             WindowAction::StopMirroring => "Stop mirroring",
             WindowAction::ReconnectMirroring => "Reconnect mirroring",
             WindowAction::RemoveFromList => "Remove device from list",
+            WindowAction::UnpairDevice => "Unpair device",
         }
         .into()
     }
@@ -152,7 +170,7 @@ impl WindowCall {
 // MARK: Running
 
 /// Why the window cannot do `action` for `device`, before the app is asked.
-fn refusal(action: WindowAction, device: &DeviceDescriptor) -> Option<String> {
+pub(super) fn refusal(action: WindowAction, device: &DeviceDescriptor) -> Option<String> {
     let name = &device.name;
     match action {
         WindowAction::StartMirroring
@@ -167,8 +185,33 @@ fn refusal(action: WindowAction, device: &DeviceDescriptor) -> Option<String> {
         WindowAction::RemoveFromList if device.kind == DeviceKind::Physical => Some(format!(
             "{name} is a real device, and only simulators and emulators can be removed from Tether's list; a real device leaves the list when it is unplugged."
         )),
+        WindowAction::UnpairDevice => unpair_refusal(device),
         _ => None,
     }
+}
+
+/// One sentence on why `device` cannot be unpaired, naming what can.
+fn unpair_refusal(device: &DeviceDescriptor) -> Option<String> {
+    let name = &device.name;
+    if device.kind != DeviceKind::Physical {
+        return Some(format!(
+            "{name} is a simulator or emulator, which is not paired with this Mac; only a real iPhone or iPad can be unpaired."
+        ));
+    }
+    if !matches!(
+        device.platform,
+        DevicePlatform::Ios | DevicePlatform::IpadOs
+    ) {
+        return Some(format!(
+            "{name} is not an iPhone or iPad, and only those can be unpaired from Tether."
+        ));
+    }
+    if device.is_not_paired() {
+        return Some(format!(
+            "{name} is not paired with this Mac, so there is nothing to unpair; to pair it, connect it with a cable, unlock it and tap Trust."
+        ));
+    }
+    None
 }
 
 pub async fn run(
@@ -192,6 +235,7 @@ pub async fn run(
         WindowAction::StopMirroring => format!("Stop mirroring {}", device.name),
         WindowAction::ReconnectMirroring => format!("Reconnect mirroring {}", device.name),
         WindowAction::RemoveFromList => format!("Remove {} from the list", device.name),
+        WindowAction::UnpairDevice => format!("Unpair {}", device.name),
     };
     Ok(ToolOutput::text(text).with_summary(summary))
 }

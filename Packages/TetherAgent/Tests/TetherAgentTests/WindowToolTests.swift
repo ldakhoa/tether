@@ -17,7 +17,9 @@ final class RecordingWindow: AgentWindowControl {
 }
 
 @Suite struct WindowToolTests {
-    static let tools = ["select_device", "start_mirroring", "stop_mirroring", "reconnect_mirroring", "remove_device_from_list"]
+    static let tools = [
+        "select_device", "start_mirroring", "stop_mirroring", "reconnect_mirroring", "remove_device_from_list", "unpair_device",
+    ]
 
     @Test func theToolsAreListedOnlyWithAWindow() async throws {
         let without = Fixture()
@@ -94,5 +96,71 @@ final class RecordingWindow: AgentWindowControl {
         #expect(real.isError)
         #expect(real.text.contains("real device"))
         #expect(await window.calls.isEmpty)
+    }
+
+    // MARK: unpair_device
+
+    @Test func unpairingAsksThePersonByNameAndThenReachesTheWindow() async throws {
+        let window = RecordingWindow()
+        let fixture = Fixture(approvals: [.decide(.allowOnce)], options: { $0.window = window })
+        let client = try await fixture.started()
+        defer { client.close() }
+        let result = try await client.call("unpair_device", ["device": "Fake Phone"])
+        #expect(!result.isError, "\(result.text)")
+        #expect(result.text == "unpairDevice FAKE-PHONE")
+        let request = try #require(fixture.approvals.requests.first)
+        #expect(request.tool == "unpair_device")
+        #expect(request.title == "Unpair Fake Phone from this Mac?")
+        #expect(request.detail?.contains("Trust") == true)
+        // Asked every time, so no "always" is offered.
+        #expect(request.erasesData)
+        #expect(await window.calls.map(\.0) == [.unpairDevice])
+    }
+
+    @Test func decliningLeavesTheWindowAlone() async throws {
+        let window = RecordingWindow()
+        let fixture = Fixture(approvals: [.decide(.deny)], options: { $0.window = window })
+        let client = try await fixture.started()
+        defer { client.close() }
+        let result = try await client.call("unpair_device", ["device": "FAKE-PHONE"])
+        #expect(result.isError)
+        #expect(await window.calls.isEmpty)
+    }
+
+    @Test func allowingForTheSessionOrAlwaysNeverCoversUnpairing() async throws {
+        let window = RecordingWindow()
+        let fixture = Fixture(approvals: [.decide(.allowForSession), .decide(.allowAlways)], options: { $0.window = window })
+        let client = try await fixture.started()
+        defer { client.close() }
+        for _ in 0..<3 {
+            let result = try await client.call("unpair_device", ["device": "FAKE-PHONE"])
+            #expect(!result.isError, "\(result.text)")
+        }
+        // Each call asked again.
+        #expect(fixture.approvals.requests.count == 3)
+        #expect(fixture.approvals.requests.allSatisfy { $0.erasesData })
+    }
+
+    @Test func aSimulatorIsRefusedWithoutAskingAnyone() async throws {
+        let window = RecordingWindow()
+        let fixture = Fixture(approvals: [.decide(.allowOnce)], options: { $0.window = window })
+        let client = try await fixture.started()
+        defer { client.close() }
+        let result = try await client.call("unpair_device", ["device": "FAKE-IPAD"])
+        #expect(result.isError)
+        #expect(result.text.contains("simulator or emulator"))
+        #expect(fixture.approvals.requests.isEmpty)
+        #expect(await window.calls.isEmpty)
+    }
+
+    @Test func aWindowRefusalAfterApprovalIsTheAgentsError() async throws {
+        let window = RecordingWindow()
+        await MainActor.run { window.refusal = "Fake Phone could not be unpaired: it is not reachable." }
+        let fixture = Fixture(approvals: [.decide(.allowOnce)], options: { $0.window = window })
+        let client = try await fixture.started()
+        defer { client.close() }
+        let result = try await client.call("unpair_device", ["device": "FAKE-PHONE"])
+        #expect(result.isError)
+        #expect(result.text == "Fake Phone could not be unpaired: it is not reachable.")
     }
 }

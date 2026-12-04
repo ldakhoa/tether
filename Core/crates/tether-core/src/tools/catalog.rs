@@ -95,6 +95,7 @@ pub enum Tool {
     StopMirroring,
     ReconnectMirroring,
     RemoveDeviceFromList,
+    UnpairDevice,
     GetTetherSettings,
     SetTetherSetting,
     ExportDiagnostics,
@@ -112,7 +113,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 91] = [
+    pub const ALL: [Self; 92] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -201,6 +202,7 @@ impl Tool {
         Self::StopMirroring,
         Self::ReconnectMirroring,
         Self::RemoveDeviceFromList,
+        Self::UnpairDevice,
         Self::GetTetherSettings,
         Self::SetTetherSetting,
         Self::ExportDiagnostics,
@@ -323,7 +325,8 @@ impl Tool {
             | Self::StartMirroring
             | Self::StopMirroring
             | Self::ReconnectMirroring
-            | Self::RemoveDeviceFromList => super::window::name(self),
+            | Self::RemoveDeviceFromList
+            | Self::UnpairDevice => super::window::name(self),
             Self::GetTetherSettings | Self::SetTetherSetting | Self::ExportDiagnostics => {
                 super::tether_app::name(self)
             }
@@ -384,6 +387,7 @@ impl Tool {
                 | Self::DeleteSimulator
                 | Self::SetDeviceLanguage
                 | Self::WriteAppFile
+                | Self::UnpairDevice
         )
     }
 
@@ -403,16 +407,19 @@ impl Tool {
                 | Self::DeleteSimulator
                 | Self::WriteAppFile
                 | Self::SetTetherSetting
+                | Self::UnpairDevice
         )
     }
 
-    /// Whether the tool erases data that cannot be got back. The one place that says so: such a
-    /// tool is asked about every time, so a choice to allow it for the session or always is not
-    /// kept (`ToolSession`), and the app neither offers "always" for it nor answers it ahead of
-    /// time (`ApprovalRequest::erases_data`).
+    /// Whether the tool erases data that cannot be got back, or does something this Mac cannot
+    /// undo (`unpair_device`: only a cable and a tap on Trust on the device bring the pairing
+    /// back). The name says the common case. The one place that says so: such a tool is asked
+    /// about every time, so a choice to allow it for the session or always is not kept
+    /// (`ToolSession`), and the app neither offers "always" for it nor answers it ahead of time
+    /// (`ApprovalRequest::erases_data`); `--allow all` leaves it out too.
     ///
     /// A new tool that needs approval is decided here by one question: can its effect be undone
-    /// without the person's own backup? `install_app` replaces an app and keeps its data, and
+    /// without the person's own backup, or from this Mac? `install_app` replaces an app and keeps its data, and
     /// `download_app_data`, `build_and_run`, `open_url`, `set_camera_feed`, `network_start`,
     /// `lookin_modify_view` and `evaluate_webview_js` change a running thing, not stored data.
     /// `write_app_file` changes stored data, but before it replaces a file it keeps the old one on
@@ -421,7 +428,7 @@ impl Tool {
     pub fn erases_data(self) -> bool {
         matches!(
             self,
-            Self::UninstallApp | Self::ResetKeychain | Self::DeleteSimulator
+            Self::UninstallApp | Self::ResetKeychain | Self::DeleteSimulator | Self::UnpairDevice
         )
     }
 
@@ -510,7 +517,8 @@ impl Tool {
             | Self::StartMirroring
             | Self::StopMirroring
             | Self::ReconnectMirroring
-            | Self::RemoveDeviceFromList => super::window::title(self),
+            | Self::RemoveDeviceFromList
+            | Self::UnpairDevice => super::window::title(self),
             Self::GetTetherSettings | Self::SetTetherSetting | Self::ExportDiagnostics => {
                 super::tether_app::title(self)
             }
@@ -680,7 +688,8 @@ impl Tool {
             | Self::StartMirroring
             | Self::StopMirroring
             | Self::ReconnectMirroring
-            | Self::RemoveDeviceFromList => super::window::description(self),
+            | Self::RemoveDeviceFromList
+            | Self::UnpairDevice => super::window::description(self),
             Self::GetTetherSettings | Self::SetTetherSetting | Self::ExportDiagnostics => {
                 super::tether_app::description(self)
             }
@@ -742,6 +751,7 @@ impl Tool {
                     | Self::DeleteUserDefault
                     | Self::EvaluateWebviewJs
                     | Self::DeleteSimulator
+                    | Self::UnpairDevice
             )),
             idempotent: Some(matches!(
                 self,
@@ -1322,7 +1332,8 @@ impl Tool {
             | Self::StartMirroring
             | Self::StopMirroring
             | Self::ReconnectMirroring
-            | Self::RemoveDeviceFromList => super::window::input_schema(self),
+            | Self::RemoveDeviceFromList
+            | Self::UnpairDevice => super::window::input_schema(self),
             Self::GetTetherSettings | Self::SetTetherSetting | Self::ExportDiagnostics => {
                 super::tether_app::input_schema(self)
             }
@@ -1552,9 +1563,9 @@ pub fn instructions() -> &'static str {
      To see or change the files an app keeps (a saved document, a cached response, a database), use list_app_files, read_app_file and write_app_file on a simulator or an Android emulator; write_app_file asks the user first and keeps a file it replaces on this Mac. \
      To test an app's camera on a simulator, use set_camera_feed with an image, a video or this Mac's camera and the app's bundle_id; only apps launched that way see it. \
      To turn a simulator or an Android emulator, use rotate; go_back goes back one screen (Android's Back key, the navigation bar's back button or a swipe from the left edge on an iPhone or iPad) and hide_keyboard closes the on-screen keyboard; each says what it did, so check the screen afterwards. launch_app takes an app's name instead of its bundle_id and, on simulators, environment variables for the app; list_apps with running_only shows what is running. create_simulator makes a new simulator (boot_device starts it) and delete_simulator removes one with everything in it. \
-     Tether's window is for the person watching; no tool needs it. When the user asks, select_device shows a device there, start_mirroring and stop_mirroring start and stop its mirror, reconnect_mirroring fixes a frozen one and remove_device_from_list tidies the list. \
+     Tether's window is for the person watching; no tool needs it. When the user asks, select_device shows a device there, start_mirroring and stop_mirroring start and stop its mirror, reconnect_mirroring fixes a frozen one and remove_device_from_list tidies the list; unpair_device makes this Mac stop trusting a real iPhone or iPad, only when the user asks. \
      get_tether_settings lists the settings of Tether itself an agent may change and set_tether_setting changes one after the user approves; export_diagnostics writes Tether's scrubbed diagnostics to a zip on this Mac for a bug report, and sends nothing anywhere. \
-     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, deleting a simulator, writing an app's files, showing this Mac's camera, changing one of Tether's settings and running JavaScript in a web page ask the user first; if they decline, do not retry."
+     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, deleting a simulator, unpairing a device (every time), writing an app's files, showing this Mac's camera, changing one of Tether's settings and running JavaScript in a web page ask the user first; if they decline, do not retry."
 }
 
 /// What the instructions add while Tether runs headless (`tether headless`).
@@ -1682,6 +1693,7 @@ mod tests {
             Tool::UninstallApp,
             Tool::ResetKeychain,
             Tool::DeleteSimulator,
+            Tool::UnpairDevice,
         ] {
             assert!(!list.tools.contains(&erasing));
         }
@@ -1698,6 +1710,11 @@ mod tests {
         assert_eq!(list.tools, [Tool::OpenUrl, Tool::InstallApp]);
         assert_eq!(list.still_ask, [Tool::UninstallApp]);
         assert_eq!(list.names(), "open_url,install_app");
+
+        // Unpairing can be named too, and it still asks.
+        let unpair = parse_allow("unpair_device,open_url").unwrap();
+        assert_eq!(unpair.tools, [Tool::OpenUrl]);
+        assert_eq!(unpair.still_ask, [Tool::UnpairDevice]);
 
         let unknown = parse_allow("open_url,fly").unwrap_err();
         assert!(unknown.contains("unknown tool \"fly\""), "{unknown}");

@@ -155,6 +155,11 @@ final class DeviceListModel {
         device.kind != .physical && !hiddenIDs.contains(device.id)
     }
 
+    /// Whether Unpair… is offered for the device: a real iPhone or iPad this Mac trusts.
+    func canUnpair(_ device: DeviceDescriptor) -> Bool {
+        device.canBeUnpaired
+    }
+
     /// Removes the device from the list without deleting it.
     func hide(_ id: DeviceID) {
         guard let device = device(id), device.kind != .physical else { return }
@@ -302,6 +307,22 @@ final class DeviceListModel {
     func delete(_ id: DeviceID) {
         slimChoices[id] = nil
         perform(on: id, failure: "Could not delete the device") { try await $0.deleteDevice(id) }
+    }
+
+    /// Makes this Mac stop trusting a real iPhone or iPad. The caller closes the device's mirror
+    /// first (`AppModel.unpairDevice`); the registry closes its session before the call. Throws
+    /// the reason when the device cannot be unpaired, or when devicectl fails.
+    func unpairDevice(_ id: DeviceID) async throws {
+        guard let device = device(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        if let refusal = device.unpairRefusal { throw DeviceError.operationFailed(refusal) }
+        guard !transitioning.contains(id) else {
+            throw DeviceError.operationFailed("\(device.name) is busy; try again in a moment.")
+        }
+        transitioning.insert(id)
+        defer { transitioning.remove(id) }
+        try await registry.unpairDevice(id)
+        // The registry listed the devices again after unpairing.
+        apply(await registry.devices())
     }
 
     private func perform(

@@ -1,5 +1,5 @@
 //! Tether's window: the foreign trait the app implements for `select_device`, the mirroring
-//! tools and `remove_device_from_list`, its records, and the adapter that makes it a
+//! tools, `remove_device_from_list` and `unpair_device`, its records, and the adapter that makes it a
 //! `tether-core` `WindowHost`.
 //!
 //! The app does the work on its own models (the sidebar's selection, each device's mirror, the
@@ -17,6 +17,7 @@ pub enum FfiWindowAction {
     StopMirroring,
     ReconnectMirroring,
     RemoveFromList,
+    UnpairDevice,
 }
 
 impl From<WindowAction> for FfiWindowAction {
@@ -27,6 +28,7 @@ impl From<WindowAction> for FfiWindowAction {
             WindowAction::StopMirroring => Self::StopMirroring,
             WindowAction::ReconnectMirroring => Self::ReconnectMirroring,
             WindowAction::RemoveFromList => Self::RemoveFromList,
+            WindowAction::UnpairDevice => Self::UnpairDevice,
         }
     }
 }
@@ -134,6 +136,7 @@ mod tests {
                 FfiWindowAction::StopMirroring,
                 FfiWindowAction::ReconnectMirroring,
                 FfiWindowAction::RemoveFromList,
+                FfiWindowAction::UnpairDevice,
             ]
         );
     }

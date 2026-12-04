@@ -3,7 +3,7 @@ public import TetherCore
 internal import TetherCoreFFI
 
 /// What an agent asks Tether's window to do with one device: `select_device`, the mirroring
-/// tools and `remove_device_from_list`.
+/// tools, `remove_device_from_list` and `unpair_device`.
 public enum AgentWindowAction: String, CaseIterable, Sendable {
     /// Select the device in the sidebar, as clicking it does.
     case selectDevice
@@ -15,6 +15,9 @@ public enum AgentWindowAction: String, CaseIterable, Sendable {
     case reconnectMirroring
     /// Leave the device out of the list, as Remove from List does. It is not deleted.
     case removeFromList
+    /// Make this Mac stop trusting a real iPhone or iPad, as Unpair… does. The person has been
+    /// asked first; the device's mirror and session are closed before it is unpaired.
+    case unpairDevice
 }
 
 /// Why the window could not do what an agent asked, as a sentence the agent reads.
@@ -59,6 +62,7 @@ extension AgentWindowAction {
         case .stopMirroring: self = .stopMirroring
         case .reconnectMirroring: self = .reconnectMirroring
         case .removeFromList: self = .removeFromList
+        case .unpairDevice: self = .unpairDevice
         }
     }
 }

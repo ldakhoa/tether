@@ -4,7 +4,7 @@ import TetherAgent
 import TetherCore
 
 /// What agents and the `tether` command ask Tether's window to do: select a device, start, stop
-/// and reconnect its mirror, and remove it from the list. Each action works on the same models
+/// and reconnect its mirror, remove it from the list, and unpair it from this Mac. Each action works on the same models
 /// the sidebar, the toolbar and the context menu use, and answers with a sentence for the agent,
 /// which says so when no window shows the device.
 ///
@@ -32,6 +32,7 @@ final class AgentWindowRelay: AgentWindowControl {
         case .stopMirroring: return try stopMirroring(device, in: model)
         case .reconnectMirroring: return try reconnect(device, in: model)
         case .removeFromList: return try remove(device, in: model)
+        case .unpairDevice: return try await unpair(device, in: model)
         }
     }
 
@@ -90,6 +91,17 @@ final class AgentWindowRelay: AgentWindowControl {
         model.devices.hide(device.id)
         let running = device.isBooted ? " It is running, so the list shows it until it shuts down." : ""
         return "Removed \(device.name) from Tether's list. It is not deleted: list_devices still shows it, and the user can put it back in Settings ▸ Simulators ▸ Removed Devices.\(running)"
+    }
+
+    /// The core has asked the person and checked the device is a paired real one; the window does
+    /// what Unpair… does, which closes the mirror and the session first.
+    private func unpair(_ device: DeviceDescriptor, in model: AppModel) async throws -> String {
+        do {
+            try await model.unpairDevice(device.id)
+        } catch {
+            throw AgentWindowRefusal(error.localizedDescription)
+        }
+        return "Unpaired \(device.name): this Mac no longer trusts it, and its mirror and session are closed. To use it again, connect it with a cable, unlock it and tap Trust on the device."
     }
 
     // MARK: Helpers

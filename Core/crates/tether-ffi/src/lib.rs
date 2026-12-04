@@ -12,7 +12,7 @@
 //!   `TetherPrompts`.
 //! - [`webinspector`] is the web view tools' host, implemented in Swift over `TetherWebInspector`.
 //! - [`window`] is Tether's window, for `select_device`, the mirroring tools and
-//!   `remove_device_from_list`; the app implements it over its own models.
+//!   `remove_device_from_list` and `unpair_device`; the app implements it over its own models.
 //! - [`app_host`] is Tether's own settings and diagnostics, for `get_tether_settings`,
 //!   `set_tether_setting` and `export_diagnostics`; the app implements it over its models.
 //! - [`network`] is the `network_*` tools' host, implemented in Swift over `NetworkCaptureService`.

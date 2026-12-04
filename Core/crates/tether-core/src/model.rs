@@ -92,8 +92,19 @@ pub struct DeviceDescriptor {
 }
 
 impl DeviceDescriptor {
+    /// The reason a real device lists while this Mac does not trust it. The Swift model words it
+    /// the same (`DeviceDescriptor.notPairedReason`), and both sides test that they agree.
+    pub const NOT_PAIRED_REASON: &'static str =
+        "Not paired with this Mac: connect it with a cable, unlock it and tap Trust.";
+
     pub fn is_booted(&self) -> bool {
         self.state == DeviceState::Booted
+    }
+
+    /// A real device that is not paired with this Mac (it needs a cable and Trust).
+    pub fn is_not_paired(&self) -> bool {
+        self.kind == DeviceKind::Physical
+            && self.unavailability_reason.as_deref() == Some(Self::NOT_PAIRED_REASON)
     }
 }
 
@@ -833,5 +844,29 @@ mod tests {
         .map(|p| p.tool_name())
         .collect();
         assert_eq!(names, ["closed", "half_open", "open", "unknown"]);
+    }
+
+    #[test]
+    fn only_a_real_device_with_the_pairing_reason_is_not_paired() {
+        let device = |kind, reason: Option<&str>| DeviceDescriptor {
+            id: "D".into(),
+            name: "Device".into(),
+            kind,
+            platform: DevicePlatform::Ios,
+            os_version: "27.1".into(),
+            model_name: "iPhone".into(),
+            model_identifier: None,
+            state: DeviceState::Unavailable,
+            backend_id: "test".into(),
+            unavailability_reason: reason.map(Into::into),
+        };
+        let not_paired = Some(DeviceDescriptor::NOT_PAIRED_REASON);
+        assert!(device(DeviceKind::Physical, not_paired).is_not_paired());
+        assert!(!device(DeviceKind::Physical, Some("Locked")).is_not_paired());
+        assert!(!device(DeviceKind::Physical, None).is_not_paired());
+        assert!(!device(DeviceKind::Simulator, not_paired).is_not_paired());
+        // The sentence names the fix.
+        assert!(DeviceDescriptor::NOT_PAIRED_REASON.contains("cable"));
+        assert!(DeviceDescriptor::NOT_PAIRED_REASON.contains("Trust"));
     }
 }
