@@ -1,13 +1,23 @@
 #!/bin/bash
-# Builds the Mac app for release and packs it into a signed, notarized disk image.
+# Builds the Mac app for release, packs it into a signed, notarized disk image, signs that image
+# as an update and writes the update feed (appcast.xml) for it.
 #
-#   Scripts/release-mac.sh                    build, sign, notarize, staple
+#   Scripts/release-mac.sh                    build, sign, notarize, staple, sign the update
 #   Scripts/release-mac.sh --skip-notarize    build and sign only, to check the packaging;
 #                                             Gatekeeper refuses that image on other Macs
+#   Scripts/release-mac.sh --sign-only <app>  re-sign an already built Tether.app in place
+#                                             (pass a copy), inside out, and verify it; nothing
+#                                             else. With TETHER_SIGN_IDENTITY=- it signs ad hoc,
+#                                             to check the signing order without a certificate.
+#   Scripts/release-mac.sh --sparkle-tools    print the folder holding Sparkle's tools
+#                                             (generate_keys, sign_update), for the steps below
 #
-# Produces build/release/Tether-<version>.dmg, where <version> is the app's
-# CFBundleShortVersionString (set in Project.swift). The image holds Tether.app and a link to
-# /Applications. The app is Apple silicon only, because the Rust core is built for arm64.
+# Produces, in build/release/:
+#   - Tether-<version>.dmg, where <version> is the app's CFBundleShortVersionString (set in
+#     Project.swift). The image holds Tether.app and a link to /Applications. The app is Apple
+#     silicon only, because the Rust core is built for arm64.
+#   - appcast.xml, the update feed with this version in it, signed for the updater.
+# and prints the `gh release create` command that publishes both. It never publishes anything.
 #
 # Needs, once per Mac:
 #   - the generated workspace: Scripts/build-core.sh, Scripts/build-remote-core.sh, `tuist generate`
@@ -18,10 +28,32 @@
 #         xcrun notarytool store-credentials tether-notary --apple-id <Apple ID> --team-id <team>
 #     which asks for an app-specific password from account.apple.com.
 #
+# App updates (Sparkle 2). The app reads its feed from TETHER_UPDATE_FEED_URL in Project.swift:
+# the appcast.xml attached to the newest release in the repository's GitHub Releases. Updates are
+# signed with an EdDSA key; the app holds the public half (TETHER_UPDATE_PUBLIC_KEY in
+# Project.swift) and, while that is empty, does not update at all. Once per project:
+#   1. Make the key pair on the Mac that makes releases:
+#          "$(Scripts/release-mac.sh --sparkle-tools)/generate_keys"
+#      It keeps the private key in your login keychain and prints the public key. The private
+#      key never goes into the repository. Keep a copy somewhere safe and offline
+#      (`generate_keys -x <file>` exports it, `generate_keys -f <file>` imports it on another
+#      Mac): without it, Tether as installed can never be updated again.
+#   2. Put the public key in Project.swift as TETHER_UPDATE_PUBLIC_KEY, run `tuist generate`
+#      and commit it. It is public; only the private key must stay secret.
+#   3. The feed is read from the newest release, so publish each release as the latest (not a
+#      draft or pre-release). While the repository is private the app cannot read it: automatic
+#      checks fail quietly and Check for Updates… says it could not check.
+# Each release: raise CFBundleShortVersionString and CFBundleVersion in Project.swift (the updater
+# compares CFBundleVersion, so it must grow every time), run this script, then the printed
+# command. To sign with a private key from a file instead of the keychain, set
+# TETHER_SPARKLE_KEY_FILE.
+#
 # The project builds with ad hoc signing and no hardened runtime, so anyone can build it without
-# a team. This script signs the built app again: every Mach-O file inside it, then the app, with
-# the hardened runtime, a secure timestamp and App/Tether.entitlements. The app is notarized and
-# stapled before the image is made, and the image after, so both open on a Mac that is offline.
+# a team. This script signs the built app again: every Mach-O file inside it, then the nested
+# bundles (Sparkle's Autoupdate, Updater.app and XPC services, then its framework), then the app,
+# with the hardened runtime, a secure timestamp and App/Tether.entitlements. The app is notarized
+# and stapled before the image is made, and the image after, so both open on a Mac that is
+# offline.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,15 +61,46 @@ OUT="$ROOT/build/release"
 ENTITLEMENTS="$ROOT/App/Tether.entitlements"
 PROFILE="${TETHER_NOTARY_PROFILE:-tether-notary}"
 NOTARIZE=1
+SIGN_ONLY=""
+SPARKLE_TOOLS=0
 
-for argument in "$@"; do
-    case "$argument" in
+usage() {
+    echo "usage: Scripts/release-mac.sh [--skip-notarize | --sign-only <Tether.app> | --sparkle-tools]" >&2
+    exit 64
+}
+
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
         --skip-notarize) NOTARIZE=0 ;;
-        *) echo "usage: Scripts/release-mac.sh [--skip-notarize]" >&2; exit 64 ;;
+        --sign-only) [[ "$#" -ge 2 ]] || usage; SIGN_ONLY="$2"; shift ;;
+        --sparkle-tools) SPARKLE_TOOLS=1 ;;
+        *) usage ;;
     esac
+    shift
 done
 
 fail() { echo "error: $*" >&2; exit 1; }
+
+# Sparkle's command-line tools come with its Swift package, in the artifacts of whichever build
+# resolved it. Resolves the packages into the release build's folder if no build has yet.
+sparkle_tools() {
+    local found
+    found="$(find "$OUT/DerivedData/SourcePackages/artifacts" -type f -name sign_update -path '*/bin/*' 2>/dev/null | head -n 1 || true)"
+    if [[ -z "$found" ]]; then
+        [[ -d "$ROOT/Tether.xcworkspace" ]] || fail "Tether.xcworkspace is missing; run tuist generate first."
+        "$ROOT/Scripts/heavy.sh" xcodebuild -resolvePackageDependencies -workspace "$ROOT/Tether.xcworkspace" \
+            -scheme Tether -derivedDataPath "$OUT/DerivedData" >/dev/null
+        found="$(find "$OUT/DerivedData/SourcePackages/artifacts" -type f -name sign_update -path '*/bin/*' | head -n 1 || true)"
+    fi
+    [[ -n "$found" ]] || fail "Sparkle's sign_update is not in the package artifacts under $OUT/DerivedData."
+    dirname "$found"
+}
+
+if [[ "$SPARKLE_TOOLS" -eq 1 ]]; then
+    mkdir -p "$OUT"
+    sparkle_tools
+    exit 0
+fi
 
 # --- Checks that can fail, before the long build -------------------------------------------
 
@@ -48,6 +111,52 @@ if [[ -z "$IDENTITY" ]]; then
     [[ "$count" -ge 1 ]] || fail "no Developer ID Application certificate in the keychain."
     [[ "$count" -eq 1 ]] || fail "several Developer ID Application certificates; set TETHER_SIGN_IDENTITY to one SHA-1."
     IDENTITY="$identities"
+fi
+
+# Ad hoc ("-") signatures cannot be timestamped or notarized; they only check the signing order.
+if [[ "$IDENTITY" == "-" ]]; then
+    TIMESTAMP="--timestamp=none"
+    [[ -n "$SIGN_ONLY" || "$NOTARIZE" -eq 0 ]] || fail "an ad hoc identity cannot be notarized; add --skip-notarize."
+else
+    TIMESTAMP="--timestamp"
+fi
+
+sign() { codesign --force "$TIMESTAMP" --options runtime --sign "$IDENTITY" "$@"; }
+
+# Signs an app inside out and verifies it.
+sign_app() {
+    local app="$1" file relative bundle
+    # Loose Mach-O files first (the tether-mcp helper, libraries in resources, Sparkle's
+    # Autoupdate), deepest first. A nested bundle's main executable is left to its bundle's
+    # signature, which keeps the bundle's entitlements.
+    while IFS= read -r file; do
+        relative="${file#"$app/Contents/"}"
+        case "$relative" in
+            *.app/Contents/MacOS/* | *.xpc/Contents/MacOS/*) continue ;;
+        esac
+        if file -b "$file" | grep -q 'Mach-O'; then
+            sign "$file"
+        fi
+    done < <(find "$app/Contents" -type f ! -path "$app/Contents/MacOS/Tether" \
+        | awk '{ print length($0) "\t" $0 }' | sort -rn | cut -f2-)
+    # Then nested bundles, children before their parents (`find -depth`): Sparkle's XPC services
+    # and Updater.app before Sparkle.framework. Each keeps the entitlements it was built with,
+    # as Sparkle's Downloader service needs.
+    while IFS= read -r bundle; do
+        sign --preserve-metadata=entitlements "$bundle"
+    done < <(find "$app/Contents" -depth -type d \( -name '*.framework' -o -name '*.xpc' -o -name '*.app' \))
+    # Last the app, whose signature seals all of them.
+    sign --entitlements "$ENTITLEMENTS" "$app"
+    codesign --verify --deep --strict "$app"
+}
+
+if [[ -n "$SIGN_ONLY" ]]; then
+    [[ -d "$SIGN_ONLY/Contents" ]] || fail "$SIGN_ONLY is not an app bundle."
+    SIGN_ONLY="$(cd "$SIGN_ONLY" && pwd)"
+    echo "==> codesign $(basename "$SIGN_ONLY")"
+    sign_app "$SIGN_ONLY"
+    echo "signed and verified: $SIGN_ONLY"
+    exit 0
 fi
 
 if [[ "$NOTARIZE" -eq 1 ]] && ! xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1; then
@@ -75,27 +184,15 @@ APP="$STAGE/Tether.app"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 ditto "$OUT/DerivedData/Build/Products/Release/Tether.app" "$APP"
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
+plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$APP/Contents/Info.plist" 2>/dev/null || true; }
+VERSION="$(plist CFBundleShortVersionString)"
+BUILD="$(plist CFBundleVersion)"
 DMG="$OUT/Tether-$VERSION.dmg"
 
 # --- Sign -------------------------------------------------------------------------------------
 
-sign() { codesign --force --timestamp --options runtime --sign "$IDENTITY" "$@"; }
-
 echo "==> codesign"
-# Inside out: loose Mach-O files (the tether-mcp helper, libraries in resources), deepest first,
-# then nested bundles, then the app, whose signature seals all of them.
-while IFS= read -r file; do
-    if file -b "$file" | grep -q 'Mach-O'; then
-        sign "$file"
-    fi
-done < <(find "$APP/Contents" -type f ! -path "$APP/Contents/MacOS/Tether" \
-    | awk '{ print length($0) "\t" $0 }' | sort -rn | cut -f2-)
-while IFS= read -r bundle; do
-    sign "$bundle"
-done < <(find "$APP/Contents" -depth -type d \( -name '*.framework' -o -name '*.xpc' -o -name '*.app' \))
-sign --entitlements "$ENTITLEMENTS" "$APP"
-codesign --verify --deep --strict "$APP"
+sign_app "$APP"
 
 # --- Notarize ---------------------------------------------------------------------------------
 
@@ -126,7 +223,7 @@ echo "==> $(basename "$DMG")"
 ln -s /Applications "$STAGE/Applications"
 rm -f "$DMG"
 hdiutil create -quiet -volname "Tether" -srcfolder "$STAGE" -format UDZO "$DMG"
-codesign --force --timestamp --sign "$IDENTITY" "$DMG"
+codesign --force "$TIMESTAMP" --sign "$IDENTITY" "$DMG"
 
 if [[ "$NOTARIZE" -eq 1 ]]; then
     notarize "$DMG"
@@ -139,3 +236,67 @@ fi
 
 echo "$DMG"
 shasum -a 256 "$DMG"
+
+# --- Update feed ------------------------------------------------------------------------------
+
+# The notarized, stapled image is the update: the updater downloads it, checks its EdDSA
+# signature against the app's public key and installs the app inside it.
+FEED_URL="$(plist SUFeedURL)"
+PUBLIC_KEY="$(plist SUPublicEDKey)"
+TAG="v$VERSION"
+APPCAST="$OUT/appcast.xml"
+FEED_SUFFIX="/releases/latest/download/appcast.xml"
+
+if [[ -z "$PUBLIC_KEY" ]]; then
+    echo "warning: TETHER_UPDATE_PUBLIC_KEY is empty in Project.swift, so this build never updates;" >&2
+    echo "         no appcast.xml was written. The header of this script has the one-time steps." >&2
+    rm -f "$APPCAST"
+    APPCAST=""
+else
+    [[ "$FEED_URL" == https://*"$FEED_SUFFIX" ]] \
+        || fail "SUFeedURL ($FEED_URL) is not a GitHub \"latest release\" download of appcast.xml."
+    RELEASES="${FEED_URL%"$FEED_SUFFIX"}/releases"
+    DOWNLOAD_URL="$RELEASES/download/$TAG/$(basename "$DMG")"
+    echo "==> sign_update $(basename "$DMG")"
+    SPARKLE_BIN="$(sparkle_tools)"
+    key_args=()
+    if [[ -n "${TETHER_SPARKLE_KEY_FILE:-}" ]]; then key_args=(--ed-key-file "$TETHER_SPARKLE_KEY_FILE"); fi
+    # Prints the enclosure's attributes: sparkle:edSignature="…" length="…"
+    ATTRIBUTES="$("$SPARKLE_BIN/sign_update" ${key_args[@]+"${key_args[@]}"} "$DMG")" \
+        || fail "sign_update could not sign $(basename "$DMG"); is the private key in the keychain (or TETHER_SPARKLE_KEY_FILE)?"
+    [[ "$ATTRIBUTES" == *'sparkle:edSignature="'*'length="'* ]] || fail "sign_update printed something unexpected: $ATTRIBUTES"
+    MINIMUM="$(plist LSMinimumSystemVersion)"
+    PUB_DATE="$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')"
+    # Only the newest version: the updater offers the newest item it may install.
+    cat >"$APPCAST" <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+    <channel>
+        <title>Tether</title>
+        <link>$RELEASES</link>
+        <item>
+            <title>Tether $VERSION</title>
+            <pubDate>$PUB_DATE</pubDate>
+            <sparkle:version>$BUILD</sparkle:version>
+            <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>${MINIMUM:-26.0}</sparkle:minimumSystemVersion>
+            <sparkle:fullReleaseNotesLink>$RELEASES/tag/$TAG</sparkle:fullReleaseNotesLink>
+            <enclosure url="$DOWNLOAD_URL" type="application/octet-stream" $ATTRIBUTES/>
+        </item>
+    </channel>
+</rss>
+XML
+    xmllint --noout "$APPCAST"
+    echo "$APPCAST (Tether $VERSION, build $BUILD)"
+fi
+
+# --- Publishing (printed, never run) ----------------------------------------------------------
+
+echo
+if [[ "$NOTARIZE" -eq 0 ]]; then
+    echo "Not notarized: do not publish this image. A notarized run prints the same command."
+fi
+echo "To publish, check the image, then run:"
+printf '    gh release create %q %q' "$TAG" "$DMG"
+if [[ -n "$APPCAST" ]]; then printf ' %q' "$APPCAST"; fi
+printf ' --title %q --latest --generate-notes\n' "Tether $VERSION"
