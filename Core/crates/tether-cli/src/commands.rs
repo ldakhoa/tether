@@ -731,6 +731,91 @@ fn app_data(p: &Parsed) -> Built {
     plan("download_app_data", args)
 }
 
+/// `fr_FR` and `pt-BR` name a language and a region; `fr` and `zh-Hans` name a language only.
+fn is_locale(text: &str) -> bool {
+    match text.rfind(['_', '-']) {
+        Some(at) => {
+            let tail = &text[at + 1..];
+            tail.len() == 2 && tail.chars().all(|c| c.is_ascii_alphabetic())
+        }
+        None => false,
+    }
+}
+
+fn language(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    match (p.positionals.first(), p.value("region")) {
+        (Some(text), region) if is_locale(text) => {
+            if region.is_some() {
+                return Err(
+                    "give a locale such as fr_FR, or a language and --region, not both".into(),
+                );
+            }
+            args.insert("locale".into(), json!(text));
+        }
+        (Some(text), region) => {
+            args.insert("language".into(), json!(text));
+            set_text(&mut args, "region", region);
+        }
+        (None, Some(region)) => {
+            args.insert("region".into(), json!(region));
+        }
+        (None, None) => {
+            return Err("missing language (fr), locale (fr_FR) or --region (FR)".into());
+        }
+    }
+    plan("set_device_language", args)
+}
+
+/// The app and the optional app group every file command takes.
+fn app_container(p: &Parsed) -> Result<Map<String, Value>, String> {
+    let mut args = bundle(p)?;
+    set_text(&mut args, "group", p.value("group"));
+    Ok(args)
+}
+
+fn app_files(p: &Parsed) -> Built {
+    let mut args = app_container(p)?;
+    set_text(&mut args, "path", p.positionals.get(1).map(String::as_str));
+    set(&mut args, "limit", opt_whole(p, "limit")?);
+    set_text(&mut args, "sort", p.value("sort"));
+    plan("list_app_files", args)
+}
+
+fn app_file_read(p: &Parsed) -> Built {
+    let mut args = app_container(p)?;
+    args.insert(
+        "path".into(),
+        json!(positional(p, 1, "path of the file in the app's container")?),
+    );
+    set(&mut args, "max_chars", opt_whole(p, "max-chars")?);
+    set_text(
+        &mut args,
+        "destination",
+        p.value("to").map(absolute).as_deref(),
+    );
+    plan("read_app_file", args)
+}
+
+fn app_file_write(p: &Parsed) -> Built {
+    let mut args = app_container(p)?;
+    args.insert(
+        "path".into(),
+        json!(positional(p, 1, "path of the file in the app's container")?),
+    );
+    match (p.value("text"), p.value("from")) {
+        (Some(text), None) => {
+            args.insert("content".into(), json!(text));
+        }
+        (None, Some(file)) => {
+            args.insert("source".into(), json!(absolute(file)));
+        }
+        (None, None) => return Err("give --text <content> or --from <file on this Mac>".into()),
+        (Some(_), Some(_)) => return Err("give --text or --from, not both".into()),
+    }
+    plan("write_app_file", args)
+}
+
 // MARK: Build
 
 fn schemes(p: &Parsed) -> Built {
@@ -902,6 +987,21 @@ pub static COMMANDS: &[Cmd] = &[
         notes: "Tether asks the person at the Mac to approve and names the simulator; the command waits for the answer. Exits 4 if they decline. Only simulators can be deleted, and a booted one is shut down first.",
         example: "tether sim-delete \"Checkout flow\"",
         build: delete_simulator,
+    },
+    Cmd {
+        name: "language",
+        group: Group::Devices,
+        summary: "Change the device's language and region (a simulator or an Android emulator).",
+        usage: "<language | locale> [--region <code>]",
+        options: &[Opt::value(
+            "region",
+            "code",
+            "The region as a country code such as FR. Dates, numbers and currency follow it.",
+        )],
+        max_positionals: 1,
+        notes: "A language (fr, de, zh-Hans) or a locale (fr_FR, pt-BR); a part you leave out stays as it is. The whole device changes: the home screen restarts and apps launched afterwards use it, while an app already running keeps its language until `tether launch --restart`. `tether call get_device_settings` shows the current language and region; set the old ones again when you are done. To try one language for one launch of one app, use the launch tool's language option through `tether call launch_app` instead. Real iPhones and iPads cannot be changed.",
+        example: "tether language fr_FR\n  tether language de --region AT\n  tether language --region JP",
+        build: language,
     },
     // Screen
     Cmd {
@@ -1463,6 +1563,83 @@ pub static COMMANDS: &[Cmd] = &[
         example: "tether app-data com.example.Notes --to ./dump",
         build: app_data,
     },
+    Cmd {
+        name: "app-files",
+        group: Group::Apps,
+        summary: "List the files and folders in an app's data container.",
+        usage: "<bundle id> [folder] [--group <app group>] [--limit <n>] [--sort name|size|modified]",
+        options: &[
+            Opt::value(
+                "group",
+                "app group",
+                "List this app group's shared container, such as group.com.example.app, instead of the app's own.",
+            ),
+            Opt::value(
+                "limit",
+                "n",
+                "At most this many entries, 1 to 1000. Default 200.",
+            ),
+            Opt::value(
+                "sort",
+                "name|size|modified",
+                "name (folders first; the default), size (largest first) or modified (newest first).",
+            ),
+        ],
+        max_positionals: 2,
+        notes: "Simulators and Android emulators; on an emulator the app must be debuggable. The folder is relative to the container and cannot leave it.",
+        example: "tether app-files com.example.Notes Documents --sort modified",
+        build: app_files,
+    },
+    Cmd {
+        name: "app-file-read",
+        group: Group::Apps,
+        summary: "Read a file from an app's container: text is printed, other files are saved on this Mac.",
+        usage: "<bundle id> <path> [--to <path>] [--max-chars <n>] [--group <app group>]",
+        options: &[
+            Opt::value(
+                "to",
+                "path",
+                "Save the whole file at this path on this Mac (a folder keeps the file's name) instead of reading it.",
+            ),
+            Opt::value(
+                "max-chars",
+                "n",
+                "At most this many characters of a text file, 1 to 100000. Default 20000.",
+            ),
+            Opt::value(
+                "group",
+                "app group",
+                "Read from this app group's container instead of the app's own.",
+            ),
+        ],
+        max_positionals: 2,
+        notes: "A file that is not text is saved in a folder Tether owns and the result names its path and size.",
+        example: "tether app-file-read com.example.Notes Documents/notes.txt\n  tether app-file-read com.example.Notes Library/app.db --to ./app.db",
+        build: app_file_read,
+    },
+    Cmd {
+        name: "app-file-write",
+        group: Group::Apps,
+        summary: "Write a file into an app's container (asks you in Tether first).",
+        usage: "<bundle id> <path> (--text <content> | --from <file>) [--group <app group>]",
+        options: &[
+            Opt::value("text", "content", "The text to write."),
+            Opt::value(
+                "from",
+                "file",
+                "A file on this Mac to copy in instead of giving text.",
+            ),
+            Opt::value(
+                "group",
+                "app group",
+                "Write into this app group's container instead of the app's own.",
+            ),
+        ],
+        max_positionals: 2,
+        notes: "Tether asks the person at the Mac to approve; the command waits for the answer. Exits 4 if they decline. A file that is replaced is first copied to a folder on this Mac and the result says where, so it can be put back with --from.",
+        example: "tether app-file-write com.example.Notes Documents/seed.json --from ./seed.json\n  tether app-file-write com.example.Notes tmp/flag.txt --text on",
+        build: app_file_write,
+    },
     // Build
     Cmd {
         name: "schemes",
@@ -1910,6 +2087,89 @@ mod tests {
             )
         );
         assert_eq!(tool_and_args("apps", &[]), ("list_apps".into(), json!({})));
+    }
+
+    #[test]
+    fn the_language_command_tells_a_locale_from_a_language() {
+        let call = |args: &[&str]| tool_and_args("language", args);
+        assert_eq!(
+            call(&["fr_FR"]),
+            ("set_device_language".into(), json!({"locale": "fr_FR"}))
+        );
+        assert_eq!(call(&["pt-BR"]).1, json!({"locale": "pt-BR"}));
+        assert_eq!(call(&["fr"]).1, json!({"language": "fr"}));
+        assert_eq!(call(&["zh-Hans"]).1, json!({"language": "zh-Hans"}));
+        assert_eq!(
+            call(&["de", "--region", "AT"]).1,
+            json!({"language": "de", "region": "AT"})
+        );
+        assert_eq!(call(&["--region", "JP"]).1, json!({"region": "JP"}));
+        assert!(refused("language", &[]).starts_with("missing language"));
+        assert!(refused("language", &["fr_FR", "--region", "CA"]).contains("not both"));
+    }
+
+    #[test]
+    fn the_app_file_commands_call_their_tools() {
+        assert_eq!(
+            tool_and_args("app-files", &["com.a.b"]),
+            ("list_app_files".into(), json!({"bundle_id": "com.a.b"}))
+        );
+        assert_eq!(
+            tool_and_args(
+                "app-files",
+                &[
+                    "com.a.b",
+                    "Documents",
+                    "--limit",
+                    "5",
+                    "--sort",
+                    "size",
+                    "--group",
+                    "group.a"
+                ]
+            )
+            .1,
+            json!({"bundle_id": "com.a.b", "path": "Documents", "limit": 5, "sort": "size", "group": "group.a"})
+        );
+        assert!(refused("app-files", &[]).starts_with("missing bundle id"));
+        assert!(refused("app-files", &["a", "x", "--limit", "many"]).contains("whole number"));
+
+        assert_eq!(
+            tool_and_args(
+                "app-file-read",
+                &["com.a.b", "Documents/n.txt", "--max-chars", "50"]
+            ),
+            (
+                "read_app_file".into(),
+                json!({"bundle_id": "com.a.b", "path": "Documents/n.txt", "max_chars": 50})
+            )
+        );
+        assert_eq!(
+            tool_and_args("app-file-read", &["a", "x.db", "--to", "/tmp/x.db"]).1,
+            json!({"bundle_id": "a", "path": "x.db", "destination": "/tmp/x.db"})
+        );
+        assert!(refused("app-file-read", &["a"]).starts_with("missing path"));
+
+        assert_eq!(
+            tool_and_args("app-file-write", &["a", "tmp/f.txt", "--text", "on"]),
+            (
+                "write_app_file".into(),
+                json!({"bundle_id": "a", "path": "tmp/f.txt", "content": "on"})
+            )
+        );
+        assert_eq!(
+            tool_and_args(
+                "app-file-write",
+                &["a", "Library/s.db", "--from", "/tmp/s.db"]
+            )
+            .1,
+            json!({"bundle_id": "a", "path": "Library/s.db", "source": "/tmp/s.db"})
+        );
+        assert!(refused("app-file-write", &["a", "x"]).starts_with("give --text"));
+        assert!(
+            refused("app-file-write", &["a", "x", "--text", "1", "--from", "/x"])
+                .contains("not both")
+        );
     }
 
     #[test]

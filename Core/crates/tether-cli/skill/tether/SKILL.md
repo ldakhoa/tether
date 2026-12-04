@@ -152,7 +152,7 @@ timeout is information, so read the screen and the logs before retrying.
 ## 8. When a tool needs the person's approval
 
 `install_app`, `uninstall_app`, `delete_simulator`, `open_url`, `download_app_data`,
-`build_and_run`, `lookin_modify_view` and `network_start` make Tether ask the person in its window, and wait for
+`write_app_file`, `build_and_run`, `lookin_modify_view` and `network_start` make Tether ask the person in its window, and wait for
 their answer. That wait is normal; a prompt can take a while.
 
 If the result starts with "The user declined to ", the person said no. **Stop.** Do not retry,
@@ -198,20 +198,34 @@ controllers), `lookin_find_views` finds views by class, text, accessibility or v
 screen. `lookin_modify_view` changes an attribute live, asks the person first, and is not saved
 to code: use it to try a value, then make the change in the source.
 
-## 12. Settings and location
+## 12. Settings, language and location
 
 `get_device_settings` first (devices differ in what they can change), then `set_device_setting`
 with `setting` and `value` to check Dark Mode, large text or an accessibility option.
 `set_location`, `clear_location` and `play_route` simulate where the device is. Settings stay
 until changed back: restore what you changed when the task ends.
 
-## 13. Several agents, one device
+To see an app in another language or region, use `set_device_language` with `language`,
+`region` or `locale` (for example "fr", "FR" or "fr_FR"; a part you leave out stays as it is).
+It changes the whole device, so note what `get_device_settings` shows and set it back after.
+Running apps keep their old language until `launch_app` with `terminate_running`; for one launch
+of one app give `launch_app` a `language` or `locale`. Real devices: unsupported.
+
+## 13. An app's files
+
+On a simulator or Android emulator (debuggable apps only), `list_app_files` shows what an app saved
+(`path`, `group`, `sort`), `read_app_file` returns text (cut at `max_chars`) or saves another file
+on the Mac and names its path, and `write_app_file` puts one in with `content` or `source` after
+the person approves; a replaced file is first kept on the Mac and the result says where (write it
+back with `source` to undo). Then `launch_app` with `terminate_running`. Real devices: unsupported.
+
+## 14. Several agents, one device
 
 Tools that send input take turns per device, so two agents will not tap at once, but they can
 still step on each other's work. Do not boot, shut down, reinstall or terminate on a device
 you did not start the task with unless the person asked.
 
-## 14. From a shell, a script or CI: the `tether` command
+## 15. From a shell, a script or CI: the `tether` command
 
 The `tether` command reaches the same tools: `tether devices`, `tether elements`,
 `tether tap "Sign In"`, `tether back`, `tether rotate landscape-left`, `tether wait-for "Welcome" --within 20`, `tether screenshot -o shot.png`,

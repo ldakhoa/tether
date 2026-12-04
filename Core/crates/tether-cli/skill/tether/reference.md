@@ -127,6 +127,18 @@ page's URL or title; leave it out when the simulator has one web view.
 - `set_location`: `latitude`*, `longitude`*.
 - `clear_location`.
 - `play_route`: `points`* (each `latitude`, `longitude`), `speed` (metres per second).
+- `set_device_language`: `language`, `region` or `locale` (not both forms; at least one).
+  Changes the whole device; `get_device_settings` lists the current language and region. For
+  one launch of one app use `launch_app` with `language` or `locale`.
+
+## App files (simulators and Android emulators)
+
+- `list_app_files`: `bundle_id`*, `path`, `group`, `limit` (1 to 1000, default 200), `sort`
+  (`name` | `size` | `modified`).
+- `read_app_file`: `bundle_id`*, `path`*, `group`, `max_chars` (default 20000), `destination`
+  (an absolute path on the Mac: a folder or the file to write).
+- `write_app_file` (asks the person; a replaced file is kept on the Mac first): `bundle_id`*,
+  `path`*, `group`, and `content` (text) or `source` (an absolute path on the Mac).
 
 ## The `tether` command for each tool
 
@@ -141,6 +153,8 @@ page's URL or title; leave it out when the simulator has one web view.
 | `tether wait-for <label> [--gone] [--within s]` | `wait_for` |
 | `tether apps [--system] [--running]`, `tether launch`, `tether terminate`, `tether install`, `tether uninstall`, `tether open-url`, `tether foreground` | `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `open_url`, `get_foreground_app` |
 | `tether crashes`, `tether crash <id>`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |
+| `tether app-files <bundle id> [folder]`, `tether app-file-read <bundle id> <path> [--to path]`, `tether app-file-write <bundle id> <path> (--text t \| --from file)` | `list_app_files`, `read_app_file`, `write_app_file` |
+| `tether language <language \| locale> [--region code]` | `set_device_language` |
 | `tether record start`, `tether record stop` | `start_recording`, `stop_recording` |
 | `tether schemes <project>`, `tether build-run <project>` | `list_schemes`, `build_and_run` |
 | `tether call <tool> key=value …` | any tool, including the network, view inspection and settings tools |
