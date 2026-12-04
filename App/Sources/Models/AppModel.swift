@@ -88,6 +88,10 @@ final class AppModel {
     let attention: AttentionRequester
     /// The Settings pane another window asked to show.
     let settingsRequest = SettingsPaneRequest()
+    /// Settings ▸ General ▸ Open at Login.
+    let loginItem: LoginItemModel
+    /// Settings ▸ Advanced ▸ Build Cache.
+    let buildCache: BuildCacheModel
     /// Present only when the app runs on the fake agent server.
     let demoAgent: DemoAgent?
     /// Bumped by Find (⌘F) to put the cursor in the sidebar's filter field.
@@ -141,6 +145,8 @@ final class AppModel {
             store: store,
             source: DevicePromptMonitor.liveSource(registry: environment.registry)
         )
+        loginItem = LoginItemModel(service: environment.loginItems)
+        buildCache = BuildCacheModel(folder: environment.buildCacheFolder)
         connectHandoffs()
         connectDeviceControl()
     }

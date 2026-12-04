@@ -36,6 +36,9 @@ func makeLiveEnvironment() -> AppEnvironment {
     // Settings ▸ Remote: serves the same devices to paired iPhones and iPads. Off until the person
     // turns it on; the Keychain is read only then.
     let remote = LiveRemoteControl(registry: registry)
+    // Build & Run in the window and the agent's build_and_run build into the same folder, which
+    // Settings ▸ Advanced shows and clears.
+    let builds = BuildCache.defaultFolder
     let prepareToQuit: @Sendable () async -> Void = {
         // Disconnects paired devices and stops advertising.
         remote.stop()
@@ -63,6 +66,7 @@ func makeLiveEnvironment() -> AppEnvironment {
         serverVersion: version ?? "0",
         options: TetherAgentServer.Options(
             // Settings ▸ MCP can turn the lookin_* tools off; read once, at launch.
+            derivedDataFolder: builds,
             lookin: Preferences.offersLookinTools() ? lookin : nil,
             network: network,
             // get_alert and handle_alert read an iOS device's tree for permission prompts.
@@ -81,7 +85,7 @@ func makeLiveEnvironment() -> AppEnvironment {
         handoffNotifications: SystemHandoffNotificationCenter(),
         attention: SystemUserAttention(),
         recording: recording,
-        buildService: XcodeBuildService(),
+        buildService: XcodeBuildService(derivedDataFolder: builds),
         buildSettings: UserDefaultsBuildSettingsStore(),
         buildHistory: LiveBuildHistoryService(),
         appActions: UserDefaultsAppActionsStore(),
@@ -93,7 +97,9 @@ func makeLiveEnvironment() -> AppEnvironment {
         agentConnections: LiveAgentConnectionService.live(),
         prepareToQuit: prepareToQuit,
         allowsAutomaticClipboard: true,
-        deviceControl: DeviceControlServices(consent: consent, teams: XcodeAccountTeams(), service: control)
+        deviceControl: DeviceControlServices(consent: consent, teams: XcodeAccountTeams(), service: control),
+        loginItems: SystemLoginItemService(),
+        buildCacheFolder: builds
     )
 }
 

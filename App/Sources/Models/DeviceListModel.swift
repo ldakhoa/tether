@@ -60,6 +60,10 @@ final class DeviceListModel {
     var createRequest: DevicePlatform?
     /// What each backend that can create devices offers. Empty until loaded.
     private(set) var catalogs: [BackendCatalog] = []
+    /// The simulators and emulators the person removed from the list (`Preferences.hiddenDevices`).
+    private(set) var hiddenIDs: Set<DeviceID> = [] {
+        didSet { store?.set(hiddenIDs.map(\.rawValue).sorted(), forKey: Preferences.hiddenDevices) }
+    }
 
     private let registry: DeviceRegistry
     /// Keeps the selection, filter, sort order and collapsed sections between launches. Nil in
@@ -86,6 +90,7 @@ final class DeviceListModel {
         sortOrder = store.string(forKey: Keys.sort).flatMap(DeviceSortOrder.init(rawValue:)) ?? .name
         groupFilter = store.string(forKey: Keys.groups).flatMap(DeviceGroupFilter.init(rawValue:)) ?? .all
         collapsedSections = Set(store.stringArray(forKey: Keys.collapsed) ?? [])
+        hiddenIDs = Set((store.stringArray(forKey: Preferences.hiddenDevices) ?? []).map(DeviceID.init(rawValue:)))
     }
 
     /// The sections as the sidebar shows them: filtered, sorted, unavailable devices apart.
@@ -118,11 +123,53 @@ final class DeviceListModel {
         devices.first { $0.id == id }
     }
 
+    // MARK: Removing devices from the list
+
+    /// The devices the sidebar lists: all but the removed ones, except that a removed device
+    /// that is running (an agent or the person started it) shows until it shuts down.
+    var listedDevices: [DeviceDescriptor] {
+        devices.filter { !hiddenIDs.contains($0.id) || Self.isRunning($0) }
+    }
+
+    /// The removed devices this Mac still has, by name, for Settings ▸ Simulators.
+    var hiddenDevices: [DeviceDescriptor] {
+        devices.filter { hiddenIDs.contains($0.id) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Simulators and emulators can be removed; real devices come and go with their cable.
+    func canHide(_ device: DeviceDescriptor) -> Bool {
+        device.kind != .physical && !hiddenIDs.contains(device.id)
+    }
+
+    /// Removes the device from the list without deleting it.
+    func hide(_ id: DeviceID) {
+        guard let device = device(id), device.kind != .physical else { return }
+        hiddenIDs.insert(id)
+        sections = DeviceSection.sections(for: listedDevices)
+        if selection == id, !listedDevices.contains(where: { $0.id == id }) {
+            selection = bootedDevices.first?.id ?? sections.first?.devices.first?.id
+        }
+    }
+
+    /// Puts a removed device back in the list.
+    func restore(_ id: DeviceID) {
+        guard hiddenIDs.remove(id) != nil else { return }
+        sections = DeviceSection.sections(for: listedDevices)
+    }
+
+    private static func isRunning(_ device: DeviceDescriptor) -> Bool {
+        switch device.state {
+        case .booting, .booted, .shuttingDown: true
+        case .shutdown, .unavailable: false
+        }
+    }
+
     func apply(_ devices: [DeviceDescriptor]) {
         isApplying = true
         defer { isApplying = false }
         self.devices = devices
-        sections = DeviceSection.sections(for: devices)
+        sections = DeviceSection.sections(for: listedDevices)
         hasLoaded = true
         if let name = pendingSelectionName {
             // Wait for the named device: backends list their devices at different times, and

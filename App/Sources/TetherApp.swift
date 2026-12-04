@@ -140,6 +140,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let model = Self.model {
             Task { await LaunchHook.run(model: model) }
         }
+        // Offers to move the app into the Applications folder, once the window is up. Never in a
+        // development build, the demo or the test host (`MoveToApplications.decide`).
+        if !Self.startsHidden {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                MoveToApplicationsAlert.offerAtLaunch()
+            }
+        }
         guard Self.startsHidden else {
             // An agent launches the app hidden; with the server off the user needs to see it.
             if LaunchOptions.current.launchedByAgent { NSApp.unhide(nil) }

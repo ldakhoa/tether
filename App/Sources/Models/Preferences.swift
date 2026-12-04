@@ -47,6 +47,15 @@ enum Preferences {
     /// the active app (Settings ▸ Agents ▸ Needs You).
     static let playSoundForRequests = "PlaySoundForRequests"
 
+    /// Bool: the person ticked "Do not show this message again" on the offer to move Tether to
+    /// the Applications folder. Not registered: missing means ask. Settings ▸ Advanced ▸ Reset
+    /// Warnings removes it.
+    static let suppressMoveToApplications = "SuppressMoveToApplications"
+    /// Array of `DeviceID` raw values: the simulators and emulators the person removed from the
+    /// sidebar (Remove from List). They are not deleted, agents still see them, and one that runs
+    /// still shows. Not registered: missing means none. Read by `DeviceListModel`.
+    static let hiddenDevices = "HiddenDevices"
+
     /// Dictionary `[hardware UDID: Tether device ID]`: the real iPhones and iPads the person set
     /// up for control (Set Up Control…). Tether installs its test runner only on these. Not
     /// registered: missing means none. Read by `DriverConsentStore`.
@@ -74,6 +83,19 @@ enum Preferences {
             playSoundForRequests: true,
             recordingFormat: MovieFormat.mp4.rawValue,
         ])
+    }
+
+    /// Every "do not show again" choice the app keeps. Reset Warnings removes them all.
+    static let suppressedWarnings = [suppressMoveToApplications]
+
+    /// Whether the person turned off any warning.
+    static func hasSuppressedWarnings(in defaults: UserDefaults = .standard) -> Bool {
+        suppressedWarnings.contains { defaults.bool(forKey: $0) }
+    }
+
+    /// Brings back every warning the person chose not to see again.
+    static func resetWarnings(in defaults: UserDefaults = .standard) {
+        for key in suppressedWarnings { defaults.removeObject(forKey: key) }
     }
 
     static func screenshotFolder(in defaults: UserDefaults = .standard) -> URL {

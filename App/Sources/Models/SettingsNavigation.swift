@@ -25,6 +25,8 @@ extension SettingsItem {
         "Server status, remote control and your devices in a menu. Tether keeps running when you close its windows."
     )
 
+    static let openAtLogin = SettingsItem("Open at Login", "Opens Tether when you log in, so agents can reach your devices.")
+
     // Appearance
     static let appearance = SettingsItem("Appearance", "Match the system, or always light or dark.")
     static let theme = SettingsItem("Theme", "Colors for every window. Import and export themes as JSON files.")
@@ -37,6 +39,11 @@ extension SettingsItem {
     static let stopSimulatorsOnQuit = SettingsItem(
         "Shut Down Simulators When Tether Quits",
         "Shuts down every running simulator, including ones Tether didn’t start."
+    )
+
+    static let removedDevices = SettingsItem(
+        "Removed Devices",
+        "Simulators and emulators you removed from the sidebar. Restore one to list it again."
     )
 
     // Capture
@@ -92,6 +99,20 @@ extension SettingsItem {
         "Install the skill that teaches Claude Code and Codex how to use Tether’s tools."
     )
 
+    // Advanced
+    static let buildCache = SettingsItem(
+        "Build Cache",
+        "The folder Build & Run builds into. Clear it to free space; the next build starts from scratch."
+    )
+    static let exportDiagnostics = SettingsItem(
+        "Export Diagnostics",
+        "Saves Tether’s settings, logs and crash reports to one file, with names and identifiers removed."
+    )
+    static let resetWarnings = SettingsItem(
+        "Reset Warnings",
+        "Shows the warnings you chose not to see again, such as the offer to move Tether to the Applications folder."
+    )
+
     // Remote
     static let remoteControl = SettingsItem(
         "Allow Remote Control",
@@ -109,6 +130,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
     case capture
     case agents
     case remote
+    case advanced
 
     var id: String { rawValue }
 
@@ -120,6 +142,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .capture: "Capture"
         case .agents: "Agents"
         case .remote: "Remote"
+        case .advanced: "Advanced"
         }
     }
 
@@ -131,15 +154,16 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .capture: "camera"
         case .agents: "point.3.connected.trianglepath.dotted"
         case .remote: "ipad.and.iphone"
+        case .advanced: "gearshape.2"
         }
     }
 
     /// The settings the pane holds, for search.
     var items: [SettingsItem] {
         switch self {
-        case .general: [.showDeviceFrame, .showTouches, .keyboardShortcuts, .showInMenuBar]
+        case .general: [.showDeviceFrame, .showTouches, .keyboardShortcuts, .showInMenuBar, .openAtLogin]
         case .appearance: [.appearance, .theme]
-        case .simulators: [.slimSimulators, .stopSimulatorsOnQuit]
+        case .simulators: [.slimSimulators, .stopSimulatorsOnQuit, .removedDevices]
         case .capture: [.screenshotFolder, .copyScreenshots, .screenshotFrame, .recordingFormat, .recordingFolder, .recordingFrame]
         case .agents:
             [
@@ -147,6 +171,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
                 .alertWhenDeviceNeedsMe, .playSoundForRequests, .connectAgent, .disconnectAgents, .commandLineTool, .agentSkill,
             ]
         case .remote: [.remoteControl, .pairDevice, .pairedDevices]
+        case .advanced: [.buildCache, .exportDiagnostics, .resetWarnings]
         }
     }
 

@@ -69,6 +69,12 @@ final class AppEnvironment {
     /// Set Up Control… for real iPhones and iPads. Nil in the demo and under tests, which never
     /// build or install the test runner.
     let deviceControl: DeviceControlServices?
+    /// Settings ▸ General ▸ Open at Login. A fake in the demo and under tests, which never
+    /// register the app as a login item.
+    let loginItems: any LoginItemService
+    /// Where Build & Run builds (Settings ▸ Advanced ▸ Build Cache). The demo and tests get a
+    /// folder of their own in the temporary folder, so they never clear the real one.
+    let buildCacheFolder: URL
 
     init(
         registry: DeviceRegistry,
@@ -91,7 +97,9 @@ final class AppEnvironment {
         agentConnections: (any AgentConnectionService)? = nil,
         prepareToQuit: (@Sendable () async -> Void)? = nil,
         allowsAutomaticClipboard: Bool = false,
-        deviceControl: DeviceControlServices? = nil
+        deviceControl: DeviceControlServices? = nil,
+        loginItems: (any LoginItemService)? = nil,
+        buildCacheFolder: URL? = nil
     ) {
         self.registry = registry
         self.agentServer = agentServer
@@ -114,6 +122,9 @@ final class AppEnvironment {
         self.prepareToQuit = prepareToQuit
         self.allowsAutomaticClipboard = allowsAutomaticClipboard
         self.deviceControl = deviceControl
+        self.loginItems = loginItems ?? FakeLoginItemService()
+        self.buildCacheFolder = buildCacheFolder
+            ?? FileManager.default.temporaryDirectory.appending(path: "Tether Demo Builds", directoryHint: .isDirectory)
     }
 
     /// Whether saving a screenshot copies it too, from the setting and `allowsAutomaticClipboard`.

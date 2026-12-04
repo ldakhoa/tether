@@ -77,6 +77,7 @@ struct SettingsView: View {
         case .capture: CaptureSettingsPane()
         case .agents: AgentSettingsPane()
         case .remote: RemoteSettingsPane(themes: themes)
+        case .advanced: AdvancedSettingsPane()
         }
     }
 }
@@ -105,6 +106,7 @@ struct SettingsPaneLabel: View {
         case .capture: .pink
         case .agents: .teal
         case .remote: .green
+        case .advanced: .gray
         }
     }
 }
@@ -152,6 +154,7 @@ struct GeneralSettingsPane: View {
                     ItemLabel(.showInMenuBar)
                 }
             }
+            LoginItemSection(loginItem: model.loginItem)
         }
         .formStyle(.grouped)
         .tint(ThemeStyle(.accent))
@@ -159,6 +162,7 @@ struct GeneralSettingsPane: View {
 }
 
 struct SimulatorSettingsPane: View {
+    @Environment(AppModel.self) private var model
     @AppStorage(Preferences.startSimulatorsSlim) private var startSimulatorsSlim = true
     @AppStorage(Preferences.stopSimulatorsOnQuit) private var stopSimulatorsOnQuit = false
 
@@ -170,6 +174,7 @@ struct SimulatorSettingsPane: View {
             Section("Quitting") {
                 Toggle(isOn: $stopSimulatorsOnQuit) { ItemLabel(.stopSimulatorsOnQuit) }
             }
+            RemovedDevicesSection(devices: model.devices)
         }
         .formStyle(.grouped)
         .tint(ThemeStyle(.accent))

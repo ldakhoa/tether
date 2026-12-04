@@ -176,6 +176,11 @@ struct DeviceSidebar: View {
             Button("Delete…", role: .destructive) { deleting = device }
                 .disabled(busy)
         }
+        if devices.canHide(device) {
+            if !devices.canManage(device) { Divider() }
+            // Hides it here only; Settings ▸ Simulators lists it to restore.
+            Button("Remove from List") { devices.hide(device.id) }
+        }
         if device.kind != .physical {
             Divider()
             if device.isBooted {
@@ -210,7 +215,7 @@ struct AddDeviceMenu: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let stopped = model.devices.devices.filter { $0.kind != .physical && $0.state == .shutdown }
+        let stopped = model.devices.listedDevices.filter { $0.kind != .physical && $0.state == .shutdown }
         Menu {
             Button("New Simulator…") { isCreating = true }
                 .disabled(!model.devices.canCreateDevices)

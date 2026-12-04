@@ -28,7 +28,7 @@ struct MenuBarContent: View {
                 }
             }
         }
-        let startable = Self.startableSimulators(model.devices.devices)
+        let startable = Self.startableSimulators(model.devices.listedDevices)
         if !startable.isEmpty {
             Menu("Start a Simulator") {
                 ForEach(startable) { device in

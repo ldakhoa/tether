@@ -42,7 +42,7 @@ struct LaunchOptions: Equatable, Sendable {
 /// - `-DemoSidebar hidden` / `-DemoInspector hidden`: start with that pane closed.
 /// - `-DemoCompact YES`: replace the main window with the compact window for the selected device.
 /// - `-DemoTheme <id>`: select a theme (`system` for the default) before any window shows.
-/// - `-DemoSettingsTab general|appearance|simulators|capture|agents|remote`: the pane Settings
+/// - `-DemoSettingsTab general|appearance|simulators|capture|agents|remote|advanced`: the pane Settings
 ///   opens on. The old tab names still work (`mcp` opens Agents).
 /// - `-DemoSettingsSearch <text>`: start Settings with this search, to show it narrowing the list.
 /// - `-DemoRemote on|pairing`: in the demo, turn remote control on; `pairing` also opens the
