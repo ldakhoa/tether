@@ -56,6 +56,10 @@ public final class TetherAgentServer: AgentServer {
         /// nobody sees a mirror and ask them to show the person screenshots of the steps that
         /// matter. The window tools are not offered then, whatever `window` is.
         public var headless: Bool
+        /// Runs before an agent's input, app launch or link reaches a device's screen, so a
+        /// locked device is unlocked first or the person is asked to (`DeviceAutomation`). Reading
+        /// the screen passes it by. Nil: tools act on whatever the screen shows.
+        public var screenGate: (any ScreenGate)?
 
         public init(
             approvalTimeout: Duration = .seconds(120),
@@ -69,7 +73,8 @@ public final class TetherAgentServer: AgentServer {
             prompts: PromptRecognizer? = nil,
             webInspector: (any WebInspectorService)? = nil,
             window: (any AgentWindowControl)? = nil,
-            headless: Bool = false
+            headless: Bool = false,
+            screenGate: (any ScreenGate)? = nil
         ) {
             self.approvalTimeout = approvalTimeout
             self.screenshotsFolder = screenshotsFolder
@@ -83,6 +88,7 @@ public final class TetherAgentServer: AgentServer {
             self.webInspector = webInspector
             self.window = window
             self.headless = headless
+            self.screenGate = screenGate
         }
     }
 
@@ -125,7 +131,7 @@ public final class TetherAgentServer: AgentServer {
         self.observer = observer
         self.core = FfiAgentServer(
             config: config,
-            devices: RegistryDeviceHost(registry: registry),
+            devices: RegistryDeviceHost(registry: registry, gate: options.screenGate),
             approvals: ApprovalAdapter(approvals),
             handoff: handoff.map(HandoffAdapter.init),
             recording: recording.map { RecordingAdapter($0, registry: registry) },

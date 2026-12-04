@@ -6,11 +6,22 @@ internal import TetherCoreFFI
 /// A `TetherCore` session as the core's `FfiSessionHost`. Gestures the core builds from
 /// touches (double tap, pinch, strokes, drags) arrive as `sendTouch`/`sendTouches`; taps,
 /// swipes, typing and the rest use the session's own implementation.
+///
+/// Input, app launches and links first pass the screen gate, when there is one: a locked device
+/// is unlocked (Automation) or the person is asked to unlock it. Reading the screen does not.
 final class SessionAdapter: FfiSessionHost {
     let session: any DeviceSession
+    let gate: (any ScreenGate)?
 
-    init(_ session: any DeviceSession) {
+    init(_ session: any DeviceSession, gate: (any ScreenGate)? = nil) {
         self.session = session
+        self.gate = gate
+    }
+
+    /// Lets the gate unlock the device before the agent's input reaches its screen.
+    private func prepareScreen() async throws {
+        guard let gate else { return }
+        try await bridging { try await gate.prepare(session) }
     }
 
     func device() -> FfiDevice { FfiDevice(session.device) }
@@ -58,10 +69,12 @@ final class SessionAdapter: FfiSessionHost {
     // MARK: Touch
 
     func sendTouch(phase: FfiTouchPhase, at: FfiPoint) async throws {
+        if phase == .began { try await prepareScreen() }
         try await bridging { try await session.sendTouch(TouchPhase(phase), at: CGPoint(at)) }
     }
 
     func sendTouches(touches: [FfiTouch]) async throws {
+        if touches.contains(where: { $0.phase == .began }) { try await prepareScreen() }
         let points = touches.map {
             TouchPoint(finger: Int($0.finger), phase: TouchPhase($0.phase), location: CGPoint($0.location))
         }
@@ -69,29 +82,35 @@ final class SessionAdapter: FfiSessionHost {
     }
 
     func tap(at: FfiPoint) async throws {
+        try await prepareScreen()
         try await bridging { try await session.tap(at: CGPoint(at)) }
     }
 
     func longPress(at: FfiPoint, duration: TimeInterval) async throws {
+        try await prepareScreen()
         try await bridging { try await session.longPress(at: CGPoint(at), duration: .seconds(duration)) }
     }
 
     func swipe(from: FfiPoint, to: FfiPoint, duration: TimeInterval) async throws {
+        try await prepareScreen()
         try await bridging { try await session.swipe(from: CGPoint(from), to: CGPoint(to), duration: .seconds(duration)) }
     }
 
     // MARK: Keyboard and buttons
 
     func sendKey(key: UInt16, phase: FfiKeyPhase) async throws {
+        if phase == .down { try await prepareScreen() }
         try await bridging { try await session.sendKey(HIDKey(key), phase: phase == .down ? .down : .up) }
     }
 
     func press(keystroke: FfiKeystroke) async throws {
+        try await prepareScreen()
         let stroke = Keystroke(key: HIDKey(keystroke.key), modifiers: KeyModifiers(rawValue: keystroke.modifiers))
         try await bridging { try await session.press(stroke) }
     }
 
     func typeText(text: String) async throws {
+        try await prepareScreen()
         try await bridging { try await session.typeText(text) }
     }
 
@@ -154,6 +173,8 @@ final class SessionAdapter: FfiSessionHost {
     }
 
     func launchApp(bundleId: String, options: FfiLaunchOptions) async throws -> Int32? {
+        // Opening an app on a locked device unlocks it first.
+        try await prepareScreen()
         let launch = AppLaunchOptions(
             arguments: options.arguments, environment: options.environment, terminateRunning: options.terminateRunning
         )
@@ -173,6 +194,7 @@ final class SessionAdapter: FfiSessionHost {
     }
 
     func openUrl(url: String) async throws {
+        try await prepareScreen()
         guard let parsed = URL(string: url) else {
             throw FfiDeviceError.OperationFailed(message: "\(url) is not a valid URL.")
         }

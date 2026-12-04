@@ -6,11 +6,14 @@ internal import TetherCoreFFI
 /// The app's `DeviceRegistry` as the core's only device backend.
 final class RegistryDeviceHost: FfiDeviceHost {
     private let registry: DeviceRegistry
+    /// Runs before an agent's input reaches a device's screen.
+    private let gate: (any ScreenGate)?
     /// The adapter of each device's current session, so the core and the app drive one session.
     private let sessions = Mutex<[String: SessionAdapter]>([:])
 
-    init(registry: DeviceRegistry) {
+    init(registry: DeviceRegistry, gate: (any ScreenGate)? = nil) {
         self.registry = registry
+        self.gate = gate
     }
 
     func devices(refresh: Bool) async throws -> [FfiDevice] {
@@ -30,7 +33,7 @@ final class RegistryDeviceHost: FfiDeviceHost {
         let session = try await bridging { try await registry.session(for: DeviceID(deviceId)) }
         sessions.withLock { sessions in
             if sessions[deviceId]?.session !== session {
-                sessions[deviceId] = SessionAdapter(session)
+                sessions[deviceId] = SessionAdapter(session, gate: gate)
             }
         }
     }
