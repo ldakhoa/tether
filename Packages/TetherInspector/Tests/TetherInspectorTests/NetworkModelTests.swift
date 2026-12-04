@@ -278,6 +278,32 @@ import TetherInspectorTesting
         #expect(!model.showsRelaunchHint)
     }
 
+    @Test func anEmulatorNeedsNoRelaunchHintAndShowsTheCertificateStepUntilHTTPSIsRead() {
+        var device = base.device
+        device.kind = .emulator
+        device.platform = .android
+        let model = NetworkModel(session: FakeSession(device: device), service: service)
+        var current = status(routing: .automatic, seen: false, trust: .unknown)
+        model.apply(current)
+        #expect(!model.showsRelaunchHint)
+        #expect(!model.isSetupGuideVisible)
+        #expect(model.certificateStepToShow == nil)
+
+        current.certificateStep = "Install Tether-CA.crt from Downloads."
+        model.apply(current)
+        #expect(model.certificateStepToShow == "Install Tether-CA.crt from Downloads.")
+        current.certificateTrust = .rejected
+        model.apply(current)
+        #expect(model.certificateStepToShow == "Install Tether-CA.crt from Downloads.")
+        current.certificateTrust = .trusted
+        model.apply(current)
+        #expect(model.certificateStepToShow == nil)
+        current.certificateTrust = .unknown
+        current.isCapturing = false
+        model.apply(current)
+        #expect(model.certificateStepToShow == nil)
+    }
+
     // MARK: Bodies and actions
 
     @Test func loadsABodyOnceAndAgainAfterTheRequestChanges() async {

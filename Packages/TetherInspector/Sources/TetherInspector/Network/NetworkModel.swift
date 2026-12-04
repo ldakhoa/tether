@@ -189,8 +189,17 @@ public final class NetworkModel {
     }
 
     /// True for a simulator that has not sent anything yet: apps already running need a relaunch.
+    /// An Android emulator's apps follow the proxy setting without one.
     public var showsRelaunchHint: Bool {
         status.routing == .automatic && status.isCapturing && !status.hasSeenTraffic
+            && session.device.platform != .android
+    }
+
+    /// The step a person must do on an Android emulator before HTTPS can be read, while it is
+    /// still needed: Tether could not trust its certificate there, and nothing has been read yet.
+    public var certificateStepToShow: String? {
+        guard status.routing == .automatic, status.isCapturing, status.certificateTrust != .trusted else { return nil }
+        return status.certificateStep
     }
 
     // MARK: Running

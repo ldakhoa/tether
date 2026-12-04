@@ -79,6 +79,9 @@ private struct NotCapturingView: View {
     }
 
     private var description: String {
+        if model.status.routing == .automatic && model.session.device.platform == .android {
+            return "Records the HTTP and HTTPS requests apps on \(model.session.device.kindPhrase) make, through a proxy on this Mac that Android’s proxy setting points to while capturing. Tether adds its certificate to the emulator’s system certificates when the system image allows it, so HTTPS is read in apps that trust them."
+        }
         if model.status.routing == .automatic {
             return "Records the HTTP and HTTPS requests apps on \(model.session.device.kindPhrase) make, through a proxy on this Mac."
         }
@@ -104,6 +107,9 @@ private struct NetworkRequestList: View {
             }
             if model.showsRelaunchHint {
                 RelaunchHint()
+            }
+            if let step = model.certificateStepToShow {
+                CertificateStepHint(step: step)
             }
             if model.status.isCapturing {
                 NetworkConditionsCard(model: model)
@@ -247,6 +253,29 @@ struct CaptureButton: View {
             .help("Start capturing")
             .disabled(model.isStarting)
         }
+    }
+}
+
+/// What a person must do on an Android emulator whose system image does not let Tether trust
+/// its certificate, in the sentence the session wrote.
+private struct CertificateStepHint: View {
+    let step: String
+
+    var body: some View {
+        Label {
+            Text(step)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        } icon: {
+            Image(systemName: "lock.trianglebadge.exclamationmark")
+                .foregroundStyle(.orange)
+        }
+        .font(.caption)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.orange.opacity(0.1))
+        .accessibilityElement(children: .combine)
     }
 }
 
