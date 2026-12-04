@@ -13,6 +13,7 @@ use crate::keyboard::keystrokes_for;
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
 use crate::settings::*;
+use crate::user_defaults::{DefaultsDomain, DomainContents, DomainKind};
 
 /// A 1×1 PNG. The fake reports the sizes a real screenshot would have.
 pub const TINY_PNG: [u8; 68] = [
@@ -293,6 +294,10 @@ pub enum FakeEvent {
     /// `None` removes every status bar override.
     StatusBar(Option<StatusBarOverride>),
     KeychainReset,
+    /// A preference saved: app, domain, key and the JSON value.
+    UserDefaultSet(String, String, String, serde_json::Value),
+    /// A preference deleted: app, domain and key.
+    UserDefaultRemoved(String, String, String),
 }
 
 struct SessionState {
@@ -315,6 +320,8 @@ struct SessionState {
     launches: Vec<(String, AppLaunchOptions)>,
     /// False for a device that cannot do app actions: they fail with `Unsupported`.
     app_actions_supported: bool,
+    /// What each app has saved, by bundle identifier: its own domain first, then its groups.
+    user_defaults: HashMap<String, Vec<DomainContents>>,
     /// What the status bar is overridden with now.
     status_bar: Option<StatusBarOverride>,
     /// An element (by identifier) that receives typed text without saying it has focus, like a
@@ -324,6 +331,45 @@ struct SessionState {
     refuse_unfocused: bool,
     /// Every touch waits this long, so tests can catch a gesture in the middle.
     touch_delay: Duration,
+}
+
+/// The domains of an installed app. An app that is not installed, or has none saved, is an error
+/// that says so, like a real device.
+fn fake_defaults_of<'a>(
+    state: &'a SessionState,
+    bundle_id: &str,
+) -> DeviceResult<&'a [DomainContents]> {
+    if !state.apps.iter().any(|a| a.bundle_id == bundle_id) {
+        return Err(DeviceError::OperationFailed(format!(
+            "{bundle_id} is not installed, so it has no preferences to show. Install it first."
+        )));
+    }
+    Ok(state
+        .user_defaults
+        .get(bundle_id)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]))
+}
+
+fn fake_domain_index(contents: &[DomainContents], domain: Option<&str>) -> DeviceResult<usize> {
+    match domain {
+        None if contents.is_empty() => Err(DeviceError::OperationFailed(
+            "The app has no preferences domain.".into(),
+        )),
+        None => Ok(0),
+        Some(name) => contents
+            .iter()
+            .position(|c| c.domain.name == name)
+            .ok_or_else(|| unknown_fake_domain(name, contents)),
+    }
+}
+
+fn unknown_fake_domain(name: &str, contents: &[DomainContents]) -> DeviceError {
+    let known: Vec<&str> = contents.iter().map(|c| c.domain.name.as_str()).collect();
+    DeviceError::OperationFailed(format!(
+        "\"{name}\" is not one of this app's preference domains. It has: {}.",
+        known.join(", ")
+    ))
 }
 
 pub struct FakeSession {
@@ -363,6 +409,7 @@ impl FakeSession {
                 unsupported_settings: HashMap::new(),
                 launches: Vec::new(),
                 app_actions_supported: true,
+                user_defaults: HashMap::new(),
                 status_bar: None,
                 hidden_focus: None,
                 refuse_unfocused: false,
@@ -439,6 +486,47 @@ impl FakeSession {
     /// they are on a physical device.
     pub fn set_app_actions_supported(&self, supported: bool) {
         self.state().app_actions_supported = supported;
+    }
+
+    /// Gives `bundle_id` a preferences domain holding `entries` (JSON values by key). The first
+    /// domain added for an app is its own, named like it; give an app group a `kind` of
+    /// [`DomainKind::AppGroup`].
+    pub fn add_user_defaults(
+        &self,
+        bundle_id: &str,
+        name: &str,
+        kind: DomainKind,
+        entries: serde_json::Value,
+    ) {
+        let entries = entries.as_object().cloned().unwrap_or_default();
+        self.state()
+            .user_defaults
+            .entry(bundle_id.to_owned())
+            .or_default()
+            .push(DomainContents {
+                domain: DefaultsDomain {
+                    name: name.to_owned(),
+                    kind,
+                },
+                entries,
+            });
+    }
+
+    /// The value saved under `key` in `domain` of `bundle_id` now.
+    pub fn user_default_now(
+        &self,
+        bundle_id: &str,
+        domain: &str,
+        key: &str,
+    ) -> Option<serde_json::Value> {
+        self.state()
+            .user_defaults
+            .get(bundle_id)?
+            .iter()
+            .find(|contents| contents.domain.name == domain)?
+            .entries
+            .get(key)
+            .cloned()
     }
 
     /// What the status bar is overridden with, `None` when it shows the real values.
@@ -811,6 +899,84 @@ impl DeviceSession for FakeSession {
         }
         state.events.push(FakeEvent::KeychainReset);
         Ok(())
+    }
+
+    async fn user_defaults(
+        &self,
+        bundle_id: &str,
+        domain: Option<&str>,
+    ) -> DeviceResult<Vec<DomainContents>> {
+        let state = self.state();
+        if !state.app_actions_supported {
+            return Err(DeviceError::Unsupported(
+                "reading an app's preferences".into(),
+            ));
+        }
+        let contents = fake_defaults_of(&state, bundle_id)?;
+        match domain {
+            None => Ok(contents.to_vec()),
+            Some(name) => contents
+                .iter()
+                .find(|c| c.domain.name == name)
+                .map(|c| vec![c.clone()])
+                .ok_or_else(|| unknown_fake_domain(name, contents)),
+        }
+    }
+
+    async fn set_user_default(
+        &self,
+        bundle_id: &str,
+        domain: Option<&str>,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> DeviceResult<()> {
+        let mut state = self.state();
+        if !state.app_actions_supported {
+            return Err(DeviceError::Unsupported(
+                "changing an app's preferences".into(),
+            ));
+        }
+        fake_defaults_of(&state, bundle_id)?;
+        let contents = state.user_defaults.get_mut(bundle_id).expect("checked");
+        let index = fake_domain_index(contents, domain)?;
+        let name = contents[index].domain.name.clone();
+        contents[index]
+            .entries
+            .insert(key.to_owned(), value.clone());
+        state.events.push(FakeEvent::UserDefaultSet(
+            bundle_id.into(),
+            name,
+            key.into(),
+            value.clone(),
+        ));
+        Ok(())
+    }
+
+    async fn remove_user_default(
+        &self,
+        bundle_id: &str,
+        domain: Option<&str>,
+        key: &str,
+    ) -> DeviceResult<bool> {
+        let mut state = self.state();
+        if !state.app_actions_supported {
+            return Err(DeviceError::Unsupported(
+                "changing an app's preferences".into(),
+            ));
+        }
+        fake_defaults_of(&state, bundle_id)?;
+        let contents = state.user_defaults.get_mut(bundle_id).expect("checked");
+        let index = fake_domain_index(contents, domain)?;
+        let name = contents[index].domain.name.clone();
+        let existed = contents[index].entries.remove(key).is_some();
+        if existed {
+            state.events.push(FakeEvent::UserDefaultRemoved(
+                bundle_id.into(),
+                name,
+                key.into(),
+            ));
+        }
+        Ok(existed)
     }
 
     async fn diagnostic_reports(&self) -> DeviceResult<Vec<DiagnosticReport>> {

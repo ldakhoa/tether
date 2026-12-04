@@ -11,6 +11,7 @@ use super::catalog::Tool;
 use super::lookin::LookinCall;
 use super::network::NetworkCall;
 use super::settings::SettingsCall;
+use super::user_defaults::UserDefaultsCall;
 use crate::app_actions::LaunchOverrides;
 use crate::host::HandoffReason;
 use crate::model::*;
@@ -233,6 +234,8 @@ pub enum ToolCall {
     Settings(SettingsCall),
     /// The push, permission, status bar and keychain tools.
     AppActions(AppActionsCall),
+    /// `get_user_defaults`, `set_user_default` and `delete_user_default`.
+    UserDefaults(UserDefaultsCall),
 }
 
 pub const BUTTON_NAMES: [(&str, HardwareButton); 6] = [
@@ -624,6 +627,9 @@ impl ToolCall {
             | Tool::SetStatusBar
             | Tool::ClearStatusBar
             | Tool::ResetKeychain => Self::AppActions(AppActionsCall::parse(tool, args)?),
+            Tool::GetUserDefaults | Tool::SetUserDefault | Tool::DeleteUserDefault => {
+                Self::UserDefaults(UserDefaultsCall::parse(tool, args)?)
+            }
             Tool::DownloadAppData => Self::DownloadAppData {
                 bundle_id: args.required_string("bundle_id")?,
                 destination: path_arg("destination")?,
@@ -811,6 +817,7 @@ impl ToolCall {
             Self::Network(call) => call.summary(),
             Self::Settings(call) => call.summary(),
             Self::AppActions(call) => call.summary(),
+            Self::UserDefaults(call) => call.summary(),
             Self::ListSchemes { project } => format!(
                 "List schemes of {}",
                 last_component(&project.to_string_lossy())

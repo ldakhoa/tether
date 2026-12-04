@@ -66,6 +66,9 @@ pub enum Tool {
     SetStatusBar,
     ClearStatusBar,
     ResetKeychain,
+    GetUserDefaults,
+    SetUserDefault,
+    DeleteUserDefault,
 }
 
 /// Annotations as MCP reports them. Read-only tools leave destructive and idempotent unset,
@@ -80,7 +83,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 59] = [
+    pub const ALL: [Self; 62] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -140,6 +143,9 @@ impl Tool {
         Self::SetStatusBar,
         Self::ClearStatusBar,
         Self::ResetKeychain,
+        Self::GetUserDefaults,
+        Self::SetUserDefault,
+        Self::DeleteUserDefault,
     ];
 
     /// The view inspection tools, offered only when the host has LookinServer access.
@@ -220,6 +226,9 @@ impl Tool {
             | Self::SetStatusBar
             | Self::ClearStatusBar
             | Self::ResetKeychain => super::app_actions::name(self),
+            Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
+                super::user_defaults::name(self)
+            }
         }
     }
 
@@ -260,6 +269,8 @@ impl Tool {
                 | Self::SetStatusBar
                 | Self::ClearStatusBar
                 | Self::ResetKeychain
+                | Self::SetUserDefault
+                | Self::DeleteUserDefault
         )
     }
 
@@ -338,6 +349,9 @@ impl Tool {
             | Self::SetStatusBar
             | Self::ClearStatusBar
             | Self::ResetKeychain => super::app_actions::title(self),
+            Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
+                super::user_defaults::title(self)
+            }
         }
     }
 
@@ -474,6 +488,9 @@ impl Tool {
             | Self::SetStatusBar
             | Self::ClearStatusBar
             | Self::ResetKeychain => super::app_actions::description(self),
+            Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
+                super::user_defaults::description(self)
+            }
         }
     }
 
@@ -499,6 +516,7 @@ impl Tool {
                 | Self::NetworkRequests
                 | Self::NetworkRequest
                 | Self::GetDeviceSettings
+                | Self::GetUserDefaults
         );
         if read_only {
             return Annotations {
@@ -518,6 +536,7 @@ impl Tool {
                     | Self::ShutdownDevice
                     | Self::NetworkClear
                     | Self::ResetKeychain
+                    | Self::DeleteUserDefault
             )),
             idempotent: Some(matches!(
                 self,
@@ -534,6 +553,8 @@ impl Tool {
                     | Self::SetAppPermission
                     | Self::SetStatusBar
                     | Self::ClearStatusBar
+                    | Self::SetUserDefault
+                    | Self::DeleteUserDefault
             )),
             open_world: self == Self::OpenUrl,
         }
@@ -1009,6 +1030,9 @@ impl Tool {
             | Self::SetStatusBar
             | Self::ClearStatusBar
             | Self::ResetKeychain => super::app_actions::input_schema(self),
+            Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
+                super::user_defaults::input_schema(self)
+            }
             Self::DownloadAppData => object(
                 with_device(props(&[
                     ("bundle_id", string("Bundle identifier of the app.")),
@@ -1226,6 +1250,7 @@ pub fn instructions() -> &'static str {
      To see what an app sends over the network, start a capture with network_start (network_status says what a phone still needs), then read it with network_requests and network_request; captured traffic shows credentials as the app sent them. \
      To check an app in Dark Mode, at large text or with an accessibility option on, use get_device_settings and set_device_setting; set_location, clear_location and play_route simulate where the device is. \
      To test how an app handles a notification, a refused permission or another language, use send_push_notification, set_app_permission and launch_app with language or locale; set_status_bar with clean before taking screenshots for a store listing, then clear_status_bar. \
+     To check or set what an app has saved in its UserDefaults (a feature flag, a stored token, the first-launch path), use get_user_defaults, set_user_default and delete_user_default; an app that read a preference at launch keeps its old value until launch_app with terminate_running starts it again. \
      Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view starting a network capture and resetting the keychain ask the user first; if they decline, do not retry."
 }
 
@@ -1427,10 +1452,44 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn the_preference_tools_say_what_they_touch_and_need_no_approval() {
+        let read = Tool::GetUserDefaults.annotations();
+        assert!(read.read_only);
+        let set = Tool::SetUserDefault.annotations();
+        assert!(!set.read_only);
+        assert_eq!(set.idempotent, Some(true));
+        let delete = Tool::DeleteUserDefault.annotations();
+        assert_eq!(delete.destructive, Some(true));
+        for tool in [
+            Tool::GetUserDefaults,
+            Tool::SetUserDefault,
+            Tool::DeleteUserDefault,
+        ] {
+            assert!(!tool.needs_approval(), "{}", tool.name());
+        }
+        assert!(Tool::SetUserDefault.is_serialized());
+        assert!(Tool::DeleteUserDefault.is_serialized());
+        assert!(!Tool::GetUserDefaults.is_serialized());
+        assert_eq!(
+            Tool::SetUserDefault.input_schema()["required"],
+            json!(["bundle_id", "key", "value"])
+        );
+        for needle in ["relaunch", "app group"] {
+            assert!(
+                Tool::GetUserDefaults.description().contains(needle)
+                    || Tool::SetUserDefault.description().contains(needle),
+                "{needle}"
+            );
+        }
+    }
+
     #[test]
     fn the_instructions_tell_an_agent_the_app_actions_exist() {
         let text = instructions();
         for needle in [
+            "get_user_defaults",
             "send_push_notification",
             "set_app_permission",
             "set_status_bar with clean",

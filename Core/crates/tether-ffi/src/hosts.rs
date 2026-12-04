@@ -25,10 +25,12 @@ use tether_core::orientation::DeviceOrientation;
 use tether_core::settings::{
     DeviceSetting, DeviceSettingsState, DeviceSettingsSupport, GeoLocation,
 };
+use tether_core::user_defaults::DomainContents;
 
 use crate::app_actions::FfiStatusBarOverride;
 use crate::settings::*;
 use crate::types::*;
+use crate::user_defaults::FfiDefaultsDomainContents;
 
 // MARK: Devices
 
@@ -149,6 +151,28 @@ pub trait FfiSessionHost: Send + Sync {
         status_bar: Option<FfiStatusBarOverride>,
     ) -> Result<(), FfiDeviceError>;
     async fn reset_keychain(&self) -> Result<(), FfiDeviceError>;
+    /// What `bundle_id` has saved in its preferences, one record per domain (its own first, then
+    /// its app groups). `domain` limits it to one.
+    async fn user_defaults(
+        &self,
+        bundle_id: String,
+        domain: Option<String>,
+    ) -> Result<Vec<FfiDefaultsDomainContents>, FfiDeviceError>;
+    /// Saves `value_json` (one JSON value, dates and data tagged) under `key`.
+    async fn set_user_default(
+        &self,
+        bundle_id: String,
+        domain: Option<String>,
+        key: String,
+        value_json: String,
+    ) -> Result<(), FfiDeviceError>;
+    /// Deletes `key` and says whether it was there.
+    async fn remove_user_default(
+        &self,
+        bundle_id: String,
+        domain: Option<String>,
+        key: String,
+    ) -> Result<bool, FfiDeviceError>;
 }
 
 pub struct DeviceHostBackend(pub Arc<dyn FfiDeviceHost>);
@@ -400,6 +424,54 @@ impl DeviceSession for SessionAdapter {
         Ok(self.0.reset_keychain().await?)
     }
 
+    async fn user_defaults(
+        &self,
+        bundle_id: &str,
+        domain: Option<&str>,
+    ) -> DeviceResult<Vec<DomainContents>> {
+        self.0
+            .user_defaults(bundle_id.to_owned(), domain.map(str::to_owned))
+            .await?
+            .into_iter()
+            .map(|contents| {
+                DomainContents::try_from(contents).map_err(DeviceError::OperationFailed)
+            })
+            .collect()
+    }
+
+    async fn set_user_default(
+        &self,
+        bundle_id: &str,
+        domain: Option<&str>,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> DeviceResult<()> {
+        Ok(self
+            .0
+            .set_user_default(
+                bundle_id.to_owned(),
+                domain.map(str::to_owned),
+                key.to_owned(),
+                value.to_string(),
+            )
+            .await?)
+    }
+
+    async fn remove_user_default(
+        &self,
+        bundle_id: &str,
+        domain: Option<&str>,
+        key: &str,
+    ) -> DeviceResult<bool> {
+        Ok(self
+            .0
+            .remove_user_default(
+                bundle_id.to_owned(),
+                domain.map(str::to_owned),
+                key.to_owned(),
+            )
+            .await?)
+    }
 }
 
 // MARK: People

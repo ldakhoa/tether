@@ -11,6 +11,7 @@ pub mod lookin;
 pub mod network;
 pub mod session;
 pub mod settings;
+pub mod user_defaults;
 
 use std::fmt;
 use std::path::PathBuf;

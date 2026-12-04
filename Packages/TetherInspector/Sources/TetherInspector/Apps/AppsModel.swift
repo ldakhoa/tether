@@ -82,6 +82,26 @@ public final class AppsModel {
         canDownloadAppData && app.isDeveloperApp
     }
 
+    // MARK: User defaults
+
+    /// The session as one that can read and change an app's preferences, or nil when it cannot.
+    private var preferencesSession: (any AppActionsSession)? {
+        guard let session = session as? any AppActionsSession, session.appActions.contains(.userDefaults) else { return nil }
+        return session
+    }
+
+    /// Whether the User Defaults item applies to `app`. System apps are left out: their
+    /// preferences are not something to edit.
+    public func canEditUserDefaults(_ app: AppInfo) -> Bool {
+        preferencesSession != nil && !app.isSystemApp
+    }
+
+    /// The model for the User Defaults sheet of `app`; nil when the device cannot do it.
+    public func userDefaultsModel(for app: AppInfo) -> UserDefaultsModel? {
+        guard canEditUserDefaults(app), let session = preferencesSession else { return nil }
+        return UserDefaultsModel(app: app, session: session)
+    }
+
     /// Where the file chooser for Replace… starts: the folder of the last download for `app`.
     public func replaceStartDirectory(for app: AppInfo) -> URL? {
         lastDownloads[app.bundleID]?.deletingLastPathComponent()

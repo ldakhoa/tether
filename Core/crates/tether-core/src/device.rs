@@ -17,6 +17,7 @@ use crate::keyboard::keystrokes_for;
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
 use crate::settings::*;
+use crate::user_defaults::DomainContents;
 
 tokio::task_local! {
     /// The cancellation token of the tool call running on this task, if any. Gestures watch it
@@ -488,6 +489,46 @@ pub trait DeviceSession: Send + Sync {
         Err(DeviceError::Unsupported("resetting the keychain".into()))
     }
 
+    // MARK: User defaults
+
+    /// What an installed app has saved in its preferences: its own domain first, then each app
+    /// group the device can find for it. `None` reads them all; a name reads only that domain and
+    /// fails when the app has no such domain.
+    async fn user_defaults(
+        &self,
+        _bundle_id: &str,
+        _domain: Option<&str>,
+    ) -> DeviceResult<Vec<DomainContents>> {
+        Err(DeviceError::Unsupported(
+            "reading an app's preferences".into(),
+        ))
+    }
+
+    /// Saves `value` (JSON as described in [`crate::user_defaults`]) under `key`, replacing what
+    /// was there whatever its type. `None` is the app's own domain.
+    async fn set_user_default(
+        &self,
+        _bundle_id: &str,
+        _domain: Option<&str>,
+        _key: &str,
+        _value: &serde_json::Value,
+    ) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported(
+            "changing an app's preferences".into(),
+        ))
+    }
+
+    /// Deletes `key` and says whether it was there.
+    async fn remove_user_default(
+        &self,
+        _bundle_id: &str,
+        _domain: Option<&str>,
+        _key: &str,
+    ) -> DeviceResult<bool> {
+        Err(DeviceError::Unsupported(
+            "changing an app's preferences".into(),
+        ))
+    }
 }
 
 async fn hold_touch<S: DeviceSession + ?Sized>(

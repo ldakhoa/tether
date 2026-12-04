@@ -23,6 +23,7 @@ pub mod network;
 pub mod server;
 pub mod settings;
 pub mod types;
+pub mod user_defaults;
 
 use std::sync::OnceLock;
 

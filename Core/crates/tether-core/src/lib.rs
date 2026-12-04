@@ -11,6 +11,7 @@
 //! - [`settings`]: device settings and the simulated location.
 //! - [`app_actions`]: push notifications, permissions, the status bar, the keychain and launch
 //!   overrides, for the app-action tools.
+//! - [`user_defaults`]: an app's saved preferences, for the `*_user_default*` tools.
 
 pub mod activity;
 pub mod app_actions;
@@ -29,6 +30,7 @@ pub mod statefile;
 pub mod tools;
 pub mod ui;
 pub mod upright;
+pub mod user_defaults;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

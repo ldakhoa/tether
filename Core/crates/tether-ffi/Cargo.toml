@@ -13,6 +13,7 @@ name = "tether_ffi"
 
 [dependencies]
 async-trait.workspace = true
+serde_json.workspace = true
 tether-core = { workspace = true }
 tether-net = { workspace = true }
 thiserror.workspace = true

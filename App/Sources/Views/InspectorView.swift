@@ -529,7 +529,7 @@ struct DeviceSessionTab: View {
         case .settings:
             DeviceSettingsTab(session: session)
         case .apps:
-            AppsTab(session: session)
+            AppsTab(session: session, userDefaultsApp: DemoLaunchState.userDefaultsApp())
         case .reports:
             ReportsTab(session: session, summarizer: environment.reportSummarizer)
         case .network:

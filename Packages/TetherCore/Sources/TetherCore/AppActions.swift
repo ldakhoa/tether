@@ -22,8 +22,10 @@ public struct AppActionKinds: OptionSet, Hashable, Sendable {
     public static let statusBar = AppActionKinds(rawValue: 1 << 2)
     /// `resetKeychain()`.
     public static let keychainReset = AppActionKinds(rawValue: 1 << 3)
+    /// `userDefaults(of:in:)`, `setUserDefault(_:forKey:in:of:)` and `removeUserDefault(forKey:in:of:)`.
+    public static let userDefaults = AppActionKinds(rawValue: 1 << 4)
 
-    public static let all: AppActionKinds = [.pushNotifications, .permissions, .statusBar, .keychainReset]
+    public static let all: AppActionKinds = [.pushNotifications, .permissions, .statusBar, .keychainReset, .userDefaults]
 }
 
 // MARK: Push notifications
@@ -325,4 +327,37 @@ public protocol AppActionsSession: DeviceSession {
 
     /// Empties the device's keychain, so apps find none of the passwords and tokens they saved.
     func resetKeychain() async throws
+
+    /// What an installed app has saved in its preferences: its own domain first, then each app
+    /// group it belongs to that the device can find. A nil `domain` reads them all; a name reads
+    /// only that one and throws `UserDefaultsProblem.unknownDomain` when the app has no such
+    /// domain. The preferences are read from the files on the device, so what a running app has
+    /// changed but not yet written there is not included.
+    func userDefaults(of bundleID: String, in domain: String?) async throws -> [DefaultsDomainContents]
+
+    /// Saves `value` under `key`, replacing what was there whatever its type. A nil `domain` is
+    /// the app's own. A running app may keep using the value it has loaded: some apps read the
+    /// change within a second or two, others only after they are launched again.
+    func setUserDefault(_ value: DefaultsValue, forKey key: String, in domain: String?, of bundleID: String) async throws
+
+    /// Deletes `key` and returns whether it existed.
+    @discardableResult
+    func removeUserDefault(forKey key: String, in domain: String?, of bundleID: String) async throws -> Bool
+}
+
+extension AppActionsSession {
+    // A session adopts these only when its device can read an app's preferences; the rest of
+    // `AppActionsSession` does not wait for it.
+    public func userDefaults(of bundleID: String, in domain: String?) async throws -> [DefaultsDomainContents] {
+        throw DeviceError.unsupported("reading an app's preferences")
+    }
+
+    public func setUserDefault(_ value: DefaultsValue, forKey key: String, in domain: String?, of bundleID: String) async throws {
+        throw DeviceError.unsupported("changing an app's preferences")
+    }
+
+    @discardableResult
+    public func removeUserDefault(forKey key: String, in domain: String?, of bundleID: String) async throws -> Bool {
+        throw DeviceError.unsupported("changing an app's preferences")
+    }
 }

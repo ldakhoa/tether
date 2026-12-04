@@ -15,10 +15,14 @@ public final class FakeAppActionsSession: AppActionsSession {
         case resetKeychain
         case launchApp(bundleID: String, options: AppLaunchOptions)
         case openURL(URL)
+        case readUserDefaults(bundleID: String, domain: String?)
+        case setUserDefault(DefaultsValue, key: String, domain: String?, bundleID: String)
+        case removeUserDefault(key: String, domain: String?, bundleID: String)
     }
 
     public enum Operation: Hashable, Sendable {
         case sendPush, changePermission, readStatusBar, setStatusBar, resetKeychain, launchApp, openURL
+        case readUserDefaults, setUserDefault, removeUserDefault
         case installedApps
     }
 
@@ -27,6 +31,7 @@ public final class FakeAppActionsSession: AppActionsSession {
         var failures: [Operation: String] = [:]
         var delays: [Operation: Duration] = [:]
         var statusBar: StatusBarOverride?
+        var defaults: [String: [DefaultsDomainContents]] = [:]
     }
 
     public let base: FakeSession
@@ -67,6 +72,19 @@ public final class FakeAppActionsSession: AppActionsSession {
     public var statusBar: StatusBarOverride? {
         get { state.withLock { $0.statusBar } }
         set { state.withLock { $0.statusBar = newValue } }
+    }
+
+    /// What `userDefaults(of:in:)` reports for `bundleID`: its own domain first, then its app groups.
+    public func setUserDefaults(_ contents: [DefaultsDomainContents], for bundleID: String) {
+        state.withLock { $0.defaults[bundleID] = contents }
+    }
+
+    /// The saved values of one domain of `bundleID` now, by key.
+    public func savedDefaults(of bundleID: String, in domain: String) -> [String: DefaultsValue] {
+        state.withLock { state in
+            let entries = state.defaults[bundleID]?.first { $0.domain.name == domain }?.entries ?? []
+            return Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.value) })
+        }
     }
 
     private func check(_ operation: Operation, record call: Call? = nil) async throws {
@@ -144,5 +162,60 @@ public final class FakeAppActionsSession: AppActionsSession {
     public func resetKeychain() async throws {
         try require(.keychainReset, "resetting the keychain")
         try await check(.resetKeychain, record: .resetKeychain)
+    }
+
+    // MARK: User defaults
+
+    public func userDefaults(of bundleID: String, in domain: String?) async throws -> [DefaultsDomainContents] {
+        try require(.userDefaults, "reading an app's preferences")
+        try await check(.readUserDefaults, record: .readUserDefaults(bundleID: bundleID, domain: domain))
+        let all = state.withLock { $0.defaults[bundleID] ?? [] }
+        guard let domain else { return all }
+        guard let found = all.first(where: { $0.domain.name == domain }) else {
+            throw UserDefaultsProblem.unknownDomain(name: domain, known: all.map(\.domain.name))
+        }
+        return [found]
+    }
+
+    public func setUserDefault(_ value: DefaultsValue, forKey key: String, in domain: String?, of bundleID: String) async throws {
+        try require(.userDefaults, "changing an app's preferences")
+        try await check(.setUserDefault, record: .setUserDefault(value, key: key, domain: domain, bundleID: bundleID))
+        guard !key.isEmpty else { throw UserDefaultsProblem.emptyKey }
+        try changeDefaults(of: bundleID, in: domain) { entries in
+            entries.removeAll { $0.key == key }
+            entries.append(DefaultsEntry(key: key, value: value))
+        }
+    }
+
+    @discardableResult
+    public func removeUserDefault(forKey key: String, in domain: String?, of bundleID: String) async throws -> Bool {
+        try require(.userDefaults, "changing an app's preferences")
+        try await check(.removeUserDefault, record: .removeUserDefault(key: key, domain: domain, bundleID: bundleID))
+        var existed = false
+        try changeDefaults(of: bundleID, in: domain) { entries in
+            existed = entries.contains { $0.key == key }
+            entries.removeAll { $0.key == key }
+        }
+        return existed
+    }
+
+    private func changeDefaults(of bundleID: String, in domain: String?, _ change: (inout [DefaultsEntry]) -> Void) throws {
+        try state.withLock { state in
+            var all = state.defaults[bundleID] ?? []
+            guard !all.isEmpty else { throw DeviceError.operationFailed("\(bundleID) has no preferences.") }
+            let index: Int
+            if let domain {
+                guard let found = all.firstIndex(where: { $0.domain.name == domain }) else {
+                    throw UserDefaultsProblem.unknownDomain(name: domain, known: all.map(\.domain.name))
+                }
+                index = found
+            } else {
+                index = 0
+            }
+            var entries = all[index].entries
+            change(&entries)
+            all[index] = DefaultsDomainContents(domain: all[index].domain, entries: entries)
+            state.defaults[bundleID] = all
+        }
     }
 }

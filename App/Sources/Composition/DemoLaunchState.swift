@@ -12,6 +12,7 @@ import TetherCore
 /// - `-DemoOpenSettings YES` opens Settings.
 /// - `-DemoInspectorTab <settings|info|apps|reports|network|build|actions|agent>` picks the inspector tab windows
 ///   start with.
+/// - `-DemoUserDefaults <bundle id>` opens that app's User Defaults sheet in the Apps tab.
 /// - `-DemoAppearance light|dark` overrides the system appearance (`-AppleInterfaceStyle Light`
 ///   cannot turn a dark system light).
 ///
@@ -23,6 +24,7 @@ enum DemoLaunchState {
     static let openSettingsKey = "DemoOpenSettings"
     static let inspectorTabKey = "DemoInspectorTab"
     static let appearanceKey = "DemoAppearance"
+    static let userDefaultsKey = "DemoUserDefaults"
 
     private static var hasApplied = false
 
@@ -36,6 +38,12 @@ enum DemoLaunchState {
     static func initialInspectorTab(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> InspectorTab? {
         guard !options.isTestHost else { return nil }
         return defaults.string(forKey: inspectorTabKey).flatMap(InspectorTab.init(rawValue:))
+    }
+
+    /// The app `-DemoUserDefaults` names, if any.
+    static func userDefaultsApp(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> String? {
+        guard !options.isTestHost else { return nil }
+        return defaults.string(forKey: userDefaultsKey).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// The appearance `-DemoAppearance` names, if any.

@@ -234,4 +234,95 @@ struct SimulatorAppActionsLiveTests {
             #expect(again.timeZone == plain.timeZone)
         }
     }
+
+    // MARK: User defaults
+
+    /// What the running fixture's own timer last wrote about its preferences (see `AppActionsFixtureApp`).
+    private func liveProbe(_ session: SimulatorSession) async throws -> (standard: String?, group: String?) {
+        let container = try await Subprocess.run(
+            URL(filePath: "/usr/bin/xcrun"),
+            arguments: ["simctl", "get_app_container", session.device.id.rawValue, AppActionsFixtureApp.bundleID, "data"])
+        let file = URL(filePath: container.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines))
+            .appending(path: "Documents").appending(path: AppActionsFixtureApp.liveDefaultsFileName)
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        return (json?["standardProbe"] as? String, json?["groupProbe"] as? String)
+    }
+
+    /// Waits until the running fixture reports `expected`, returning how long that took.
+    private func waitForProbe(_ session: SimulatorSession, standard expected: String, timeout: Duration = .seconds(15)) async throws -> Duration? {
+        let start = ContinuousClock.now
+        while ContinuousClock.now - start < timeout {
+            if (try? await liveProbe(session))?.standard == expected { return ContinuousClock.now - start }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        return nil
+    }
+
+    @Test func anAppsOwnPreferencesAndItsAppGroupAreReadWrittenAndDeletedWithTheirTypes() async throws {
+        try await withFixture { session, _ in
+            let bundleID = AppActionsFixtureApp.bundleID
+            let probe = AppActionsFixtureApp.probeKey
+            _ = try await launch(session, "defaults", arguments: ["--defaults-set", "std-one", "--group-defaults-set", "grp-one"])
+
+            // Both domains are found, the app's own first.
+            let all = try await session.userDefaults(of: bundleID, in: nil)
+            #expect(all.map(\.domain) == [DefaultsDomain(name: bundleID, kind: .app), DefaultsDomain(name: AppActionsFixtureApp.appGroup, kind: .appGroup)])
+            #expect(all[0].entries.first { $0.key == probe }?.value == .string("std-one"))
+            #expect(all[1].entries.first { $0.key == probe }?.value == .string("grp-one"))
+
+            // Every type goes in and comes back as itself.
+            let when = Date(timeIntervalSince1970: 1_714_979_289)
+            let values: [String: DefaultsValue] = [
+                "t.string": .string("héllo \"quoted\" -dash"), "t.int": .integer(-42), "t.real": .real(2), "t.bool": .bool(true),
+                "t.date": .date(when), "t.data": .data(Data([0, 1, 254, 255])),
+                "t.array": .array([.string("a"), .integer(2), .dictionary(["k": .bool(false)])]),
+                "t.dict": .dictionary(["n": .real(1.5), "inner": .array([.integer(1)])]),
+            ]
+            for (key, value) in values { try await session.setUserDefault(value, forKey: key, in: nil, of: bundleID) }
+            let own = try #require(try await session.userDefaults(of: bundleID, in: bundleID).first)
+            for (key, value) in values { #expect(own.entries.first { $0.key == key }?.value == value, "\(key)") }
+            #expect(own.entries.first { $0.key == probe }?.value == .string("std-one"), "other keys stay")
+
+            // A write replaces the whole value, also when the type changes and for a nested dictionary.
+            try await session.setUserDefault(.dictionary(["only": .string("this")]), forKey: "t.dict", in: nil, of: bundleID)
+            try await session.setUserDefault(.integer(7), forKey: "t.string", in: nil, of: bundleID)
+            let replaced = try #require(try await session.userDefaults(of: bundleID, in: nil).first)
+            #expect(replaced.entries.first { $0.key == "t.dict" }?.value == .dictionary(["only": .string("this")]))
+            #expect(replaced.entries.first { $0.key == "t.string" }?.value == .integer(7))
+
+            // The group has its own copy of a key.
+            try await session.setUserDefault(.string("grp-two"), forKey: probe, in: AppActionsFixtureApp.appGroup, of: bundleID)
+            let groupOnly = try await session.userDefaults(of: bundleID, in: AppActionsFixtureApp.appGroup)
+            #expect(groupOnly.count == 1)
+            #expect(groupOnly[0].entries.first { $0.key == probe }?.value == .string("grp-two"))
+            #expect(try await session.userDefaults(of: bundleID, in: bundleID).first?.entries.first { $0.key == probe }?.value == .string("std-one"))
+
+            // Deleting says whether the key was there.
+            #expect(try await session.removeUserDefault(forKey: "t.int", in: nil, of: bundleID) == true)
+            #expect(try await session.removeUserDefault(forKey: "t.int", in: nil, of: bundleID) == false)
+            #expect(try await session.userDefaults(of: bundleID, in: nil).first?.entries.contains { $0.key == "t.int" } == false)
+
+            // A domain the app does not have, an empty key and an app that is not installed are sentences.
+            await #expect(throws: UserDefaultsProblem.self) { try await session.userDefaults(of: bundleID, in: "com.apple.springboard") }
+            await #expect(throws: UserDefaultsProblem.self) { try await session.setUserDefault(.bool(true), forKey: "", in: nil, of: bundleID) }
+            await #expect(throws: DeviceError.self) { try await session.userDefaults(of: "dev.tether.not-installed", in: nil) }
+        }
+    }
+
+    /// The question behind the relaunch hint: does a running app see an outside write, and does a
+    /// new launch see it. Observed on iOS 26.3: the running fixture reads the new value about a
+    /// second later in its standard defaults, and a fresh launch reads it at start.
+    @Test func aRunningAppSeesAnOutsideWriteAndALaunchedOneReadsIt() async throws {
+        try await withFixture { session, _ in
+            let bundleID = AppActionsFixtureApp.bundleID
+            _ = try await launch(session, "running", arguments: ["--defaults-set", "before"])
+            try await session.setUserDefault(.string("after"), forKey: AppActionsFixtureApp.probeKey, in: nil, of: bundleID)
+            let waited = try await waitForProbe(session, standard: "after")
+            #expect(waited != nil, "the running app never saw the change")
+
+            try await session.setUserDefault(.string("after-relaunch"), forKey: AppActionsFixtureApp.probeKey, in: nil, of: bundleID)
+            let relaunched = try await launch(session, "relaunched")
+            #expect(relaunched.standardProbe == "after-relaunch")
+        }
+    }
 }

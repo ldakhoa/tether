@@ -17,6 +17,7 @@ use crate::device::DeviceSession;
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
 use crate::settings::*;
+use crate::user_defaults::DomainContents;
 
 pub struct UprightSession {
     inner: Arc<dyn DeviceSession>,
@@ -278,4 +279,32 @@ impl DeviceSession for UprightSession {
         self.inner.reset_keychain().await
     }
 
+    async fn user_defaults(
+        &self,
+        bundle_id: &str,
+        domain: Option<&str>,
+    ) -> DeviceResult<Vec<DomainContents>> {
+        self.inner.user_defaults(bundle_id, domain).await
+    }
+
+    async fn set_user_default(
+        &self,
+        bundle_id: &str,
+        domain: Option<&str>,
+        key: &str,
+        value: &serde_json::Value,
+    ) -> DeviceResult<()> {
+        self.inner
+            .set_user_default(bundle_id, domain, key, value)
+            .await
+    }
+
+    async fn remove_user_default(
+        &self,
+        bundle_id: &str,
+        domain: Option<&str>,
+        key: &str,
+    ) -> DeviceResult<bool> {
+        self.inner.remove_user_default(bundle_id, domain, key).await
+    }
 }

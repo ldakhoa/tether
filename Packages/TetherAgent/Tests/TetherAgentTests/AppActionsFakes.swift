@@ -10,6 +10,9 @@ enum AppActionCall: Hashable, Sendable {
     case statusBar(StatusBarOverride?)
     case keychainReset
     case launch(bundleID: String, options: AppLaunchOptions)
+    case readDefaults(bundleID: String, domain: String?)
+    case setDefault(DefaultsValue, key: String, domain: String?, bundleID: String)
+    case removeDefault(key: String, domain: String?, bundleID: String)
 }
 
 /// A booted simulator that supports the app actions, records every call, and fails with a chosen
@@ -20,6 +23,8 @@ final class AppActionsFakeSession: AppActionsSession {
         var calls: [AppActionCall] = []
         var failure: (any Error)?
         var statusBar: StatusBarOverride?
+        /// What each app has saved: its own domain first, then its app groups.
+        var preferences: [String: [DefaultsDomainContents]] = [:]
     }
 
     let device: DeviceDescriptor
@@ -65,6 +70,69 @@ final class AppActionsFakeSession: AppActionsSession {
     func launchApp(bundleID: String, options: AppLaunchOptions) async throws -> Int32? {
         try record(.launch(bundleID: bundleID, options: options))
         return 4242
+    }
+
+    // MARK: Preferences
+
+    /// Gives `bundleID` these domains (its own first).
+    func setPreferences(_ domains: [DefaultsDomainContents], for bundleID: String) {
+        state.withLock { $0.preferences[bundleID] = domains }
+    }
+
+    /// What `key` holds in `domain` of `bundleID` now; the app's own domain for nil.
+    func savedPreference(_ key: String, in domain: String? = nil, of bundleID: String) -> DefaultsValue? {
+        state.withLock { state in
+            let domains = state.preferences[bundleID] ?? []
+            let found = domain == nil ? domains.first : domains.first { $0.domain.name == domain }
+            return found?.entries.first { $0.key == key }?.value
+        }
+    }
+
+    func userDefaults(of bundleID: String, in domain: String?) async throws -> [DefaultsDomainContents] {
+        try record(.readDefaults(bundleID: bundleID, domain: domain))
+        return try state.withLock { state in
+            guard let domains = state.preferences[bundleID] else {
+                throw DeviceError.operationFailed("\(bundleID) is not installed on \(device.name).")
+            }
+            guard let domain else { return domains }
+            guard let found = domains.first(where: { $0.domain.name == domain }) else {
+                throw UserDefaultsProblem.unknownDomain(name: domain, known: domains.map(\.domain.name))
+            }
+            return [found]
+        }
+    }
+
+    func setUserDefault(_ value: DefaultsValue, forKey key: String, in domain: String?, of bundleID: String) async throws {
+        try record(.setDefault(value, key: key, domain: domain, bundleID: bundleID))
+        try change(bundleID, domain) { entries in
+            entries.removeAll { $0.key == key }
+            entries.append(DefaultsEntry(key: key, value: value))
+        }
+    }
+
+    func removeUserDefault(forKey key: String, in domain: String?, of bundleID: String) async throws -> Bool {
+        try record(.removeDefault(key: key, domain: domain, bundleID: bundleID))
+        var existed = false
+        try change(bundleID, domain) { entries in
+            existed = entries.contains { $0.key == key }
+            entries.removeAll { $0.key == key }
+        }
+        return existed
+    }
+
+    private func change(_ bundleID: String, _ domain: String?, _ edit: (inout [DefaultsEntry]) -> Void) throws {
+        try state.withLock { state in
+            guard var domains = state.preferences[bundleID] else {
+                throw DeviceError.operationFailed("\(bundleID) is not installed on \(device.name).")
+            }
+            guard let index = domain == nil ? domains.indices.first : domains.firstIndex(where: { $0.domain.name == domain }) else {
+                throw UserDefaultsProblem.unknownDomain(name: domain ?? "", known: domains.map(\.domain.name))
+            }
+            var entries = domains[index].entries
+            edit(&entries)
+            domains[index] = DefaultsDomainContents(domain: domains[index].domain, entries: entries)
+            state.preferences[bundleID] = domains
+        }
     }
 }
 

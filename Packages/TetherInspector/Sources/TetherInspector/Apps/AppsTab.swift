@@ -9,18 +9,22 @@ import UniformTypeIdentifiers
 /// with the second form, put `.id(session.device.id)` on the view so a new device gets a new model.
 public struct AppsTab: View {
     @State private var model: AppsModel
+    private let userDefaultsApp: String?
 
-    public init(model: AppsModel) {
+    /// `userDefaultsApp` is a bundle identifier whose User Defaults sheet opens as soon as the
+    /// list has loaded. It is for launch arguments that start the app in a given state.
+    public init(model: AppsModel, userDefaultsApp: String? = nil) {
         _model = State(initialValue: model)
+        self.userDefaultsApp = userDefaultsApp
     }
 
-    public init(session: any DeviceSession) {
-        self.init(model: AppsModel(session: session))
+    public init(session: any DeviceSession, userDefaultsApp: String? = nil) {
+        self.init(model: AppsModel(session: session), userDefaultsApp: userDefaultsApp)
     }
 
     public var body: some View {
         if model.isSupported {
-            AppsContent(model: model)
+            AppsContent(model: model, userDefaultsApp: userDefaultsApp)
         } else {
             UnsupportedView(
                 title: "Apps Unavailable",
@@ -33,6 +37,7 @@ public struct AppsTab: View {
 
 private struct AppsContent: View {
     @Bindable var model: AppsModel
+    let userDefaultsApp: String?
     @State private var appToRemove: AppInfo?
     @State private var appForDataDownload: AppInfo?
     @State private var downloadedData: URL?
@@ -40,6 +45,7 @@ private struct AppsContent: View {
     @State private var replacement: DataReplacement?
     @State private var isChoosingInstallFile = false
     @State private var isDropTargeted = false
+    @State private var defaultsModel: UserDefaultsModel?
 
     /// A package chosen for an app, waiting for the person to confirm.
     private struct DataReplacement: Identifiable {
@@ -65,7 +71,15 @@ private struct AppsContent: View {
             Divider()
             bottomBar
         }
-        .task { await model.refresh() }
+        .task {
+            await model.refresh()
+            if let id = userDefaultsApp, defaultsModel == nil,
+                let app = model.apps.first(where: { $0.bundleID == id })
+            {
+                defaultsModel = model.userDefaultsModel(for: app)
+            }
+        }
+        .sheet(item: $defaultsModel) { UserDefaultsSheet(model: $0) }
         .fileImporter(isPresented: $isChoosingInstallFile, allowedContentTypes: Self.installTypes) { result in
             if case .success(let url) = result {
                 Task { await model.install(from: url) }
@@ -270,6 +284,9 @@ private struct AppsContent: View {
         Button("Terminate") { Task { await model.terminate(app) } }
         Divider()
         Button("Copy Bundle Identifier") { Pasteboard.copy(app.bundleID) }
+        if model.canEditUserDefaults(app) {
+            Button("User Defaults…") { defaultsModel = model.userDefaultsModel(for: app) }
+        }
         if model.hasAppDataContainer(app) {
             Menu("App Data Container") {
                 Button("Download…") { appForDataDownload = app }
