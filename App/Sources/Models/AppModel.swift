@@ -79,6 +79,10 @@ final class AppModel {
     let agentClients: AgentClientsModel
     /// Settings ▸ Agents ▸ Command-Line Tool and Agent Skill.
     let commandLine: CommandLineToolModel
+    /// Mac notifications for requests the person cannot see.
+    let handoffNotifier: HandoffNotifier
+    /// Settings ▸ Agents ▸ Alert Me When a Device Needs Me: watches devices agents work on.
+    let promptMonitor: DevicePromptMonitor
     /// The Settings pane another window asked to show.
     let settingsRequest = SettingsPaneRequest()
     /// Present only when the app runs on the fake agent server.
@@ -122,6 +126,13 @@ final class AppModel {
         demoAgent = (environment.agentServer as? FakeAgentServer).map {
             DemoAgent(server: $0, registry: environment.registry, approvals: environment.approvals, recorder: environment.recording)
         }
+        handoffNotifier = HandoffNotifier(center: environment.handoffNotifications)
+        promptMonitor = DevicePromptMonitor(
+            center: environment.handoffs,
+            store: store,
+            source: DevicePromptMonitor.liveSource(registry: environment.registry)
+        )
+        connectHandoffs()
     }
 
     isolated deinit {
@@ -129,6 +140,7 @@ final class AppModel {
     }
 
     var approvals: ApprovalCenter { environment.approvals }
+    var handoffs: HandoffCenter { environment.handoffs }
 
     func start() {
         guard tasks.isEmpty else { return }
@@ -144,12 +156,14 @@ final class AppModel {
                 guard let self else { return }
                 self.devices.apply(list)
                 self.syncMirrors(with: list)
+                self.promptMonitor.devicesChanged(booted: Set(list.filter(\.isBooted).map(\.id)))
                 if list.isEmpty { await self.devices.refreshAvailability() }
             }
         })
         tasks.append(Task { [weak self] in
             for await event in activityUpdates {
                 self?.activity.apply(event)
+                self?.promptMonitor.agentActivity(event)
             }
         })
         if let recorder = environment.recording {
@@ -237,6 +251,40 @@ final class AppModel {
         for (id, mirror) in mirrors {
             mirror.recordingDidChange(recordings[id])
         }
+    }
+
+    // MARK: Handoffs
+
+    private func connectHandoffs() {
+        let notifier = handoffNotifier
+        let handoffs = handoffs
+        notifier.isAppActive = { NSApp?.isActive ?? false }
+        notifier.isShown = { [weak self] id in self?.isShowing(id) ?? false }
+        notifier.deviceName = { [weak self] id in self?.devices.device(id)?.name }
+        notifier.answer = { [weak handoffs] id, outcome in handoffs?.answer(id, with: outcome) }
+        notifier.show = { [weak self] id in self?.showHandoff(on: id) }
+        handoffs.onAdd = { [weak notifier] item in notifier?.requestAdded(item) }
+        handoffs.onRemove = { [weak notifier] item, _ in notifier?.requestRemoved(item) }
+        // The setting asks for notification permission when the person turns it on.
+        promptMonitor.onEnable = { [weak notifier] in
+            Task { await notifier?.ensurePermission() }
+        }
+    }
+
+    /// Whether a window shows the device's mirror; for a request without a device, whether the
+    /// main window is open.
+    func isShowing(_ deviceID: DeviceID?) -> Bool {
+        if let deviceID { return mirrors[deviceID]?.isShown ?? false }
+        return NSApp?.windows.contains {
+            $0.isVisible && $0.identifier?.rawValue.hasPrefix(WindowID.main) == true
+        } ?? false
+    }
+
+    /// A notification's click: the main window, with the request's device selected.
+    func showHandoff(on deviceID: DeviceID?) {
+        if let deviceID, devices.device(deviceID) != nil { devices.selection = deviceID }
+        LaunchHook.openMainWindow()
+        NSApp?.activate()
     }
 
     // MARK: Windows

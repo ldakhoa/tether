@@ -16,6 +16,7 @@ import TetherWebInspector
 @MainActor
 func makeLiveEnvironment() -> AppEnvironment {
     let approvals = ApprovalCenter()
+    let handoffs = HandoffCenter()
     let registry = DeviceRegistry(backends: liveBackends())
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     // One recorder for the mirror's record button and the agent's start_recording, so either
@@ -50,9 +51,9 @@ func makeLiveEnvironment() -> AppEnvironment {
     let server = TetherAgentServer(
         registry: registry,
         approvals: approvals,
-        // The app has no UI for an agent's "please take over" request yet; the server then
-        // tells the agent nobody can answer.
-        handoff: nil,
+        // request_user: a banner over the device, a mark in the sidebar and the menu bar, and a
+        // notification when the person is not looking.
+        handoff: handoffs,
         recording: recording,
         serverVersion: version ?? "0",
         options: TetherAgentServer.Options(
@@ -71,6 +72,8 @@ func makeLiveEnvironment() -> AppEnvironment {
         agentServer: server,
         serverAddress: server.socketURL,
         approvals: approvals,
+        handoffs: handoffs,
+        handoffNotifications: SystemHandoffNotificationCenter(),
         recording: recording,
         buildService: XcodeBuildService(),
         buildSettings: UserDefaultsBuildSettingsStore(),

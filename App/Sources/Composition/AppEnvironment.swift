@@ -14,6 +14,12 @@ final class AppEnvironment {
     /// Where agents reach the server: its Unix socket. Shown in the UI.
     let serverAddress: URL?
     let approvals: ApprovalCenter
+    /// What agents ask the person to do on a device (`request_user`), and what the prompt
+    /// watcher sees that needs them.
+    let handoffs: HandoffCenter
+    /// The Mac's notification centre for those requests. Silent in the demo and under tests,
+    /// which never ask for permission or post.
+    let handoffNotifications: any HandoffNotificationCenter
     /// Screen recording, shared with the agent server.
     let recording: (any RecordingService)?
     /// Build & Run, for the inspector's Build tab. Nil hides nothing: the tab says it is unavailable.
@@ -54,6 +60,8 @@ final class AppEnvironment {
         agentServer: any AgentServer,
         serverAddress: URL? = nil,
         approvals: ApprovalCenter,
+        handoffs: HandoffCenter? = nil,
+        handoffNotifications: (any HandoffNotificationCenter)? = nil,
         recording: (any RecordingService)? = nil,
         buildService: (any BuildService)? = nil,
         buildSettings: (any BuildSettingsStore)? = nil,
@@ -72,6 +80,8 @@ final class AppEnvironment {
         self.agentServer = agentServer
         self.serverAddress = serverAddress
         self.approvals = approvals
+        self.handoffs = handoffs ?? HandoffCenter()
+        self.handoffNotifications = handoffNotifications ?? SilentHandoffNotificationCenter()
         self.recording = recording
         self.buildService = buildService
         self.buildSettings = buildSettings ?? InMemoryBuildSettingsStore()

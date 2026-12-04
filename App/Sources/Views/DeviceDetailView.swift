@@ -12,6 +12,11 @@ struct DeviceDetailView: View {
                 .id(device.id)
         } else {
             ConnectDeviceView()
+                .overlay(alignment: .top) {
+                    HandoffBannerSlot(deviceID: nil, includesUnassigned: true)
+                        .padding(.top, 12)
+                        .padding(.horizontal, 16)
+                }
         }
     }
 }
@@ -42,6 +47,11 @@ struct DeviceContentView: View {
             // Same space under the device as the mirror's bar, so it does not jump on start.
             .padding(.bottom, CompactWindowSizing.actionBarHeight)
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .top) {
+                HandoffBannerSlot(deviceID: device.id, includesUnassigned: !window.isDeviceWindow)
+                    .padding(.top, 12)
+                    .padding(.horizontal, 16)
+            }
         }
     }
 }

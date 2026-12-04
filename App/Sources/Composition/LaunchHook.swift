@@ -20,6 +20,15 @@ enum LaunchHook {
         self.openSettings = openSettings
     }
 
+    /// Opens the main window, or brings it forward, from outside a view (a notification's click).
+    /// False before the commands were built.
+    @discardableResult
+    static func openMainWindow() -> Bool {
+        guard let openWindow else { return false }
+        openWindow(id: WindowID.main)
+        return true
+    }
+
     static func run(model: AppModel) async {
         guard !started else { return }
         started = true

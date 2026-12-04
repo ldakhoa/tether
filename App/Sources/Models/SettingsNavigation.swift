@@ -58,6 +58,10 @@ extension SettingsItem {
         "Let Agents Inspect an App’s Views (Lookin)",
         "Agents can read the view hierarchy of apps that include LookinServer. Takes effect the next time Tether starts."
     )
+    static let alertWhenDeviceNeedsMe = SettingsItem(
+        "Alert Me When a Device Needs Me",
+        "While an agent works on a device, Tether lets you know when it shows a Face ID, passcode, Apple Account or purchase prompt."
+    )
     static let serverStatus = SettingsItem("Status", "Whether the server is running, its socket and the helper agents launch.")
     static let connectAgent = SettingsItem(
         "Connect an Agent",
@@ -121,7 +125,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .appearance: [.appearance, .theme]
         case .simulators: [.slimSimulators, .stopSimulatorsOnQuit]
         case .capture: [.screenshotFolder, .copyScreenshots, .screenshotFrame, .recordingFormat, .recordingFolder, .recordingFrame]
-        case .agents: [.mcpServer, .lookinTools, .serverStatus, .connectAgent, .commandLineTool, .agentSkill]
+        case .agents: [.mcpServer, .lookinTools, .serverStatus, .alertWhenDeviceNeedsMe, .connectAgent, .commandLineTool, .agentSkill]
         case .remote: [.remoteControl, .pairDevice, .pairedDevices]
         }
     }

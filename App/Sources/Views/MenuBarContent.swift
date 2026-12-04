@@ -9,6 +9,7 @@ struct MenuBarContent: View {
     var body: some View {
         let server = model.server
         let remote = model.remote
+        HandoffMenuSection()
         Toggle("MCP Server", isOn: Binding(get: { server.isEnabled }, set: { server.setEnabled($0) }))
         Text(server.statusText)
         Toggle("Remote Control", isOn: Binding(get: { remote.isEnabled }, set: { remote.setEnabled($0) }))
@@ -65,7 +66,8 @@ struct MenuBarLabel: View {
         case .failed: "cable.connector.slash"
         case .stopped: "cable.connector"
         }
-        Image(systemName: symbol)
-            .accessibilityLabel("Tether")
+        let needsYou = model.handoffs.count > 0
+        Image(systemName: needsYou ? "hand.raised.fill" : symbol)
+            .accessibilityLabel(needsYou ? "Tether, a device needs you" : "Tether")
     }
 }

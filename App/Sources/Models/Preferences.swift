@@ -33,6 +33,10 @@ enum Preferences {
     /// Data, JSON `[client raw value: AgentClientsModel.Connection]`: the helper path each agent
     /// was connected with from Settings ▸ Agents. Kept only in the live app.
     static let connectedAgentClients = "ConnectedAgentClients"
+    /// Bool, default true: while an agent works on a device, watch it for prompts only the person
+    /// can answer and tell them (Settings ▸ Agents). Not registered: `DevicePromptMonitor` reads it
+    /// only in the live app, so a missing value means on.
+    static let alertWhenDeviceNeedsPerson = "AlertWhenDeviceNeedsPerson"
 
     static var defaultScreenshotFolder: URL { .desktopDirectory }
     static var defaultRecordingFolder: URL { URL.moviesDirectory.appending(path: "Tether", directoryHint: .isDirectory) }

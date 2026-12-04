@@ -326,6 +326,7 @@ struct AgentSettingsPane: View {
                         PathText(path: executableURL.path(percentEncoded: false))
                     }
                 }
+                NeedsYouSettingsSection(monitor: model.promptMonitor, notifier: model.handoffNotifier)
                 Section {
                     ForEach(AgentClientsModel.connectableClients) { client in
                         AgentClientRow(client: client, model: model.agentClients)
@@ -361,6 +362,41 @@ struct AgentSettingsPane: View {
         guard server.isHealthy else { return .red }
         if case .running = server.status { return .green }
         return .secondary
+    }
+}
+
+/// Settings ▸ Agents ▸ Needs You: the prompt watcher's switch, and what to do when the person
+/// refused notifications.
+struct NeedsYouSettingsSection: View {
+    let monitor: DevicePromptMonitor
+    let notifier: HandoffNotifier
+
+    var body: some View {
+        Section {
+            Toggle(isOn: Binding(get: { monitor.isEnabled }, set: { monitor.setEnabled($0) })) {
+                ItemLabel(.alertWhenDeviceNeedsMe)
+            }
+            .tint(ThemeStyle(.accent))
+            if notifier.permission == .denied {
+                LabeledContent {
+                    Button("Open Notification Settings…") { notifier.openSystemSettings() }
+                        .fixedSize()
+                } label: {
+                    Label {
+                        Text("Notifications Are Off")
+                        Text("Tether still shows a banner over the device and marks it in the sidebar.")
+                    } icon: {
+                        Image(systemName: "bell.slash")
+                            .foregroundStyle(.theme.secondaryText)
+                    }
+                }
+            }
+        } header: {
+            Text("Needs You")
+        }
+        .id(SettingsItem.alertWhenDeviceNeedsMe)
+        // Read again each time the pane shows: the person may have changed it in System Settings.
+        .task { await notifier.refreshPermission() }
     }
 }
 

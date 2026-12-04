@@ -19,15 +19,24 @@ struct MirrorView: View {
             }
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             .overlay(alignment: .top) {
-                if let notice = mirror.notice {
-                    NoticeBanner(notice: notice) { mirror.notice = nil }
-                        .padding(.top, 12)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                } else if window.capturesKeyboard {
-                    KeyboardCaptureBanner()
-                        .padding(.top, 12)
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                VStack(spacing: 8) {
+                    // What an agent asks the person to do here; the main window also shows the
+                    // requests that name no device.
+                    HandoffBannerSlot(
+                        deviceID: mirror.device.id,
+                        includesUnassigned: !window.isDeviceWindow,
+                        takesKeys: !window.capturesKeyboard
+                    )
+                    if let notice = mirror.notice {
+                        NoticeBanner(notice: notice) { mirror.notice = nil }
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    } else if window.capturesKeyboard {
+                        KeyboardCaptureBanner()
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
                 }
+                .padding(.top, 12)
+                .padding(.horizontal, 16)
             }
             .animation(.smooth(duration: 0.25), value: mirror.notice)
             .animation(.smooth(duration: 0.25), value: window.capturesKeyboard)

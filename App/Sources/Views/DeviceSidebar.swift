@@ -373,6 +373,8 @@ struct DeviceRow: View {
     var body: some View {
         let status = model.status(of: device)
         let isAgentActive = model.activity.activeDevices.contains(device.id)
+        // A request for a device no window shows; one on screen has its banner.
+        let handoff = model.handoffs.badge(for: device.id, isShown: model.existingMirror(for: device.id)?.isShown == true)
         HStack(spacing: 10) {
             // The glyph says whether the device is running. The dot is for what the glyph cannot
             // say: mirrored live, connecting, or in need of attention.
@@ -392,6 +394,9 @@ struct DeviceRow: View {
                             .symbolEffect(.pulse)
                             .help("An agent is using this device")
                             .accessibilityLabel("Agent active")
+                    }
+                    if let handoff {
+                        HandoffBadge(item: handoff)
                     }
                 }
                 Text(device.kind == .physical ? device.modelName : DeviceGroup(kind: device.kind).singularTitle)
