@@ -14,7 +14,7 @@ struct CapsuleIconButtonStyle: ButtonStyle {
         configuration.label
             .labelStyle(.iconOnly)
             .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(isOn ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .foregroundStyle(isOn ? AnyShapeStyle(.theme.onAccent) : AnyShapeStyle(.primary))
             .frame(width: 30, height: 30)
             .background {
                 if isOn {
@@ -347,7 +347,7 @@ struct MoreMenu: View {
     }
 }
 
-/// Shown while the MCP server is on; opens the Agent tab.
+/// Shown while the MCP server is on, filled with the theme's accent; opens the Agent tab.
 struct MCPPill: View {
     let window: WindowState
 
@@ -361,10 +361,10 @@ struct MCPPill: View {
                 Text("MCP")
             }
             .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(.theme.onAccent)
             .padding(.horizontal, 14)
             .frame(height: 38)
-            .background(Capsule().fill(Color(red: 0.85, green: 0.22, blue: 0.86)))
+            .background(Capsule().fill(.theme.accent))
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
