@@ -300,15 +300,17 @@ final class MirrorModel {
     // MARK: Screenshots
 
     /// Saves a PNG to the screenshot folder, copies it to the clipboard when that setting is on,
-    /// and says where it went.
-    func saveScreenshot() {
+    /// and says where it went. `withFrame` draws the device around the screen; nil follows the
+    /// Capture setting.
+    func saveScreenshot(withFrame: Bool? = nil) {
         guard let session else { return }
         let name = device.name
         let orientation = orientation
         let folder = Preferences.screenshotFolder()
+        let framed = withFrame ?? FramedCaptureSettings.screenshotsIncludeFrame()
         Task {
             do {
-                let screenshot = CaptureFiles.upright(try await session.screenshot(), orientation: orientation)
+                let screenshot = try await uprightScreenshot(from: session, orientation: orientation, framed: framed)
                 let data = try screenshot.encoded(.png)
                 let url = try CaptureFiles.saveScreenshot(data, deviceName: name, in: folder)
                 if copiesScreenshotsToClipboard() {
@@ -321,18 +323,32 @@ final class MirrorModel {
         }
     }
 
-    /// Copies the screen, upright, to the clipboard.
-    func copyScreen() {
+    /// Copies the screen, upright, to the clipboard. `withFrame` as for `saveScreenshot`.
+    func copyScreen(withFrame: Bool? = nil) {
         guard let session else { return }
         let orientation = orientation
+        let framed = withFrame ?? FramedCaptureSettings.screenshotsIncludeFrame()
         Task {
             do {
-                CaptureFiles.copyToPasteboard(CaptureFiles.upright(try await session.screenshot(), orientation: orientation))
+                CaptureFiles.copyToPasteboard(try await uprightScreenshot(from: session, orientation: orientation, framed: framed))
                 show(Notice(title: "Screen Copied"))
             } catch {
                 show(Notice(title: "Could not copy the screen", message: error.localizedDescription, isError: true))
             }
         }
+    }
+
+    /// The screen as a person holding the device sees it, inside the drawn device when `framed`.
+    /// The frame is drawn offscreen at the screenshot's own pixel scale.
+    private func uprightScreenshot(from session: any DeviceSession, orientation: DeviceOrientation, framed: Bool) async throws -> Screenshot {
+        let native = try await session.screenshot()
+        guard framed else { return CaptureFiles.upright(native, orientation: orientation) }
+        let shape = DeviceShapeCatalog.shape(for: device, screenSize: displayInfo?.pointSize ?? native.pointSize)
+        guard let screenshot = DeviceFrameRenderer.framed(native, shape: shape, orientation: orientation,
+                                                          dark: DeviceFrameRenderer.prefersDark) else {
+            throw DeviceError.operationFailed("Could not draw the device around the screenshot.")
+        }
+        return screenshot
     }
 
     func show(_ notice: Notice) {

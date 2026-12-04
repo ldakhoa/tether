@@ -34,23 +34,44 @@ public struct RecordingOptions: Sendable, Hashable {
         }
     }
 
+    /// What fills the movie around a drawn device frame.
+    public enum FrameBackground: Sendable, Hashable {
+        /// An opaque sRGB colour, components from 0 to 1. Works with every codec.
+        case color(red: Double, green: Double, blue: Double)
+        /// Transparent: the movie is encoded as HEVC with an alpha channel, whatever `codec`
+        /// says, because H.264 has no alpha. Use the QuickTime container; players and editors
+        /// that know HEVC with alpha (QuickTime Player, Final Cut Pro, Safari, Keynote) show the
+        /// device over what is behind it.
+        case transparent
+
+        public static let white = FrameBackground.color(red: 1, green: 1, blue: 1)
+    }
+
     public var container: Container
     public var codec: Codec
     /// Pictures that arrive faster than this are left out. Values below 1 count as 1.
     public var maximumFramesPerSecond: Int
     /// Where a recording without an explicit file goes. Created when a recording needs it.
     public var directory: URL
+    /// Draw the device around the screen in every picture. Needs a recorder made with a
+    /// `deviceFrame` source; without one the screen is recorded alone.
+    public var includesDeviceFrame: Bool
+    public var frameBackground: FrameBackground
 
     public init(
         container: Container = .mp4,
         codec: Codec = .h264,
         maximumFramesPerSecond: Int = 60,
-        directory: URL = RecordingOptions.defaultDirectory
+        directory: URL = RecordingOptions.defaultDirectory,
+        includesDeviceFrame: Bool = false,
+        frameBackground: FrameBackground = .white
     ) {
         self.container = container
         self.codec = codec
         self.maximumFramesPerSecond = maximumFramesPerSecond
         self.directory = directory
+        self.includesDeviceFrame = includesDeviceFrame
+        self.frameBackground = frameBackground
     }
 
     /// `~/Movies/Tether`.

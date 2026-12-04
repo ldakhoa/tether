@@ -159,7 +159,8 @@ struct MirrorSurface: NSViewRepresentable {
         view.onDropDesignImage = { [weak window] url in window?.designTools.loadComparison(from: url) }
         view.onScriptCommand = { [weak mirror] command in
             switch command {
-            case .screenshot: mirror?.saveScreenshot()
+            case .screenshot: mirror?.saveScreenshot(withFrame: false)
+            case .screenshotWithFrame: mirror?.saveScreenshot(withFrame: true)
             case .record: mirror?.toggleRecording()
             }
         }

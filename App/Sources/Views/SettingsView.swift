@@ -182,6 +182,10 @@ struct CaptureSettingsPane: View {
     @AppStorage(Preferences.copyScreenshotsToClipboard) private var copyScreenshotsToClipboard = true
     @AppStorage(Preferences.recordingFolder) private var recordingFolder = ""
     @AppStorage(Preferences.recordingFormat) private var recordingFormat = MovieFormat.mp4.rawValue
+    @AppStorage(Preferences.screenshotsIncludeFrame) private var screenshotsIncludeFrame = false
+    @AppStorage(Preferences.recordingsIncludeFrame) private var recordingsIncludeFrame = false
+    @AppStorage(Preferences.recordingFrameBackground) private var recordingFrameBackground = FramedCaptureSettings.defaultBackground
+    @AppStorage(Preferences.recordingFrameTransparent) private var recordingFrameTransparent = false
 
     var body: some View {
         Form {
@@ -195,6 +199,11 @@ struct CaptureSettingsPane: View {
                 }
                 .tint(ThemeStyle(.accent))
                 .disabled(!model.environment.allowsAutomaticClipboard)
+                Toggle(isOn: $screenshotsIncludeFrame) {
+                    Text("Include Device Frame")
+                    Text("Device ▸ Screenshot with Frame does this for one screenshot.")
+                }
+                .tint(ThemeStyle(.accent))
             }
             Section("Recordings") {
                 Picker("Format", selection: $recordingFormat) {
@@ -203,9 +212,34 @@ struct CaptureSettingsPane: View {
                     }
                 }
                 FolderPicker(title: "Save To", path: $recordingFolder, defaultFolder: Preferences.defaultRecordingFolder)
+                Toggle("Include Device Frame", isOn: $recordingsIncludeFrame)
+                    .tint(ThemeStyle(.accent))
+                if recordingsIncludeFrame {
+                    let canBeTransparent = FramedCaptureSettings.supportsTransparency(MovieFormat(rawValue: recordingFormat) ?? .mp4)
+                    Toggle(isOn: $recordingFrameTransparent) {
+                        Text("Transparent Background")
+                        Text(canBeTransparent
+                             ? "Saved as HEVC with alpha, for Keynote, Final Cut Pro and web pages."
+                             : "Needs the QuickTime movie format; MPEG-4 uses the background colour.")
+                    }
+                    .tint(ThemeStyle(.accent))
+                    .disabled(!canBeTransparent)
+                    if !(canBeTransparent && recordingFrameTransparent) {
+                        ColorPicker("Background", selection: recordingBackground, supportsOpacity: false)
+                    }
+                }
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+extension CaptureSettingsPane {
+    private var recordingBackground: Binding<Color> {
+        Binding(
+            get: { Color(nsColor: GridSettings.color(hex: recordingFrameBackground)) },
+            set: { recordingFrameBackground = GridSettings.hex(NSColor($0)) }
+        )
     }
 }
 

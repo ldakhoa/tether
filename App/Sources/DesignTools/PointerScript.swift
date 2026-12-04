@@ -7,7 +7,7 @@ import AppKit
 /// seconds (8 by default) after the mirror first shows a screen, then runs each step one and a
 /// half seconds apart. Points are upright device points. `click x,y` presses and releases;
 /// `drag x1,y1 x2,y2` presses at the first point, moves to the second in ten steps and releases.
-/// `command screenshot` (or `record`) runs the capture command a menu item
+/// `command screenshot-frame` (or `screenshot`, `record`) runs the capture command a menu item
 /// would; the menu itself follows the focused window, which a background launch never has.
 /// `wait 3` pauses that many more seconds.
 /// The events go through the window, as the Mac's own would. Ignored in the test host.
@@ -19,6 +19,7 @@ enum PointerScript {
     /// Commands a script can run on the mirror's device.
     enum Command: String, Sendable {
         case screenshot
+        case screenshotWithFrame = "screenshot-frame"
         case record
     }
 

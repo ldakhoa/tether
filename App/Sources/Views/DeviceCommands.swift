@@ -9,6 +9,7 @@ struct DeviceCommands: Commands {
     @FocusedValue(\.commandTarget) private var target
     @Environment(\.openWindow) private var openWindow
     @AppStorage(Preferences.showDeviceFrame) private var showsDeviceFrame = true
+    @AppStorage(Preferences.screenshotsIncludeFrame) private var screenshotsIncludeFrame = false
 
     private var device: DeviceDescriptor? {
         target?.deviceID.flatMap { model.devices.device($0) }
@@ -47,6 +48,12 @@ struct DeviceCommands: Commands {
             Button("Screenshot") { mirror?.saveScreenshot() }
                 .keyboardShortcut("s", modifiers: .command)
                 .disabled(mirror?.canCaptureScreen != true)
+            // The other choice from the Capture setting's default.
+            Button(screenshotsIncludeFrame ? "Screenshot without Frame" : "Screenshot with Frame") {
+                mirror?.saveScreenshot(withFrame: !screenshotsIncludeFrame)
+            }
+            .keyboardShortcut("s", modifiers: [.command, .option])
+            .disabled(mirror?.canCaptureScreen != true)
             Button(mirror?.recording == nil ? "Start Recording" : "Stop Recording") { mirror?.toggleRecording() }
                 .keyboardShortcut("r", modifiers: [.command, .option])
                 .disabled(mirror == nil || (mirror?.canRecord != true && mirror?.recording == nil))
@@ -106,6 +113,11 @@ struct DeviceCommands: Commands {
             Button("Copy Screen") { mirror?.copyScreen() }
                 .keyboardShortcut("c", modifiers: [.command, .control])
                 .disabled(mirror?.canCaptureScreen != true)
+            Button(screenshotsIncludeFrame ? "Copy Screen without Frame" : "Copy Screen with Frame") {
+                mirror?.copyScreen(withFrame: !screenshotsIncludeFrame)
+            }
+            .keyboardShortcut("c", modifiers: [.command, .control, .option])
+            .disabled(mirror?.canCaptureScreen != true)
         }
 
         CommandGroup(after: .textEditing) {

@@ -44,6 +44,13 @@ extension SettingsItem {
     static let copyScreenshots = SettingsItem("Copy Screenshots to Clipboard", "Saving a screenshot also puts it on the clipboard.")
     static let recordingFormat = SettingsItem("Recording Format", "MPEG-4 or QuickTime movie.")
     static let recordingFolder = SettingsItem("Save Recordings To", "The folder screen recordings are saved in.")
+    static let screenshotFrame = SettingsItem(
+        "Draw the Device Around Screenshots", "Screenshot and Copy Screen include the phone or tablet around the screen."
+    )
+    static let recordingFrame = SettingsItem(
+        "Draw the Device Around Recordings",
+        "Recordings include the phone or tablet around the screen, on a background colour or transparent in QuickTime movies."
+    )
 
     // Agents
     static let mcpServer = SettingsItem("Enable MCP Server", "Lets coding agents see and control your devices through Tether.")
@@ -105,7 +112,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .general: [.showDeviceFrame, .showTouches, .keyboardShortcuts, .showInMenuBar]
         case .appearance: [.appearance, .theme]
         case .simulators: [.slimSimulators, .stopSimulatorsOnQuit]
-        case .capture: [.screenshotFolder, .copyScreenshots, .recordingFormat, .recordingFolder]
+        case .capture: [.screenshotFolder, .copyScreenshots, .screenshotFrame, .recordingFormat, .recordingFolder, .recordingFrame]
         case .agents: [.mcpServer, .lookinTools, .serverStatus, .connectAgent]
         case .remote: [.remoteControl, .pairDevice, .pairedDevices]
         }

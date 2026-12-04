@@ -4,6 +4,7 @@ import CoreVideo
 import Foundation
 import IOSurface
 import TetherCore
+import VideoToolbox
 
 /// Writes one device's display to one movie file.
 ///
@@ -23,6 +24,13 @@ actor RecordingEngine {
         var quarterTurnsToUpright: Int
         /// True when the display's pixels are Display P3 rather than sRGB.
         var isWideGamut = false
+        /// Draws the device around each picture; `width` and `height` are then the frame's.
+        var frame: FrameCompositor?
+
+        /// The codec the file is written with: HEVC with alpha for a transparent frame background.
+        var videoCodec: AVVideoCodecType {
+            frame?.hasAlpha == true ? .hevcWithAlpha : codec.avCodec
+        }
     }
 
     private enum Phase {
@@ -87,8 +95,9 @@ actor RecordingEngine {
 
         let settings = Self.videoSettings(for: configuration)
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
+            let codec = configuration.videoCodec == .hevcWithAlpha ? "HEVC with alpha" : configuration.codec.rawValue.uppercased()
             throw DeviceError.operationFailed(
-                "This Mac cannot encode \(configuration.codec.rawValue.uppercased()) video at \(configuration.width) x \(configuration.height)."
+                "This Mac cannot encode \(codec) video at \(configuration.width) x \(configuration.height)."
             )
         }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
@@ -137,7 +146,7 @@ actor RecordingEngine {
         let pixels = Double(configuration.width * configuration.height)
         // About 0.12 bits per pixel per frame at 30 pictures a second, a little less for HEVC.
         // Screens are mostly flat colour, so this is generous for text and sharp for motion.
-        let bitsPerPixel = configuration.codec == .hevc ? 0.08 : 0.12
+        let bitsPerPixel = configuration.videoCodec == .h264 ? 0.12 : 0.08
         let bitRate = max(1_000_000, Int(pixels * 30 * bitsPerPixel))
         var compression: [String: Any] = [
             AVVideoAverageBitRateKey: bitRate,
@@ -145,11 +154,15 @@ actor RecordingEngine {
             AVVideoAllowFrameReorderingKey: false,
             AVVideoExpectedSourceFrameRateKey: min(60, configuration.maximumFramesPerSecond),
         ]
-        if configuration.codec == .h264 {
+        if configuration.videoCodec == .h264 {
             compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
         }
+        if configuration.videoCodec == .hevcWithAlpha {
+            // The buffers hold premultiplied colour, as Core Graphics draws it.
+            compression[kVTCompressionPropertyKey_AlphaChannelMode as String] = kVTAlphaChannelMode_PremultipliedAlpha
+        }
         return [
-            AVVideoCodecKey: configuration.codec.avCodec,
+            AVVideoCodecKey: configuration.videoCodec,
             AVVideoWidthKey: configuration.width,
             AVVideoHeightKey: configuration.height,
             AVVideoColorPropertiesKey: colorProperties(wideGamut: configuration.isWideGamut),
@@ -257,7 +270,11 @@ actor RecordingEngine {
         }
         do {
             let buffer = try makeBuffer()
-            try SurfaceCopy.copy(surface, into: buffer, width: configuration.width, height: configuration.height)
+            if let frame = configuration.frame {
+                try frame.composite(surface, into: buffer)
+            } else {
+                try SurfaceCopy.copy(surface, into: buffer, width: configuration.width, height: configuration.height)
+            }
             try append(buffer, at: time)
         } catch {
             fail(error)

@@ -63,6 +63,13 @@ struct MirrorBottomBar: View {
                 }
                 GlassCapsule {
                     iconButton("Screenshot", "camera", enabled: mirror.canCaptureScreen) { mirror.saveScreenshot() }
+                        .contextMenu {
+                            Button("Save Screenshot") { mirror.saveScreenshot(withFrame: false) }
+                            Button("Save Screenshot with Frame") { mirror.saveScreenshot(withFrame: true) }
+                            Divider()
+                            Button("Copy Screen") { mirror.copyScreen(withFrame: false) }
+                            Button("Copy Screen with Frame") { mirror.copyScreen(withFrame: true) }
+                        }
                     RecordButton(mirror: mirror)
                 }
                 GlassCapsule {

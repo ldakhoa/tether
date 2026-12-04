@@ -27,19 +27,34 @@ public final class SurfaceRecorder: RecordingService {
         var outcomes: [DeviceID: Outcome] = [:]
     }
 
+    /// Draws a device around its screen, for `RecordingOptions.includesDeviceFrame`.
+    public typealias DeviceFrameSource = @Sendable (DeviceDescriptor, DisplayInfo) async -> RecordingFrame?
+
     private let options: @Sendable () -> RecordingOptions
+    private let deviceFrame: DeviceFrameSource?
     private let now: @Sendable () -> Date
     private let state = Mutex(State())
     private let updates = Broadcaster<[Recording]>(delivery: .latestOnly, replaysLatest: true, initial: [])
 
-    /// - Parameter options: Read each time a recording starts.
-    public convenience init(options: @escaping @Sendable () -> RecordingOptions = { RecordingOptions() }) {
-        self.init(options: options, now: { Date() })
+    /// - Parameters:
+    ///   - options: Read each time a recording starts.
+    ///   - deviceFrame: Draws the device for recordings with `includesDeviceFrame`; asked once
+    ///     per recording, when it starts.
+    public convenience init(
+        options: @escaping @Sendable () -> RecordingOptions = { RecordingOptions() },
+        deviceFrame: DeviceFrameSource? = nil
+    ) {
+        self.init(options: options, deviceFrame: deviceFrame, now: { Date() })
     }
 
     /// Tests pass a fixed clock to get predictable file names.
-    init(options: @escaping @Sendable () -> RecordingOptions, now: @escaping @Sendable () -> Date) {
+    init(
+        options: @escaping @Sendable () -> RecordingOptions,
+        deviceFrame: DeviceFrameSource? = nil,
+        now: @escaping @Sendable () -> Date
+    ) {
         self.options = options
+        self.deviceFrame = deviceFrame
         self.now = now
     }
 
@@ -50,11 +65,18 @@ public final class SurfaceRecorder: RecordingService {
         guard let display = session.display else {
             throw DeviceError.operationFailed("\(session.device.name) has no screen that can be recorded.")
         }
+        var frame: RecordingFrame?
+        if let deviceFrame, options().includesDeviceFrame {
+            var info = display.info
+            if let latest = display.latestFrame { info.pixelSize = latest.pixelSize }
+            frame = await deviceFrame(session.device, info)
+        }
         return try await start(
             deviceID: session.device.id,
             deviceName: session.device.name,
             display: display,
             orientation: session.orientation,
+            frame: frame,
             to: url
         )
     }
@@ -119,6 +141,7 @@ public final class SurfaceRecorder: RecordingService {
         deviceName: String,
         display: any DeviceDisplay,
         orientation: DeviceOrientation,
+        frame: RecordingFrame? = nil,
         to url: URL?
     ) async throws -> Recording {
         let options = options()
@@ -138,8 +161,17 @@ public final class SurfaceRecorder: RecordingService {
         }
 
         let pixelSize = display.latestFrame?.pixelSize ?? display.info.pixelSize
-        let size = RecordingEngine.encodedSize(forPixelWidth: Int(pixelSize.width), height: Int(pixelSize.height))
-        let configuration = RecordingEngine.Configuration(
+        var size = RecordingEngine.encodedSize(forPixelWidth: Int(pixelSize.width), height: Int(pixelSize.height))
+        var compositor: FrameCompositor?
+        if let frame, options.includesDeviceFrame {
+            let colorSpace = display.info.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+            compositor = FrameCompositor(
+                frame: frame, screenSize: (Int(pixelSize.width), Int(pixelSize.height)),
+                background: options.frameBackground, colorSpace: colorSpace
+            )
+            if let compositor { size = (compositor.width, compositor.height) }
+        }
+        var configuration = RecordingEngine.Configuration(
             outputURL: target,
             container: location.container,
             codec: options.codec,
@@ -149,6 +181,7 @@ public final class SurfaceRecorder: RecordingService {
             quarterTurnsToUpright: orientation.quarterTurnsToUpright,
             isWideGamut: display.info.colorSpaceName == CGColorSpace.displayP3 as String
         )
+        configuration.frame = compositor
 
         let engine: RecordingEngine
         do {

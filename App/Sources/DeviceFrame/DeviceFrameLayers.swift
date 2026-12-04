@@ -97,7 +97,7 @@ final class DeviceFrameLayers {
         touchesLayer.frame = screenLayer.frame
 
         detailLayer.frame = container.bounds
-        detailLayer.path = shape.hasFrame ? detailPath(geometry) : nil
+        detailLayer.path = shape.hasFrame ? Self.detailPath(geometry) : nil
 
         homeButtonLayer.frame = container.bounds
         if let center = geometry.homeButtonCenter, let diameter = shape.homeButtonDiameter {
@@ -144,8 +144,9 @@ final class DeviceFrameLayers {
         }
     }
 
-    /// The Dynamic Island or notch, or the speaker and camera of a Home-button device.
-    private func detailPath(_ geometry: MirrorGeometry) -> CGPath {
+    /// The Dynamic Island or notch, or the speaker and camera of a Home-button device, in canvas
+    /// points times the scale. `DeviceFrameRenderer` draws the same path for framed captures.
+    nonisolated static func detailPath(_ geometry: MirrorGeometry) -> CGPath {
         let s = geometry.scale
         let screen = geometry.screenInCanvas
         let path = CGMutablePath()
@@ -187,25 +188,44 @@ final class DeviceFrameLayers {
     private func applyColors() {
         CATransaction.begin()
         CATransaction.setDisableActions(pressed == nil)
-        let metal = isDark
-            ? [NSColor(white: 0.44, alpha: 1), NSColor(white: 0.26, alpha: 1)]
-            : [NSColor(white: 0.52, alpha: 1), NSColor(white: 0.30, alpha: 1)]
-        bandLayer.colors = metal.map(\.cgColor)
-        baseLayer.fillColor = NSColor(white: 0.02, alpha: 1).cgColor
+        let palette = DeviceFramePalette(dark: isDark)
+        bandLayer.colors = palette.metal.map(\.cgColor)
+        baseLayer.fillColor = palette.body.cgColor
         baseLayer.shadowOpacity = isDark ? 0.5 : 0.3
-        // On a Home-button device the earpiece is a dark grey slot, not a cutout.
-        detailLayer.fillColor = (geometry?.shape.hasHomeButton == true ? NSColor(white: 0.16, alpha: 1) : NSColor.black).cgColor
+        detailLayer.fillColor = palette.detail(hasHomeButton: geometry?.shape.hasHomeButton == true).cgColor
         let pressedHome = pressed == .button(.home)
-        homeButtonLayer.fillColor = NSColor(white: pressedHome ? 0.2 : 0.05, alpha: 1).cgColor
-        homeButtonLayer.strokeColor = NSColor(white: pressedHome ? 0.55 : 0.32, alpha: 1).cgColor
+        homeButtonLayer.fillColor = palette.homeButtonFill(pressed: pressedHome).cgColor
+        homeButtonLayer.strokeColor = palette.homeButtonRing(pressed: pressedHome).cgColor
         if let buttons = geometry?.shape.buttons {
             for (button, layer) in zip(buttons, buttonLayers) {
-                let isPressed = pressed == button.control
-                layer.fillColor = NSColor(white: isPressed ? 0.2 : (isDark ? 0.4 : 0.42), alpha: 1).cgColor
+                layer.fillColor = palette.button(pressed: pressed == button.control).cgColor
             }
         }
         CATransaction.commit()
     }
+}
+
+/// The drawn device's colours, shared by the mirror and by framed captures.
+struct DeviceFramePalette {
+    let dark: Bool
+
+    /// The metal band's gradient, top to bottom.
+    var metal: [NSColor] {
+        dark ? [NSColor(white: 0.44, alpha: 1), NSColor(white: 0.26, alpha: 1)]
+            : [NSColor(white: 0.52, alpha: 1), NSColor(white: 0.30, alpha: 1)]
+    }
+
+    /// The black glass around the screen.
+    var body: NSColor { NSColor(white: 0.02, alpha: 1) }
+
+    /// On a Home-button device the earpiece is a dark grey slot, not a cutout.
+    func detail(hasHomeButton: Bool) -> NSColor {
+        hasHomeButton ? NSColor(white: 0.16, alpha: 1) : .black
+    }
+
+    func homeButtonFill(pressed: Bool) -> NSColor { NSColor(white: pressed ? 0.2 : 0.05, alpha: 1) }
+    func homeButtonRing(pressed: Bool) -> NSColor { NSColor(white: pressed ? 0.55 : 0.32, alpha: 1) }
+    func button(pressed: Bool) -> NSColor { NSColor(white: pressed ? 0.2 : (dark ? 0.4 : 0.42), alpha: 1) }
 }
 
 extension CGRect {

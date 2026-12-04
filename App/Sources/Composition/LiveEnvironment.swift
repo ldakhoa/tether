@@ -16,7 +16,7 @@ func makeLiveEnvironment() -> AppEnvironment {
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     // One recorder for the mirror's record button and the agent's start_recording, so either
     // side sees and can stop what the other started.
-    let recording = SurfaceRecorder(options: { LiveServices.recordingOptions() })
+    let recording = SurfaceRecorder(options: { LiveServices.recordingOptions() }, deviceFrame: LiveServices.recordingFrame)
     // One capture service for the Network tab and the agent's network tools, so either side
     // sees what the other captured. Nil when the proxy engine cannot start.
     let network = try? ProxyNetworkCaptureService()
@@ -94,10 +94,20 @@ enum LiveServices {
 
     /// The recorder's options from the Capture settings, read when each recording starts.
     @Sendable static func recordingOptions(defaults: UserDefaults = .standard) -> RecordingOptions {
-        RecordingOptions(
-            container: Preferences.recordingFormat(in: defaults) == .mov ? .mov : .mp4,
-            directory: Preferences.recordingFolder(in: defaults)
+        let format = Preferences.recordingFormat(in: defaults)
+        return RecordingOptions(
+            container: format == .mov ? .mov : .mp4,
+            directory: Preferences.recordingFolder(in: defaults),
+            includesDeviceFrame: defaults.bool(forKey: Preferences.recordingsIncludeFrame),
+            frameBackground: FramedCaptureSettings.background(format: format, in: defaults)
         )
+    }
+
+    /// The device drawn around a recording's screen, for the Capture setting that asks for it.
+    @Sendable static func recordingFrame(device: DeviceDescriptor, info: DisplayInfo) async -> RecordingFrame? {
+        await MainActor.run {
+            DeviceFrameRenderer.recordingFrame(for: device, info: info, dark: DeviceFrameRenderer.prefersDark)
+        }
     }
 }
 
