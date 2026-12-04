@@ -78,6 +78,10 @@ final class AppEnvironment {
     /// Which watch simulators are paired with which iPhone simulators, for the Info tab. Nil in
     /// the demo and under tests, which never run simctl.
     let simulatorPairs: (@Sendable () async -> [SimulatorPair])?
+    /// What the agent server's window tools act through (`select_device`, the mirroring tools and
+    /// `remove_device_from_list`); `AppModel` connects it to its models. Nil in the demo and
+    /// under tests, whose server has no tools.
+    let windowControl: AgentWindowRelay?
 
     init(
         registry: DeviceRegistry,
@@ -103,7 +107,8 @@ final class AppEnvironment {
         deviceControl: DeviceControlServices? = nil,
         loginItems: (any LoginItemService)? = nil,
         buildCacheFolder: URL? = nil,
-        simulatorPairs: (@Sendable () async -> [SimulatorPair])? = nil
+        simulatorPairs: (@Sendable () async -> [SimulatorPair])? = nil,
+        windowControl: AgentWindowRelay? = nil
     ) {
         self.registry = registry
         self.agentServer = agentServer
@@ -130,6 +135,7 @@ final class AppEnvironment {
         self.buildCacheFolder = buildCacheFolder
             ?? FileManager.default.temporaryDirectory.appending(path: "Tether Demo Builds", directoryHint: .isDirectory)
         self.simulatorPairs = simulatorPairs
+        self.windowControl = windowControl
     }
 
     /// Whether saving a screenshot copies it too, from the setting and `allowsAutomaticClipboard`.

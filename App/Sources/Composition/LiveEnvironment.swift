@@ -56,6 +56,8 @@ func makeLiveEnvironment() -> AppEnvironment {
             }
         }
     }
+    // select_device, the mirroring tools and remove_device_from_list act on the app's models.
+    let window = AgentWindowRelay()
     let server = TetherAgentServer(
         registry: registry,
         approvals: approvals,
@@ -73,7 +75,8 @@ func makeLiveEnvironment() -> AppEnvironment {
             prompts: PromptRecognizer(),
             // list_webviews and the tools after it read Safari tabs and inspectable web views
             // on booted simulators.
-            webInspector: WebInspectorClient()
+            webInspector: WebInspectorClient(),
+            window: window
         )
     )
     return AppEnvironment(
@@ -100,7 +103,8 @@ func makeLiveEnvironment() -> AppEnvironment {
         deviceControl: DeviceControlServices(consent: consent, teams: XcodeAccountTeams(), service: control),
         loginItems: SystemLoginItemService(),
         buildCacheFolder: builds,
-        simulatorPairs: SimulatorPairs.live
+        simulatorPairs: SimulatorPairs.live,
+        windowControl: window
     )
 }
 

@@ -149,6 +149,7 @@ final class AppModel {
         buildCache = BuildCacheModel(folder: environment.buildCacheFolder)
         connectHandoffs()
         connectDeviceControl()
+        environment.windowControl?.model = self
     }
 
     isolated deinit {
