@@ -24,3 +24,6 @@ Packages/TetherSimulator/SimCamera/build/
 # Rust remote-control protocol and its generated Swift bridge (Scripts/build-remote-core.sh)
 Packages/TetherRemote/Frameworks/
 Packages/TetherRemote/Sources/TetherRemoteFFI/TetherRemoteFFI.swift
+
+# Release builds and disk images (Scripts/release-mac.sh)
+/build/

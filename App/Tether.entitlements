@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- A connected iPhone or iPad's screen arrives as an external capture device, which macOS
+	     files under camera access. The hardened runtime refuses it without this. -->
+	<key>com.apple.security.device.camera</key>
+	<true/>
+</dict>
+</plist>
