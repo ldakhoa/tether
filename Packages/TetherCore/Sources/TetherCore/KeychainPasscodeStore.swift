@@ -5,8 +5,9 @@ import Security
 /// device's ID, its comment the device's name. Every query names `service`, so only Tether's own
 /// items are ever read, changed or removed.
 public struct KeychainPasscodeStore: PasscodeStore {
-    /// The app's service. Tests pass one of their own and remove it at the end.
-    public static let appService = "dev.tether.Tether.device-passcodes"
+    /// The running build's service (`dev.tether.Tether.device-passcodes` for the release). Tests
+    /// pass one of their own and remove it at the end.
+    public static var appService: String { Tether.identity.passcodeKeychainService }
 
     public let service: String
 

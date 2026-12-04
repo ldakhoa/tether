@@ -1,15 +1,16 @@
 import AppKit
 import Foundation
 import Observation
+import TetherCore
 
 /// The folder Build & Run (and the `build_and_run` agent tool) builds into: one derived data
 /// folder per project. The app passes it to both, so this is the one place that names it.
 enum BuildCache {
-    /// `~/Library/Caches/dev.tether.Tether/Builds`.
-    static var defaultFolder: URL {
-        URL.cachesDirectory
-            .appending(path: "dev.tether.Tether", directoryHint: .isDirectory)
-            .appending(path: "Builds", directoryHint: .isDirectory)
+    /// `~/Library/Caches/dev.tether.Tether/Builds` (the release's).
+    static var defaultFolder: URL { folder(for: Tether.identity) }
+
+    static func folder(for identity: TetherIdentity, caches: URL = .cachesDirectory) -> URL {
+        identity.cachesDirectory(base: caches).appending(path: "Builds", directoryHint: .isDirectory)
     }
 
     /// The bytes the folder's files take on disk; zero when it does not exist.

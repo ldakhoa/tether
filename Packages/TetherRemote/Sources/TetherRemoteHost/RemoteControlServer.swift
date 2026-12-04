@@ -51,8 +51,9 @@ public enum RemoteServerError: Error, LocalizedError, Equatable {
 /// (Noise KK); a new device pairs only while `beginPairing()` shows a code on the Mac, and the code
 /// never crosses the network (SPAKE2). See `Core/crates/tether-remote` for the protocol.
 public final class RemoteControlServer: Sendable {
-    /// The service the app uses for its Keychain items.
-    public static let keychainService = "dev.tether.Tether.remote"
+    /// The service the running build keeps its Keychain items under (`dev.tether.Tether.remote`
+    /// for the release), so a Debug build has its own host identity and pairings.
+    public static var keychainService: String { Tether.identity.remoteKeychainService }
 
     public let hostID: String
     public let hostName: String
@@ -106,7 +107,7 @@ public final class RemoteControlServer: Sendable {
         self.registry = registry
         self.credentials = try HostCredentials(store: store)
         self.hostID = credentials.hostID
-        self.hostName = hostName ?? Self.computerName()
+        self.hostName = hostName ?? Self.advertisedName(computerName: Self.computerName(), identity: Tether.identity)
         self.requestedPort = port
         let clients = try credentials.loadClients()
         self.state = Mutex(State(clients: clients))
@@ -413,6 +414,13 @@ public final class RemoteControlServer: Sendable {
             return state.pairing != pairing
         }
         if changed { pairingBroadcaster.send(pairing) }
+    }
+
+    /// The name clients see by default: the Mac's name for the release, with the build after it
+    /// otherwise ("Pat's Mac (Debug)"), so a person can tell the two apart on the iPhone.
+    public static func advertisedName(computerName: String, identity: TetherIdentity) -> String {
+        guard let variant = identity.variant else { return computerName }
+        return "\(computerName) (\(variant.capitalized))"
     }
 
     private static func computerName() -> String {

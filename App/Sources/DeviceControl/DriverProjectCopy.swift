@@ -1,10 +1,11 @@
 import Foundation
 import Synchronization
+import TetherCore
 
 /// The test runner's Xcode project, which the app carries in its Resources (`DriverProject`,
 /// copied there at build time, with `Driver/TetherDriver.xcodeproj` and the one shared source it
 /// reaches in `Sources/`) and builds from a copy in a folder it owns:
-/// `~/Library/Application Support/dev.tether.Tether/DriverProject`. xcodebuild writes next to a
+/// `~/Library/Application Support/dev.tether.Tether/DriverProject` (the release's). xcodebuild writes next to a
 /// project, and an app bundle must stay unchanged, so it never builds in place. The copy is made
 /// again when the app's version changes.
 struct DriverProjectCopy: Sendable {
@@ -28,11 +29,16 @@ struct DriverProjectCopy: Sendable {
         let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
         return DriverProjectCopy(
             source: source,
-            destination: URL.applicationSupportDirectory.appending(path: "dev.tether.Tether/DriverProject", directoryHint: .isDirectory),
+            destination: destination(for: Tether.identity),
             // A development build keeps its version while the runner's sources change, so the
             // sources' sizes and dates count too.
             version: "\(short) (\(build)) \(fingerprint(of: source))"
         )
+    }
+
+    /// The folder the project is copied to.
+    static func destination(for identity: TetherIdentity, support: URL = .applicationSupportDirectory) -> URL {
+        identity.bundleSupportDirectory(base: support).appending(path: "DriverProject", directoryHint: .isDirectory)
     }
 
     /// The number of files, their total size and the newest modification date under `folder`.

@@ -24,13 +24,14 @@ public final class TemporarySimulatorRecord: Sendable {
         var simulators: [Entry] = []
     }
 
-    /// ~/Library/Application Support/Tether/TemporarySimulators.json, written by the app.
+    /// ~/Library/Application Support/Tether/TemporarySimulators.json, written by the app; a Debug
+    /// build keeps its own in its own folder, so it never deletes what the release app made.
     public static let standard = TemporarySimulatorRecord(fileURL: defaultFileURL)
 
     public static var defaultFileURL: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support")
-        return support.appending(path: "Tether/TemporarySimulators.json")
+        return Tether.identity.applicationSupportDirectory(base: support).appending(path: "TemporarySimulators.json")
     }
 
     public let fileURL: URL

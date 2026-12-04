@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import OSLog
+import TetherCore
 
 /// The offer, at launch, to move Tether into the Applications folder when it runs from somewhere
 /// else (Downloads, the Desktop, a disk image). The decision is a pure function of where the app
@@ -104,7 +105,7 @@ enum MoveToApplications {
         do {
             try mover.trashItem(at: source)
         } catch {
-            Logger(subsystem: "dev.tether.Tether", category: "Move").error(
+            Logger(subsystem: Tether.identity.loggerSubsystem, category: "Move").error(
                 "Could not move the old copy to the Trash: \(error.localizedDescription, privacy: .public)"
             )
         }

@@ -21,6 +21,18 @@ enum DiagnosticsSetup {
         macNames: [String] = [Host.current().localizedName].compactMap { $0 }
     ) -> DiagnosticsConfiguration {
         var configuration = DiagnosticsConfiguration(identity: identity)
+        // The build that is exporting: its folder, and its log subsystem only when it is not the
+        // release (the release reads every `dev.tether` subsystem, as before).
+        let build = TetherIdentity.resolving(info["CFBundleIdentifier"] as? String)
+        if !build.isRelease {
+            let support = identity.homePath + "/Library/Application Support/" + build.displayName
+            if configuration.socketPath == configuration.applicationSupportPath + "/mcp.sock" {
+                configuration.socketPath = support + "/mcp.sock"
+            }
+            configuration.applicationSupportPath = support
+            configuration.appName = build.displayName
+            configuration.subsystemPrefix = build.loggerSubsystem
+        }
         configuration.appVersion = info["CFBundleShortVersionString"] as? String ?? "unknown"
         configuration.appBuild = info["CFBundleVersion"] as? String ?? "unknown"
         if let identifier = info["CFBundleIdentifier"] as? String { configuration.bundleIdentifier = identifier }
@@ -37,7 +49,7 @@ enum DiagnosticsSetup {
         let bundle = Bundle.main
         return configuration(
             info: bundle.infoDictionary ?? [:],
-            settings: UserDefaults.standard.persistentDomain(forName: bundle.bundleIdentifier ?? "dev.tether.Tether") ?? [:],
+            settings: UserDefaults.standard.persistentDomain(forName: Tether.bundleIdentifier) ?? [:],
             deviceNames: names,
             socketPath: socketURL?.path(percentEncoded: false)
         )

@@ -52,7 +52,7 @@ final class MirrorModel {
     @ObservationIgnored private var activeDisplayTask: Task<Void, Never>?
     @ObservationIgnored private var input: InputPipeline?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
-    private nonisolated static let logger = Logger(subsystem: "dev.tether.Tether", category: "Mirror")
+    private nonisolated static let logger = Logger(subsystem: Tether.identity.loggerSubsystem, category: "Mirror")
 
     /// Read each time a screenshot is saved.
     private let copiesScreenshotsToClipboard: @MainActor () -> Bool

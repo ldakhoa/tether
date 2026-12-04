@@ -24,13 +24,18 @@ import TetherCore
 enum NetworkRouteLibrary {
     static let fileName = "libTetherNetworkRoute.dylib"
 
-    /// Where built libraries live: `~/Library/Application Support/dev.tether.Tether/NetworkRouting`.
+    /// Where built libraries live: `~/Library/Application Support/dev.tether.Tether/NetworkRouting`
+    /// for the release; a Debug build has its own.
     /// Not in Caches: if the file vanished while a simulator still pointed at it, apps launched
     /// there could fail to start.
     static var defaultDirectory: URL {
         let support = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false))
             ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support")
-        return support.appending(path: "dev.tether.Tether/NetworkRouting", directoryHint: .isDirectory)
+        return directory(for: Tether.identity, support: support)
+    }
+
+    static func directory(for identity: TetherIdentity, support: URL) -> URL {
+        identity.bundleSupportDirectory(base: support).appending(path: "NetworkRouting", directoryHint: .isDirectory)
     }
 
     /// Both simulator slices, so the library loads into any simulator process; a low minimum so

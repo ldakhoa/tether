@@ -1,6 +1,7 @@
 import Foundation
 import os
 import Sparkle
+import TetherCore
 
 /// The live updater: Sparkle's standard controller, which shows its own windows and asks before
 /// installing anything. It reads the feed and the public key from Info.plist (`SUFeedURL`,
@@ -8,7 +9,7 @@ import Sparkle
 /// example) is only logged; one the person asked for answers in a window.
 @MainActor
 final class SparkleUpdateDriver: NSObject, UpdateDriver, SPUUpdaterDelegate {
-    private nonisolated static let logger = Logger(subsystem: "dev.tether.Tether", category: "Updates")
+    private nonisolated static let logger = Logger(subsystem: Tether.identity.loggerSubsystem, category: "Updates")
 
     var onChange: (@MainActor () -> Void)?
     private var controller: SPUStandardUpdaterController!

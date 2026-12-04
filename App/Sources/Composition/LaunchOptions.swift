@@ -63,8 +63,9 @@ struct HeadlessOptions: Equatable, Sendable {
     static let verboseArgument = "--headless-verbose"
     static let allowArgument = "--headless-allow"
     static let noNotificationsArgument = "--headless-no-notifications"
-    /// Inside the home folder.
-    static let logPath = "Library/Logs/Tether/Headless.log"
+    /// Inside the home folder: `Library/Logs/Tether/Headless.log` for the release, the running
+    /// build's own folder otherwise.
+    static let logPath = Tether.identity.headlessLogPath
 
     /// A terminal started it: events go to stdout and answers come from stdin.
     var hasTerminal: Bool

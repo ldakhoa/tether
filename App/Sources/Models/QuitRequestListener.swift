@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import TetherCore
 
 /// Quits Tether when `tether app quit` asks, as Tether ▸ Quit Tether does: the app delegate gets
 /// the same chance to take simulators off the capture proxy and shut them down.
@@ -11,7 +12,9 @@ import Foundation
 @MainActor
 final class QuitRequestListener: NSObject {
     /// The notification `tether app quit` posts. Its object is the target's process id, in decimal.
-    nonisolated static let name = Notification.Name("dev.tether.Tether.quitRequest")
+    /// Named after the running build (`dev.tether.Tether.quitRequest` for the release), so each
+    /// build hears only the requests addressed to it.
+    nonisolated static let name = Notification.Name(Tether.identity.quitRequestName)
 
     private let center: DistributedNotificationCenter
     private let name: Notification.Name
