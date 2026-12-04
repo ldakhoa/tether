@@ -557,7 +557,7 @@ impl Tool {
             }
             Self::TerminateApp => "Quit a running app by bundle id.",
             Self::InstallApp => {
-                "Install a .app bundle or .ipa from a path on this Mac onto the device, after the user approves."
+                "Install an app from a path on this Mac onto the device, after the user approves: a .app bundle or .ipa on iPhones, iPads, simulators and other Apple devices, an .apk on Android emulators and devices (then launch_app with its package name). A file of the wrong kind for the device is refused before asking."
             }
             Self::UninstallApp => {
                 "Remove an app and its data from the device by bundle id, after the user approves."
@@ -1121,7 +1121,9 @@ impl Tool {
             Self::InstallApp => object(
                 with_device(props(&[(
                     "path",
-                    string("Absolute path on this Mac to a .app bundle or .ipa."),
+                    string(
+                        "Absolute path on this Mac to a .app bundle or .ipa (Apple devices), or an .apk (Android).",
+                    ),
                 )])),
                 &["path"],
             ),

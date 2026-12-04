@@ -17,7 +17,7 @@ use crate::host::{
     ActivityOutcome, AgentClient, ApprovalDecision, ApprovalRequest, HandoffOutcome, HandoffReason,
     HandoffRequest,
 };
-use crate::model::{DeviceDescriptor, DeviceKind};
+use crate::model::{DeviceDescriptor, DeviceKind, DevicePlatform};
 
 pub struct ToolSession {
     host: Arc<ToolHost>,
@@ -240,6 +240,7 @@ impl ToolSession {
                     )));
                 }
                 let name = last_component(path);
+                check_install_file(&name, device_descriptor)?;
                 Approval {
                     title: format!("Install {name} on {device}?"),
                     detail: format!("{client} wants to install {path}."),
@@ -535,5 +536,49 @@ impl ToolSession {
             summary: None,
             is_error: false,
         })
+    }
+}
+
+/// One sentence when `name` is the wrong kind of file for the device: an `.apk` installs on
+/// Android only, a `.app` bundle or `.ipa` on Apple devices only. Checked before the person is
+/// asked, so they are never asked to approve something that cannot work.
+fn check_install_file(name: &str, device: &DeviceDescriptor) -> Result<(), ToolFailure> {
+    let extension = Path::new(name.trim_end_matches('/'))
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let android = device.platform == DevicePlatform::Android;
+    let wrong = if android {
+        (extension != "apk").then(|| {
+            let kind = if device.kind == DeviceKind::Emulator {
+                "an Android emulator"
+            } else {
+                "an Android device"
+            };
+            let found = match extension.as_str() {
+                "ipa" => "an .ipa, which is for Apple devices".to_owned(),
+                "app" => "a .app bundle, which is for Apple devices".to_owned(),
+                _ => "not an .apk".to_owned(),
+            };
+            format!(
+                "{name} is {found}, and {} is {kind}: install an .apk instead.",
+                device.name
+            )
+        })
+    } else {
+        (extension == "apk").then(|| {
+            let kind = match device.kind {
+                DeviceKind::Simulator => "a simulator",
+                _ => "an Apple device",
+            };
+            format!(
+                "{name} is an .apk, which is for Android devices, and {} is {kind}: install a .app bundle or an .ipa instead.",
+                device.name
+            )
+        })
+    };
+    match wrong {
+        Some(message) => Err(ToolFailure::Failed(message)),
+        None => Ok(()),
     }
 }
