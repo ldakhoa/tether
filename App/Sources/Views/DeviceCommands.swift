@@ -2,6 +2,20 @@ import AppKit
 import SwiftUI
 import TetherCore
 
+/// The View menu's inspector shortcuts, as in Xcode: ⌥⌘0 shows and hides the inspector, ⌥⌘1 to
+/// ⌥⌘9 open its tabs.
+enum InspectorShortcut {
+    static let toggle = KeyboardShortcut("0", modifiers: [.command, .option])
+    /// How help tags and Settings write `toggle`.
+    static let toggleSymbols = "⌥⌘0"
+
+    /// The shortcut for the tab at `index` in `InspectorTab.allCases`; nil past the ninth.
+    static func tab(at index: Int) -> KeyboardShortcut? {
+        guard (0..<9).contains(index) else { return nil }
+        return KeyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.command, .option])
+    }
+}
+
 /// The Device menu, Edit ▸ Copy Screen and the View menu's zoom and inspector items. They act on
 /// the key window's device and zoom.
 struct DeviceCommands: Commands {
@@ -172,7 +186,7 @@ struct DeviceCommands: Commands {
             Button(window?.showsInspector == true ? "Hide Inspector" : "Show Inspector") {
                 window?.showsInspector.toggle()
             }
-            .keyboardShortcut("i", modifiers: .command)
+            .keyboardShortcut(InspectorShortcut.toggle)
             .disabled(window == nil || window?.isCompact == true)
             Menu("Inspectors") {
                 ForEach(Array(InspectorTab.allCases.enumerated()), id: \.element) { index, tab in
@@ -180,7 +194,7 @@ struct DeviceCommands: Commands {
                         window?.inspectorTab = tab
                         window?.showsInspector = true
                     }
-                    .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.command, .option])
+                    .keyboardShortcut(InspectorShortcut.tab(at: index))
                 }
             }
             .disabled(window == nil || window?.isCompact == true)

@@ -220,7 +220,9 @@ struct InspectorToggle: View {
         } label: {
             Label(window.showsInspector ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.right")
         }
-        .help(window.showsInspector ? "Hide Inspector (⌘I)" : "Show Inspector (⌘I)")
+        .help(window.showsInspector
+              ? "Hide Inspector (\(InspectorShortcut.toggleSymbols))"
+              : "Show Inspector (\(InspectorShortcut.toggleSymbols))")
     }
 }
 
