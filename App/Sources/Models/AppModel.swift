@@ -83,6 +83,8 @@ final class AppModel {
     let handoffNotifier: HandoffNotifier
     /// Settings ▸ Agents ▸ Alert Me When a Device Needs Me: watches devices agents work on.
     let promptMonitor: DevicePromptMonitor
+    /// Settings ▸ Automation and the banner's Let Tether Do It.
+    let automation: AutomationSettings
     /// The Dock bounce and the sound for an approval or a handoff request that arrives while
     /// Tether is in the background.
     let attention: AttentionRequester
@@ -147,6 +149,8 @@ final class AppModel {
             store: store,
             source: DevicePromptMonitor.liveSource(registry: environment.registry)
         )
+        automation = AutomationSettings(automation: environment.automation, handoffs: environment.handoffs, store: store)
+        promptMonitor.automation = environment.automation
         loginItem = LoginItemModel(service: environment.loginItems)
         buildCache = BuildCacheModel(folder: environment.buildCacheFolder)
         connectHandoffs()
@@ -289,6 +293,18 @@ final class AppModel {
         notifier.deviceName = { [weak self] id in self?.devices.device(id)?.name }
         notifier.answer = { [weak handoffs] id, outcome in handoffs?.answer(id, with: outcome) }
         notifier.show = { [weak self] id in self?.showHandoff(on: id) }
+        // Settings ▸ Automation: offered when a passcode is saved, since a notification has no
+        // secure field.
+        notifier.offersAutomation = { [weak self] item in
+            guard let self, let id = item.deviceID else { return false }
+            return automation.offer(for: item, device: devices.device(id))?.hasSavedPasscode == true
+        }
+        notifier.letTetherDoIt = { [weak self] id, mode in
+            guard let self, let item = handoffs.items.first(where: { $0.id == id }),
+                  let device = item.deviceID.flatMap({ devices.device($0) })
+            else { return }
+            Task { await self.automation.letTetherDoIt(item, device: device, mode: mode) }
+        }
         handoffs.onAdd = { [weak notifier, weak attention] item in
             notifier?.requestAdded(item)
             attention?.requestArrived()

@@ -26,6 +26,9 @@ final class AppEnvironment {
     /// What agents ask the person to do on a device (`request_user`), and what the prompt
     /// watcher sees that needs them.
     let handoffs: HandoffCenter
+    /// Settings ▸ Automation: unlocks devices and enters their saved passcodes when the person
+    /// allows it. Its saved passcodes are in memory unless the live app passes the Keychain's.
+    let automation: DeviceAutomation
     /// The Mac's notification centre for those requests. Silent in the demo and under tests,
     /// which never ask for permission or post.
     let handoffNotifications: any HandoffNotificationCenter
@@ -89,6 +92,7 @@ final class AppEnvironment {
         serverAddress: URL? = nil,
         approvals: ApprovalCenter,
         handoffs: HandoffCenter? = nil,
+        automation: DeviceAutomation? = nil,
         handoffNotifications: (any HandoffNotificationCenter)? = nil,
         attention: (any UserAttention)? = nil,
         recording: (any RecordingService)? = nil,
@@ -115,6 +119,9 @@ final class AppEnvironment {
         self.serverAddress = serverAddress
         self.approvals = approvals
         self.handoffs = handoffs ?? HandoffCenter()
+        self.automation = automation ?? DeviceAutomation(
+            store: InMemoryPasscodeStore(), person: self.handoffs, unlockers: { _ in nil }
+        )
         self.handoffNotifications = handoffNotifications ?? SilentHandoffNotificationCenter()
         self.attention = attention ?? SilentUserAttention()
         self.recording = recording

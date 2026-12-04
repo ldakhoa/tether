@@ -58,12 +58,19 @@ func makeLiveEnvironment() -> AppEnvironment {
     }
     // select_device, the mirroring tools and remove_device_from_list act on the app's models.
     let window = AgentWindowRelay()
+    // Settings ▸ Automation: unlocks a locked device before an agent's input reaches it, and
+    // answers its passcode prompt, with the passcode saved in the Keychain, when the person allows
+    // it; else the person is asked, as before.
+    let automation = DeviceAutomation(
+        mode: Preferences.automationMode(), store: KeychainPasscodeStore(), person: handoffs,
+        unlockers: LiveServices.unlockers(registry: registry)
+    )
     let server = TetherAgentServer(
         registry: registry,
         approvals: approvals,
         // request_user: a banner over the device, a mark in the sidebar and the menu bar, and a
         // notification when the person is not looking.
-        handoff: handoffs,
+        handoff: automation,
         recording: recording,
         serverVersion: version ?? "0",
         options: TetherAgentServer.Options(
@@ -78,7 +85,8 @@ func makeLiveEnvironment() -> AppEnvironment {
             webInspector: WebInspectorClient(),
             window: window,
             // `tether headless`: no window tools, and the instructions say nobody sees a mirror.
-            headless: LaunchOptions.current.headless != nil
+            headless: LaunchOptions.current.headless != nil,
+            screenGate: automation
         )
     )
     // `tether headless --no-notifications` posts none, and asks for no permission.
@@ -91,6 +99,7 @@ func makeLiveEnvironment() -> AppEnvironment {
         serverAddress: server.socketURL,
         approvals: approvals,
         handoffs: handoffs,
+        automation: automation,
         handoffNotifications: notifications,
         attention: SystemUserAttention(),
         recording: recording,
@@ -131,6 +140,21 @@ func liveBackends(physical: PhysicalDeviceBackend) -> [any DeviceBackend] {
 }
 
 enum LiveServices {
+    /// What unlocks each device for Automation: adb on an Android emulator, the input driver on a
+    /// real iPhone or iPad that has one. Simulators have no passcode.
+    static func unlockers(registry: DeviceRegistry) -> DeviceAutomation.UnlockerSource {
+        { id in
+            guard let session = try? await registry.session(for: id) else { return nil }
+            if let android = session as? AndroidSession { return AndroidUnlocker(session: android) }
+            let device = session.device
+            if device.kind == .physical, device.platform == .iOS || device.platform == .iPadOS,
+               session.capabilities.isSuperset(of: [.touch, .uiTree]) {
+                return KeypadUnlocker(session: session)
+            }
+            return nil
+        }
+    }
+
     /// Real iPhones and iPads. Input needs an XCUITest runner installed on the device, which
     /// Tether does only on devices the person set up (Set Up Control…), signed with the team
     /// they chose and built from the project the app carries. The mirror is the screenshot loop,

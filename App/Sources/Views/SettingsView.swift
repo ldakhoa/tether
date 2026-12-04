@@ -76,6 +76,7 @@ struct SettingsView: View {
         case .simulators: SimulatorSettingsPane()
         case .capture: CaptureSettingsPane()
         case .agents: AgentSettingsPane()
+        case .automation: AutomationSettingsPane()
         case .remote: RemoteSettingsPane(themes: themes)
         case .advanced: AdvancedSettingsPane()
         }
@@ -105,6 +106,7 @@ struct SettingsPaneLabel: View {
         case .simulators: .blue
         case .capture: .pink
         case .agents: .teal
+        case .automation: .orange
         case .remote: .green
         case .advanced: .gray
         }

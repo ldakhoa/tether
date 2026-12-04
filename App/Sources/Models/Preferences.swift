@@ -66,6 +66,11 @@ enum Preferences {
     /// the one derived from the team. Not registered.
     static let driverBundlePrefix = "DriverBundlePrefix"
 
+    /// String, `AutomationMode.rawValue`: whether Tether unlocks devices and enters their saved
+    /// passcodes for agents (Settings ▸ Automation). Only "always" is ever written; "until Tether
+    /// quits" lives in memory. Not registered: missing means ask.
+    static let automationMode = "AutomationMode"
+
     static var defaultScreenshotFolder: URL { .desktopDirectory }
     static var defaultRecordingFolder: URL { URL.moviesDirectory.appending(path: "Tether", directoryHint: .isDirectory) }
 

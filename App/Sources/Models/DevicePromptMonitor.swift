@@ -31,6 +31,9 @@ final class DevicePromptMonitor {
     @ObservationIgnored private let idleTimeout: Duration
     /// Called when the person turns the setting on (to ask for notification permission).
     @ObservationIgnored var onEnable: (() -> Void)?
+    /// Settings ▸ Automation: when it allows, a passcode prompt is answered with the saved
+    /// passcode before it reaches the person.
+    @ObservationIgnored var automation: DeviceAutomation?
     @ObservationIgnored private var watches: [DeviceID: Watch] = [:]
     /// Devices whose tree cannot be read (Android, an iPhone without the UI test runner), until
     /// they go away; not tried again on every call.
@@ -45,6 +48,8 @@ final class DevicePromptMonitor {
         var client: AgentClient?
         /// Requests raised, by prompt identity.
         var raised: [String: UUID] = [:]
+        /// Passcode prompts Automation is answering, by prompt identity.
+        var automating: Set<String> = []
     }
 
     /// - Parameters:
@@ -154,14 +159,28 @@ final class DevicePromptMonitor {
         guard let watch = watches[id] else { return }
         switch event {
         case .appeared(let prompt):
-            guard prompt.needsPerson, watch.raised[prompt.identity] == nil else { return }
+            guard prompt.needsPerson, watch.raised[prompt.identity] == nil, !watch.automating.contains(prompt.identity) else { return }
             // The agent already asked the person to take over this device.
             guard !center.items(for: id).contains(where: { $0.origin == .agent }) else { return }
             let request = HandoffRequest(
                 client: watch.client, deviceID: id, reason: .authentication, message: Self.message(for: prompt)
             )
-            watch.raised[prompt.identity] = center.raise(request, title: Self.title(for: prompt))
+            let title = Self.title(for: prompt)
+            if prompt.kind == .passcode, let automation, automation.mode.allowsAutomation {
+                watch.automating.insert(prompt.identity)
+                Task { [weak self, weak watch] in
+                    let handled = await automation.handles(request)
+                    // Raised only when Tether could not answer it and the prompt is still there.
+                    guard let self, let watch, watch.automating.remove(prompt.identity) != nil, !handled,
+                          self.watches[id] === watch
+                    else { return }
+                    watch.raised[prompt.identity] = self.center.raise(request, title: title)
+                }
+                return
+            }
+            watch.raised[prompt.identity] = center.raise(request, title: title)
         case .disappeared(let prompt):
+            watch.automating.remove(prompt.identity)
             if let request = watch.raised.removeValue(forKey: prompt.identity) {
                 center.withdraw(request)
             }

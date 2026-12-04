@@ -12,9 +12,21 @@ struct HandoffBanner: View {
     var deviceName: String?
     /// Return and Escape answer it; off while the keyboard is captured, when keys go to the device.
     var takesKeys = true
+    /// Settings ▸ Automation could do this request (unlocking, a passcode prompt): the banner
+    /// offers Let Tether Do It, and a field for the passcode when none is saved.
+    var automation: HandoffAutomationOffer?
+    /// The person's choice: the mode (nil for Save & Enter, which keeps it) and the passcode they
+    /// typed, if they typed one.
+    var letTetherDoIt: (AutomationMode?, String?) -> Void = { _, _ in }
     let answer: (HandoffOutcome) -> Void
 
+    @State private var typed = ""
+
     static let width: CGFloat = 480
+
+    /// The field shows while no passcode is saved.
+    private var asksForPasscode: Bool { automation.map { !$0.hasSavedPasscode } ?? false }
+    private var isWorking: Bool { automation?.isWorking ?? false }
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -35,6 +47,25 @@ struct HandoffBanner: View {
                 Text(requester)
                     .font(.caption)
                     .foregroundStyle(.theme.secondaryText)
+                if asksForPasscode {
+                    HStack(spacing: 8) {
+                        SecureField("Device Passcode", text: $typed)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 200)
+                            .onSubmit(saveAndEnter)
+                            .accessibilityHint("Saved in your Keychain. Agents never see it.")
+                        Button("Save & Enter", action: saveAndEnter)
+                            .disabled(typed.isEmpty || isWorking)
+                            .accessibilityHint("Saves the passcode for this device and enters it.")
+                    }
+                    .padding(.top, 4)
+                }
+                if let failure = automation?.failure {
+                    Text(failure)
+                        .font(.caption)
+                        .foregroundStyle(.theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 8) {
                     if more > 0 {
                         Text("\(more) more waiting")
@@ -42,12 +73,26 @@ struct HandoffBanner: View {
                             .foregroundStyle(.theme.secondaryText)
                     }
                     Spacer(minLength: 0)
+                    if automation != nil {
+                        if isWorking {
+                            ProgressView()
+                                .controlSize(.small)
+                                .accessibilityLabel("Entering the passcode")
+                        }
+                        Menu("Let Tether Do It") {
+                            Button("Always") { choose(.always) }
+                            Button("Only This Session") { choose(.untilQuit) }
+                        }
+                        .fixedSize()
+                        .disabled(isWorking || (asksForPasscode && typed.isEmpty))
+                        .help("Tether enters the saved passcode for agents from now on. Change it in Settings ▸ Automation.")
+                    }
                     Button("Decline", role: .cancel) { answer(.declined) }
                         .keyboardShortcut(takesKeys ? .cancelAction : nil)
                         .accessibilityLabel("Decline")
                         .accessibilityHint("Tells the agent you won’t do this step.")
                     Button("I’m Done") { answer(.done) }
-                        .keyboardShortcut(takesKeys ? .defaultAction : nil)
+                        .keyboardShortcut(takesKeys && !asksForPasscode ? .defaultAction : nil)
                         .buttonStyle(.themeProminent)
                         .accessibilityLabel("I’m Done")
                         .accessibilityHint("Tells the agent you finished this step on the device.")
@@ -60,6 +105,17 @@ struct HandoffBanner: View {
         .glassEffect(in: .rect(cornerRadius: 18))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(item.title). \(item.request.message)")
+    }
+
+    private func saveAndEnter() {
+        guard !typed.isEmpty, !isWorking else { return }
+        letTetherDoIt(nil, typed)
+        typed = ""
+    }
+
+    private func choose(_ mode: AutomationMode) {
+        letTetherDoIt(mode, asksForPasscode ? typed : nil)
+        typed = ""
     }
 
     private var requester: String {
@@ -83,11 +139,17 @@ struct HandoffBannerSlot: View {
         }
         Group {
             if let item = items.first {
+                let device = item.deviceID.flatMap { model.devices.device($0) }
                 HandoffBanner(
                     item: item,
                     more: items.count - 1,
-                    deviceName: item.deviceID == deviceID ? nil : item.deviceID.flatMap { model.devices.device($0)?.name },
-                    takesKeys: takesKeys
+                    deviceName: item.deviceID == deviceID ? nil : device?.name,
+                    takesKeys: takesKeys,
+                    automation: model.automation.offer(for: item, device: device),
+                    letTetherDoIt: { mode, typed in
+                        guard let device else { return }
+                        Task { await model.automation.letTetherDoIt(item, device: device, mode: mode, typed: typed) }
+                    }
                 ) { center.answer(item.id, with: $0) }
                 .id(item.id)
                 .transition(.move(edge: .top).combined(with: .opacity))

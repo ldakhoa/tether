@@ -109,6 +109,16 @@ extension SettingsItem {
         "Install the skill that teaches Claude Code and Codex how to use Tether’s tools."
     )
 
+    // Automation
+    static let automationMode = SettingsItem(
+        "When a Device Is Locked",
+        "Ask you, or let Tether unlock devices and enter their passcodes for agents, until it quits or always."
+    )
+    static let savedPasscodes = SettingsItem(
+        "Saved Passcodes",
+        "The device passcodes Tether may enter, kept in your Keychain. Agents never see them."
+    )
+
     // Advanced
     static let buildCache = SettingsItem(
         "Build Cache",
@@ -139,6 +149,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
     case simulators
     case capture
     case agents
+    case automation
     case remote
     case advanced
 
@@ -151,6 +162,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .simulators: "Simulators"
         case .capture: "Capture"
         case .agents: "Agents"
+        case .automation: "Automation"
         case .remote: "Remote"
         case .advanced: "Advanced"
         }
@@ -163,6 +175,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .simulators: "iphone.gen3"
         case .capture: "camera"
         case .agents: "point.3.connected.trianglepath.dotted"
+        case .automation: "lock.open"
         case .remote: "ipad.and.iphone"
         case .advanced: "gearshape.2"
         }
@@ -184,6 +197,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
                 .mcpServer, .lookinTools, .serverStatus, .askBeforeRiskyActions, .alwaysAllowedActions,
                 .alertWhenDeviceNeedsMe, .playSoundForRequests, .connectAgent, .disconnectAgents, .commandLineTool, .agentSkill,
             ]
+        case .automation: [.automationMode, .savedPasscodes]
         case .remote: [.remoteControl, .pairDevice, .pairedDevices]
         case .advanced: [.buildCache, .exportDiagnostics, .resetWarnings]
         }
