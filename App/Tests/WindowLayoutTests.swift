@@ -6,13 +6,21 @@ import TetherCore
 
 struct WindowLayoutTests {
     @Test func panesKeepTheirWidthsAndTheCanvasTakesTheRest() {
-        #expect(WindowLayout.minimumWindowWidth(showsSidebar: true, showsInspector: true) == 543)
-        #expect(WindowLayout.minimumWindowWidth(showsSidebar: false, showsInspector: true) == 295)
-        #expect(WindowLayout.minimumWindowWidth(showsSidebar: false, showsInspector: false) == 15)
+        #expect(WindowLayout.minimumWindowWidth(showsSidebar: true, showsInspector: true) == 592)
+        #expect(WindowLayout.minimumWindowWidth(showsSidebar: false, showsInspector: true) == 344)
+        #expect(WindowLayout.minimumWindowWidth(showsSidebar: false, showsInspector: false) == 64)
         #expect(WindowLayout.canvasWidth(windowWidth: 1400, showsSidebar: true, showsInspector: true) == 872)
         #expect(WindowLayout.canvasWidth(windowWidth: 900, showsSidebar: false, showsInspector: true) == 620)
-        // Never below the sliver.
-        #expect(WindowLayout.canvasWidth(windowWidth: 400, showsSidebar: true, showsInspector: true) == 15)
+        // Never below the narrowest canvas.
+        #expect(WindowLayout.canvasWidth(windowWidth: 400, showsSidebar: true, showsInspector: true) == 64)
+    }
+
+    @Test func theNarrowestCanvasStillHoldsTheOverflowButton() {
+        // The overflow (») button is a 36-point toolbar button with about 8 points of margin on
+        // each side; anything narrower lets it, and the title, slide under the inspector's tabs.
+        #expect(WindowLayout.minimumCanvasWidth >= 36 + 2 * 8)
+        // The inspector's tabs stay inside the inspector.
+        #expect(InspectorTabPicker.width <= WindowLayout.inspectorWidth)
     }
 
     @Test func canvasControlsOverflowInTheMeasuredOrder() {

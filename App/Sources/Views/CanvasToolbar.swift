@@ -224,37 +224,94 @@ struct InspectorToggle: View {
     }
 }
 
-/// The inspector's tab control, over the inspector. It fits the inspector's fixed width.
+/// The inspector's tab control, over the inspector and as wide as its cards.
 struct InspectorTabsToolbar: ToolbarContent {
     let window: WindowState
 
     var body: some ToolbarContent {
+        // Equal space on both sides centres the control over the cards.
+        ToolbarSpacer(.flexible)
         ToolbarItem(placement: .automatic) {
             InspectorTabPicker(window: window)
         }
         .overflowPriority(.inspector)
+        ToolbarSpacer(.flexible)
     }
 }
 
+/// The tabs as icon segments in one toolbar capsule, the selected one on a lighter pill, as
+/// Device Hub draws its inspector control. The segments are drawn here because the system's
+/// segmented control cannot make them narrower than 35 points at the toolbar's size: eight are
+/// then wider than the inspector, and it clips the first and last.
 struct InspectorTabPicker: View {
-    /// Leaves room for the toolbar's margins inside the inspector's width.
-    static let width: CGFloat = WindowLayout.inspectorWidth - 48
+    /// The cards' width: the inspector's, less their 12-point margins.
+    static let width: CGFloat = WindowLayout.inspectorWidth - 24
+    /// A toolbar control's height.
+    static let height: CGFloat = 36
+    static let pillSize = CGSize(width: 30, height: 28)
+    /// Keeps the first and last pills as far from the capsule's ends as from its top and bottom.
+    static let endInset: CGFloat = 2
 
     @Bindable var window: WindowState
+    @Namespace private var pill
+    @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
 
     var body: some View {
-        Picker("Inspector", selection: $window.inspectorTab) {
-            ForEach(InspectorTab.allCases) { tab in
-                Label(tab.title, systemImage: tab.systemImage)
-                    .labelStyle(.iconOnly)
-                    .help(tab.title)
-                    .tag(tab)
+        let tabs = InspectorTab.allCases
+        let selected = tabs.firstIndex(of: window.inspectorTab)
+        HStack(spacing: 0) {
+            ForEach(Array(tabs.enumerated()), id: \.element) { index, tab in
+                let isSelected = index == selected
+                Button {
+                    window.inspectorTab = tab
+                } label: {
+                    Image(systemName: tab.systemImage)
+                        .font(.system(size: 16))
+                        .foregroundStyle(appearsActive ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(InspectorTabSegmentStyle())
+                .background {
+                    if isSelected {
+                        Capsule()
+                            .fill(pillFill)
+                            .frame(width: Self.pillSize.width, height: Self.pillSize.height)
+                            .matchedGeometryEffect(id: "pill", in: pill)
+                    }
+                }
+                // A hairline between two segments, unless one of them is the selected one.
+                .overlay(alignment: .leading) {
+                    if index > 0, !isSelected, index - 1 != selected {
+                        Rectangle()
+                            .fill(.tertiary)
+                            .frame(width: 1, height: 18)
+                    }
+                }
+                .help(tab.title)
+                .accessibilityLabel(tab.title)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.small)
-        .frame(width: InspectorTabPicker.width)
-        .help("Inspector")
+        .padding(.horizontal, Self.endInset)
+        .frame(width: Self.width, height: Self.height)
+        .animation(reducesMotion ? nil : .snappy(duration: 0.2), value: window.inspectorTab)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Inspector")
+    }
+
+    /// The selected segment's pill: a tenth lighter than the capsule in dark, darker in light.
+    private var pillFill: Color {
+        colorScheme == .dark ? .white.opacity(0.1) : .black.opacity(0.085)
+    }
+}
+
+/// A segment has no bezel of its own; while pressed its icon dims.
+private struct InspectorTabSegmentStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.5 : 1)
     }
 }

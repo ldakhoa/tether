@@ -7,6 +7,8 @@
 #   App/Scripts/screenshots.sh <Tether.app> [output folder, default App/Screenshots]
 #
 # Shots are scaled to 1x and written as PNGs.
+# The Agents pane prints the app's path, so run a copy at a neutral path such as
+# /private/tmp/tether-shot-app/Tether.app rather than one under a home folder.
 set -euo pipefail
 app="$1"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -36,7 +38,7 @@ shot() {
 shot main-dark $size -DemoAppearance dark -DemoInspectorTab info
 shot main-light $size -DemoAppearance light -DemoInspectorTab info
 # Each inspector tab (info is above).
-for tab in settings apps reports network build agent; do
+for tab in settings apps reports network build actions accessibility agent; do
     shot "inspector-$tab-dark" $size -DemoAppearance dark -DemoInspectorTab "$tab"
 done
 # Settings: each pane in dark, one in light, the search narrowed to one pane, and pairing.
@@ -55,7 +57,7 @@ shot compact-dark -DemoAppearance dark -DemoCompact YES
 shot theme-nord $size -DemoTheme nord
 shot theme-dracula $size -DemoTheme dracula
 # Three widths from the resize ladder.
-for width in 900 640 543; do
+for width in 900 640 592; do
     shot "width-$width" -DemoWindowSize "${width}x760" -DemoAppearance dark
 done
 du -sh "$out"

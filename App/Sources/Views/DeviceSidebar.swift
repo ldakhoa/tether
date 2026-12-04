@@ -292,27 +292,77 @@ struct FilterField<Accessory: View>: View {
     }
 }
 
-/// A 36-point rounded tile with a device glyph.
+/// A 32-point round tile with a device glyph, as Xcode's Device Hub draws its device list: a
+/// running device is filled with the accent on a brighter tile, a stopped one is a dim outline.
 struct DeviceTile: View {
     let systemImage: String
     var isActive = false
     var status: DeviceStatus?
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 9, style: .continuous)
-            .fill(.theme.controlFill)
-            .frame(width: 36, height: 36)
+        Circle()
+            .fill(isActive ? .theme.pressedFill : .theme.hoverFill)
+            .frame(width: 32, height: 32)
             .overlay {
-                Image(systemName: systemImage)
-                    .font(.system(size: 17, weight: .light))
-                    .foregroundStyle(isActive ? AnyShapeStyle(.theme.accent) : AnyShapeStyle(.theme.secondaryText))
+                DeviceGlyph(systemImage: systemImage, isActive: isActive)
             }
+            // The dot's centre sits on the tile's edge.
             .overlay(alignment: .bottomLeading) {
                 if let status {
                     StatusDot(status: status)
-                        .offset(x: -2, y: 2)
                 }
             }
+    }
+}
+
+/// The glyph on a `DeviceTile`. Phones and tablets are drawn here, because their symbols have
+/// no filled variant; every other device uses its symbol.
+private struct DeviceGlyph: View {
+    let systemImage: String
+    let isActive: Bool
+
+    private enum Drawn {
+        case phone, tablet
+
+        init?(systemImage: String) {
+            switch systemImage {
+            case "iphone", "smartphone": self = .phone
+            case "ipad": self = .tablet
+            default: return nil
+            }
+        }
+
+        var size: CGSize {
+            switch self {
+            case .phone: CGSize(width: 11, height: 19)
+            case .tablet: CGSize(width: 15, height: 19)
+            }
+        }
+    }
+
+    var body: some View {
+        if let drawn = Drawn(systemImage: systemImage) {
+            let outline = RoundedRectangle(cornerRadius: 3, style: .continuous)
+            // The bezel and the marks on the screen: near black over the accent, dim otherwise.
+            let line = isActive ? AnyShapeStyle(Color.black.opacity(0.85)) : AnyShapeStyle(.theme.tertiaryText)
+            outline
+                .fill(isActive ? AnyShapeStyle(.theme.accent) : AnyShapeStyle(.clear))
+                .overlay { outline.strokeBorder(line, lineWidth: 1) }
+                .overlay(alignment: .top) {
+                    if drawn == .phone {
+                        Capsule().fill(line).frame(width: 3.5, height: 1.25).padding(.top, 2.25)
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    Capsule().fill(line).frame(width: 4.5, height: 1).padding(.bottom, 2.25)
+                }
+                .frame(width: drawn.size.width, height: drawn.size.height)
+        } else {
+            Image(systemName: systemImage)
+                .symbolVariant(isActive ? .fill : .none)
+                .font(.system(size: 15))
+                .foregroundStyle(isActive ? AnyShapeStyle(.theme.accent) : AnyShapeStyle(.theme.tertiaryText))
+        }
     }
 }
 
@@ -324,11 +374,12 @@ struct DeviceRow: View {
         let status = model.status(of: device)
         let isAgentActive = model.activity.activeDevices.contains(device.id)
         HStack(spacing: 10) {
-            // Shut-down devices have no dot; every other state shows one.
+            // The glyph says whether the device is running. The dot is for what the glyph cannot
+            // say: mirrored live, connecting, or in need of attention.
             DeviceTile(
                 systemImage: device.platform.symbolName,
                 isActive: device.isBooted,
-                status: status == .idle && !device.isBooted ? nil : status
+                status: status == .idle ? nil : status
             )
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
@@ -362,7 +413,7 @@ struct DeviceRow: View {
                 }
             }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 5)
         .animation(.easeInOut(duration: 0.2), value: isAgentActive)
         .accessibilityElement(children: .combine)
         .accessibilityValue(status.title)
@@ -381,7 +432,7 @@ struct NoDevicesRow: View {
                     .foregroundStyle(.theme.secondaryText)
             }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 5)
     }
 }
 

@@ -36,9 +36,9 @@ enum InspectorTab: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .settings: "slider.horizontal.3"
-        case .info: "info.circle"
+        case .info: "info"
         case .apps: "square.grid.2x2"
-        case .reports: "doc.text"
+        case .reports: "text.document"
         case .network: "network"
         case .build: "hammer"
         case .actions: "bolt"

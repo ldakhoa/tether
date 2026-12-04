@@ -15,7 +15,8 @@ struct MainView: View {
         @Bindable var devices = model.devices
         let device = model.selectedDevice
         // The sidebar and the inspector keep their widths; the canvas between them takes every
-        // change of window width, down to a sliver. Neither pane closes on its own.
+        // change of window width, down to room for the toolbar's overflow button. Neither pane
+        // closes on its own.
         NavigationSplitView(columnVisibility: $columns) {
             DeviceSidebar()
                 .navigationSplitViewColumnWidth(WindowLayout.sidebarWidth)

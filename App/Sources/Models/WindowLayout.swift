@@ -1,12 +1,16 @@
 import CoreGraphics
 
 /// The main window's pane widths. The sidebar and the inspector keep their widths at every
-/// window size; the canvas between them takes whatever is left, down to a sliver.
+/// window size; the canvas between them takes whatever is left, down to a narrow strip.
 enum WindowLayout {
     static let sidebarWidth: CGFloat = 248
     static let inspectorWidth: CGFloat = 280
-    /// The narrowest the canvas gets before the window stops shrinking.
-    static let minimumCanvasWidth: CGFloat = 15
+    /// The narrowest the canvas gets before the window stops shrinking. Device Hub lets it go
+    /// down to a 15-point sliver, where its overflow (») button hangs over the inspector's small
+    /// three-segment control. Tether's inspector tabs fill the inspector's width, so the canvas
+    /// keeps room for the overflow button above it instead. Below about 60 points the title bar
+    /// also pushes the device's name past the button and under the tabs, hence a little more.
+    static let minimumCanvasWidth: CGFloat = 64
     static let minimumWindowHeight: CGFloat = 420
 
     /// The narrowest window for the panes that are showing.
