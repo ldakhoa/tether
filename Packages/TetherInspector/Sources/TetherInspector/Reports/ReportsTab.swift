@@ -64,9 +64,9 @@ private struct ReportsContent: View {
         .task { await model.refresh() }
     }
 
-    /// Not a segmented `Picker`: its four equal segments would ask for more than the column.
+    /// Four equal segments ask for more than the column, so this becomes a pop-up button there.
     private var sectionPicker: some View {
-        SegmentedPicker("Section", values: ReportsModel.Section.allCases, selection: $model.section, title: \.title)
+        AdaptivePicker("Section", values: ReportsModel.Section.allCases, selection: $model.section, title: \.title)
     }
 }
 

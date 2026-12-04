@@ -149,14 +149,18 @@ private struct AppsContent: View {
         }
     }
 
+    /// The filter field with a pop-up button beside it for which apps to show: four segments
+    /// would run past the column.
     private var controls: some View {
-        VStack(spacing: 8) {
+        HStack(spacing: 6) {
+            SearchField("Filter", text: $model.searchText)
             Picker("Show", selection: $model.filter) {
                 ForEach(AppsModel.Filter.allCases) { Text($0.title).tag($0) }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.menu)
             .labelsHidden()
-            SearchField("Filter", text: $model.searchText)
+            .fixedSize()
+            .help("Which apps to show")
         }
         .controlSize(.small)
         .padding(.horizontal, 10)

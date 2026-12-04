@@ -78,18 +78,23 @@ private struct BuildHistoryContent: View {
         .onChange(of: model.scheme) { shownBuilds = 10 }
     }
 
+    /// The title with the period as a pop-up button beside it: four segments would run past the
+    /// inspector's column.
     private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        HStack(alignment: .firstTextBaseline) {
             Text("Build History")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 4)
                 .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
             Picker("Period", selection: $model.period) {
                 ForEach(BuildHistoryModel.Period.allCases) { Text($0.title).tag($0) }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.menu)
             .labelsHidden()
+            .controlSize(.small)
+            .fixedSize()
         }
     }
 

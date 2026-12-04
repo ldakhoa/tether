@@ -7,9 +7,12 @@ import TetherInspector
 import TetherInspectorTesting
 
 /// Every tab must fit the inspector's 280-point column with long content: offered 280 points it
-/// takes at most 280, and its narrowest is at most 280. A tab whose minimum is wider is laid
-/// out wider than the column, centred, and cut on both sides. (Ideal widths are reported but not
-/// checked: truncating text ideally shows all of itself, and the column always offers a width.)
+/// takes at most 280, its narrowest is at most 280, and no AppKit control is drawn past either
+/// edge or narrower than its segments need. A tab whose minimum is wider is laid out wider than
+/// the column, centred, and cut on both sides. A segmented control squeezed here asks for its
+/// full width in the app's inspector and pushes the whole tab past both edges. (Ideal widths are
+/// reported but not checked: truncating text ideally shows all of itself, and the column always
+/// offers a width.)
 @MainActor
 @Suite(.serialized) struct InspectorWidthTests {
     nonisolated static let column: CGFloat = 280
@@ -18,8 +21,15 @@ import TetherInspectorTesting
         var minimum: CGFloat
         var ideal: CGFloat
         var laidOut: CGFloat
-        var description: String { "minimum \(minimum), ideal \(ideal), laid out \(laidOut)" }
-        var fits: Bool { minimum <= InspectorWidthTests.column && laidOut <= InspectorWidthTests.column }
+        /// AppKit controls drawn past the column's edges or squeezed, with their frames.
+        var pastEdges: [String] = []
+        var description: String {
+            "minimum \(minimum), ideal \(ideal), laid out \(laidOut)"
+                + (pastEdges.isEmpty ? "" : ", past the edges: \(pastEdges.joined(separator: "; "))")
+        }
+        var fits: Bool {
+            minimum <= InspectorWidthTests.column && laidOut <= InspectorWidthTests.column && pastEdges.isEmpty
+        }
     }
 
     /// Hosts `view` in a window as wide as the column, lets lazy rows and tasks run, then reads
@@ -44,10 +54,32 @@ import TetherInspectorTesting
         let result = Widths(
             minimum: controller.sizeThatFits(in: CGSize(width: 0, height: 700)).width,
             ideal: hosting.intrinsicContentSize.width,
-            laidOut: controller.sizeThatFits(in: CGSize(width: Self.column, height: 700)).width
+            laidOut: controller.sizeThatFits(in: CGSize(width: Self.column, height: 700)).width,
+            pastEdges: controls(pastTheEdgesOf: container, in: hosting)
         )
         hosting.removeFromSuperview()
         return result
+    }
+
+    /// The visible AppKit controls under `view` whose frames run past `column`'s sides, and the
+    /// segmented controls narrower than their segments need.
+    func controls(pastTheEdgesOf column: NSView, in view: NSView) -> [String] {
+        view.subviews.filter { !$0.isHiddenOrHasHiddenAncestor }.flatMap { subview in
+            var found = controls(pastTheEdgesOf: column, in: subview)
+            if subview is NSControl {
+                let frame = subview.convert(subview.bounds, to: column)
+                if frame.minX < -0.5 || frame.maxX > column.bounds.width + 0.5 {
+                    found.insert("\(type(of: subview)) at x \(frame.minX)…\(frame.maxX)", at: 0)
+                }
+            }
+            if let segmented = subview as? NSSegmentedControl,
+               segmented.frame.width + 0.5 < segmented.intrinsicContentSize.width {
+                found.insert(
+                    "segmented control \(segmented.frame.width) wide, needs \(segmented.intrinsicContentSize.width)", at: 0
+                )
+            }
+            return found
+        }
     }
 
     // MARK: Long content
