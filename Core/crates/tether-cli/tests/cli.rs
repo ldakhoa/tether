@@ -1310,6 +1310,9 @@ mod skill {
             host.network = Some(Arc::new(FakeNetworkHost::default()));
             host.prompts = Some(Arc::new(FakePromptHost::default()));
             host.webinspector = Some(Arc::new(FakeWebInspectorHost::default()));
+            host.window = Some(Arc::new(
+                tether_core::window::fake::FakeWindowHost::default(),
+            ));
         });
         // A watch makes `rotate_crown` listed, so the skill may name it.
         let mut devices = tether_core::testing::sample_devices("fake");
@@ -1944,4 +1947,130 @@ mod skill {
             overview.stdout
         );
     }
+}
+
+/// An `open` stub that leaves a marker file when anything runs it.
+fn open_stub(folder: &Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(folder).unwrap();
+    let marker = folder.join("opened");
+    let stub = folder.join("open-stub");
+    std::fs::write(
+        &stub,
+        format!("#!/bin/sh\necho \"$@\" > '{}'\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (stub, marker)
+}
+
+#[test]
+fn logs_and_mcp_never_start_tether_even_when_launching_is_allowed() {
+    let socket = scratch_socket_path("cli");
+    let folder = socket.parent().unwrap().to_path_buf();
+    let (stub, marker) = open_stub(&folder);
+    let allow = [
+        ("TETHER_MCP_NO_LAUNCH", ""),
+        ("TETHER_MCP_OPEN_COMMAND", stub.to_str().unwrap()),
+    ];
+
+    let ran = run(&socket, &["logs", "--last", "5"], &allow);
+    assert_eq!(ran.code, 3, "{}", ran.stderr);
+
+    // A state file from this test process, so `mcp` reads it and not Tether's preference.
+    write_state(&socket, &ServerState::current(ServerSwitch::Off)).unwrap();
+    let ran = run(&socket, &["mcp"], &allow);
+    assert_eq!(ran.code, 3, "{}", ran.stderr);
+    assert!(
+        ran.stdout.contains("with its MCP server off"),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        ran.stdout
+            .contains(&format!("Socket: {}", socket.display()))
+    );
+
+    write_state(&socket, &ServerState::current(ServerSwitch::On)).unwrap();
+    let ran = run(&socket, &["mcp", "status", "--json"], &allow);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let report = ran.json();
+    assert_eq!(report["state"], "on");
+    assert_eq!(report["pid"], json!(std::process::id()));
+
+    assert!(!marker.exists(), "something ran open");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn app_and_mcp_usage_mistakes_exit_2() {
+    let socket = scratch_socket_path("cli");
+    for args in [
+        ["app", "quit", "--hidden"].as_slice(),
+        ["app", "restart"].as_slice(),
+        ["mcp", "setup", "cursor"].as_slice(),
+        ["mcp", "on", "--print"].as_slice(),
+        ["devices", "remove"].as_slice(),
+        ["mirror", "pause"].as_slice(),
+    ] {
+        let ran = run(&socket, args, &[]);
+        assert_eq!(ran.code, 2, "{args:?}: {}", ran.stderr);
+        assert!(ran.stdout.is_empty());
+    }
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[test]
+fn window_commands_need_a_tether_with_a_window() {
+    let world = World::start(ApprovalDecision::AllowOnce);
+    let ran = world.tether(&["devices", "select", "Fake iPad"]);
+    assert_eq!(ran.code, 5, "{}", ran.stderr);
+    assert!(ran.stderr.contains("select_device"), "{}", ran.stderr);
+}
+
+#[test]
+fn window_commands_reach_the_window() {
+    use tether_core::window::WindowAction;
+    use tether_core::window::fake::FakeWindowHost;
+
+    let window = Arc::new(FakeWindowHost::default());
+    let host = window.clone();
+    let world = World::start_with(ApprovalDecision::Deny, move |h| h.window = Some(host));
+
+    let ran = world.tether(&["devices", "select", "Fake iPad"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(ran.stdout.trim(), "Did selectDevice for FAKE-IPAD.");
+    for (verb, action) in [
+        ("start", WindowAction::StartMirroring),
+        ("reconnect", WindowAction::ReconnectMirroring),
+        ("stop", WindowAction::StopMirroring),
+    ] {
+        let ran = world.tether(&["mirror", verb]);
+        assert_eq!(ran.code, 0, "{verb}: {}", ran.stderr);
+        assert_eq!(
+            ran.stdout.trim(),
+            format!("Did {} for FAKE-IPHONE.", action.as_str())
+        );
+    }
+    let ran = world.tether(&["devices", "remove", "Fake iPad"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+
+    // Refused before the window is asked, and no approval is needed (the world declines all).
+    let ran = world.tether(&["devices", "remove", "Fake Phone"]);
+    assert_eq!(ran.code, 1);
+    assert!(ran.stderr.contains("is a real device"), "{}", ran.stderr);
+    let ran = world.tether(&["mirror", "start", "Fake iPad"]);
+    assert_eq!(ran.code, 1);
+    assert!(ran.stderr.contains("not running"), "{}", ran.stderr);
+
+    assert_eq!(
+        window.calls(),
+        [
+            (WindowAction::SelectDevice, "FAKE-IPAD".to_owned()),
+            (WindowAction::StartMirroring, "FAKE-IPHONE".to_owned()),
+            (WindowAction::ReconnectMirroring, "FAKE-IPHONE".to_owned()),
+            (WindowAction::StopMirroring, "FAKE-IPHONE".to_owned()),
+            (WindowAction::RemoveFromList, "FAKE-IPAD".to_owned()),
+        ]
+    );
 }

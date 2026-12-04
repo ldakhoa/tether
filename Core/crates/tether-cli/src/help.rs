@@ -74,9 +74,11 @@ pub fn command(command: &Cmd) -> String {
     }
     text.push_str("\nOptions for every command:\n");
     // The agent setup commands only read and write files: the connection options mean nothing.
-    let common = COMMON
-        .iter()
-        .filter(|option| command.group != Group::Agents || option.long == "help");
+    let common = COMMON.iter().filter(|option| {
+        (command.group != Group::Agents || option.long == "help")
+            // `app` and `mcp` act on Tether itself, not on a device.
+            && !(matches!(command.name, "app" | "mcp") && option.long == "device")
+    });
     for option in common {
         let mut shortened = *option;
         // The device option is explained once, in the overview; here it is a reminder.

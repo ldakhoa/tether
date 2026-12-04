@@ -13,6 +13,14 @@ Tether may offer more tools than this file lists.
 - `create_simulator`: `name`*, `model`* (a device type name or identifier), `os_version`
   (such as `26.3`). Creates it shut down.
 - `delete_simulator`: `device`*. Asks the person first; simulators only.
+- `remove_device_from_list`: `device`*. Simulators and emulators only; not deleted, and the
+  list shows it again while it runs.
+
+## Tether's window (rarely needed; for the person watching)
+
+- `select_device`: `device`. Selects it in Tether's sidebar.
+- `start_mirroring`, `stop_mirroring`, `reconnect_mirroring`: `device`. Booted devices only;
+  stopping leaves the device running.
 
 ## Looking
 
@@ -145,6 +153,7 @@ page's URL or title; leave it out when the simulator has one web view.
 | Command | Tool |
 | --- | --- |
 | `tether devices [--booted]`, `tether boot <device>`, `tether shutdown <device>`, `tether sim-create <name> --model <type> [--os v]`, `tether sim-delete <device>` | `list_devices`, `boot_device`, `shutdown_device`, `create_simulator`, `delete_simulator` |
+| `tether devices select [<device>]`, `tether devices remove <device>`, `tether mirror start\|stop\|reconnect [<device>]` | `select_device`, `remove_device_from_list`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` |
 | `tether screenshot [-o file]`, `tether elements [--interactive]` | `screenshot`, `describe_ui` |
 | `tether tap`, `tether double-tap`, `tether long-press`, `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `scroll`, `pinch` |
 | `tether type`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether back`, `tether hide-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `go_back`, `hide_keyboard` |
@@ -158,3 +167,4 @@ page's URL or title; leave it out when the simulator has one web view.
 | `tether record start`, `tether record stop` | `start_recording`, `stop_recording` |
 | `tether schemes <project>`, `tether build-run <project>` | `list_schemes`, `build_and_run` |
 | `tether call <tool> key=value …` | any tool, including the network, view inspection and settings tools |
+| `tether app open [--hidden]`, `tether app quit`, `tether mcp [status]`, `tether mcp on\|off`, `tether mcp setup claude\|codex [--print]`, `tether mcp config` | no tool: they act on Tether itself, without its MCP server |

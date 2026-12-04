@@ -45,6 +45,7 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 - `save_screenshot` writes a full-resolution file to disk for the person to keep. It is not
   how you look at the screen.
 - `get_foreground_app` says which app is in front, which settles "did that open Safari?".
+- Tether's window is the person's: use `select_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` and `remove_device_from_list` only when they ask.
 
 ## 3. Act by label first
 
@@ -236,9 +237,8 @@ stdout; images are saved to files and the path is printed.
 
 Exit status: 0 success; 1 the tool failed or timed out; 2 bad usage; 3 Tether is not running
 or its server is off; 4 the person declined an approval (stop, as in section 8); 5 this Tether
-lacks the tool. In a script, treat 4 as final, not as something to retry. The command
-starts Tether if it is not running unless `--no-launch` is given. Use `--device` when more than one
-device is booted.
+lacks the tool. In a script, treat 4 as final, not as something to retry. Commands start
+Tether when needed (not `tether status`, `tether mcp`, `tether logs` or with `--no-launch`); `--device` picks a booted device. `tether app open|quit` and `tether mcp on|off|setup` act on Tether itself: only when asked.
 
 ## Habits that save time
 

@@ -5,6 +5,7 @@
 //! Results go to stdout, messages to stderr; the exit status says what happened (see
 //! `tether --help`).
 
+pub mod app;
 pub mod client;
 pub mod commands;
 pub mod help;
@@ -188,7 +189,20 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
     if let Action::Skill(request) = &plan.action {
         return skill::run(request);
     }
-    let mut session = match Session::open(&globals.options) {
+    if let Action::App(verb) = plan.action {
+        return app::app(verb, &mut app::Machine::live(&globals.options)).print();
+    }
+    if let Action::Mcp(verb) = plan.action {
+        return app::mcp(
+            verb,
+            globals.json,
+            &mut app::Machine::live(&globals.options),
+        )
+        .print();
+    }
+    let mut options = globals.options;
+    options.no_launch |= plan.never_launches;
+    let mut session = match Session::open(&options) {
         Ok(session) => session,
         Err(failure) => return fail(&failure),
     };
@@ -205,7 +219,9 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
         }
         Action::Call { tool, args, pairs } => (tool, args, pairs),
         Action::Tool { tool, args } => (tool.to_owned(), args, Vec::new()),
-        Action::Status | Action::Skill(_) => unreachable!("handled above"),
+        Action::Status | Action::Skill(_) | Action::App(_) | Action::Mcp(_) => {
+            unreachable!("handled above")
+        }
     };
     let tool = match session.require(&name) {
         Ok(tool) => tool.clone(),

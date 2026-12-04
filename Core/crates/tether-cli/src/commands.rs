@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
+use crate::app::{AppVerb, McpVerb, SetupAgent};
 use crate::skill::{Agent, Request, Verb};
 use crate::spec::{Action, Cmd, Group, Opt, Parsed, Plan};
 
@@ -169,6 +170,63 @@ fn status(_: &Parsed) -> Built {
     Ok(Plan::of(Action::Status))
 }
 
+fn app(p: &Parsed) -> Built {
+    let verb = match positional(p, 0, "action: open or quit")? {
+        "open" => AppVerb::Open {
+            hidden: p.has("hidden"),
+        },
+        "quit" => AppVerb::Quit,
+        other => return Err(format!("unknown action \"{other}\"; use open or quit")),
+    };
+    if p.has("hidden") && verb == AppVerb::Quit {
+        return Err("--hidden only applies to open".into());
+    }
+    if p.has("no-launch") && matches!(verb, AppVerb::Open { .. }) {
+        return Err("--no-launch cannot be used with open".into());
+    }
+    Ok(Plan::of(Action::App(verb)).without_launch())
+}
+
+fn mcp(p: &Parsed) -> Built {
+    let verb = p
+        .positionals
+        .first()
+        .map(String::as_str)
+        .unwrap_or("status");
+    let verb = match verb {
+        "status" => McpVerb::Status,
+        "on" => McpVerb::On,
+        "off" => McpVerb::Off,
+        "config" => McpVerb::Config,
+        "setup" => {
+            let word = positional(p, 1, "agent: claude or codex")?;
+            let agent = SetupAgent::parse(word)
+                .ok_or_else(|| format!("unknown agent \"{word}\"; use claude or codex"))?;
+            McpVerb::Setup {
+                agent,
+                print: p.has("print"),
+            }
+        }
+        other => {
+            return Err(format!(
+                "unknown action \"{other}\"; use status, on, off, setup or config"
+            ));
+        }
+    };
+    let extra = if matches!(verb, McpVerb::Setup { .. }) {
+        2
+    } else {
+        1
+    };
+    if let Some(word) = p.positionals.get(extra) {
+        return Err(format!("unexpected argument \"{word}\""));
+    }
+    if p.has("print") && !matches!(verb, McpVerb::Setup { .. }) {
+        return Err("--print only applies to setup".into());
+    }
+    Ok(Plan::of(Action::Mcp(verb)).without_launch())
+}
+
 fn tools(_: &Parsed) -> Built {
     Ok(Plan::of(Action::Tools))
 }
@@ -207,17 +265,68 @@ fn call(p: &Parsed) -> Built {
         action: Action::Call { tool, args, pairs },
         save_to: p.value("output").map(str::to_owned),
         path_only: false,
+        never_launches: false,
     })
 }
 
 // MARK: Devices
 
 fn devices(p: &Parsed) -> Built {
-    let mut args = Map::new();
-    if p.has("booted") {
-        args.insert("state".into(), json!("booted"));
+    let verb = p.positionals.first().map(String::as_str).unwrap_or("list");
+    if p.has("booted") && verb != "list" {
+        return Err("--booted only applies to the list".into());
     }
-    plan("list_devices", args)
+    match verb {
+        "list" => {
+            if p.positionals.len() > 1 {
+                return Err(format!("unexpected argument \"{}\"", p.positionals[1]));
+            }
+            let mut args = Map::new();
+            if p.has("booted") {
+                args.insert("state".into(), json!("booted"));
+            }
+            plan("list_devices", args)
+        }
+        // Optional: left out, the one booted device.
+        "select" => plan("select_device", optional_device(p, 1)),
+        "remove" => {
+            let args = optional_device(p, 1);
+            if args.is_empty() {
+                return Err("missing device to remove (a name or id from `tether devices`)".into());
+            }
+            plan("remove_device_from_list", args)
+        }
+        other => Err(format!(
+            "unknown action \"{other}\"; use list, select or remove"
+        )),
+    }
+}
+
+/// The device named at `index`, or by `--device`; empty when neither names one.
+fn optional_device(p: &Parsed, index: usize) -> Map<String, Value> {
+    let mut args = Map::new();
+    let name = p
+        .positionals
+        .get(index)
+        .map(String::as_str)
+        .or_else(|| p.value("device"));
+    set_text(&mut args, "device", name);
+    args
+}
+
+fn mirror(p: &Parsed) -> Built {
+    let verb = positional(p, 0, "action: start, stop or reconnect")?;
+    let tool = match verb {
+        "start" => "start_mirroring",
+        "stop" => "stop_mirroring",
+        "reconnect" => "reconnect_mirroring",
+        other => {
+            return Err(format!(
+                "unknown action \"{other}\"; use start, stop or reconnect"
+            ));
+        }
+    };
+    plan(tool, optional_device(p, 1))
 }
 
 fn device_argument(p: &Parsed) -> Result<Map<String, Value>, String> {
@@ -286,6 +395,7 @@ fn screenshot(p: &Parsed) -> Built {
         },
         save_to: output.map(str::to_owned),
         path_only: true,
+        never_launches: false,
     })
 }
 
@@ -718,7 +828,8 @@ fn logs(p: &Parsed) -> Built {
     set_text(&mut args, "level", p.value("level"));
     set(&mut args, "last_seconds", opt_whole(p, "last")?);
     set(&mut args, "limit", opt_whole(p, "limit")?);
-    plan("read_logs", args)
+    // Reading the log is no reason to start Tether.
+    Ok(plan("read_logs", args)?.without_launch())
 }
 
 fn app_data(p: &Parsed) -> Built {
@@ -893,6 +1004,34 @@ pub static COMMANDS: &[Cmd] = &[
         build: status,
     },
     Cmd {
+        name: "app",
+        group: Group::Control,
+        summary: "Open Tether in the background, or quit it.",
+        usage: "open [--hidden] | quit",
+        options: &[Opt::flag(
+            "hidden",
+            "Open without a window, as Tether starts for agents when its MCP server is on.",
+        )],
+        max_positionals: 1,
+        notes: "open waits until Tether is running. quit asks Tether to quit as Tether ▸ Quit Tether does, and waits until it has. Neither uses the MCP server.",
+        example: "tether app open --hidden",
+        build: app,
+    },
+    Cmd {
+        name: "mcp",
+        group: Group::Control,
+        summary: "Show or switch Tether's MCP server, and connect agents to it.",
+        usage: "[status] | on | off | setup claude|codex [--print] | config",
+        options: &[Opt::flag(
+            "print",
+            "With setup: print the commands instead of running them.",
+        )],
+        max_positionals: 2,
+        notes: "status says whether the server is on and where it listens, without starting Tether; it exits 0 when the server is on and 3 when it is not. on and off switch it as Settings ▸ MCP does, also while it is off; when Tether is not running, the choice applies when it opens. setup runs what Settings ▸ Agents runs for Claude Code or Codex, and config prints the JSON entry other MCP clients take.",
+        example: "tether mcp\n  tether mcp on\n  tether mcp setup claude --print\n  tether mcp config",
+        build: mcp,
+    },
+    Cmd {
         name: "tools",
         group: Group::Control,
         summary: "List the tools this Tether offers.",
@@ -925,12 +1064,12 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "devices",
         group: Group::Devices,
-        summary: "List simulators and devices with their state.",
-        usage: "[--booted]",
+        summary: "List devices, select one in Tether's window, or remove one from the list.",
+        usage: "[list [--booted] | select [<device>] | remove <device>]",
         options: &[Opt::flag("booted", "Only devices that are running.")],
-        max_positionals: 0,
-        notes: "",
-        example: "tether devices --booted",
+        max_positionals: 2,
+        notes: "select shows the device in Tether's sidebar; every other command works whether or not the window shows it. remove takes a simulator or emulator off the list without deleting it (Settings ▸ Simulators ▸ Removed Devices puts it back); real devices cannot be removed.",
+        example: "tether devices --booted\n  tether devices select \"iPhone 17\"\n  tether devices remove \"iPad Air (old)\"",
         build: devices,
     },
     Cmd {
@@ -1004,6 +1143,17 @@ pub static COMMANDS: &[Cmd] = &[
         build: language,
     },
     // Screen
+    Cmd {
+        name: "mirror",
+        group: Group::Screen,
+        summary: "Start, stop or reconnect a device's mirror in Tether's window.",
+        usage: "start|stop|reconnect [<device>]",
+        options: &[],
+        max_positionals: 2,
+        notes: "The mirror is for watching; screenshots, taps and every other command work without it. stop leaves the device running. reconnect opens a fresh connection for a mirror that froze, as Reconnect in Tether's toolbar does.",
+        example: "tether mirror reconnect \"iPhone 17\"",
+        build: mirror,
+    },
     Cmd {
         name: "screenshot",
         group: Group::Screen,
@@ -1736,6 +1886,156 @@ mod tests {
 
     fn tool_and_args(command: &str, args: &[&str]) -> (String, Value) {
         plan_for(command, args).unwrap()
+    }
+
+    fn built(command: &str, args: &[&str]) -> Result<Plan, String> {
+        let cmd = find(command).unwrap();
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let options: Vec<&Opt> = cmd.options.iter().chain(COMMON.iter()).collect();
+        (cmd.build)(&parse(&args, &options)?)
+    }
+
+    #[test]
+    fn devices_lists_selects_and_removes() {
+        assert_eq!(
+            tool_and_args("devices", &[]),
+            ("list_devices".into(), json!({}))
+        );
+        assert_eq!(
+            tool_and_args("devices", &["list", "--booted"]),
+            ("list_devices".into(), json!({"state": "booted"}))
+        );
+        assert_eq!(
+            tool_and_args("devices", &["select", "iPhone 17"]),
+            ("select_device".into(), json!({"device": "iPhone 17"}))
+        );
+        // Left out, the server picks the one booted device.
+        assert_eq!(
+            tool_and_args("devices", &["select"]),
+            ("select_device".into(), json!({}))
+        );
+        assert_eq!(
+            tool_and_args("devices", &["remove", "Old iPad"]),
+            (
+                "remove_device_from_list".into(),
+                json!({"device": "Old iPad"})
+            )
+        );
+        assert_eq!(
+            tool_and_args("devices", &["remove", "-d", "Old iPad"]),
+            (
+                "remove_device_from_list".into(),
+                json!({"device": "Old iPad"})
+            )
+        );
+        assert!(
+            plan_for("devices", &["remove"])
+                .unwrap_err()
+                .contains("missing device")
+        );
+        assert!(plan_for("devices", &["select", "--booted"]).is_err());
+        assert!(
+            plan_for("devices", &["hide", "x"])
+                .unwrap_err()
+                .contains("unknown action")
+        );
+        assert!(plan_for("devices", &["list", "x"]).is_err());
+    }
+
+    #[test]
+    fn mirror_starts_stops_and_reconnects() {
+        for (verb, tool) in [
+            ("start", "start_mirroring"),
+            ("stop", "stop_mirroring"),
+            ("reconnect", "reconnect_mirroring"),
+        ] {
+            assert_eq!(tool_and_args("mirror", &[verb]), (tool.into(), json!({})));
+            assert_eq!(
+                tool_and_args("mirror", &[verb, "Pixel 9"]),
+                (tool.into(), json!({"device": "Pixel 9"}))
+            );
+        }
+        assert!(plan_for("mirror", &[]).is_err());
+        assert!(plan_for("mirror", &["pause"]).is_err());
+    }
+
+    #[test]
+    fn app_and_mcp_never_go_through_the_socket() {
+        assert_eq!(
+            built("app", &["open", "--hidden"]).unwrap().action,
+            Action::App(AppVerb::Open { hidden: true })
+        );
+        assert_eq!(
+            built("app", &["quit"]).unwrap().action,
+            Action::App(AppVerb::Quit)
+        );
+        assert!(built("app", &["quit", "--hidden"]).is_err());
+        assert!(built("app", &["open", "--no-launch"]).is_err());
+        assert!(built("app", &[]).is_err());
+        assert!(built("app", &["restart"]).is_err());
+
+        assert_eq!(
+            built("mcp", &[]).unwrap().action,
+            Action::Mcp(McpVerb::Status)
+        );
+        assert_eq!(
+            built("mcp", &["status"]).unwrap().action,
+            Action::Mcp(McpVerb::Status)
+        );
+        assert_eq!(
+            built("mcp", &["on"]).unwrap().action,
+            Action::Mcp(McpVerb::On)
+        );
+        assert_eq!(
+            built("mcp", &["off"]).unwrap().action,
+            Action::Mcp(McpVerb::Off)
+        );
+        assert_eq!(
+            built("mcp", &["config"]).unwrap().action,
+            Action::Mcp(McpVerb::Config)
+        );
+        assert_eq!(
+            built("mcp", &["setup", "claude", "--print"])
+                .unwrap()
+                .action,
+            Action::Mcp(McpVerb::Setup {
+                agent: SetupAgent::Claude,
+                print: true
+            })
+        );
+        assert_eq!(
+            built("mcp", &["setup", "codex"]).unwrap().action,
+            Action::Mcp(McpVerb::Setup {
+                agent: SetupAgent::Codex,
+                print: false
+            })
+        );
+        assert!(built("mcp", &["setup"]).is_err());
+        assert!(built("mcp", &["setup", "cursor"]).is_err());
+        assert!(built("mcp", &["on", "--print"]).is_err());
+        assert!(built("mcp", &["on", "now"]).is_err());
+        assert!(built("mcp", &["toggle"]).is_err());
+    }
+
+    #[test]
+    fn status_mcp_logs_and_app_never_start_tether() {
+        for (command, args) in [
+            ("mcp", vec![]),
+            ("mcp", vec!["on"]),
+            ("logs", vec![]),
+            ("app", vec!["quit"]),
+            ("app", vec!["open"]),
+        ] {
+            assert!(
+                built(command, &args).unwrap().never_launches,
+                "{command} {args:?}"
+            );
+        }
+        // `status` is handled before any connection, and never starts the app either.
+        assert_eq!(built("status", &[]).unwrap().action, Action::Status);
+        // Other commands start Tether when it is not running, unless told not to.
+        assert!(!built("devices", &[]).unwrap().never_launches);
+        assert!(!built("mirror", &["start"]).unwrap().never_launches);
     }
 
     #[test]

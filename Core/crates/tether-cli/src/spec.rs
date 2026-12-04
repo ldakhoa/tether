@@ -105,6 +105,10 @@ pub enum Action {
     Status,
     /// `tether skill`: works on local files and never connects to Tether.
     Skill(crate::skill::Request),
+    /// `tether app`: opens or quits Tether without its socket.
+    App(crate::app::AppVerb),
+    /// `tether mcp`: the server switch and agent setup, without the socket.
+    Mcp(crate::app::McpVerb),
     Tools,
     /// Any tool, by name: `key=value` pairs are typed by the tool's own schema.
     Call {
@@ -126,6 +130,8 @@ pub struct Plan {
     pub save_to: Option<String>,
     /// The command's result is the saved file: print its path and nothing else on stdout.
     pub path_only: bool,
+    /// Never start Tether for this command, as `--no-launch` (e.g. `tether logs`).
+    pub never_launches: bool,
 }
 
 impl Plan {
@@ -134,7 +140,14 @@ impl Plan {
             action,
             save_to: None,
             path_only: false,
+            never_launches: false,
         }
+    }
+
+    /// The same plan, never starting Tether.
+    pub fn without_launch(mut self) -> Self {
+        self.never_launches = true;
+        self
     }
 }
 
