@@ -177,11 +177,13 @@ final class HandoffNotifier {
 
 /// `UNUserNotificationCenter`, in the live app only.
 @MainActor
-final class SystemHandoffNotificationCenter: NSObject, HandoffNotificationCenter, UNUserNotificationCenterDelegate {
+final class SystemHandoffNotificationCenter: NSObject, HandoffNotificationCenter, ApprovalNotificationCenter, UNUserNotificationCenterDelegate {
     var onResponse: ((UUID, DeviceID?, HandoffNotificationAction) -> Void)?
+    var onApprovalResponse: ((UUID, ApprovalNotificationAction) -> Void)?
 
     private nonisolated static let requestKey = "requestID"
     private nonisolated static let deviceKey = "deviceID"
+    private nonisolated static let approvalKey = "approvalID"
 
     override init() {
         super.init()
@@ -193,6 +195,40 @@ final class SystemHandoffNotificationCenter: NSObject, HandoffNotificationCenter
         center.setNotificationCategories([
             UNNotificationCategory(identifier: HandoffNotification.category, actions: actions, intentIdentifiers: [])
         ])
+    }
+
+    /// Adds the approvals' buttons, for `tether headless`; the window's panel answers them
+    /// otherwise.
+    func registerApprovalActions() {
+        let handoffActions = [HandoffNotificationAction.done, .decline].map {
+            UNNotificationAction(identifier: $0.rawValue, title: $0.title, options: [])
+        }
+        let approvalActions = { (actions: [ApprovalNotificationAction]) in
+            actions.map { UNNotificationAction(identifier: $0.rawValue, title: $0.title, options: $0 == .deny ? [.destructive] : []) }
+        }
+        UNUserNotificationCenter.current().setNotificationCategories([
+            UNNotificationCategory(identifier: HandoffNotification.category, actions: handoffActions, intentIdentifiers: []),
+            UNNotificationCategory(
+                identifier: ApprovalNotification.category,
+                actions: approvalActions([.allow, .allowForRun, .deny]), intentIdentifiers: []
+            ),
+            UNNotificationCategory(
+                identifier: ApprovalNotification.erasingCategory,
+                actions: approvalActions([.allow, .deny]), intentIdentifiers: []
+            ),
+        ])
+    }
+
+    func post(_ notification: ApprovalNotification) async {
+        let content = UNMutableNotificationContent()
+        content.title = notification.title
+        content.subtitle = notification.subtitle
+        content.body = notification.body
+        content.categoryIdentifier = notification.erasesData ? ApprovalNotification.erasingCategory : ApprovalNotification.category
+        content.sound = .default
+        content.userInfo = [Self.approvalKey: notification.requestID.uuidString]
+        let request = UNNotificationRequest(identifier: notification.requestID.uuidString, content: content, trigger: nil)
+        try? await UNUserNotificationCenter.current().add(request)
     }
 
     func permission() async -> NotificationPermission {
@@ -251,6 +287,12 @@ final class SystemHandoffNotificationCenter: NSObject, HandoffNotificationCenter
         let device = (info[Self.deviceKey] as? String).map { DeviceID($0) }
         let actionID = response.actionIdentifier
         completionHandler()
+        if let approval = (info[Self.approvalKey] as? String).flatMap(UUID.init(uuidString:)) {
+            // A click on the notification itself answers nothing: the terminal still asks.
+            guard let action = ApprovalNotificationAction(rawValue: actionID) else { return }
+            Task { @MainActor in self.onApprovalResponse?(approval, action) }
+            return
+        }
         guard let id else { return }
         let action: HandoffNotificationAction? = actionID == UNNotificationDefaultActionIdentifier
             ? .open

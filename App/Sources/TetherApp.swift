@@ -21,6 +21,8 @@ struct TetherApp: App {
         AppDelegate.prepareToQuit = model.environment.prepareToQuit
         DemoLaunchState.applySelection(to: model)
         model.start()
+        // `tether headless`: events in the terminal, answers typed there or on notifications.
+        HeadlessSession.startIfHeadless(model: model)
         let themes = AppThemes.makeStore(options: options)
         CompactWindowController.shared.configure(model: model, themes: themes)
         AppDelegate.themes = themes
@@ -112,7 +114,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // The MCP server and remote control outlive the window, in the menu bar or the Dock.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        MenuBarSetting.terminatesAfterLastWindowClosed(menuBarShown: Self.model?.menuBar.isShown ?? false)
+        // Headless there is no window to close; the run ends with quit, Control-C or `tether app quit`.
+        if LaunchOptions.current.headless != nil { return false }
+        return MenuBarSetting.terminatesAfterLastWindowClosed(menuBarShown: Self.model?.menuBar.isShown ?? false)
     }
 
     /// Lets `prepareToQuit` run first, for at most three seconds.
@@ -136,6 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // Headless: no Dock icon and no menu bar of its own.
+        if LaunchOptions.current.headless != nil { NSApp.setActivationPolicy(LaunchOptions.current.activationPolicy) }
         if let themes = Self.themes {
             AppThemes.applyAppearance(of: themes, demoAppearance: DemoLaunchState.appearanceName())
         } else if let name = DemoLaunchState.appearanceName() {

@@ -18,11 +18,20 @@ final class ApprovalCenter: ApprovalProvider {
 
     private var queue: [Pending] = []
 
+    /// How a request left the queue.
+    enum Ending: Equatable, Sendable {
+        case answered(ApprovalDecision)
+        /// The agent went away before anyone answered.
+        case withdrawn
+    }
+
     /// Called whenever the request at the front of the queue changes.
     @ObservationIgnored var onCurrentChange: ((ApprovalRequest?) -> Void)?
     /// Called when a request joins the queue to wait for the person (not when one is answered
     /// ahead of time).
     @ObservationIgnored var onRequestQueued: ((ApprovalRequest) -> Void)?
+    /// Called after a request left the queue, however it ended.
+    @ObservationIgnored var onRemove: ((ApprovalRequest, Ending) -> Void)?
 
     /// What the person decided ahead of time.
     let policy: ApprovalPolicy
@@ -42,6 +51,8 @@ final class ApprovalCenter: ApprovalProvider {
     }
 
     var current: ApprovalRequest? { queue.first?.request }
+    /// Every request waiting for the person, oldest first.
+    var requests: [ApprovalRequest] { queue.map(\.request) }
     var pendingCount: Int { queue.count }
 
     nonisolated func decide(_ request: ApprovalRequest) async -> ApprovalDecision {
@@ -49,11 +60,27 @@ final class ApprovalCenter: ApprovalProvider {
             await enqueue(request)
         } onCancel: {
             // The agent went away; nobody is waiting for an answer any more.
-            Task { @MainActor in self.resolve(request.id, with: .deny) }
+            Task { @MainActor in self.finish(request.id, with: .deny, ending: .withdrawn) }
         }
     }
 
     func resolve(_ id: ApprovalRequest.ID, with decision: ApprovalDecision) {
+        finish(id, with: decision, ending: nil)
+    }
+
+    /// Allows the request, and its tool for the rest of this run (`tether headless`'s `a`): other
+    /// waiting requests for the tool are answered too. An action that erases data is allowed
+    /// this once only. Returns the decision given.
+    @discardableResult
+    func allowForThisRun(_ id: ApprovalRequest.ID) -> ApprovalDecision? {
+        guard let request = queue.first(where: { $0.request.id == id })?.request else { return nil }
+        let decision: ApprovalDecision = request.erasesData ? .allowOnce : .allowForSession
+        resolve(id, with: decision)
+        policy.allowForThisRun(request)
+        return decision
+    }
+
+    private func finish(_ id: ApprovalRequest.ID, with decision: ApprovalDecision, ending: Ending?) {
         guard let index = queue.firstIndex(where: { $0.request.id == id }) else { return }
         let wasCurrent = index == 0
         let pending = queue.remove(at: index)
@@ -65,6 +92,7 @@ final class ApprovalCenter: ApprovalProvider {
         }
         pending.continuation.resume(returning: decision)
         if wasCurrent { onCurrentChange?(current) }
+        onRemove?(pending.request, ending ?? .answered(decision))
     }
 
     /// Answers the request on screen.

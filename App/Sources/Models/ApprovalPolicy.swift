@@ -28,6 +28,9 @@ final class ApprovalPolicy {
     private(set) var asksBeforeRiskyActions: Bool
     /// In the order they were chosen.
     private(set) var alwaysAllowed: [AlwaysAllowed]
+    /// Tools allowed without asking for the rest of this run, for any agent: `tether headless
+    /// --allow` and the terminal's `a`. Never saved, and never for an action that erases data.
+    private(set) var allowedThisRun: Set<String> = []
 
     private let store: UserDefaults?
     /// Called after a choice changed what is answered ahead of time.
@@ -54,6 +57,7 @@ final class ApprovalPolicy {
     func automaticAnswer(for request: ApprovalRequest) -> ApprovalDecision? {
         guard !request.erasesData else { return nil }
         if !asksBeforeRiskyActions { return .allowedWithoutAsking }
+        if allowedThisRun.contains(request.tool) { return .allowedEarlier }
         if canAlwaysAllow(request), alwaysAllowed.contains(Self.entry(for: request)) { return .allowedEarlier }
         return nil
     }
@@ -71,6 +75,23 @@ final class ApprovalPolicy {
             save()
             onChange?()
         }
+        return true
+    }
+
+    /// Allows the tools without asking until the app quits (`tether headless --allow`). Saves
+    /// nothing. An action that erases data still asks, since the core marks each such request.
+    func allowForThisRun(tools: some Sequence<String>) {
+        let before = allowedThisRun
+        allowedThisRun.formUnion(tools)
+        if allowedThisRun != before { onChange?() }
+    }
+
+    /// Allows the request's tool without asking until the app quits. Does nothing for an action
+    /// that erases data. Returns whether it was allowed.
+    @discardableResult
+    func allowForThisRun(_ request: ApprovalRequest) -> Bool {
+        guard !request.erasesData else { return false }
+        allowForThisRun(tools: [request.tool])
         return true
     }
 

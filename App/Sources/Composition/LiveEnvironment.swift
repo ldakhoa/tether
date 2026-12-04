@@ -76,16 +76,22 @@ func makeLiveEnvironment() -> AppEnvironment {
             // list_webviews and the tools after it read Safari tabs and inspectable web views
             // on booted simulators.
             webInspector: WebInspectorClient(),
-            window: window
+            window: window,
+            // `tether headless`: no window tools, and the instructions say nobody sees a mirror.
+            headless: LaunchOptions.current.headless != nil
         )
     )
+    // `tether headless --no-notifications` posts none, and asks for no permission.
+    let notifications: any HandoffNotificationCenter = LaunchOptions.current.headless?.postsNotifications == false
+        ? SilentHandoffNotificationCenter()
+        : SystemHandoffNotificationCenter()
     return AppEnvironment(
         registry: registry,
         agentServer: server,
         serverAddress: server.socketURL,
         approvals: approvals,
         handoffs: handoffs,
-        handoffNotifications: SystemHandoffNotificationCenter(),
+        handoffNotifications: notifications,
         attention: SystemUserAttention(),
         recording: recording,
         buildService: XcodeBuildService(derivedDataFolder: builds),

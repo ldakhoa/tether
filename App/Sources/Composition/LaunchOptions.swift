@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import TetherCore
@@ -9,6 +10,9 @@ struct LaunchOptions: Equatable, Sendable {
     var launchedByAgent: Bool
     /// The app is hosting unit tests.
     var isTestHost: Bool
+    /// `tether headless`: no window, Dock icon or menu bar item, and the MCP server on for the
+    /// whole run. Never in the unit-test host.
+    var headless: HeadlessOptions?
 
     /// Window size, panes, compact window, theme and snapshot asked for at launch. Empty in the
     /// unit-test host.
@@ -20,19 +24,85 @@ struct LaunchOptions: Equatable, Sendable {
             || environment["XCTestSessionIdentifier"] != nil
         usesDemo = arguments.contains("--demo") || environment["TETHER_DEMO"] == "1" || isTestHost
         launchedByAgent = arguments.contains(Tether.launchedByAgentArgument) || isTestHost
+        headless = isTestHost ? nil : HeadlessOptions(arguments: arguments)
         layout = isTestHost ? LayoutLaunchOptions() : LayoutLaunchOptions(arguments: arguments)
     }
 
     /// Whether to launch without a window. An agent's launch stays out of the way only while
     /// the server it wants is on; otherwise the user has to see the app to turn the server on.
     func startsHidden(serverEnabled: Bool) -> Bool {
-        isTestHost || (launchedByAgent && serverEnabled)
+        isTestHost || headless != nil || (launchedByAgent && serverEnabled)
+    }
+
+    /// Headless: no Dock icon and no menu bar of its own (an accessory app shows neither).
+    var activationPolicy: NSApplication.ActivationPolicy {
+        headless == nil ? .regular : .accessory
     }
 
     static let current = LaunchOptions(
         arguments: ProcessInfo.processInfo.arguments,
         environment: ProcessInfo.processInfo.environment
     )
+}
+
+/// What `tether headless` asked for. The `tether` command checks the options and starts the
+/// app's executable with these arguments (`Core/crates/tether-cli/src/headless.rs`).
+///
+/// - `--headless`: run headless. Without the rest: events on stdout as text, answers on stdin,
+///   Mac notifications for approvals and requests.
+/// - `--detached`: no terminal (`tether app open --headless`, `tether-mcp --headless`): events go
+///   to `~/Library/Logs/Tether/Headless.log` and answers come only from notifications.
+/// - `--headless-json`: one JSON object per event.
+/// - `--headless-verbose`: the app's log too.
+/// - `--headless-allow open_url,install_app`: run these tools without asking, for this run.
+/// - `--headless-no-notifications`: answers come only from the terminal.
+struct HeadlessOptions: Equatable, Sendable {
+    static let argument = "--headless"
+    static let detachedArgument = "--detached"
+    static let jsonArgument = "--headless-json"
+    static let verboseArgument = "--headless-verbose"
+    static let allowArgument = "--headless-allow"
+    static let noNotificationsArgument = "--headless-no-notifications"
+    /// Inside the home folder.
+    static let logPath = "Library/Logs/Tether/Headless.log"
+
+    /// A terminal started it: events go to stdout and answers come from stdin.
+    var hasTerminal: Bool
+    var json: Bool
+    var verbose: Bool
+    var postsNotifications: Bool
+    /// Tool names to run without asking for this run.
+    var allowedTools: [String]
+
+    init(hasTerminal: Bool = true, json: Bool = false, verbose: Bool = false, postsNotifications: Bool = true, allowedTools: [String] = []) {
+        self.hasTerminal = hasTerminal
+        self.json = json
+        self.verbose = verbose
+        self.postsNotifications = postsNotifications
+        self.allowedTools = allowedTools
+    }
+
+    /// Nil unless `--headless` is among the arguments.
+    init?(arguments: [String]) {
+        guard arguments.contains(Self.argument) else { return nil }
+        hasTerminal = !arguments.contains(Self.detachedArgument)
+        json = arguments.contains(Self.jsonArgument)
+        verbose = arguments.contains(Self.verboseArgument)
+        // Without a terminal the notifications are the only way to answer.
+        postsNotifications = !hasTerminal || !arguments.contains(Self.noNotificationsArgument)
+        if let index = arguments.firstIndex(of: Self.allowArgument), arguments.indices.contains(index + 1) {
+            allowedTools = arguments[index + 1].split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+        } else {
+            allowedTools = []
+        }
+    }
+
+    /// Where a run without a terminal writes its events.
+    static func logURL(home: URL = URL(filePath: NSHomeDirectory(), directoryHint: .isDirectory)) -> URL {
+        home.appending(path: logPath)
+    }
 }
 
 /// Launch arguments that put the windows in a given state and photograph them, so layout can be

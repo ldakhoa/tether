@@ -12,9 +12,11 @@ final class MenuBarSetting {
     /// - Parameters:
     ///   - store: where the choice is kept; nil keeps it in memory.
     ///   - shown: the state when the store holds no choice (`-DemoMenuBar YES` in the demo).
-    init(store: UserDefaults?, shown: Bool = false) {
-        self.store = store
-        isShown = store?.object(forKey: Preferences.showInMenuBar) as? Bool ?? shown
+    ///   - headless: `tether headless` shows no item, whatever the person chose, and changes
+    ///     nothing they chose.
+    init(store: UserDefaults?, shown: Bool = false, headless: Bool = LaunchOptions.current.headless != nil) {
+        self.store = headless ? nil : store
+        isShown = headless ? false : store?.object(forKey: Preferences.showInMenuBar) as? Bool ?? shown
     }
 
     func setShown(_ shown: Bool) {

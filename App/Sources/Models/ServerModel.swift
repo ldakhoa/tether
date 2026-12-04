@@ -16,6 +16,9 @@ final class ServerModel {
 
     /// The socket agents connect to, when the server has one.
     let address: URL?
+    /// Headless (`tether headless`): the server is on for the whole run whatever the saved switch
+    /// says, and the saved switch is neither changed nor followed.
+    let isAlwaysOn: Bool
 
     private let server: any AgentServer
     private let defaults: UserDefaults
@@ -25,12 +28,16 @@ final class ServerModel {
     /// preference, which is how it works while the server is off.
     @ObservationIgnored private var switchObserver: DefaultsKeyObserver?
 
-    init(server: any AgentServer, address: URL? = nil, defaults: UserDefaults = .standard) {
+    init(
+        server: any AgentServer, address: URL? = nil, defaults: UserDefaults = .standard,
+        alwaysOn: Bool = LaunchOptions.current.headless != nil
+    ) {
         self.server = server
         self.address = address
         self.defaults = defaults
         self.status = server.status
-        self.isEnabled = defaults.bool(forKey: Self.enabledKey)
+        self.isAlwaysOn = alwaysOn
+        self.isEnabled = alwaysOn || defaults.bool(forKey: Self.enabledKey)
     }
 
     isolated deinit {
@@ -46,6 +53,7 @@ final class ServerModel {
             }
         }
         if isEnabled { transition(to: true) }
+        guard !isAlwaysOn else { return }
         switchObserver = DefaultsKeyObserver(defaults: defaults, key: Self.enabledKey) { [weak self] in
             self?.switchChangedOutside()
         }
@@ -60,7 +68,7 @@ final class ServerModel {
     }
 
     func setEnabled(_ enabled: Bool) {
-        guard enabled != isEnabled else { return }
+        guard !isAlwaysOn, enabled != isEnabled else { return }
         isEnabled = enabled
         defaults.set(enabled, forKey: Self.enabledKey)
         transition(to: enabled)
