@@ -6,24 +6,32 @@ import UniformTypeIdentifiers
 ///
 /// Give it a model you keep for the session (`init(model:)`), or let it make one
 /// (`init(session:service:store:)`); with the second form, put `.id(session.device.id)` on the view.
+/// With a `history`, the build history of this Mac follows Build & Run. Keep one history model
+/// for the app, so the chosen period and scheme stay when the device changes.
 public struct BuildTab: View {
     @State private var model: BuildModel
+    private let history: BuildHistoryModel?
 
-    public init(model: BuildModel) {
+    public init(model: BuildModel, history: BuildHistoryModel? = nil) {
         _model = State(initialValue: model)
+        self.history = history
     }
 
     public init(
         session: any DeviceSession,
         service: any BuildService,
-        store: any BuildSettingsStore = UserDefaultsBuildSettingsStore()
+        store: any BuildSettingsStore = UserDefaultsBuildSettingsStore(),
+        history: BuildHistoryModel? = nil
     ) {
-        self.init(model: BuildModel(session: session, service: service, store: store))
+        self.init(model: BuildModel(session: session, service: service, store: store), history: history)
     }
 
     public var body: some View {
         if model.isSupported {
-            BuildContent(model: model)
+            BuildContent(model: model, history: history)
+        } else if let history {
+            // The history needs no device that can install apps.
+            BuildHistoryView(model: history)
         } else {
             UnsupportedView(
                 title: "Build & Run Unavailable",
@@ -36,6 +44,7 @@ public struct BuildTab: View {
 
 private struct BuildContent: View {
     @Bindable var model: BuildModel
+    let history: BuildHistoryModel?
     @State private var isChoosingProject = false
 
     private static let projectTypes: [UTType] = [
@@ -70,6 +79,10 @@ private struct BuildContent: View {
                 buildButton
                 if model.phase != .idle {
                     BuildStatusSection(model: model)
+                }
+                if let history {
+                    BuildHistoryView(model: history, scrolls: false)
+                        .padding(.top, 12)
                 }
             }
             .padding(10)

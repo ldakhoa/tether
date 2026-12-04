@@ -41,6 +41,7 @@ pub enum Tool {
     ReadLogs,
     ListSchemes,
     BuildAndRun,
+    BuildHistory,
     RequestUser,
     Batch,
     LookinStatus,
@@ -84,7 +85,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 63] = [
+    pub const ALL: [Self; 64] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -119,6 +120,7 @@ impl Tool {
         Self::ReadLogs,
         Self::ListSchemes,
         Self::BuildAndRun,
+        Self::BuildHistory,
         Self::RequestUser,
         Self::Batch,
         Self::LookinStatus,
@@ -203,6 +205,7 @@ impl Tool {
             Self::ReadLogs => "read_logs",
             Self::ListSchemes => "list_schemes",
             Self::BuildAndRun => "build_and_run",
+            Self::BuildHistory => "build_history",
             Self::RequestUser => "request_user",
             Self::Batch => "batch",
             Self::LookinStatus => "lookin_status",
@@ -329,6 +332,7 @@ impl Tool {
             Self::ReadLogs => "Read logs",
             Self::ListSchemes => "List schemes",
             Self::BuildAndRun => "Build and run",
+            Self::BuildHistory => "Build history",
             Self::RequestUser => "Ask the user",
             Self::Batch => "Batch",
             Self::LookinStatus => "View inspection status",
@@ -450,6 +454,7 @@ impl Tool {
                 "Read recent lines of the device's system log, filtered by process, subsystem, text and level; use it to see why an app misbehaves."
             }
             Self::ListSchemes => "List the schemes of an Xcode project or workspace on this Mac.",
+            Self::BuildHistory => super::build_history::description(),
             Self::BuildAndRun => {
                 "Build an Xcode project or workspace for the device with xcodebuild, then install and launch the app, after the user approves; on failure it returns the compiler errors."
             }
@@ -514,6 +519,7 @@ impl Tool {
                 | Self::ReadCrashReport
                 | Self::ReadLogs
                 | Self::ListSchemes
+                | Self::BuildHistory
                 | Self::LookinStatus
                 | Self::LookinHierarchy
                 | Self::LookinViewAttributes
@@ -1124,6 +1130,7 @@ impl Tool {
                 ])),
                 &[],
             ),
+            Self::BuildHistory => super::build_history::schema(),
             Self::ListSchemes => object(
                 props(&[(
                     "project",

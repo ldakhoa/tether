@@ -77,6 +77,9 @@ impl Executor<'_> {
             ToolCall::Lookin(call) => {
                 return super::lookin::run(self.host, require(device)?, call).await;
             }
+            ToolCall::BuildHistory(call) => {
+                return super::build_history::run(self.host, call).await;
+            }
             ToolCall::Network(call) => {
                 return super::network::run(self.host, require(device)?, call).await;
             }
@@ -421,7 +424,8 @@ impl Executor<'_> {
             | ToolCall::RequestUser { .. }
             | ToolCall::Batch { .. }
             | ToolCall::Lookin(_)
-            | ToolCall::Network(_) => Err(ToolFailure::Failed("Unreachable".into())),
+            | ToolCall::Network(_)
+            | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
         }
     }
 

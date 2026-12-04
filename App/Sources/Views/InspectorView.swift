@@ -16,7 +16,18 @@ struct InspectorView: View {
                 AgentPane(device: device)
             case .info:
                 if let device { DeviceInfoPane(device: device) } else { noDevice }
-            case .settings, .apps, .reports, .network, .build, .actions:
+            case .build:
+                // The build history needs no device, so it shows without one or with one shut down.
+                if let device, device.isBooted {
+                    DeviceSessionTab(device: device, tab: .build)
+                } else if let history = model.environment.buildHistoryModel {
+                    BuildHistoryView(model: history)
+                } else if let device {
+                    DeviceSessionTab(device: device, tab: .build)
+                } else {
+                    noDevice
+                }
+            case .settings, .apps, .reports, .network, .actions:
                 if let device { DeviceSessionTab(device: device, tab: window.inspectorTab) } else { noDevice }
             }
         }
@@ -540,7 +551,10 @@ struct DeviceSessionTab: View {
             }
         case .build:
             if let service = environment.buildService {
-                BuildTab(session: session, service: service, store: environment.buildSettings)
+                BuildTab(
+                    session: session, service: service, store: environment.buildSettings,
+                    history: environment.buildHistoryModel
+                )
             } else {
                 ContentUnavailableView("Build & Run Unavailable", systemImage: tab.systemImage)
             }

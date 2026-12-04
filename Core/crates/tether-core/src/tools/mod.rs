@@ -3,6 +3,7 @@
 
 pub mod app_actions;
 pub mod args;
+pub mod build_history;
 pub mod call;
 pub mod camera;
 pub mod catalog;
@@ -151,6 +152,8 @@ pub struct ToolHost {
     /// Records a device's HTTP and HTTPS traffic; `None` disables the `network_*` tools.
     pub network: Option<Arc<dyn NetworkHost>>,
     pub builder: XcodeBuilder,
+    /// Every Xcode build on this Mac; `None` disables the `build_history` tool.
+    pub build_history: Option<Arc<crate::build_history::BuildHistory>>,
     pub observer: Arc<dyn ServerObserver>,
     pub locks: locks::DeviceLocks,
     /// How long an approval question waits for an answer before the call gives up.
@@ -166,6 +169,7 @@ impl ToolHost {
     pub fn offers(&self, tool: Tool) -> bool {
         (self.lookin.is_some() || !tool.is_lookin())
             && (self.network.is_some() || !tool.is_network())
+            && (self.build_history.is_some() || tool != Tool::BuildHistory)
     }
 
     pub fn new(
@@ -182,6 +186,7 @@ impl ToolHost {
             lookin: None,
             network: None,
             builder: XcodeBuilder::new(&paths.home),
+            build_history: None,
             observer,
             locks: locks::DeviceLocks::default(),
             approval_timeout: Self::DEFAULT_APPROVAL_TIMEOUT,

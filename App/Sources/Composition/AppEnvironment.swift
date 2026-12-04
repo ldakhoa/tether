@@ -19,6 +19,11 @@ final class AppEnvironment {
     /// Build & Run, for the inspector's Build tab. Nil hides nothing: the tab says it is unavailable.
     let buildService: (any BuildService)?
     let buildSettings: any BuildSettingsStore
+    /// Every Xcode build on this Mac, for the Build tab's history; the `build_history` agent tool
+    /// reads the same store. Nil hides the history.
+    let buildHistory: (any BuildHistoryService)?
+    /// One history model for the app, so its period and scheme stay when the device changes.
+    private(set) lazy var buildHistoryModel: BuildHistoryModel? = buildHistory.map { BuildHistoryModel(service: $0) }
     /// Saved push payloads and links, and what the App Actions tab remembers per device.
     let appActions: any AppActionsStore
     /// Explains crash reports in the inspector's Reports tab.
@@ -49,6 +54,7 @@ final class AppEnvironment {
         recording: (any RecordingService)? = nil,
         buildService: (any BuildService)? = nil,
         buildSettings: (any BuildSettingsStore)? = nil,
+        buildHistory: (any BuildHistoryService)? = nil,
         appActions: (any AppActionsStore)? = nil,
         reportSummarizer: (any ReportSummarizer)? = nil,
         networkCapture: (any NetworkCaptureService)? = nil,
@@ -65,6 +71,7 @@ final class AppEnvironment {
         self.recording = recording
         self.buildService = buildService
         self.buildSettings = buildSettings ?? InMemoryBuildSettingsStore()
+        self.buildHistory = buildHistory
         self.appActions = appActions ?? InMemoryAppActionsStore()
         self.reportSummarizer = reportSummarizer
         self.networkCapture = networkCapture
@@ -90,6 +97,7 @@ final class AppEnvironment {
             recording: DemoRecordingService(),
             buildService: FakeBuildService(),
             buildSettings: InMemoryBuildSettingsStore(),
+            buildHistory: FakeBuildHistoryService.demo(),
             networkCapture: demoNetworkCapture(),
             remoteControl: FakeRemoteControl.demo(),
             agentConnections: FakeAgentConnectionService.demo(),

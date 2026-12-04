@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tether_core::build::XcodeBuilder;
+use tether_core::build_history::{BuildHistory, HistoryConfig};
 use tether_core::device::DeviceRegistry;
 use tether_core::server::AgentServer;
 use tether_core::server::socket::SocketError;
@@ -115,6 +116,11 @@ impl FfiAgentServer {
         if let Some(path) = optional_path(config.derived_data_root) {
             host.builder.derived_data_root = path;
         }
+        // The same history the app's Build tab shows (one per store file in this process).
+        host.build_history = Some(BuildHistory::shared(HistoryConfig::for_home(
+            &host.paths.home,
+            &host.builder.derived_data_root,
+        )));
         let server = AgentServer::new(
             host,
             PathBuf::from(config.socket_path),

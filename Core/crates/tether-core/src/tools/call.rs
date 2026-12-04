@@ -239,6 +239,8 @@ pub enum ToolCall {
     Camera(CameraCall),
     /// `get_user_defaults`, `set_user_default` and `delete_user_default`.
     UserDefaults(UserDefaultsCall),
+    /// `build_history`.
+    BuildHistory(super::build_history::BuildHistoryCall),
 }
 
 pub const BUTTON_NAMES: [(&str, HardwareButton); 6] = [
@@ -284,7 +286,9 @@ impl ParsedCall {
     /// Whether the call runs against a device. `request_user` uses one only when given.
     pub fn needs_device(&self) -> bool {
         match self.call {
-            ToolCall::ListDevices { .. } | ToolCall::ListSchemes { .. } => false,
+            ToolCall::ListDevices { .. }
+            | ToolCall::ListSchemes { .. }
+            | ToolCall::BuildHistory(_) => false,
             ToolCall::RequestUser { .. } => self.device.is_some(),
             _ => true,
         }
@@ -634,6 +638,9 @@ impl ToolCall {
             Tool::GetUserDefaults | Tool::SetUserDefault | Tool::DeleteUserDefault => {
                 Self::UserDefaults(UserDefaultsCall::parse(tool, args)?)
             }
+            Tool::BuildHistory => {
+                Self::BuildHistory(super::build_history::parse(args, chrono::Local::now())?)
+            }
             Tool::DownloadAppData => Self::DownloadAppData {
                 bundle_id: args.required_string("bundle_id")?,
                 destination: path_arg("destination")?,
@@ -823,6 +830,7 @@ impl ToolCall {
             Self::AppActions(call) => call.summary(),
             Self::Camera(call) => call.summary(),
             Self::UserDefaults(call) => call.summary(),
+            Self::BuildHistory(call) => super::build_history::summary(call),
             Self::ListSchemes { project } => format!(
                 "List schemes of {}",
                 last_component(&project.to_string_lossy())

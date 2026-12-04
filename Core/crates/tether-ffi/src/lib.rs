@@ -5,8 +5,8 @@
 //! Shape:
 //! - Swift implements the foreign traits in [`hosts`] (devices, people, recorder, observer)
 //!   and [`lookin`] (LookinServer view inspection).
-//! - Rust exports [`server::FfiAgentServer`], [`build::FfiXcodeBuilder`] and
-//!   [`crash::summarize_crash_report`].
+//! - Rust exports [`server::FfiAgentServer`], [`build::FfiXcodeBuilder`],
+//!   [`build_history::FfiBuildHistory`] and [`crash::summarize_crash_report`].
 //! - [`camera`] is the simulator camera's source and report, for `set_camera_feed`.
 //! - [`network`] is the `network_*` tools' host, implemented in Swift over `NetworkCaptureService`.
 //! - [`net::FfiNetworkEngine`] is the network capture engine; it runs on a runtime of its own.
@@ -16,6 +16,7 @@
 
 pub mod app_actions;
 pub mod build;
+pub mod build_history;
 pub mod camera;
 pub mod crash;
 pub mod hosts;

@@ -6,6 +6,7 @@
 //! - [`server`]: the MCP server on a Unix socket, one session per connection.
 //! - [`statefile`]: tells the stdio helper whether the server is off or not running.
 //! - [`crash`], [`build`]: crash summaries and Build & Run.
+//! - [`build_history`]: every Xcode build on this Mac, for the Build tab and `build_history`.
 //! - [`lookin`]: view inspection through LookinServer, for the `lookin_*` tools.
 //! - [`network`]: a device's recorded HTTP and HTTPS traffic, for the `network_*` tools.
 //! - [`settings`]: device settings and the simulated location.
@@ -17,6 +18,7 @@
 pub mod activity;
 pub mod app_actions;
 pub mod build;
+pub mod build_history;
 pub mod camera;
 pub mod crash;
 pub mod device;

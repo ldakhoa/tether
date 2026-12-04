@@ -2285,6 +2285,7 @@ dependencies = [
  "async-trait",
  "base64",
  "chrono",
+ "flate2",
  "libc",
  "plist",
  "rmcp",
