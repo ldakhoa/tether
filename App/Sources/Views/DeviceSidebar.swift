@@ -17,6 +17,7 @@ struct DeviceSidebar: View {
     @State private var newName = ""
     @State private var deleting: DeviceDescriptor?
     @State private var shuttingDown: DeviceDescriptor?
+    @State private var unpairing: DeviceDescriptor?
     @State private var isCreating = false
     @State private var creatingPlatform: DevicePlatform?
     @State private var showsAllSimulators = false
@@ -137,6 +138,13 @@ struct DeviceSidebar: View {
             Text("The simulator and all of its apps and data will be deleted. This can’t be undone.")
         }
         .confirmationDialog(
+            UnpairPrompt.title(for: unpairing?.name ?? ""), isPresented: isPresented($unpairing), presenting: unpairing
+        ) { device in
+            Button(UnpairPrompt.buttonTitle, role: .destructive) { model.unpair(device.id) }
+        } message: { device in
+            Text(UnpairPrompt.message(for: device.name))
+        }
+        .confirmationDialog(
             "Shut Down “\(shuttingDown?.name ?? "")”?", isPresented: isPresented($shuttingDown), presenting: shuttingDown
         ) { device in
             Button("Shut Down") { devices.shutdown(device.id) }
@@ -166,6 +174,12 @@ struct DeviceSidebar: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(device.id.rawValue, forType: .string)
         }
+        if devices.canUnpair(device) {
+            Divider()
+            // This Mac stops trusting it; the dialog says what that means.
+            Button("Unpair…", role: .destructive) { unpairing = device }
+                .disabled(busy)
+        }
         if devices.canManage(device) {
             Divider()
             Button("Rename…") {
@@ -177,7 +191,7 @@ struct DeviceSidebar: View {
                 .disabled(busy)
         }
         if devices.canHide(device) {
-            if !devices.canManage(device) { Divider() }
+            if !devices.canManage(device) && !devices.canUnpair(device) { Divider() }
             // Hides it here only; Settings ▸ Simulators lists it to restore.
             Button("Remove from List") { devices.hide(device.id) }
         }
