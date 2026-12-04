@@ -96,12 +96,16 @@ struct SimulatorSessionLiveTests {
         }
     }
 
-    /// The accessibility tree trails the screen by a second or two after a transition.
+    /// The accessibility tree trails the screen by a second or two after a transition, and a list
+    /// that has just appeared can still move its rows: Settings adds a row above "General" a
+    /// moment after it opens. So the element is returned once two reads in a row find it in the
+    /// same place, which is where a tap will find it too.
     func waitForElement(labelled label: String, in session: SimulatorSession) async throws -> UIElement {
-        for _ in 0..<20 {
-            if let element = try await session.uiTree().flattened().first(where: { $0.label == label && $0.frame.height > 0 }) {
-                return element
-            }
+        var previous: UIElement?
+        for _ in 0..<30 {
+            let element = try await session.uiTree().flattened().first { $0.label == label && $0.frame.height > 0 }
+            if let element, element.frame == previous?.frame { return element }
+            previous = element
             try await Task.sleep(for: .milliseconds(500))
         }
         Issue.record("No element labelled \"\(label)\" appeared.")

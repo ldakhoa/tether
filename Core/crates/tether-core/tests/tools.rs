@@ -62,6 +62,67 @@ async fn taps_by_label_at_the_element_centre() {
     assert_eq!(activity[0].outcome, ActivityOutcome::Succeeded);
 }
 
+/// A settings list with "General" at `y`, as the screen looks before and after the list gains a
+/// row above it.
+fn list_with_general_at(y: f64) -> UiElement {
+    UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+        UiElement::new("Button", Rect::new(16.0, y, 370.0, 54.0)).label("General"),
+        UiElement::new("Button", Rect::new(16.0, y + 54.0, 370.0, 54.0)).label("Accessibility"),
+    ])
+}
+
+#[tokio::test]
+async fn taps_where_the_element_comes_to_rest_on_a_screen_that_is_still_moving() {
+    let h = Harness::new(vec![]);
+    // The list is read once before its extra row arrives; every later read has the row.
+    h.phone()
+        .show_ui_trees_first(vec![list_with_general_at(299.0)]);
+    h.phone().set_ui_tree(list_with_general_at(388.0));
+    let text = h.text("tap", json!({"label": "General"})).await;
+    assert_eq!(text, "Tapped \"General\" at (201, 415).");
+    let rest = Point::new(201.0, 415.0);
+    assert_eq!(
+        h.phone().touches(),
+        vec![(TouchPhase::Began, rest), (TouchPhase::Ended, rest)]
+    );
+}
+
+#[tokio::test]
+async fn says_so_when_the_element_never_comes_to_rest() {
+    let h = Harness::new(vec![]);
+    h.phone().show_ui_trees_first(vec![
+        list_with_general_at(100.0),
+        list_with_general_at(200.0),
+        list_with_general_at(300.0),
+    ]);
+    h.phone().set_ui_tree(list_with_general_at(400.0));
+    let text = h.text("tap", json!({"label": "General"})).await;
+    assert_eq!(
+        text,
+        "Tapped \"General\" at (201, 427). Note: the element was still moving; check the screen before the next step."
+    );
+}
+
+#[tokio::test]
+async fn an_element_that_leaves_while_it_is_awaited_is_not_tapped() {
+    let h = Harness::new(vec![]);
+    h.phone()
+        .show_ui_trees_first(vec![list_with_general_at(299.0)]);
+    h.phone().set_ui_tree(UiElement::new(
+        "Application",
+        Rect::new(0.0, 0.0, 402.0, 874.0),
+    ));
+    let failure = h
+        .call("tap", json!({"label": "General"}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&failure, ToolFailure::Failed(message) if message.starts_with("No element with label \"General\" is on screen.")),
+        "{failure:?}"
+    );
+    assert_eq!(h.phone().touches(), vec![]);
+}
+
 #[tokio::test]
 async fn describes_the_ui_and_takes_screenshots() {
     let h = Harness::new(vec![]);

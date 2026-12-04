@@ -1112,7 +1112,7 @@ impl Tool {
                             "properties": {
                                 "tool": {"type": "string", "description": "Tool name, e.g. \"tap\". batch and request_user cannot be steps."},
                                 "arguments": {"type": "object", "description": "The tool's arguments, without device."},
-                                "include_image": {"type": "boolean", "description": "Return this step's screenshot. Only the last step's is returned by default."},
+                                "include_image": {"type": "boolean", "description": "Return the image this step produces, for a step that takes a screenshot; other steps have none. Only the last step's is returned by default."},
                             },
                             "required": ["tool"],
                         },

@@ -1,6 +1,6 @@
 //! An in-memory backend for tests, mirroring `TetherCoreTesting`'s `FakeBackend`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -288,6 +288,9 @@ pub enum FakeEvent {
 struct SessionState {
     events: Vec<FakeEvent>,
     tree: UiElement,
+    /// What the next reads of the tree return, one each, before `tree`: a screen that is still
+    /// moving.
+    earlier_trees: VecDeque<UiElement>,
     apps: Vec<AppInfo>,
     foreground: Option<String>,
     orientation: DeviceOrientation,
@@ -333,6 +336,7 @@ impl FakeSession {
             state: Mutex::new(SessionState {
                 events: Vec::new(),
                 tree,
+                earlier_trees: VecDeque::new(),
                 apps: sample_apps(),
                 foreground: None,
                 orientation: DeviceOrientation::Portrait,
@@ -378,6 +382,12 @@ impl FakeSession {
 
     pub fn set_ui_tree(&self, tree: UiElement) {
         self.state().tree = tree;
+    }
+
+    /// Makes the next reads of the tree return these, one each, before the tree set with
+    /// `set_ui_tree`: a screen whose elements are still moving into place.
+    pub fn show_ui_trees_first(&self, trees: Vec<UiElement>) {
+        self.state().earlier_trees = trees.into();
     }
 
     pub fn set_orientation(&self, orientation: DeviceOrientation) {
@@ -507,7 +517,11 @@ impl DeviceSession for FakeSession {
     }
 
     async fn ui_tree(&self) -> DeviceResult<UiElement> {
-        Ok(self.state().tree.clone())
+        let mut state = self.state();
+        if let Some(earlier) = state.earlier_trees.pop_front() {
+            return Ok(earlier);
+        }
+        Ok(state.tree.clone())
     }
 
     async fn installed_apps(&self) -> DeviceResult<Vec<AppInfo>> {

@@ -602,13 +602,17 @@ async fn resolve(
     match target {
         TapTarget::Point(point) => Ok((*point, format::point(*point), String::new())),
         TapTarget::Element(query) => {
-            let tree = session.ui_tree().await?;
+            let (tree, at_rest) = tree_with_element_at_rest(session, query).await?;
             let element = ui::resolve(query, &tree).map_err(ToolFailure::Failed)?;
-            let note = if element.is_enabled {
-                String::new()
-            } else {
-                " Note: the element is disabled.".to_owned()
-            };
+            let mut note = String::new();
+            if !element.is_enabled {
+                note.push_str(" Note: the element is disabled.");
+            }
+            if !at_rest {
+                note.push_str(
+                    " Note: the element was still moving; check the screen before the next step.",
+                );
+            }
             let center = element.center();
             Ok((
                 center,
@@ -617,6 +621,44 @@ async fn resolve(
             ))
         }
     }
+}
+
+/// How many times the tree is read while an element keeps moving, and the wait between reads.
+const REST_READS: usize = 4;
+const REST_PAUSE: Duration = Duration::from_millis(200);
+
+/// The tree once the element the query names has stopped moving, and whether it did.
+///
+/// A screen that has just appeared can still shift its content: a list that gains a row a moment
+/// after it opens moves every row below it, and a touch at the place read before that lands on a
+/// neighbour. So the tree is read until two reads in a row put the element in the same place. An
+/// element that never rests (it is animated) is used where the last read found it.
+async fn tree_with_element_at_rest(
+    session: &dyn DeviceSession,
+    query: &ElementQuery,
+) -> Result<(UiElement, bool), ToolFailure> {
+    let mut tree = session.ui_tree().await?;
+    let mut frame = ui::resolve(query, &tree)
+        .map_err(ToolFailure::Failed)?
+        .frame;
+    for _ in 1..REST_READS {
+        pause(REST_PAUSE).await?;
+        tree = session.ui_tree().await?;
+        let now = ui::resolve(query, &tree)
+            .map_err(ToolFailure::Failed)?
+            .frame;
+        if same_place(now, frame) {
+            return Ok((tree, true));
+        }
+        frame = now;
+    }
+    Ok((tree, false))
+}
+
+/// True when the frames differ by less than half a point on every edge.
+fn same_place(a: Rect, b: Rect) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() < 0.5;
+    near(a.x, b.x) && near(a.y, b.y) && near(a.width, b.width) && near(a.height, b.height)
 }
 
 async fn scroll(
@@ -664,7 +706,7 @@ async fn fill(
     let mut lines = Vec::new();
     for (index, field) in fields.iter().enumerate() {
         let result: Result<String, ToolFailure> = async {
-            let tree = session.ui_tree().await?;
+            let (tree, _) = tree_with_element_at_rest(session, &field.query).await?;
             let element = ui::resolve(&field.query, &tree).map_err(ToolFailure::Failed)?;
             let name = ui::display_name(element);
             let had_text = element.value.as_deref().is_some_and(|v| !v.is_empty());
