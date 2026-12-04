@@ -176,6 +176,9 @@ impl Capabilities {
     pub const ROTATION: Self = Self(1 << 12);
     pub const SETTINGS: Self = Self(1 << 13);
     pub const LOCATION: Self = Self(1 << 14);
+    /// The device folds and has more than one built-in display (iPhone Duo); `posture_state`
+    /// works.
+    pub const FOLDABLE: Self = Self(1 << 15);
 
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -272,6 +275,54 @@ impl DisplayInfo {
             self.pixel_height / self.scale,
         )
     }
+}
+
+// MARK: Posture
+
+/// How a foldable device is folded. Mirrors the Swift `DevicePosture`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DevicePosture {
+    /// The cover display is lit.
+    Closed,
+    /// The "book" pose: the inner display is lit and apps may lay out around the hinge.
+    HalfOpen,
+    Open,
+    /// The device did not say, or it is between poses.
+    Unknown,
+}
+
+impl DevicePosture {
+    /// The name agents read, e.g. "half_open".
+    pub fn tool_name(self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::HalfOpen => "half_open",
+            Self::Open => "open",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// The display a foldable shows now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveDisplay {
+    /// The backend's identifier for the display (a simulator screen ID).
+    pub id: i64,
+    /// A short name for people, such as "Cover" or "Inner".
+    pub name: String,
+    pub info: DisplayInfo,
+}
+
+/// What a foldable session knows about its posture.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PostureState {
+    pub posture: DevicePosture,
+    /// Postures the backend could set; empty means read-only.
+    pub settable: Vec<DevicePosture>,
+    /// Why the posture cannot be set, when `settable` is empty.
+    pub unsupported_reason: Option<String>,
+    /// The display shown now, when the backend knows it.
+    pub display: Option<ActiveDisplay>,
 }
 
 // MARK: Input
@@ -728,5 +779,31 @@ pub struct Recording {
 impl fmt::Display for DeviceDescriptor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ({})", self.name, self.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bits Swift's `DeviceCapabilities` uses; the FFI passes the raw value through.
+    #[test]
+    fn capability_bits_match_swift() {
+        assert_eq!(Capabilities::LOCATION.0, 1 << 14);
+        assert_eq!(Capabilities::FOLDABLE.0, 1 << 15);
+    }
+
+    #[test]
+    fn postures_read_as_agents_write_them() {
+        let names: Vec<&str> = [
+            DevicePosture::Closed,
+            DevicePosture::HalfOpen,
+            DevicePosture::Open,
+            DevicePosture::Unknown,
+        ]
+        .iter()
+        .map(|p| p.tool_name())
+        .collect();
+        assert_eq!(names, ["closed", "half_open", "open", "unknown"]);
     }
 }

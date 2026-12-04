@@ -107,7 +107,7 @@ struct DeviceWindowView: View {
             }
         }
         .navigationTitle(device?.name ?? "Device")
-        .navigationSubtitle(device?.titleSubtitle ?? "")
+        .navigationSubtitle(model.titleSubtitle(of: device))
         .frame(minWidth: WindowLayout.minimumCanvasWidth, maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
         .toolbar {

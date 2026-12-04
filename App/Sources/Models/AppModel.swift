@@ -171,6 +171,13 @@ final class AppModel {
         mirrors[id]
     }
 
+    /// The title bar's second line for `device`, with the display its mirror shows when the
+    /// device has more than one.
+    func titleSubtitle(of device: DeviceDescriptor?) -> String {
+        guard let device else { return "" }
+        return device.titleSubtitle(showing: mirrors[device.id]?.activeDisplayName)
+    }
+
     /// The shared mirror for a booted device. Mirrors are made when a device boots; this makes
     /// one only if a view asks before the device list caught up.
     func mirror(for device: DeviceDescriptor) -> MirrorModel {

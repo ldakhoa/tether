@@ -16,7 +16,7 @@ use super::args::Args;
 use super::catalog::Tool;
 use super::{ToolFailure, ToolOutput};
 use crate::device::DeviceSession;
-use crate::model::{DeviceDescriptor, DeviceError};
+use crate::model::{Capabilities, DeviceDescriptor, DeviceError, PostureState};
 use crate::settings::*;
 
 /// A route is at most this many points.
@@ -76,7 +76,7 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::GetDeviceSettings => {
-            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass, volume and the simulated location) and say which of them this device can change; simulators and phones differ, so call it before set_device_setting."
+            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass, volume and the simulated location) and say which of them this device can change; simulators and phones differ, so call it before set_device_setting. On a foldable (iPhone Duo) it also gives the posture and the display in use (Cover when closed, Inner when open), whose size coordinates are in."
         }
         Tool::SetDeviceSetting => {
             "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text, with an accessibility option on or with its animations slowed to watch a transition. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back."
@@ -536,6 +536,13 @@ async fn get(
             }
         }
     }
+    if session.capabilities().contains(Capabilities::FOLDABLE) {
+        match session.posture_state().await {
+            Ok(state) => lines.extend(posture_lines(&state)),
+            Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
+            Err(error) => lines.push(format!("posture: unknown ({error})")),
+        }
+    }
     if let Some(error) = read_error {
         lines.push(format!("The device could not read its settings: {error}"));
     }
@@ -550,6 +557,35 @@ async fn get(
         );
     }
     Ok(ToolOutput::text(lines.join("\n")))
+}
+
+/// The posture block of `get_device_settings` on a foldable: the posture, whether it can be
+/// changed and why not, and the display in use, whose size every coordinate is in.
+pub fn posture_lines(state: &PostureState) -> Vec<String> {
+    let posture = state.posture.tool_name();
+    let mut lines = vec![if state.settable.is_empty() {
+        let reason = state
+            .unsupported_reason
+            .as_deref()
+            .map(sentence)
+            .unwrap_or_else(|| "This device cannot fold or unfold from here.".into());
+        format!("posture: {posture} (cannot be changed: {reason})")
+    } else {
+        let settable: Vec<&str> = state.settable.iter().map(|p| p.tool_name()).collect();
+        format!("posture: {posture} (can be set to {})", settable.join(", "))
+    }];
+    if let Some(display) = &state.display {
+        let points = display.info.point_size();
+        lines.push(format!(
+            "display: {} (screen {}), {}x{} points at {}x; coordinates are on this display and change when it does",
+            display.name,
+            display.id,
+            points.width.round(),
+            points.height.round(),
+            display.info.scale
+        ));
+    }
+    lines
 }
 
 // MARK: Distances

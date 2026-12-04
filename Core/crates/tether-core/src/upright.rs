@@ -173,6 +173,10 @@ impl DeviceSession for UprightSession {
         self.inner.press_button(button).await
     }
 
+    async fn posture_state(&self) -> DeviceResult<PostureState> {
+        self.inner.posture_state().await
+    }
+
     async fn perform(&self, action: SystemAction) -> DeviceResult<()> {
         self.inner.perform(action).await
     }

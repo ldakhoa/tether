@@ -147,7 +147,7 @@ struct CompactWindowView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationTitle(device?.name ?? "Device")
-        .navigationSubtitle(device?.titleSubtitle ?? "")
+        .navigationSubtitle(model.titleSubtitle(of: device))
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {

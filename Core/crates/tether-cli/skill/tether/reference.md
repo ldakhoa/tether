@@ -84,7 +84,8 @@ Tether may offer more tools than this file lists.
 
 ## Settings and location
 
-- `get_device_settings`.
+- `get_device_settings`. On a foldable (iPhone Duo) it adds the posture and the display in use;
+  the posture is read-only on simulators.
 - `set_device_setting`: `setting`* (`appearance`, `text_size`, `increase_contrast`,
   `reduce_motion`, `reduce_transparency`, `show_borders`, `voice_over`, `color_filter`,
   `liquid_glass`, `volume`), `value`* (its description lists what each takes).

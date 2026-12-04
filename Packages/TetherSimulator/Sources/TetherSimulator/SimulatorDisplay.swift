@@ -23,7 +23,9 @@ public final class SimulatorDisplay: DeviceDisplay {
     private let state: Mutex<State>
     private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
 
-    init(bridge: TSBDisplay, surface: IOSurface, reportedScale: Double) throws {
+    /// `onPropertiesChanged` runs on the display's queue when the guest turns this screen's
+    /// backlight on or off (a foldable being folded or unfolded).
+    init(bridge: TSBDisplay, surface: IOSurface, reportedScale: Double, onPropertiesChanged: (@Sendable () -> Void)? = nil) throws {
         self.bridge = bridge
         self.reportedScale = reportedScale
         let info = Self.info(for: surface, reportedScale: reportedScale)
@@ -32,7 +34,8 @@ public final class SimulatorDisplay: DeviceDisplay {
         do {
             try bridge.start(
                 frameHandler: { [weak self] in self?.frameRendered() },
-                surfaceHandler: { [weak self] surface in self?.surfaceReplaced(surface) }
+                surfaceHandler: { [weak self] surface in self?.surfaceReplaced(surface) },
+                propertiesHandler: onPropertiesChanged
             )
         } catch {
             throw DeviceError.from(error, operation: "streaming the display")
@@ -44,6 +47,13 @@ public final class SimulatorDisplay: DeviceDisplay {
     }
 
     public var info: DisplayInfo { state.withLock { $0.info } }
+
+    /// CoreSimulator's screen ID: 1 is the cover display of an iPhone Duo, 3 the inner one.
+    public var screenID: Int { bridge.screenID }
+    /// "primary" (cover) or "primary-1" (inner) on an iPhone Duo.
+    public var screenName: String? { bridge.deviceName }
+    /// Whether the guest has this screen lit now.
+    var isLit: Bool { bridge.isLit }
 
     public var latestFrame: DisplayFrame? { broadcaster.latest }
 

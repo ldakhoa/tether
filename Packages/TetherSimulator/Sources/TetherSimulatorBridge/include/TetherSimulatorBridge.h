@@ -83,11 +83,33 @@ NS_SWIFT_SENDABLE
 - (nullable NSDictionary<NSString *, NSDictionary<NSString *, id> *> *)installedAppsWithError:(NSError **)error;
 @end
 
-/// The main screen of a booted simulator (not CarPlay or external displays).
+/// A built-in screen of a booted simulator (not CarPlay or external displays).
+///
+/// Most devices have one. A foldable (iPhone Duo) has two: screen 1, "primary", is the cover
+/// display (466x678 pt) and screen 3, "primary-1", the inner display (669x951 pt). Both stay
+/// powered; the guest lights the one that goes with the posture and turns the other's backlight
+/// off, so `lit` is what says which one is in use.
+/// How likely a built-in screen is the one in use; the lowest rank wins. Lit screens come first,
+/// lowest ID first; with none lit (mid-fold), the one CoreSimulator calls "primary".
+FOUNDATION_EXPORT NSInteger TSBScreenRank(NSInteger screenID, BOOL isPrimary, BOOL isLit);
+
 NS_SWIFT_SENDABLE
 @interface TSBDisplay : NSObject
+/// The built-in screen in use: the lit one, else the one CoreSimulator calls "primary".
 + (nullable instancetype)mainDisplayOfDevice:(TSBDevice *)device error:(NSError **)error;
+/// Every built-in (display class 0) screen, by screen ID.
++ (nullable NSArray<TSBDisplay *> *)integratedDisplaysOfDevice:(TSBDevice *)device error:(NSError **)error;
 - (instancetype)init NS_UNAVAILABLE;
+
+/// CoreSimulator's screen ID; the guest's CADisplay uses the same number.
+@property (nonatomic, readonly) NSInteger screenID;
+/// "primary", "primary-1", ... or nil when CoreSimulator does not say.
+@property (nonatomic, readonly, copy, nullable) NSString *deviceName;
+/// The pixel size CoreSimulator reports, even while the screen has no surface.
+@property (nonatomic, readonly) CGSize pixelSize;
+/// YES while the guest has this screen's backlight on. An unlit screen still has a surface, but
+/// it stays black and gets no frames.
+@property (nonatomic, readonly, getter=isLit) BOOL lit;
 
 /// Current framebuffer surface. The simulator renders into it in place.
 @property (nonatomic, readonly, nullable) IOSurface *framebufferSurface;
@@ -97,6 +119,12 @@ NS_SWIFT_SENDABLE
 /// Registers for frame and surface-replacement callbacks. Handlers run on a private serial queue.
 - (BOOL)startWithFrameHandler:(void (NS_SWIFT_SENDABLE ^)(void))frameHandler
                surfaceHandler:(void (NS_SWIFT_SENDABLE ^)(IOSurface *_Nullable surface))surfaceHandler
+                        error:(NSError **)error;
+/// As above, and `propertiesHandler` runs when the screen's properties change (its backlight
+/// going on or off when a foldable is folded or unfolded).
+- (BOOL)startWithFrameHandler:(void (NS_SWIFT_SENDABLE ^)(void))frameHandler
+               surfaceHandler:(void (NS_SWIFT_SENDABLE ^)(IOSurface *_Nullable surface))surfaceHandler
+            propertiesHandler:(nullable void (NS_SWIFT_SENDABLE ^)(void))propertiesHandler
                         error:(NSError **)error;
 /// Unregisters every callback. Safe to call more than once.
 - (void)stop;

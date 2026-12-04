@@ -206,6 +206,8 @@ public final class FakeSession: DeviceSession {
         var reports: [DiagnosticReport] = FakeSession.sampleReports
         var logs: [LogEntry] = FakeSession.sampleLogs
         var orientation: DeviceOrientation = .portrait
+        /// Set by `makeFoldable`: what the device reports about its posture and display.
+        var fold: (state: PostureState, display: ActiveDisplay)?
         var unsupportedSettings: [DeviceSettingKey: String] = [:]
         var settings = DeviceSettingsState(
             appearance: .light, contentSize: .large, increaseContrast: false, reduceMotion: false,
@@ -215,10 +217,15 @@ public final class FakeSession: DeviceSession {
     }
 
     public let device: DeviceDescriptor
-    public let capabilities: DeviceCapabilities = [
-        .display, .touch, .multiTouch, .keyboard, .hardwareButtons, .systemActions, .uiTree, .apps, .openURL,
-        .appData, .diagnosticReports, .logs, .rotation, .settings, .location,
-    ]
+    /// A phone's capabilities; a device made foldable adds `.foldable`.
+    public var capabilities: DeviceCapabilities {
+        var capabilities: DeviceCapabilities = [
+            .display, .touch, .multiTouch, .keyboard, .hardwareButtons, .systemActions, .uiTree, .apps, .openURL,
+            .appData, .diagnosticReports, .logs, .rotation, .settings, .location,
+        ]
+        if state.withLock({ $0.fold != nil }) { capabilities.insert(.foldable) }
+        return capabilities
+    }
     public let fakeDisplay: FakeDisplay
     private let state: Mutex<State>
     private let liveLogs = Broadcaster<LogEntry>(delivery: .everyValue, replaysLatest: false)
@@ -236,6 +243,11 @@ public final class FakeSession: DeviceSession {
     // MARK: Test access
 
     public var events: [Event] { state.withLock { $0.events } }
+
+    /// Makes the device a foldable that reports `posture` and shows `display`.
+    public func makeFoldable(_ posture: PostureState, display: ActiveDisplay) {
+        state.withLock { $0.fold = (posture, display) }
+    }
     public var isInvalidated: Bool { state.withLock { $0.isInvalidated } }
 
     public func setUITree(_ tree: UIElement) { state.withLock { $0.uiTree = tree } }
@@ -404,6 +416,20 @@ public final class FakeSession: DeviceSession {
 
     public func pressButton(_ button: HardwareButton) async throws {
         record(.button(button))
+    }
+
+    public func postureState() async throws -> PostureState {
+        guard let fold = state.withLock({ $0.fold }) else { throw DeviceError.unsupported("folding") }
+        return fold.state
+    }
+
+    public func activeDisplayUpdates() -> AsyncStream<ActiveDisplay> {
+        let fold = state.withLock { $0.fold }
+        let info = fakeDisplay.info
+        return AsyncStream { continuation in
+            continuation.yield(fold?.display ?? ActiveDisplay(id: 0, name: "Display", info: info))
+            continuation.finish()
+        }
     }
 
     public func uiTree() async throws -> UIElement {

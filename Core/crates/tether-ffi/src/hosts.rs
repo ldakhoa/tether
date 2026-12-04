@@ -84,6 +84,8 @@ pub trait FfiSessionHost: Send + Sync {
     async fn press(&self, keystroke: FfiKeystroke) -> Result<(), FfiDeviceError>;
     async fn type_text(&self, text: String) -> Result<(), FfiDeviceError>;
     async fn press_button(&self, button: FfiHardwareButton) -> Result<(), FfiDeviceError>;
+    /// A foldable's posture and the display it shows; unsupported on other devices.
+    async fn posture_state(&self) -> Result<FfiPostureState, FfiDeviceError>;
     async fn perform(&self, action: FfiSystemAction) -> Result<(), FfiDeviceError>;
 
     /// The accessibility tree, flattened depth-first with parents first.
@@ -286,6 +288,10 @@ impl DeviceSession for SessionAdapter {
 
     async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
         Ok(self.0.press_button(button.into()).await?)
+    }
+
+    async fn posture_state(&self) -> DeviceResult<PostureState> {
+        Ok(self.0.posture_state().await?.into())
     }
 
     async fn perform(&self, action: SystemAction) -> DeviceResult<()> {

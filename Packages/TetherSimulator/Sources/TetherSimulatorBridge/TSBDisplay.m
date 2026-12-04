@@ -16,37 +16,70 @@ static id _Nullable TSBSurfaceOrNil(id value) {
     return [value isKindOfClass:NSClassFromString(@"IOSurface")] ? value : nil;
 }
 
-/// Lower is more likely the main screen. A foldable (iPhone Duo) has two class-0 screens: the one
-/// CoreSimulator names "primary" (screen 1) is the one lit after boot; the other is "primary-1".
+static id _Nullable TSBScreenProperties(id descriptor) {
+    return [descriptor respondsToSelector:@selector(screenProperties)] ? [(id<TSBSimScreen>)descriptor screenProperties] : nil;
+}
+
+/// Whether the guest has the screen's backlight on. A screen without backlight information (older
+/// CoreSimulator, or a device with one screen) counts as lit.
+static BOOL TSBScreenIsLit(id descriptor) {
+    id properties = TSBScreenProperties(descriptor);
+    if (![properties respondsToSelector:@selector(backlight)]) return YES;
+    id backlight = [(id<TSBSimScreenProperties>)properties backlight];
+    if (![backlight respondsToSelector:@selector(state)]) return YES;
+    return [(id<TSBSimScreenBacklight>)backlight state] > 0;
+}
+
+/// Lower is more likely the screen in use. A foldable (iPhone Duo) has two class-0 screens and
+/// lights one: the cover ("primary", screen 1) when closed, the inner ("primary-1", screen 3) when
+/// open. Both report power on, so the backlight decides. With neither lit (mid-fold), "primary".
+NSInteger TSBScreenRank(NSInteger screenID, BOOL isPrimary, BOOL isLit) {
+    // Lit screens first, lowest ID first (both can be lit for a moment during a fold).
+    if (isLit) return screenID - 1000000;
+    if (isPrimary) return -1;
+    return screenID;
+}
+
 static NSInteger TSBMainDisplayRank(id descriptor) {
-    if (![descriptor respondsToSelector:@selector(screenProperties)]) return NSIntegerMax - 1;
-    id properties = [(id<TSBSimScreen>)descriptor screenProperties];
-    if ([properties respondsToSelector:@selector(deviceName)] && [[(id<TSBSimScreenProperties>)properties deviceName] isEqual:@"primary"]) return -1;
-    if ([properties respondsToSelector:@selector(screenID)]) return [(id<TSBSimScreenProperties>)properties screenID];
-    return NSIntegerMax - 1;
+    id properties = TSBScreenProperties(descriptor);
+    if (!properties) return NSIntegerMax - 1;
+    NSInteger screenID = [properties respondsToSelector:@selector(screenID)] ? [(id<TSBSimScreenProperties>)properties screenID] : 100000;
+    BOOL primary = [properties respondsToSelector:@selector(deviceName)] && [[(id<TSBSimScreenProperties>)properties deviceName] isEqual:@"primary"];
+    return TSBScreenRank(screenID, primary, TSBScreenIsLit(descriptor));
+}
+
+/// The class-0 screen descriptors of the device, by screen ID.
+static NSArray *_Nullable TSBIntegratedScreens(TSBDevice *device, NSError **error) {
+    id simDevice = device.simDevice;
+    if (!TSBRequireObjectResponds(simDevice, @[ @"io" ], @"SimDevice", error)) return nil;
+    id io = [(id<TSBSimDevice>)simDevice io];
+    if (!TSBRequireObjectResponds(io, @[ @"ioPorts" ], @"SimDeviceIO", error)) return nil;
+    NSMutableArray *found = [NSMutableArray array];
+    for (id port in [(id<TSBSimDeviceIO>)io ioPorts]) {
+        if (![port respondsToSelector:@selector(descriptor)]) continue;
+        id descriptor = [(id<TSBSimDeviceIOPort>)port descriptor];
+        if (![descriptor respondsToSelector:@selector(framebufferSurface)] || ![descriptor respondsToSelector:@selector(state)]) continue;
+        id state = [(id<TSBSimDisplayDescriptor>)descriptor state];
+        if (![state respondsToSelector:@selector(displayClass)]) continue;
+        // Display class 0 is the device's own screen; others are CarPlay and external displays.
+        if ([(id<TSBSimDisplayDescriptorState>)state displayClass] != 0) continue;
+        [found addObject:descriptor];
+    }
+    [found sortUsingComparator:^NSComparisonResult(id a, id b) {
+        unsigned int ia = [TSBScreenProperties(a) respondsToSelector:@selector(screenID)] ? [(id<TSBSimScreenProperties>)TSBScreenProperties(a) screenID] : UINT_MAX;
+        unsigned int ib = [TSBScreenProperties(b) respondsToSelector:@selector(screenID)] ? [(id<TSBSimScreenProperties>)TSBScreenProperties(b) screenID] : UINT_MAX;
+        return ia < ib ? NSOrderedAscending : ia > ib ? NSOrderedDescending : NSOrderedSame;
+    }];
+    return found;
 }
 
 + (instancetype)mainDisplayOfDevice:(TSBDevice *)device error:(NSError **)error {
-    id simDevice = device.simDevice;
-    if (!TSBRequireObjectResponds(simDevice, @[ @"io" ], @"SimDevice", error)) {
-        return nil;
-    }
     @try {
-        id io = [(id<TSBSimDevice>)simDevice io];
-        if (!TSBRequireObjectResponds(io, @[ @"ioPorts" ], @"SimDeviceIO", error)) {
-            return nil;
-        }
-        NSArray *ports = [(id<TSBSimDeviceIO>)io ioPorts];
+        NSArray *screens = TSBIntegratedScreens(device, error);
+        if (!screens) return nil;
         id best = nil;
         NSInteger bestRank = NSIntegerMax;
-        for (id port in ports) {
-            if (![port respondsToSelector:@selector(descriptor)]) continue;
-            id descriptor = [(id<TSBSimDeviceIOPort>)port descriptor];
-            if (![descriptor respondsToSelector:@selector(framebufferSurface)] || ![descriptor respondsToSelector:@selector(state)]) continue;
-            id state = [(id<TSBSimDisplayDescriptor>)descriptor state];
-            if (![state respondsToSelector:@selector(displayClass)]) continue;
-            // Display class 0 is the device's own screen; others are CarPlay and external displays.
-            if ([(id<TSBSimDisplayDescriptorState>)state displayClass] != 0) continue;
+        for (id descriptor in screens) {
             NSInteger rank = TSBMainDisplayRank(descriptor);
             if (rank < bestRank) {
                 best = descriptor;
@@ -59,6 +92,54 @@ static NSInteger TSBMainDisplayRank(id descriptor) {
     } @catch (NSException *exception) {
         if (error) *error = TSBErrorFromException(exception, @"Finding the main display");
         return nil;
+    }
+}
+
++ (NSArray<TSBDisplay *> *)integratedDisplaysOfDevice:(TSBDevice *)device error:(NSError **)error {
+    @try {
+        NSArray *screens = TSBIntegratedScreens(device, error);
+        if (!screens) return nil;
+        NSMutableArray *displays = [NSMutableArray arrayWithCapacity:screens.count];
+        for (id descriptor in screens) [displays addObject:[[self alloc] initWithDescriptor:descriptor]];
+        return displays;
+    } @catch (NSException *exception) {
+        if (error) *error = TSBErrorFromException(exception, @"Listing the displays");
+        return nil;
+    }
+}
+
+- (NSInteger)screenID {
+    @try {
+        id properties = TSBScreenProperties(_descriptor);
+        return [properties respondsToSelector:@selector(screenID)] ? [(id<TSBSimScreenProperties>)properties screenID] : -1;
+    } @catch (NSException *exception) {
+        return -1;
+    }
+}
+
+- (NSString *)deviceName {
+    @try {
+        id properties = TSBScreenProperties(_descriptor);
+        return [properties respondsToSelector:@selector(deviceName)] ? [(id<TSBSimScreenProperties>)properties deviceName] : nil;
+    } @catch (NSException *exception) {
+        return nil;
+    }
+}
+
+- (CGSize)pixelSize {
+    @try {
+        id properties = TSBScreenProperties(_descriptor);
+        return [properties respondsToSelector:@selector(pixelSize)] ? [(id<TSBSimScreenProperties>)properties pixelSize] : CGSizeZero;
+    } @catch (NSException *exception) {
+        return CGSizeZero;
+    }
+}
+
+- (BOOL)isLit {
+    @try {
+        return TSBScreenIsLit(_descriptor);
+    } @catch (NSException *exception) {
+        return YES;
     }
 }
 
@@ -92,6 +173,10 @@ static NSInteger TSBMainDisplayRank(id descriptor) {
 }
 
 - (BOOL)startWithFrameHandler:(void (^)(void))frameHandler surfaceHandler:(void (^)(IOSurface *))surfaceHandler error:(NSError **)error {
+    return [self startWithFrameHandler:frameHandler surfaceHandler:surfaceHandler propertiesHandler:nil error:error];
+}
+
+- (BOOL)startWithFrameHandler:(void (^)(void))frameHandler surfaceHandler:(void (^)(IOSurface *))surfaceHandler propertiesHandler:(void (^)(void))propertiesHandler error:(NSError **)error {
     [self stop];
     id descriptor = _descriptor;
     NSUUID *token = _token;
@@ -110,6 +195,8 @@ static NSInteger TSBMainDisplayRank(id descriptor) {
                     surfaceHandler(TSBSurfaceOrNil(framebuffer));
                 }
                 propertiesChangedCallback:^(id properties) {
+                    // Fires when the guest turns this screen's backlight on or off.
+                    if (propertiesHandler) propertiesHandler();
                 }];
             os_unfair_lock_lock(&_lock);
             _usesScreenCallbacks = YES;

@@ -176,6 +176,58 @@ impl From<FfiDisplayInfo> for model::DisplayInfo {
     }
 }
 
+/// `TetherCore.DevicePosture`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiDevicePosture {
+    Closed,
+    HalfOpen,
+    Open,
+    Unknown,
+}
+
+impl From<FfiDevicePosture> for model::DevicePosture {
+    fn from(p: FfiDevicePosture) -> Self {
+        match p {
+            FfiDevicePosture::Closed => Self::Closed,
+            FfiDevicePosture::HalfOpen => Self::HalfOpen,
+            FfiDevicePosture::Open => Self::Open,
+            FfiDevicePosture::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// `TetherCore.ActiveDisplay`: the display a foldable shows now.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiActiveDisplay {
+    pub id: i64,
+    pub name: String,
+    pub info: FfiDisplayInfo,
+}
+
+/// `TetherCore.PostureState`, with the display shown now.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiPostureState {
+    pub posture: FfiDevicePosture,
+    pub settable: Vec<FfiDevicePosture>,
+    pub unsupported_reason: Option<String>,
+    pub display: Option<FfiActiveDisplay>,
+}
+
+impl From<FfiPostureState> for model::PostureState {
+    fn from(state: FfiPostureState) -> Self {
+        Self {
+            posture: state.posture.into(),
+            settable: state.settable.into_iter().map(Into::into).collect(),
+            unsupported_reason: state.unsupported_reason,
+            display: state.display.map(|display| model::ActiveDisplay {
+                id: display.id,
+                name: display.name,
+                info: display.info.into(),
+            }),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiOrientation {
     Portrait,

@@ -86,9 +86,17 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 /// What CoreSimulator knows about one screen, e.g. deviceName "primary", screenID 1.
+@protocol TSBSimScreenBacklight <NSObject>
+/// 2 when lit, -101 when off (seen on iPhone Duo, Xcode 27.2).
+- (int)state;
+@end
+
 @protocol TSBSimScreenProperties <NSObject>
 - (nullable NSString *)deviceName;
 - (unsigned int)screenID;
+@optional
+- (nullable id<TSBSimScreenBacklight>)backlight;
+- (CGSize)pixelSize;
 @end
 
 @protocol TSBSimScreen <NSObject>

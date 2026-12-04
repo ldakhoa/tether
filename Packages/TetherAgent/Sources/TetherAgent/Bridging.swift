@@ -139,6 +139,36 @@ extension HardwareButton {
     }
 }
 
+extension FfiDevicePosture {
+    init(_ posture: DevicePosture) {
+        self =
+            switch posture {
+            case .closed: .closed
+            case .halfOpen: .halfOpen
+            case .open: .open
+            case .unknown: .unknown
+            }
+    }
+}
+
+extension FfiPostureState {
+    /// `settable` is sorted so the agent reads the same order every time.
+    init(_ state: PostureState, display: ActiveDisplay?) {
+        self.init(
+            posture: FfiDevicePosture(state.posture),
+            settable: DevicePosture.allCases.filter(state.settable.contains).map(FfiDevicePosture.init),
+            unsupportedReason: state.unsupportedReason,
+            display: display.map { display in
+                FfiActiveDisplay(
+                    id: Int64(display.id),
+                    name: display.name,
+                    info: FfiDisplayInfo(pixelWidth: display.info.pixelSize.width, pixelHeight: display.info.pixelSize.height, scale: display.info.scale)
+                )
+            }
+        )
+    }
+}
+
 extension SystemAction {
     init(_ action: FfiSystemAction) {
         self =

@@ -34,6 +34,10 @@ final class MirrorModel {
     private(set) var display: (any DeviceDisplay)?
     private(set) var capabilities: DeviceCapabilities = []
     private(set) var orientation: DeviceOrientation = .portrait
+    /// Which built-in display is shown, on a device with more than one ("Cover", "Inner").
+    private(set) var activeDisplayName: String?
+    /// A foldable's posture, read-only; nil for other devices.
+    private(set) var posture: PostureState?
     /// The recording in progress, whoever started it.
     private(set) var recording: Recording?
     /// How many windows show this device now.
@@ -45,6 +49,7 @@ final class MirrorModel {
     private let recorder: (any RecordingService)?
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var orientationTask: Task<Void, Never>?
+    @ObservationIgnored private var activeDisplayTask: Task<Void, Never>?
     @ObservationIgnored private var input: InputPipeline?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
     private nonisolated static let logger = Logger(subsystem: "dev.tether.Tether", category: "Mirror")
@@ -68,6 +73,7 @@ final class MirrorModel {
     isolated deinit {
         connectTask?.cancel()
         orientationTask?.cancel()
+        activeDisplayTask?.cancel()
         noticeTask?.cancel()
         input?.stop()
     }
@@ -152,6 +158,7 @@ final class MirrorModel {
                 self?.orientation = orientation
             }
         }
+        followActiveDisplay(of: session)
         input = InputPipeline { [weak self] event in
             do {
                 switch event {
@@ -170,11 +177,32 @@ final class MirrorModel {
         }
     }
 
+    /// A foldable shows one display at a time, and it changes when the device folds. The mirror
+    /// shows whichever the session reports now, and the window refits to its size.
+    private func followActiveDisplay(of session: any DeviceSession) {
+        activeDisplayTask?.cancel()
+        guard session.capabilities.contains(.foldable) else { return }
+        let updates = session.activeDisplayUpdates()
+        activeDisplayTask = Task { [weak self] in
+            for await active in updates {
+                let posture = try? await session.postureState()
+                guard let self, !Task.isCancelled else { return }
+                self.display = session.display
+                self.activeDisplayName = active.name
+                self.posture = posture
+            }
+        }
+    }
+
     private func detach() {
         connectTask?.cancel()
         connectTask = nil
         orientationTask?.cancel()
         orientationTask = nil
+        activeDisplayTask?.cancel()
+        activeDisplayTask = nil
+        activeDisplayName = nil
+        posture = nil
         input?.stop()
         input = nil
         session = nil

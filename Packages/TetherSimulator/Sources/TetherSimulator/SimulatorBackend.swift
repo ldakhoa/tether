@@ -175,7 +175,10 @@ public final class SimulatorBackend: DeviceBackend {
             // Without an answer the service is not usable on this runtime.
             if (try? await monitor.refresh()) != nil { orientation = monitor } else { monitor.invalidate() }
         }
-        return SimulatorSession(device: descriptor, bridgeDevice: device, display: display, hid: hid, orientation: orientation, simctl: connection.simctl)
+        let integrated = (try? await runBlocking { try TSBDisplay.integratedDisplays(of: device) }) ?? []
+        return SimulatorSession(
+            device: descriptor, bridgeDevice: device, display: display, hid: hid, orientation: orientation, simctl: connection.simctl,
+            displayScale: info.mainScreenScale, isFoldable: integrated.count > 1)
     }
 
     // MARK: Connecting

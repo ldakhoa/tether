@@ -336,6 +336,8 @@ struct SessionState {
     hidden_focus: Option<String>,
     /// Typing with no `focused` element fails, as the physical driver does.
     refuse_unfocused: bool,
+    /// What a foldable reports; `None` for a device that does not fold.
+    posture: Option<PostureState>,
     /// Every touch waits this long, so tests can catch a gesture in the middle.
     touch_delay: Duration,
 }
@@ -421,6 +423,7 @@ impl FakeSession {
                 status_bar: None,
                 hidden_focus: None,
                 refuse_unfocused: false,
+                posture: None,
                 touch_delay: Duration::ZERO,
             }),
         }
@@ -452,6 +455,11 @@ impl FakeSession {
                 }
             })
             .collect()
+    }
+
+    /// Makes the device a foldable that reports `state`.
+    pub fn set_posture_state(&self, state: PostureState) {
+        self.state().posture = Some(state);
     }
 
     pub fn set_ui_tree(&self, tree: UiElement) {
@@ -579,7 +587,11 @@ impl DeviceSession for FakeSession {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities(0x7FFF)
+        let mut capabilities = Capabilities(0x7FFF);
+        if self.state().posture.is_some() {
+            capabilities = capabilities | Capabilities::FOLDABLE;
+        }
+        capabilities
     }
 
     fn display_info(&self) -> Option<DisplayInfo> {
@@ -644,6 +656,13 @@ impl DeviceSession for FakeSession {
     async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
         self.record(FakeEvent::Button(button));
         Ok(())
+    }
+
+    async fn posture_state(&self) -> DeviceResult<PostureState> {
+        self.state()
+            .posture
+            .clone()
+            .ok_or_else(|| DeviceError::Unsupported("folding".into()))
     }
 
     async fn perform(&self, action: SystemAction) -> DeviceResult<()> {

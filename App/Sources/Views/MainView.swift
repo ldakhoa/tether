@@ -25,7 +25,7 @@ struct MainView: View {
                 .frame(minWidth: WindowLayout.minimumCanvasWidth, maxWidth: .infinity, maxHeight: .infinity)
                 .clipped()
                 .navigationTitle(device?.name ?? "Tether")
-                .navigationSubtitle(device?.titleSubtitle ?? "")
+                .navigationSubtitle(model.titleSubtitle(of: device))
                 .toolbar {
                     CanvasToolbar(window: window, device: device)
                 }
@@ -123,6 +123,13 @@ extension DeviceDescriptor {
     /// of the overflow menu longer.
     var titleSubtitle: String {
         "\(platform.displayName) \(osVersion)"
+    }
+
+    /// `titleSubtitle` plus the display shown on a device with more than one:
+    /// "iOS 27.1 · Cover".
+    func titleSubtitle(showing activeDisplay: String?) -> String {
+        guard let activeDisplay, !activeDisplay.isEmpty else { return titleSubtitle }
+        return "\(titleSubtitle) · \(activeDisplay)"
     }
 
     /// How the device is reached: "Simulator", "USB", "Wi-Fi"…

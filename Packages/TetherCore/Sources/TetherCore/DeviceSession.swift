@@ -25,6 +25,9 @@ public struct DeviceCapabilities: OptionSet, Hashable, Sendable {
     public static let settings = DeviceCapabilities(rawValue: 1 << 13)
     /// `setSimulatedLocation(_:)` and `playRoute(_:speed:)` work.
     public static let location = DeviceCapabilities(rawValue: 1 << 14)
+    /// The device folds and has more than one built-in display. `postureState()` and
+    /// `activeDisplayUpdates()` work; whether `setPosture(_:)` does is in `PostureState.settable`.
+    public static let foldable = DeviceCapabilities(rawValue: 1 << 15)
 }
 
 public struct AppLaunchOptions: Hashable, Sendable {
@@ -72,6 +75,19 @@ public protocol DeviceSession: AnyObject, Sendable {
     func setOrientation(_ orientation: DeviceOrientation) async throws
     /// The orientation now, then every change.
     func orientationUpdates() -> AsyncStream<DeviceOrientation>
+
+    // MARK: Posture (foldables)
+
+    /// The posture now and which postures can be set.
+    func postureState() async throws -> PostureState
+    /// Folds or unfolds the device. Returns once the display that goes with `posture` is lit and
+    /// `display` streams it.
+    func setPosture(_ posture: DevicePosture) async throws
+    /// The display shown now, then every change. A foldable switches displays when it is folded
+    /// or unfolded: `display.info` (size, scale) changes with it, touches go to the new display,
+    /// and the mirror must re-read `display.info` and refit its window. One element and finish for
+    /// devices with one display.
+    func activeDisplayUpdates() -> AsyncStream<ActiveDisplay>
 
     // MARK: Touch
 
@@ -175,6 +191,22 @@ extension DeviceSession {
         let current = orientation
         return AsyncStream { continuation in
             continuation.yield(current)
+            continuation.finish()
+        }
+    }
+
+    public func postureState() async throws -> PostureState {
+        throw DeviceError.unsupported("folding")
+    }
+
+    public func setPosture(_ posture: DevicePosture) async throws {
+        throw DeviceError.unsupported("folding")
+    }
+
+    public func activeDisplayUpdates() -> AsyncStream<ActiveDisplay> {
+        let info = display?.info
+        return AsyncStream { continuation in
+            if let info { continuation.yield(ActiveDisplay(id: 0, name: "Display", info: info)) }
             continuation.finish()
         }
     }

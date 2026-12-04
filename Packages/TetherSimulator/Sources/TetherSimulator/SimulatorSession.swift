@@ -16,7 +16,12 @@ public final class SimulatorSession: DeviceSession {
     public static let uiTreeTimeout: Duration = .seconds(5)
 
     let bridgeDevice: TSBDevice
-    private let simulatorDisplay: SimulatorDisplay?
+    /// The display in use. A foldable swaps it when the guest lights its other screen.
+    private let currentDisplay: Mutex<SimulatorDisplay?>
+    private var simulatorDisplay: SimulatorDisplay? { currentDisplay.withLock { $0 } }
+    private let displayScale: Double
+    private let activeDisplays = Broadcaster<ActiveDisplay>(delivery: .latestOnly, replaysLatest: true)
+    private let foldWatch = Mutex<Task<Void, Never>?>(nil)
     private let hid: TSBHIDClient?
     private let orientationMonitor: OrientationMonitor?
     let simctl: Simctl
@@ -29,11 +34,15 @@ public final class SimulatorSession: DeviceSession {
     let crashReportsDirectory: URL
     private var guest: SimulatorGuest { SimulatorGuest(simctl: simctl, udid: device.id.rawValue) }
 
-    init(device: DeviceDescriptor, bridgeDevice: TSBDevice, display: SimulatorDisplay?, hid: TSBHIDClient?, orientation: OrientationMonitor?, simctl: Simctl, crashReportsDirectory: URL = SimulatorCrashReports.defaultDirectory) {
+    init(
+        device: DeviceDescriptor, bridgeDevice: TSBDevice, display: SimulatorDisplay?, hid: TSBHIDClient?, orientation: OrientationMonitor?, simctl: Simctl,
+        crashReportsDirectory: URL = SimulatorCrashReports.defaultDirectory, displayScale: Double = 0, isFoldable: Bool = false
+    ) {
         self.device = device
         self.orientationMonitor = orientation
         self.bridgeDevice = bridgeDevice
-        self.simulatorDisplay = display
+        self.currentDisplay = Mutex(display)
+        self.displayScale = displayScale
         self.hid = hid
         self.simctl = simctl
         self.crashReportsDirectory = crashReportsDirectory
@@ -51,7 +60,10 @@ public final class SimulatorSession: DeviceSession {
             }
             if Self.platformsWithButtons.contains(device.platform) { capabilities.insert(.hardwareButtons) }
         }
+        if isFoldable && display != nil { capabilities.insert(.foldable) }
         self.capabilities = capabilities
+        if let display { activeDisplays.send(Self.activeDisplay(display)) }
+        if capabilities.contains(.foldable) { startFoldWatch() }
     }
 
     private static let platformsWithButtons: Set<DevicePlatform> = [.iOS, .iPadOS]
@@ -82,6 +94,94 @@ public final class SimulatorSession: DeviceSession {
             return AsyncStream { $0.yield(.portrait); $0.finish() }
         }
         return orientationMonitor.updates()
+    }
+
+    // MARK: Posture
+
+    /// Why `setPosture` cannot work, from what was found on Xcode 27.2 with the iOS 27.1 runtime
+    /// (see .reference/duo/REPORT.md): there is no host API, and SpringBoard's display tool
+    /// service refuses every client without an entitlement only internal builds carry.
+    static let postureUnsupportedReason = "This Xcode gives no way to fold or unfold a simulator from outside it: CoreSimulator has no hinge control, and the guest's display tool service only answers Apple-internal clients."
+
+    public func postureState() async throws -> PostureState {
+        guard capabilities.contains(.foldable), let display = simulatorDisplay else { throw DeviceError.unsupported("folding") }
+        return PostureState(posture: Self.posture(of: display), settable: [], unsupportedReason: Self.postureUnsupportedReason)
+    }
+
+    public func setPosture(_ posture: DevicePosture) async throws {
+        guard capabilities.contains(.foldable) else { throw DeviceError.unsupported("folding") }
+        throw DeviceError.unsupported("folding or unfolding: \(Self.postureUnsupportedReason)")
+    }
+
+    public func activeDisplayUpdates() -> AsyncStream<ActiveDisplay> {
+        activeDisplays.stream()
+    }
+
+    /// The host cannot read the hinge, only which screen is lit: the cover means closed, the
+    /// inner display means half open or open (the two look the same from outside).
+    private static func posture(of display: SimulatorDisplay) -> DevicePosture {
+        posture(screenName: display.screenName)
+    }
+
+    static func posture(screenName: String?) -> DevicePosture {
+        switch screenName {
+        case "primary": .closed
+        case "primary-1": .open
+        default: .unknown
+        }
+    }
+
+    private static func activeDisplay(_ display: SimulatorDisplay) -> ActiveDisplay {
+        ActiveDisplay(id: display.screenID, name: displayName(screenName: display.screenName, screenID: display.screenID), info: display.info)
+    }
+
+    /// "Cover" or "Inner" for an iPhone Duo's screens, for the toolbar and agents.
+    static func displayName(screenName: String?, screenID: Int) -> String {
+        switch screenName {
+        case "primary": "Cover"
+        case "primary-1": "Inner"
+        default: "Display \(screenID)"
+        }
+    }
+
+    /// Follows the lit screen. The screen's properties callback says when a backlight changes;
+    /// a slow poll covers CoreSimulator versions without it, and a missed callback.
+    private func startFoldWatch() {
+        let task = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.followLitScreen()
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        foldWatch.withLock { $0 = task }
+    }
+
+    private func screenPropertiesChanged() {
+        Task { [weak self] in await self?.followLitScreen() }
+    }
+
+    /// Switches `display` to the screen in use when that changed, then tells listeners.
+    private func followLitScreen() async {
+        guard let current = simulatorDisplay, !current.isLit else { return }
+        let device = bridgeDevice
+        let scale = displayScale
+        let onChange: @Sendable () -> Void = { [weak self] in self?.screenPropertiesChanged() }
+        let opened = try? await runBlocking { () throws -> SimulatorDisplay? in
+            let bridge = try TSBDisplay.mainDisplay(of: device)
+            guard bridge.screenID != current.screenID, bridge.isLit, let surface = bridge.framebufferSurface else { return nil }
+            return try SimulatorDisplay(bridge: bridge, surface: surface, reportedScale: scale, onPropertiesChanged: onChange)
+        }
+        guard let next = opened else { return }
+        let replaced = currentDisplay.withLock { display -> Bool in
+            guard display === current else { return false }
+            display = next
+            return true
+        }
+        guard replaced else { next.stop(); return }
+        // Ends the old display's frame streams; the mirror re-subscribes on the update below.
+        current.stop()
+        touchTracker.withLock { $0 = TouchTracker() }
+        activeDisplays.send(Self.activeDisplay(next))
     }
 
     // MARK: Input
@@ -674,7 +774,9 @@ public final class SimulatorSession: DeviceSession {
         guard wasOpen else { return }
         logChildren.terminateAll()
         SimulatorCameraFeeds.shared.stop(udid: device.id.rawValue)
+        foldWatch.withLock { $0?.cancel() }
         simulatorDisplay?.stop()
+        activeDisplays.finish()
         orientationMonitor?.invalidate()
         if let hid {
             try? await runBlocking { hid.invalidate() }
