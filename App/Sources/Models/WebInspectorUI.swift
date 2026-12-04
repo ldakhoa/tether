@@ -49,15 +49,17 @@ final class WebInspectorUI {
     }
 
     /// The pointer tool the device's mirror takes while its page is in inspect mode: it highlights
-    /// the element under the pointer on the device, and a click picks it. Nil while not picking.
+    /// the element under the pointer on the device and draws its box on the mirror, and a click
+    /// picks it. Nil while not picking.
     func picker(for device: DeviceID) -> (any CanvasPointerTool)? {
         guard pickingDevices.contains(device) else { return nil }
         if let picker = pickers[device] { return picker }
         let inspected = WebInspectorDevice(simulator: device.rawValue)
         let picker = WebElementPickerTool(
             highlight: { [weak self] point in
-                guard let self else { return }
-                await self.windows.highlight(at: point, on: inspected, contentFrame: self.contentFrame(of: device))
+                guard let self else { return nil }
+                return await self.windows.highlight(at: point, on: inspected, contentFrame: self.contentFrame(of: device))?
+                    .screenRect
             },
             pick: { [weak self] point in
                 guard let self else { return }

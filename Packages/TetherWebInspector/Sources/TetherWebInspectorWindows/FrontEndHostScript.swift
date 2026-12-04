@@ -161,7 +161,10 @@ enum FrontEndHostScript {
         // highlighted on the device while the pointer is over it, and a click selects it in
         // Elements and ends inspect mode, as a pick on the device does.
         const pickGroup = "tether-pick";
-        async function nodeAt(x, y) {
+        // The element at a point and, with `measure`, its border box (getBoundingClientRect, CSS
+        // pixels in the layout viewport) as [x, y, width, height], read in the same round trip so
+        // the mirror can draw the highlight the simulator's screen does not show.
+        async function nodeAt(x, y, measure) {
             const target = WI.assumingMainTarget();
             if (!target || !target.RuntimeAgent) return null;
             const found = await target.RuntimeAgent.evaluate.invoke({
@@ -169,16 +172,28 @@ enum FrontEndHostScript {
                 objectGroup: pickGroup, doNotPauseOnExceptionsAndMuteConsole: true,
             });
             if (!found || found.wasThrown || !found.result || found.result.subtype !== "node") return null;
+            let rect = null;
+            if (measure) {
+                const measured = await target.RuntimeAgent.callFunctionOn.invoke({
+                    objectId: found.result.objectId, returnByValue: true, doNotPauseOnExceptionsAndMuteConsole: true,
+                    functionDeclaration: "function() { const r = this.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; }",
+                }).catch(() => null);
+                if (measured && !measured.wasThrown && measured.result && Array.isArray(measured.result.value)) {
+                    rect = measured.result.value;
+                }
+            }
             const object = WI.RemoteObject.fromPayload(found.result, target);
             const nodeId = await new Promise((resolve) => object.pushNodeToFrontend(resolve));
             target.RuntimeAgent.releaseObjectGroup.invoke({objectGroup: pickGroup}).catch(nothing);
-            return nodeId ? WI.domManager.nodeForId(nodeId) : null;
+            const node = nodeId ? WI.domManager.nodeForId(nodeId) : null;
+            return node ? {node, rect} : null;
         }
         window.__tetherPicker = {
             async pickAt(x, y) {
                 try {
-                    const node = await nodeAt(x, y);
-                    if (!node) return "none";
+                    const found = await nodeAt(x, y, false);
+                    if (!found) return "none";
+                    const node = found.node;
                     // Inspect mode ends on the page too (inspectElement only notes it here).
                     if (WI.domManager.inspectModeEnabled) WI.domManager.inspectModeEnabled = false;
                     WI.domManager.inspectElement(node.id);
@@ -187,14 +202,16 @@ enum FrontEndHostScript {
                     return "error: " + String(error && error.message || error);
                 }
             },
+            // {result: "highlighted", rect: [x, y, width, height]}, {result: "none"} or
+            // {result: "error: …"}.
             async highlightAt(x, y) {
                 try {
-                    const node = await nodeAt(x, y);
-                    if (!node) { WI.domManager.hideDOMNodeHighlight(); return "none"; }
-                    node.highlight();
-                    return "highlighted";
+                    const found = await nodeAt(x, y, true);
+                    if (!found) { WI.domManager.hideDOMNodeHighlight(); return {result: "none"}; }
+                    found.node.highlight();
+                    return {result: "highlighted", rect: found.rect};
                 } catch (error) {
-                    return "error: " + String(error && error.message || error);
+                    return {result: "error: " + String(error && error.message || error)};
                 }
             },
         };

@@ -110,22 +110,21 @@ public final class WebInspectorFrontEnd: NSObject {
     /// element was there.
     @discardableResult
     public func pickElement(atViewportPoint point: CGPoint) async -> Bool {
-        await callPicker("pickAt", point) == "picked"
+        await callPicker("pickAt", point) as? String == "picked"
     }
 
     /// Highlights the element at a point of the page on the device, as hovering it does. Returns
-    /// "highlighted", "none" (nothing there) or why it could not.
+    /// what happened and, when an element was highlighted, its border box in the page.
     @discardableResult
-    public func highlightElement(atViewportPoint point: CGPoint) async -> String? {
-        await callPicker("highlightAt", point)
+    public func highlightElement(atViewportPoint point: CGPoint) async -> WebPickerHighlightReply? {
+        WebPickerHighlightReply(await callPicker("highlightAt", point))
     }
 
-    private func callPicker(_ function: String, _ point: CGPoint) async -> String? {
+    private func callPicker(_ function: String, _ point: CGPoint) async -> Any? {
         guard state == .connected else { return nil }
-        let result = try? await webView.callAsyncJavaScript(
+        return try? await webView.callAsyncJavaScript(
             "return window.__tetherPicker ? await window.__tetherPicker.\(function)(x, y) : null;",
             arguments: ["x": Double(point.x), "y": Double(point.y)], in: nil, contentWorld: .page)
-        return result as? String
     }
 
     // MARK: From the front end

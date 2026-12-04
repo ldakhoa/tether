@@ -53,6 +53,10 @@ func frontEndCheck(_ service: WebInspectorClient, page: WebInspectorPage, parsed
     }
 
     var passed = await check("front end loaded with the page's target") { await value(FrontEndProbe.loaded) as? Bool == true }
+    if parsed.flags.contains("--console-first") {
+        // As an inspector that opens on Console (restored tab settings): Elements is not shown yet.
+        print("showing Console first: \(await value("WI.showConsoleTab(); return WI.isShowingConsoleTab()") as? Bool == true)")
+    }
     passed = await check("Elements has the document") {
         guard let url = await value(FrontEndProbe.documentURL) as? String else { return false }
         return url == page.url || url.hasPrefix(page.url)
@@ -87,8 +91,11 @@ func frontEndCheck(_ service: WebInspectorClient, page: WebInspectorPage, parsed
         }
         _ = await value("WI.showElementsTab(); return true")
         let hovered = await windows.highlight(at: point, on: page.device, contentFrame: frame)
-        print("hovered \(Int(at[0])),\(Int(at[1])): asked the page to highlight the element there: \(hovered ?? "nothing")")
-        if hovered != "highlighted" { passed = false }
+        print("hovered \(Int(at[0])),\(Int(at[1])): asked the page to highlight the element there: \(hovered?.result ?? "nothing")")
+        if let box = hovered?.screenRect {
+            print("highlighted element's box on screen (points): \(box.minX), \(box.minY), \(box.width) x \(box.height)")
+        }
+        if hovered?.isHighlighted != true || hovered?.screenRect == nil { passed = false }
         FileHandle.standardOutput.synchronizeFile()
         try? await Task.sleep(for: .seconds(3))
         let picked = await windows.pick(at: point, on: page.device, contentFrame: frame)

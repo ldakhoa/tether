@@ -26,10 +26,12 @@ let usage = """
       navigate <url>                Navigate the page to url and wait for it to load.
       viewport                      Print the page's viewport.
       frontend [--element <text>] [--console <text> [--trigger <expression>]] [--pick x,y [--top N]]
+               [--console-first]
                                     Load the system's Web Inspector front end off screen on the
                                     page and check it: the document in Elements, the console
                                     message, inspect mode on and off, or a click at screen point
                                     x,y picking an element (a full-width web view N points down).
+                                    --console-first shows Console before Elements is checked.
       two-sessions                  Attach a second session to the page while one is attached, from
                                     this client and from another, and report what the page answers.
 

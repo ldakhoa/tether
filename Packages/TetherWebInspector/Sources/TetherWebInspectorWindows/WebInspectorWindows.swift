@@ -172,23 +172,31 @@ public final class WebInspectorWindows {
     /// whether an element was picked.
     @discardableResult
     public func pick(at screenPoint: CGPoint, on device: WebInspectorDevice, contentFrame: ContentFrameLookup) async -> Bool {
-        guard let (controller, point) = await pagePoint(screenPoint, on: device, contentFrame: contentFrame) else { return false }
-        return await controller.frontEnd.pickElement(atViewportPoint: point)
+        guard let found = await pagePoint(screenPoint, on: device, contentFrame: contentFrame) else { return false }
+        return await found.controller.frontEnd.pickElement(atViewportPoint: found.point)
     }
 
     /// Highlights on the device the element at a point of its screen, while its page is in
-    /// inspect mode, as hovering it on the device would.
+    /// inspect mode, as hovering it on the device would. The answer carries the element's box on
+    /// the screen, placed with the same viewport and web view frame as the point, so the mirror can
+    /// draw it (the simulator's own highlight does not show in its screen). Nil when the point is
+    /// not on the picking page.
     @discardableResult
-    public func highlight(at screenPoint: CGPoint, on device: WebInspectorDevice, contentFrame: ContentFrameLookup) async -> String? {
-        guard let (controller, point) = await pagePoint(screenPoint, on: device, contentFrame: contentFrame) else { return nil }
-        return await controller.frontEnd.highlightElement(atViewportPoint: point)
+    public func highlight(
+        at screenPoint: CGPoint, on device: WebInspectorDevice, contentFrame: ContentFrameLookup
+    ) async -> WebElementHighlight? {
+        guard let found = await pagePoint(screenPoint, on: device, contentFrame: contentFrame),
+            let reply = await found.controller.frontEnd.highlightElement(atViewportPoint: found.point)
+        else { return nil }
+        return WebElementHighlight(reply, viewport: found.viewport, contentFrame: found.contentFrame)
     }
 
-    /// The point in the picking page's viewport drawn at `screenPoint`. The web view's frame is
-    /// found once per inspect mode; the viewport is read each time (the page may have scrolled).
+    /// The point in the picking page's viewport drawn at `screenPoint`, with the viewport and web
+    /// view frame it was mapped through. The web view's frame is found once per inspect mode; the
+    /// viewport is read each time (the page may have scrolled).
     private func pagePoint(
         _ screenPoint: CGPoint, on device: WebInspectorDevice, contentFrame: ContentFrameLookup
-    ) async -> (WebInspectorWindowController, CGPoint)? {
+    ) async -> (controller: WebInspectorWindowController, point: CGPoint, viewport: WebViewport, contentFrame: CGRect)? {
         guard let controller = pickingInspector(on: device) else { return nil }
         let id = controller.page.id
         let session: any WebPageSession
@@ -216,7 +224,7 @@ public final class WebInspectorWindows {
         guard controller.frontEnd.isInspectModeEnabled,
             let point = WebScreenMapping.viewportPoint(of: screenPoint, viewport: viewport, contentFrame: frame)
         else { return nil }
-        return (controller, point)
+        return (controller, point, viewport, frame)
     }
 
     /// Inspect mode ended on a page: forget its frame and detach the picker's session.
