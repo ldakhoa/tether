@@ -7,6 +7,7 @@
 //!   and [`lookin`] (LookinServer view inspection).
 //! - Rust exports [`server::FfiAgentServer`], [`build::FfiXcodeBuilder`] and
 //!   [`crash::summarize_crash_report`].
+//! - [`camera`] is the simulator camera's source and report, for `set_camera_feed`.
 //! - [`network`] is the `network_*` tools' host, implemented in Swift over `NetworkCaptureService`.
 //! - [`net::FfiNetworkEngine`] is the network capture engine; it runs on a runtime of its own.
 //! - Async Rust work runs on one private Tokio runtime ([`runtime`]). An exported async method
@@ -15,6 +16,7 @@
 
 pub mod app_actions;
 pub mod build;
+pub mod camera;
 pub mod crash;
 pub mod hosts;
 pub mod lookin;

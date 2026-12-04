@@ -15,6 +15,9 @@ Core/build/
 Packages/TetherAgent/Frameworks/
 Packages/TetherAgent/Sources/TetherCoreFFI/TetherCoreFFI.swift
 
+# The simulator camera library (Scripts/build-sim-camera.sh)
+Packages/TetherSimulator/SimCamera/build/
+
 # Local reference screenshots and docs of other products; never commit
 .reference/
 

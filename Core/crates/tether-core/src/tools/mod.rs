@@ -4,6 +4,7 @@
 pub mod app_actions;
 pub mod args;
 pub mod call;
+pub mod camera;
 pub mod catalog;
 pub mod exec;
 pub mod locks;

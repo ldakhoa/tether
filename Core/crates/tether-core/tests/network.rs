@@ -230,12 +230,12 @@ async fn the_tools_exist_only_with_a_network_host() {
         assert!(!plain.host.offers(tool), "{}", tool.name());
     }
     // The tools `tools/list` shows without any optional host are unchanged: the wire-level
-    // count (49) is asserted in tests/server.rs.
+    // count (50) is asserted in tests/server.rs.
     let listed: Vec<Tool> = Tool::ALL
         .into_iter()
         .filter(|t| plain.host.offers(*t))
         .collect();
-    assert_eq!(listed.len(), 49);
+    assert_eq!(listed.len(), 50);
     assert_eq!(
         failure(plain.call("network_status", json!({})).await),
         "Network capture is not available in this build of Tether."

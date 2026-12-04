@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 use crate::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
+use crate::camera::{CameraFeedReport, CameraSource};
 use crate::keyboard::keystrokes_for;
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
@@ -487,6 +488,26 @@ pub trait DeviceSession: Send + Sync {
     /// Empties the device's keychain.
     async fn reset_keychain(&self) -> DeviceResult<()> {
         Err(DeviceError::Unsupported("resetting the keychain".into()))
+    }
+
+    // MARK: Simulator camera
+
+    /// Makes the camera of apps launched with it show `source`, also in apps already running;
+    /// `None` turns it off, so they see black.
+    async fn set_camera_feed(
+        &self,
+        _source: Option<&CameraSource>,
+    ) -> DeviceResult<CameraFeedReport> {
+        Err(DeviceError::Unsupported("the simulator camera".into()))
+    }
+
+    /// Launches the app with the camera, which only takes effect in a new process.
+    async fn launch_app_with_camera(
+        &self,
+        _bundle_id: &str,
+        _options: &AppLaunchOptions,
+    ) -> DeviceResult<Option<i32>> {
+        Err(DeviceError::Unsupported("the simulator camera".into()))
     }
 
     // MARK: User defaults

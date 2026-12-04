@@ -77,3 +77,9 @@ The opt-in build test generates a tiny iOS app with `/usr/local/bin/tuist` (over
   four `FfiSessionHost` methods (enum-like values cross as the raw values both sides share). A
   device that cannot do an action (everything but a simulator) fails with one sentence naming it.
   The model, `tether_core::app_actions`, mirrors Swift's `AppActions.swift`; keep them in step.
+- **Simulator camera.** `set_camera_feed` makes the camera of an iPhone or iPad simulator show an
+  image, a video played in a loop, or one of this Mac's cameras, and with `bundle_id` launches the
+  app with the camera; only apps launched that way see it. Only a Mac camera asks the user first.
+  It reaches Swift's `CameraFeedSession` through two `FfiSessionHost` methods; the Swift side
+  matches a Mac camera's name. The model is `tether_core::camera`; how the camera works is in
+  `Packages/TetherSimulator/SimCamera/README.md`.

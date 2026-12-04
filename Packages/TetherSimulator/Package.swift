@@ -22,10 +22,14 @@ let package = Package(
                 .linkedFramework("IOSurface"),
             ]
         ),
+        // The frame file shared with the camera library injected into simulator apps
+        // (SimCamera/). Plain C, so the library compiles the same code for the simulator.
+        .target(name: "TetherCameraFeed"),
         .target(
             name: "TetherSimulator",
             dependencies: [
                 "TetherSimulatorBridge",
+                "TetherCameraFeed",
                 .product(name: "TetherCore", package: "TetherCore"),
             ]
         ),
@@ -41,6 +45,7 @@ let package = Package(
             dependencies: [
                 "TetherSimulator",
                 "TetherSimulatorBridge",
+                "TetherCameraFeed",
                 .product(name: "TetherCore", package: "TetherCore"),
             ]
         ),

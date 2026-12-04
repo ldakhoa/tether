@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 
 use crate::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
+use crate::camera::{CameraFeedReport, CameraSource};
 use crate::device::{DeviceBackend, DeviceSession};
 use crate::keyboard::keystrokes_for;
 use crate::model::*;
@@ -294,6 +295,10 @@ pub enum FakeEvent {
     /// `None` removes every status bar override.
     StatusBar(Option<StatusBarOverride>),
     KeychainReset,
+    /// The simulator camera's source; `None` turned it off.
+    CameraFeed(Option<CameraSource>),
+    /// An app launched with the simulator camera.
+    LaunchWithCamera(String),
     /// A preference saved: app, domain, key and the JSON value.
     UserDefaultSet(String, String, String, serde_json::Value),
     /// A preference deleted: app, domain and key.
@@ -320,6 +325,8 @@ struct SessionState {
     launches: Vec<(String, AppLaunchOptions)>,
     /// False for a device that cannot do app actions: they fail with `Unsupported`.
     app_actions_supported: bool,
+    /// False for a device without the simulator camera.
+    camera_supported: bool,
     /// What each app has saved, by bundle identifier: its own domain first, then its groups.
     user_defaults: HashMap<String, Vec<DomainContents>>,
     /// What the status bar is overridden with now.
@@ -409,6 +416,7 @@ impl FakeSession {
                 unsupported_settings: HashMap::new(),
                 launches: Vec::new(),
                 app_actions_supported: true,
+                camera_supported: true,
                 user_defaults: HashMap::new(),
                 status_bar: None,
                 hidden_focus: None,
@@ -484,6 +492,10 @@ impl FakeSession {
 
     /// Makes push notifications, permissions, the status bar and the keychain unsupported, as
     /// they are on a physical device.
+    pub fn set_camera_supported(&self, supported: bool) {
+        self.state().camera_supported = supported;
+    }
+
     pub fn set_app_actions_supported(&self, supported: bool) {
         self.state().app_actions_supported = supported;
     }
@@ -899,6 +911,50 @@ impl DeviceSession for FakeSession {
         }
         state.events.push(FakeEvent::KeychainReset);
         Ok(())
+    }
+
+    async fn set_camera_feed(
+        &self,
+        source: Option<&CameraSource>,
+    ) -> DeviceResult<CameraFeedReport> {
+        let mut state = self.state();
+        if !state.camera_supported {
+            return Err(DeviceError::Unsupported("the simulator camera".into()));
+        }
+        state.events.push(FakeEvent::CameraFeed(source.cloned()));
+        let mac_camera_name = match source {
+            Some(CameraSource::MacCamera(name)) => {
+                Some(name.clone().unwrap_or_else(|| "FaceTime HD Camera".into()))
+            }
+            _ => None,
+        };
+        Ok(CameraFeedReport {
+            width: 1080,
+            height: 1920,
+            mac_camera_name,
+        })
+    }
+
+    async fn launch_app_with_camera(
+        &self,
+        bundle_id: &str,
+        options: &AppLaunchOptions,
+    ) -> DeviceResult<Option<i32>> {
+        let mut state = self.state();
+        if !state.camera_supported {
+            return Err(DeviceError::Unsupported("the simulator camera".into()));
+        }
+        if !state.apps.iter().any(|a| a.bundle_id == bundle_id) {
+            return Err(DeviceError::OperationFailed(format!(
+                "{bundle_id} is not installed."
+            )));
+        }
+        state.launches.push((bundle_id.into(), options.clone()));
+        state
+            .events
+            .push(FakeEvent::LaunchWithCamera(bundle_id.into()));
+        state.foreground = Some(bundle_id.into());
+        Ok(Some(4242))
     }
 
     async fn user_defaults(

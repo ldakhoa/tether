@@ -27,6 +27,7 @@ public struct AppActionsTab: View {
                 PermissionsCard(model: model)
                 StatusBarCard(model: model)
                 RelaunchCard(model: model)
+                CameraCard(model: model)
                 KeychainCard(model: model)
             }
             .padding(10)

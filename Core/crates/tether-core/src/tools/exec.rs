@@ -89,6 +89,7 @@ impl Executor<'_> {
         match call {
             ToolCall::Settings(call) => super::settings::run(session, device, call).await,
             ToolCall::AppActions(call) => super::app_actions::run(session, device, call).await,
+            ToolCall::Camera(call) => super::camera::run(session, device, call).await,
             ToolCall::UserDefaults(call) => super::user_defaults::run(session, device, call).await,
             ToolCall::Screenshot { resolution, jpeg } => {
                 let format = if *jpeg {

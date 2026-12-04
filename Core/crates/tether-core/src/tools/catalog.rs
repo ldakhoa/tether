@@ -66,6 +66,7 @@ pub enum Tool {
     SetStatusBar,
     ClearStatusBar,
     ResetKeychain,
+    SetCameraFeed,
     GetUserDefaults,
     SetUserDefault,
     DeleteUserDefault,
@@ -83,7 +84,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 62] = [
+    pub const ALL: [Self; 63] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -143,6 +144,7 @@ impl Tool {
         Self::SetStatusBar,
         Self::ClearStatusBar,
         Self::ResetKeychain,
+        Self::SetCameraFeed,
         Self::GetUserDefaults,
         Self::SetUserDefault,
         Self::DeleteUserDefault,
@@ -226,6 +228,7 @@ impl Tool {
             | Self::SetStatusBar
             | Self::ClearStatusBar
             | Self::ResetKeychain => super::app_actions::name(self),
+            Self::SetCameraFeed => super::camera::NAME,
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::name(self)
             }
@@ -269,6 +272,7 @@ impl Tool {
                 | Self::SetStatusBar
                 | Self::ClearStatusBar
                 | Self::ResetKeychain
+                | Self::SetCameraFeed
                 | Self::SetUserDefault
                 | Self::DeleteUserDefault
         )
@@ -285,6 +289,7 @@ impl Tool {
                 | Self::LookinModifyView
                 | Self::NetworkStart
                 | Self::ResetKeychain
+                | Self::SetCameraFeed
         )
     }
 
@@ -349,6 +354,7 @@ impl Tool {
             | Self::SetStatusBar
             | Self::ClearStatusBar
             | Self::ResetKeychain => super::app_actions::title(self),
+            Self::SetCameraFeed => super::camera::TITLE,
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::title(self)
             }
@@ -488,6 +494,7 @@ impl Tool {
             | Self::SetStatusBar
             | Self::ClearStatusBar
             | Self::ResetKeychain => super::app_actions::description(self),
+            Self::SetCameraFeed => super::camera::DESCRIPTION,
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::description(self)
             }
@@ -1030,6 +1037,7 @@ impl Tool {
             | Self::SetStatusBar
             | Self::ClearStatusBar
             | Self::ResetKeychain => super::app_actions::input_schema(self),
+            Self::SetCameraFeed => super::camera::input_schema(),
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::input_schema(self)
             }
@@ -1251,7 +1259,8 @@ pub fn instructions() -> &'static str {
      To check an app in Dark Mode, at large text or with an accessibility option on, use get_device_settings and set_device_setting; set_location, clear_location and play_route simulate where the device is. \
      To test how an app handles a notification, a refused permission or another language, use send_push_notification, set_app_permission and launch_app with language or locale; set_status_bar with clean before taking screenshots for a store listing, then clear_status_bar. \
      To check or set what an app has saved in its UserDefaults (a feature flag, a stored token, the first-launch path), use get_user_defaults, set_user_default and delete_user_default; an app that read a preference at launch keeps its old value until launch_app with terminate_running starts it again. \
-     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view starting a network capture and resetting the keychain ask the user first; if they decline, do not retry."
+     To test an app's camera on a simulator, use set_camera_feed with an image, a video or this Mac's camera and the app's bundle_id; only apps launched that way see it. \
+     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain and showing this Mac's camera ask the user first; if they decline, do not retry."
 }
 
 #[cfg(test)]

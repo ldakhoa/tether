@@ -13,6 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use crate::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
+use crate::camera::{CameraFeedReport, CameraSource};
 use crate::device::DeviceSession;
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
@@ -277,6 +278,21 @@ impl DeviceSession for UprightSession {
 
     async fn reset_keychain(&self) -> DeviceResult<()> {
         self.inner.reset_keychain().await
+    }
+
+    async fn set_camera_feed(
+        &self,
+        source: Option<&CameraSource>,
+    ) -> DeviceResult<CameraFeedReport> {
+        self.inner.set_camera_feed(source).await
+    }
+
+    async fn launch_app_with_camera(
+        &self,
+        bundle_id: &str,
+        options: &AppLaunchOptions,
+    ) -> DeviceResult<Option<i32>> {
+        self.inner.launch_app_with_camera(bundle_id, options).await
     }
 
     async fn user_defaults(

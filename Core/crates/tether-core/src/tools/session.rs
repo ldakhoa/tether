@@ -271,6 +271,16 @@ impl ToolSession {
                     what,
                 }
             }
+            ToolCall::Camera(call) => {
+                let Some((title, detail, what)) = call.approval(&client, device) else {
+                    return Ok(None);
+                };
+                Approval {
+                    title,
+                    detail,
+                    what,
+                }
+            }
             _ => return Ok(None),
         }))
     }

@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use super::ToolFailure;
 use super::app_actions::{AppActionsCall, parse_launch_overrides};
 use super::args::{Args, expand_tilde};
+use super::camera::CameraCall;
 use super::catalog::Tool;
 use super::lookin::LookinCall;
 use super::network::NetworkCall;
@@ -234,6 +235,8 @@ pub enum ToolCall {
     Settings(SettingsCall),
     /// The push, permission, status bar and keychain tools.
     AppActions(AppActionsCall),
+    /// `set_camera_feed`.
+    Camera(CameraCall),
     /// `get_user_defaults`, `set_user_default` and `delete_user_default`.
     UserDefaults(UserDefaultsCall),
 }
@@ -627,6 +630,7 @@ impl ToolCall {
             | Tool::SetStatusBar
             | Tool::ClearStatusBar
             | Tool::ResetKeychain => Self::AppActions(AppActionsCall::parse(tool, args)?),
+            Tool::SetCameraFeed => Self::Camera(CameraCall::parse(args, home)?),
             Tool::GetUserDefaults | Tool::SetUserDefault | Tool::DeleteUserDefault => {
                 Self::UserDefaults(UserDefaultsCall::parse(tool, args)?)
             }
@@ -817,6 +821,7 @@ impl ToolCall {
             Self::Network(call) => call.summary(),
             Self::Settings(call) => call.summary(),
             Self::AppActions(call) => call.summary(),
+            Self::Camera(call) => call.summary(),
             Self::UserDefaults(call) => call.summary(),
             Self::ListSchemes { project } => format!(
                 "List schemes of {}",

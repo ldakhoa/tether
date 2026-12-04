@@ -15,7 +15,7 @@ public final class SimulatorSession: DeviceSession {
     /// How long a UI tree read may take before it fails.
     public static let uiTreeTimeout: Duration = .seconds(5)
 
-    private let bridgeDevice: TSBDevice
+    let bridgeDevice: TSBDevice
     private let simulatorDisplay: SimulatorDisplay?
     private let hid: TSBHIDClient?
     private let orientationMonitor: OrientationMonitor?
@@ -673,6 +673,7 @@ public final class SimulatorSession: DeviceSession {
         }
         guard wasOpen else { return }
         logChildren.terminateAll()
+        SimulatorCameraFeeds.shared.stop(udid: device.id.rawValue)
         simulatorDisplay?.stop()
         orientationMonitor?.invalidate()
         if let hid {
@@ -680,7 +681,7 @@ public final class SimulatorSession: DeviceSession {
         }
     }
 
-    private func checkOpen() throws {
+    func checkOpen() throws {
         if isInvalidated.withLock({ $0 }) {
             throw DeviceError.operationFailed("The session for \(device.name) was closed.")
         }

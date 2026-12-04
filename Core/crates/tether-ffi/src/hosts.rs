@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use tether_core::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
+use tether_core::camera::{CameraFeedReport, CameraSource};
 use tether_core::device::{DeviceBackend, DeviceSession};
 use tether_core::host::{
     self, ActivityOutcome, AgentActivity, AgentClient, ApprovalDecision, ApprovalProvider,
@@ -28,6 +29,7 @@ use tether_core::settings::{
 use tether_core::user_defaults::DomainContents;
 
 use crate::app_actions::FfiStatusBarOverride;
+use crate::camera::{FfiCameraFeedReport, FfiCameraSource};
 use crate::settings::*;
 use crate::types::*;
 use crate::user_defaults::FfiDefaultsDomainContents;
@@ -151,6 +153,17 @@ pub trait FfiSessionHost: Send + Sync {
         status_bar: Option<FfiStatusBarOverride>,
     ) -> Result<(), FfiDeviceError>;
     async fn reset_keychain(&self) -> Result<(), FfiDeviceError>;
+    /// The simulator camera's source; `None` turns it off.
+    async fn set_camera_feed(
+        &self,
+        source: Option<FfiCameraSource>,
+    ) -> Result<FfiCameraFeedReport, FfiDeviceError>;
+    async fn launch_app_with_camera(
+        &self,
+        bundle_id: String,
+        options: FfiLaunchOptions,
+    ) -> Result<Option<i32>, FfiDeviceError>;
+
     /// What `bundle_id` has saved in its preferences, one record per domain (its own first, then
     /// its app groups). `domain` limits it to one.
     async fn user_defaults(
@@ -422,6 +435,24 @@ impl DeviceSession for SessionAdapter {
 
     async fn reset_keychain(&self) -> DeviceResult<()> {
         Ok(self.0.reset_keychain().await?)
+    }
+
+    async fn set_camera_feed(
+        &self,
+        source: Option<&CameraSource>,
+    ) -> DeviceResult<CameraFeedReport> {
+        Ok(self.0.set_camera_feed(source.map(Into::into)).await?.into())
+    }
+
+    async fn launch_app_with_camera(
+        &self,
+        bundle_id: &str,
+        options: &AppLaunchOptions,
+    ) -> DeviceResult<Option<i32>> {
+        Ok(self
+            .0
+            .launch_app_with_camera(bundle_id.to_owned(), options.into())
+            .await?)
     }
 
     async fn user_defaults(

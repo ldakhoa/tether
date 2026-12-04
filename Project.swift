@@ -45,6 +45,10 @@ let project = Project(
                 "CFBundleShortVersionString": "0.1.0",
                 "CFBundleVersion": "1",
                 "LSApplicationCategoryType": "public.app-category.developer-tools",
+                // A connected device's screen arrives as an external capture device, which macOS
+                // files under camera access; without this text macOS ends the app when it asks.
+                // The simulator camera also asks, when the user picks one of this Mac's cameras.
+                "NSCameraUsageDescription": "Tether shows the screen of an iPhone or iPad connected to this Mac, which macOS treats as camera access, and can show this Mac's camera to apps on a simulator when you choose it.",
                 "NSHumanReadableCopyright": "",
                 "NSPrincipalClass": "NSApplication",
             ]),
@@ -78,6 +82,34 @@ let project = Project(
                     name: "Embed tether-mcp",
                     inputPaths: ["$(SRCROOT)/Core/build/tether-mcp"],
                     outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(EXECUTABLE_FOLDER_PATH)/tether-mcp"]
+                ),
+                // The simulator camera: a library for the iOS Simulator that Tether injects into
+                // apps it launches with the camera on (Packages/TetherSimulator/SimCamera). The
+                // script is a no-op when its sources have not changed.
+                .pre(
+                    script: """
+                    set -euo pipefail
+                    "${SRCROOT}/Scripts/build-sim-camera.sh"
+                    """,
+                    name: "Build simulator camera library",
+                    inputPaths: [
+                        "$(SRCROOT)/Packages/TetherSimulator/SimCamera/TetherSimCamera.m",
+                        "$(SRCROOT)/Packages/TetherSimulator/Sources/TetherCameraFeed/TetherCameraFeed.c",
+                        "$(SRCROOT)/Packages/TetherSimulator/Sources/TetherCameraFeed/include/TetherCameraFeed.h",
+                        "$(SRCROOT)/Scripts/build-sim-camera.sh",
+                    ],
+                    outputPaths: ["$(SRCROOT)/Packages/TetherSimulator/SimCamera/build/TetherSimCamera.dylib"]
+                ),
+                // `SimulatorCameraLibrary.locate` finds it in the app's Resources.
+                .post(
+                    script: """
+                    set -euo pipefail
+                    cp -f "${SRCROOT}/Packages/TetherSimulator/SimCamera/build/TetherSimCamera.dylib" \
+                        "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/TetherSimCamera.dylib"
+                    """,
+                    name: "Embed simulator camera library",
+                    inputPaths: ["$(SRCROOT)/Packages/TetherSimulator/SimCamera/build/TetherSimCamera.dylib"],
+                    outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/TetherSimCamera.dylib"]
                 ),
             ],
             dependencies: [

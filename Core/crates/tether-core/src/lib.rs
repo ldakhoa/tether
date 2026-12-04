@@ -11,11 +11,13 @@
 //! - [`settings`]: device settings and the simulated location.
 //! - [`app_actions`]: push notifications, permissions, the status bar, the keychain and launch
 //!   overrides, for the app-action tools.
+//! - [`camera`]: the simulator camera fed from this Mac, for `set_camera_feed`.
 //! - [`user_defaults`]: an app's saved preferences, for the `*_user_default*` tools.
 
 pub mod activity;
 pub mod app_actions;
 pub mod build;
+pub mod camera;
 pub mod crash;
 pub mod device;
 pub mod host;
