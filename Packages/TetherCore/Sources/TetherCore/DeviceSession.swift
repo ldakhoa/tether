@@ -34,6 +34,14 @@ public struct DeviceCapabilities: OptionSet, Hashable, Sendable {
     public static let actionButton = DeviceCapabilities(rawValue: 1 << 17)
 }
 
+/// What `DeviceSession.hideKeyboard()` found.
+public enum KeyboardDismissal: Hashable, Sendable {
+    /// A keyboard was showing and is gone.
+    case hidden
+    /// No keyboard was showing; nothing changed.
+    case notShown
+}
+
 public struct AppLaunchOptions: Hashable, Sendable {
     public var arguments: [String]
     public var environment: [String: String]
@@ -79,6 +87,9 @@ public protocol DeviceSession: AnyObject, Sendable {
     func setOrientation(_ orientation: DeviceOrientation) async throws
     /// The orientation now, then every change.
     func orientationUpdates() -> AsyncStream<DeviceOrientation>
+    /// Reads the orientation from the device itself. `orientation` can lag behind when the
+    /// backend watches the device only while someone listens.
+    func refreshOrientation() async throws -> DeviceOrientation
 
     // MARK: Posture (foldables)
 
@@ -114,6 +125,12 @@ public protocol DeviceSession: AnyObject, Sendable {
     func typeText(_ text: String) async throws
     /// Presses and releases a hardware button.
     func pressButton(_ button: HardwareButton) async throws
+    /// The system Back: Android's Back key. Devices whose Back is a button inside the app
+    /// (iPhone, iPad) do not support it.
+    func systemBack() async throws
+    /// Hides the on-screen keyboard when the device can do that without the app's help
+    /// (Android), and says whether one was showing.
+    func hideKeyboard() async throws -> KeyboardDismissal
     /// Presses a hardware button, holds it for `duration`, then releases it. A watch's side
     /// button held for about 2 s shows the power-off sheet.
     func holdButton(_ button: HardwareButton, duration: Duration) async throws
@@ -133,6 +150,8 @@ public protocol DeviceSession: AnyObject, Sendable {
     // MARK: Apps
 
     func installedApps() async throws -> [AppInfo]
+    /// Bundle identifiers (package names on Android) of the apps running now.
+    func runningApps() async throws -> [String]
     func foregroundApp() async throws -> AppInfo?
     /// Launches the app and returns its process identifier when the backend knows it.
     @discardableResult
@@ -198,6 +217,8 @@ extension DeviceSession {
     public func setOrientation(_ orientation: DeviceOrientation) async throws {
         throw DeviceError.unsupported("rotation")
     }
+
+    public func refreshOrientation() async throws -> DeviceOrientation { orientation }
 
     public func orientationUpdates() -> AsyncStream<DeviceOrientation> {
         let current = orientation
@@ -301,6 +322,14 @@ extension DeviceSession {
         throw DeviceError.unsupported("the \(button.rawValue) button")
     }
 
+    public func systemBack() async throws {
+        throw DeviceError.unsupported("a system Back key")
+    }
+
+    public func hideKeyboard() async throws -> KeyboardDismissal {
+        throw DeviceError.unsupported("hiding the keyboard")
+    }
+
     public func holdButton(_ button: HardwareButton, duration: Duration) async throws {
         throw DeviceError.unsupported("holding the \(button.rawValue) button")
     }
@@ -340,6 +369,10 @@ extension DeviceSession {
 
     public func installedApps() async throws -> [AppInfo] {
         throw DeviceError.unsupported("listing apps")
+    }
+
+    public func runningApps() async throws -> [String] {
+        throw DeviceError.unsupported("telling which apps run")
     }
 
     public func foregroundApp() async throws -> AppInfo? {

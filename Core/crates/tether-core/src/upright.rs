@@ -292,6 +292,18 @@ impl DeviceSession for UprightSession {
         self.inner.reset_keychain().await
     }
 
+    async fn system_back(&self) -> DeviceResult<()> {
+        self.inner.system_back().await
+    }
+
+    async fn hide_keyboard(&self) -> DeviceResult<KeyboardDismissal> {
+        self.inner.hide_keyboard().await
+    }
+
+    async fn running_apps(&self) -> DeviceResult<Vec<String>> {
+        self.inner.running_apps().await
+    }
+
     async fn set_camera_feed(
         &self,
         source: Option<&CameraSource>,

@@ -132,6 +132,29 @@ public actor DeviceRegistry {
         return device
     }
 
+    /// Creates a shut-down simulator from words: `model` names the device type and `osVersion` the
+    /// OS (the newest that fits when nil). See `DeviceCatalog.resolve(model:osVersion:)`.
+    @discardableResult
+    public func createSimulator(name: String, model: String, osVersion: String?) async throws -> DeviceDescriptor {
+        let all = await catalogs()
+        guard !all.isEmpty else {
+            throw DeviceError.backendUnavailable("This Mac has no simulators to create devices in.")
+        }
+        var failure: Error?
+        for entry in all {
+            let resolved: (template: DeviceTemplate, runtime: OSRuntime)
+            do {
+                resolved = try entry.catalog.resolve(model: model, osVersion: osVersion)
+            } catch {
+                failure = failure ?? error
+                continue
+            }
+            return try await createDevice(
+                backendID: entry.backendID, name: name, templateID: resolved.template.id, runtimeID: resolved.runtime.id)
+        }
+        throw failure ?? DeviceError.operationFailed("Could not create the simulator.")
+    }
+
     public func renameDevice(_ id: DeviceID, to name: String) async throws {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw DeviceError.operationFailed("A device needs a name.") }

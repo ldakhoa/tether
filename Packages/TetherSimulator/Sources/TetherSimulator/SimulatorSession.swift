@@ -108,6 +108,14 @@ public final class SimulatorSession: DeviceSession {
         if before != orientation { await simulatorDisplay?.waitForChangeToSettle() }
     }
 
+    /// The orientation read from the simulator now. `orientation` only follows the device while
+    /// something listens to `orientationUpdates()`, so a caller that must be right asks here.
+    public func refreshOrientation() async throws -> DeviceOrientation {
+        guard let orientationMonitor else { return .portrait }
+        try checkOpen()
+        return try await orientationMonitor.refresh()
+    }
+
     public func orientationUpdates() -> AsyncStream<DeviceOrientation> {
         guard let orientationMonitor else {
             return AsyncStream { $0.yield(.portrait); $0.finish() }
@@ -499,6 +507,14 @@ public final class SimulatorSession: DeviceSession {
             throw DeviceError.operationFailed("\(bundleID) is not installed on \(device.name).")
         }
         return properties
+    }
+
+    /// The bundle identifiers of the apps running now, system apps included, from the app jobs
+    /// `launchctl` lists inside the simulator.
+    public func runningApps() async throws -> [String] {
+        try checkOpen()
+        let list = try await simctl.check(["spawn", device.id.rawValue, "launchctl", "list"], operation: "listing running apps")
+        return SimulatorMapping.runningBundleIDs(fromLaunchctlList: list.standardOutput)
     }
 
     /// The app in front, or nil when the home screen or lock screen is showing.

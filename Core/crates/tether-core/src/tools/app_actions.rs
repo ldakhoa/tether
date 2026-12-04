@@ -1114,6 +1114,7 @@ mod tests {
         for key in ["language", "locale", "time_zone"] {
             assert_eq!(schema["properties"][key]["type"], "string", "{key}");
         }
-        assert_eq!(schema["required"], json!(["bundle_id"]));
+        // A bundle id or a name is needed; which one is checked when the call is parsed.
+        assert!(schema.get("required").is_none());
     }
 }

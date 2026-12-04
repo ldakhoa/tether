@@ -222,6 +222,8 @@ public final class AndroidSession: DeviceSession {
 
     public func orientationUpdates() -> AsyncStream<DeviceOrientation> { orientationChanges.stream() }
 
+    public func refreshOrientation() async throws -> DeviceOrientation { try await readOrientation() }
+
     /// Locks the screen to `orientation` the way the rotation lock does: automatic rotation off,
     /// the user rotation set. Returns once Android shows it.
     public func setOrientation(_ orientation: DeviceOrientation) async throws {
@@ -384,6 +386,35 @@ public final class AndroidSession: DeviceSession {
         try await press(key)
     }
 
+    /// The Back key: it goes back in the app, or closes the app on its first screen.
+    public func systemBack() async throws {
+        try await press(.back)
+    }
+
+    /// Hides the keyboard with Back, which closes an input method that is showing before it does
+    /// anything else, and checks that it went. Does nothing when no keyboard is up. Throws
+    /// `unsupported` when `dumpsys input_method` does not say whether a keyboard shows, since
+    /// pressing Back blindly could leave the app.
+    public func hideKeyboard() async throws -> KeyboardDismissal {
+        guard try await keyboardIsShown() else { return .notShown }
+        try await press(.back)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(200))
+            if try await !keyboardIsShown() { return .hidden }
+        }
+        throw DeviceError.operationFailed("Pressed Back, but the keyboard is still showing.")
+    }
+
+    private func keyboardIsShown() async throws -> Bool {
+        let output = try await adb.shell(
+            "dumpsys input_method | grep -E 'mInputShown|isInputShown|mImeWindowVis'", timeout: .seconds(15)).output
+        guard let shown = AndroidParsing.keyboardShown(inInputMethodDump: output) else {
+            throw DeviceError.unsupported("telling whether the keyboard is showing on this Android version")
+        }
+        return shown
+    }
+
     /// Presses one of Android's system keys, including Back and Menu.
     public func press(_ key: AndroidKey) async throws {
         if let controller, let name = AndroidParsing.grpcKeyName(for: key) {
@@ -425,6 +456,14 @@ public final class AndroidSession: DeviceSession {
     public func installedApps() async throws -> [AppInfo] {
         let output = try await adb.check("pm list packages -f --show-versioncode", operation: "listing apps")
         return AndroidParsing.packages(output)
+    }
+
+    /// The installed packages that have a process now.
+    public func runningApps() async throws -> [String] {
+        let output = try await adb.check("ps -A -o NAME", operation: "listing running apps")
+        let running = Set(AndroidParsing.runningPackages(fromPS: output))
+        let installed = AndroidParsing.packages(try await adb.check("pm list packages", operation: "listing apps"))
+        return installed.map(\.bundleID).filter(running.contains).sorted()
     }
 
     public func foregroundApp() async throws -> AppInfo? {

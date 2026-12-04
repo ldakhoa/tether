@@ -50,6 +50,17 @@ pub trait FfiDeviceHost: Send + Sync {
     async fn open_session(&self, device_id: String) -> Result<(), FfiDeviceError>;
     /// The session `open_session` opened, if it is still open.
     fn session(&self, device_id: String) -> Option<Arc<dyn FfiSessionHost>>;
+    /// Creates a shut-down simulator. `model` is a device type name or identifier; `os_version`
+    /// names the runtime (`None` is the newest that fits). An unknown model or version fails
+    /// with the choices there are.
+    async fn create_simulator(
+        &self,
+        name: String,
+        model: String,
+        os_version: Option<String>,
+    ) -> Result<FfiDevice, FfiDeviceError>;
+    /// Deletes the device and everything on it, shutting it down first if it is running.
+    async fn delete_device(&self, device_id: String) -> Result<(), FfiDeviceError>;
 }
 
 /// One open device session: `TetherCore.DeviceSession`. Gestures the core composes from
@@ -63,6 +74,11 @@ pub trait FfiSessionHost: Send + Sync {
     fn capabilities(&self) -> u32;
     fn display_info(&self) -> Option<FfiDisplayInfo>;
     fn orientation(&self) -> FfiOrientation;
+    /// The orientation read from the device now, which can differ from `orientation` when
+    /// nobody is watching it.
+    async fn refresh_orientation(&self) -> Result<FfiOrientation, FfiDeviceError>;
+    /// Turns the device and returns once it has taken the orientation.
+    async fn set_orientation(&self, orientation: FfiOrientation) -> Result<(), FfiDeviceError>;
 
     async fn screenshot(
         &self,
@@ -84,6 +100,11 @@ pub trait FfiSessionHost: Send + Sync {
     async fn press(&self, keystroke: FfiKeystroke) -> Result<(), FfiDeviceError>;
     async fn type_text(&self, text: String) -> Result<(), FfiDeviceError>;
     async fn press_button(&self, button: FfiHardwareButton) -> Result<(), FfiDeviceError>;
+    /// The system Back: Android's Back key. Unsupported elsewhere.
+    async fn system_back(&self) -> Result<(), FfiDeviceError>;
+    /// Hides the on-screen keyboard without the app's help (Android). True when one was showing
+    /// and is gone, false when none was showing; unsupported where the device cannot do it.
+    async fn hide_keyboard(&self) -> Result<bool, FfiDeviceError>;
     /// Presses `button`, holds it for `duration`, then releases it.
     async fn hold_button(
         &self,
@@ -100,6 +121,8 @@ pub trait FfiSessionHost: Send + Sync {
     async fn ui_tree(&self) -> Result<Vec<FfiUiNode>, FfiDeviceError>;
 
     async fn installed_apps(&self) -> Result<Vec<FfiApp>, FfiDeviceError>;
+    /// Bundle identifiers of the apps running now; unsupported where the device cannot tell.
+    async fn running_apps(&self) -> Result<Vec<String>, FfiDeviceError>;
     async fn foreground_app(&self) -> Result<Option<FfiApp>, FfiDeviceError>;
     async fn launch_app(
         &self,
@@ -228,6 +251,27 @@ impl DeviceBackend for DeviceHostBackend {
             .ok_or_else(|| DeviceError::NotBooted(id.to_owned()))?;
         Ok(Arc::new(SessionAdapter(session)))
     }
+
+    async fn create_simulator(
+        &self,
+        name: &str,
+        model: &str,
+        os_version: Option<&str>,
+    ) -> DeviceResult<DeviceDescriptor> {
+        Ok(self
+            .0
+            .create_simulator(
+                name.to_owned(),
+                model.to_owned(),
+                os_version.map(str::to_owned),
+            )
+            .await?
+            .into())
+    }
+
+    async fn delete_device(&self, id: &str) -> DeviceResult<()> {
+        Ok(self.0.delete_device(id.to_owned()).await?)
+    }
 }
 
 /// A Swift session as a `tether-core` session.
@@ -249,6 +293,14 @@ impl DeviceSession for SessionAdapter {
 
     fn orientation(&self) -> DeviceOrientation {
         self.0.orientation().into()
+    }
+
+    async fn current_orientation(&self) -> DeviceResult<DeviceOrientation> {
+        Ok(self.0.refresh_orientation().await?.into())
+    }
+
+    async fn rotate_to(&self, orientation: DeviceOrientation) -> DeviceResult<()> {
+        Ok(self.0.set_orientation(orientation.into()).await?)
     }
 
     async fn screenshot(&self, request: ScreenshotRequest) -> DeviceResult<EncodedScreenshot> {
@@ -298,6 +350,18 @@ impl DeviceSession for SessionAdapter {
         Ok(self.0.press_button(button.into()).await?)
     }
 
+    async fn system_back(&self) -> DeviceResult<()> {
+        Ok(self.0.system_back().await?)
+    }
+
+    async fn hide_keyboard(&self) -> DeviceResult<KeyboardDismissal> {
+        Ok(if self.0.hide_keyboard().await? {
+            KeyboardDismissal::Hidden
+        } else {
+            KeyboardDismissal::NotShown
+        })
+    }
+
     async fn hold_button(&self, button: HardwareButton, duration: Duration) -> DeviceResult<()> {
         Ok(self.0.hold_button(button.into(), duration).await?)
     }
@@ -326,6 +390,10 @@ impl DeviceSession for SessionAdapter {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+
+    async fn running_apps(&self) -> DeviceResult<Vec<String>> {
+        Ok(self.0.running_apps().await?)
     }
 
     async fn foreground_app(&self) -> DeviceResult<Option<AppInfo>> {

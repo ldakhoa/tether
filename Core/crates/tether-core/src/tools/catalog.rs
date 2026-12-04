@@ -81,6 +81,11 @@ pub enum Tool {
     GetUserDefaults,
     SetUserDefault,
     DeleteUserDefault,
+    Rotate,
+    GoBack,
+    HideKeyboard,
+    CreateSimulator,
+    DeleteSimulator,
 }
 
 /// Annotations as MCP reports them. Read-only tools leave destructive and idempotent unset,
@@ -95,7 +100,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 74] = [
+    pub const ALL: [Self; 79] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -170,6 +175,11 @@ impl Tool {
         Self::GetUserDefaults,
         Self::SetUserDefault,
         Self::DeleteUserDefault,
+        Self::Rotate,
+        Self::GoBack,
+        Self::HideKeyboard,
+        Self::CreateSimulator,
+        Self::DeleteSimulator,
     ];
 
     /// The view inspection tools, offered only when the host has LookinServer access.
@@ -279,6 +289,8 @@ impl Tool {
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::name(self)
             }
+            Self::Rotate | Self::GoBack | Self::HideKeyboard => super::navigation::name(self),
+            Self::CreateSimulator | Self::DeleteSimulator => super::simulators::name(self),
         }
     }
 
@@ -330,6 +342,10 @@ impl Tool {
                 | Self::SetCameraFeed
                 | Self::SetUserDefault
                 | Self::DeleteUserDefault
+                | Self::Rotate
+                | Self::GoBack
+                | Self::HideKeyboard
+                | Self::DeleteSimulator
         )
     }
 
@@ -346,6 +362,7 @@ impl Tool {
                 | Self::ResetKeychain
                 | Self::SetCameraFeed
                 | Self::EvaluateWebviewJs
+                | Self::DeleteSimulator
         )
     }
 
@@ -424,6 +441,8 @@ impl Tool {
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::title(self)
             }
+            Self::Rotate | Self::GoBack | Self::HideKeyboard => super::navigation::title(self),
+            Self::CreateSimulator | Self::DeleteSimulator => super::simulators::title(self),
         }
     }
 
@@ -492,9 +511,11 @@ impl Tool {
             Self::WaitFor => {
                 "Wait until an element with the given label, identifier, value or role appears, or disappears when gone is true, and fail on timeout; value is what a field or control holds (a text field's text, a switch's state) and role is the kind of element, such as Button."
             }
-            Self::ListApps => "List the apps installed on the device with their bundle ids.",
+            Self::ListApps => {
+                "List the apps installed on the device with their names and bundle ids, and mark the ones running now. running_only lists just the apps running now, system apps included, on devices that can tell which apps run."
+            }
             Self::LaunchApp => {
-                "Launch an app by bundle id, optionally with launch arguments, in another language or region for that launch only, and after quitting a running copy."
+                "Launch an app by bundle id or by its name as the home screen shows it (case does not matter; when several apps share the name they are listed so you can pick a bundle_id), optionally with launch arguments, with environment variables for the launched process (simulators only), in another language or region for that launch only, and after quitting a running copy."
             }
             Self::TerminateApp => "Quit a running app by bundle id.",
             Self::InstallApp => {
@@ -576,6 +597,10 @@ impl Tool {
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::description(self)
             }
+            Self::Rotate | Self::GoBack | Self::HideKeyboard => {
+                super::navigation::description(self)
+            }
+            Self::CreateSimulator | Self::DeleteSimulator => super::simulators::description(self),
         }
     }
 
@@ -630,6 +655,7 @@ impl Tool {
                     | Self::ResetKeychain
                     | Self::DeleteUserDefault
                     | Self::EvaluateWebviewJs
+                    | Self::DeleteSimulator
             )),
             idempotent: Some(matches!(
                 self,
@@ -649,6 +675,8 @@ impl Tool {
                     | Self::ClearStatusBar
                     | Self::SetUserDefault
                     | Self::DeleteUserDefault
+                    | Self::Rotate
+                    | Self::HideKeyboard
             )),
             open_world: matches!(self, Self::OpenUrl | Self::EvaluateWebviewJs),
         }
@@ -986,17 +1014,41 @@ impl Tool {
                 &[],
             ),
             Self::ListApps => object(
-                with_device(props(&[(
-                    "include_system",
-                    boolean("Include apps that ship with the OS. Default false."),
-                )])),
+                with_device(props(&[
+                    (
+                        "include_system",
+                        boolean("Include apps that ship with the OS. Default false."),
+                    ),
+                    (
+                        "running_only",
+                        boolean(
+                            "List only the apps running now (system apps too), where the device can tell. Default false.",
+                        ),
+                    ),
+                ])),
                 &[],
             ),
             Self::LaunchApp => {
                 let mut properties = with_device(props(&[
                     (
                         "bundle_id",
-                        string("Bundle identifier, for example com.apple.mobilesafari."),
+                        string(
+                            "Bundle identifier, for example com.apple.mobilesafari. Give this or name.",
+                        ),
+                    ),
+                    (
+                        "name",
+                        string(
+                            "The app's name as the home screen shows it, for example Settings; case does not matter. Give this or bundle_id. When several apps have the name, they are listed and nothing launches.",
+                        ),
+                    ),
+                    (
+                        "environment",
+                        json!({
+                            "type": "object",
+                            "description": "Environment variables for the launched process, name to value, for example {\"API_URL\": \"http://localhost:8080\"}. Simulators only; other devices refuse it.",
+                            "additionalProperties": {"type": "string"},
+                        }),
                     ),
                     (
                         "arguments",
@@ -1011,7 +1063,7 @@ impl Tool {
                     ),
                 ]));
                 properties.extend(super::app_actions::launch_input_properties());
-                object(properties, &["bundle_id"])
+                object(properties, &[])
             }
             Self::TerminateApp | Self::UninstallApp => object(
                 with_device(props(&[(
@@ -1163,6 +1215,10 @@ impl Tool {
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::input_schema(self)
             }
+            Self::Rotate | Self::GoBack | Self::HideKeyboard => {
+                super::navigation::input_schema(self)
+            }
+            Self::CreateSimulator | Self::DeleteSimulator => super::simulators::input_schema(self),
             Self::DownloadAppData => object(
                 with_device(props(&[
                     ("bundle_id", string("Bundle identifier of the app.")),
@@ -1386,7 +1442,8 @@ pub fn instructions() -> &'static str {
      To test how an app handles a notification, a refused permission or another language, use send_push_notification, set_app_permission and launch_app with language or locale; set_status_bar with clean before taking screenshots for a store listing, then clear_status_bar. \
      To check or set what an app has saved in its UserDefaults (a feature flag, a stored token, the first-launch path), use get_user_defaults, set_user_default and delete_user_default; an app that read a preference at launch keeps its old value until launch_app with terminate_running starts it again. \
      To test an app's camera on a simulator, use set_camera_feed with an image, a video or this Mac's camera and the app's bundle_id; only apps launched that way see it. \
-     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, showing this Mac's camera and running JavaScript in a web page ask the user first; if they decline, do not retry."
+     To turn a simulator or an Android emulator, use rotate; go_back goes back one screen (Android's Back key, the navigation bar's back button or a swipe from the left edge on an iPhone or iPad) and hide_keyboard closes the on-screen keyboard; each says what it did, so check the screen afterwards. launch_app takes an app's name instead of its bundle_id and, on simulators, environment variables for the app; list_apps with running_only shows what is running. create_simulator makes a new simulator (boot_device starts it) and delete_simulator removes one with everything in it. \
+     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, deleting a simulator, showing this Mac's camera and running JavaScript in a web page ask the user first; if they decline, do not retry."
 }
 
 #[cfg(test)]

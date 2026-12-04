@@ -154,7 +154,7 @@ async fn handshake_tools_and_calls() {
 
     let tools = client.request("tools/list", json!({})).await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 51);
+    assert_eq!(tools.len(), 56);
     let tap = tools.iter().find(|t| t["name"] == "tap").unwrap();
     assert_eq!(tap["inputSchema"]["type"], "object");
     assert_eq!(tap["annotations"]["readOnlyHint"], false);

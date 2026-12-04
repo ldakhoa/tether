@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 
 use super::call::{FillField, Motion, ScrollDirection, TapTarget, ToolCall, last_component};
+use super::navigation::NavigationCall;
 use super::{Content, ToolFailure, ToolHost, ToolOutput};
 use crate::build::{BuildEvent, BuildRequest, install_and_launch};
 use crate::crash;
@@ -74,6 +75,15 @@ impl Executor<'_> {
             ToolCall::RequestUser { .. } | ToolCall::Batch { .. } => {
                 return Err(ToolFailure::Failed("This tool runs in the session.".into()));
             }
+            ToolCall::Simulators(call) => {
+                return super::simulators::run(self.host, device, call).await;
+            }
+            ToolCall::Navigation(NavigationCall::Rotate(target)) => {
+                // The device's own session: the upright one would hide how it is held.
+                let device = require(device)?;
+                let session = self.host.registry.session(&device.id).await?;
+                return super::navigation::rotate(session.as_ref(), device, *target).await;
+            }
             ToolCall::Lookin(call) => {
                 return super::lookin::run(self.host, require(device)?, call).await;
             }
@@ -102,6 +112,7 @@ impl Executor<'_> {
         match call {
             ToolCall::Settings(call) => super::settings::run(session, device, call).await,
             ToolCall::AppActions(call) => super::app_actions::run(session, device, call).await,
+            ToolCall::Navigation(call) => super::navigation::run(session, device, call).await,
             ToolCall::Camera(call) => super::camera::run(session, device, call).await,
             ToolCall::UserDefaults(call) => super::user_defaults::run(session, device, call).await,
             ToolCall::Screenshot { resolution, jpeg } => {
@@ -309,21 +320,52 @@ impl Executor<'_> {
                 timeout_ms,
                 gone,
             } => wait_for(session, query, *timeout_ms, *gone).await,
-            ToolCall::ListApps { include_system } => list_apps(session, *include_system).await,
+            ToolCall::ListApps {
+                include_system,
+                running_only,
+            } => list_apps(session, device, *include_system, *running_only).await,
             ToolCall::LaunchApp {
                 bundle_id,
+                name,
                 arguments,
+                environment,
                 terminate_running,
                 overrides,
             } => {
+                if !environment.is_empty() && device.kind != DeviceKind::Simulator {
+                    return Err(ToolFailure::Failed(format!(
+                        "launch_app's environment works on simulators only, and {} is not one. Launch without it, or pass what the app needs as arguments.",
+                        device.name
+                    )));
+                }
+                let (bundle_id, shown) = match (bundle_id, name) {
+                    (Some(bundle_id), _) => (bundle_id.clone(), bundle_id.clone()),
+                    (None, Some(name)) => {
+                        let app = find_app_named(session, name).await?;
+                        let shown = format!("{} ({})", app.name, app.bundle_id);
+                        (app.bundle_id, shown)
+                    }
+                    (None, None) => {
+                        return Err(ToolFailure::Invalid(
+                            "launch_app: give \"bundle_id\" or \"name\" of the app.".into(),
+                        ));
+                    }
+                };
                 let options = overrides.applied(AppLaunchOptions {
                     arguments: arguments.clone(),
-                    environment: Vec::new(),
+                    environment: environment.clone(),
                     terminate_running: *terminate_running,
                 });
-                let pid = session.launch_app(bundle_id, &options).await?;
+                let pid = session.launch_app(&bundle_id, &options).await?;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
-                Ok(ToolOutput::text(format!("Launched {bundle_id}{pid}.")))
+                let variables = match environment.len() {
+                    0 => String::new(),
+                    1 => " with 1 environment variable".to_owned(),
+                    n => format!(" with {n} environment variables"),
+                };
+                Ok(ToolOutput::text(format!(
+                    "Launched {shown}{pid}{variables}."
+                )))
             }
             ToolCall::TerminateApp { bundle_id } => {
                 session.terminate_app(bundle_id).await?;
@@ -468,6 +510,7 @@ impl Executor<'_> {
             | ToolCall::Accessibility(_)
             | ToolCall::Alert(_)
             | ToolCall::Web(_)
+            | ToolCall::Simulators(_)
             | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
         }
     }
@@ -885,17 +928,36 @@ async fn wait_for(
 
 async fn list_apps(
     session: &dyn DeviceSession,
+    device: &DeviceDescriptor,
     include_system: bool,
+    running_only: bool,
 ) -> Result<ToolOutput, ToolFailure> {
+    let running: Option<Vec<String>> = if running_only {
+        Some(session.running_apps().await.map_err(|error| match error {
+            DeviceError::Unsupported(_) => ToolFailure::Failed(format!(
+                "{} cannot tell which apps are running, so running_only does not work there. list_apps without it shows what is installed.",
+                device.name
+            )),
+            other => ToolFailure::from(other),
+        })?)
+    } else {
+        None
+    };
     let mut apps: Vec<AppInfo> = session
         .installed_apps()
         .await?
         .into_iter()
-        .filter(|a| include_system || !a.is_system_app)
+        .filter(|a| match &running {
+            // Running apps are listed whether or not they ship with the OS: Settings is one.
+            Some(running) => running.contains(&a.bundle_id),
+            None => include_system || !a.is_system_app,
+        })
         .collect();
     apps.sort_by_key(|a| a.name.to_lowercase());
     if apps.is_empty() {
-        return Ok(ToolOutput::text(if include_system {
+        return Ok(ToolOutput::text(if running_only {
+            "No app is running."
+        } else if include_system {
             "No apps are installed."
         } else {
             "No user apps are installed. Pass include_system to see system apps."
@@ -911,13 +973,57 @@ async fn list_apps(
             if app.is_system_app {
                 line.push_str(" [system]");
             }
-            if let Some(pid) = app.process_id {
-                line.push_str(&format!(" [running, pid {pid}]"));
+            match (app.process_id, &running) {
+                (Some(pid), _) => line.push_str(&format!(" [running, pid {pid}]")),
+                (None, Some(_)) => line.push_str(" [running]"),
+                (None, None) => {}
             }
             line
         })
         .collect();
     Ok(ToolOutput::text(lines.join("\n")))
+}
+
+/// The installed app whose display name is `name`, ignoring case. Several of that name are
+/// listed instead, so the agent can choose by bundle id.
+async fn find_app_named(session: &dyn DeviceSession, name: &str) -> Result<AppInfo, ToolFailure> {
+    let wanted = name.trim().to_lowercase();
+    let apps = session.installed_apps().await?;
+    let mut matches: Vec<AppInfo> = apps
+        .iter()
+        .filter(|app| app.name.trim().to_lowercase() == wanted)
+        .cloned()
+        .collect();
+    match matches.len() {
+        1 => Ok(matches.remove(0)),
+        0 => {
+            let mut similar: Vec<String> = apps
+                .iter()
+                .filter(|app| app.name.to_lowercase().contains(&wanted))
+                .map(|app| format!("{} ({})", app.name, app.bundle_id))
+                .collect();
+            similar.sort();
+            let hint = if similar.is_empty() {
+                "list_apps shows what is installed.".to_owned()
+            } else {
+                format!("Similar names: {}.", similar.join(", "))
+            };
+            Err(ToolFailure::Failed(format!(
+                "No installed app is named \"{name}\". {hint}"
+            )))
+        }
+        _ => {
+            matches.sort_by(|a, b| a.bundle_id.cmp(&b.bundle_id));
+            let list: Vec<String> = matches
+                .iter()
+                .map(|app| format!("{} ({})", app.name, app.bundle_id))
+                .collect();
+            Err(ToolFailure::Failed(format!(
+                "More than one installed app is named \"{name}\": {}. Launch one with its bundle_id.",
+                list.join(", ")
+            )))
+        }
+    }
 }
 
 pub fn utc(date: SystemTime) -> String {

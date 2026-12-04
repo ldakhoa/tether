@@ -155,6 +155,15 @@ fn no_device_message(booted: &[String]) -> String {
 
 pub type DeviceResult<T> = Result<T, DeviceError>;
 
+/// What a device that can tell by itself found when asked to hide its keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyboardDismissal {
+    /// The keyboard was up and now is not.
+    Hidden,
+    /// No keyboard was showing, so nothing changed.
+    NotShown,
+}
+
 /// What a session can do. Mirrors the Swift `DeviceCapabilities` option set bit for bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Capabilities(pub u32);

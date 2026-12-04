@@ -19,7 +19,7 @@ struct ServerTests {
 
         let tools = try await client.request("tools/list")["tools"]?.array ?? []
         let names = Set(tools.compactMap { $0["name"]?.string })
-        #expect(tools.count == 52)
+        #expect(tools.count == 57)
         for name in [
             "list_devices", "screenshot", "tap", "double_tap", "pinch", "drag", "swipe", "fill", "batch",
             "system_action", "save_screenshot", "start_recording", "stop_recording", "list_crash_reports",

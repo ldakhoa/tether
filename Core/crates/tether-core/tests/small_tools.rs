@@ -1,0 +1,897 @@
+//! `rotate`, `go_back`, `hide_keyboard`, the name and environment of `launch_app`, `running_only`
+//! of `list_apps`, `create_simulator` and `delete_simulator`, against the scripted host.
+
+mod common;
+
+use common::*;
+use serde_json::{Value, json};
+use tether_core::device::DeviceSession;
+use tether_core::host::ApprovalDecision;
+use tether_core::model::*;
+use tether_core::orientation::DeviceOrientation;
+use tether_core::testing::{FakeEvent, FakeSession, sample_apps, sample_devices};
+use tether_core::tools::{Tool, ToolFailure, ToolOutput};
+
+fn failure(result: Result<ToolOutput, ToolFailure>) -> String {
+    match result {
+        Err(ToolFailure::Failed(message)) => message,
+        other => panic!("expected a failure, got {other:?}"),
+    }
+}
+
+fn invalid(result: Result<ToolOutput, ToolFailure>) -> String {
+    match result {
+        Err(ToolFailure::Invalid(message)) => message,
+        other => panic!("expected invalid params, got {other:?}"),
+    }
+}
+
+/// The sample devices plus an Android emulator and an Apple TV simulator, both booted.
+fn with_android_and_tv(h: &Harness) {
+    let mut devices = sample_devices("fake");
+    let mut android = devices[0].clone();
+    android.id = "FAKE-ANDROID".into();
+    android.name = "Fake Pixel".into();
+    android.kind = DeviceKind::Emulator;
+    android.platform = DevicePlatform::Android;
+    android.os_version = "16".into();
+    android.model_name = "Pixel 9".into();
+    let mut tv = devices[0].clone();
+    tv.id = "FAKE-TV".into();
+    tv.name = "Fake TV".into();
+    tv.platform = DevicePlatform::TvOs;
+    tv.model_name = "Apple TV 4K".into();
+    let mut watch = devices[0].clone();
+    watch.id = "FAKE-WATCH".into();
+    watch.name = "Fake Watch".into();
+    watch.platform = DevicePlatform::WatchOs;
+    watch.model_name = "Apple Watch Ultra 2".into();
+    devices.extend([android, tv, watch]);
+    h.backend.set_devices(devices);
+}
+
+fn session(h: &Harness, id: &str) -> std::sync::Arc<FakeSession> {
+    h.backend.fake_session(id).unwrap()
+}
+
+fn summaries(h: &Harness) -> Vec<String> {
+    h.feed.finished().into_iter().map(|a| a.summary).collect()
+}
+
+fn button(label: &str, identifier: Option<&str>, frame: Rect) -> UiElement {
+    let element = UiElement::new("Button", frame).label(label);
+    match identifier {
+        Some(id) => element.identifier(id),
+        None => element,
+    }
+}
+
+fn screen(children: Vec<UiElement>) -> UiElement {
+    UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(children)
+}
+
+fn keyboard_keys(action: Option<&str>) -> Vec<UiElement> {
+    let mut keys: Vec<UiElement> = "qwertyuiopasdfghjklzxcvbnm"
+        .chars()
+        .enumerate()
+        .map(|(i, c)| {
+            button(
+                &c.to_string(),
+                None,
+                Rect::new(
+                    4.0 + 39.0 * (i % 10) as f64,
+                    590.0 + 54.0 * (i / 10) as f64,
+                    39.0,
+                    54.0,
+                ),
+            )
+        })
+        .collect();
+    keys.push(button(
+        "delete",
+        Some("delete"),
+        Rect::new(348.0, 698.0, 51.0, 54.0),
+    ));
+    keys.push(button(
+        "",
+        Some("space"),
+        Rect::new(103.0, 752.0, 187.0, 54.0),
+    ));
+    if let Some(name) = action {
+        keys.push(button(
+            name,
+            Some(name),
+            Rect::new(330.0, 752.0, 69.0, 54.0),
+        ));
+    }
+    keys
+}
+
+// MARK: rotate
+
+#[tokio::test]
+async fn rotate_turns_the_device_and_says_where_it_ended() {
+    let h = Harness::new(vec![]);
+    let text = h
+        .text("rotate", json!({"orientation": "landscape_left"}))
+        .await;
+    assert!(
+        text.starts_with("Rotated Fake iPhone from portrait to landscape_left."),
+        "{text}"
+    );
+    assert_eq!(h.phone().orientation(), DeviceOrientation::LandscapeLeft);
+    assert_eq!(
+        h.phone().events(),
+        vec![FakeEvent::Rotate(DeviceOrientation::LandscapeLeft)]
+    );
+    assert_eq!(summaries(&h), ["Rotate to landscape left"]);
+}
+
+#[tokio::test]
+async fn left_and_right_turn_a_quarter_from_where_the_device_is() {
+    let h = Harness::new(vec![]);
+    for (word, ended) in [
+        ("left", "landscape_left"),
+        ("left", "portrait_upside_down"),
+        ("right", "landscape_left"),
+        ("right", "portrait"),
+    ] {
+        let text = h.text("rotate", json!({"orientation": word})).await;
+        assert!(text.contains(&format!(" to {ended}.")), "{word}: {text}");
+    }
+    assert_eq!(h.phone().orientation(), DeviceOrientation::Portrait);
+}
+
+#[tokio::test]
+async fn rotating_to_where_it_is_changes_nothing() {
+    let h = Harness::new(vec![]);
+    let text = h.text("rotate", json!({"orientation": "portrait"})).await;
+    assert_eq!(text, "Fake iPhone is already portrait; nothing changed.");
+    assert!(h.phone().events().is_empty());
+}
+
+#[tokio::test]
+async fn a_device_that_cannot_turn_says_so() {
+    let h = Harness::new(vec![]);
+    h.phone().set_rotation_supported(false);
+    let message = failure(h.call("rotate", json!({"orientation": "left"})).await);
+    assert_eq!(
+        message,
+        "Fake iPhone cannot be turned from here: only simulators and Android emulators can. On a real device, turn it by hand, or ask the person with request_user."
+    );
+}
+
+#[tokio::test]
+async fn after_a_turn_taps_land_where_the_turned_screen_shows_them() {
+    let h = Harness::new(vec![]);
+    h.text("rotate", json!({"orientation": "landscape_left"}))
+        .await;
+    h.phone().clear_events();
+    // The upright picture is 874 wide, so (800, 100) is a point only a turned screen has.
+    h.text("tap", json!({"x": 800, "y": 100})).await;
+    let touches = h.phone().touches();
+    assert!(!touches.is_empty());
+    for (_, at) in touches {
+        assert!(at.x <= 402.0 && at.y <= 874.0, "{at:?} is not native");
+    }
+}
+
+// MARK: go_back
+
+#[tokio::test]
+async fn go_back_taps_the_navigation_bars_back_button() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(screen(vec![
+        button(
+            "Settings",
+            Some("BackButton"),
+            Rect::new(16.0, 62.0, 44.0, 44.0),
+        ),
+        button("Back", None, Rect::new(34.0, 792.0, 48.0, 48.0)),
+    ]));
+    let text = h.text("go_back", json!({})).await;
+    assert_eq!(
+        text,
+        "Tapped the navigation bar's back button \"Settings\" on Fake iPhone. Check the screen to see where you are."
+    );
+    let touches = h.phone().touches();
+    assert!(
+        touches.iter().all(|(_, at)| at.x == 38.0 && at.y == 84.0),
+        "{touches:?}"
+    );
+    assert_eq!(summaries(&h), ["Go back with the navigation bar's button"]);
+}
+
+#[tokio::test]
+async fn go_back_without_a_back_button_swipes_in_from_the_left_edge() {
+    let h = Harness::new(vec![]);
+    let text = h.text("go_back", json!({})).await;
+    assert!(
+        text.starts_with(
+            "The tree shows no navigation bar back button, so swiped in from the left edge of Fake iPhone."
+        ),
+        "{text}"
+    );
+    let touches = h.phone().touches();
+    let (first, last) = (touches.first().unwrap().1, touches.last().unwrap().1);
+    assert!(first.x <= 5.0, "{first:?} starts at the edge");
+    assert!(last.x > 200.0, "{last:?} ends well inside");
+    assert_eq!(first.y, last.y);
+    assert_eq!(summaries(&h), ["Go back with a swipe from the left edge"]);
+}
+
+#[tokio::test]
+async fn go_back_presses_the_back_key_on_android_and_menu_on_a_tv() {
+    let h = Harness::new(vec![]);
+    with_android_and_tv(&h);
+    let text = h.text("go_back", json!({"device": "FAKE-ANDROID"})).await;
+    assert!(
+        text.starts_with("Pressed the Back key on Fake Pixel."),
+        "{text}"
+    );
+    let text = h.text("go_back", json!({"device": "FAKE-TV"})).await;
+    assert!(
+        text.starts_with("Pressed the Menu button on Fake TV."),
+        "{text}"
+    );
+    assert_eq!(
+        session(&h, "FAKE-ANDROID").events(),
+        vec![FakeEvent::SystemBack]
+    );
+    assert_eq!(session(&h, "FAKE-TV").events(), vec![FakeEvent::SystemBack]);
+}
+
+#[tokio::test]
+async fn go_back_on_a_watch_names_the_devices_it_works_on() {
+    let h = Harness::new(vec![]);
+    with_android_and_tv(&h);
+    let message = failure(h.call("go_back", json!({"device": "FAKE-WATCH"})).await);
+    assert_eq!(
+        message,
+        "go_back works on Android, Apple TV, iPhone and iPad, and Fake Watch is none of them. Use tap, swipe or press_button there."
+    );
+}
+
+// MARK: hide_keyboard
+
+#[tokio::test]
+async fn hide_keyboard_taps_done_and_checks_the_keyboard_is_gone() {
+    let h = Harness::new(vec![]);
+    let mut keys = keyboard_keys(Some("return"));
+    keys.push(button(
+        "Done",
+        Some("Done"),
+        Rect::new(330.0, 545.0, 60.0, 40.0),
+    ));
+    h.phone().set_ui_tree(screen(keys));
+    h.phone().set_tree_after_tap(screen(vec![]));
+    let text = h.text("hide_keyboard", json!({})).await;
+    assert_eq!(text, "Hid the keyboard of Fake iPhone by tapping its Done.");
+    let touches = h.phone().touches();
+    assert!(
+        touches.iter().all(|(_, at)| at.x == 360.0 && at.y == 565.0),
+        "{touches:?}"
+    );
+    assert_eq!(summaries(&h), ["Hide keyboard"]);
+}
+
+#[tokio::test]
+async fn hide_keyboard_leaves_a_submitting_keyboard_alone_and_says_why() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(screen(keyboard_keys(Some("Go"))));
+    let text = h.text("hide_keyboard", json!({})).await;
+    assert!(
+        text.starts_with("The keyboard is showing, but it has no key that only closes it: its action key is \"go\""),
+        "{text}"
+    );
+    assert!(h.phone().touches().is_empty(), "nothing was tapped");
+    assert_eq!(summaries(&h), ["The keyboard stays up"]);
+}
+
+#[tokio::test]
+async fn hide_keyboard_says_when_the_keyboard_stays() {
+    let h = Harness::new(vec![]);
+    // The keyboard is still in the tree after the tap, as in a field of several lines.
+    h.phone().set_ui_tree(screen(keyboard_keys(Some("return"))));
+    let text = h.text("hide_keyboard", json!({})).await;
+    assert!(
+        text.starts_with("Tapped the return key of the keyboard on Fake iPhone, but the keyboard is still showing."),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn hide_keyboard_without_a_keyboard_changes_nothing() {
+    let h = Harness::new(vec![]);
+    let text = h.text("hide_keyboard", json!({})).await;
+    assert_eq!(
+        text,
+        "No keyboard is showing on Fake iPhone; nothing changed."
+    );
+    assert!(h.phone().touches().is_empty());
+}
+
+#[tokio::test]
+async fn android_hides_its_keyboard_itself() {
+    let h = Harness::new(vec![]);
+    with_android_and_tv(&h);
+    let pixel = session(&h, "FAKE-ANDROID");
+    assert_eq!(
+        h.text("hide_keyboard", json!({"device": "FAKE-ANDROID"}))
+            .await,
+        "No keyboard was showing on Fake Pixel; nothing changed."
+    );
+    pixel.set_keyboard_up(true);
+    assert_eq!(
+        h.text("hide_keyboard", json!({"device": "FAKE-ANDROID"}))
+            .await,
+        "Hid the keyboard of Fake Pixel."
+    );
+    assert_eq!(pixel.events(), vec![FakeEvent::HideKeyboard]);
+}
+
+#[tokio::test]
+async fn a_watch_has_no_keyboard_to_hide() {
+    let h = Harness::new(vec![]);
+    with_android_and_tv(&h);
+    let message = failure(
+        h.call("hide_keyboard", json!({"device": "FAKE-WATCH"}))
+            .await,
+    );
+    assert_eq!(
+        message,
+        "hide_keyboard cannot tell whether Fake Watch shows a keyboard, or close one."
+    );
+}
+
+// MARK: launch_app
+
+#[tokio::test]
+async fn launch_app_finds_an_app_by_its_name_ignoring_case() {
+    let h = Harness::new(vec![]);
+    let text = h.text("launch_app", json!({"name": " settings "})).await;
+    assert_eq!(
+        text,
+        "Launched Settings (com.apple.Preferences) (pid 4242)."
+    );
+    let launches = h.phone().launches();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0].0, "com.apple.Preferences");
+    assert_eq!(summaries(&h), ["Launch settings"]);
+}
+
+#[tokio::test]
+async fn launch_app_by_bundle_id_still_works() {
+    let h = Harness::new(vec![]);
+    let text = h
+        .text(
+            "launch_app",
+            json!({"bundle_id": "com.example.Notes", "arguments": ["-x"], "terminate_running": true}),
+        )
+        .await;
+    assert_eq!(text, "Launched com.example.Notes (pid 4242).");
+    let (_, options) = &h.phone().launches()[0];
+    assert_eq!(options.arguments, ["-x"]);
+    assert!(options.terminate_running);
+    assert!(options.environment.is_empty());
+}
+
+#[tokio::test]
+async fn several_apps_of_one_name_are_listed_and_nothing_launches() {
+    let h = Harness::new(vec![]);
+    let mut apps = sample_apps();
+    apps.push(AppInfo {
+        bundle_id: "com.example.Notes2".into(),
+        name: "Notes Demo".into(),
+        version: None,
+        is_system_app: false,
+        process_id: None,
+    });
+    h.phone().set_apps(apps);
+    let message = failure(h.call("launch_app", json!({"name": "notes demo"})).await);
+    assert_eq!(
+        message,
+        "More than one installed app is named \"notes demo\": Notes Demo (com.example.Notes), Notes Demo (com.example.Notes2). Launch one with its bundle_id."
+    );
+    assert!(h.phone().launches().is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_name_suggests_similar_ones() {
+    let h = Harness::new(vec![]);
+    let message = failure(h.call("launch_app", json!({"name": "Notes"})).await);
+    assert_eq!(
+        message,
+        "No installed app is named \"Notes\". Similar names: Notes Demo (com.example.Notes)."
+    );
+    let message = failure(h.call("launch_app", json!({"name": "Zzz"})).await);
+    assert_eq!(
+        message,
+        "No installed app is named \"Zzz\". list_apps shows what is installed."
+    );
+}
+
+#[tokio::test]
+async fn launch_app_needs_exactly_one_of_bundle_id_and_name() {
+    let h = Harness::new(vec![]);
+    assert_eq!(
+        invalid(h.call("launch_app", json!({})).await),
+        "launch_app: give \"bundle_id\" or \"name\" of the app."
+    );
+    assert_eq!(
+        invalid(
+            h.call(
+                "launch_app",
+                json!({"bundle_id": "a.b", "name": "Settings"})
+            )
+            .await
+        ),
+        "launch_app: give \"bundle_id\" or \"name\", not both."
+    );
+}
+
+#[tokio::test]
+async fn the_environment_reaches_the_launched_process_on_a_simulator() {
+    let h = Harness::new(vec![]);
+    let text = h
+        .text(
+            "launch_app",
+            json!({"name": "Notes Demo", "environment": {"API_URL": "http://localhost:8080", "PORT": 8080, "DEBUG": true}}),
+        )
+        .await;
+    assert_eq!(
+        text,
+        "Launched Notes Demo (com.example.Notes) (pid 4242) with 3 environment variables."
+    );
+    let (_, options) = &h.phone().launches()[0];
+    let mut environment = options.environment.clone();
+    environment.sort();
+    assert_eq!(
+        environment,
+        [
+            ("API_URL".to_owned(), "http://localhost:8080".to_owned()),
+            ("DEBUG".to_owned(), "true".to_owned()),
+            ("PORT".to_owned(), "8080".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_environment_is_refused_beyond_simulators() {
+    let h = Harness::new(vec![]);
+    with_android_and_tv(&h);
+    let message = failure(
+        h.call(
+            "launch_app",
+            json!({"device": "FAKE-ANDROID", "bundle_id": "com.example.Notes", "environment": {"A": "1"}}),
+        )
+        .await,
+    );
+    assert_eq!(
+        message,
+        "launch_app's environment works on simulators only, and Fake Pixel is not one. Launch without it, or pass what the app needs as arguments."
+    );
+    assert!(session(&h, "FAKE-ANDROID").launches().is_empty());
+}
+
+#[tokio::test]
+async fn a_malformed_environment_is_refused_before_anything_launches() {
+    let h = Harness::new(vec![]);
+    for (environment, expected) in [
+        (
+            json!(["A=1"]),
+            "launch_app: \"environment\" must be an object of variable names to text values.",
+        ),
+        (
+            json!({"A": {"nested": 1}}),
+            "launch_app: \"environment\" must be an object of variable names to text values.",
+        ),
+        (
+            json!({"A=B": "1"}),
+            "launch_app: \"environment\" has the variable name \"A=B\", which is not a valid name.",
+        ),
+        (
+            json!({"": "1"}),
+            "launch_app: \"environment\" has the variable name \"\", which is not a valid name.",
+        ),
+    ] {
+        assert_eq!(
+            invalid(
+                h.call(
+                    "launch_app",
+                    json!({"bundle_id": "com.example.Notes", "environment": environment})
+                )
+                .await
+            ),
+            expected
+        );
+    }
+    assert!(h.phone().launches().is_empty());
+}
+
+// MARK: list_apps
+
+#[tokio::test]
+async fn list_apps_filters_system_apps_as_before() {
+    let h = Harness::new(vec![]);
+    let user = h.text("list_apps", json!({})).await;
+    assert_eq!(user, "Notes Demo (com.example.Notes) 1.2");
+    let all = h.text("list_apps", json!({"include_system": true})).await;
+    assert_eq!(
+        all,
+        "Notes Demo (com.example.Notes) 1.2\nSafari (com.apple.mobilesafari) 26.3 [system]\nSettings (com.apple.Preferences) 26.3 [system]"
+            .split('\n')
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+#[tokio::test]
+async fn running_only_lists_the_running_apps_system_ones_included() {
+    let h = Harness::new(vec![]);
+    h.phone()
+        .set_running_apps(Some(vec!["com.apple.Preferences", "com.example.Notes"]));
+    let text = h.text("list_apps", json!({"running_only": true})).await;
+    assert_eq!(
+        text,
+        "Notes Demo (com.example.Notes) 1.2 [running]\nSettings (com.apple.Preferences) 26.3 [system] [running]"
+    );
+    h.phone().set_running_apps(Some(vec![]));
+    assert_eq!(
+        h.text("list_apps", json!({"running_only": true})).await,
+        "No app is running."
+    );
+}
+
+#[tokio::test]
+async fn running_only_says_when_the_device_cannot_tell() {
+    let h = Harness::new(vec![]);
+    h.phone().set_running_apps(None);
+    let message = failure(h.call("list_apps", json!({"running_only": true})).await);
+    assert_eq!(
+        message,
+        "Fake iPhone cannot tell which apps are running, so running_only does not work there. list_apps without it shows what is installed."
+    );
+    // The plain list still works there.
+    assert!(h.text("list_apps", json!({})).await.contains("Notes Demo"));
+}
+
+// MARK: create_simulator and delete_simulator
+
+#[tokio::test]
+async fn create_simulator_makes_a_shut_down_simulator_without_asking() {
+    let h = Harness::new(vec![]);
+    let text = h
+        .text(
+            "create_simulator",
+            json!({"name": " TetherTest-Created-A ", "model": "iPhone 17 Pro", "os_version": "26.3"}),
+        )
+        .await;
+    assert_eq!(
+        text,
+        "Created the simulator \"TetherTest-Created-A\" (iPhone 17 Pro on iOS 26.3), id FAKE-CREATED-1. It is shut down; boot_device starts it."
+    );
+    assert_eq!(
+        h.backend.created(),
+        [(
+            "TetherTest-Created-A".to_owned(),
+            "iPhone 17 Pro".to_owned(),
+            Some("26.3".to_owned())
+        )]
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+    let devices = h.text("list_devices", json!({})).await;
+    assert!(devices.contains("TetherTest-Created-A"), "{devices}");
+    assert_eq!(summaries(&h)[0], "Create simulator TetherTest-Created-A");
+    // The new simulator is not booted: `boot_device` is a separate step.
+    let created = h
+        .host
+        .registry
+        .devices(true)
+        .await
+        .into_iter()
+        .find(|d| d.id == "FAKE-CREATED-1")
+        .unwrap();
+    assert_eq!(created.state, DeviceState::Shutdown);
+}
+
+#[tokio::test]
+async fn create_simulator_without_a_runtime_leaves_the_choice_to_the_host() {
+    let h = Harness::new(vec![]);
+    h.text(
+        "create_simulator",
+        json!({"name": "TetherTest-Created-B", "model": "iPad (A16)"}),
+    )
+    .await;
+    assert_eq!(h.backend.created()[0].2, None);
+}
+
+#[tokio::test]
+async fn create_simulator_reports_what_the_host_refused() {
+    let h = Harness::new(vec![]);
+    let message = failure(
+        h.call(
+            "create_simulator",
+            json!({"name": "TetherTest-Created-C", "model": "Nokia 3310"}),
+        )
+        .await,
+    );
+    assert_eq!(message, "No device type is called \"Nokia 3310\".");
+    assert!(h.backend.created().is_empty());
+}
+
+#[tokio::test]
+async fn create_simulator_needs_a_name_and_a_model() {
+    let h = Harness::new(vec![]);
+    assert_eq!(
+        invalid(
+            h.call("create_simulator", json!({"model": "iPhone 17"}))
+                .await
+        ),
+        "create_simulator: \"name\" is required."
+    );
+    assert_eq!(
+        invalid(
+            h.call("create_simulator", json!({"name": "A", "model": "  "}))
+                .await
+        ),
+        "create_simulator: \"model\" is required."
+    );
+    assert_eq!(
+        invalid(
+            h.call(
+                "create_simulator",
+                json!({"name": "A\nB", "model": "iPhone 17"})
+            )
+            .await
+        ),
+        "create_simulator: \"name\" must be a name without control characters."
+    );
+}
+
+#[tokio::test]
+async fn delete_simulator_asks_by_name_then_shuts_down_and_deletes() {
+    let h = Harness::new(vec![Some(ApprovalDecision::AllowOnce)]);
+    let text = h
+        .text("delete_simulator", json!({"device": "Fake iPhone"}))
+        .await;
+    assert_eq!(
+        text,
+        "Deleted the simulator \"Fake iPhone\" (FAKE-IPHONE) with every app and all the data on it. It was running, so it was shut down first."
+    );
+    assert_eq!(h.backend.deleted(), ["FAKE-IPHONE"]);
+    assert_eq!(
+        h.approvals.asked_titles(),
+        ["Delete the simulator Fake iPhone?"]
+    );
+    {
+        let asked = h.approvals.asked.lock().unwrap();
+        let detail = asked[0].detail.clone().unwrap();
+        assert!(
+            detail.contains("Test Agent")
+                && detail.contains("Fake iPhone (FAKE-IPHONE)")
+                && detail.contains("Every app and all the data on it are erased")
+                && detail.contains("shut down first"),
+            "{detail}"
+        );
+        assert_eq!(asked[0].tool, "delete_simulator");
+    }
+    assert_eq!(summaries(&h), ["Delete simulator Fake iPhone"]);
+    let devices = h.host.registry.devices(true).await;
+    assert!(devices.iter().all(|d| d.id != "FAKE-IPHONE"));
+}
+
+#[tokio::test]
+async fn deleting_a_shut_down_simulator_does_not_mention_a_shutdown() {
+    let h = Harness::new(vec![Some(ApprovalDecision::AllowOnce)]);
+    let text = h
+        .text("delete_simulator", json!({"device": "FAKE-IPAD"}))
+        .await;
+    assert_eq!(
+        text,
+        "Deleted the simulator \"Fake iPad\" (FAKE-IPAD) with every app and all the data on it."
+    );
+}
+
+#[tokio::test]
+async fn a_declined_deletion_deletes_nothing() {
+    let h = Harness::new(vec![Some(ApprovalDecision::Deny)]);
+    match h
+        .call("delete_simulator", json!({"device": "FAKE-IPAD"}))
+        .await
+    {
+        Err(ToolFailure::Denied(message)) => {
+            assert_eq!(
+                message,
+                "The user declined to delete the simulator Fake iPad."
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(h.backend.deleted().is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_for_the_session_does_not_cover_the_next_deletion() {
+    let h = Harness::new(vec![
+        Some(ApprovalDecision::AllowForSession),
+        Some(ApprovalDecision::AllowOnce),
+    ]);
+    h.text("delete_simulator", json!({"device": "FAKE-IPAD"}))
+        .await;
+    h.text("delete_simulator", json!({"device": "FAKE-IPHONE"}))
+        .await;
+    assert_eq!(
+        h.approvals.asked_titles(),
+        [
+            "Delete the simulator Fake iPad?",
+            "Delete the simulator Fake iPhone?"
+        ]
+    );
+    assert_eq!(h.backend.deleted(), ["FAKE-IPAD", "FAKE-IPHONE"]);
+}
+
+#[tokio::test]
+async fn only_simulators_can_be_deleted_and_nobody_is_asked_about_the_rest() {
+    let h = Harness::new(vec![Some(ApprovalDecision::AllowOnce)]);
+    with_android_and_tv(&h);
+    let message = failure(
+        h.call("delete_simulator", json!({"device": "FAKE-PHONE"}))
+            .await,
+    );
+    assert_eq!(
+        message,
+        "delete_simulator deletes simulators only, and Fake Phone is a real device. Nothing was deleted."
+    );
+    let message = failure(
+        h.call("delete_simulator", json!({"device": "FAKE-ANDROID"}))
+            .await,
+    );
+    assert_eq!(
+        message,
+        "delete_simulator deletes simulators only, and Fake Pixel is an Android emulator. Nothing was deleted."
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+    assert!(h.backend.deleted().is_empty());
+}
+
+#[tokio::test]
+async fn delete_simulator_never_picks_the_only_booted_device() {
+    let h = Harness::new(vec![Some(ApprovalDecision::AllowOnce)]);
+    assert_eq!(
+        invalid(h.call("delete_simulator", json!({})).await),
+        "delete_simulator: \"device\" is required."
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+    assert!(h.backend.deleted().is_empty());
+}
+
+#[tokio::test]
+async fn the_two_simulator_tools_cannot_run_inside_a_batch() {
+    let h = Harness::new(vec![]);
+    for tool in ["create_simulator", "delete_simulator"] {
+        let message = invalid(
+            h.call(
+                "batch",
+                json!({"steps": [{"tool": tool, "arguments": {"name": "A", "model": "iPhone 17"}}]}),
+            )
+            .await,
+        );
+        assert_eq!(
+            message,
+            format!("batch: step 1: {tool} cannot run inside a batch.")
+        );
+    }
+}
+
+// MARK: The catalog
+
+#[test]
+fn only_delete_simulator_asks_first() {
+    for tool in [
+        Tool::Rotate,
+        Tool::GoBack,
+        Tool::HideKeyboard,
+        Tool::CreateSimulator,
+    ] {
+        assert!(!tool.needs_approval(), "{tool:?}");
+    }
+    assert!(Tool::DeleteSimulator.needs_approval());
+}
+
+#[test]
+fn the_new_tools_are_annotated_for_what_they_do() {
+    let flags = |tool: Tool| {
+        let a = tool.annotations();
+        (a.read_only, a.destructive, a.idempotent)
+    };
+    assert_eq!(flags(Tool::Rotate), (false, Some(false), Some(true)));
+    assert_eq!(flags(Tool::GoBack), (false, Some(false), Some(false)));
+    assert_eq!(flags(Tool::HideKeyboard), (false, Some(false), Some(true)));
+    assert_eq!(
+        flags(Tool::CreateSimulator),
+        (false, Some(false), Some(false))
+    );
+    assert_eq!(
+        flags(Tool::DeleteSimulator),
+        (false, Some(true), Some(false))
+    );
+    // The ones that send input to a device take its turn; creating has no device.
+    for tool in [
+        Tool::Rotate,
+        Tool::GoBack,
+        Tool::HideKeyboard,
+        Tool::DeleteSimulator,
+    ] {
+        assert!(tool.is_serialized(), "{tool:?}");
+    }
+    assert!(!Tool::CreateSimulator.is_serialized());
+}
+
+#[test]
+fn the_schemas_say_what_is_required() {
+    let create = Tool::CreateSimulator.input_schema();
+    assert_eq!(create["required"], json!(["name", "model"]));
+    for key in ["name", "model", "os_version"] {
+        assert_eq!(create["properties"][key]["type"], "string", "{key}");
+    }
+    let delete = Tool::DeleteSimulator.input_schema();
+    assert_eq!(delete["required"], json!(["device"]));
+    let launch = Tool::LaunchApp.input_schema();
+    assert!(launch.get("required").is_none());
+    assert_eq!(launch["properties"]["name"]["type"], "string");
+    assert_eq!(launch["properties"]["environment"]["type"], "object");
+    assert_eq!(
+        launch["properties"]["environment"]["additionalProperties"],
+        json!({"type": "string"})
+    );
+    let apps = Tool::ListApps.input_schema();
+    assert_eq!(apps["properties"]["running_only"]["type"], "boolean");
+    assert_eq!(apps["properties"]["include_system"]["type"], "boolean");
+}
+
+#[test]
+fn the_instructions_mention_the_new_tools() {
+    let text = tether_core::tools::catalog::instructions();
+    for needle in [
+        "rotate",
+        "go_back",
+        "hide_keyboard",
+        "running_only",
+        "create_simulator",
+        "delete_simulator",
+        "deleting a simulator",
+    ] {
+        assert!(text.contains(needle), "{needle}");
+    }
+}
+
+#[test]
+fn the_descriptions_say_what_a_device_cannot_do() {
+    for (tool, needles) in [
+        (Tool::Rotate, &["landscape_left", "real device"][..]),
+        (Tool::GoBack, &["Back key", "Menu button", "left edge"][..]),
+        (Tool::HideKeyboard, &["Android", "Done", "submits"][..]),
+        (
+            Tool::LaunchApp,
+            &["name", "environment", "simulators only"][..],
+        ),
+        (Tool::ListApps, &["running_only"][..]),
+        (Tool::CreateSimulator, &["boot_device", "os_version"][..]),
+        (
+            Tool::DeleteSimulator,
+            &["approves", "shut down first", "emulator"][..],
+        ),
+    ] {
+        for needle in needles {
+            assert!(
+                tool.description().contains(needle),
+                "{} lacks {needle}",
+                tool.name()
+            );
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn unused(_: Value) {}

@@ -24,6 +24,14 @@ final class SessionAdapter: FfiSessionHost {
 
     func orientation() -> FfiOrientation { FfiOrientation(session.orientation) }
 
+    func refreshOrientation() async throws -> FfiOrientation {
+        try await bridging { FfiOrientation(try await session.refreshOrientation()) }
+    }
+
+    func setOrientation(orientation: FfiOrientation) async throws {
+        try await bridging { try await session.setOrientation(DeviceOrientation(orientation)) }
+    }
+
     func screenshot(request: FfiScreenshotRequest) async throws -> FfiScreenshot {
         try await bridging {
             let native = try await session.screenshot()
@@ -87,6 +95,14 @@ final class SessionAdapter: FfiSessionHost {
         try await bridging { try await session.typeText(text) }
     }
 
+    func systemBack() async throws {
+        try await bridging { try await session.systemBack() }
+    }
+
+    func hideKeyboard() async throws -> Bool {
+        try await bridging { try await session.hideKeyboard() == .hidden }
+    }
+
     func pressButton(button: FfiHardwareButton) async throws {
         try await bridging { try await session.pressButton(HardwareButton(button)) }
     }
@@ -127,6 +143,10 @@ final class SessionAdapter: FfiSessionHost {
 
     func installedApps() async throws -> [FfiApp] {
         try await bridging { try await session.installedApps().map(FfiApp.init) }
+    }
+
+    func runningApps() async throws -> [String] {
+        try await bridging { try await session.runningApps() }
     }
 
     func foregroundApp() async throws -> FfiApp? {

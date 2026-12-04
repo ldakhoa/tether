@@ -303,6 +303,12 @@ pub enum FakeEvent {
     CameraFeed(Option<CameraSource>),
     /// An app launched with the simulator camera.
     LaunchWithCamera(String),
+    /// The device was turned.
+    Rotate(DeviceOrientation),
+    /// The system Back (Android's key, a TV's Menu button).
+    SystemBack,
+    /// The device hid its keyboard by itself.
+    HideKeyboard,
     /// A preference saved: app, domain, key and the JSON value.
     UserDefaultSet(String, String, String, serde_json::Value),
     /// A preference deleted: app, domain and key.
@@ -344,6 +350,14 @@ struct SessionState {
     posture: Option<PostureState>,
     /// Every touch waits this long, so tests can catch a gesture in the middle.
     touch_delay: Duration,
+    /// False for a device that cannot be turned: `rotate_to` fails with `Unsupported`.
+    rotation_supported: bool,
+    /// What the UI tree becomes after the next tap, once.
+    tree_after_tap: Option<UiElement>,
+    /// Bundle ids running now; `None` for a device that cannot tell.
+    running: Option<Vec<String>>,
+    /// Whether the device's own keyboard is up (Android, which hides it by itself).
+    keyboard_up: bool,
 }
 
 /// The domains of an installed app. An app that is not installed, or has none saved, is an error
@@ -429,6 +443,10 @@ impl FakeSession {
                 refuse_unfocused: false,
                 posture: None,
                 touch_delay: Duration::ZERO,
+                rotation_supported: true,
+                tree_after_tap: None,
+                running: Some(Vec::new()),
+                keyboard_up: false,
             }),
         }
     }
@@ -478,6 +496,31 @@ impl FakeSession {
 
     pub fn set_orientation(&self, orientation: DeviceOrientation) {
         self.state().orientation = orientation;
+    }
+
+    /// Replaces the installed apps.
+    pub fn set_apps(&self, apps: Vec<AppInfo>) {
+        self.state().apps = apps;
+    }
+
+    /// A device that cannot be turned, like a real phone.
+    pub fn set_rotation_supported(&self, supported: bool) {
+        self.state().rotation_supported = supported;
+    }
+
+    /// The tree the next tap leaves behind, once: a screen that changes when touched.
+    pub fn set_tree_after_tap(&self, tree: UiElement) {
+        self.state().tree_after_tap = Some(tree);
+    }
+
+    /// The apps running now, or `None` for a device that cannot tell.
+    pub fn set_running_apps(&self, running: Option<Vec<&str>>) {
+        self.state().running = running.map(|ids| ids.into_iter().map(str::to_owned).collect());
+    }
+
+    /// Whether the device's own keyboard is up, for devices that hide it by themselves.
+    pub fn set_keyboard_up(&self, up: bool) {
+        self.state().keyboard_up = up;
     }
 
     pub fn set_touch_delay(&self, delay: Duration) {
@@ -609,6 +652,16 @@ impl DeviceSession for FakeSession {
         self.state().orientation
     }
 
+    async fn rotate_to(&self, orientation: DeviceOrientation) -> DeviceResult<()> {
+        let mut state = self.state();
+        if !state.rotation_supported {
+            return Err(DeviceError::Unsupported("rotation".into()));
+        }
+        state.events.push(FakeEvent::Rotate(orientation));
+        state.orientation = orientation;
+        Ok(())
+    }
+
     async fn screenshot(&self, request: ScreenshotRequest) -> DeviceResult<EncodedScreenshot> {
         self.record(FakeEvent::Screenshot(request));
         let turned = request.quarter_turns % 2 == 1;
@@ -641,6 +694,12 @@ impl DeviceSession for FakeSession {
             tokio::time::sleep(delay).await;
         }
         self.record(FakeEvent::Touch(phase, at));
+        if phase == TouchPhase::Ended {
+            let mut state = self.state();
+            if let Some(tree) = state.tree_after_tap.take() {
+                state.tree = tree;
+            }
+        }
         Ok(())
     }
 
@@ -668,6 +727,37 @@ impl DeviceSession for FakeSession {
     async fn hold_button(&self, button: HardwareButton, duration: Duration) -> DeviceResult<()> {
         self.record(FakeEvent::HeldButton(button, duration));
         Ok(())
+    }
+
+    async fn system_back(&self) -> DeviceResult<()> {
+        if !matches!(
+            self.device.platform,
+            DevicePlatform::Android | DevicePlatform::TvOs
+        ) {
+            return Err(DeviceError::Unsupported("a system Back key".into()));
+        }
+        self.record(FakeEvent::SystemBack);
+        Ok(())
+    }
+
+    async fn hide_keyboard(&self) -> DeviceResult<KeyboardDismissal> {
+        if self.device.platform != DevicePlatform::Android {
+            return Err(DeviceError::Unsupported("hiding the keyboard".into()));
+        }
+        let mut state = self.state();
+        if !state.keyboard_up {
+            return Ok(KeyboardDismissal::NotShown);
+        }
+        state.keyboard_up = false;
+        state.events.push(FakeEvent::HideKeyboard);
+        Ok(KeyboardDismissal::Hidden)
+    }
+
+    async fn running_apps(&self) -> DeviceResult<Vec<String>> {
+        self.state()
+            .running
+            .clone()
+            .ok_or_else(|| DeviceError::Unsupported("telling which apps run".into()))
     }
 
     async fn rotate_crown(&self, amount: f64, duration: Duration) -> DeviceResult<()> {
@@ -1112,6 +1202,10 @@ pub struct FakeBackend {
     id: String,
     devices: Mutex<Vec<DeviceDescriptor>>,
     sessions: Mutex<HashMap<String, Arc<FakeSession>>>,
+    /// Every simulator created: name, model and runtime as asked for.
+    created: Mutex<Vec<(String, String, Option<String>)>>,
+    /// The ids of every device deleted.
+    deleted: Mutex<Vec<String>>,
 }
 
 impl FakeBackend {
@@ -1124,7 +1218,19 @@ impl FakeBackend {
             id: id.into(),
             devices: Mutex::new(devices),
             sessions: Mutex::new(HashMap::new()),
+            created: Mutex::new(Vec::new()),
+            deleted: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The simulators created through this backend: name, model, runtime.
+    pub fn created(&self) -> Vec<(String, String, Option<String>)> {
+        self.created.lock().unwrap().clone()
+    }
+
+    /// The ids of the devices deleted through this backend.
+    pub fn deleted(&self) -> Vec<String> {
+        self.deleted.lock().unwrap().clone()
     }
 
     pub fn id(&self) -> &str {
@@ -1204,6 +1310,51 @@ impl DeviceBackend for FakeBackend {
             d.unavailability_reason = None;
         })?;
         self.sessions.lock().unwrap().remove(id);
+        Ok(())
+    }
+
+    async fn create_simulator(
+        &self,
+        name: &str,
+        model: &str,
+        os_version: Option<&str>,
+    ) -> DeviceResult<DeviceDescriptor> {
+        if !model.starts_with("iPhone") && !model.starts_with("iPad") {
+            return Err(DeviceError::OperationFailed(format!(
+                "No device type is called \"{model}\"."
+            )));
+        }
+        let mut created = self.created.lock().unwrap();
+        created.push((name.into(), model.into(), os_version.map(Into::into)));
+        let device = DeviceDescriptor {
+            id: format!("FAKE-CREATED-{}", created.len()),
+            name: name.into(),
+            kind: DeviceKind::Simulator,
+            platform: if model.starts_with("iPad") {
+                DevicePlatform::IpadOs
+            } else {
+                DevicePlatform::Ios
+            },
+            os_version: os_version.unwrap_or("26.3").into(),
+            model_name: model.into(),
+            model_identifier: None,
+            state: DeviceState::Shutdown,
+            backend_id: self.id.clone(),
+            unavailability_reason: None,
+        };
+        self.devices.lock().unwrap().push(device.clone());
+        Ok(device)
+    }
+
+    async fn delete_device(&self, id: &str) -> DeviceResult<()> {
+        let mut devices = self.devices.lock().unwrap();
+        let before = devices.len();
+        devices.retain(|d| d.id != id);
+        if devices.len() == before {
+            return Err(DeviceError::DeviceNotFound(id.into()));
+        }
+        self.sessions.lock().unwrap().remove(id);
+        self.deleted.lock().unwrap().push(id.into());
         Ok(())
     }
 

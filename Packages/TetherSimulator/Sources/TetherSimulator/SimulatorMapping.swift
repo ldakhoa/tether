@@ -235,6 +235,12 @@ enum SimulatorMapping {
         return result
     }
 
+    /// The bundle identifiers of the running apps, once each, in order.
+    static func runningBundleIDs(fromLaunchctlList output: String) -> [String] {
+        let running = runningApps(fromLaunchctlList: output)
+        return Set(running.values).sorted()
+    }
+
     static func bundleID(fromJobLabel label: String) -> String? {
         let prefix = "UIKitApplication:"
         guard label.hasPrefix(prefix) else { return nil }

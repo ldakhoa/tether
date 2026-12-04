@@ -502,6 +502,79 @@ private final class OneFingerSession: DeviceSession, @unchecked Sendable {
         await #expect(throws: DeviceError.self) { try await registry.deleteDevice(created.id) }
     }
 
+    @Test func aModelNameAndAVersionPickTheTypeAndTheOS() throws {
+        let catalog = FakeBackend.sampleCatalog
+        let newest = try catalog.resolve(model: "iphone 17", osVersion: nil)
+        #expect(newest.template.id == "fake.iphone-17")
+        #expect(newest.runtime.id == "fake.ios-27-0")
+        let older = try catalog.resolve(model: " iPhone 17 ", osVersion: "26.3")
+        #expect(older.runtime.id == "fake.ios-26-3")
+        // The identifier, the OS name and a longer full version all name the same thing.
+        #expect(try catalog.resolve(model: "fake.iphone-17", osVersion: "iOS 26.3").runtime.id == "fake.ios-26-3")
+        #expect(try catalog.resolve(model: "iPad (A16)", osVersion: "fake.ios-26-3").template.id == "fake.ipad-a16")
+        let patched = DeviceCatalog(
+            templates: catalog.templates,
+            runtimes: [OSRuntime(id: "fake.ios-26-3", name: "iOS 26.3", platform: .iOS, version: "26.3.1")])
+        #expect(try patched.resolve(model: "iPhone 17", osVersion: "26.3").runtime.version == "26.3.1")
+        #expect(try patched.resolve(model: "iPhone 17", osVersion: "26").runtime.version == "26.3.1")
+    }
+
+    @Test func aModelOrVersionThatMatchesNothingListsTheChoices() {
+        let catalog = FakeBackend.sampleCatalog
+        #expect(throws: DeviceError.self) { try catalog.resolve(model: "iPhone 99", osVersion: nil) }
+        do {
+            _ = try catalog.resolve(model: "iPhone 99", osVersion: nil)
+        } catch {
+            let message = "\(error)"
+            #expect(message.contains("iPhone 17") && message.contains("iPad (A16)"), "\(message)")
+        }
+        do {
+            // The iPad has no iOS 27.0 here; only 26.3 can run it.
+            _ = try catalog.resolve(model: "iPad (A16)", osVersion: "27.0")
+            Issue.record("27.0 cannot run the iPad")
+        } catch {
+            #expect("\(error)".contains("iOS 26.3"), "\(error)")
+        }
+        #expect(throws: DeviceError.self) { try catalog.resolve(model: "iPhone 17", osVersion: "2") }
+    }
+
+    @Test func androidTypesAreNeverChosen() {
+        let catalog = DeviceCatalog(
+            templates: [DeviceTemplate(id: "pixel", name: "Pixel 9", platform: .android)],
+            runtimes: [OSRuntime(id: "api35", name: "Android 15", platform: .android, version: "15")])
+        #expect(throws: DeviceError.self) { try catalog.resolve(model: "Pixel 9", osVersion: nil) }
+    }
+
+    @Test func theRegistryCreatesASimulatorFromWords() async throws {
+        let registry = DeviceRegistry(backends: [FakeBackend()])
+        let created = try await registry.createSimulator(name: "Words", model: "iPhone 17", osVersion: "26.3")
+        #expect(created.name == "Words")
+        #expect(created.osVersion == "26.3")
+        #expect(created.state == .shutdown)
+        await #expect(throws: DeviceError.self) {
+            try await registry.createSimulator(name: "Nope", model: "iPhone 99", osVersion: nil)
+        }
+        #expect(await registry.devices().contains { $0.name == "Nope" } == false)
+        await #expect(throws: DeviceError.self) {
+            try await DeviceRegistry(backends: []).createSimulator(name: "x", model: "iPhone 17", osVersion: nil)
+        }
+    }
+
+    @Test func aFakeSessionPressesBackHidesTheKeyboardAndListsRunningApps() async throws {
+        let session = FakeSession(device: FakeBackend.sampleDevices()[0])
+        try await session.systemBack()
+        #expect(try await session.hideKeyboard() == .notShown)
+        session.setKeyboardShown(true)
+        #expect(try await session.hideKeyboard() == .hidden)
+        #expect(try await session.hideKeyboard() == .notShown)
+        session.setRunningApps(["com.apple.Preferences"])
+        #expect(try await session.runningApps() == ["com.apple.Preferences"])
+        #expect(session.events == [.systemBack, .hideKeyboard, .hideKeyboard, .hideKeyboard])
+        session.setRunningApps(nil)
+        await #expect(throws: DeviceError.self) { _ = try await session.runningApps() }
+        #expect(try await session.refreshOrientation() == .portrait)
+    }
+
     @Test func slimIsRememberedWhileTheDeviceRuns() async throws {
         let registry = DeviceRegistry(backends: [FakeBackend()])
         try await registry.boot("FAKE-IPAD", options: BootOptions(slim: true))
@@ -550,6 +623,10 @@ private final class OneFingerSession: DeviceSession, @unchecked Sendable {
         #expect(await updates.next() == nil)
         await #expect(throws: DeviceError.self) { try await session.setOrientation(.landscapeLeft) }
         await #expect(throws: DeviceError.self) { _ = try await session.settings() }
+        #expect(try await session.refreshOrientation() == .portrait)
+        await #expect(throws: DeviceError.self) { try await session.systemBack() }
+        await #expect(throws: DeviceError.self) { _ = try await session.hideKeyboard() }
+        await #expect(throws: DeviceError.self) { _ = try await session.runningApps() }
     }
 }
 

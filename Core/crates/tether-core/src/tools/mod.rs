@@ -12,9 +12,11 @@ pub mod catalog;
 pub mod exec;
 pub mod locks;
 pub mod lookin;
+pub mod navigation;
 pub mod network;
 pub mod session;
 pub mod settings;
+pub mod simulators;
 pub mod user_defaults;
 pub mod webview;
 

@@ -11,8 +11,10 @@ use super::args::{Args, expand_tilde};
 use super::camera::CameraCall;
 use super::catalog::Tool;
 use super::lookin::LookinCall;
+use super::navigation::NavigationCall;
 use super::network::NetworkCall;
 use super::settings::SettingsCall;
+use super::simulators::SimulatorsCall;
 use super::user_defaults::UserDefaultsCall;
 use crate::app_actions::LaunchOverrides;
 use crate::host::HandoffReason;
@@ -177,10 +179,16 @@ pub enum ToolCall {
     },
     ListApps {
         include_system: bool,
+        running_only: bool,
     },
     LaunchApp {
-        bundle_id: String,
+        /// Exactly one of `bundle_id` and `name` is given.
+        bundle_id: Option<String>,
+        /// The app's display name, to be matched against the installed apps.
+        name: Option<String>,
         arguments: Vec<String>,
+        /// Environment variables of the launched process (simulators only).
+        environment: Vec<(String, String)>,
         terminate_running: bool,
         /// The language, region and time zone for this launch.
         overrides: LaunchOverrides,
@@ -253,6 +261,10 @@ pub enum ToolCall {
     Accessibility(super::accessibility::AccessibilityCall),
     /// `get_alert` and `handle_alert`.
     Alert(AlertCall),
+    /// `rotate`, `go_back` and `hide_keyboard`.
+    Navigation(NavigationCall),
+    /// `create_simulator` and `delete_simulator`.
+    Simulators(SimulatorsCall),
     /// `list_webviews`, `inspect_webview_element`, `get_webview_html`, `get_webview_console` and
     /// `evaluate_webview_js`.
     Web(super::webview::WebCall),
@@ -316,11 +328,43 @@ impl ParsedCall {
         match self.call {
             ToolCall::ListDevices { .. }
             | ToolCall::ListSchemes { .. }
-            | ToolCall::BuildHistory(_) => false,
+            | ToolCall::BuildHistory(_)
+            | ToolCall::Simulators(SimulatorsCall::Create { .. }) => false,
             ToolCall::RequestUser { .. } => self.device.is_some(),
             _ => true,
         }
     }
+}
+
+/// `launch_app`'s `environment`: names to values. Numbers and booleans are written out, since
+/// models send `{"PORT": 8080}`; an empty name, or one with `=` or a NUL, is not a variable.
+fn parse_environment(args: &Args) -> Result<Vec<(String, String)>, ToolFailure> {
+    let expected = "an object of variable names to text values";
+    let Some(value) = args.value("environment") else {
+        return Ok(Vec::new());
+    };
+    let Value::Object(map) = value else {
+        return Err(args.invalid("environment", expected));
+    };
+    let mut variables = Vec::new();
+    for (name, value) in map {
+        if name.is_empty() || name.contains(['=', '\0']) {
+            return Err(ToolFailure::Invalid(format!(
+                "launch_app: \"environment\" has the variable name \"{name}\", which is not a valid name."
+            )));
+        }
+        let text = match value {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            Value::Bool(flag) => flag.to_string(),
+            _ => return Err(args.invalid("environment", expected)),
+        };
+        if text.contains('\0') {
+            return Err(args.invalid("environment", expected));
+        }
+        variables.push((name.clone(), text));
+    }
+    Ok(variables)
 }
 
 impl ToolCall {
@@ -630,13 +674,33 @@ impl ToolCall {
             }
             Tool::ListApps => Self::ListApps {
                 include_system: args.bool("include_system")?.unwrap_or(false),
+                running_only: args.bool("running_only")?.unwrap_or(false),
             },
-            Tool::LaunchApp => Self::LaunchApp {
-                bundle_id: args.required_string("bundle_id")?,
-                arguments: args.string_array("arguments")?.unwrap_or_default(),
-                terminate_running: args.bool("terminate_running")?.unwrap_or(false),
-                overrides: parse_launch_overrides(args)?,
-            },
+            Tool::LaunchApp => {
+                let bundle_id = args.non_empty("bundle_id")?;
+                let name = args
+                    .non_empty("name")?
+                    .map(|name| name.trim().to_owned())
+                    .filter(|name| !name.is_empty());
+                if bundle_id.is_none() && name.is_none() {
+                    return Err(invalid(
+                        "launch_app: give \"bundle_id\" or \"name\" of the app.".into(),
+                    ));
+                }
+                if bundle_id.is_some() && name.is_some() {
+                    return Err(invalid(
+                        "launch_app: give \"bundle_id\" or \"name\", not both.".into(),
+                    ));
+                }
+                Self::LaunchApp {
+                    bundle_id,
+                    name,
+                    environment: parse_environment(args)?,
+                    arguments: args.string_array("arguments")?.unwrap_or_default(),
+                    terminate_running: args.bool("terminate_running")?.unwrap_or(false),
+                    overrides: parse_launch_overrides(args)?,
+                }
+            }
             Tool::TerminateApp => Self::TerminateApp {
                 bundle_id: args.required_string("bundle_id")?,
             },
@@ -695,6 +759,12 @@ impl ToolCall {
             }
             Tool::AccessibilityAudit => Self::Accessibility(super::accessibility::parse(args)?),
             Tool::GetAlert | Tool::HandleAlert => Self::Alert(super::alert::parse(tool, args)?),
+            Tool::Rotate | Tool::GoBack | Tool::HideKeyboard => {
+                Self::Navigation(NavigationCall::parse(tool, args)?)
+            }
+            Tool::CreateSimulator | Tool::DeleteSimulator => {
+                Self::Simulators(SimulatorsCall::parse(tool, args)?)
+            }
             Tool::ListWebviews
             | Tool::InspectWebviewElement
             | Tool::GetWebviewHtml
@@ -778,7 +848,13 @@ impl ToolCall {
                     let Some(step_tool) = Tool::from_name(&tool_name) else {
                         return Err(step_error(format!("unknown tool \"{tool_name}\".")));
                     };
-                    if matches!(step_tool, Tool::Batch | Tool::RequestUser) {
+                    if matches!(
+                        step_tool,
+                        Tool::Batch
+                            | Tool::RequestUser
+                            | Tool::CreateSimulator
+                            | Tool::DeleteSimulator
+                    ) {
                         return Err(step_error(format!(
                             "{tool_name} cannot run inside a batch."
                         )));
@@ -881,7 +957,12 @@ impl ToolCall {
                 )
             }
             Self::ListApps { .. } => "List apps".into(),
-            Self::LaunchApp { bundle_id, .. } => format!("Launch {bundle_id}"),
+            Self::LaunchApp {
+                bundle_id, name, ..
+            } => format!(
+                "Launch {}",
+                bundle_id.as_deref().or(name.as_deref()).unwrap_or("app")
+            ),
             Self::TerminateApp { bundle_id } => format!("Terminate {bundle_id}"),
             Self::InstallApp { path } => format!("Install {}", last_component(path)),
             Self::UninstallApp { bundle_id } => format!("Uninstall {bundle_id}"),
@@ -902,6 +983,8 @@ impl ToolCall {
             Self::BuildHistory(call) => super::build_history::summary(call),
             Self::Accessibility(call) => super::accessibility::summary(call),
             Self::Alert(call) => super::alert::summary(call),
+            Self::Navigation(call) => call.summary(),
+            Self::Simulators(call) => call.summary(),
             Self::Web(call) => super::webview::summary(call),
             Self::ListSchemes { project } => format!(
                 "List schemes of {}",

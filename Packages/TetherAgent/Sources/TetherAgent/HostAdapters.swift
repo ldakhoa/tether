@@ -38,6 +38,18 @@ final class RegistryDeviceHost: FfiDeviceHost {
     func session(deviceId: String) -> (any FfiSessionHost)? {
         sessions.withLock { $0[deviceId] }
     }
+
+    func createSimulator(name: String, model: String, osVersion: String?) async throws -> FfiDevice {
+        let device = try await bridging {
+            try await registry.createSimulator(name: name, model: model, osVersion: osVersion)
+        }
+        return FfiDevice(device)
+    }
+
+    func deleteDevice(deviceId: String) async throws {
+        try await bridging { try await registry.deleteDevice(DeviceID(deviceId)) }
+        sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
+    }
 }
 
 final class ApprovalAdapter: FfiApprovalHost {

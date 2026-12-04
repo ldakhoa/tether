@@ -147,6 +147,47 @@ public enum AndroidParsing {
         return nil
     }
 
+    /// Whether the on-screen keyboard is up, from `dumpsys input_method` lines such as
+    /// "mInputShown=true" and "mImeWindowVis=0x3" (bit 1 is the keyboard being visible). `nil`
+    /// when the output says nothing about it, which is how an Android build that words it
+    /// differently shows up: the caller must not guess.
+    public static func keyboardShown(inInputMethodDump text: String) -> Bool? {
+        var seen = false
+        for line in text.split(whereSeparator: \.isNewline) {
+            for part in line.split(whereSeparator: { $0 == " " || $0 == "\t" }) {
+                if part.hasPrefix("mInputShown=") || part.hasPrefix("isInputShown=") {
+                    seen = true
+                    if part.hasSuffix("=true") { return true }
+                } else if part.hasPrefix("mImeWindowVis="), let value = part.split(separator: "=").last {
+                    let digits = value.hasPrefix("0x") ? String(value.dropFirst(2)) : String(value)
+                    if let flags = Int(digits, radix: value.hasPrefix("0x") ? 16 : 10) {
+                        seen = true
+                        if flags & 0x2 != 0 { return true }
+                    }
+                }
+            }
+        }
+        return seen ? false : nil
+    }
+
+    /// The process names in `ps -A -o NAME` that can be an app's package: "com.example.app" and
+    /// its helper "com.example.app:service" both give "com.example.app". Kernel threads and
+    /// native daemons ("init", "/system/bin/logd", "[kworker]") have no dot-separated package and
+    /// are left out. Each once, in order.
+    public static func runningPackages(fromPS output: String) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for line in output.split(whereSeparator: \.isNewline) {
+            let name = line.trimmingCharacters(in: .whitespaces)
+            let base = String(name.prefix { $0 != ":" })
+            guard base.contains("."), !base.hasPrefix("/"), !base.hasPrefix("["),
+                base.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "_" }), seen.insert(base).inserted
+            else { continue }
+            result.append(base)
+        }
+        return result
+    }
+
     /// `cmd package resolve-activity --brief <package>`: the last line is "com.example/.MainActivity".
     public static func launchableActivity(_ text: String) -> String? {
         text.split(whereSeparator: \.isNewline)

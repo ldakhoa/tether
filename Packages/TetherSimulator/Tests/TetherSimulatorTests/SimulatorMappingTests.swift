@@ -198,6 +198,19 @@ struct AppParsingTests {
         #expect(SimulatorMapping.runningApps(fromLaunchctlList: output) == [11882: "com.apple.mobilesafari", 5252: "com.apple.Preferences"])
     }
 
+    @Test func runningBundleIDsAreListedOnceInOrderWithoutSystemJobs() {
+        let output = """
+            PID\tStatus\tLabel
+            11882\t0\tUIKitApplication:com.apple.mobilesafari[5493][rb-legacy]
+            -\t0\tUIKitApplication:com.apple.Maps[1a2b][rb-legacy]
+            5252\t0\tUIKitApplication:com.apple.Preferences[ad1d][rb-legacy]
+            5300\t0\tUIKitApplication:com.apple.Preferences[ad1e][rb-legacy]
+            2718\t0\tcom.apple.SpringBoard
+            """
+        #expect(SimulatorMapping.runningBundleIDs(fromLaunchctlList: output) == ["com.apple.Preferences", "com.apple.mobilesafari"])
+        #expect(SimulatorMapping.runningBundleIDs(fromLaunchctlList: "").isEmpty)
+    }
+
     @Test func bundleIDFromJobLabel() {
         #expect(SimulatorMapping.bundleID(fromJobLabel: "UIKitApplication:com.example.app[0f3c][rb-legacy]") == "com.example.app")
         #expect(SimulatorMapping.bundleID(fromJobLabel: "UIKitApplication:com.example.app") == "com.example.app")

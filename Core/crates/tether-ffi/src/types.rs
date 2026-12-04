@@ -247,6 +247,17 @@ impl From<FfiOrientation> for DeviceOrientation {
     }
 }
 
+impl From<DeviceOrientation> for FfiOrientation {
+    fn from(o: DeviceOrientation) -> Self {
+        match o {
+            DeviceOrientation::Portrait => Self::Portrait,
+            DeviceOrientation::LandscapeLeft => Self::LandscapeLeft,
+            DeviceOrientation::PortraitUpsideDown => Self::PortraitUpsideDown,
+            DeviceOrientation::LandscapeRight => Self::LandscapeRight,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
 pub enum FfiImageFormat {
     Png,

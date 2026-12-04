@@ -190,6 +190,9 @@ public final class FakeSession: DeviceSession {
         case replaceAppData(String)
         case deleteReport(String)
         case orientation(DeviceOrientation)
+        /// The system Back (Android's Back key).
+        case systemBack
+        case hideKeyboard
         case setting(DeviceSetting)
         /// Nil clears the simulated location.
         case location(GeoLocation?)
@@ -210,6 +213,10 @@ public final class FakeSession: DeviceSession {
         var reports: [DiagnosticReport] = FakeSession.sampleReports
         var logs: [LogEntry] = FakeSession.sampleLogs
         var orientation: DeviceOrientation = .portrait
+        /// Whether the keyboard is up, for `hideKeyboard`.
+        var keyboardShown = false
+        /// Bundle ids running now, for `runningApps`; nil is a device that cannot tell.
+        var running: [String]? = []
         /// Set by `makeFoldable`: what the device reports about its posture and display.
         var fold: (state: PostureState, display: ActiveDisplay)?
         var unsupportedSettings: [DeviceSettingKey: String] = [:]
@@ -257,6 +264,9 @@ public final class FakeSession: DeviceSession {
     public var isInvalidated: Bool { state.withLock { $0.isInvalidated } }
 
     public func setUITree(_ tree: UIElement) { state.withLock { $0.uiTree = tree } }
+    public func setKeyboardShown(_ shown: Bool) { state.withLock { $0.keyboardShown = shown } }
+    /// The apps `runningApps` reports; nil makes the device unable to tell.
+    public func setRunningApps(_ ids: [String]?) { state.withLock { $0.running = ids } }
     public func setApps(_ apps: [AppInfo]) { state.withLock { $0.apps = apps } }
     public func setReports(_ reports: [DiagnosticReport]) { state.withLock { $0.reports = reports } }
     /// Adds a line to the log; open `logStream`s deliver it.
@@ -422,6 +432,23 @@ public final class FakeSession: DeviceSession {
 
     public func pressButton(_ button: HardwareButton) async throws {
         record(.button(button))
+    }
+
+    public func systemBack() async throws {
+        record(.systemBack)
+    }
+
+    public func hideKeyboard() async throws -> KeyboardDismissal {
+        state.withLock { state in
+            state.events.append(.hideKeyboard)
+            defer { state.keyboardShown = false }
+            return state.keyboardShown ? .hidden : .notShown
+        }
+    }
+
+    public func runningApps() async throws -> [String] {
+        guard let running = state.withLock({ $0.running }) else { throw DeviceError.unsupported("telling which apps run") }
+        return running
     }
 
     public func holdButton(_ button: HardwareButton, duration: Duration) async throws {

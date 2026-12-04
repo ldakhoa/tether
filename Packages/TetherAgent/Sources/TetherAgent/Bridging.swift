@@ -105,6 +105,18 @@ extension FfiOrientation {
     }
 }
 
+extension DeviceOrientation {
+    init(_ orientation: FfiOrientation) {
+        self =
+            switch orientation {
+            case .portrait: .portrait
+            case .landscapeLeft: .landscapeLeft
+            case .portraitUpsideDown: .portraitUpsideDown
+            case .landscapeRight: .landscapeRight
+            }
+    }
+}
+
 // MARK: Input
 
 extension CGPoint {

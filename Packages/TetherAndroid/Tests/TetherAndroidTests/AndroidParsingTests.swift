@@ -216,6 +216,46 @@ struct AppParsingTests {
     }
 }
 
+struct KeyboardAndProcessParsingTests {
+    @Test func theKeyboardIsShownWhenTheInputMethodSaysSo() {
+        #expect(AndroidParsing.keyboardShown(inInputMethodDump: "  mInputShown=true\n") == true)
+        #expect(AndroidParsing.keyboardShown(inInputMethodDump: "  mInputShown=false\n") == false)
+        // The window flags: bit 1 is the keyboard being visible, bit 0 the window being active.
+        #expect(AndroidParsing.keyboardShown(inInputMethodDump: "  mImeWindowVis=0x3 mInputShown=false") == true)
+        #expect(AndroidParsing.keyboardShown(inInputMethodDump: "  mImeWindowVis=0x1\n") == false)
+        #expect(AndroidParsing.keyboardShown(inInputMethodDump: "  mImeWindowVis=0\n") == false)
+        #expect(AndroidParsing.keyboardShown(inInputMethodDump: "isInputShown=true") == true)
+    }
+
+    @Test func aDumpThatSaysNothingIsNotGuessedAt() {
+        #expect(AndroidParsing.keyboardShown(inInputMethodDump: "") == nil)
+        #expect(AndroidParsing.keyboardShown(inInputMethodDump: "Input Method Manager Service state:\n") == nil)
+    }
+
+    @Test func runningPackagesComeFromProcessNames() {
+        let output = """
+            NAME
+            init
+            [kworker/0:1]
+            /system/bin/logd
+            system_server
+            com.android.settings
+            com.google.android.gms.persistent
+            com.google.android.gms:snet
+            com.android.settings:remote
+            dev.tether.testapp
+            """
+        #expect(
+            AndroidParsing.runningPackages(fromPS: output)
+                == ["com.android.settings", "com.google.android.gms.persistent", "com.google.android.gms", "dev.tether.testapp"])
+        #expect(AndroidParsing.runningPackages(fromPS: "").isEmpty)
+    }
+
+    @Test func theBackKeyIsKeyCode4() {
+        #expect(AndroidKey.back.keyCode == 4)
+    }
+}
+
 struct LogParsingTests {
     @Test func epochLines() throws {
         let lines = try Fixture.text("logcat-epoch.txt").split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("---------") }

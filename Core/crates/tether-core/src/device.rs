@@ -123,6 +123,17 @@ pub trait DeviceSession: Send + Sync {
         DeviceOrientation::Portrait
     }
 
+    /// How the device is held right now, asked of the device itself. Some backends only learn
+    /// of a turn made by someone else when asked, so `orientation` can lag behind this.
+    async fn current_orientation(&self) -> DeviceResult<DeviceOrientation> {
+        Ok(self.orientation())
+    }
+
+    /// Turns the device to `orientation` and returns once it has taken it.
+    async fn rotate_to(&self, _orientation: DeviceOrientation) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("rotation".into()))
+    }
+
     async fn screenshot(&self, _request: ScreenshotRequest) -> DeviceResult<EncodedScreenshot> {
         Err(DeviceError::Unsupported("screenshots".into()))
     }
@@ -304,6 +315,19 @@ pub trait DeviceSession: Send + Sync {
         )))
     }
 
+    /// The system Back: Android's Back key, a TV's Menu button. A device that has no such key
+    /// (an iPhone, where Back is a button in the app) does not support it.
+    async fn system_back(&self) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("a system Back key".into()))
+    }
+
+    /// Hides the on-screen keyboard when the device can do that without the app's help (Android
+    /// can). A device that cannot says so and leaves the tool to look for the keyboard's own
+    /// keys in the UI tree.
+    async fn hide_keyboard(&self) -> DeviceResult<KeyboardDismissal> {
+        Err(DeviceError::Unsupported("hiding the keyboard".into()))
+    }
+
     /// Presses `button`, holds it for `duration`, then releases it. A watch's side button held
     /// for about 2 s shows the power-off sheet.
     async fn hold_button(&self, button: HardwareButton, _duration: Duration) -> DeviceResult<()> {
@@ -361,6 +385,11 @@ pub trait DeviceSession: Send + Sync {
 
     async fn installed_apps(&self) -> DeviceResult<Vec<AppInfo>> {
         Err(DeviceError::Unsupported("listing apps".into()))
+    }
+
+    /// Bundle identifiers (package names on Android) of the apps running now.
+    async fn running_apps(&self) -> DeviceResult<Vec<String>> {
+        Err(DeviceError::Unsupported("telling which apps run".into()))
     }
 
     async fn foreground_app(&self) -> DeviceResult<Option<AppInfo>> {
@@ -696,6 +725,23 @@ pub trait DeviceBackend: Send + Sync {
     /// same device (the app's mirror window and the agent drive one connection), so a backend
     /// caches what it opens.
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>>;
+
+    /// Creates a simulator called `name` of the device type `model` (a name such as
+    /// "iPhone 17 Pro" or an identifier) on the runtime `os_version` names ("26.3"), or the
+    /// newest runtime that fits when `None`. The new device is shut down.
+    async fn create_simulator(
+        &self,
+        _name: &str,
+        _model: &str,
+        _os_version: Option<&str>,
+    ) -> DeviceResult<DeviceDescriptor> {
+        Err(DeviceError::Unsupported("creating simulators".into()))
+    }
+
+    /// Deletes the device and everything on it. The caller shuts it down first.
+    async fn delete_device(&self, _id: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("deleting devices".into()))
+    }
 }
 
 /// Merges every backend's devices and resolves what an agent typed to one of them.
@@ -750,6 +796,28 @@ impl DeviceRegistry {
 
     pub async fn session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
         self.backend_owning(id).await?.open_session(id).await
+    }
+
+    /// Creates a simulator with the first backend that makes them.
+    pub async fn create_simulator(
+        &self,
+        name: &str,
+        model: &str,
+        os_version: Option<&str>,
+    ) -> DeviceResult<DeviceDescriptor> {
+        for backend in &self.backends {
+            match backend.create_simulator(name, model, os_version).await {
+                Err(DeviceError::Unsupported(_)) => continue,
+                other => return other,
+            }
+        }
+        Err(DeviceError::BackendUnavailable(
+            "This Mac has no simulators to create devices in.".into(),
+        ))
+    }
+
+    pub async fn delete_device(&self, id: &str) -> DeviceResult<()> {
+        self.backend_owning(id).await?.delete_device(id).await
     }
 
     async fn backend_owning(&self, id: &str) -> DeviceResult<Arc<dyn DeviceBackend>> {

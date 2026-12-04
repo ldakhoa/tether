@@ -276,6 +276,16 @@ impl ToolSession {
                     what,
                 }
             }
+            ToolCall::Simulators(call) => {
+                let Some((title, detail, what)) = call.approval(&client, device_descriptor)? else {
+                    return Ok(None);
+                };
+                Approval {
+                    title,
+                    detail,
+                    what,
+                }
+            }
             ToolCall::AppActions(call) => {
                 let Some((title, detail, what)) = call.approval(&client, device) else {
                     return Ok(None);
@@ -327,7 +337,10 @@ impl ToolSession {
         let Some(approval) = self.approval(call, device)? else {
             return Ok(());
         };
-        if locked(&self.approved).contains(&tool) {
+        // An answer for the session covers every tool but this one: allowing one deletion must not
+        // allow the next, which may name another simulator.
+        let remembered = tool != Tool::DeleteSimulator;
+        if remembered && locked(&self.approved).contains(&tool) {
             return Ok(());
         }
         let request = ApprovalRequest {
@@ -356,7 +369,9 @@ impl ToolSession {
                 approval.what
             ))),
             Ok(ApprovalDecision::AllowForSession | ApprovalDecision::AllowAlways) => {
-                locked(&self.approved).insert(tool);
+                if remembered {
+                    locked(&self.approved).insert(tool);
+                }
                 Ok(())
             }
             Ok(ApprovalDecision::AllowOnce) => Ok(()),

@@ -79,6 +79,15 @@ The opt-in build test generates a tiny iOS app with `/usr/local/bin/tuist` (over
   four `FfiSessionHost` methods (enum-like values cross as the raw values both sides share). A
   device that cannot do an action (everything but a simulator) fails with one sentence naming it.
   The model, `tether_core::app_actions`, mirrors Swift's `AppActions.swift`; keep them in step.
+- **Small tools.** `rotate`, `go_back`, `hide_keyboard`, `create_simulator` and `delete_simulator`
+  (`tools/navigation.rs`, `tools/simulators.rs`), plus `launch_app`'s `name` and `environment` and
+  `list_apps`' `running_only`. Backends opt in through `DeviceSession` methods that default to
+  `Unsupported` (`rotate_to`, `current_orientation`, `system_back`, `hide_keyboard`,
+  `running_apps`) and `DeviceBackend`'s `create_simulator` and `delete_device`; the tools fall back
+  on the UI tree where a device has no such method (iOS back button and keyboard keys). `rotate`
+  runs on the device's own session, not the upright wrapper. Only `delete_simulator` asks the user
+  first, never remembers the answer for the session, and refuses anything that is not a simulator
+  before asking.
 - **Simulator camera.** `set_camera_feed` makes the camera of an iPhone or iPad simulator show an
   image, a video played in a loop, or one of this Mac's cameras, and with `bundle_id` launches the
   app with the camera; only apps launched that way see it. Only a Mac camera asks the user first.
