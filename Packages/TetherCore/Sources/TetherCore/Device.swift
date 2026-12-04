@@ -62,6 +62,9 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     public var connection: DeviceConnection?
     /// True while the device runs without its optional background services (`BootOptions.slim`).
     public var isSlim: Bool
+    /// True for a simulator an agent made for its own session (`create_simulator` with
+    /// `temporary`), which Tether deletes when that agent disconnects or Tether quits.
+    public var isTemporary: Bool
 
     public init(
         id: DeviceID,
@@ -75,7 +78,8 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         backendID: String,
         unavailabilityReason: String? = nil,
         connection: DeviceConnection? = nil,
-        isSlim: Bool = false
+        isSlim: Bool = false,
+        isTemporary: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -89,6 +93,7 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         self.unavailabilityReason = unavailabilityReason
         self.connection = connection
         self.isSlim = isSlim
+        self.isTemporary = isTemporary
     }
 
     public var isBooted: Bool { state == .booted }

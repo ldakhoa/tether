@@ -185,6 +185,8 @@ pub struct ToolHost {
     pub build_history: Option<Arc<crate::build_history::BuildHistory>>,
     pub observer: Arc<dyn ServerObserver>,
     pub locks: locks::DeviceLocks,
+    /// The temporary simulators agents made, and which connection made each.
+    pub temporary: crate::temporary::TemporarySimulators,
     /// How long an approval question waits for an answer before the call gives up.
     pub approval_timeout: Duration,
     pub paths: HostPaths,
@@ -230,6 +232,7 @@ impl ToolHost {
             build_history: None,
             observer,
             locks: locks::DeviceLocks::default(),
+            temporary: crate::temporary::TemporarySimulators::default(),
             approval_timeout: Self::DEFAULT_APPROVAL_TIMEOUT,
             paths,
             headless: false,

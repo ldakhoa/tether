@@ -147,6 +147,59 @@ struct SmallToolTests {
         #expect(await fixture.registry.devices().contains { $0.name == "Made By Tool" } == false)
     }
 
+    @Test func aTemporarySimulatorIsRecordedAndItsMakerDeletesItWithoutAsking() async throws {
+        let record = TemporarySimulatorRecord(
+            fileURL: FileManager.default.temporaryDirectory
+                .appending(path: "TemporaryAgent-\(UUID().uuidString)/TemporarySimulators.json"))
+        defer { try? FileManager.default.removeItem(at: record.fileURL.deletingLastPathComponent()) }
+        let fixture = Fixture(approvals: [.decide(.deny)], options: { $0.temporarySimulators = record })
+        let client = try await fixture.started()
+        defer { client.close() }
+
+        let created = try await client.call(
+            "create_simulator", ["name": "Throwaway", "model": "iPhone 17", "temporary": true])
+        #expect(!created.isError, "\(created.text)")
+        #expect(created.text.contains("temporary") && created.text.contains("without asking"), "\(created.text)")
+        #expect(record.ids == ["FAKE-NEW-1"])
+        #expect(await fixture.registry.devices().contains { $0.name == "Throwaway" })
+
+        // The connection that made it deletes it early without asking anyone, even with approvals denied.
+        let deleted = try await client.call("delete_simulator", ["device": "FAKE-NEW-1"])
+        #expect(!deleted.isError, "\(deleted.text)")
+        #expect(fixture.approvals.requests.isEmpty)
+        #expect(await fixture.registry.devices().contains { $0.name == "Throwaway" } == false)
+        #expect(record.ids.isEmpty)
+    }
+
+    @Test func closingTheConnectionDeletesItsTemporarySimulatorsAndNoOthers() async throws {
+        let record = TemporarySimulatorRecord(
+            fileURL: FileManager.default.temporaryDirectory
+                .appending(path: "TemporaryAgent-\(UUID().uuidString)/TemporarySimulators.json"))
+        defer { try? FileManager.default.removeItem(at: record.fileURL.deletingLastPathComponent()) }
+        let fixture = Fixture(approvals: [.decide(.deny)], options: { $0.temporarySimulators = record })
+        let first = try await fixture.started()
+        let second = try await fixture.connect(name: "second")
+        defer { second.close() }
+
+        let kept = try await second.call("create_simulator", ["name": "Kept", "model": "iPhone 17"])
+        #expect(!kept.isError, "\(kept.text)")
+        let throwaway = try await first.call(
+            "create_simulator", ["name": "Throwaway", "model": "iPhone 17", "temporary": true])
+        #expect(!throwaway.isError, "\(throwaway.text)")
+        #expect(await fixture.registry.devices().contains { $0.name == "Throwaway" })
+
+        first.close()
+        let gone = await eventually { await fixture.registry.devices().contains { $0.name == "Throwaway" } == false }
+        #expect(gone, "closing the connection deletes its temporary simulator")
+        #expect(await fixture.registry.devices().contains { $0.name == "Kept" })
+        #expect(await fixture.registry.devices().contains { $0.id == "FAKE-IPAD" })
+
+        // Another connection still asks before deleting a simulator it did not make as temporary.
+        let ask = try await second.call("delete_simulator", ["device": "FAKE-IPAD"])
+        #expect(ask.isError)
+        #expect(fixture.approvals.requests.count == 1)
+    }
+
     @Test func aDeclinedDeletionDeletesNothing() async throws {
         let fixture = Fixture(approvals: [.decide(.deny)])
         let client = try await fixture.started()

@@ -29,6 +29,8 @@ pub const LOG_LINE_LIMIT: usize = 1000;
 
 pub struct Executor<'a> {
     pub host: &'a ToolHost,
+    /// The connection making the call (see [`crate::temporary`]).
+    pub owner: crate::temporary::Owner,
 }
 
 impl Executor<'_> {
@@ -76,7 +78,7 @@ impl Executor<'_> {
                 return Err(ToolFailure::Failed("This tool runs in the session.".into()));
             }
             ToolCall::Simulators(call) => {
-                return super::simulators::run(self.host, device, call).await;
+                return super::simulators::run(self.host, self.owner, device, call).await;
             }
             ToolCall::Navigation(NavigationCall::Rotate(target)) => {
                 // The device's own session: the upright one would hide how it is held.

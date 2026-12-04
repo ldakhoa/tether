@@ -10,10 +10,14 @@ final class RegistryDeviceHost: FfiDeviceHost {
     private let gate: (any ScreenGate)?
     /// The adapter of each device's current session, so the core and the app drive one session.
     private let sessions = Mutex<[String: SessionAdapter]>([:])
+    /// The simulators agents made as temporary, so a Tether that crashed deletes them at its next
+    /// launch.
+    private let temporary: TemporarySimulatorRecord
 
-    init(registry: DeviceRegistry, gate: (any ScreenGate)? = nil) {
+    init(registry: DeviceRegistry, gate: (any ScreenGate)? = nil, temporary: TemporarySimulatorRecord = .standard) {
         self.registry = registry
         self.gate = gate
+        self.temporary = temporary
     }
 
     func devices(refresh: Bool) async throws -> [FfiDevice] {
@@ -42,15 +46,23 @@ final class RegistryDeviceHost: FfiDeviceHost {
         sessions.withLock { $0[deviceId] }
     }
 
-    func createSimulator(name: String, model: String, osVersion: String?) async throws -> FfiDevice {
-        let device = try await bridging {
+    func createSimulator(name: String, model: String, osVersion: String?, temporary isTemporary: Bool) async throws -> FfiDevice {
+        var device = try await bridging {
             try await registry.createSimulator(name: name, model: model, osVersion: osVersion)
+        }
+        if isTemporary {
+            // Recorded before the core is told, so a crash from here on still leaves a record.
+            temporary.add(device.id.rawValue)
+            // The sidebar learns it is temporary from the next device list.
+            device.isTemporary = true
+            await registry.refresh()
         }
         return FfiDevice(device)
     }
 
     func deleteDevice(deviceId: String) async throws {
         try await bridging { try await registry.deleteDevice(DeviceID(deviceId)) }
+        temporary.remove(deviceId)
         sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
     }
 }

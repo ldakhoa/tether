@@ -5,6 +5,8 @@
 //! - [`tools`]: the MCP tools, from argument validation to execution.
 //! - [`server`]: the MCP server on a Unix socket, one session per connection.
 //! - [`statefile`]: tells the stdio helper whether the server is off or not running.
+//! - [`temporary`]: which agent connection made which temporary simulator, to delete it with the
+//!   connection.
 //! - [`crash`], [`build`]: crash summaries and Build & Run.
 //! - [`build_history`]: every Xcode build on this Mac, for the Build tab and `build_history`.
 //! - [`lookin`]: view inspection through LookinServer, for the `lookin_*` tools.
@@ -44,6 +46,7 @@ pub mod prompts;
 pub mod server;
 pub mod settings;
 pub mod statefile;
+pub mod temporary;
 pub mod tools;
 pub mod ui;
 pub mod upright;

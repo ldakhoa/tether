@@ -64,6 +64,10 @@ public final class TetherAgentServer: AgentServer {
         /// locked device is unlocked first or the person is asked to (`DeviceAutomation`). Reading
         /// the screen passes it by. Nil: tools act on whatever the screen shows.
         public var screenGate: (any ScreenGate)?
+        /// Where the ids of the temporary simulators agents made are kept (`create_simulator` with
+        /// `temporary`), so that the next launch deletes what a crash left. Tests pass a scratch
+        /// file.
+        public var temporarySimulators: TemporarySimulatorRecord
 
         public init(
             approvalTimeout: Duration = .seconds(120),
@@ -79,7 +83,8 @@ public final class TetherAgentServer: AgentServer {
             window: (any AgentWindowControl)? = nil,
             app: (any AgentAppControl)? = nil,
             headless: Bool = false,
-            screenGate: (any ScreenGate)? = nil
+            screenGate: (any ScreenGate)? = nil,
+            temporarySimulators: TemporarySimulatorRecord = .standard
         ) {
             self.approvalTimeout = approvalTimeout
             self.screenshotsFolder = screenshotsFolder
@@ -95,6 +100,7 @@ public final class TetherAgentServer: AgentServer {
             self.app = app
             self.headless = headless
             self.screenGate = screenGate
+            self.temporarySimulators = temporarySimulators
         }
     }
 
@@ -137,7 +143,7 @@ public final class TetherAgentServer: AgentServer {
         self.observer = observer
         self.core = FfiAgentServer(
             config: config,
-            devices: RegistryDeviceHost(registry: registry, gate: options.screenGate),
+            devices: RegistryDeviceHost(registry: registry, gate: options.screenGate, temporary: options.temporarySimulators),
             approvals: ApprovalAdapter(approvals),
             handoff: handoff.map(HandoffAdapter.init),
             recording: recording.map { RecordingAdapter($0, registry: registry) },

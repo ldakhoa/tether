@@ -9,6 +9,11 @@
 //!
 //! Only simulators can be created or deleted. A real device or an emulator is refused with a
 //! sentence saying so, before anyone is asked.
+//!
+//! A simulator made with `temporary` belongs to the connection that made it: Tether deletes it
+//! when that connection closes, without asking, because it was made for that session and holds
+//! nothing of the person's. That same connection may delete it early without being asked too;
+//! any other simulator, or another connection, still asks.
 
 use serde_json::{Map, Value, json};
 
@@ -25,6 +30,8 @@ pub enum SimulatorsCall {
         model: String,
         /// A runtime version such as "26.3"; `None` is the newest that fits the model.
         os_version: Option<String>,
+        /// Made for this connection's session: deleted with the connection.
+        temporary: bool,
     },
     Delete,
 }
@@ -56,7 +63,7 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::CreateSimulator => {
-            "Create a new simulator without starting it; boot_device starts it. model is a device type name such as \"iPhone 17 Pro\" or \"iPad (A16)\", or its identifier; os_version picks the runtime, for example \"26.3\", and defaults to the newest runtime that supports the model. A name or version that matches nothing fails with the choices there are. Returns the new simulator's id and name; pass either as device to the other tools. It stays on this Mac until delete_simulator removes it."
+            "Create a new simulator without starting it; boot_device starts it. model is a device type name such as \"iPhone 17 Pro\" or \"iPad (A16)\", or its identifier; os_version picks the runtime, for example \"26.3\", and defaults to the newest runtime that supports the model. A name or version that matches nothing fails with the choices there are. Returns the new simulator's id and name; pass either as device to the other tools. It stays on this Mac until delete_simulator removes it, unless temporary is true: then Tether deletes it, without asking, when this connection closes or Tether quits, and this connection may delete it early without being asked."
         }
         Tool::DeleteSimulator => {
             "Delete a simulator and everything in it, apps and data, after the user approves; this cannot be undone. A booted simulator is shut down first, and the result says so. Only simulators can be deleted: a real device or an Android emulator is refused. device is required, so a call can never delete whichever simulator happens to be booted."
@@ -82,6 +89,10 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             properties.insert(
                 "os_version".into(),
                 json!({"type": "string", "description": "Runtime version such as \"26.3\" or \"18.6\". Default: the newest installed runtime that supports the model."}),
+            );
+            properties.insert(
+                "temporary".into(),
+                json!({"type": "boolean", "description": "Make the simulator for this session only: Tether deletes it, without asking, when this connection closes or Tether quits. Default: false."}),
             );
         }
         Tool::DeleteSimulator => {
@@ -125,6 +136,7 @@ impl SimulatorsCall {
                         .string("os_version")?
                         .map(|version| version.trim().to_owned())
                         .filter(|version| !version.is_empty()),
+                    temporary: args.bool("temporary")?.unwrap_or(false),
                 }
             }
             Tool::DeleteSimulator => {
@@ -191,8 +203,13 @@ fn refuse_unless_simulator(device: &DeviceDescriptor) -> Result<(), ToolFailure>
 
 // MARK: Running
 
+/// What the result of `create_simulator` says of a temporary simulator.
+pub const TEMPORARY_NOTE: &str = "It is temporary: Tether deletes it, without asking, when this connection closes or Tether quits.";
+
+/// `owner` is the connection making the call, who owns a simulator made as temporary.
 pub async fn run(
     host: &ToolHost,
+    owner: crate::temporary::Owner,
     device: Option<&DeviceDescriptor>,
     call: &SimulatorsCall,
 ) -> Result<ToolOutput, ToolFailure> {
@@ -201,10 +218,11 @@ pub async fn run(
             name,
             model,
             os_version,
+            temporary,
         } => {
             let created = host
                 .registry
-                .create_simulator(name, model, os_version.as_deref())
+                .create_simulator(name, model, os_version.as_deref(), *temporary)
                 .await
                 .map_err(|error| match error {
                     DeviceError::Unsupported(_) => ToolFailure::Failed(
@@ -212,8 +230,14 @@ pub async fn run(
                     ),
                     other => ToolFailure::from(other),
                 })?;
+            let temporary_note = if *temporary {
+                host.temporary.track(owner, &created.id);
+                format!(" {TEMPORARY_NOTE}")
+            } else {
+                String::new()
+            };
             Ok(ToolOutput::text(format!(
-                "Created the simulator \"{}\" ({} on {} {}), id {}. It is shut down; boot_device starts it.",
+                "Created the simulator \"{}\" ({} on {} {}), id {}. It is shut down; boot_device starts it.{temporary_note}",
                 created.name,
                 created.model_name,
                 created.platform.as_str(),
@@ -233,6 +257,7 @@ pub async fn run(
                 shut_down = true;
             }
             host.registry.delete_device(&device.id).await?;
+            host.temporary.forget(&device.id);
             let note = if shut_down {
                 " It was running, so it was shut down first."
             } else {

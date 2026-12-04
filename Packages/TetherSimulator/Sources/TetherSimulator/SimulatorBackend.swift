@@ -294,10 +294,13 @@ public final class SimulatorBackend: DeviceBackend {
     }
 
     private static func snapshot(of deviceSet: TSBDeviceSet) -> [DeviceDescriptor] {
-        SimulatorMapping.descriptors(for: deviceSet.deviceInfos().map(record(from:)))
+        // One read of the record for the whole list.
+        let temporary = TemporarySimulatorRecord.standard.ids
+        return SimulatorMapping.descriptors(for: deviceSet.deviceInfos().map { record(from: $0, temporary: temporary) })
     }
 
-    static func record(from info: TSBDeviceInfo) -> SimulatorRecord {
+    /// `temporary` is the ids an agent made as temporary; left out, it is read from the record.
+    static func record(from info: TSBDeviceInfo, temporary: Set<String>? = nil) -> SimulatorRecord {
         SimulatorRecord(
             udid: info.udid,
             name: info.name,
@@ -311,7 +314,8 @@ public final class SimulatorBackend: DeviceBackend {
             productFamily: info.productFamily,
             modelIdentifier: info.modelIdentifier,
             mainScreenScale: info.mainScreenScale,
-            isSlim: isSlim(info)
+            isSlim: isSlim(info),
+            isTemporary: (temporary ?? TemporarySimulatorRecord.standard.ids).contains(info.udid)
         )
     }
 

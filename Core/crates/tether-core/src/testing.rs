@@ -1485,6 +1485,8 @@ pub struct FakeBackend {
     sessions: Mutex<HashMap<String, Arc<FakeSession>>>,
     /// Every simulator created: name, model and runtime as asked for.
     created: Mutex<Vec<(String, String, Option<String>)>>,
+    /// The ids of the simulators created as temporary.
+    created_temporary: Mutex<Vec<String>>,
     /// The ids of every device deleted.
     deleted: Mutex<Vec<String>>,
 }
@@ -1500,6 +1502,7 @@ impl FakeBackend {
             devices: Mutex::new(devices),
             sessions: Mutex::new(HashMap::new()),
             created: Mutex::new(Vec::new()),
+            created_temporary: Mutex::new(Vec::new()),
             deleted: Mutex::new(Vec::new()),
         }
     }
@@ -1507,6 +1510,11 @@ impl FakeBackend {
     /// The simulators created through this backend: name, model, runtime.
     pub fn created(&self) -> Vec<(String, String, Option<String>)> {
         self.created.lock().unwrap().clone()
+    }
+
+    /// The ids of the simulators created through this backend as temporary.
+    pub fn created_temporary(&self) -> Vec<String> {
+        self.created_temporary.lock().unwrap().clone()
     }
 
     /// The ids of the devices deleted through this backend.
@@ -1599,6 +1607,7 @@ impl DeviceBackend for FakeBackend {
         name: &str,
         model: &str,
         os_version: Option<&str>,
+        temporary: bool,
     ) -> DeviceResult<DeviceDescriptor> {
         if !model.starts_with("iPhone") && !model.starts_with("iPad") {
             return Err(DeviceError::OperationFailed(format!(
@@ -1623,6 +1632,12 @@ impl DeviceBackend for FakeBackend {
             backend_id: self.id.clone(),
             unavailability_reason: None,
         };
+        if temporary {
+            self.created_temporary
+                .lock()
+                .unwrap()
+                .push(device.id.clone());
+        }
         self.devices.lock().unwrap().push(device.clone());
         Ok(device)
     }

@@ -794,12 +794,15 @@ pub trait DeviceBackend: Send + Sync {
 
     /// Creates a simulator called `name` of the device type `model` (a name such as
     /// "iPhone 17 Pro" or an identifier) on the runtime `os_version` names ("26.3"), or the
-    /// newest runtime that fits when `None`. The new device is shut down.
+    /// newest runtime that fits when `None`. The new device is shut down. `temporary` marks it as
+    /// one an agent made for its own session, which the host records so it can be deleted after a
+    /// crash.
     async fn create_simulator(
         &self,
         _name: &str,
         _model: &str,
         _os_version: Option<&str>,
+        _temporary: bool,
     ) -> DeviceResult<DeviceDescriptor> {
         Err(DeviceError::Unsupported("creating simulators".into()))
     }
@@ -870,9 +873,13 @@ impl DeviceRegistry {
         name: &str,
         model: &str,
         os_version: Option<&str>,
+        temporary: bool,
     ) -> DeviceResult<DeviceDescriptor> {
         for backend in &self.backends {
-            match backend.create_simulator(name, model, os_version).await {
+            match backend
+                .create_simulator(name, model, os_version, temporary)
+                .await
+            {
                 Err(DeviceError::Unsupported(_)) => continue,
                 other => return other,
             }

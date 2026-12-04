@@ -196,7 +196,7 @@ pub async fn serve(
     let headless = host.headless;
     let session = Arc::new(ToolSession::new(host, AgentClient::new("Unknown agent")));
     let handler = Connection {
-        session,
+        session: session.clone(),
         version,
         headless,
     };
@@ -208,4 +208,10 @@ pub async fn serve(
         let _ = running.waiting().await;
     }
     token.cancel();
+    // The agent is gone: its temporary simulators go with it. Detached, so winding the server
+    // down does not cut a deletion short; what it does not finish is left in the app's record,
+    // and the next launch deletes it.
+    tokio::spawn(async move {
+        session.close().await;
+    });
 }

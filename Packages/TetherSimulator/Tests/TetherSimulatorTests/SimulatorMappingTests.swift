@@ -91,6 +91,16 @@ struct DescriptorTests {
         #expect(descriptor.backendID == "simulator")
     }
 
+    @Test func aTemporarySimulatorSaysSo() throws {
+        var record = Self.record()
+        #expect(try #require(SimulatorMapping.descriptor(for: record)).isTemporary == false)
+        record.isTemporary = true
+        #expect(try #require(SimulatorMapping.descriptor(for: record)).isTemporary)
+        // Shut down or running, it is still temporary.
+        record.state = 1
+        #expect(try #require(SimulatorMapping.descriptor(for: record)).isTemporary)
+    }
+
     @Test func unavailableSimulatorsAreDropped() {
         #expect(SimulatorMapping.descriptor(for: Self.record(available: false)) == nil)
     }

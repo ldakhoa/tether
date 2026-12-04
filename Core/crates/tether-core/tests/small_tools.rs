@@ -19,6 +19,13 @@ fn failure(result: Result<ToolOutput, ToolFailure>) -> String {
     }
 }
 
+fn denied(result: Result<ToolOutput, ToolFailure>) -> String {
+    match result {
+        Err(ToolFailure::Denied(message)) => message,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
 fn invalid(result: Result<ToolOutput, ToolFailure>) -> String {
     match result {
         Err(ToolFailure::Invalid(message)) => message,
@@ -891,6 +898,184 @@ fn the_descriptions_say_what_a_device_cannot_do() {
             );
         }
     }
+}
+
+// MARK: temporary simulators
+
+#[tokio::test]
+async fn create_simulator_temporary_says_it_will_be_deleted_without_asking() {
+    let h = Harness::new(vec![]);
+    let text = h
+        .text(
+            "create_simulator",
+            json!({"name": "TetherTest-Temp-A", "model": "iPhone 17 Pro", "temporary": true}),
+        )
+        .await;
+    assert!(
+        text.ends_with(
+            "It is temporary: Tether deletes it, without asking, when this connection closes or Tether quits."
+        ),
+        "{text}"
+    );
+    assert_eq!(h.backend.created_temporary(), ["FAKE-CREATED-1"]);
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
+async fn create_simulator_is_not_temporary_unless_asked() {
+    let h = Harness::new(vec![]);
+    let plain = h
+        .text(
+            "create_simulator",
+            json!({"name": "TetherTest-Plain", "model": "iPhone 17"}),
+        )
+        .await;
+    assert!(!plain.contains("temporary"), "{plain}");
+    let explicit = h
+        .text(
+            "create_simulator",
+            json!({"name": "TetherTest-Plain-2", "model": "iPhone 17", "temporary": false}),
+        )
+        .await;
+    assert!(!explicit.contains("temporary"), "{explicit}");
+    assert!(h.backend.created_temporary().is_empty());
+    // Closing deletes nothing that was not made as temporary.
+    assert!(h.session.close().await.is_empty());
+    assert!(h.backend.deleted().is_empty());
+}
+
+#[tokio::test]
+async fn create_simulator_temporary_must_be_a_boolean() {
+    let h = Harness::new(vec![]);
+    let message = invalid(
+        h.call(
+            "create_simulator",
+            json!({"name": "A", "model": "iPhone 17", "temporary": "yes"}),
+        )
+        .await,
+    );
+    assert!(message.contains("temporary"), "{message}");
+}
+
+#[tokio::test]
+async fn closing_the_connection_deletes_only_its_temporary_simulators_by_id() {
+    let h = Harness::new(vec![]);
+    // Another connection to the same host made a temporary simulator of its own.
+    let other = tether_core::tools::ToolSession::new(
+        h.host.clone(),
+        tether_core::host::AgentClient::new("Other Agent"),
+    );
+    let theirs: serde_json::Map<String, Value> = json!({
+        "name": "TetherTest-Theirs", "model": "iPhone 17", "temporary": true
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    other.call("create_simulator", &theirs).await.unwrap();
+    h.text(
+        "create_simulator",
+        json!({"name": "TetherTest-Kept", "model": "iPhone 17"}),
+    )
+    .await;
+    h.text(
+        "create_simulator",
+        json!({"name": "TetherTest-Mine", "model": "iPhone 17", "temporary": true}),
+    )
+    .await;
+    assert_eq!(
+        h.backend.created_temporary(),
+        ["FAKE-CREATED-1", "FAKE-CREATED-3"]
+    );
+
+    assert_eq!(h.session.close().await, ["FAKE-CREATED-3"]);
+
+    assert_eq!(h.backend.deleted(), ["FAKE-CREATED-3"]);
+    let left: Vec<String> = h
+        .host
+        .registry
+        .devices(true)
+        .await
+        .into_iter()
+        .map(|d| d.id)
+        .collect();
+    assert!(left.contains(&"FAKE-CREATED-1".to_owned()), "{left:?}");
+    assert!(left.contains(&"FAKE-CREATED-2".to_owned()), "{left:?}");
+    assert!(!left.contains(&"FAKE-CREATED-3".to_owned()), "{left:?}");
+    // The person's own simulators were never touched.
+    assert!(left.contains(&"FAKE-IPHONE".to_owned()) && left.contains(&"FAKE-IPAD".to_owned()));
+    // Closing again finds nothing more to delete.
+    assert!(h.session.close().await.is_empty());
+    assert_eq!(other.close().await, ["FAKE-CREATED-1"]);
+}
+
+#[tokio::test]
+async fn a_booted_temporary_simulator_is_shut_down_before_it_is_deleted() {
+    let h = Harness::new(vec![]);
+    h.text(
+        "create_simulator",
+        json!({"name": "TetherTest-Booted", "model": "iPhone 17", "temporary": true}),
+    )
+    .await;
+    h.text("boot_device", json!({"device": "FAKE-CREATED-1"}))
+        .await;
+    assert_eq!(h.session.close().await, ["FAKE-CREATED-1"]);
+    assert_eq!(h.backend.deleted(), ["FAKE-CREATED-1"]);
+}
+
+#[tokio::test]
+async fn the_connection_that_made_a_temporary_simulator_deletes_it_without_asking() {
+    // Nobody is ready to approve: a question would be denied.
+    let h = Harness::new(vec![Some(ApprovalDecision::Deny)]);
+    h.text(
+        "create_simulator",
+        json!({"name": "TetherTest-Early", "model": "iPhone 17", "temporary": true}),
+    )
+    .await;
+    let text = h
+        .text("delete_simulator", json!({"device": "FAKE-CREATED-1"}))
+        .await;
+    assert!(text.starts_with("Deleted the simulator"), "{text}");
+    assert!(h.approvals.asked_titles().is_empty());
+    assert_eq!(h.backend.deleted(), ["FAKE-CREATED-1"]);
+    // It is gone, so closing has nothing left to delete.
+    assert!(h.session.close().await.is_empty());
+}
+
+#[tokio::test]
+async fn another_connection_and_other_simulators_still_ask_before_deleting() {
+    let h = Harness::new(vec![
+        Some(ApprovalDecision::Deny),
+        Some(ApprovalDecision::Deny),
+    ]);
+    let other = tether_core::tools::ToolSession::new(
+        h.host.clone(),
+        tether_core::host::AgentClient::new("Other Agent"),
+    );
+    h.text(
+        "create_simulator",
+        json!({"name": "TetherTest-Mine", "model": "iPhone 17", "temporary": true}),
+    )
+    .await;
+    h.text(
+        "create_simulator",
+        json!({"name": "TetherTest-Plain", "model": "iPhone 17"}),
+    )
+    .await;
+    // A simulator this connection did not make as temporary asks, even though it made it.
+    let declined = denied(
+        h.call("delete_simulator", json!({"device": "FAKE-CREATED-2"}))
+            .await,
+    );
+    assert!(declined.starts_with("The user declined"), "{declined}");
+    // Another connection asks about this connection's temporary simulator.
+    let map: serde_json::Map<String, Value> = json!({"device": "FAKE-CREATED-1"})
+        .as_object()
+        .unwrap()
+        .clone();
+    let refused = denied(other.call("delete_simulator", &map).await);
+    assert!(refused.starts_with("The user declined"), "{refused}");
+    assert_eq!(h.approvals.asked_titles().len(), 2);
+    assert!(h.backend.deleted().is_empty());
 }
 
 #[allow(dead_code)]

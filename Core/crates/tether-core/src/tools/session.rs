@@ -26,6 +26,8 @@ pub struct ToolSession {
     client: Mutex<AgentClient>,
     /// Tools the user allowed for the rest of this connection.
     approved: Mutex<HashSet<Tool>>,
+    /// This connection, as the owner of the temporary simulators it makes.
+    owner: crate::temporary::Owner,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -91,11 +93,21 @@ impl ToolSession {
     }
 
     pub fn new(host: Arc<ToolHost>, client: AgentClient) -> Self {
+        let owner = host.temporary.new_owner();
         Self {
             host,
             client: Mutex::new(client),
             approved: Mutex::new(HashSet::new()),
+            owner,
         }
+    }
+
+    /// The connection is over: deletes the temporary simulators it made, by id. Returns their ids.
+    pub async fn close(&self) -> Vec<String> {
+        self.host
+            .temporary
+            .delete_owned_by(&self.host.registry, self.owner)
+            .await
     }
 
     pub fn client(&self) -> AgentClient {
@@ -214,7 +226,10 @@ impl ToolSession {
         if current_cancellation().is_some_and(|t| t.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
         }
-        let executor = Executor { host: &self.host };
+        let executor = Executor {
+            host: &self.host,
+            owner: self.owner,
+        };
         match device {
             Some(device) if tool.is_serialized() && !holds_turn => {
                 let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
@@ -407,6 +422,14 @@ impl ToolSession {
         note: &(dyn Fn(String) + Send + Sync),
     ) -> Result<(), ToolFailure> {
         if !tool.needs_approval() {
+            return Ok(());
+        }
+        // A temporary simulator this connection made may be deleted early without asking: it was
+        // made for this session and holds nothing of the person's.
+        if tool == Tool::DeleteSimulator
+            && device.is_some_and(|d| self.host.temporary.is_owned_by(self.owner, &d.id))
+        {
+            note("deleted without asking: this connection made it as temporary".into());
             return Ok(());
         }
         let approval = match device {

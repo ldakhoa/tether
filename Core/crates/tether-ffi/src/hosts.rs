@@ -55,12 +55,14 @@ pub trait FfiDeviceHost: Send + Sync {
     fn session(&self, device_id: String) -> Option<Arc<dyn FfiSessionHost>>;
     /// Creates a shut-down simulator. `model` is a device type name or identifier; `os_version`
     /// names the runtime (`None` is the newest that fits). An unknown model or version fails
-    /// with the choices there are.
+    /// with the choices there are. `temporary` is set when an agent made the simulator for its own
+    /// session: the host records its id, so that a Tether that crashed deletes it at the next launch.
     async fn create_simulator(
         &self,
         name: String,
         model: String,
         os_version: Option<String>,
+        temporary: bool,
     ) -> Result<FfiDevice, FfiDeviceError>;
     /// Deletes the device and everything on it, shutting it down first if it is running.
     async fn delete_device(&self, device_id: String) -> Result<(), FfiDeviceError>;
@@ -299,6 +301,7 @@ impl DeviceBackend for DeviceHostBackend {
         name: &str,
         model: &str,
         os_version: Option<&str>,
+        temporary: bool,
     ) -> DeviceResult<DeviceDescriptor> {
         Ok(self
             .0
@@ -306,6 +309,7 @@ impl DeviceBackend for DeviceHostBackend {
                 name.to_owned(),
                 model.to_owned(),
                 os_version.map(str::to_owned),
+                temporary,
             )
             .await?
             .into())
