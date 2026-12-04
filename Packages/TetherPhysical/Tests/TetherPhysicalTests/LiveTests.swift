@@ -60,7 +60,7 @@ struct LiveTests {
             print("App icon: \(icon.count) bytes")
         }
         let diagnostics = await session.diagnostics()
-        print("Diagnostics: \(diagnostics.engine) · \(diagnostics.mirror) · \(diagnostics.quality) · \(diagnostics.input)")
+        print("Diagnostics: \(diagnostics.engine ?? "-") · \(diagnostics.mirror ?? "-") · \(diagnostics.quality ?? "-") · \(diagnostics.input ?? "-")")
         await session.invalidate()
     }
 }
