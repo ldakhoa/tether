@@ -3,7 +3,13 @@ import Foundation
 /// Product-wide constants shared by the app, the MCP server and the command-line shim.
 public enum Tether {
     public static let productName = "Tether"
-    public static let bundleIdentifier = "dev.tether.Tether"
+
+    /// The build that is running: `dev.tether.Tether` for a release, `dev.tether.Tether.debug`
+    /// for a Debug build. Every name and folder below derives from it.
+    public static let identity = TetherIdentity.running
+
+    /// The running build's bundle identifier.
+    public static var bundleIdentifier: String { identity.bundleIdentifier }
 
     /// Name agents register the MCP server under (`claude mcp add tether -- …`).
     public static let mcpServerName = "tether"
@@ -17,15 +23,99 @@ public enum Tether {
     /// Environment variable that overrides `mcpSocketURL`. Tests use it to point at a private socket.
     public static let mcpSocketEnvironmentKey = "TETHER_MCP_SOCKET"
 
-    public static var applicationSupportDirectory: URL {
-        URL.applicationSupportDirectory.appending(path: productName, directoryHint: .isDirectory)
-    }
+    /// The running build's folder in `~/Library/Application Support`.
+    public static var applicationSupportDirectory: URL { identity.applicationSupportDirectory() }
 
     /// Unix domain socket the app's MCP server listens on and the stdio shim connects to.
     public static var mcpSocketURL: URL {
         if let override = ProcessInfo.processInfo.environment[mcpSocketEnvironmentKey], !override.isEmpty {
             return URL(filePath: override)
         }
-        return applicationSupportDirectory.appending(path: "mcp.sock")
+        return identity.mcpSocketURL()
     }
+}
+
+/// Which build of Tether this is, and the names and folders that follow from its bundle
+/// identifier, so a Debug build never shares anything with the release app beside it.
+///
+/// The release values (`dev.tether.Tether`, `~/Library/Application Support/Tether`, …) are fixed:
+/// tests pin them through `TetherIdentity.release`.
+public struct TetherIdentity: Sendable, Hashable {
+    /// The release app's bundle identifier.
+    public static let releaseBundleIdentifier = "dev.tether.Tether"
+
+    public static let release = TetherIdentity(bundleIdentifier: releaseBundleIdentifier)
+
+    public let bundleIdentifier: String
+
+    public init(bundleIdentifier: String) {
+        self.bundleIdentifier = bundleIdentifier
+    }
+
+    /// The identity for a bundle identifier: one of Tether's own (`dev.tether.Tether` or
+    /// `dev.tether.Tether.<variant>`), else the release's. Command-line tools and package tests
+    /// run in bundles that are not Tether's and keep the release values.
+    public static func resolving(_ bundleIdentifier: String?) -> TetherIdentity {
+        guard let bundleIdentifier,
+              bundleIdentifier == releaseBundleIdentifier
+              || (bundleIdentifier.hasPrefix(releaseBundleIdentifier + ".") && bundleIdentifier.count > releaseBundleIdentifier.count + 1)
+        else { return .release }
+        return TetherIdentity(bundleIdentifier: bundleIdentifier)
+    }
+
+    /// The running process's.
+    public static var running: TetherIdentity { resolving(Bundle.main.bundleIdentifier) }
+
+    /// What follows the release identifier (`debug`), or nil for the release.
+    public var variant: String? {
+        guard bundleIdentifier != Self.releaseBundleIdentifier else { return nil }
+        let prefix = Self.releaseBundleIdentifier + "."
+        return bundleIdentifier.hasPrefix(prefix) ? String(bundleIdentifier.dropFirst(prefix.count)) : bundleIdentifier
+    }
+
+    public var isRelease: Bool { variant == nil }
+
+    /// "Tether", or "Tether Debug": the name people see, and the name of the folders that are
+    /// named after the product rather than the bundle.
+    public var displayName: String {
+        guard let variant else { return Tether.productName }
+        return Tether.productName + " " + variant.prefix(1).uppercased() + variant.dropFirst()
+    }
+
+    /// `~/Library/Application Support/Tether` (the release) or `…/Tether Debug`: the socket and
+    /// the record of temporary simulators.
+    public func applicationSupportDirectory(base: URL = .applicationSupportDirectory) -> URL {
+        base.appending(path: displayName, directoryHint: .isDirectory)
+    }
+
+    /// `~/Library/Application Support/Tether/mcp.sock` for the release.
+    public func mcpSocketURL(base: URL = .applicationSupportDirectory) -> URL {
+        applicationSupportDirectory(base: base).appending(path: "mcp.sock")
+    }
+
+    /// `~/Library/Application Support/dev.tether.Tether` for the release: the driver project,
+    /// network captures, network routing libraries and the build history.
+    public func bundleSupportDirectory(base: URL = .applicationSupportDirectory) -> URL {
+        base.appending(path: bundleIdentifier, directoryHint: .isDirectory)
+    }
+
+    /// `~/Library/Caches/dev.tether.Tether` for the release: builds and the files kept for agents.
+    public func cachesDirectory(base: URL = .cachesDirectory) -> URL {
+        base.appending(path: bundleIdentifier, directoryHint: .isDirectory)
+    }
+
+    /// `~/Library/Logs/Tether/Headless.log` for the release, relative to the home folder.
+    public var headlessLogPath: String { "Library/Logs/\(displayName)/Headless.log" }
+
+    /// The Logger subsystem.
+    public var loggerSubsystem: String { bundleIdentifier }
+
+    /// The distributed notification `tether app quit` posts and the app quits on.
+    public var quitRequestName: String { bundleIdentifier + ".quitRequest" }
+
+    /// The Keychain service saved device passcodes are kept under.
+    public var passcodeKeychainService: String { bundleIdentifier + ".device-passcodes" }
+
+    /// The Keychain service the Mac's remote control identity and pairings are kept under.
+    public var remoteKeychainService: String { bundleIdentifier + ".remote" }
 }

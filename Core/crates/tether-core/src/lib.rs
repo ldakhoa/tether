@@ -36,6 +36,7 @@ pub mod camera;
 pub mod crash;
 pub mod device;
 pub mod host;
+pub mod identity;
 pub mod keyboard;
 pub mod locale;
 pub mod lookin;
