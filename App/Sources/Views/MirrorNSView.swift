@@ -32,6 +32,8 @@ final class MirrorNSView: NSView {
     var onInput: ((InputEvent) -> Void)?
     /// A click on a button of the drawn device: a press, or a hold as long as the click.
     var onControl: ((FrameClick) -> Void)?
+    /// The help tag for a button of the drawn device, shown while the pointer is over it.
+    var controlHelp: ((FrameControl) -> String)?
     var onPaste: ((String) -> Void)?
     var onCopy: (() -> Void)?
     var onScaleChange: ((CGFloat) -> Void)?
@@ -559,6 +561,8 @@ final class MirrorNSView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         updateRulerPointer(for: event)
+        let help = pointerTool == nil ? geometry?.control(at: location(of: event)).flatMap { controlHelp?($0) } : nil
+        if toolTip != help { toolTip = help }
         guard let tool = pointerTool, let pointer = canvasPointer(for: event), let canvas = toolContext() else { return }
         tool.pointerMoved(pointer, canvas: canvas)
         drawPointerTool()
@@ -566,6 +570,7 @@ final class MirrorNSView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         designOverlay.setPointer(nil)
+        toolTip = nil
         guard let tool = pointerTool, let canvas = toolContext() else { return }
         tool.pointerExited(canvas: canvas)
         drawPointerTool()

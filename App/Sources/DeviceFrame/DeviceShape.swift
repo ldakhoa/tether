@@ -23,6 +23,17 @@ enum FrameControl: Hashable, Sendable {
 
     /// Holding a button for at least this long holds it on the device; a shorter click presses it.
     static let holdThreshold = Duration.milliseconds(500)
+
+    /// What the button does, for its help tag. The side button of an iPhone or iPad also starts
+    /// Siri when held, which a simulator that booted slim cannot do: the services Siri needs are
+    /// among those a slim boot leaves out.
+    func help(on device: DeviceDescriptor) -> String {
+        guard case .button(.lock) = self, device.platform == .iOS || device.platform == .iPadOS else { return title }
+        if device.kind == .simulator && device.isSlim {
+            return "Side Button. Click to lock. Holding it starts Siri on a full boot; this simulator booted slim, which leaves Siri off."
+        }
+        return "Side Button. Click to lock; hold to start Siri, which listens while you hold."
+    }
 }
 
 /// What a click on the drawn device sends: a press, or a hold for as long as the mouse button
@@ -66,7 +77,8 @@ struct DeviceShape: Equatable, Sendable {
         var control: FrameControl
         /// How far the button stands out from the body; the Digital Crown stands out further.
         var depth: CGFloat = DeviceShape.buttonDepth
-        /// Holding the mouse button on it holds the device's button (a watch's buttons).
+        /// Holding the mouse button on it holds the device's button (a watch's buttons, and the side
+        /// button of an iPhone or iPad, which starts Siri while held).
         var holds = false
     }
 
@@ -302,7 +314,7 @@ extension DeviceShape {
             SideButton(edge: .left, center: body * 0.20, length: body * 0.038, control: .action(.toggleMute)),
             SideButton(edge: .left, center: body * 0.285, length: body * 0.068, control: .button(.volumeUp)),
             SideButton(edge: .left, center: body * 0.37, length: body * 0.068, control: .button(.volumeDown)),
-            SideButton(edge: .right, center: body * side.0, length: body * side.1, control: .button(.lock)),
+            SideButton(edge: .right, center: body * side.0, length: body * side.1, control: .button(.lock), holds: true),
         ]
     }
 
@@ -310,7 +322,7 @@ extension DeviceShape {
     private static func tabletButtons(screenWidth: CGFloat, insets: Insets, unit u: CGFloat) -> [SideButton] {
         let bodyWidth = screenWidth + insets.left + insets.right
         return [
-            SideButton(edge: .top, center: bodyWidth - 120 * u, length: 70 * u, control: .button(.lock)),
+            SideButton(edge: .top, center: bodyWidth - 120 * u, length: 70 * u, control: .button(.lock), holds: true),
             SideButton(edge: .right, center: 150 * u, length: 64 * u, control: .button(.volumeUp)),
             SideButton(edge: .right, center: 230 * u, length: 64 * u, control: .button(.volumeDown)),
         ]

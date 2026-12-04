@@ -157,6 +157,7 @@ struct MirrorSurface: NSViewRepresentable {
         let view = MirrorNSView()
         view.onInput = { [weak mirror] in mirror?.send($0) }
         view.onControl = { [weak mirror] in mirror?.click($0) }
+        view.controlHelp = { [weak mirror] control in mirror.map { control.help(on: $0.device) } ?? control.title }
         view.onPaste = { [weak mirror] in mirror?.pasteText($0) }
         view.onCopy = { [weak mirror] in mirror?.copyScreen() }
         view.onScaleChange = { [weak window] scale in

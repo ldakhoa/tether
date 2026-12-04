@@ -200,9 +200,77 @@ struct WatchFrameButtonTests {
         #expect(shape.click(on: .button(.side), heldFor: .milliseconds(2500)) == .hold(.side, .milliseconds(2500)))
         #expect(shape.click(on: .button(.action), heldFor: FrameControl.holdThreshold) == .hold(.action, FrameControl.holdThreshold))
         #expect(shape.click(on: .button(.home), heldFor: .seconds(1)) == .hold(.home, .seconds(1)))
-        // A phone's buttons are pressed however long the click.
+        // A phone's volume buttons are pressed however long the click.
         let phone = DeviceShape.make(.phoneWithIsland, screenSize: CGSize(width: 402, height: 874))
-        #expect(phone.click(on: .button(.lock), heldFor: .seconds(3)) == .press(.button(.lock)))
+        #expect(phone.click(on: .button(.volumeUp), heldFor: .seconds(3)) == .press(.button(.volumeUp)))
+    }
+
+    @Test func holdingTheSideButtonOfAnIPhoneOrIPadHoldsTheLockButtonForSiri() {
+        let screens: [(DeviceShape.Family, CGSize)] = [
+            (.phoneWithIsland, CGSize(width: 402, height: 874)),
+            (.phoneWithNotch, CGSize(width: 390, height: 844)),
+            (.phoneWithHomeButton, CGSize(width: 375, height: 667)),
+            (.tablet, CGSize(width: 834, height: 1210)),
+            (.tabletWithHomeButton, CGSize(width: 768, height: 1024)),
+        ]
+        for (family, size) in screens {
+            let shape = DeviceShape.make(family, screenSize: size)
+            // A short click still locks.
+            #expect(shape.click(on: .button(.lock), heldFor: .milliseconds(120)) == .press(.button(.lock)), "\(family)")
+            #expect(
+                shape.click(on: .button(.lock), heldFor: FrameControl.holdThreshold - .milliseconds(1))
+                    == .press(.button(.lock)), "\(family)")
+            // A hold of the threshold or longer holds it for as long as the mouse button was down.
+            #expect(
+                shape.click(on: .button(.lock), heldFor: FrameControl.holdThreshold)
+                    == .hold(.lock, FrameControl.holdThreshold), "\(family)")
+            #expect(shape.click(on: .button(.lock), heldFor: .seconds(2)) == .hold(.lock, .seconds(2)), "\(family)")
+            // The volume buttons and the mute switch only ever press.
+            #expect(shape.click(on: .button(.volumeDown), heldFor: .seconds(2)) == .press(.button(.volumeDown)), "\(family)")
+        }
+        // A drawn Home button, where there is one, is still pressed.
+        let homeButton = DeviceShape.make(.phoneWithHomeButton, screenSize: CGSize(width: 375, height: 667))
+        #expect(homeButton.click(on: .button(.home), heldFor: .seconds(2)) == .press(.button(.home)))
+    }
+
+    @Test func holdingTheSideButtonReachesASimulatorAsAHoldOfLockAndARealDeviceAsSiri() async throws {
+        let phone = DeviceDescriptor(
+            id: "PHONE-SIM", name: "iPhone 17", kind: .simulator, platform: .iOS, osVersion: "26.3", modelName: "iPhone 17",
+            state: .booted, backendID: "fake")
+        let (mirror, session) = try await connectedMirror(phone)
+        let shape = DeviceShape.make(.phoneWithIsland, screenSize: CGSize(width: 402, height: 874))
+        mirror.click(shape.click(on: .button(.lock), heldFor: .milliseconds(80)))
+        mirror.click(shape.click(on: .button(.lock), heldFor: .milliseconds(1400)))
+        let sent = try await events(of: session, count: 2, where: isButton)
+        #expect(sent == [.button(.lock), .heldButton(.lock, .milliseconds(1400))])
+
+        // A real device cannot hold a button for the person; it starts Siri instead.
+        let real = DeviceDescriptor(
+            id: "PHONE-REAL", name: "Person's iPhone", kind: .physical, platform: .iOS, osVersion: "26.3", modelName: "iPhone 17",
+            state: .booted, backendID: "fake", connection: .usb)
+        let (realMirror, realSession) = try await connectedMirror(real)
+        realMirror.click(shape.click(on: .button(.lock), heldFor: .milliseconds(80)))
+        realMirror.click(shape.click(on: .button(.lock), heldFor: .milliseconds(1400)))
+        let realSent = try await events(of: realSession, count: 2, where: isButton)
+        #expect(realSent == [.button(.lock), .button(.siri)])
+    }
+
+    @Test func theSideButtonsHelpSaysWhatAHoldDoesAndWhereItCannot() {
+        func device(_ platform: DevicePlatform, kind: DeviceKind = .simulator, slim: Bool = false) -> DeviceDescriptor {
+            DeviceDescriptor(
+                id: "D", name: "D", kind: kind, platform: platform, osVersion: "26.3", modelName: "iPhone 17",
+                state: .booted, backendID: "fake", isSlim: slim)
+        }
+        let side = FrameControl.button(.lock)
+        #expect(side.help(on: device(.iOS)) == "Side Button. Click to lock; hold to start Siri, which listens while you hold.")
+        #expect(side.help(on: device(.iPadOS)).contains("hold to start Siri"))
+        #expect(side.help(on: device(.iOS, kind: .physical)).contains("hold to start Siri"))
+        // A slim boot leaves the services Siri needs off, and the tag says so.
+        let slim = side.help(on: device(.iOS, slim: true))
+        #expect(slim.contains("booted slim") && slim.contains("Siri off"), "\(slim)")
+        // Other buttons keep their names.
+        #expect(FrameControl.button(.volumeUp).help(on: device(.iOS, slim: true)) == "Volume Up")
+        #expect(FrameControl.button(.side).help(on: device(.watchOS)) == "Side Button")
     }
 
     @Test func clicksAndHoldsReachTheSessionAsTheRightButtonAndTime() async throws {

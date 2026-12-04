@@ -310,6 +310,12 @@ final class MirrorModel {
         case .press(let control): trigger(control)
         case .hold(let button, let duration):
             guard canPressButtons else { return }
+            // A real iPhone or iPad cannot hold a button for the person, but it can start Siri,
+            // which is what holding the side button does there.
+            if button == .lock && device.kind == .physical {
+                input?.send(.button(.siri))
+                return
+            }
             input?.send(.buttonHold(button, duration))
         }
     }
