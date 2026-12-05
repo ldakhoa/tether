@@ -55,12 +55,15 @@ struct PostureBarState: Equatable {
     /// name on the others, and the reason on all of them when the posture cannot change.
     func help(for preset: DevicePosture) -> String {
         guard isEnabled else { return help }
-        guard preset == posture else { return Self.title(preset) }
+        guard preset == posture else { return angleSettable ? "\(Self.title(preset)). \(Self.hingeHint)" : Self.title(preset) }
         var text = title
         if let angleText { text += ", \(angleText)" }
         text += display.map { ", showing the \($0) display." } ?? "."
-        return angleSettable ? text + " Click to set the hinge angle." : text
+        return angleSettable ? "\(text) \(Self.hingeHint)" : text
     }
+
+    /// Added to every pose's help tag where the hinge can be set to any angle.
+    static let hingeHint = "Option-click to set the hinge angle."
 
     static func angleText(_ degrees: Double) -> String {
         "\(Int(degrees.rounded()))°"
@@ -87,9 +90,9 @@ struct PostureBarState: Equatable {
 }
 
 /// The posture of a foldable in the bottom bar, as Device Hub shows it: a divider, then one
-/// button per pose with the current one filled. A click folds or unfolds; a click on the current
-/// pose opens the hinge angle. Disabled, with the reason in the help tags, where the device cannot
-/// be folded from here.
+/// button per pose with the current one filled. A click folds or unfolds; an Option-click opens
+/// the hinge angle instead. Disabled, with the reason in the help tags, where the device cannot be
+/// folded from here.
 struct PostureButtons: View {
     let mirror: MirrorModel
     let state: PostureState
@@ -104,7 +107,7 @@ struct PostureButtons: View {
             ForEach(DevicePosture.presets, id: \.self) { preset in
                 let isCurrent = bar.posture == preset
                 Button {
-                    if isCurrent && bar.angleSettable {
+                    if bar.angleSettable && NSEvent.modifierFlags.contains(.option) {
                         showsControls.toggle()
                     } else {
                         mirror.fold(.posture(preset))
@@ -126,8 +129,8 @@ struct PostureButtons: View {
     }
 }
 
-/// The popover over the current pose's button: the poses as a segmented control and the hinge
-/// angle as a slider, the way Xcode offers both.
+/// The popover an Option-click on a pose opens: the poses as a segmented control and the hinge
+/// angle as a slider.
 struct PostureControls: View {
     let mirror: MirrorModel
     let state: PostureState

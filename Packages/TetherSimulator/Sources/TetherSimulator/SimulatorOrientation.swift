@@ -50,6 +50,14 @@ enum SimulatorOrientation {
         return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
     }
 
+    /// Whether anything below the root lies outside a display of `nativeSize`, which frames in
+    /// native space never do: the sign that a tree is laid out for a turned picture.
+    static func reaches(_ root: UIElement, beyond nativeSize: CGSize) -> Bool {
+        root.children.contains { child in
+            child.frame.maxX > nativeSize.width + 1 || child.frame.maxY > nativeSize.height + 1 || reaches(child, beyond: nativeSize)
+        }
+    }
+
     /// Every frame of the tree moved from the interface's upright space to native space.
     static func nativeTree(_ element: UIElement, orientation: DeviceOrientation, nativeSize: CGSize) -> UIElement {
         guard orientation != .portrait else { return element }

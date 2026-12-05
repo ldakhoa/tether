@@ -241,24 +241,26 @@ static xpc_object_t TSBDTUHIDPoint(double x, double y) {
     return point;
 }
 
+/// `target` is the screen the contacts are on: 0 for the device's main screen, else the screen's
+/// ID. dtuhidd keeps one touchscreen per screen and drops a target it has none for.
 /// dtuhidd tracks at most two contacts: `pointOne` and, while a second finger is down, `pointTwo`.
-static xpc_object_t TSBDTUHIDTwoPointMessage(CGPoint one, CGPoint two, BOOL hasTwo, TSBDTUHIDContactEvent event) {
+static xpc_object_t TSBDTUHIDTwoPointMessage(CGPoint one, CGPoint two, BOOL hasTwo, TSBDTUHIDContactEvent event, uint64_t target) {
     xpc_object_t payload = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_value(payload, "pointOne", TSBDTUHIDPoint(one.x, one.y));
     if (hasTwo) xpc_dictionary_set_value(payload, "pointTwo", TSBDTUHIDPoint(two.x, two.y));
     xpc_dictionary_set_uint64(payload, "eventType", event);
     xpc_dictionary_set_uint64(payload, "edge", 0);
-    xpc_dictionary_set_uint64(payload, "target", 0);
+    xpc_dictionary_set_uint64(payload, "target", target);
     return TSBDTUHIDMessage("IndigoDigitizerEvent", NO, payload);
 }
 
-static xpc_object_t TSBDTUHIDTouchMessage(double x, double y, TSBDTUHIDContactEvent event) {
+static xpc_object_t TSBDTUHIDTouchMessage(double x, double y, TSBDTUHIDContactEvent event, uint64_t target) {
     xpc_object_t point = TSBDTUHIDPoint(x, y);
     xpc_object_t payload = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_value(payload, "pointOne", point);
     xpc_dictionary_set_uint64(payload, "eventType", event);
     xpc_dictionary_set_uint64(payload, "edge", 0);
-    xpc_dictionary_set_uint64(payload, "target", 0);
+    xpc_dictionary_set_uint64(payload, "target", target);
     return TSBDTUHIDMessage("IndigoDigitizerEvent", NO, payload);
 }
 
@@ -574,7 +576,7 @@ static NSError *TSBInvalidatedError(void) {
                     self->_contactDown = NO;
                     break;
             }
-            return TSBDTUHIDTouchMessage(x, y, event);
+            return TSBDTUHIDTouchMessage(x, y, event, self.touchScreenID);
         }
                  completion:completion];
         return;
@@ -602,7 +604,7 @@ static NSError *TSBInvalidatedError(void) {
                                    : event == TSBDigitizerEventEnd ? TSBDTUHIDContactEnd : TSBDTUHIDContactPosition;
         // Keep the single-touch state in step, so a later sendTouch starts a fresh contact.
         self->_contactDown = event != TSBDigitizerEventEnd;
-        return TSBDTUHIDTwoPointMessage(first, second, hasSecond, wire);
+        return TSBDTUHIDTwoPointMessage(first, second, hasSecond, wire, self.touchScreenID);
     }
              completion:completion];
 }

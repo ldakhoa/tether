@@ -47,6 +47,27 @@ public enum DeviceOrientation: String, Sendable, Codable, CaseIterable {
         }
     }
 
+    /// This orientation with `other`'s quarter turns added. A foldable's inner screen draws its
+    /// picture a quarter turn from its panel, so the picture's orientation is the device's turned
+    /// by the screen's.
+    public func turned(by other: DeviceOrientation) -> DeviceOrientation {
+        Self.withQuarterTurnsToUpright(quarterTurnsToUpright + other.quarterTurnsToUpright)
+    }
+
+    /// The orientation that `turned(by: other)` makes into this one.
+    public func turnedBack(by other: DeviceOrientation) -> DeviceOrientation {
+        Self.withQuarterTurnsToUpright(quarterTurnsToUpright - other.quarterTurnsToUpright)
+    }
+
+    private static func withQuarterTurnsToUpright(_ turns: Int) -> DeviceOrientation {
+        switch ((turns % 4) + 4) % 4 {
+        case 1: .landscapeRight
+        case 2: .portraitUpsideDown
+        case 3: .landscapeLeft
+        default: .portrait
+        }
+    }
+
     /// Size of the upright picture for a display whose native size is `nativeSize`.
     public func uprightSize(for nativeSize: CGSize) -> CGSize {
         isLandscape ? CGSize(width: nativeSize.height, height: nativeSize.width) : nativeSize

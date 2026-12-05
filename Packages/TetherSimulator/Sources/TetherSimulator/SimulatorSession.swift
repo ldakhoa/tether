@@ -66,7 +66,10 @@ public final class SimulatorSession: DeviceSession {
         }
         if isFoldable && display != nil { capabilities.insert(.foldable) }
         self.capabilities = capabilities
-        if let display { activeDisplays.send(Self.activeDisplay(display)) }
+        if let display {
+            hid?.touchScreenID = Self.touchScreenID(screenName: display.screenName, screenID: display.screenID)
+            activeDisplays.send(Self.activeDisplay(display))
+        }
         if capabilities.contains(.foldable) { startFoldWatch() }
     }
 
@@ -94,18 +97,36 @@ public final class SimulatorSession: DeviceSession {
 
     // MARK: Orientation
 
-    public var orientation: DeviceOrientation { orientationMonitor?.current ?? .portrait }
+    /// How the picture of the screen in use is turned: the way the device is held, turned by the
+    /// screen's own quarter turn (see `screenTurn`).
+    public var orientation: DeviceOrientation { (orientationMonitor?.current ?? .portrait).turned(by: screenTurn) }
+
+    /// An iPhone Duo's inner screen is a portrait panel that the guest draws on sideways: its
+    /// picture is upright after a quarter turn clockwise, with the hinge running down the middle.
+    /// The cover, and every other device's screen, draws upright.
+    static func screenTurn(screenName: String?) -> DeviceOrientation {
+        screenName == innerScreenName ? .landscapeRight : .portrait
+    }
+
+    /// Where touches are addressed for a screen: the main screen by default (0), an iPhone Duo's
+    /// inner screen by its ID. Without it every touch lands on the cover, lit or not.
+    static func touchScreenID(screenName: String?, screenID: Int) -> UInt {
+        screenName == innerScreenName ? UInt(max(screenID, 0)) : 0
+    }
+
+    private var screenTurn: DeviceOrientation { Self.screenTurn(screenName: simulatorDisplay?.screenName) }
 
     public func setOrientation(_ orientation: DeviceOrientation) async throws {
         guard let orientationMonitor, capabilities.contains(.rotation) else { throw DeviceError.unsupported("rotation") }
         try checkOpen()
+        let held = orientation.turnedBack(by: screenTurn)
         let before = orientationMonitor.current
-        let now = try await orientationMonitor.set(orientation)
-        guard now == orientation else {
-            throw DeviceError.operationFailed("The simulator stayed \(now.rawValue) instead of turning \(orientation.rawValue).")
+        let now = try await orientationMonitor.set(held)
+        guard now == held else {
+            throw DeviceError.operationFailed("The simulator stayed \(now.rawValue) instead of turning \(held.rawValue).")
         }
         // The service answers once the device turned; the interface then animates for a moment.
-        if before != orientation { await simulatorDisplay?.waitForChangeToSettle() }
+        if before != held { await simulatorDisplay?.waitForChangeToSettle() }
     }
 
     /// The orientation read from the simulator now. `orientation` only follows the device while
@@ -113,14 +134,34 @@ public final class SimulatorSession: DeviceSession {
     public func refreshOrientation() async throws -> DeviceOrientation {
         guard let orientationMonitor else { return .portrait }
         try checkOpen()
-        return try await orientationMonitor.refresh()
+        return try await orientationMonitor.refresh().turned(by: screenTurn)
     }
 
+    /// The picture's orientation now, then again whenever the device turns or a foldable changes
+    /// the screen it shows.
     public func orientationUpdates() -> AsyncStream<DeviceOrientation> {
         guard let orientationMonitor else {
             return AsyncStream { $0.yield(.portrait); $0.finish() }
         }
-        return orientationMonitor.updates()
+        let held = orientationMonitor.updates()
+        let screens = activeDisplays.stream()
+        let (stream, continuation) = AsyncStream<DeviceOrientation>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let forward = Task { [weak self] in
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { [weak self] in
+                    for await _ in held { if let self { continuation.yield(self.orientation) } }
+                }
+                group.addTask { [weak self] in
+                    for await _ in screens { if let self { continuation.yield(self.orientation) } }
+                }
+                // The device's stream ends with the session; the screens' may not.
+                await group.next()
+                group.cancelAll()
+            }
+            continuation.finish()
+        }
+        continuation.onTermination = { _ in forward.cancel() }
+        return stream
     }
 
     // MARK: Posture
@@ -258,6 +299,7 @@ public final class SimulatorSession: DeviceSession {
         // Ends the old display's frame streams; the mirror re-subscribes on the update below.
         current.stop()
         touchTracker.withLock { $0 = TouchTracker() }
+        hid?.touchScreenID = Self.touchScreenID(screenName: next.screenName, screenID: next.screenID)
         activeDisplays.send(Self.activeDisplay(next))
     }
 
@@ -457,6 +499,8 @@ public final class SimulatorSession: DeviceSession {
     /// turn with it (the iPhone Home Screen stays portrait).
     private func currentInterfaceOrientation() async -> DeviceOrientation {
         guard let orientationMonitor else { return .portrait }
+        // The inner screen's interface keeps its quarter turn however the device is held.
+        guard screenTurn == .portrait else { return screenTurn }
         let device = (try? await orientationMonitor.refresh()) ?? orientationMonitor.current
         guard device != .portrait else { return .portrait }
         let bridgeDevice = self.bridgeDevice
@@ -522,8 +566,16 @@ public final class SimulatorSession: DeviceSession {
         if let info = simulatorDisplay?.info {
             // Accessibility frames are upright for the app's interface; the contract keeps them in
             // the display's native space, like touches and the framebuffer.
-            let device = (try? await orientationMonitor?.refresh()) ?? .portrait
-            let interface = SimulatorOrientation.interfaceOrientation(device: device, applicationFrame: tree.applicationFrame, platform: self.device.platform)
+            let turn = screenTurn
+            let interface: DeviceOrientation
+            if turn == .portrait {
+                let device = (try? await orientationMonitor?.refresh()) ?? .portrait
+                interface = SimulatorOrientation.interfaceOrientation(device: device, applicationFrame: tree.applicationFrame, platform: self.device.platform)
+            } else {
+                // On the inner screen apps report frames upright for the picture, while the Home
+                // Screen reports them in the panel's own space already.
+                interface = SimulatorOrientation.reaches(snapshot.root, beyond: info.pointSize) ? turn : .portrait
+            }
             snapshot.root = SimulatorOrientation.nativeTree(snapshot.root, orientation: interface, nativeSize: info.pointSize)
             // The contract promises a root that covers the whole display.
             snapshot.root.frame = CGRect(origin: .zero, size: info.pointSize)

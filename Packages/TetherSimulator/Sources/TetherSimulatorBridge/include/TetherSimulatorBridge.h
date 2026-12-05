@@ -172,6 +172,9 @@ NS_SWIFT_SENDABLE
 /// A single-finger contact at a position given as a fraction (0…1) of the main display, from
 /// its top-left corner.
 - (void)sendTouchAtX:(double)x y:(double)y phase:(TSBTouchPhase)phase completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
+/// The screen touches land on: 0, the default, is the device's main screen; a foldable's inner
+/// screen is named by its screen ID. Only the dtuhidd transport reads it.
+@property (atomic) NSUInteger touchScreenID;
 /// YES when two-finger frames can be sent (the dtuhidd transport).
 @property (nonatomic, readonly) BOOL supportsMultiTouch;
 /// One digitizer frame with one or two contacts, positions as fractions of the main display.

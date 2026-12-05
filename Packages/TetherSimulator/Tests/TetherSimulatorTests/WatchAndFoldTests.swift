@@ -176,4 +176,25 @@ struct HingeReportTests {
         #expect(DevicePosture(hingeAngle: 90) == .halfOpen)
         #expect(DevicePosture(hingeAngle: 176) == .open)
     }
+
+    @Test func theInnerScreensPictureIsAQuarterTurnFromItsPanel() {
+        #expect(SimulatorSession.screenTurn(screenName: SimulatorSession.coverScreenName) == .portrait)
+        #expect(SimulatorSession.screenTurn(screenName: SimulatorSession.innerScreenName) == .landscapeRight)
+        #expect(SimulatorSession.screenTurn(screenName: nil) == .portrait)
+        // Touches follow the screen: the cover is the main touchscreen, the inner one goes by ID.
+        #expect(SimulatorSession.touchScreenID(screenName: SimulatorSession.coverScreenName, screenID: 1) == 0)
+        #expect(SimulatorSession.touchScreenID(screenName: SimulatorSession.innerScreenName, screenID: 3) == 3)
+    }
+
+    @Test func aTreeLaidOutForTheTurnedPictureReachesPastThePanel() {
+        let panel = CGSize(width: 669, height: 951)
+        let upright = UIElement(role: "Application", frame: CGRect(origin: .zero, size: panel), children: [
+            UIElement(role: "Group", frame: CGRect(x: 0, y: 0, width: 951, height: 669))
+        ])
+        let native = UIElement(role: "Application", frame: CGRect(origin: .zero, size: panel), children: [
+            UIElement(role: "Button", frame: CGRect(x: 52, y: 417, width: 87, height: 68))
+        ])
+        #expect(SimulatorOrientation.reaches(upright, beyond: panel))
+        #expect(!SimulatorOrientation.reaches(native, beyond: panel))
+    }
 }

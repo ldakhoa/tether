@@ -464,6 +464,13 @@ private final class OneFingerSession: DeviceSession, @unchecked Sendable {
             #expect(start.rotatedRight.quarterTurnsToUpright == (start.quarterTurnsToUpright + 1) % 4)
         }
         #expect(DeviceOrientation.portrait.rotatedLeft == .landscapeLeft)
+        for start in DeviceOrientation.allCases {
+            #expect(start.turned(by: .portrait) == start)
+            #expect(start.turned(by: .landscapeRight) == start.rotatedRight)
+            for turn in DeviceOrientation.allCases {
+                #expect(start.turned(by: turn).turnedBack(by: turn) == start)
+            }
+        }
     }
 }
 
