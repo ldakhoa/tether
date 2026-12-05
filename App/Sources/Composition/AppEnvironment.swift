@@ -5,6 +5,7 @@ import TetherInspector
 import TetherInspectorTesting
 import TetherLookin
 import TetherRemoteHost
+import TetherViewProbe
 import TetherWebInspector
 
 /// What Set Up Control… works with: who consented, which teams can sign, and the service that
@@ -94,6 +95,10 @@ final class AppEnvironment {
     /// in the demo and under tests, which never reach the simulators' inspector service; the menu
     /// item is then disabled.
     let webInspector: WebInspectorUI?
+    /// Inspect Views…: the View Inspector windows. Made from `lookin`, `viewProbe` and the devices'
+    /// sessions (for accessibility elements) unless one is passed; the demo passes one that shows a
+    /// made-up screen. Nil under tests that pass neither; the menu item is then disabled.
+    let viewInspector: ViewInspectorUI?
 
     init(
         registry: DeviceRegistry,
@@ -122,6 +127,8 @@ final class AppEnvironment {
         buildCacheFolder: URL? = nil,
         simulatorPairs: (@Sendable () async -> [SimulatorPair])? = nil,
         webInspector: (any WebInspectorService)? = nil,
+        viewInspector: ViewInspectorUI? = nil,
+        viewProbe: (any ViewProbeService)? = nil,
         windowControl: AgentWindowRelay? = nil,
         appControl: AgentAppRelay? = nil
     ) {
@@ -156,6 +163,8 @@ final class AppEnvironment {
         self.windowControl = windowControl
         self.appControl = appControl
         self.webInspector = webInspector.map { WebInspectorUI(service: $0, registry: registry) }
+        self.viewInspector = viewInspector
+            ?? lookin.map { ViewInspectorUI(source: .lookin($0), registry: registry, viewProbe: viewProbe) }
     }
 
     /// Whether saving a screenshot copies it too, from the setting and `allowsAutomaticClipboard`.
@@ -178,7 +187,9 @@ final class AppEnvironment {
             networkCapture: demoNetworkCapture(),
             remoteControl: FakeRemoteControl.demo(),
             agentConnections: FakeAgentConnectionService.demo(),
-            allowsAutomaticClipboard: false
+            allowsAutomaticClipboard: false,
+            // The unit-test host runs the demo too; its windows never show.
+            viewInspector: ViewInspectorUI(source: .demo, showsWindows: !LaunchOptions.current.isTestHost)
         )
     }
 

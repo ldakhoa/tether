@@ -10,6 +10,12 @@ import TetherCore
 ///   before it); `-DemoSelect none` selects nothing.
 /// - `-DemoOpenDeviceWindow YES` gives the selected device a window of its own.
 /// - `-DemoOpenSettings YES` opens Settings.
+/// - `-DemoOpenViewInspector YES` opens Inspect Views… for the selected device (the demo's made-up
+///   screen), in 3D, with the "Check In" button selected; `-DemoViewInspectorSelect <text>`
+///   selects the first view whose class or text is `<text>` instead (`none`: nothing), and
+///   `-DemoViewInspectorHide sidebar|inspector` starts it with that pane hidden. With
+///   `-DemoWindowSize` the window takes that size too. Photograph it with
+///   `-DemoSnapshotWindow views`.
 /// - `-DemoInspectorTab <settings|info|apps|reports|network|build|actions|accessibility|agent>` picks the inspector
 ///   tab windows start with.
 /// - `-DemoUserDefaults <bundle id>` opens that app's User Defaults sheet in the Apps tab.
@@ -27,6 +33,9 @@ enum DemoLaunchState {
     static let selectKey = "DemoSelect"
     static let openDeviceWindowKey = "DemoOpenDeviceWindow"
     static let openSettingsKey = "DemoOpenSettings"
+    static let openViewInspectorKey = "DemoOpenViewInspector"
+    static let viewInspectorSelectKey = "DemoViewInspectorSelect"
+    static let viewInspectorHideKey = "DemoViewInspectorHide"
     static let inspectorTabKey = "DemoInspectorTab"
     static let appearanceKey = "DemoAppearance"
     static let userDefaultsKey = "DemoUserDefaults"
@@ -82,7 +91,8 @@ enum DemoLaunchState {
         let defaults = UserDefaults.standard
         let opensDeviceWindow = defaults.bool(forKey: openDeviceWindowKey)
         let opensSettings = defaults.bool(forKey: openSettingsKey)
-        guard opensDeviceWindow || opensSettings else { return }
+        let opensViewInspector = defaults.bool(forKey: openViewInspectorKey)
+        guard opensDeviceWindow || opensSettings || opensViewInspector else { return }
 
         if opensDeviceWindow {
             // Backends list their devices a moment after launch.
@@ -100,6 +110,38 @@ enum DemoLaunchState {
                 try? await Task.sleep(for: .milliseconds(500))
                 model.remote.beginPairing()
             }
+        }
+        if opensViewInspector {
+            await openViewInspector(for: model, defaults: defaults)
+        }
+    }
+
+    /// `-DemoOpenViewInspector`: the selected device's View Inspector, with a view selected once
+    /// the snapshot is in.
+    private static func openViewInspector(for model: AppModel, defaults: UserDefaults) async {
+        for _ in 0..<100 where model.selectedDevice == nil {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard let device = model.selectedDevice, ViewInspectorUI.canInspect(device),
+            let inspector = model.environment.viewInspector
+        else { return }
+        let views = inspector.showViews(of: device)
+        switch defaults.string(forKey: viewInspectorHideKey)?.lowercased() {
+        case "sidebar": views.isSidebarPresented = false
+        case "inspector": views.isInspectorPresented = false
+        default: break
+        }
+        if let size = LaunchOptions.current.layout.windowSize,
+            let window = inspector.windows.openWindows.first(where: { $0.model === views })?.window
+        {
+            LayoutLaunch.resize(window, to: size)
+        }
+        for _ in 0..<100 where views.state != .loaded {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        let query = defaults.string(forKey: viewInspectorSelectKey) ?? "Check In"
+        if let snapshot = views.snapshot, let node = ViewInspectorUI.firstNode(matching: query, in: snapshot) {
+            views.select(node.id)
         }
     }
 }

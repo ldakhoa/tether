@@ -38,6 +38,11 @@ let project = Project(
         .package(path: "Packages/TetherRemote"),
         .package(path: "Packages/TetherSimulator"),
         .package(path: "Packages/TetherTheme"),
+        // Inspect Views…: an app's view hierarchy in 3D.
+        .package(path: "Packages/TetherViewInspector"),
+        // Reads the views of a simulator app Tether relaunches for the View Inspector. Its library
+        // comes from Scripts/build-view-probe.sh (the phases below).
+        .package(path: "Packages/TetherViewProbe"),
         // Lists and reads simulator web views, for the web view tools.
         .package(path: "Packages/TetherWebInspector"),
         // App updates: Check for Updates… and Settings ▸ General ▸ Updates. Pinned to one release;
@@ -198,6 +203,37 @@ let project = Project(
                     inputPaths: ["$(SRCROOT)/Packages/TetherSimulator/SimCamera/build/TetherSimCamera.dylib"],
                     outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/TetherSimCamera.dylib"]
                 ),
+                // The view probe: a library for the iOS Simulator that Tether inserts only into an
+                // app the person relaunches from the View Inspector (Packages/TetherViewProbe). The
+                // script is a no-op when its sources have not changed.
+                .pre(
+                    script: """
+                    set -euo pipefail
+                    "${SRCROOT}/Scripts/build-view-probe.sh"
+                    """,
+                    name: "Build view probe library",
+                    inputPaths: [
+                        "$(SRCROOT)/Packages/TetherViewProbe/Probe/Sources/TVPDetails.m",
+                        "$(SRCROOT)/Packages/TetherViewProbe/Probe/Sources/TVPHierarchy.m",
+                        "$(SRCROOT)/Packages/TetherViewProbe/Probe/Sources/TVPImages.m",
+                        "$(SRCROOT)/Packages/TetherViewProbe/Probe/Sources/TVPProbe.h",
+                        "$(SRCROOT)/Packages/TetherViewProbe/Probe/Sources/TVPServer.m",
+                        "$(SRCROOT)/Packages/TetherViewProbe/Probe/Sources/TVPSupport.m",
+                        "$(SRCROOT)/Scripts/build-view-probe.sh",
+                    ],
+                    outputPaths: ["$(SRCROOT)/Packages/TetherViewProbe/Probe/build/TetherViewProbe.dylib"]
+                ),
+                // `ViewProbeLibrary.locate` finds it in the app's Resources.
+                .post(
+                    script: """
+                    set -euo pipefail
+                    cp -f "${SRCROOT}/Packages/TetherViewProbe/Probe/build/TetherViewProbe.dylib" \
+                        "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/TetherViewProbe.dylib"
+                    """,
+                    name: "Embed view probe library",
+                    inputPaths: ["$(SRCROOT)/Packages/TetherViewProbe/Probe/build/TetherViewProbe.dylib"],
+                    outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/TetherViewProbe.dylib"]
+                ),
             ],
             dependencies: [
                 .package(product: "TetherCore"),
@@ -216,6 +252,10 @@ let project = Project(
                 .package(product: "TetherRemoteHost"),
                 .package(product: "TetherSimulator"),
                 .package(product: "TetherTheme"),
+                // Inspect Views… and the View Inspector window.
+                .package(product: "TetherViewInspector"),
+                // The View Inspector's Relaunch to Inspect.
+                .package(product: "TetherViewProbe"),
                 .package(product: "TetherWebInspector"),
                 // Inspect Web Views… and the Web Inspector window.
                 .package(product: "TetherWebInspectorWindows"),

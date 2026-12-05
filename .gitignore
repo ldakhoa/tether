@@ -34,3 +34,6 @@ Packages/TetherRemote/Sources/TetherRemoteFFI/TetherRemoteFFI.swift
 
 # Release builds and disk images (Scripts/release-mac.sh)
 /build/
+
+# The view probe library, built by Scripts/build-view-probe.sh.
+Packages/TetherViewProbe/Probe/build/

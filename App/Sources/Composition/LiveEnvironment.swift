@@ -10,6 +10,7 @@ import TetherPrompts
 import TetherRecording
 import TetherRemoteHost
 import TetherSimulator
+import TetherViewProbe
 import TetherWebInspector
 
 /// Builds the environment the shipping app runs against.
@@ -137,6 +138,8 @@ func makeLiveEnvironment() -> AppEnvironment {
         buildCacheFolder: builds,
         simulatorPairs: SimulatorPairs.live,
         webInspector: webInspector,
+        // The View Inspector's Relaunch to Inspect: Tether's view probe, inserted only then.
+        viewProbe: ViewProbeClient(),
         windowControl: window,
         appControl: appControl
     )

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import TetherCore
+import TetherViewInspector
 
 /// Carries out `LayoutLaunchOptions`: sizes the main window, opens the compact window, and
 /// renders a window to a PNG before quitting. Nothing here activates the app or makes a window
@@ -87,6 +88,7 @@ enum LayoutLaunch {
         case .settings: return visible.first { id($0).localizedCaseInsensitiveContains("settings") }
         case .sheet: return NSApp.windows.lazy.compactMap(\.attachedSheet).first { $0.isVisible }
         case .popover: return NSApp.windows.first { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }
+        case .views: return visible.first { $0.windowController is ViewInspectorWindowController }
         }
     }
 }

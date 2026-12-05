@@ -1,0 +1,511 @@
+import AppKit
+import QuartzCore
+
+/// The exploded stack: one Core Animation layer per node, each with the node's own image (or
+/// just its outline), placed by `CanvasProjection`'s affine transform for its level.
+///
+/// Dragging turns the stack (or moves it, when turning is off), scrolling moves it, pinching
+/// or ⌘-scrolling zooms, a click selects the front-most node under the pointer and a double
+/// click narrows the canvas to that node. Camera changes the view makes itself are reported
+/// through `onCameraChange`; changes made from outside can be animated.
+@MainActor
+final class LayerCanvasView: NSView {
+    /// What to draw.
+    struct Content: Equatable {
+        var items: [CanvasItem] = []
+        /// The device's screen, in points.
+        var contentSize = CGSize(width: 390, height: 844)
+        /// Outlines only, no images.
+        var wireframeOnly = false
+    }
+
+    var onSelect: (String?) -> Void = { _ in }
+    var onHover: (String?) -> Void = { _ in }
+    /// A double click on a node (nil on empty space).
+    var onFocus: (String?) -> Void = { _ in }
+    var onCameraChange: (CanvasCamera) -> Void = { _ in }
+    /// The canvas's size changed (fitting needs it).
+    var onResize: (CGSize) -> Void = { _ in }
+
+    /// Whether dragging turns the stack; off in 2D, where dragging moves it.
+    var allowsRotation = true
+    /// Whether camera changes from outside animate.
+    var animatesChanges = true
+
+    private(set) var content = Content()
+    private var images: [String: CGImage] = [:]
+    private var imageGeneration = -1
+    /// Where the camera is going; `shown` is where it is now (they differ while animating).
+    private(set) var camera = CanvasCamera.exploded
+    private(set) var shownCamera = CanvasCamera.exploded
+    private(set) var visibleLevels: ClosedRange<Int> = 0...0
+    private(set) var selectedID: String?
+    private(set) var hoveredID: String?
+    /// The layout constraint drawn over the stack, on the selected node's level.
+    private(set) var constraint: ViewConstraintDrawing?
+
+    private let stackLayer = CALayer()
+    /// The constraint: its line with end marks, the views it relates and its constant.
+    private let constraintLine = CAShapeLayer()
+    private let constraintOutlines = CAShapeLayer()
+    private let constraintLabel = CATextLayer()
+    private var nodeLayers: [String: NodeLayer] = [:]
+    private var orderedIDs: [String] = []
+    private var animation: (from: CanvasCamera, to: CanvasCamera, start: CFTimeInterval, duration: CFTimeInterval)?
+    private var displayLink: CADisplayLink?
+
+    private var dragStart: CGPoint?
+    private var lastDragPoint: CGPoint = .zero
+    private var didDrag = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        let root = CALayer()
+        root.isGeometryFlipped = true
+        root.masksToBounds = true
+        layer = root
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        stackLayer.anchorPoint = .zero
+        stackLayer.frame = bounds
+        root.addSublayer(stackLayer)
+        for overlay in [constraintOutlines, constraintLine] as [CAShapeLayer] {
+            overlay.fillColor = nil
+            overlay.lineCap = .round
+            overlay.lineJoin = .round
+            root.addSublayer(overlay)
+        }
+        constraintOutlines.lineWidth = 1
+        constraintOutlines.lineDashPattern = [4, 3]
+        constraintLine.lineWidth = 1.5
+        constraintLabel.fontSize = 11
+        constraintLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        constraintLabel.alignmentMode = .center
+        constraintLabel.cornerRadius = 4
+        constraintLabel.contentsScale = 2
+        root.addSublayer(constraintLabel)
+        updateColors()
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("View hierarchy canvas")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    // MARK: Updating
+
+    var projection: CanvasProjection {
+        CanvasProjection(
+            camera: shownCamera, contentSize: content.contentSize, viewSize: bounds.size, visibleLevels: visibleLevels)
+    }
+
+    func update(
+        content newContent: Content, images newImages: [String: CGImage], imageGeneration generation: Int,
+        visibleLevels levels: ClosedRange<Int>, selectedID selected: String?, hoveredID hovered: String?,
+        constraint newConstraint: ViewConstraintDrawing? = nil
+    ) {
+        let contentChanged = newContent != content
+        let imagesChanged = contentChanged || generation != imageGeneration
+        imageGeneration = generation
+        let levelsChanged = levels != visibleLevels
+        let highlightChanged = selected != selectedID || hovered != hoveredID
+        content = newContent
+        images = newImages
+        visibleLevels = levels
+        selectedID = selected
+        hoveredID = hovered
+        constraint = newConstraint
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if contentChanged { rebuildLayers() }
+        if imagesChanged { applyImages() }
+        if contentChanged || levelsChanged { applyOrder() }
+        if contentChanged || levelsChanged || highlightChanged { applyStyles() }
+        applyTransforms()
+        CATransaction.commit()
+    }
+
+    /// Moves the camera, animating when asked and allowed.
+    func setCamera(_ newCamera: CanvasCamera, animated: Bool) {
+        guard newCamera != camera else { return }
+        camera = newCamera
+        if animated, animatesChanges, window != nil {
+            animation = (shownCamera, newCamera, CACurrentMediaTime(), 0.35)
+            startDisplayLink()
+        } else {
+            animation = nil
+            shownCamera = newCamera
+            redraw()
+        }
+    }
+
+    private func redraw() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        applyOrder()
+        applyTransforms()
+        applyStyles()
+        CATransaction.commit()
+    }
+
+    private func rebuildLayers() {
+        var kept: [String: NodeLayer] = [:]
+        for item in content.items {
+            let layer = nodeLayers[item.id] ?? NodeLayer()
+            layer.bounds = CGRect(origin: .zero, size: item.frame.size)
+            // A clipped node shows only its visible part of its image.
+            layer.contentsRect = item.contentsRect
+            kept[item.id] = layer
+        }
+        for (id, layer) in nodeLayers where kept[id] == nil { layer.removeFromSuperlayer() }
+        nodeLayers = kept
+        orderedIDs = []
+    }
+
+    private func applyImages() {
+        for item in content.items {
+            guard let layer = nodeLayers[item.id] else { continue }
+            layer.contents = content.wireframeOnly ? nil : images[item.id]
+        }
+    }
+
+    private func applyOrder() {
+        let ordered = projection.paintersOrder(content.items).map(\.id)
+        guard ordered != orderedIDs else { return }
+        orderedIDs = ordered
+        stackLayer.sublayers = ordered.compactMap { nodeLayers[$0] }
+    }
+
+    private func applyTransforms() {
+        stackLayer.frame = bounds
+        let projection = projection
+        for item in content.items {
+            guard let layer = nodeLayers[item.id] else { continue }
+            layer.setAffineTransform(projection.transform(for: item))
+        }
+        applyConstraint(projection)
+    }
+
+    /// Draws the constraint on the plane of the selected node (or, with nothing selected, of
+    /// the constraint's own view), so it turns with the stack; strokes and text keep their size.
+    private func applyConstraint(_ projection: CanvasProjection) {
+        let items = Dictionary(content.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard let constraint,
+            let figure = ConstraintFigure(constraint, frames: { items[$0]?.fullFrame }),
+            let level = (selectedID.flatMap { items[$0] } ?? items[constraint.first.nodeID])?.level,
+            projection.visibleLevels.contains(level)
+        else {
+            constraintLine.path = nil
+            constraintOutlines.path = nil
+            constraintLabel.isHidden = true
+            return
+        }
+        let transform = projection.transform(forLevel: level)
+        let start = figure.start.applying(transform)
+        let end = figure.end.applying(transform)
+
+        let line = CGMutablePath()
+        line.move(to: start)
+        line.addLine(to: end)
+        // End marks across the line, 5 points each side, in the view.
+        let length = hypot(end.x - start.x, end.y - start.y)
+        if length > 0.5 {
+            let normal = CGPoint(x: -(end.y - start.y) / length * 5, y: (end.x - start.x) / length * 5)
+            for point in [start, end] {
+                line.move(to: CGPoint(x: point.x - normal.x, y: point.y - normal.y))
+                line.addLine(to: CGPoint(x: point.x + normal.x, y: point.y + normal.y))
+            }
+        }
+        constraintLine.path = line
+
+        let outlines = CGMutablePath()
+        for frame in [figure.firstFrame, figure.secondFrame].compactMap({ $0 }) {
+            outlines.addRect(frame, transform: transform)
+        }
+        constraintOutlines.path = outlines
+
+        constraintLabel.isHidden = figure.label.isEmpty
+        constraintLabel.string = figure.label
+        let size = constraintLabel.preferredFrameSize()
+        let middle = figure.labelPoint.applying(transform)
+        constraintLabel.frame = CGRect(
+            x: middle.x - size.width / 2 - 4, y: middle.y - size.height / 2 - 1,
+            width: size.width + 8, height: size.height + 2)
+        constraintLabel.contentsScale = window?.backingScaleFactor ?? 2
+    }
+
+    private func applyStyles() {
+        let zoom = max(shownCamera.zoom, 0.01)
+        let colors = palette
+        for item in content.items {
+            guard let layer = nodeLayers[item.id] else { continue }
+            let selected = item.id == selectedID
+            let hovered = item.id == hoveredID && !selected
+            layer.borderWidth = (selected ? 2 : 1) / zoom
+            let outline = content.wireframeOnly ? colors.wireframe : colors.outline
+            layer.borderColor = selected ? colors.accent : hovered ? colors.hover : outline
+            layer.highlight.backgroundColor = selected ? colors.selectionFill : nil
+            layer.opacity = item.isHidden ? 0.35 : 1
+        }
+    }
+
+    // MARK: Appearance
+
+    private struct Palette {
+        var background: CGColor
+        /// Around views drawn with their contents: light, so the contents read first.
+        var outline: CGColor
+        /// Around views drawn as wireframes, which are all there is to see.
+        var wireframe: CGColor
+        var hover: CGColor
+        var accent: CGColor
+        var selectionFill: CGColor
+    }
+
+    private var palette = Palette(
+        background: .clear, outline: .clear, wireframe: .clear, hover: .clear, accent: .clear, selectionFill: .clear)
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            palette = Palette(
+                background: NSColor.underPageBackgroundColor.cgColor,
+                outline: NSColor.labelColor.withAlphaComponent(dark ? 0.3 : 0.2).cgColor,
+                wireframe: NSColor.labelColor.withAlphaComponent(dark ? 0.55 : 0.5).cgColor,
+                hover: NSColor.controlAccentColor.withAlphaComponent(0.7).cgColor,
+                accent: NSColor.controlAccentColor.cgColor,
+                selectionFill: NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor)
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.backgroundColor = palette.background
+        constraintLine.strokeColor = palette.accent
+        constraintOutlines.strokeColor = palette.accent
+        constraintLabel.backgroundColor = palette.accent
+        constraintLabel.foregroundColor = .white
+        applyStyles()
+        CATransaction.commit()
+    }
+
+    private var reportedSize: CGSize = .zero
+
+    override func layout() {
+        super.layout()
+        if bounds.size != reportedSize {
+            reportedSize = bounds.size
+            onResize(bounds.size)
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        applyTransforms()
+        CATransaction.commit()
+    }
+
+    // MARK: Animation
+
+    private func startDisplayLink() {
+        guard displayLink == nil else { return }
+        let link = displayLink(target: self, selector: #selector(step(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        guard let animation else {
+            link.invalidate()
+            displayLink = nil
+            return
+        }
+        let t = min(max((CACurrentMediaTime() - animation.start) / animation.duration, 0), 1)
+        let eased = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
+        shownCamera = animation.from.interpolated(to: animation.to, eased)
+        if t >= 1 {
+            shownCamera = animation.to
+            self.animation = nil
+            link.invalidate()
+            displayLink = nil
+        }
+        redraw()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            displayLink?.invalidate()
+            displayLink = nil
+            if let animation { shownCamera = animation.to }
+            animation = nil
+        }
+        updateTrackingAreas()
+    }
+
+    // MARK: Pointer
+
+    private var trackingArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    private func point(of event: NSEvent) -> CGPoint {
+        convert(event.locationInWindow, from: nil)
+    }
+
+    /// The front-most node drawn at a view point.
+    func node(at point: CGPoint) -> String? {
+        projection.hitTest(point, in: content.items)?.id
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let id = node(at: point(of: event))
+        if id != hoveredID { onHover(id) }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoveredID != nil { onHover(nil) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let location = point(of: event)
+        dragStart = location
+        lastDragPoint = location
+        didDrag = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = dragStart else { return }
+        let location = point(of: event)
+        if !didDrag, hypot(location.x - start.x, location.y - start.y) < 3 { return }
+        didDrag = true
+        let dx = location.x - lastDragPoint.x
+        let dy = location.y - lastDragPoint.y
+        lastDragPoint = location
+        var changed = camera
+        if allowsRotation && !event.modifierFlags.contains(.option) {
+            changed.yaw += dx * 0.01
+            changed.pitch -= dy * 0.01
+        } else {
+            changed.pan.x += dx
+            changed.pan.y += dy
+        }
+        apply(changed.clamped())
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { dragStart = nil }
+        guard !didDrag else { return }
+        let id = node(at: point(of: event))
+        if event.clickCount >= 2 {
+            onFocus(id)
+        } else {
+            onSelect(id)
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let factor: Double = event.hasPreciseScrollingDeltas ? 1 : 10
+        if event.modifierFlags.contains(.command) {
+            let zoom = camera.zoom * exp(event.scrollingDeltaY * factor * 0.005)
+            apply(projectionForCamera.zoomed(to: zoom, keeping: point(of: event)))
+        } else {
+            var changed = camera
+            changed.pan.x += event.scrollingDeltaX * factor
+            changed.pan.y += event.scrollingDeltaY * factor
+            apply(changed)
+        }
+    }
+
+    override func magnify(with event: NSEvent) {
+        let zoom = camera.zoom * (1 + event.magnification)
+        apply(projectionForCamera.zoomed(to: zoom, keeping: point(of: event)))
+    }
+
+    override func rotate(with event: NSEvent) {
+        guard allowsRotation else { return }
+        var changed = camera
+        changed.yaw -= Double(event.rotation) * .pi / 180
+        apply(changed.clamped())
+    }
+
+    /// The projection with the target camera (gestures build on where the camera is going).
+    private var projectionForCamera: CanvasProjection {
+        CanvasProjection(camera: camera, contentSize: content.contentSize, viewSize: bounds.size, visibleLevels: visibleLevels)
+    }
+
+    /// A camera change the person made: shown at once and reported.
+    private func apply(_ changed: CanvasCamera) {
+        animation = nil
+        camera = changed
+        shownCamera = changed
+        redraw()
+        onCameraChange(changed)
+    }
+
+    // MARK: Rendering
+
+    /// The canvas as it looks now, drawn off screen (for snapshot tests).
+    func renderedImage(scale: CGFloat = 2) -> CGImage? {
+        guard let root = layer, bounds.width > 0, bounds.height > 0 else { return nil }
+        let width = Int(bounds.width * scale)
+        let height = Int(bounds.height * scale)
+        guard
+            let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        // Core Animation renders top-left first into a bottom-left context: flip.
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: scale, y: -scale)
+        root.render(in: context)
+        return context.makeImage()
+    }
+}
+
+/// A node's layer: its image and outline, with a fill over it while selected.
+private final class NodeLayer: CALayer {
+    let highlight = CALayer()
+
+    override init() {
+        super.init()
+        anchorPoint = .zero
+        position = .zero
+        contentsGravity = .resize
+        minificationFilter = .trilinear
+        allowsEdgeAntialiasing = true
+        edgeAntialiasingMask = [.layerLeftEdge, .layerRightEdge, .layerBottomEdge, .layerTopEdge]
+        highlight.anchorPoint = .zero
+        highlight.position = .zero
+        addSublayer(highlight)
+    }
+
+    override init(layer: Any) {
+        super.init(layer: layer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    override func layoutSublayers() {
+        super.layoutSublayers()
+        highlight.frame = bounds
+    }
+
+    override var bounds: CGRect {
+        didSet { highlight.frame = bounds }
+    }
+}

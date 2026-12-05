@@ -56,6 +56,10 @@ shot compact-dark -DemoAppearance dark -DemoCompact YES
 # Two themes besides System.
 shot theme-nord $size -DemoTheme nord
 shot theme-dracula $size -DemoTheme dracula
+# The View Inspector on the demo's made-up screen, in 3D with a button selected.
+views="-DemoOpenViewInspector YES -DemoSnapshotWindow views"
+shot view-inspector-dark $size -DemoAppearance dark $views
+shot view-inspector-light $size -DemoAppearance light $views
 # Three widths from the resize ladder.
 for width in 900 640 592; do
     shot "width-$width" -DemoWindowSize "${width}x760" -DemoAppearance dark

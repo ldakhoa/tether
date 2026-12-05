@@ -60,6 +60,7 @@ struct DeviceCommands: Commands {
             Divider()
             DeviceActionItems(mirror: mirror, window: mirror == nil ? nil : target?.window, platform: platform, showsShortcuts: true)
             InspectWebViewsButton(device: device, model: model)
+            InspectViewsButton(device: device, capabilities: mirror?.capabilities, model: model)
             Divider()
             Button("Rotate Left") { mirror?.rotateLeft() }
                 .menuShortcut(.rotateLeft)

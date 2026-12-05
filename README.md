@@ -102,6 +102,15 @@ declining an approval (4), so a script can stop instead of retrying.
 
 - **Web Inspector** for Safari and inspectable web views on simulators, with element picking on
   the mirror.
+- **View Inspector**: the app in front taken apart layer by layer, in 3D or flat, with an outline
+  and the selected layer's properties. On iPhone and iPad simulators it shows the real views of
+  any app Tether relaunches for inspection (Relaunch to Inspect), with no SDK in the app: UIKit
+  views with their Auto Layout constraints, which it draws on the canvas, and for SwiftUI screens
+  their hosting views and drawing layers. An app that includes
+  [LookinServer](https://github.com/QMUI/LookinServer) is read through it. For an app it hasn't
+  relaunched, the window asks first and can show its accessibility elements instead; on other
+  simulators, Android emulators and real devices Tether can control, and for system apps, it shows
+  the accessibility elements, each drawn with its part of the screen.
 - **Remote**: a companion iPhone and iPad app (in [`iOS/`](iOS)) mirrors and controls the Mac's
   devices over the network. Pair with a code, a QR code or a link.
 - **Themes**: 27 built-in colour themes and your own, imported and exported as JSON files.
@@ -139,6 +148,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | Rotate | Yes | No | Yes |
 | App actions, camera feed | Yes | No | No |
 | Web view tools and Web Inspector | Yes | No | No |
+| View Inspector | Views and constraints of apps Tether relaunches for inspection, or that include LookinServer; accessibility elements of others | Accessibility elements, after Set Up Control… | Accessibility elements |
 | An app's files | Yes | No | Debuggable apps |
 
 A real iPhone or iPad must be paired with the Mac, have Developer Mode on and be unlocked.
@@ -213,7 +223,7 @@ your team (`TETHER_DEVELOPMENT_TEAM`) and installs it on a device.
 | Folder | What is in it |
 | --- | --- |
 | [`App/`](App) | The Mac app: SwiftUI, Swift 6 with complete strict concurrency. |
-| [`Packages/`](Packages) | Swift packages, one per concern: simulators, real devices, Android, the inspector, recording, themes, the Web Inspector, remote control, diagnostics. |
+| [`Packages/`](Packages) | Swift packages, one per concern: simulators, real devices, Android, the inspector, recording, themes, the Web Inspector, the View Inspector, remote control, diagnostics. |
 | [`Core/`](Core) | The Rust workspace: the tools, approvals and MCP server (`tether-core`), the `tether` command, the capture proxy, the remote protocol, and the UniFFI bindings Swift links. See [Core/README.md](Core/README.md). |
 | [`iOS/`](iOS) | The iPhone and iPad companion app. |
 | [`Site/`](Site) | The landing page: static HTML, CSS and JavaScript with no build step. |

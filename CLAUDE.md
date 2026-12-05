@@ -18,7 +18,10 @@ the current state, open work and the rules for this machine.
   identity), `TetherSimulator`, `TetherAndroid`, `TetherPhysical` (real devices and the input
   driver), `TetherAgent` (the bridge to the Rust core), `TetherInspector` (the inspector column),
   `TetherWebInspector`, `TetherTheme`, `TetherRecording`, `TetherRemote`, `TetherDiagnostics`,
-  `TetherPrompts`, `TetherLookin`.
+  `TetherPrompts`, `TetherLookin`, `TetherViewInspector` (the View Inspector window, over
+  `TetherLookin`, `TetherViewProbe` or a device's accessibility elements), `TetherViewProbe` (the
+  library inserted into a simulator app relaunched for inspection, built by
+  `Scripts/build-view-probe.sh`, and its client).
 - `Core/`: the Rust workspace. `tether-core` (tools, approvals, MCP logic), `tether-mcp`,
   `tether-cli` (the `tether` command and its agent skill), `tether-ffi` (UniFFI bindings for
   `TetherAgent`), `tether-remote` and `tether-remote-ffi` (the protocol shared with the iOS app),
