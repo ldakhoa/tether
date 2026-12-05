@@ -132,6 +132,11 @@ struct DeviceWindowView: View {
         }
         .focusedSceneValue(\.commandTarget, CommandTarget(deviceID: deviceID, window: window))
         .tracksDevice(device, in: window)
-        .frame(minWidth: 300, minHeight: 360)
+        // Room for the canvas beside the inspector, as in the main window. Without it the window
+        // narrows until the inspector covers the canvas and the canvas's edge shows through it.
+        .frame(
+            minWidth: max(300, WindowLayout.minimumWindowWidth(showsSidebar: false, showsInspector: window.showsInspector)),
+            minHeight: 360
+        )
     }
 }
