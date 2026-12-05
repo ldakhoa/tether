@@ -1,7 +1,9 @@
 # Tether
 
-Tether is a macOS app that mirrors and controls iPhones, iPads, iOS simulators and Android emulators,
-and exposes them to AI agents through an MCP server and a `tether` command-line tool.
+Tether is a macOS app that mirrors and controls iPhones, iPads, iOS and watchOS simulators and
+Android emulators, and exposes them to AI agents through an MCP server and a `tether` command-line
+tool. The repository is public: `README.md` describes the product for people who use it, and this
+file is for whoever changes it.
 
 If `.reference/progress.md` exists (local notes, never committed), read it before starting: it holds
 the current state, open work and the rules for this machine.
@@ -10,7 +12,8 @@ the current state, open work and the rules for this machine.
 
 - `App/`: the macOS app (SwiftUI, Swift 6 with complete strict concurrency, macOS 26). `Sources/`,
   `Tests/` (the app's unit and snapshot tests), `Scripts/` (`snapshot.sh` renders one window of the
-  demo app to a PNG), `Screenshots/` (demo-mode images only).
+  demo app to a PNG, `screenshots.sh` retakes the whole set), `Screenshots/` (demo-mode images
+  only; `README.md` and the site show them).
 - `Packages/`: Swift packages the app links, one per concern: `TetherCore` (device model, sessions,
   identity), `TetherSimulator`, `TetherAndroid`, `TetherPhysical` (real devices and the input
   driver), `TetherAgent` (the bridge to the Rust core), `TetherInspector` (the inspector column),
@@ -19,15 +22,21 @@ the current state, open work and the rules for this machine.
 - `Core/`: the Rust workspace. `tether-core` (tools, approvals, MCP logic), `tether-mcp`,
   `tether-cli` (the `tether` command and its agent skill), `tether-ffi` (UniFFI bindings for
   `TetherAgent`), `tether-remote` and `tether-remote-ffi` (the protocol shared with the iOS app),
-  `tether-net`.
+  `tether-net` (the HTTP and HTTPS capture proxy), `uniffi-bindgen-swift` (writes the bindings at
+  build time). `Core/README.md` says how the pieces fit.
 - `iOS/`: the iOS companion app (`TetherMobile`), with its own Tuist project and UI tests.
+- `Site/`: the landing page. Static HTML, CSS and JavaScript with no build step and no third-party
+  requests; it must work when the folder alone is deployed.
+- `Tools/`: `make-icon.swift` draws the app icon (the iOS variant goes to `Design/AppIcon/`);
+  `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update.
 - `Project.swift`, `Tuist.swift`: the Tuist project. Generated `.xcodeproj`/`.xcworkspace` files are
   not committed.
 - `Scripts/`: build, release and resource-limiting helpers (see below).
 
 ## Building and checking
 
-Several agents and a person often share this Mac and this checkout, so heavy work is serialized:
+Several agents and a person often share one Mac and one checkout, so heavy work is serialized. On
+a Mac of your own the wrappers cost nothing.
 
 - Wrap every build and test run in `Scripts/heavy.sh` (one at a time, low priority). Cap jobs at
   8 (`-j 8`, `-jobs 8`) and never use `swift test --parallel`. Do not wrap anything long-running
@@ -80,9 +89,37 @@ means something was not rebuilt.
   Settings window (a sidebar of panes) for Settings. Use system controls, materials, text styles
   and SF Symbols; no custom chrome where the system has a component.
 - The iOS app is native Apple UI throughout.
-- No absolute paths, personal names, team IDs or device identifiers in tracked files. Code
-  adapted from elsewhere gets a `NOTICE` entry (see `Packages/TetherSimulator/NOTICE`).
 - Write comments, names and documents for an outside reader.
+- Code adapted from elsewhere gets a `NOTICE` entry (see `Packages/TetherSimulator/NOTICE`).
+
+## What must never be committed
+
+Everything tracked is published, and so is its history.
+
+- No secrets. The signing identity, the notary profile and the private half of the update key
+  stay in the Keychain; teams and bundle prefixes come from the environment
+  (`TETHER_SIGN_IDENTITY`, `TETHER_NOTARY_PROFILE`, `TETHER_DEVELOPMENT_TEAM`,
+  `TETHER_IOS_BUNDLE_PREFIX`). The only key in the repository is the public half of the update
+  key, `TETHER_UPDATE_PUBLIC_KEY` in `Project.swift`.
+- No absolute paths, personal names, email addresses, team IDs, host names or device identifiers.
+  Tests and fixtures use made-up ones: `00000000-0000-0000-0000-00000000A001`, "Test iPhone",
+  `/Users/someone`, `example.com`, `192.0.2.4`. Sanitize `devicectl` output before it becomes a
+  fixture.
+- No screenshots of real devices or real traffic: published images come from demo mode.
+- No progress notes, checklists, handover notes, results of one machine's test runs or research
+  on other products. They go in `.reference/`, which is ignored. A document in the repository
+  says how the product works, for a reader who was not there.
+- Do not name competing products in tracked files or commit messages, and do not copy their
+  names, artwork or wording. Apple's tools (Xcode, Device Hub, `devicectl`) may be named.
+
+## Documentation
+
+- `README.md` is the public description. When a feature lands or changes what a kind of device can
+  do, update its feature list and its "What works where" table in the same commit; retake the
+  screenshots it shows when the window changes (`App/Scripts/screenshots.sh`).
+- `Site/` repeats the headline features. Keep its claims no wider than the README's.
+- `Core/crates/tether-cli/skill/tether/` is what agents read: `SKILL.md` and `reference.md` change
+  with the tools.
 
 ## Commits
 
@@ -90,4 +127,5 @@ means something was not rebuilt.
   does ("Show the inspector's filters as a pop-up button when segments don't fit"), with a body in
   the same style wrapped at 100 columns.
 - Each commit must build and pass its checks on its own.
+- Stage only the paths you changed: another session may have uncommitted work in the same checkout.
 - `.reference/` holds local research material and notes. It is ignored and must never be committed.

@@ -1,0 +1,236 @@
+<p align="center">
+  <img src="App/Resources/Assets.xcassets/AppIcon.appiconset/icon_128x128@2x.png" width="128" height="128" alt="Tether's app icon: a mint phone on a coral cable">
+</p>
+
+<h1 align="center">Tether</h1>
+
+<p align="center">
+  Mirror and control iPhones, iPads, simulators and Android emulators from your Mac,<br>
+  and hand the same devices to your coding agent while you watch.
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="App/Screenshots/main-light.png">
+    <img src="App/Screenshots/main-dark.png" width="900" alt="Tether's main window: a sidebar of devices, a mirrored iPhone in the middle and the inspector on the right">
+  </picture>
+</p>
+
+Tether is a macOS app. It shows a device's screen in a Mac window, lets you touch and type on it,
+and puts the tools you reach for while building an app (logs, crashes, network traffic, Build & Run,
+accessibility checks) in an inspector beside it. The same devices are available to AI agents through
+an MCP server and to scripts through the `tether` command, with you approving anything risky.
+
+> Tether is young. Simulators are the most complete; real devices and Android emulators cover less
+> (see [What works where](#what-works-where)). There is no prebuilt download yet:
+> [build it from source](#building-from-source).
+
+## Features
+
+### Mirror and control
+
+- The device's screen in a Mac window, drawn inside its frame, live.
+- Click to tap, drag to swipe, pinch with two fingers, type with the Mac's keyboard (Capture
+  Keyboard sends every key, shortcuts included, to the device).
+- Home, lock, volume, Siri and the app switcher; the Digital Crown and side button on Apple Watch
+  simulators; rotation; folding and unfolding an iPhone Duo simulator; zoom, including the
+  device's physical size; a compact window with only the screen.
+- Screenshots and screen recordings (MPEG-4 or QuickTime), with or without the device drawn
+  around them.
+
+### One list for every device
+
+- Real iPhones and iPads, iOS, iPadOS and watchOS simulators and Android emulators in one sidebar,
+  with sorting, a filter and sections you can collapse.
+- Create, boot, shut down and delete simulators without opening Xcode.
+- A device that cannot be used says why and how to fix it (not paired, Developer Mode off, locked
+  since it restarted, out of reach).
+
+### An inspector beside the mirror
+
+| Tab | What it does |
+| --- | --- |
+| Info | Model, OS, connection, identifier, and how the mirror is running (engine, resolution, frame rate). |
+| Device Settings | Appearance, text size, accessibility options, simulated location and route playback, language and region. |
+| Apps | Installed apps; install by dropping an `.app`, `.ipa` or `.apk`; launch, terminate, uninstall; download an app's data. |
+| Reports | The system log with process and level filters, pause and follow; crash reports summarised to the exception and the crashed thread. |
+| Network | Records HTTP and HTTPS traffic through Tether's own proxy; status, timing, size, headers and bodies; HAR and cURL export; slow or fail traffic (3G, Offline, your own latency and bandwidth, for some hosts only). |
+| Build & Run | Builds an Xcode project onto the device and runs it, with a history of builds: count, median time, clean against incremental, failures. |
+| App Actions | Send a push notification, grant or revoke a permission, override the status bar, reset the keychain. |
+| Accessibility | Audits the screen for missing labels, small touch targets, low text contrast, unlabelled images and repeated labels, at the largest text size too; shows the order VoiceOver reads it in. |
+| Agent | The MCP server's switch, connected agents and what they did on this device. |
+
+### Built for coding agents
+
+- **An MCP server with more than 90 tools.** An agent reads the screen as an accessibility tree in
+  text (`describe_ui`), taps by label or identifier instead of guessing pixels, waits for elements
+  instead of sleeping (`wait_for`), fills forms, runs a batch of steps, builds and runs a project,
+  reads logs and crash reports, captures network traffic, inspects web views, reads and changes
+  live UIKit views (through [LookinServer](https://github.com/QMUI/LookinServer)), feeds an image,
+  a video or a Mac camera to a simulator's camera, and sets location, language and device
+  settings.
+- **You stay in charge.** The server is off until you turn it on, and it listens on a Unix socket
+  on your Mac, not on the network. Installing or removing an app, deleting a simulator, opening a
+  URL, running a script in a web page, writing an app's files and similar actions ask you first.
+  When something needs a person (Face ID, a passcode, a sign-in, a purchase), the agent hands the
+  device to you and waits. Two agents on one device take turns.
+- **Set up in one click** for Claude Code, Codex, Cursor, VS Code and Antigravity, with a snippet
+  to paste for any other MCP client. An agent skill teaches Claude Code and Codex how to use the
+  tools well.
+
+### The `tether` command
+
+The same tools from a shell, a script or CI:
+
+```sh
+tether devices
+tether elements                               # the screen as text
+tether tap "Sign In"
+tether wait-for "Welcome" --within 20
+tether screenshot -o shot.png
+tether logs --level error --last 60
+tether build-run MyApp.xcodeproj --scheme MyApp
+tether simulator run -- ./ui-tests.sh         # a temporary simulator for one job
+tether headless                               # no window; approvals in the terminal
+```
+
+`tether call <tool> key=value …` reaches any tool without its own command, and `tether tools`
+lists them. Exit statuses tell a failed tool (1) from Tether not running (3) and from a person
+declining an approval (4), so a script can stop instead of retrying.
+
+### And more
+
+- **Web Inspector** for Safari and inspectable web views on simulators, with element picking on
+  the mirror.
+- **Remote**: a companion iPhone and iPad app (in [`iOS/`](iOS)) mirrors and controls the Mac's
+  devices over the network. Pair with a code, a QR code or a link.
+- **Themes**: 27 built-in colour themes and your own, imported and exported as JSON files.
+- **Diagnostics export** for bug reports, with names, paths and device identifiers scrubbed.
+- No analytics and no account. The only server Tether calls on its own is GitHub, to check for
+  updates.
+
+## Screenshots
+
+| | |
+| --- | --- |
+| <img src="App/Screenshots/inspector-network-dark.png" alt="The Network tab: recorded requests with status, timing and size, and a 3G condition switched on"> | <img src="App/Screenshots/inspector-build-dark.png" alt="The Build tab: Build & Run and a history of builds with median times"> |
+| Network capture, with traffic slowed to 3G | Build & Run and build history |
+| <img src="App/Screenshots/inspector-accessibility-dark.png" alt="The Accessibility tab: the audit and VoiceOver order"> | <img src="App/Screenshots/inspector-agent-dark.png" alt="The Agent tab: the MCP server's switch and agent activity"> |
+| Accessibility audit | The MCP server and agent activity |
+| <img src="App/Screenshots/inspector-apps-dark.png" alt="The Apps tab: installed apps"> | <img src="App/Screenshots/inspector-reports-dark.png" alt="The Reports tab: logs and crash reports"> |
+| Apps | Logs and crash reports |
+| <img src="App/Screenshots/inspector-settings-dark.png" alt="The Device Settings tab: appearance, text size, accessibility options, location and sound"> | <img src="App/Screenshots/settings-agents.png" alt="Settings, Agents: the MCP server and one-click setup for agents"> |
+| Device Settings | Settings ▸ Agents |
+| <img src="App/Screenshots/theme-dracula.png" alt="The main window in the Dracula theme"> | <img src="App/Screenshots/theme-nord.png" alt="The main window in the Nord theme"> |
+| Dracula theme | Nord theme |
+
+Every image is taken in the app's demo mode, with made-up devices and traffic.
+
+## What works where
+
+| | iOS simulator | Real iPhone or iPad | Android emulator |
+| --- | --- | --- | --- |
+| Mirror, screenshots | Yes | Yes | Yes |
+| Touch, keys, buttons, the screen as text | Yes | After Set Up Control… (below) | Yes |
+| Apps and crash reports | Yes | Yes | Yes |
+| Logs | Yes | Not yet | Yes |
+| Device settings, simulated location | Yes | Yes | Yes |
+| Network capture | Routed automatically | You set the proxy and trust the certificate on the device; Tether lists the steps | Routed automatically |
+| Rotate | Yes | No | Yes |
+| App actions, camera feed | Yes | No | No |
+| Web view tools and Web Inspector | Yes | No | No |
+| An app's files | Yes | No | Debuggable apps |
+
+A real iPhone or iPad must be paired with the Mac, have Developer Mode on and be unlocked.
+Controlling one (touch, typing, reading its screen as text) uses a small UI-test runner that Tether
+builds with Xcode, signs with your own developer team and installs when you choose Set Up Control….
+Its mirror is slower than a simulator's: over Wi-Fi it is a series of screenshots. Real Android
+devices are not supported yet.
+
+## Requirements
+
+- macOS 26 or later, on Apple silicon.
+- Xcode, for simulators, Build & Run and real-device control.
+- Android Studio's emulator and at least one virtual device, only if you want Android.
+- The companion app needs iOS or iPadOS 26.
+
+## Connecting an agent
+
+1. Turn the MCP server on: the Agent tab's switch, or Settings ▸ Agents ▸ Enable MCP Server.
+2. In Settings ▸ Agents ▸ Connect an Agent, press Connect next to your agent. Or do it by hand:
+
+   ```sh
+   claude mcp add --scope user tether -- /Applications/Tether.app/Contents/MacOS/tether-mcp
+   codex mcp add tether -- /Applications/Tether.app/Contents/MacOS/tether-mcp
+   ```
+
+   For any other MCP client, add this to its configuration:
+
+   ```json
+   {
+     "mcpServers": {
+       "tether": { "command": "/Applications/Tether.app/Contents/MacOS/tether-mcp", "args": [] }
+     }
+   }
+   ```
+
+3. Optional, in the same pane: install the `tether` command in `~/.local/bin`, and the agent skill
+   for Claude Code and Codex.
+
+`tether-mcp` is a small helper inside the app that relays the agent's stdio to Tether's socket and
+starts Tether when it is not running. The skill and a reference of every tool's arguments are in
+[`Core/crates/tether-cli/skill/tether`](Core/crates/tether-cli/skill/tether).
+
+## Building from source
+
+You need Xcode, [Tuist](https://tuist.dev) and Rust from [rustup](https://rustup.rs) with the
+`aarch64-apple-darwin` target.
+
+```sh
+Scripts/build-core.sh           # the Rust core and its Swift bindings
+Scripts/build-remote-core.sh    # the remote protocol and its Swift bindings
+tuist generate --no-open
+xcodebuild -workspace Tether.xcworkspace -scheme Tether -destination platform=macOS \
+  -derivedDataPath Derived build
+```
+
+Or open `Tether.xcworkspace` after `tuist generate` and run the Tether scheme. The build is signed
+ad hoc, so it needs no developer team. A Debug build is named "Tether Debug" and keeps its own
+preferences, folders and socket, so it can run beside a release build.
+
+The tests and lints, and the rules for running them on a Mac that several people or agents share,
+are in [CLAUDE.md](CLAUDE.md#building-and-checking). `Scripts/release-mac.sh` makes a signed,
+notarized disk image; it takes the signing identity, the notary profile and the update key from
+your Keychain and environment, never from the repository.
+
+The companion app has its own Tuist project in `iOS/`. `Scripts/install-ios-app.sh` builds it for
+your team (`TETHER_DEVELOPMENT_TEAM`) and installs it on a device.
+
+## How it is put together
+
+| Folder | What is in it |
+| --- | --- |
+| [`App/`](App) | The Mac app: SwiftUI, Swift 6 with complete strict concurrency. |
+| [`Packages/`](Packages) | Swift packages, one per concern: simulators, real devices, Android, the inspector, recording, themes, the Web Inspector, remote control, diagnostics. |
+| [`Core/`](Core) | The Rust workspace: the tools, approvals and MCP server (`tether-core`), the `tether` command, the capture proxy, the remote protocol, and the UniFFI bindings Swift links. See [Core/README.md](Core/README.md). |
+| [`iOS/`](iOS) | The iPhone and iPad companion app. |
+| [`Site/`](Site) | The landing page: static HTML, CSS and JavaScript with no build step. |
+| [`Scripts/`](Scripts) | Building the Rust core, releasing, and taking turns at builds and simulators on a shared Mac. |
+
+Simulators are driven through the frameworks Xcode installs (CoreSimulator and SimulatorKit); real
+devices through `devicectl`, screen capture and XCUITest; Android emulators over adb's protocol,
+the emulator console and gRPC, with no adb or Java install needed.
+
+## Acknowledgements
+
+- Simulator input adapts the HID message layout and touch technique from
+  [idb](https://github.com/facebook/idb) (MIT); see
+  [Packages/TetherSimulator/NOTICE](Packages/TetherSimulator/NOTICE).
+- [Sparkle](https://sparkle-project.org) for updates, [UniFFI](https://github.com/mozilla/uniffi-rs)
+  for the Swift bindings, [rmcp](https://github.com/modelcontextprotocol/rust-sdk) for the MCP
+  server, and [LookinServer](https://github.com/QMUI/LookinServer) for view inspection in apps
+  that include it.
+
+## License
+
+Tether does not have a license file yet. One will be added before the first release.

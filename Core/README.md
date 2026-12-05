@@ -1,15 +1,19 @@
 # Tether core (Rust)
 
-The part of Tether that does not need Apple frameworks: the device model, gestures, the 46 MCP
-tools, approvals and handoff, the MCP server on a Unix socket, the crash summariser and Build &
-Run. Platform code (simulator and device backends, screenshots, recording, UI) stays in Swift and
-plugs in through UniFFI foreign traits.
+The part of Tether that does not need Apple frameworks: the device model, gestures, the MCP tools
+(more than 90), approvals and handoff, the MCP server on a Unix socket, the crash summariser and
+Build & Run. Platform code (simulator and device backends, screenshots, recording, UI) stays in
+Swift and plugs in through UniFFI foreign traits.
 
 ```
 Core/
   crates/tether-core            the library; no Apple or FFI code
   crates/tether-ffi             UniFFI bindings (staticlib) used by Packages/TetherAgent
   crates/tether-mcp             `tether-mcp`, the stdio helper agents launch
+  crates/tether-cli             `tether`, the command-line tool, and the agent skill it installs
+  crates/tether-remote          the protocol the iPhone and iPad app speaks to the Mac
+  crates/tether-remote-ffi      UniFFI bindings for it, used by Packages/TetherRemote
+  crates/tether-net             the HTTP and HTTPS capture proxy behind the Network tab and tools
   crates/uniffi-bindgen-swift   build-time tool that writes the Swift bindings
 ```
 
