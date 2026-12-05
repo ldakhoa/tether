@@ -21,6 +21,13 @@ Packages/TetherSimulator/SimCamera/build/
 # Local reference screenshots and docs of other products; never commit
 .reference/
 
+# Windows and panes photographed by the packages' demo tools while checking a change
+# (Packages/TetherTheme/Scripts/screenshots.sh). The published images are in App/Screenshots.
+Packages/*/Screenshots/
+
+# Icon concept sheets (swift Tools/make-icon.swift --design)
+Design/AppIcon/concepts/
+
 # Rust remote-control protocol and its generated Swift bridge (Scripts/build-remote-core.sh)
 Packages/TetherRemote/Frameworks/
 Packages/TetherRemote/Sources/TetherRemoteFFI/TetherRemoteFFI.swift

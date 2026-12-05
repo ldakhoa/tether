@@ -1,6 +1,7 @@
 import Foundation
 
-/// Reading and writing theme files. The schema is documented in `ADOPTION.md` ("Theme files").
+/// Reading and writing theme files. The schema is documented in the package's `README.md`
+/// ("Theme files").
 ///
 /// Two inputs are accepted:
 /// - Tether theme files (`"format": "tether-theme"`, `"version": 1`), which `export` writes.

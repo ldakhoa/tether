@@ -1,16 +1,14 @@
-# Adopting TetherTheme
+# TetherTheme
 
-TetherTheme adds selectable colour themes to Tether: the default **System** theme (macOS's own
-colours, nothing changes), 27 palette themes, and user-imported themes. This guide is for the change
-that wires it into the app; nothing under `App/` uses it yet.
+TetherTheme gives Tether selectable colour themes: the default **System** theme (macOS's own
+colours, nothing changes), 27 palette themes, and themes a person imports. This file is for anyone
+who adds a window, a view or a theme: how a window gets its theme, which colour tokens exist, what
+goes wrong, and the theme file format. The catalogue is compiled in
+(`BuiltinPalettes.generated.swift`), so there are no resources to bundle.
 
-## 1. Add the package
+## One store, every window
 
-In `Project.swift`, add `.package(path: "Packages/TetherTheme")` and the `TetherTheme` product to the
-app target (and to `TetherInspector` if its views should use tokens directly; it needs nothing else).
-The catalogue is compiled in (`BuiltinPalettes.generated.swift`), so there are no resources to bundle.
-
-## 2. One store, every window
+The app makes one `ThemeStore` and applies it to every window it opens:
 
 ```swift
 @main
@@ -25,7 +23,7 @@ struct TetherApp: App {
             DeviceWindowView(deviceID: id!).environment(model).tetherTheme(themes)
         }
         Settings {
-            SettingsView().environment(model).tetherTheme(themes)   // add a tab with ThemeSettingsView(store: themes)
+            SettingsView().environment(model).tetherTheme(themes)   // its Appearance pane is ThemeSettingsView(store: themes)
         }
         MenuBarExtra { MenuBarContent().tetherTheme(themes, tintsControls: false) } label: { … }
     }
@@ -45,10 +43,10 @@ Also call `themes.applyAppAppearance()` at launch and in `.onChange(of: themes.f
 alerts, menus, `ApprovalPanel` (an `NSPanel`) and anything not built from SwiftUI follow the forced
 appearance.
 
-For a Settings tab: `ThemeSettingsView(store: themes).tabItem { Label("Appearance", systemImage: "paintpalette") }`.
-It sizes from 360 pt wide upward.
+`ThemeSettingsView(store: themes)` is the Appearance pane in Settings. It sizes from 360 pt wide
+upward.
 
-## 3. Using tokens in views
+## Using tokens in views
 
 ```swift
 Text(device.subtitle).foregroundStyle(.theme.secondaryText)
@@ -83,33 +81,6 @@ exactly as before until the user picks another theme.
 | `controlFill` / `hoverFill` / `pressedFill` | Chips, wells; row hover and press | tertiary / quaternary / secondary system fill |
 | `success` / `warning` / `error` | Status | `systemGreen` / `systemOrange` / `systemRed` |
 
-## Mapping today's colours
-
-What the app and `TetherInspector` use now (read from `App/Sources/Views/` and
-`Packages/TetherInspector/Sources/`), and what to replace it with:
-
-| Today | Where (examples) | Token |
-| --- | --- | --- |
-| `.foregroundStyle(.secondary)` (≈55 uses), `Color.secondary` | everywhere | `.theme.secondaryText` |
-| `.foregroundStyle(.primary)`, `.primary` | DeviceSidebar, InspectorView | `.theme.primaryText` |
-| `.foregroundStyle(.tertiary)`, `.quaternary` as text | InspectorView, ReportsTab | `.theme.tertiaryText` |
-| `Color.tetherAccent`, `.tint(Color.tetherAccent)` | MirrorToolbar:20, SettingsView:46/144, TypeTextSheet:47, CreateSimulatorSheet:58, InspectorView:322/337, DeviceSidebar:239 | `.theme.accent` (`.tint(theme.color(.accent))` on the same controls) |
-| `Color.accentColor` | AppsTab:245–250 (drop target) | `.theme.accent` for the stroke and text; the 0.08 wash → `.theme.selection` |
-| `.foregroundStyle(.tint)` | | `.theme.accentText` |
-| `.green`, `.orange`, `.red`, `.pink`, `DeviceState.indicatorColor` | NoticeBanner, InspectorView, MenuBarContent, log levels | `.theme.success` / `.warning` / `.error` |
-| `.background(.background)`, `.background.opacity(0.6)` | InspectorCard, demo | `.theme.windowBackground` |
-| `.background(.background.secondary, …)` | ReportsTab | `.theme.elevatedBackground` |
-| `.background(.fill.tertiary, …)`, `.fill(.fill.tertiary)`, `.quaternary.opacity(…)` | InspectorCard, BuildTab | `.theme.controlFill` |
-| `.fill.quaternary` | | `.theme.hoverFill` |
-| `AnyShapeStyle(.selection)` | DeviceSidebar:219 | `.theme.selection` |
-| `.primary.opacity(0.14)` (selected toolbar tab) | MainView `InspectorTabButton` | `.theme.pressedFill` |
-| `Color.secondary.opacity(0.75)` dashed line, `.primary.opacity(0.07)` glow | ConnectDeviceView:24/29 | `.theme.strongSeparator`; glow → `.theme.primaryText.opacity(0.07)` |
-| `Color(red: 0.85, green: 0.22, blue: 0.86)` | one-off | leave, or `.theme.accent` |
-| `.listStyle(.sidebar)` | DeviceSidebar:62 | add `.themedSidebar()` |
-| `.listStyle(.inset)`, `.plain`, `.scrollContentBackground(.hidden)` | InspectorView:557, LogSection:94, TypeTextSheet:22 | add `.themedBackground()` (or `.elevatedBackground`) |
-| Mirror canvas background | MirrorView / DeviceDetailView | `.theme.canvasBackground` |
-| `NSColor` in `MirrorNSView` touch dot, `DeviceFrameLayers` | device chrome | keep: they draw the device, not the UI |
-
 ## Materials and glass
 
 - **Glass (`glassEffect`, toolbars, the floating sidebar on macOS 26)** is left to the system. It
@@ -120,20 +91,19 @@ What the app and `TetherInspector` use now (read from `App/Sources/Views/` and
   translucent windows and lays a 45 % wash of `sidebarBackground` under it, so it still reads as a
   sidebar. Palettes marked `opaqueWindows` in the catalogue (Linear, Matrix, Notion, OG, Proof,
   Raycast, Vercel) get `opaqueSidebar` and a solid `sidebarBackground`.
-- **Materials** (`.regularMaterial` and friends) are not used in the app today; if added, they are
-  fine on top of themed backgrounds for the same reason as glass.
+- **Materials** (`.regularMaterial` and friends) are fine on top of themed backgrounds for the
+  same reason as glass.
 
 ## Pitfalls
 
 - **`Color.accentColor` and the `AccentColor` asset.** The asset only reaches AppKit controls when
   the user's system accent is Multicolor, and it is not the theme accent. Use `.theme.accent`. The
-  System theme reads the asset (`NSColor(named: "AccentColor")`), so `Color.tetherAccent` can be
-  deleted once callers use the token. Do not change the asset per theme: it is per app, not per window.
-- **Window-wide tint colours push-button titles.** The app's `tetherAccent` comment is right: with
-  `.tint` on a whole window, bordered push buttons and pop-up values draw their titles in the accent
-  (visible in `Screenshots/window-*.png`: "Launch", "Cupertino"). If that is unwanted, pass
-  `tintsControls: false` and keep applying `.tint(theme.color(.accent))` to the controls that should
-  carry it, as the app does today.
+  System theme reads the asset (`NSColor(named: "AccentColor")`). Do not change the asset per
+  theme: it is per app, not per window.
+- **Window-wide tint colours push-button titles.** With `.tint` on a whole window, bordered push
+  buttons and pop-up values draw their titles in the accent. The app avoids that: it passes
+  `tintsControls: false` and applies `.tint(theme.color(.accent))` to the controls that should
+  carry the accent.
 - **`.borderedProminent` always draws white text.** On light accents (Rosé Pine, Catppuccin dark,
   Ayu, Oscurange) that fails contrast. Use `.buttonStyle(.themeProminent)`, which uses `onAccent`.
 - **Switches** (`Toggle` with the switch style) are AppKit controls. In the demo they did not show the
@@ -145,7 +115,7 @@ What the app and `TetherInspector` use now (read from `App/Sources/Views/` and
 - **`preferredColorScheme`** is not used: it does not reliably return to "follow system" on macOS
   after being forced. The bridge sets `NSWindow.appearance` (nil to follow the system) instead.
 - **List selection** in a `.sidebar` list is drawn by AppKit in the system's selection colour. Rows
-  that draw their own selection (DeviceSidebar:219) should use `.theme.selection`.
+  that draw their own selection (the device sidebar's) should use `.theme.selection`.
 - **Single-appearance themes** (Ayu, Dracula, Lobster, Material, Matrix, Monokai, Night Owl, Nord,
   OG, Oscurange, Sentry, Temple, Tokyo Night: dark only; Proof: light only) force their appearance
   while selected. `ThemeSettingsView` disables the appearance control and says why.
@@ -210,7 +180,10 @@ every built-in theme and enforced by `ContrastTests`:
 ## Regenerating the catalogue and screenshots
 
 ```sh
-python3 Packages/TetherTheme/Scripts/generate-builtin-palettes.py   # from .reference/themes/codex-builtin.json
-Packages/TetherTheme/Scripts/screenshots.sh                         # writes Packages/TetherTheme/Screenshots/
+python3 Packages/TetherTheme/Scripts/generate-builtin-palettes.py path/to/palettes.json
+Packages/TetherTheme/Scripts/screenshots.sh   # writes Packages/TetherTheme/Screenshots/ (ignored by git)
 swift run --package-path Packages/TetherTheme tether-theme-demo --list
 ```
+
+The generator embeds a palette catalogue (the "Palette JSON" shape above) as a Swift string
+literal; `screenshots.sh` photographs the demo's settings pane and mock window under several themes.

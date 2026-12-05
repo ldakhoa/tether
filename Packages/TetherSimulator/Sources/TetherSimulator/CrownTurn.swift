@@ -1,9 +1,9 @@
 /// How one crown turn is cut into the scroll steps the guest receives.
 ///
 /// The guest integrates crown steps over time: a single step barely registers, steps under about
-/// 0.5 units are dropped, and steps 8–16 ms apart move furthest (measured on watchOS 10.2; see
-/// .reference/watch/README.md). So a turn becomes as many steps as fit `duration` at 16 ms, but
-/// none smaller than one unit, spread evenly from the first to the last.
+/// 0.5 units are dropped, and steps 8–16 ms apart move furthest (measured on watchOS 10.2). So a
+/// turn becomes as many steps as fit `duration` at 16 ms, but none smaller than one unit, spread
+/// evenly from the first to the last.
 struct CrownTurn: Equatable {
     static let stepInterval: Duration = .milliseconds(16)
     static let minimumStep = 1.0

@@ -1,7 +1,8 @@
 import Foundation
 
 /// The colours a view may ask a theme for. Every theme resolves every token in each appearance
-/// it offers; see `ADOPTION.md` for which SwiftUI/AppKit system colours each one replaces.
+/// it offers; see the package's `README.md` for which SwiftUI/AppKit system colours each one
+/// replaces.
 public enum ThemeToken: String, CaseIterable, Codable, Sendable, Identifiable {
     // Surfaces
     /// The window's own background: detail panes, inspector, settings.
