@@ -33,8 +33,11 @@ public enum ProbeDetailFormatter {
             color = ViewDetailColor(red: value.red, green: value.green, blue: value.blue, alpha: value.alpha)
         }
         if case .object(let reference) = property.value { linked = nodeID(reference.id) }
+        var rect: CGRect?
+        if case .rect(let value) = property.value { rect = value }
         return ViewDetailRow(
-            id: property.key, title: property.title, value: text(property.value), color: color, linkedNodeID: linked)
+            id: property.key, title: property.title, value: text(property.value), color: color, linkedNodeID: linked,
+            rect: rect)
     }
 
     /// A value as the inspector shows it.

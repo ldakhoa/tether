@@ -417,10 +417,13 @@ public struct ViewDetailRow: Identifiable, Sendable, Equatable {
     public var linkedNodeID: String?
     /// For a constraint: what the canvas draws while the row is hovered or selected.
     public var constraint: ViewConstraintDrawing?
+    /// For a rectangle (a frame, bounds): its numbers, which the inspector lays out as X, Y,
+    /// width and height; `value` says the same in one line.
+    public var rect: CGRect?
 
     public init(
         id: String, title: String, value: String, color: ViewDetailColor? = nil, style: Style = .plain,
-        linkedNodeID: String? = nil, constraint: ViewConstraintDrawing? = nil
+        linkedNodeID: String? = nil, constraint: ViewConstraintDrawing? = nil, rect: CGRect? = nil
     ) {
         self.id = id
         self.title = title
@@ -429,6 +432,7 @@ public struct ViewDetailRow: Identifiable, Sendable, Equatable {
         self.style = style
         self.linkedNodeID = linkedNodeID
         self.constraint = constraint
+        self.rect = rect
     }
 }
 

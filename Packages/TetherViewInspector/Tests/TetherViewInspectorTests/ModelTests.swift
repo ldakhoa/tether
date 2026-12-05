@@ -109,8 +109,10 @@ final class ReplaceableSource: ViewSnapshotSource {
         #expect(model.title == "Profile")
         #expect(model.subtitle.hasPrefix("iPhone 17 Pro · Views · "))
         #expect(model.nodeCount == 8)
-        // A small tree opens fully.
-        #expect(model.rows.map(\.id) == ["1", "10", "20", "30", "40", "50", "60", "70"])
+        // The tree opens, apart from the hidden view, which stays closed and dimmed.
+        #expect(model.rows.map(\.id) == ["1", "10", "20", "30", "40", "60", "70"])
+        #expect(model.rows.first { $0.id == "40" }?.isHidden == true)
+        model.toggleExpanded("40")
         #expect(model.rows.first { $0.id == "50" }?.isHidden == true)
         #expect(model.rows.first { $0.id == "20" }?.depth == 2)
         // Hidden views are left off the canvas until shown.
@@ -181,8 +183,9 @@ final class ReplaceableSource: ViewSnapshotSource {
         #expect(model.shownRowCount == 5)
         model.filterText = "nothing like this"
         #expect(model.rows.isEmpty)
+        // A blank filter is no filter: the tree as it was opened, the hidden view closed.
         model.filterText = "  "
-        #expect(model.rows.count == 8)
+        #expect(model.rows.count == 7)
     }
 
     @Test func expandingAndCollapsing() async {

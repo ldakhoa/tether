@@ -103,8 +103,9 @@ import TetherLookinTesting
         }
     }
 
-    @Test func inspectorWindow() async throws {
-        let size = NSSize(width: 1280, height: 800)
+    /// The demo at the window's default size and at its smallest, in 3D and 2D, light and dark.
+    @Test(arguments: [NSSize(width: 1100, height: 700), NSSize(width: 800, height: 480)])
+    func inspectorWindow(size: NSSize) async throws {
         for dark in [false, true] {
             for mode in ViewInspectorModel.CanvasMode.allCases {
                 let model = await demoModel()
@@ -119,7 +120,8 @@ import TetherLookinTesting
                 #expect(canvas.content.items.count == model.scene.count)
                 guard let folder else { continue }
                 let data = try #require(png(of: window))
-                try data.write(to: folder.appending(path: "view-inspector-\(mode == .threeD ? "3d" : "2d")-\(dark ? "dark" : "light").png"))
+                let name = "view-inspector-\(mode == .threeD ? "3d" : "2d")-\(Int(size.width))x\(Int(size.height))-\(dark ? "dark" : "light")"
+                try data.write(to: folder.appending(path: "\(name).png"))
             }
         }
     }
@@ -186,7 +188,8 @@ import TetherLookinTesting
             // content.trailing = button.trailing + 16
             let row = try #require(sections.first { $0.id == "constraints-horizontal" }?.rows.first)
             model.toggleConstraint(row.id)
-            let window = window(for: model, size: NSSize(width: 1280, height: 860), dark: dark)
+            // Tall enough for the inspector to reach the Constraints sections.
+            let window = window(for: model, size: NSSize(width: 1100, height: 1000), dark: dark)
             try await settle()
             let canvas = try #require(canvases(in: window.contentView!.superview!).first)
             #expect(canvas.constraint == row.constraint)

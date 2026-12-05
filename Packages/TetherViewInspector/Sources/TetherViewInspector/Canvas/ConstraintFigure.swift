@@ -20,8 +20,10 @@ struct ConstraintFigure: Equatable {
     var labelPoint: CGPoint { CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2) }
 
     /// Lays out `drawing` given the nodes' frames on the screen; nil when a node it names is
-    /// not on the canvas, or it relates an edge to nothing.
-    init?(_ drawing: ViewConstraintDrawing, frames: (String) -> CGRect?) {
+    /// not on the canvas, or it relates an edge to nothing. A width or height is drawn as a
+    /// dimension line `sizeGap` screen points outside the view (under it, or beside its trailing
+    /// edge), or through its middle when the gap is zero.
+    init?(_ drawing: ViewConstraintDrawing, frames: (String) -> CGRect?, sizeGap: CGFloat = 0) {
         guard let first = frames(drawing.first.nodeID) else { return nil }
         let second = drawing.second.flatMap { frames($0.nodeID) }
         if drawing.second != nil, second == nil { return nil }
@@ -31,13 +33,15 @@ struct ConstraintFigure: Equatable {
 
         let attribute = drawing.first.attribute
         if attribute.isSize {
-            // A bar across the view, through its middle.
+            // A bar as long as the view, through its middle or outside it.
             if attribute == .width {
-                start = CGPoint(x: first.minX, y: first.midY)
-                end = CGPoint(x: first.maxX, y: first.midY)
+                let y = sizeGap > 0 ? first.maxY + sizeGap : first.midY
+                start = CGPoint(x: first.minX, y: y)
+                end = CGPoint(x: first.maxX, y: y)
             } else {
-                start = CGPoint(x: first.midX, y: first.minY)
-                end = CGPoint(x: first.midX, y: first.maxY)
+                let x = sizeGap > 0 ? first.maxX + sizeGap : first.midX
+                start = CGPoint(x: x, y: first.minY)
+                end = CGPoint(x: x, y: first.maxY)
             }
             return
         }

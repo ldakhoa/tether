@@ -30,15 +30,17 @@ public struct FixedSnapshotSource: ViewSnapshotSource {
 
     /// What can be told from the node alone: its geometry and visibility.
     public static func details(of node: ViewSnapshotNode) -> [ViewDetailSection] {
-        [
+        let bounds = CGRect(origin: node.boundsOrigin, size: node.frame.size)
+        return [
             ViewDetailSection(
                 id: "layout", title: "Layout",
                 rows: [
-                    ViewDetailRow(id: "frame", title: "Frame", value: ViewValueFormat.rect(node.frame)),
-                    ViewDetailRow(id: "screen", title: "On Screen", value: ViewValueFormat.rect(node.screenFrame)),
+                    ViewDetailRow(id: "frame", title: "Frame", value: ViewValueFormat.rect(node.frame), rect: node.frame),
                     ViewDetailRow(
-                        id: "bounds", title: "Bounds",
-                        value: ViewValueFormat.rect(CGRect(origin: node.boundsOrigin, size: node.frame.size))),
+                        id: "screen", title: "On Screen", value: ViewValueFormat.rect(node.screenFrame),
+                        rect: node.screenFrame),
+                    ViewDetailRow(
+                        id: "bounds", title: "Bounds", value: ViewValueFormat.rect(bounds), rect: bounds),
                 ]),
             ViewDetailSection(
                 id: "view", title: "View",

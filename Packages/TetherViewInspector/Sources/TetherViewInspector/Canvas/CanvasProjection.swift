@@ -27,8 +27,12 @@ public struct CanvasCamera: Sendable, Equatable {
     public static let zoomRange: ClosedRange<Double> = 0.05...16
     public static let spacingRange: ClosedRange<Double> = 0...120
 
-    /// The turned, spread view the window opens with.
-    public static let exploded = CanvasCamera(yaw: -0.6, pitch: 0.18, spacing: 26)
+    /// The turned, spread view the window opens with: turned about the vertical axis by about
+    /// 30°, so the screen reads as a phone seen from its side, with a slight tilt that only
+    /// hints at depth. More tilt shears the screen, since the projection has no perspective.
+    public static let exploded = CanvasCamera(yaw: defaultYaw, pitch: defaultPitch, spacing: 26)
+    static let defaultYaw = -0.52
+    static let defaultPitch = 0.05
     /// Straight on, flat: the screen as the app draws it.
     public static let flat = CanvasCamera(yaw: 0, pitch: 0, spacing: 0)
 
@@ -66,9 +70,13 @@ public struct CanvasItem: Sendable, Equatable, Identifiable {
     public var drawOrder: Int
     /// Not drawn by the app (hidden, inside something hidden, or transparent).
     public var isHidden: Bool
+    /// Likely draws something itself rather than only holding other nodes (see
+    /// `ViewSnapshotNode.drawsContent`); the canvas lets containers recede.
+    public var drawsContent: Bool
 
     public init(
-        id: String, frame: CGRect, fullFrame: CGRect? = nil, level: Int, drawOrder: Int, isHidden: Bool = false
+        id: String, frame: CGRect, fullFrame: CGRect? = nil, level: Int, drawOrder: Int, isHidden: Bool = false,
+        drawsContent: Bool = true
     ) {
         self.id = id
         self.frame = frame
@@ -76,6 +84,7 @@ public struct CanvasItem: Sendable, Equatable, Identifiable {
         self.level = level
         self.drawOrder = drawOrder
         self.isHidden = isHidden
+        self.drawsContent = drawsContent
     }
 
     /// The part of the node's image that `frame` shows, in unit coordinates (a layer's

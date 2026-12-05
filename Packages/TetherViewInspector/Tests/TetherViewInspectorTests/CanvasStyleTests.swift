@@ -1,0 +1,104 @@
+import AppKit
+import Foundation
+import Testing
+import TetherLookin
+import TetherLookinTesting
+
+@testable import TetherViewInspector
+
+/// How the canvas draws layers (pictures with faint edges, containers fainter, hover and
+/// selection in the accent colour), the camera it opens with, sizes drawn outside their view,
+/// and the inspector's group symbols.
+@MainActor struct CanvasStyleTests {
+    @Test func selectionOutranksHoverWhichOutranksTheResting() {
+        typealias Canvas = LayerCanvasView
+        #expect(Canvas.style(selected: true, hovered: true, hasPicture: true, drawsContent: true, wireframe: false) == .selected)
+        #expect(Canvas.style(selected: false, hovered: true, hasPicture: true, drawsContent: true, wireframe: true) == .hovered)
+        #expect(Canvas.style(selected: false, hovered: false, hasPicture: true, drawsContent: true, wireframe: false) == .picture)
+        // Containers, and pictures that have not arrived, recede.
+        #expect(Canvas.style(selected: false, hovered: false, hasPicture: false, drawsContent: true, wireframe: false) == .container)
+        #expect(Canvas.style(selected: false, hovered: false, hasPicture: true, drawsContent: false, wireframe: false) == .container)
+        #expect(Canvas.style(selected: false, hovered: false, hasPicture: false, drawsContent: false, wireframe: true) == .wireframe)
+    }
+
+    @Test func theSceneSaysWhichNodesAreContainers() async {
+        let source = LookinSnapshotSource(service: Sample.service(), device: simulator, deviceName: "Test iPhone")
+        let model = ViewInspectorModel(source: source, deviceName: "Test iPhone")
+        await model.load()
+        let scene = Dictionary(uniqueKeysWithValues: model.scene.map { ($0.id, $0) })
+        let nodes = model.snapshot?.nodes ?? []
+        #expect(!nodes.isEmpty)
+        // Some of each: the sample has plain containers and views that draw.
+        #expect(model.scene.contains { $0.drawsContent } && model.scene.contains { !$0.drawsContent })
+        for node in nodes where scene[node.id] != nil {
+            #expect(scene[node.id]?.drawsContent == node.drawsContent)
+        }
+        model.stop()
+    }
+
+    /// The window opens with the stack turned about its vertical axis by 25° to 35° and hardly
+    /// tilted, so the screen stays upright: its top edge slopes by a few percent at most.
+    @Test func theDefaultCameraShowsTheScreenUprightFromTheSide() {
+        let camera = CanvasCamera.exploded
+        #expect((25.0...35.0).contains(abs(camera.yaw) * 180 / .pi))
+        #expect(abs(camera.pitch) <= 0.1)
+        let projection = CanvasProjection(
+            camera: camera, contentSize: CGSize(width: 402, height: 874), viewSize: CGSize(width: 600, height: 500),
+            visibleLevels: 0...10)
+        let transform = projection.transform(forLevel: 5)
+        #expect(abs(transform.b / transform.a) < 0.06)
+        #expect(transform.c == 0)
+    }
+
+    /// The demo, fitted at the canvas sizes the window can give it, sits inside the canvas with a
+    /// margin and centred, in 3D and in 2D.
+    @Test(arguments: [CGSize(width: 300, height: 380), CGSize(width: 560, height: 600), CGSize(width: 1200, height: 900)])
+    func theDefaultCameraFitsTheDemoAtEverySize(size: CGSize) async {
+        let model = ViewInspectorModel(source: ViewSnapshot.demoSource, deviceName: "Test iPhone")
+        model.animatesCamera = false
+        await model.load()
+        for mode in ViewInspectorModel.CanvasMode.allCases {
+            model.mode = mode
+            model.canvasSize = size
+            model.fitToView()
+            let projection = CanvasProjection(
+                camera: model.camera, contentSize: model.contentSize, viewSize: size, visibleLevels: model.levelRange)
+            let box = projection.bounds(of: model.scene)
+            #expect(box.minX >= 31 && box.minY >= 31, "\(mode) at \(size): \(box)")
+            #expect(box.maxX <= size.width - 31 && box.maxY <= size.height - 31, "\(mode) at \(size): \(box)")
+            #expect(abs(box.midX - size.width / 2) < 1 && abs(box.midY - size.height / 2) < 1)
+            if mode == .threeD {
+                #expect(model.camera.yaw == CanvasCamera.exploded.yaw && model.camera.pitch == CanvasCamera.exploded.pitch)
+            }
+        }
+        model.stop()
+    }
+
+    @Test func aSizeIsDrawnOutsideItsViewWhenAskedTo() throws {
+        let frame = CGRect(x: 16, y: 140, width: 120, height: 44)
+        let width = try #require(
+            ConstraintFigure(.init(first: .init(nodeID: "button", attribute: .width), label: "120"), frames: { _ in frame }, sizeGap: 10))
+        #expect(width.start == CGPoint(x: 16, y: 194))
+        #expect(width.end == CGPoint(x: 136, y: 194))
+        // The label sits on the line, under the view rather than over what it shows.
+        #expect(!frame.contains(width.labelPoint))
+        let height = try #require(
+            ConstraintFigure(.init(first: .init(nodeID: "button", attribute: .height), label: "44"), frames: { _ in frame }, sizeGap: 10))
+        #expect(height.start == CGPoint(x: 146, y: 140))
+        #expect(height.end == CGPoint(x: 146, y: 184))
+    }
+
+    @Test func eachInspectorGroupHasASymbol() {
+        let expected: [(String, String)] = [
+            ("Identity", "info.circle"), ("Layout", "ruler"), ("View", "eye"), ("Appearance", "paintpalette"),
+            ("Label", "textformat"), ("Text Field", "character.cursor.ibeam"), ("Scroll View", "scroll"),
+            ("Stack View", "square.stack"), ("Horizontal Constraints", "align.horizontal.left"),
+            ("Constraints Not Deciding the Frame", "align.horizontal.left"), ("Hierarchy", "list.bullet.indent"),
+            ("Something Custom", "list.bullet"),
+        ]
+        for (title, symbol) in expected {
+            #expect(NodeInspector.systemImage(forSection: title) == symbol, "\(title)")
+            #expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil, "\(symbol)")
+        }
+    }
+}

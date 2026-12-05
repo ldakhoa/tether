@@ -287,7 +287,9 @@ public final class ElementSnapshotSource: ViewSnapshotSource {
             if let value = nonEmpty(value) { identity.append(ViewDetailRow(id: id, title: title, value: value)) }
         }
         identity.append(ViewDetailRow(id: "enabled", title: "Enabled", value: element.isEnabled ? "Yes" : "No"))
-        var layout = [ViewDetailRow(id: "frame", title: "Frame", value: ViewValueFormat.rect(element.frame))]
+        var layout = [
+            ViewDetailRow(id: "frame", title: "Frame", value: ViewValueFormat.rect(element.frame), rect: element.frame)
+        ]
         if node.isHidden { layout.append(ViewDetailRow(id: "onScreen", title: "On Screen", value: "No")) }
         layout.append(ViewDetailRow(id: "children", title: "Children", value: String(element.children.count)))
         return [

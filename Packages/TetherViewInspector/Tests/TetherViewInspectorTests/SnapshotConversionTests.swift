@@ -107,7 +107,11 @@ import TetherLookinTesting
         let label = try #require(snapshot.node(id: "30"))
         let sections = try await source.details(for: label, of: target)
         #expect(sections.map(\.title) == ["Layout", "View", "Label", "Profile"])
-        #expect(sections[0].rows == [ViewDetailRow(id: "l_f_f", title: "Frame", value: "(16, 60) 200 × 21")])
+        #expect(
+            sections[0].rows == [
+                ViewDetailRow(
+                    id: "l_f_f", title: "Frame", value: "(16, 60) 200 × 21", rect: CGRect(x: 16, y: 60, width: 200, height: 21))
+            ])
         #expect(sections[1].rows.map(\.title) == ["Hidden", "Opacity", "Background"])
         #expect(sections[1].rows.map(\.value) == ["No", "0.5", "#0080FF"])
         #expect(sections[1].rows[2].color == ViewDetailColor(red: 0, green: 0.5, blue: 1))

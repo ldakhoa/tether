@@ -78,10 +78,10 @@ final class LayerCanvasView: NSView {
         constraintOutlines.lineWidth = 1
         constraintOutlines.lineDashPattern = [4, 3]
         constraintLine.lineWidth = 1.5
-        constraintLabel.fontSize = 11
-        constraintLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        constraintLabel.fontSize = 10
+        constraintLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
         constraintLabel.alignmentMode = .center
-        constraintLabel.cornerRadius = 4
+        constraintLabel.cornerCurve = .continuous
         constraintLabel.contentsScale = 2
         root.addSublayer(constraintLabel)
         updateColors()
@@ -124,7 +124,7 @@ final class LayerCanvasView: NSView {
         if contentChanged { rebuildLayers() }
         if imagesChanged { applyImages() }
         if contentChanged || levelsChanged { applyOrder() }
-        if contentChanged || levelsChanged || highlightChanged { applyStyles() }
+        if contentChanged || imagesChanged || levelsChanged || highlightChanged { applyStyles() }
         applyTransforms()
         CATransaction.commit()
     }
@@ -195,7 +195,10 @@ final class LayerCanvasView: NSView {
     private func applyConstraint(_ projection: CanvasProjection) {
         let items = Dictionary(content.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         guard let constraint,
-            let figure = ConstraintFigure(constraint, frames: { items[$0]?.fullFrame }),
+            // Sizes are drawn as dimension lines a few view points outside the view, so their
+            // label does not cover what the view shows.
+            let figure = ConstraintFigure(
+                constraint, frames: { items[$0]?.fullFrame }, sizeGap: Self.sizeGap / max(projection.camera.zoom, 0.01)),
             let level = (selectedID.flatMap { items[$0] } ?? items[constraint.first.nodeID])?.level,
             projection.visibleLevels.contains(level)
         else {
@@ -232,42 +235,114 @@ final class LayerCanvasView: NSView {
         constraintLabel.string = figure.label
         let size = constraintLabel.preferredFrameSize()
         let middle = figure.labelPoint.applying(transform)
-        constraintLabel.frame = CGRect(
-            x: middle.x - size.width / 2 - 4, y: middle.y - size.height / 2 - 1,
-            width: size.width + 8, height: size.height + 2)
+        let pill = CGRect(
+            x: middle.x - size.width / 2 - 5, y: middle.y - size.height / 2 - 1.5,
+            width: size.width + 10, height: size.height + 3)
+        constraintLabel.frame = pill
+        constraintLabel.cornerRadius = pill.height / 2
         constraintLabel.contentsScale = window?.backingScaleFactor ?? 2
+    }
+
+    /// How far outside a view its width or height is drawn, in view points.
+    static let sizeGap: CGFloat = 10
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        applyStyles()
+        CATransaction.commit()
     }
 
     private func applyStyles() {
         let zoom = max(shownCamera.zoom, 0.01)
         let colors = palette
+        // A hairline is one device pixel whatever the zoom: borders are drawn in the layer's own
+        // points, which the camera scales.
+        let hairline = 1 / max(window?.backingScaleFactor ?? 2, 1) / zoom
         for item in content.items {
             guard let layer = nodeLayers[item.id] else { continue }
-            let selected = item.id == selectedID
-            let hovered = item.id == hoveredID && !selected
-            layer.borderWidth = (selected ? 2 : 1) / zoom
-            let outline = content.wireframeOnly ? colors.wireframe : colors.outline
-            layer.borderColor = selected ? colors.accent : hovered ? colors.hover : outline
-            layer.highlight.backgroundColor = selected ? colors.selectionFill : nil
+            let style = Self.style(
+                selected: item.id == selectedID, hovered: item.id == hoveredID,
+                hasPicture: !content.wireframeOnly && layer.contents != nil, drawsContent: item.drawsContent,
+                wireframe: content.wireframeOnly)
+            switch style {
+            case .selected:
+                layer.borderWidth = 1.75 / zoom
+                layer.borderColor = colors.accent
+                layer.highlight.backgroundColor = colors.selectionFill
+            case .hovered:
+                layer.borderWidth = 1 / zoom
+                layer.borderColor = colors.hover
+                layer.highlight.backgroundColor = colors.hoverFill
+            case .picture:
+                layer.borderWidth = hairline
+                layer.borderColor = colors.pictureEdge
+                layer.highlight.backgroundColor = nil
+            case .container:
+                layer.borderWidth = hairline
+                layer.borderColor = colors.containerEdge
+                layer.highlight.backgroundColor = nil
+            case .wireframe:
+                layer.borderWidth = hairline
+                layer.borderColor = item.drawsContent ? colors.wireframe : colors.wireframeContainer
+                layer.highlight.backgroundColor = nil
+            }
             layer.opacity = item.isHidden ? 0.35 : 1
         }
+    }
+
+    /// How a layer is drawn on the canvas.
+    enum LayerStyle: Equatable {
+        /// Accent border and a faint accent wash.
+        case selected
+        /// Under the pointer (here or in the outline): an accent hairline and a lighter wash.
+        case hovered
+        /// Its own picture, with a faint hairline round it.
+        case picture
+        /// Nothing of its own to show: a fainter hairline still, so containers recede.
+        case container
+        /// Outlines only: the hairline is all there is.
+        case wireframe
+    }
+
+    static func style(selected: Bool, hovered: Bool, hasPicture: Bool, drawsContent: Bool, wireframe: Bool)
+        -> LayerStyle
+    {
+        if selected { return .selected }
+        if hovered { return .hovered }
+        if wireframe { return .wireframe }
+        return hasPicture && drawsContent ? .picture : .container
     }
 
     // MARK: Appearance
 
     private struct Palette {
         var background: CGColor
-        /// Around views drawn with their contents: light, so the contents read first.
-        var outline: CGColor
-        /// Around views drawn as wireframes, which are all there is to see.
+        /// Round layers drawn with their pictures: barely there, so the pictures read first.
+        var pictureEdge: CGColor
+        /// Round layers with nothing to show (containers, or pictures not yet loaded).
+        var containerEdge: CGColor
+        /// Round views drawn as wireframes, which are all there is to see.
         var wireframe: CGColor
+        var wireframeContainer: CGColor
         var hover: CGColor
+        var hoverFill: CGColor
         var accent: CGColor
         var selectionFill: CGColor
     }
 
     private var palette = Palette(
-        background: .clear, outline: .clear, wireframe: .clear, hover: .clear, accent: .clear, selectionFill: .clear)
+        background: .clear, pictureEdge: .clear, containerEdge: .clear, wireframe: .clear, wireframeContainer: .clear,
+        hover: .clear, hoverFill: .clear, accent: .clear, selectionFill: .clear)
+
+    /// The canvas's backdrop: a flat neutral, darker than the panes in dark appearance and a light
+    /// grey in light, so the layers' pictures are the only colour.
+    static let backdrop = NSColor(name: "ViewInspectorCanvasBackdrop") { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.105, green: 0.105, blue: 0.115, alpha: 1)
+            : NSColor(srgbRed: 0.905, green: 0.905, blue: 0.92, alpha: 1)
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -277,13 +352,18 @@ final class LayerCanvasView: NSView {
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let edge = dark ? NSColor.white : NSColor.black
+            let accent = NSColor.controlAccentColor
             palette = Palette(
-                background: NSColor.underPageBackgroundColor.cgColor,
-                outline: NSColor.labelColor.withAlphaComponent(dark ? 0.3 : 0.2).cgColor,
-                wireframe: NSColor.labelColor.withAlphaComponent(dark ? 0.55 : 0.5).cgColor,
-                hover: NSColor.controlAccentColor.withAlphaComponent(0.7).cgColor,
-                accent: NSColor.controlAccentColor.cgColor,
-                selectionFill: NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor)
+                background: Self.backdrop.cgColor,
+                pictureEdge: edge.withAlphaComponent(dark ? 0.12 : 0.08).cgColor,
+                containerEdge: edge.withAlphaComponent(dark ? 0.07 : 0.05).cgColor,
+                wireframe: edge.withAlphaComponent(dark ? 0.5 : 0.42).cgColor,
+                wireframeContainer: edge.withAlphaComponent(dark ? 0.22 : 0.18).cgColor,
+                hover: accent.withAlphaComponent(0.85).cgColor,
+                hoverFill: accent.withAlphaComponent(dark ? 0.12 : 0.09).cgColor,
+                accent: accent.cgColor,
+                selectionFill: accent.withAlphaComponent(dark ? 0.2 : 0.15).cgColor)
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)

@@ -89,7 +89,11 @@ public final class ViewInspectorModel {
         didSet { if expandedIDs != oldValue { rebuildRows() } }
     }
     public var filterText = "" {
-        didSet { if filterText != oldValue { rebuildRows() } }
+        didSet {
+            guard filterText != oldValue else { return }
+            rebuildRows()
+            outlineVersion += 1
+        }
     }
     public var showsHiddenViews = false {
         didSet { if showsHiddenViews != oldValue { rebuildScene(keepingRange: false) } }
@@ -295,6 +299,8 @@ public final class ViewInspectorModel {
         images = [:]
         scene = []
         rows = []
+        filterKeep = nil
+        outlineVersion += 1
         focusedID = nil
         selectedID = nil
         hoveredID = nil
@@ -323,6 +329,7 @@ public final class ViewInspectorModel {
             details = .none
         }
         rebuildRows()
+        outlineVersion += 1
         if first { fitToView() }
         loadImages(for: snapshot, target: target)
     }
@@ -349,10 +356,33 @@ public final class ViewInspectorModel {
         }
     }
 
-    /// Nodes open at first: everything for a small tree, else the first three levels.
+    /// The nodes open when a snapshot first arrives. The outline should lead to the app's own
+    /// content without burying it in the system's wrappers or in the insides of controls, so a
+    /// node with children is open unless one of these keeps it closed, checked in order:
+    ///
+    /// 1. It is hidden or clipped away: nothing inside it is drawn either.
+    /// 2. It is a control (button, text field, text view, switch, any other control) or a bar:
+    ///    what is inside is the control's own parts, such as a button's label.
+    /// 3. It has exactly one child: then it is open. A chain of wrappers (transition, container
+    ///    and wrapper views) costs one row each and leads straight on to the content.
+    /// 4. Its class is private (the name starts with an underscore), except where SwiftUI draws:
+    ///    the system's own machinery, such as scroll indicators and bar backgrounds.
+    ///
+    /// Selecting a node anywhere still opens every ancestor, closed or not.
     static func initialExpansion(of snapshot: ViewSnapshot) -> Set<String> {
-        let limit = snapshot.nodes.count <= 160 ? Int.max : 3
-        return Set(snapshot.nodes.filter { !$0.childIDs.isEmpty && $0.depth < limit }.map(\.id))
+        Set(snapshot.nodes.filter(opensAtFirst).map(\.id))
+    }
+
+    static func opensAtFirst(_ node: ViewSnapshotNode) -> Bool {
+        guard !node.childIDs.isEmpty else { return false }
+        if node.isEffectivelyHidden || node.isClipped { return false }
+        switch node.kind {
+        case .button, .textField, .textView, .toggle, .control, .navigationBar, .tabBar: return false
+        default: break
+        }
+        if node.childIDs.count == 1 { return true }
+        if node.className.hasPrefix("_") && node.kind != .swiftUI { return false }
+        return true
     }
 
     // MARK: Selection
@@ -468,10 +498,12 @@ public final class ViewInspectorModel {
     private func rebuildRows() {
         guard let snapshot else {
             rows = []
+            filterKeep = nil
             return
         }
         let query = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
         var result: [OutlineRow] = []
+        filterKeep = nil
         if query.isEmpty {
             func visit(_ id: String) {
                 guard let node = snapshot.node(id: id) else { return }
@@ -491,8 +523,28 @@ public final class ViewInspectorModel {
             for node in snapshot.nodes where keep.contains(node.id) {
                 result.append(row(node, open: node.childIDs.contains(where: keep.contains)))
             }
+            filterKeep = keep
         }
         rows = result
+    }
+
+    /// With a filter, the nodes it keeps: those matching and their ancestors.
+    @ObservationIgnored private var filterKeep: Set<String>?
+
+    /// Changes whenever the outline's tree does (a new snapshot, a different filter), so an
+    /// outline view knows when to load its rows again rather than only open and close them.
+    public private(set) var outlineVersion = 0
+
+    /// Whether a filter narrows the outline.
+    public var isFiltering: Bool { filterKeep != nil }
+
+    /// The outline's tree: the nodes listed under `id` (nil for the roots). With a filter, only
+    /// the nodes it keeps.
+    public func outlineChildren(of id: String?) -> [String] {
+        guard let snapshot else { return [] }
+        let ids = id.map { snapshot.node(id: $0)?.childIDs ?? [] } ?? snapshot.rootIDs
+        guard let filterKeep else { return ids }
+        return ids.filter(filterKeep.contains)
     }
 
     private func row(_ node: ViewSnapshotNode, open: Bool) -> OutlineRow {
@@ -565,7 +617,7 @@ public final class ViewInspectorModel {
         scene = zip(included, levels).map { node, level in
             CanvasItem(
                 id: node.id, frame: drawnFrame(node), fullFrame: node.screenFrame, level: level,
-                drawOrder: node.drawOrder, isHidden: node.isEffectivelyHidden)
+                drawOrder: node.drawOrder, isHidden: node.isEffectivelyHidden, drawsContent: node.drawsContent)
         }
         let wasFull = levelRange == 0...maxLevel
         maxLevel = levels.max() ?? 0
