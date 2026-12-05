@@ -11,9 +11,14 @@ struct SettingsView: View {
     @State private var navigation: SettingsNavigation
     private let memory = SettingsPaneMemory()
 
-    static let width: CGFloat = 720
-    static let height: CGFloat = 560
-    static let sidebarWidth: CGFloat = 200
+    static let defaultWidth: CGFloat = 900
+    static let defaultHeight: CGFloat = 620
+    private static let sidebarSections: [[SettingsPane]] = [
+        [.general, .appearance],
+        [.simulators, .capture],
+        [.agents, .automation, .remote],
+        [.advanced],
+    ]
 
     init(themes: ThemeStore) {
         self.themes = themes
@@ -25,17 +30,29 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: .constant(.all)) {
             sidebar
-                .navigationSplitViewColumnWidth(Self.sidebarWidth)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 224, max: 260)
                 .toolbar(removing: .sidebarToggle)
         } detail: {
             pane(navigation.selection)
                 .themedBackground()
                 .navigationTitle(navigation.selection.title)
+                .toolbar {
+                    ToolbarItem(placement: .navigation) { historyControls }
+                }
         }
-        // A fixed size, as settings windows have; a pane taller than this scrolls.
-        .frame(width: Self.width, height: Self.height)
+        .navigationSplitViewStyle(.balanced)
+        .frame(
+            minWidth: 780, idealWidth: Self.defaultWidth, maxWidth: .infinity,
+            minHeight: 480, idealHeight: Self.defaultHeight, maxHeight: .infinity
+        )
+        .background {
+            WindowAccessor { window in
+                // Settings installs its preference-style toolbar after attaching the view.
+                DispatchQueue.main.async { window.toolbarStyle = .unified }
+            }
+        }
         .onChange(of: navigation.selection) { _, pane in memory.remember(pane) }
         // A pane another window asked for (the inspector's Agent tab opens Agents).
         .onAppear(perform: showRequestedPane)
@@ -47,25 +64,44 @@ struct SettingsView: View {
     }
 
     private var sidebar: some View {
-        List(selection: Binding<SettingsPane?>(
+        let visiblePanes = navigation.visiblePanes
+        return List(selection: Binding<SettingsPane?>(
             get: { navigation.selection },
             set: { if let pane = $0 { navigation.select(pane) } }
         )) {
-            ForEach(navigation.visiblePanes) { pane in
-                SettingsPaneLabel(pane: pane).tag(pane)
+            ForEach(Self.sidebarSections, id: \.self) { section in
+                let matches = section.filter(visiblePanes.contains)
+                if !matches.isEmpty {
+                    Section {
+                        ForEach(matches) { pane in
+                            SettingsPaneLabel(pane: pane).tag(pane)
+                        }
+                    }
+                }
             }
         }
         .searchable(
             text: Binding(get: { navigation.query }, set: { navigation.search($0) }),
             placement: .sidebar,
-            prompt: Text("Search")
+            prompt: Text("Search Settings")
         )
         .overlay {
-            if !navigation.hasResults {
+            if visiblePanes.isEmpty {
                 ContentUnavailableView.search(text: navigation.query)
             }
         }
         .themedSidebar()
+    }
+
+    private var historyControls: some View {
+        ControlGroup {
+            Button("Back", systemImage: "chevron.backward") { navigation.goBack() }
+                .disabled(!navigation.canGoBack)
+            Button("Forward", systemImage: "chevron.forward") { navigation.goForward() }
+                .disabled(!navigation.canGoForward)
+        }
+        .controlGroupStyle(.navigation)
+        .labelStyle(.iconOnly)
     }
 
     @ViewBuilder
@@ -141,17 +177,11 @@ struct GeneralSettingsPane: View {
             Section("Mirror") {
                 Toggle(isOn: $showDeviceFrame) { ItemLabel(.showDeviceFrame) }
                 Toggle(isOn: $showTouches) { ItemLabel(.showTouches) }
-            }
-            Section {
-                Picker(SettingsItem.keyboardShortcuts.title, selection: $keyboardPolicy) {
+                Picker(selection: $keyboardPolicy) {
                     ForEach(KeyboardCapturePolicy.allCases) { Text($0.title).tag($0.rawValue) }
+                } label: {
+                    ItemLabel(.keyboardShortcuts)
                 }
-            } header: {
-                Text("Capture Keyboard")
-            } footer: {
-                Text(SettingsItem.keyboardShortcuts.detail)
-                    .font(.caption)
-                    .foregroundStyle(.theme.secondaryText)
             }
             Section("Menu Bar") {
                 Toggle(isOn: Binding(get: { menuBar.isShown }, set: { menuBar.setShown($0) })) {

@@ -84,6 +84,50 @@ struct SettingsNavigationTests {
         #expect(navigation.selection == .remote)
     }
 
+    @Test func movesBackAndForwardBetweenVisitedPanes() {
+        var navigation = SettingsNavigation()
+        #expect(!navigation.canGoBack)
+        #expect(!navigation.canGoForward)
+
+        navigation.select(.appearance)
+        navigation.show(.agents)
+        navigation.show(.agents)
+        navigation.goBack()
+        #expect(navigation.selection == .appearance)
+        navigation.goBack()
+        #expect(navigation.selection == .general)
+        #expect(!navigation.canGoBack)
+
+        navigation.goForward()
+        #expect(navigation.selection == .appearance)
+        navigation.goForward()
+        #expect(navigation.selection == .agents)
+        #expect(!navigation.canGoForward)
+
+        navigation.goBack()
+        navigation.select(.remote)
+        #expect(!navigation.canGoForward)
+        navigation.goBack()
+        #expect(navigation.selection == .appearance)
+    }
+
+    @Test func historyClearsSearchOnlyWhenItHidesTheDestination() {
+        var navigation = SettingsNavigation()
+        navigation.select(.appearance)
+        navigation.search("pair")
+        #expect(navigation.selection == .remote)
+        navigation.goBack()
+        #expect(navigation.selection == .appearance)
+        #expect(navigation.query.isEmpty)
+
+        navigation.goForward()
+        navigation.search("remote")
+        navigation.select(.general)
+        navigation.goBack()
+        #expect(navigation.selection == .remote)
+        #expect(navigation.query == "remote")
+    }
+
     @Test func everyPaneHasSearchableSettings() {
         for pane in SettingsPane.allCases {
             #expect(!pane.items.isEmpty, "\(pane)")

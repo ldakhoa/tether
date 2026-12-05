@@ -43,14 +43,18 @@ for tab in settings apps reports network build actions accessibility agent; do
 done
 # Settings: each pane in dark, one in light, the search narrowed to one pane, and pairing.
 settings="-DemoOpenSettings YES -DemoSnapshotWindow settings"
+# The Settings window restores the sidebar width it was last saved with on this Mac. Each launch
+# is handed the width the app starts with instead, as a launch argument: nothing is saved.
+sidebar=("-NSSplitView Subview Frames com_apple_SwiftUI_Settings_window, SidebarNavigationSplitView"
+    '("0, 0, 224, 620, NO, NO", "224, 0, 676, 620, NO, NO")')
 for pane in general appearance simulators capture agents; do
-    shot "settings-$pane" -DemoAppearance dark $settings -DemoSettingsTab "$pane"
+    shot "settings-$pane" -DemoAppearance dark $settings "${sidebar[@]}" -DemoSettingsTab "$pane"
 done
-shot settings-remote -DemoAppearance dark $settings -DemoSettingsTab remote -DemoRemote on
-shot settings-general-light -DemoAppearance light $settings -DemoSettingsTab general
-shot settings-search -DemoAppearance dark $settings -DemoSettingsSearch "screenshot"
-shot settings-pairing -DemoAppearance dark -DemoOpenSettings YES -DemoSettingsTab remote -DemoRemote pairing \
-    -DemoSnapshotWindow sheet -DemoSnapshotDelay 4
+shot settings-remote -DemoAppearance dark $settings "${sidebar[@]}" -DemoSettingsTab remote -DemoRemote on
+shot settings-general-light -DemoAppearance light $settings "${sidebar[@]}" -DemoSettingsTab general
+shot settings-search -DemoAppearance dark $settings "${sidebar[@]}" -DemoSettingsSearch "screenshot"
+shot settings-pairing -DemoAppearance dark -DemoOpenSettings YES "${sidebar[@]}" -DemoSettingsTab remote \
+    -DemoRemote pairing -DemoSnapshotWindow sheet -DemoSnapshotDelay 4
 # The compact window.
 shot compact-dark -DemoAppearance dark -DemoCompact YES
 # Two themes besides System.

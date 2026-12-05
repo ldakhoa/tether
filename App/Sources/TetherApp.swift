@@ -75,7 +75,8 @@ struct TetherApp: App {
                 .environment(updates)
                 .tetherTheme(themes, tintsControls: false)
         }
-        .windowResizability(.contentSize)
+        .defaultSize(width: SettingsView.defaultWidth, height: SettingsView.defaultHeight)
+        .windowResizability(.contentMinSize)
 
         // Opt-in: Settings ▸ General ▸ Show Tether in the Menu Bar.
         MenuBarExtra(isInserted: Binding(get: { model.menuBar.isShown }, set: { model.menuBar.setShown($0) })) {

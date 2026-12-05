@@ -235,11 +235,12 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
     }
 }
 
-/// What the Settings sidebar shows and which pane is open: the search text narrows the list, and
-/// the selection is never left on a pane the list hides while something else matches.
+/// The search, selection and pane history for one Settings window.
 struct SettingsNavigation: Equatable, Sendable {
     private(set) var query = ""
     private(set) var selection: SettingsPane
+    private var backHistory: [SettingsPane] = []
+    private var forwardHistory: [SettingsPane] = []
 
     init(selection: SettingsPane = .general) {
         self.selection = selection
@@ -251,6 +252,8 @@ struct SettingsNavigation: Equatable, Sendable {
     }
 
     var hasResults: Bool { !visiblePanes.isEmpty }
+    var canGoBack: Bool { !backHistory.isEmpty }
+    var canGoForward: Bool { !forwardHistory.isEmpty }
 
     /// Changes the search. When the open pane no longer matches, the first match opens instead;
     /// with no match at all the open pane stays, so the window never goes blank.
@@ -258,19 +261,44 @@ struct SettingsNavigation: Equatable, Sendable {
         query = text
         let visible = visiblePanes
         if !visible.contains(selection), let first = visible.first {
-            selection = first
+            visit(first)
         }
     }
 
     /// Opens a pane. Ignores a pane the search hides.
     mutating func select(_ pane: SettingsPane) {
         guard visiblePanes.contains(pane) else { return }
-        selection = pane
+        visit(pane)
     }
 
     /// Opens a pane another part of the app asked for, clearing a search that hides it.
     mutating func show(_ pane: SettingsPane) {
-        if !visiblePanes.contains(pane) { query = "" }
+        reveal(pane)
+        visit(pane)
+    }
+
+    mutating func goBack() {
+        guard let pane = backHistory.popLast() else { return }
+        forwardHistory.append(selection)
+        reveal(pane)
+        selection = pane
+    }
+
+    mutating func goForward() {
+        guard let pane = forwardHistory.popLast() else { return }
+        backHistory.append(selection)
+        reveal(pane)
+        selection = pane
+    }
+
+    private mutating func reveal(_ pane: SettingsPane) {
+        if !pane.matches(query) { query = "" }
+    }
+
+    private mutating func visit(_ pane: SettingsPane) {
+        guard pane != selection else { return }
+        backHistory.append(selection)
+        forwardHistory.removeAll()
         selection = pane
     }
 }
