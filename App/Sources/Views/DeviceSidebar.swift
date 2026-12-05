@@ -325,7 +325,8 @@ struct DeviceTile: View {
     let systemImage: String
     var isActive = false
     var status: DeviceStatus?
-    var isFoldable = false
+    /// The device's shape, for the kinds drawn here instead of with a symbol.
+    var family: DeviceShape.Family?
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
@@ -333,7 +334,7 @@ struct DeviceTile: View {
             .fill(prominence == .increased ? AnyShapeStyle(.white.opacity(0.75)) : AnyShapeStyle(.theme.pressedFill))
             .frame(width: Self.size, height: Self.size)
             .overlay {
-                DeviceGlyph(systemImage: systemImage, isActive: isActive, isFoldable: isFoldable)
+                DeviceGlyph(systemImage: systemImage, isActive: isActive, family: family)
             }
             // The dot's centre sits on the tile's edge.
             .overlay(alignment: .bottomLeading) {
@@ -344,67 +345,122 @@ struct DeviceTile: View {
     }
 }
 
-/// The glyph on a `DeviceTile`. Phones and tablets are drawn here, as Device Hub draws them:
-/// their symbols have no lit-screen variant. Every other device uses its symbol.
+/// The glyph on a `DeviceTile`. Phones and tablets are drawn here, in the proportions Device Hub
+/// gives them: their symbols have no lit-screen variant. Every other device uses its symbol.
 private struct DeviceGlyph: View {
     let systemImage: String
     let isActive: Bool
-    let isFoldable: Bool
+    let family: DeviceShape.Family?
 
-    private enum Drawn {
-        case phone, tablet, foldable
+    enum Drawn {
+        /// An all-screen phone: a pill at the top for the sensors, the Home indicator below.
+        case phone
+        /// A phone with bezels above and below the screen, a speaker slot and a Home button.
+        case phoneWithHomeButton
+        case tablet
+        /// A folding phone, closed: the hinge's square corners on the left, the rounded outer
+        /// edge on the right, and the camera at the top right.
+        case foldable
 
-        init?(systemImage: String, isFoldable: Bool) {
-            switch systemImage {
-            case "iphone", "smartphone": self = isFoldable ? .foldable : .phone
-            case "ipad": self = .tablet
+        init?(systemImage: String, family: DeviceShape.Family?) {
+            switch (systemImage, family) {
+            case (_, .foldableCover?), (_, .foldableInner?): self = .foldable
+            case (_, .phoneWithHomeButton?): self = .phoneWithHomeButton
+            case ("iphone", _), ("smartphone", _): self = .phone
+            case ("ipad", _): self = .tablet
             default: return nil
             }
         }
 
         var size: CGSize {
             switch self {
-            case .phone: CGSize(width: 13, height: 23)
-            case .tablet: CGSize(width: 18, height: 23)
-            case .foldable: CGSize(width: 21, height: 23)
+            case .phone: CGSize(width: 12, height: 22)
+            case .phoneWithHomeButton: CGSize(width: 12.5, height: 22)
+            case .tablet, .foldable: CGSize(width: 16, height: 22)
             }
+        }
+
+        var outline: UnevenRoundedRectangle {
+            switch self {
+            case .phone: Self.rounded(3.25, 3.25)
+            case .phoneWithHomeButton: Self.rounded(2.5, 2.5)
+            case .tablet: Self.rounded(2.75, 2.75)
+            case .foldable: Self.rounded(1.25, 4.75)
+            }
+        }
+
+        private static func rounded(_ left: CGFloat, _ right: CGFloat) -> UnevenRoundedRectangle {
+            UnevenRoundedRectangle(
+                topLeadingRadius: left, bottomLeadingRadius: left, bottomTrailingRadius: right, topTrailingRadius: right,
+                style: .continuous)
         }
     }
 
     var body: some View {
-        if let drawn = Drawn(systemImage: systemImage, isFoldable: isFoldable) {
-            let outline = RoundedRectangle(cornerRadius: drawn == .phone ? 3.5 : 3, style: .continuous)
+        if let drawn = Drawn(systemImage: systemImage, family: family) {
+            let outline = drawn.outline
             // The bezel and the marks on the screen: near black around a lit screen, dim otherwise.
             let line = isActive ? AnyShapeStyle(Color.black.opacity(0.85)) : AnyShapeStyle(.theme.tertiaryText)
             outline
-                .fill(isActive ? AnyShapeStyle(.theme.accent) : AnyShapeStyle(.clear))
+                // A lit screen takes the accent; a dark one is a shade lighter than the tile.
+                .fill(isActive ? AnyShapeStyle(.theme.accent) : AnyShapeStyle(.theme.tertiaryText.opacity(0.16)))
                 // The screen's light: brighter towards the bottom, as on Device Hub's glyphs.
                 .overlay {
                     if isActive {
                         outline.fill(LinearGradient(colors: [.white.opacity(0), .white.opacity(0.35)], startPoint: .top, endPoint: .bottom))
                     }
                 }
-                .overlay { outline.strokeBorder(line, lineWidth: 1.25) }
+                .overlay {
+                    if drawn == .phoneWithHomeButton {
+                        HomeButtonPhoneBezel().fill(line, style: FillStyle(eoFill: true))
+                    } else {
+                        outline.strokeBorder(line, lineWidth: isActive ? 1.25 : 1)
+                    }
+                }
                 .overlay(alignment: .top) {
                     if drawn == .phone {
-                        Capsule().fill(line).frame(width: 4, height: 1.5).padding(.top, 2.5)
+                        Capsule().fill(line).frame(width: 3.5, height: 1.25).padding(.top, 2.25)
                     }
                 }
                 .overlay(alignment: .topTrailing) {
                     if drawn == .foldable {
-                        Circle().fill(line).frame(width: 2, height: 2).padding(3)
+                        Circle().fill(line).frame(width: 2.25, height: 2.25).padding(3)
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    Capsule().fill(line).frame(width: 5, height: 1.25).padding(.bottom, 2.5)
+                    if drawn != .phoneWithHomeButton {
+                        Capsule().fill(line)
+                            .frame(width: drawn == .tablet ? 6 : 5, height: isActive ? 1.25 : 1)
+                            .padding(.bottom, 2.25)
+                    }
                 }
                 .frame(width: drawn.size.width, height: drawn.size.height)
+                // A device does not mirror itself in a right-to-left list.
+                .environment(\.layoutDirection, .leftToRight)
         } else {
             Image(systemName: systemImage)
                 .symbolVariant(isActive ? .fill : .none)
                 .font(.system(size: 17))
                 .foregroundStyle(isActive ? AnyShapeStyle(.theme.accent) : AnyShapeStyle(.theme.tertiaryText))
         }
+    }
+}
+
+/// The solid parts of a Home-button phone: the body with the screen, the speaker slot and the
+/// Home button cut out. Fill it with the even-odd rule.
+private struct HomeButtonPhoneBezel: Shape {
+    func path(in rect: CGRect) -> Path {
+        let side: CGFloat = 1, bezel: CGFloat = 3.25
+        var path = Path(roundedRect: rect, cornerRadius: 2.5, style: .continuous)
+        path.addRect(rect.insetBy(dx: side, dy: bezel))
+        let slot = CGSize(width: 3, height: 0.75)
+        path.addRoundedRect(
+            in: CGRect(x: rect.midX - slot.width / 2, y: rect.minY + (bezel - slot.height) / 2, width: slot.width, height: slot.height),
+            cornerSize: CGSize(width: slot.height / 2, height: slot.height / 2))
+        let button: CGFloat = 1.75
+        path.addEllipse(in: CGRect(
+            x: rect.midX - button / 2, y: rect.maxY - (bezel + button) / 2, width: button, height: button))
+        return path
     }
 }
 
@@ -430,7 +486,7 @@ struct DeviceRow: View {
                 systemImage: device.platform.symbolName,
                 isActive: device.isBooted,
                 status: status == .idle ? nil : status,
-                isFoldable: DeviceShapeCatalog.isFoldable(device)
+                family: DeviceShapeCatalog.listFamily(for: device)
             )
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {

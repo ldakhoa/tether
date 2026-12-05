@@ -87,6 +87,12 @@ struct TemporarySimulatorLabelTests {
         let duo = DeviceDescriptor(
             id: "id-duo", name: "iPhone Duo", kind: .simulator, platform: .iOS, osVersion: "27.1",
             modelName: "iPhone Duo", state: .booted, backendID: "test")
+        let closedDuo = DeviceDescriptor(
+            id: "id-duo-off", name: "iPhone Duo", kind: .simulator, platform: .iOS, osVersion: "27.1",
+            modelName: "iPhone Duo", state: .shutdown, backendID: "test")
+        let homeButton = DeviceDescriptor(
+            id: "id-se", name: "iPhone SE (3rd generation)", kind: .simulator, platform: .iOS, osVersion: "17.2",
+            modelName: "iPhone SE (3rd generation)", state: .shutdown, backendID: "test")
         let rows = VStack(alignment: .leading, spacing: 4) {
             DeviceRow(device: Self.simulator("iPhone 17 Pro"))
                 .padding(.horizontal, 8)
@@ -96,12 +102,14 @@ struct TemporarySimulatorLabelTests {
             DeviceRow(device: tablet).padding(.horizontal, 8)
             DeviceRow(device: phone).padding(.horizontal, 8)
             DeviceRow(device: duo).padding(.horizontal, 8)
+            DeviceRow(device: closedDuo).padding(.horizontal, 8)
+            DeviceRow(device: homeButton).padding(.horizontal, 8)
             DeviceRow(device: emulator).padding(.horizontal, 8)
         }
         .padding(8)
         .environment(model)
         for scheme in [ColorScheme.light, .dark] {
-            try render(rows, scheme: scheme, size: CGSize(width: 260, height: 310), name: "sidebar-rows-\(scheme.name)")
+            try render(rows, scheme: scheme, size: CGSize(width: 260, height: 410), name: "sidebar-rows-\(scheme.name)")
         }
     }
 

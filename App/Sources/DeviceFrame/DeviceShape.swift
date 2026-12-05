@@ -211,6 +211,13 @@ enum DeviceShapeCatalog {
         rules.first { $0.matches(device, screenSize) }?.family ?? .generic
     }
 
+    /// The family to draw in a device list, where no screen has been measured: the model's
+    /// identifier and name decide alone. A foldable is its closed shape.
+    static func listFamily(for device: DeviceDescriptor) -> DeviceShape.Family {
+        // Taller than 2:1, so the screen's shape never argues for a Home button.
+        family(for: device, screenSize: CGSize(width: 1, height: 3))
+    }
+
     static let rules: [Rule] = [
         // iPhone Duo folds: closed it shows the cover display, open the larger inner display. Both
         // screens are nearly 4:3, so it must come before the Home-button rule.
