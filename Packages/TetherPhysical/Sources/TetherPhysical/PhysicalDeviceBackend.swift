@@ -18,6 +18,9 @@ public struct PhysicalBackendOptions: Sendable {
     public var pollInterval: Duration
     /// How the mirror gets its picture.
     public var mirror: MirrorPolicy
+    /// Whether opening a device on USB may show the macOS camera prompt, which the live stream
+    /// needs answered once. Off for tools that run unattended.
+    public var asksForCameraAccess: Bool
     /// Extra environment for every `xcrun` call, e.g. `DEVELOPER_DIR`.
     public var environment: [String: String]
 
@@ -55,6 +58,7 @@ public struct PhysicalBackendOptions: Sendable {
         driverConfiguration: @escaping @Sendable () -> DriverConfiguration = { .fromEnvironment() },
         pollInterval: Duration = .seconds(30),
         mirror: MirrorPolicy = .automatic,
+        asksForCameraAccess: Bool = false,
         environment: [String: String] = [:]
     ) {
         self.includeSimulators = includeSimulators
@@ -62,6 +66,7 @@ public struct PhysicalBackendOptions: Sendable {
         self.driverConfiguration = driverConfiguration
         self.pollInterval = pollInterval
         self.mirror = mirror
+        self.asksForCameraAccess = asksForCameraAccess
         self.environment = environment
     }
 }

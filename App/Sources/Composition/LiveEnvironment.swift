@@ -176,15 +176,17 @@ enum LiveServices {
 
     /// Real iPhones and iPads. Input needs an XCUITest runner installed on the device, which
     /// Tether does only on devices the person set up (Set Up Control…), signed with the team
-    /// they chose and built from the project the app carries. The mirror is the screenshot loop,
-    /// which needs no camera permission.
+    /// they chose and built from the project the app carries. On USB the mirror is the live
+    /// screen-capture stream, which macOS puts behind camera access and asks about the first
+    /// time such a device is opened; over Wi-Fi, or without that access, it is the screenshot loop.
     static func physicalOptions(consent: DriverConsentStore, projectCopy: DriverProjectCopy?) -> PhysicalBackendOptions {
         PhysicalBackendOptions(
             includeSimulators: false,
             driverPolicy: .consented(consent),
             // Read when a session opens on a device with consent; copies the project then.
             driverConfiguration: { consent.configuration(projectURL: try? projectCopy?.prepare()) },
-            mirror: .screenshots
+            mirror: .automatic,
+            asksForCameraAccess: true
         )
     }
 

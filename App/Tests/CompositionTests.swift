@@ -128,7 +128,7 @@ struct LaunchSelectionTests {
 
 @MainActor
 struct LiveCompositionTests {
-    @Test func realDevicesGetTheDriverOnlyWithConsentAndMirrorByScreenshots() throws {
+    @Test func realDevicesGetTheDriverOnlyWithConsentAndTheLiveMirrorOnUSB() throws {
         let defaults = scratchDefaults()
         let consent = DriverConsentStore(defaults: defaults)
         let options = LiveServices.physicalOptions(consent: consent, projectCopy: nil)
@@ -139,7 +139,8 @@ struct LiveCompositionTests {
         #expect(!policy.allowsDriver(onDeviceWithUDID: "00008000-000A"))
         consent.grant(udid: "00008000-000A", deviceID: DeviceID("core-a"))
         #expect(policy.allowsDriver(onDeviceWithUDID: "00008000-000A"))
-        #expect(options.mirror == .screenshots)
+        #expect(options.mirror == .automatic)
+        #expect(options.asksForCameraAccess)
         #expect(!options.includeSimulators)
         // The team chosen in the sheet signs the runner.
         consent.teamID = "TEAMID0000"

@@ -218,6 +218,25 @@ struct DisplayMappingTests {
         #expect(ScreenCaptureSources.matches(uniqueID: "abcdef", udid: "ABC-DEF"))
         #expect(!ScreenCaptureSources.matches(uniqueID: "abcdef", udid: "abcdeg"))
     }
+
+    @Test func captureSourceMatchesByUDIDThenCoreDeviceIDThenAUniqueName() {
+        let sources = [(uniqueID: "other-id", name: "Test iPad"), (uniqueID: "unrelated-id", name: "Test iPhone")]
+        let udid = "00000000-0000A001"
+        let coreID = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+        // The UDID wins when a source has it.
+        let withUDID = ScreenCaptureSources.match(sources + [(uniqueID: "000000000000a001", name: "x")], udid: udid, coreDeviceID: coreID, name: "Test iPhone")
+        #expect(withUDID?.index == 2 && withUDID?.key == .udid)
+        // Newer devices name the source with a UUID: the CoreDevice identifier.
+        let withID = ScreenCaptureSources.match(sources + [(uniqueID: coreID.lowercased(), name: "y")], udid: udid, coreDeviceID: coreID, name: "Test iPhone")
+        #expect(withID?.index == 2 && withID?.key == .coreDeviceID)
+        // Otherwise the one source named like the device.
+        let byName = ScreenCaptureSources.match(sources, udid: udid, coreDeviceID: coreID, name: "Test iPhone")
+        #expect(byName?.index == 1 && byName?.key == .name)
+        // Never a guess between two sources with the same name, or without a name.
+        #expect(ScreenCaptureSources.match(sources + [(uniqueID: "third-id", name: "Test iPhone")], udid: udid, name: "Test iPhone") == nil)
+        #expect(ScreenCaptureSources.match(sources, udid: udid, name: nil) == nil)
+        #expect(ScreenCaptureSources.match(sources, udid: udid, name: "Missing") == nil)
+    }
 }
 
 @Suite("Apps")

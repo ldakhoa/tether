@@ -97,7 +97,8 @@ public final class PhysicalDeviceSession: DeviceSession {
         var capture: ScreenCaptureDisplay?
         var mirror = "Screenshots"
         if backend.options.mirror == .automatic, !record.isSimulator, record.descriptor.connection == .usb, let udid = record.udid {
-            capture = try? ScreenCaptureDisplay(udid: udid, fallbackInfo: info)
+            capture = await ScreenCaptureDisplay.open(
+                udid: udid, coreDeviceID: record.descriptor.id.rawValue, name: record.descriptor.name, fallbackInfo: info, asksForAccess: backend.options.asksForCameraAccess)
             if capture != nil { mirror = "Screen capture · USB" }
         }
 
@@ -113,9 +114,9 @@ public final class PhysicalDeviceSession: DeviceSession {
             capabilities: capabilities
         )
         if capture == nil, capabilities.contains(.display) {
-            let polling = PollingDisplay(info: info, interval: .milliseconds(250)) { [weak session] in
+            let polling = PollingDisplay(info: info, interval: .milliseconds(50)) { [weak session] in
                 guard let session else { throw CancellationError() }
-                return try await session.screenshotImage()
+                return try await session.mirrorImage()
             }
             session.pollingDisplay.withLock { $0 = polling }
         }
@@ -142,6 +143,18 @@ public final class PhysicalDeviceSession: DeviceSession {
     func screenshotImage() async throws -> CGImage {
         if let client = await driver?.runningClient,
             let data = try? await client.screenshot(DriverWire.Screenshot(format: "png", quality: 1, scale: 1))
+        {
+            return try SurfaceRenderer.image(from: data)
+        }
+        return try await deviceCtlScreenshot()
+    }
+
+    /// A frame for the screenshot mirror. The driver encodes it as JPEG, which the device
+    /// compresses several times faster than PNG and which is a fraction of the size to send, so
+    /// the mirror gets more frames a second; saved screenshots stay lossless.
+    func mirrorImage() async throws -> CGImage {
+        if let client = await driver?.runningClient,
+            let data = try? await client.screenshot(DriverWire.Screenshot(format: "jpeg", quality: 0.8, scale: 1))
         {
             return try SurfaceRenderer.image(from: data)
         }

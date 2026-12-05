@@ -144,8 +144,10 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 A real iPhone or iPad must be paired with the Mac, have Developer Mode on and be unlocked.
 Controlling one (touch, typing, reading its screen as text) uses a small UI-test runner that Tether
 builds with Xcode, signs with your own developer team and installs when you choose Set Up Control….
-Its mirror is slower than a simulator's: over Wi-Fi it is a series of screenshots. Real Android
-devices are not supported yet.
+Over USB its mirror is the live screen stream macOS offers for connected iPhones and iPads, about
+60 frames a second, which macOS puts behind camera access and asks about once. Over Wi-Fi, or
+without that access, the mirror is a series of screenshots and much slower. Real Android devices
+are not supported yet.
 
 ## Requirements
 

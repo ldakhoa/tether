@@ -4,6 +4,7 @@ import CoreMediaIO
 import CoreVideo
 import Foundation
 import IOSurface
+import OSLog
 import Synchronization
 import TetherCore
 
@@ -40,13 +41,53 @@ public enum ScreenCaptureSources {
             .map { Source(uniqueID: $0.uniqueID, name: $0.localizedName, modelID: $0.modelID) }
     }
 
-    /// The source whose unique ID is the device's UDID. Compared without dashes and case, as
-    /// the forms differ between device generations.
-    static func device(forUDID udid: String) -> AVCaptureDevice? {
+    /// The device's screen source. Older devices give it the device's UDID as its unique ID,
+    /// compared without dashes and case as the forms differ between device generations; newer
+    /// ones a UUID, which is tried against the device's CoreDevice identifier. When neither
+    /// matches, the one source named like the device is taken: macOS names the source after the
+    /// device, and two sources with the same name are left alone rather than guessed between.
+    static func device(forUDID udid: String, coreDeviceID: String? = nil, name: String? = nil) -> AVCaptureDevice? {
         enable()
-        let wanted = normalize(udid)
         let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: .muxed, position: .unspecified)
-        return discovery.devices.first { !$0.isContinuityCamera && normalize($0.uniqueID) == wanted }
+        let screens = discovery.devices.filter { !$0.isContinuityCamera }
+        return match(screens.map { (uniqueID: $0.uniqueID, name: $0.localizedName) }, udid: udid, coreDeviceID: coreDeviceID, name: name)
+            .map { screens[$0.index] }
+    }
+
+    enum MatchKey: String, Sendable { case udid, coreDeviceID, name }
+
+    /// The index of the source for the device, and what it was matched by: the UDID, then the
+    /// CoreDevice identifier, then a name no other source has.
+    static func match(
+        _ sources: [(uniqueID: String, name: String)], udid: String, coreDeviceID: String? = nil, name: String?
+    ) -> (index: Int, key: MatchKey)? {
+        let wanted = normalize(udid)
+        if let index = sources.firstIndex(where: { normalize($0.uniqueID) == wanted }) { return (index, .udid) }
+        if let coreDeviceID, !coreDeviceID.isEmpty {
+            let wantedID = normalize(coreDeviceID)
+            if let index = sources.firstIndex(where: { normalize($0.uniqueID) == wantedID }) { return (index, .coreDeviceID) }
+        }
+        guard let name, !name.isEmpty else { return nil }
+        let named = sources.indices.filter { sources[$0].name == name }
+        return named.count == 1 ? (named[0], .name) : nil
+    }
+
+    /// What the device's screen source would be matched by, for the log.
+    static func matchKey(udid: String, coreDeviceID: String?, name: String?) -> MatchKey? {
+        enable()
+        let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: .muxed, position: .unspecified)
+        let screens = discovery.devices.filter { !$0.isContinuityCamera }
+        return match(screens.map { (uniqueID: $0.uniqueID, name: $0.localizedName) }, udid: udid, coreDeviceID: coreDeviceID, name: name)?.key
+    }
+
+    /// The length and dash count of each source's unique ID and of the UDID, for the log: enough
+    /// to see why they differ without writing the identifiers themselves.
+    static func idShapes(udid: String) -> String {
+        enable()
+        let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: [.external], mediaType: .muxed, position: .unspecified)
+        func shape(_ id: String) -> String { "\(id.count) chars, \(id.filter { $0 == "-" }.count) dashes" }
+        let sources = discovery.devices.filter { !$0.isContinuityCamera }.map { shape($0.uniqueID) }
+        return "UDID \(shape(udid)); sources: \(sources.joined(separator: " | "))"
     }
 
     public static func matches(uniqueID: String, udid: String) -> Bool {
@@ -107,7 +148,7 @@ public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, @unchecked Sen
 
     /// Opens the device's screen source. Throws `.unsupported` when there is none (the device
     /// is on Wi-Fi), and `.operationFailed` when camera access has not been granted.
-    public init(udid: String, fallbackInfo: DisplayInfo) throws {
+    public init(udid: String, coreDeviceID: String? = nil, name: String? = nil, fallbackInfo: DisplayInfo) throws {
         switch ScreenCaptureSources.authorization {
         case .authorized:
             break
@@ -120,7 +161,7 @@ public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, @unchecked Sen
                 "Live mirroring needs camera access. Turn it on for Tether in System Settings › Privacy & Security › Camera."
             )
         }
-        guard let device = ScreenCaptureSources.device(forUDID: udid) else {
+        guard let device = ScreenCaptureSources.device(forUDID: udid, coreDeviceID: coreDeviceID, name: name) else {
             throw DeviceError.unsupported("live screen capture (connect the device with a USB cable and unlock it)")
         }
         sourceName = device.localizedName
@@ -147,6 +188,57 @@ public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, @unchecked Sen
         session.addOutput(output)
         session.commitConfiguration()
     }
+
+    /// Opens the device's screen source for a session, or returns nil when the mirror has to
+    /// fall back to screenshots: no camera access, or no source for this device.
+    ///
+    /// macOS lists a device's screen only to a process that has camera access, and only a
+    /// moment after the process first asks for such sources. So access is asked for first, and
+    /// the source is then looked for until `wait` has passed.
+    ///
+    /// - Parameter asksForAccess: Whether to show the macOS camera prompt when the person has
+    ///   not answered it yet. Without it, an unanswered prompt means screenshots.
+    public static func open(
+        udid: String, coreDeviceID: String?, name: String?, fallbackInfo: DisplayInfo, asksForAccess: Bool,
+        wait: Duration = .seconds(10)
+    ) async -> ScreenCaptureDisplay? {
+        ScreenCaptureSources.enable()
+        if ScreenCaptureSources.authorization == .notDetermined, asksForAccess {
+            _ = await ScreenCaptureSources.requestAccess()
+        }
+        guard ScreenCaptureSources.authorization == .authorized else {
+            logger.info("No live mirror: camera access is \(ScreenCaptureSources.authorization.rawValue, privacy: .public)")
+            return nil
+        }
+        let start = ContinuousClock.now
+        var lastCount = -1
+        while ScreenCaptureSources.device(forUDID: udid, coreDeviceID: coreDeviceID, name: name) == nil {
+            let screens = ScreenCaptureSources.sources()
+            if screens.count != lastCount {
+                lastCount = screens.count
+                logger.info(
+                    "Looking for the device's screen: \(screens.count, privacy: .public) screen source(s) listed (\(screens.map(\.modelID).joined(separator: ", "), privacy: .public)) after \(ContinuousClock.now - start, privacy: .public)"
+                )
+            }
+            guard ContinuousClock.now - start < wait, (try? await Task.sleep(for: .milliseconds(100))) != nil else {
+                logger.info("No live mirror: the device's screen was not listed within \(wait, privacy: .public) (\(ScreenCaptureSources.idShapes(udid: udid), privacy: .public))")
+                return nil
+            }
+        }
+        do {
+            let display = try ScreenCaptureDisplay(udid: udid, coreDeviceID: coreDeviceID, name: name, fallbackInfo: fallbackInfo)
+            let key = ScreenCaptureSources.matchKey(udid: udid, coreDeviceID: coreDeviceID, name: name)
+            logger.info(
+                "Live mirror opened after \(ContinuousClock.now - start, privacy: .public), matched by \(key?.rawValue ?? "?", privacy: .public) (\(ScreenCaptureSources.idShapes(udid: udid), privacy: .public))"
+            )
+            return display
+        } catch {
+            logger.error("No live mirror: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    private static let logger = Logger(subsystem: Tether.identity.loggerSubsystem, category: "ScreenCapture")
 
     deinit {
         let session = self.session
