@@ -1671,7 +1671,7 @@ pub static COMMANDS: &[Cmd] = &[
         usage: "<closed|half-open|open|degrees>",
         options: &[],
         max_positionals: 1,
-        notes: "closed lights the cover display, half-open (130°) and open (180°) the inner one; a number sets the hinge from 0 (closed) to 180 (flat). It waits for the display to change and prints the posture, the hinge angle and the display in use; coordinates for touches are on that display. `tether call get_device_settings` reads them without changing anything. Devices that do not fold refuse it, and so do iPhone Duo simulators, which cannot be folded from outside.",
+        notes: "closed lights the cover display, half-open (130°) and open (180°) the inner one; a number sets the hinge from 0 (closed) to 180 (flat). It waits for the display to change and prints the posture, the hinge angle and the display in use; coordinates for touches are on that display. `tether call get_device_settings` reads them without changing anything. Devices that do not fold refuse it; an iPhone Duo simulator folds with Xcode 27 or later.",
         example: "tether fold open\n  tether fold 90",
         build: fold,
     },

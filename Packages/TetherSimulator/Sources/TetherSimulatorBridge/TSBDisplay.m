@@ -4,6 +4,7 @@
 
 @implementation TSBDisplay {
     id _descriptor;
+    BOOL _alone;  // the device's only built-in screen
     NSUUID *_token;
     dispatch_queue_t _queue;
     os_unfair_lock _lock;
@@ -20,19 +21,42 @@ static id _Nullable TSBScreenProperties(id descriptor) {
     return [descriptor respondsToSelector:@selector(screenProperties)] ? [(id<TSBSimScreen>)descriptor screenProperties] : nil;
 }
 
-/// Whether the guest has the screen's backlight on. A screen without backlight information (older
-/// CoreSimulator, or a device with one screen) counts as lit.
-static BOOL TSBScreenIsLit(id descriptor) {
-    id properties = TSBScreenProperties(descriptor);
-    if (![properties respondsToSelector:@selector(backlight)]) return YES;
-    id backlight = [(id<TSBSimScreenProperties>)properties backlight];
-    if (![backlight respondsToSelector:@selector(state)]) return YES;
-    return [(id<TSBSimScreenBacklight>)backlight state] > 0;
+BOOL TSBSurfaceShowsContent(IOSurface *surface) {
+    if (surface.bytesPerElement != 4 || surface.width < 1 || surface.height < 1) return YES;
+    if ([surface lockWithOptions:kIOSurfaceLockReadOnly seed:NULL] != kIOReturnSuccess) return YES;
+    const uint8_t *base = surface.baseAddress;
+    NSInteger width = surface.width, height = surface.height, rowBytes = surface.bytesPerRow;
+    // A grid of samples is enough: a screen in use always draws something (a clock, a status bar),
+    // and a screen that is off is black everywhere.
+    static const NSInteger steps = 48;
+    BOOL found = NO;
+    for (NSInteger row = 0; row < steps && !found; row++) {
+        const uint8_t *line = base + ((row * 2 + 1) * height / (steps * 2)) * rowBytes;
+        for (NSInteger column = 0; column < steps; column++) {
+            const uint8_t *pixel = line + ((column * 2 + 1) * width / (steps * 2)) * 4;
+            if (pixel[0] > 8 || pixel[1] > 8 || pixel[2] > 8) {
+                found = YES;
+                break;
+            }
+        }
+    }
+    [surface unlockWithOptions:kIOSurfaceLockReadOnly seed:NULL];
+    return found;
+}
+
+/// Whether the guest is showing something on the screen. CoreSimulator's own backlight state does
+/// not follow a fold (seen on iPhone Duo, Xcode 27.2), so the pixels decide: the guest blanks the
+/// screen it turns off. A device's only screen always counts as lit.
+static BOOL TSBScreenIsLit(id descriptor, BOOL alone) {
+    if (alone) return YES;
+    if (![descriptor respondsToSelector:@selector(framebufferSurface)]) return NO;
+    IOSurface *surface = TSBSurfaceOrNil([(id<TSBSimDisplayIOSurfaceRenderable>)descriptor framebufferSurface]);
+    return surface != nil && TSBSurfaceShowsContent(surface);
 }
 
 /// Lower is more likely the screen in use. A foldable (iPhone Duo) has two class-0 screens and
 /// lights one: the cover ("primary", screen 1) when closed, the inner ("primary-1", screen 3) when
-/// open. Both report power on, so the backlight decides. With neither lit (mid-fold), "primary".
+/// open. Both report power on, so what they show decides. With neither lit (mid-fold), "primary".
 NSInteger TSBScreenRank(NSInteger screenID, BOOL isPrimary, BOOL isLit) {
     // Lit screens first, lowest ID first (both can be lit for a moment during a fold).
     if (isLit) return screenID - 1000000;
@@ -40,12 +64,12 @@ NSInteger TSBScreenRank(NSInteger screenID, BOOL isPrimary, BOOL isLit) {
     return screenID;
 }
 
-static NSInteger TSBMainDisplayRank(id descriptor) {
+static NSInteger TSBMainDisplayRank(id descriptor, BOOL alone) {
     id properties = TSBScreenProperties(descriptor);
     if (!properties) return NSIntegerMax - 1;
     NSInteger screenID = [properties respondsToSelector:@selector(screenID)] ? [(id<TSBSimScreenProperties>)properties screenID] : 100000;
     BOOL primary = [properties respondsToSelector:@selector(deviceName)] && [[(id<TSBSimScreenProperties>)properties deviceName] isEqual:@"primary"];
-    return TSBScreenRank(screenID, primary, TSBScreenIsLit(descriptor));
+    return TSBScreenRank(screenID, primary, TSBScreenIsLit(descriptor, alone));
 }
 
 /// The class-0 screen descriptors of the device, by screen ID.
@@ -80,13 +104,13 @@ static NSArray *_Nullable TSBIntegratedScreens(TSBDevice *device, NSError **erro
         id best = nil;
         NSInteger bestRank = NSIntegerMax;
         for (id descriptor in screens) {
-            NSInteger rank = TSBMainDisplayRank(descriptor);
+            NSInteger rank = TSBMainDisplayRank(descriptor, screens.count < 2);
             if (rank < bestRank) {
                 best = descriptor;
                 bestRank = rank;
             }
         }
-        if (best) return [[self alloc] initWithDescriptor:best];
+        if (best) return [[self alloc] initWithDescriptor:best alone:screens.count < 2];
         if (error) *error = TSBMakeError(TSBErrorOperationFailed, @"The simulator has no main display. Is it booted?", nil);
         return nil;
     } @catch (NSException *exception) {
@@ -100,7 +124,7 @@ static NSArray *_Nullable TSBIntegratedScreens(TSBDevice *device, NSError **erro
         NSArray *screens = TSBIntegratedScreens(device, error);
         if (!screens) return nil;
         NSMutableArray *displays = [NSMutableArray arrayWithCapacity:screens.count];
-        for (id descriptor in screens) [displays addObject:[[self alloc] initWithDescriptor:descriptor]];
+        for (id descriptor in screens) [displays addObject:[[self alloc] initWithDescriptor:descriptor alone:screens.count < 2]];
         return displays;
     } @catch (NSException *exception) {
         if (error) *error = TSBErrorFromException(exception, @"Listing the displays");
@@ -137,16 +161,17 @@ static NSArray *_Nullable TSBIntegratedScreens(TSBDevice *device, NSError **erro
 
 - (BOOL)isLit {
     @try {
-        return TSBScreenIsLit(_descriptor);
+        return TSBScreenIsLit(_descriptor, _alone);
     } @catch (NSException *exception) {
         return YES;
     }
 }
 
-- (instancetype)initWithDescriptor:(id)descriptor {
+- (instancetype)initWithDescriptor:(id)descriptor alone:(BOOL)alone {
     self = [super init];
     if (!self) return nil;
     _descriptor = descriptor;
+    _alone = alone;
     _token = [NSUUID UUID];
     _queue = dispatch_queue_create("dev.tether.simulator.display", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     _lock = OS_UNFAIR_LOCK_INIT;

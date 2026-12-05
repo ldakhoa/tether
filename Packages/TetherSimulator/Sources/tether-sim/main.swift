@@ -19,6 +19,7 @@ let usage = """
       swipe <device> <x1> <y1> <x2> <y2> [ms]
       pinch <device> <cx> <cy> <from> <to> [ms] two fingers, spread from→to points
       rotate <device> <orientation>            portrait, landscapeLeft, portraitUpsideDown, landscapeRight
+      fold <device> <degrees>...               a foldable's hinge: 0 closed, 180 open; several in turn
       orientation <device> [watch-seconds]     the orientation, then changes while watching
       type <device> <text> [--at <x> <y>]       optionally tap a text field first
       key <device> <name>                      return, escape, delete, tab, up, a…
@@ -201,6 +202,27 @@ func run(_ arguments: [String]) async throws {
                 try await session.sendTouches(fingers(from + (to - from) * Double(step) / Double(steps), .moved))
             }
             try await session.sendTouches(fingers(to, .ended))
+        }
+
+    case "fold":
+        // Several angles are set one after another in one session, as the app does.
+        let angles = arguments.dropFirst(2).map { text -> Double in
+            guard let degrees = Double(text) else { fail("The hinge angle is a number of degrees, 0 to 180.") }
+            return degrees
+        }
+        guard !angles.isEmpty else { fail("Give at least one hinge angle, 0 to 180.") }
+        try await withSession(try argument(1, arguments)) { session in
+            for degrees in angles {
+                let start = ContinuousClock.now
+                do {
+                    try await session.fold(.hingeAngle(degrees))
+                    let state = try await session.postureState()
+                    print("\(state.posture) at \(state.hingeAngle.map { "\($0)" } ?? "?") degrees after \(ContinuousClock.now - start)")
+                } catch {
+                    print("\(degrees): \(error.localizedDescription)")
+                }
+                try await Task.sleep(for: .seconds(2))
+            }
         }
 
     case "rotate":

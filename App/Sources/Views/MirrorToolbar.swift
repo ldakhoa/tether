@@ -76,7 +76,7 @@ struct MirrorBottomBar: View {
                     RotateButton(mirror: mirror)
                     RotateMenu(mirror: mirror)
                     if let posture = mirror.posture {
-                        PostureButton(mirror: mirror, state: posture)
+                        PostureButtons(mirror: mirror, state: posture)
                     }
                     MoreMenu(mirror: mirror, window: window)
                 }

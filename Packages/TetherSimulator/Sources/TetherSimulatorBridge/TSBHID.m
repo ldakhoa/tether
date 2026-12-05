@@ -304,15 +304,6 @@ xpc_connection_t TSBConnectToGuestService(id simDevice, NSString *service, NSErr
 
 // MARK: - Client
 
-/// Nil when the HID service accepted the hinge report.
-static NSError *_Nullable TSBHingeReplyError(xpc_object_t reply) {
-    if (xpc_get_type(reply) == XPC_TYPE_ERROR) {
-        const char *description = xpc_dictionary_get_string(reply, XPC_ERROR_KEY_DESCRIPTION);
-        return TSBMakeError(TSBErrorOperationFailed, [NSString stringWithFormat:@"The simulator's HID service did not answer the hinge report (%s).", description ?: "connection error"], nil);
-    }
-    return nil;
-}
-
 @implementation TSBHIDClient {
     dispatch_queue_t _queue;      // serializes every send, so input keeps its call order
     os_unfair_lock _lock;
@@ -689,21 +680,17 @@ static NSError *TSBInvalidatedError(void) {
         return;
     }
     double clamped = MIN(MAX(degrees, 0), 180);
-    dispatch_async(_queue, ^{
-        if ([self isInvalidated] || !self->_connection) {
-            completion(TSBInvalidatedError());
-            return;
-        }
+    // Sent like every other input, without asking for a reply: the HID service never answers a
+    // vendor-defined report, and a request for one comes back as an interrupted connection.
+    __block BOOL encoded = YES;
+    [self enqueueDTUHID:^xpc_object_t {
         xpc_object_t message = TSBDTUHIDHingeMessage(clamped);
-        if (!message) {
-            completion(TSBMakeError(TSBErrorOperationFailed, @"Could not encode the hinge report.", nil));
-            return;
-        }
-        self->_sentSinceDrain = YES;
-        xpc_connection_send_message_with_reply(self->_connection, message, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(xpc_object_t reply) {
-            completion(TSBHingeReplyError(reply));
-        });
-    });
+        encoded = message != nil;
+        return message;
+    }
+             completion:^(NSError *error) {
+        completion(error ?: (encoded ? nil : TSBMakeError(TSBErrorOperationFailed, @"Could not encode the hinge report.", nil)));
+    }];
 }
 
 - (void)sendCrownRotation:(double)delta completion:(void (^)(NSError *))completion {

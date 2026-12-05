@@ -125,18 +125,13 @@ public final class SimulatorSession: DeviceSession {
 
     // MARK: Posture
 
-    /// Whether the guest folds when the hinge report arrives. The report is the one Xcode's
-    /// Device Hub sends (`TSBHingeMessageSummary`), and the simulator's HID server passes it to the
-    /// guest, but on the iOS 27.1 simulator nothing acts on it: the reader in locationd never
-    /// starts, and the cover display stays lit at every angle. Until a runtime folds, the posture
-    /// is read-only and says why.
-    static let guestFoldsOnHingeReports = false
-
-    /// Why the hinge cannot be set from Tether.
+    /// Why the hinge cannot be set from Tether, where it cannot.
     static let postureUnsupportedReason =
-        "The iPhone Duo simulator can’t be folded from outside: it ignores the hinge angle sent to it, so it stays as it booted."
+        "This Xcode’s simulator input has no hinge control; folding a simulator needs Xcode 27 or later."
 
-    private var canSetHinge: Bool { Self.guestFoldsOnHingeReports && hid?.supportsHinge == true }
+    /// The hinge is set with the report Xcode's Device Hub sends (`TSBHingeMessageSummary`), which
+    /// needs the simulator's newer input service.
+    private var canSetHinge: Bool { hid?.supportsHinge == true }
 
     /// The hinge angle Tether last set; nil until then (a simulator boots closed).
     private let hingeAngle = Mutex<Double?>(nil)
@@ -199,7 +194,7 @@ public final class SimulatorSession: DeviceSession {
         activeDisplays.stream()
     }
 
-    /// The host cannot read the hinge, only which screen is lit: the cover means closed, the
+    /// The host cannot read the hinge, only which screen shows something: the cover means closed, the
     /// inner display means half open or open (the two look the same from outside).
     private static func posture(of display: SimulatorDisplay) -> DevicePosture {
         posture(screenName: display.screenName)

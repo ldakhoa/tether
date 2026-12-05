@@ -71,6 +71,13 @@ struct FoldableMirrorTests {
         let settable = PostureBarState(state: PostureState(posture: .halfOpen, settable: [.open, .closed]), display: "Inner")
         #expect(settable.isEnabled)
         #expect(settable.help == "Partially Open, showing the Inner display. Click to fold or unfold.")
+        // In the bar each pose has a button: the current one says the state, the others their name.
+        #expect(settable.help(for: .halfOpen) == "Partially Open, showing the Inner display.")
+        #expect(settable.help(for: .open) == "Open")
+        #expect(closed.help(for: .open) == closed.help)
+        let withAngle = PostureBarState(
+            state: PostureState(posture: .halfOpen, settable: Set(DevicePosture.presets), hingeAngle: 130, angleSettable: true), display: "Inner")
+        #expect(withAngle.help(for: .halfOpen) == "Partially Open, 130°, showing the Inner display. Click to set the hinge angle.")
     }
 
     @Test func everyPostureHasASymbolAndATitle() {

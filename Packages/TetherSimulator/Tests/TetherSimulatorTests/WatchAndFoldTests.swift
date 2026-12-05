@@ -90,8 +90,23 @@ struct FoldableDisplayTests {
         let reason = SimulatorSession.postureUnsupportedReason
         #expect(reason.hasSuffix("."))
         #expect(reason.contains("hinge"))
-        // The iOS 27.1 simulator ignores the hinge report, so no simulator offers to fold.
-        #expect(!SimulatorSession.guestFoldsOnHingeReports)
+    }
+
+    @Test func aScreenTheGuestTurnedOffIsBlackEverywhere() {
+        let properties: [IOSurfacePropertyKey: any Sendable] = [
+            .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),  // 'BGRA'
+        ]
+        guard let surface = IOSurface(properties: properties) else {
+            Issue.record("could not make a surface")
+            return
+        }
+        #expect(!TSBSurfaceShowsContent(surface))
+        // One lit status-bar-sized strip is enough.
+        surface.lock(options: [], seed: nil)
+        let row = surface.baseAddress + 10 * surface.bytesPerRow
+        memset(row, 0xC0, surface.bytesPerRow * 12)
+        surface.unlock(options: [], seed: nil)
+        #expect(TSBSurfaceShowsContent(surface))
     }
 
     @Test func withTheHingeServiceEveryPresetAndAngleCanBeSet() {

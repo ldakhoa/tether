@@ -87,11 +87,14 @@ NS_SWIFT_SENDABLE
 ///
 /// Most devices have one. A foldable (iPhone Duo) has two: screen 1, "primary", is the cover
 /// display (466x678 pt) and screen 3, "primary-1", the inner display (669x951 pt). Both stay
-/// powered; the guest lights the one that goes with the posture and turns the other's backlight
-/// off, so `lit` is what says which one is in use.
+/// powered; the guest draws on the one that goes with the posture and blanks the other, so `lit`
+/// is what says which one is in use.
 /// How likely a built-in screen is the one in use; the lowest rank wins. Lit screens come first,
 /// lowest ID first; with none lit (mid-fold), the one CoreSimulator calls "primary".
 FOUNDATION_EXPORT NSInteger TSBScreenRank(NSInteger screenID, BOOL isPrimary, BOOL isLit);
+/// NO when every sampled pixel of the surface is black, which is how a screen the guest turned off
+/// looks. A surface in a format this cannot read counts as showing content.
+FOUNDATION_EXPORT BOOL TSBSurfaceShowsContent(IOSurface *surface);
 
 NS_SWIFT_SENDABLE
 @interface TSBDisplay : NSObject
@@ -107,8 +110,8 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly, copy, nullable) NSString *deviceName;
 /// The pixel size CoreSimulator reports, even while the screen has no surface.
 @property (nonatomic, readonly) CGSize pixelSize;
-/// YES while the guest has this screen's backlight on. An unlit screen still has a surface, but
-/// it stays black and gets no frames.
+/// YES while the guest shows something on this screen. A screen it turned off still has a
+/// surface, but it is black. Always YES for a device's only screen.
 @property (nonatomic, readonly, getter=isLit) BOOL lit;
 
 /// Current framebuffer surface. The simulator renders into it in place.
@@ -120,8 +123,7 @@ NS_SWIFT_SENDABLE
 - (BOOL)startWithFrameHandler:(void (NS_SWIFT_SENDABLE ^)(void))frameHandler
                surfaceHandler:(void (NS_SWIFT_SENDABLE ^)(IOSurface *_Nullable surface))surfaceHandler
                         error:(NSError **)error;
-/// As above, and `propertiesHandler` runs when the screen's properties change (its backlight
-/// going on or off when a foldable is folded or unfolded).
+/// As above, and `propertiesHandler` runs when the screen's properties change.
 - (BOOL)startWithFrameHandler:(void (NS_SWIFT_SENDABLE ^)(void))frameHandler
                surfaceHandler:(void (NS_SWIFT_SENDABLE ^)(IOSurface *_Nullable surface))surfaceHandler
             propertiesHandler:(nullable void (NS_SWIFT_SENDABLE ^)(void))propertiesHandler
@@ -187,8 +189,8 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) BOOL supportsHinge;
 /// Opens a foldable's hinge to `degrees` (0 closed, 180 flat), as Xcode's hinge slider does: a
 /// vendor-defined HID report that the guest's HID service hands to the hinge sensor. `completion`
-/// runs once the service has answered; the display that goes with the new angle lights shortly
-/// after.
+/// runs once the report is sent (the service never answers one); the display that goes with the
+/// new angle lights shortly after.
 - (void)sendHingeAngle:(double)degrees completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
 /// Waits briefly for input already sent to be delivered, then releases the connection. Later
 /// sends fail with TSBErrorInvalidated.

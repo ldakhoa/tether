@@ -159,7 +159,7 @@ step, after which only apps that trust user certificates (such as Chrome) are re
   `liquid_glass`, `volume`; on a foldable `posture`: "closed", "half_open" (130°) or "open"
   (180°), and `hinge_angle`: degrees from 0 to 180), `value`* (its description lists what each
   takes). Folding waits for the display to change and answers with the posture, the angle and
-  the display now in use. iPhone Duo simulators cannot be folded from outside and refuse both.
+  the display now in use. iPhone Duo simulators fold with Xcode 27 or later.
 - `set_location`: `latitude`*, `longitude`*.
 - `clear_location`.
 - `play_route`: `points`* (each `latitude`, `longitude`), `speed` (metres per second).
