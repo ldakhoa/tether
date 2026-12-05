@@ -41,6 +41,18 @@ struct SidebarArrangementTests {
         #expect(arrangement.available.first?.devices.map(\.name) == ["iPhone C", "iPhone B", "iPhone A"])
     }
 
+    @Test func sortsByRecentUseWithRunningDevicesFirst() {
+        let used: [DeviceID: Date] = [
+            "iPhone C": Date(timeIntervalSinceReferenceDate: 200), "iPhone B": Date(timeIntervalSinceReferenceDate: 100),
+        ]
+        let arrangement = SidebarArrangement.arrange(sections, query: "", groups: .all, order: .recent, lastUsed: used)
+        // B is running, C was used, A never was.
+        #expect(arrangement.available.first?.devices.map(\.name) == ["iPhone B", "iPhone C", "iPhone A"])
+        // With nothing recorded it is the name order.
+        let fresh = SidebarArrangement.arrange(sections, query: "", groups: .all, order: .recent)
+        #expect(fresh.available.first?.devices.map(\.name) == ["iPhone B", "iPhone A", "iPhone C"])
+    }
+
     @Test func showsOneKindAndHonoursTheFilter() {
         let simulators = SidebarArrangement.arrange(sections, query: "", groups: .simulators, order: .name)
         #expect(simulators.available.map(\.group) == [.simulators])
@@ -74,11 +86,28 @@ struct SidebarPersistenceTests {
         #expect(second.selection == "FAKE-IPAD")
     }
 
+    @Test func remembersWhenDevicesWereLastRunning() {
+        let defaults = scratchDefaults()
+        let stopped = device("Stopped", .simulator, .shutdown), running = device("Running", .simulator, .booted)
+        let elsewhere = Date(timeIntervalSinceReferenceDate: 50), now = Date(timeIntervalSinceReferenceDate: 1000)
+        let first = DeviceListModel(registry: DeviceRegistry(backends: []), store: defaults) { $0.name == "Stopped" ? elsewhere : nil }
+        first.noteUse(of: [stopped, running], now: now)
+        #expect(first.lastUsed == ["Stopped": elsewhere, "Running": now])
+        // Within the minute a running device keeps its time; later it moves forward.
+        first.noteUse(of: [running], now: now.addingTimeInterval(30))
+        #expect(first.lastUsed["Running"] == now)
+        first.noteUse(of: [running], now: now.addingTimeInterval(90))
+        #expect(first.lastUsed["Running"] == now.addingTimeInterval(90))
+
+        let second = DeviceListModel(registry: DeviceRegistry(backends: []), store: defaults) { _ in nil }
+        #expect(second.lastUsed["Stopped"] == elsewhere)
+    }
+
     @Test func theDemoAndTestsRememberNothing() {
         let model = DeviceListModel(registry: DeviceRegistry(backends: []))
         model.apply(FakeBackend.sampleDevices())
         #expect(model.selection == "FAKE-IPHONE")
-        #expect(model.sortOrder == .name && model.groupFilter == .all && model.collapsedSections.isEmpty)
+        #expect(model.sortOrder == .recent && model.groupFilter == .all && model.collapsedSections.isEmpty)
     }
 
     @Test func newSimulatorStartsOnTheChosenPlatform() {

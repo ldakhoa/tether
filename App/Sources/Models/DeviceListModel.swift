@@ -44,12 +44,16 @@ final class DeviceListModel {
     var filterText = "" {
         didSet { store?.set(filterText, forKey: Keys.filter) }
     }
-    var sortOrder = DeviceSortOrder.name {
+    var sortOrder = DeviceSortOrder.recent {
         didSet { store?.set(sortOrder.rawValue, forKey: Keys.sort) }
     }
     var groupFilter = DeviceGroupFilter.all {
         didSet { store?.set(groupFilter.rawValue, forKey: Keys.groups) }
     }
+    /// When each device was last seen running, here or (for a simulator) anywhere on this Mac.
+    /// The Recent sort order reads it. Selecting a device does not count, so walking the list
+    /// with the arrow keys never reorders it.
+    private(set) var lastUsed: [DeviceID: Date] = [:]
     /// Sidebar sections the person collapsed, by `DeviceGroup.sectionKey` or
     /// `SidebarArrangement.unavailableKey`.
     var collapsedSections: Set<String> = [] {
@@ -80,6 +84,8 @@ final class DeviceListModel {
         static let sort = "SidebarSort"
         static let groups = "SidebarGroups"
         static let collapsed = "SidebarCollapsedSections"
+        /// Device ID to when it was last seen running, as seconds since the reference date.
+        static let lastUsed = "SidebarLastUsed"
         /// Simulator ID to whether it starts slim, from Restart as Slim or Full Simulator.
         static let slimChoices = "SimulatorSlimChoices"
     }
@@ -92,13 +98,29 @@ final class DeviceListModel {
         }
     }
 
-    init(registry: DeviceRegistry, store: UserDefaults? = LaunchOptions.current.usesDemo ? nil : .standard) {
+    /// When a device was last used outside the app, if that can be told. Nil in the demo and
+    /// under tests.
+    @ObservationIgnored private let usedElsewhere: @Sendable (DeviceDescriptor) -> Date?
+
+    init(
+        registry: DeviceRegistry, store: UserDefaults? = LaunchOptions.current.usesDemo ? nil : .standard,
+        usedElsewhere: (@Sendable (DeviceDescriptor) -> Date?)? = nil
+    ) {
         self.registry = registry
         self.store = store
+        if let usedElsewhere {
+            self.usedElsewhere = usedElsewhere
+        } else if store == nil {
+            self.usedElsewhere = { _ in nil }
+        } else {
+            self.usedElsewhere = { SimulatorRecency.lastChange(of: $0) }
+        }
         guard let store else { return }
+        let used = store.dictionary(forKey: Keys.lastUsed) as? [String: Double] ?? [:]
+        lastUsed = Dictionary(uniqueKeysWithValues: used.map { (DeviceID(rawValue: $0.key), Date(timeIntervalSinceReferenceDate: $0.value)) })
         rememberedSelection = store.string(forKey: Keys.selection).map(DeviceID.init(rawValue:))
         filterText = store.string(forKey: Keys.filter) ?? ""
-        sortOrder = store.string(forKey: Keys.sort).flatMap(DeviceSortOrder.init(rawValue:)) ?? .name
+        sortOrder = store.string(forKey: Keys.sort).flatMap(DeviceSortOrder.init(rawValue:)) ?? .recent
         groupFilter = store.string(forKey: Keys.groups).flatMap(DeviceGroupFilter.init(rawValue:)) ?? .all
         collapsedSections = Set(store.stringArray(forKey: Keys.collapsed) ?? [])
         hiddenIDs = Set((store.stringArray(forKey: Preferences.hiddenDevices) ?? []).map(DeviceID.init(rawValue:)))
@@ -108,7 +130,7 @@ final class DeviceListModel {
 
     /// The sections as the sidebar shows them: filtered, sorted, unavailable devices apart.
     var arrangement: SidebarArrangement {
-        SidebarArrangement.arrange(sections, query: filterText, groups: groupFilter, order: sortOrder)
+        SidebarArrangement.arrange(sections, query: filterText, groups: groupFilter, order: sortOrder, lastUsed: lastUsed)
     }
 
     var selectedDevice: DeviceDescriptor? {
@@ -187,6 +209,7 @@ final class DeviceListModel {
         isApplying = true
         defer { isApplying = false }
         self.devices = devices
+        noteUse(of: devices)
         sections = DeviceSection.sections(for: listedDevices)
         hasLoaded = true
         if let name = pendingSelectionName {
@@ -206,6 +229,25 @@ final class DeviceListModel {
         if selection == nil || (selection != .noDevicesRow && device(selection!) == nil) {
             selection = bootedDevices.first?.id ?? sections.first?.devices.first?.id
         }
+    }
+
+    /// A running device was used now; a stopped simulator was used when it last changed on disk.
+    /// Times only move forward, and a running device's is rewritten at most once a minute.
+    func noteUse(of devices: [DeviceDescriptor], now: Date = .now) {
+        var used = lastUsed
+        for device in devices {
+            let known = used[device.id]
+            if device.isBooted {
+                if known.map({ now.timeIntervalSince($0) > 60 }) ?? true { used[device.id] = now }
+            } else if let elsewhere = usedElsewhere(device), known.map({ elsewhere > $0 }) ?? true {
+                used[device.id] = elsewhere
+            }
+        }
+        guard used != lastUsed else { return }
+        lastUsed = used
+        store?.set(
+            Dictionary(uniqueKeysWithValues: used.map { ($0.key.rawValue, $0.value.timeIntervalSinceReferenceDate) }),
+            forKey: Keys.lastUsed)
     }
 
     /// What a launch argument asked to select instead of the first running device.

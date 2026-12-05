@@ -3,6 +3,9 @@ import TetherCore
 
 /// How the sidebar orders devices within a section.
 enum DeviceSortOrder: String, CaseIterable, Identifiable, Sendable {
+    /// Running devices first, then the most recently used, as Device Hub lists them. Devices
+    /// never used follow in name order.
+    case recent
     /// Running devices first, then by name.
     case name
     /// Newest OS first, then by name.
@@ -12,8 +15,9 @@ enum DeviceSortOrder: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
+        case .recent: "Recent"
         case .name: "Name"
-        case .osVersion: "OS Version"
+        case .osVersion: "Operating System"
         }
     }
 }
@@ -53,20 +57,31 @@ struct SidebarArrangement: Equatable, Sendable {
     var unavailable: [DeviceDescriptor]
 
     static func arrange(
-        _ sections: [DeviceSection], query: String, groups: DeviceGroupFilter, order: DeviceSortOrder
+        _ sections: [DeviceSection], query: String, groups: DeviceGroupFilter, order: DeviceSortOrder,
+        lastUsed: [DeviceID: Date] = [:]
     ) -> SidebarArrangement {
         let shown = DeviceFilter.filter(sections, query: query).filter { groups.includes($0.group) }
         let available = shown.compactMap { section -> DeviceSection? in
-            let devices = sorted(section.devices.filter { $0.state != .unavailable }, by: order)
+            let devices = sorted(section.devices.filter { $0.state != .unavailable }, by: order, lastUsed: lastUsed)
             return devices.isEmpty ? nil : DeviceSection(group: section.group, devices: devices)
         }
-        let unavailable = sorted(shown.flatMap(\.devices).filter { $0.state == .unavailable }, by: order)
+        let unavailable = sorted(shown.flatMap(\.devices).filter { $0.state == .unavailable }, by: order, lastUsed: lastUsed)
         return SidebarArrangement(available: available, unavailable: unavailable)
     }
 
     /// `.name` keeps the sections' own order (running first, then name).
-    private static func sorted(_ devices: [DeviceDescriptor], by order: DeviceSortOrder) -> [DeviceDescriptor] {
+    private static func sorted(
+        _ devices: [DeviceDescriptor], by order: DeviceSortOrder, lastUsed: [DeviceID: Date]
+    ) -> [DeviceDescriptor] {
         switch order {
+        case .recent:
+            // A stable sort over the name order, which also breaks ties between unused devices.
+            return devices.enumerated().sorted { lhs, rhs in
+                if lhs.element.isBooted != rhs.element.isBooted { return lhs.element.isBooted }
+                let (left, right) = (lastUsed[lhs.element.id], lastUsed[rhs.element.id])
+                if left != right { return (left ?? .distantPast) > (right ?? .distantPast) }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
         case .name:
             return devices
         case .osVersion:
