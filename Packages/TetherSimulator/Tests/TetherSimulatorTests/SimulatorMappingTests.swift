@@ -68,7 +68,7 @@ struct StateAndPlatformTests {
 
 struct DescriptorTests {
     static func record(
-        udid: String = "CF8AD760-EB5C-4656-B435-4D633CFB4E3D", name: String = "iPhone 17", state: UInt = 3, available: Bool = true,
+        udid: String = "00000000-0000-0000-0000-00000000C001", name: String = "iPhone 17", state: UInt = 3, available: Bool = true,
         runtime: String? = "com.apple.CoreSimulator.SimRuntime.iOS-26-3", version: String? = "26.3.1", family: String? = "iPhone",
         model: String? = "iPhone18,3"
     ) -> SimulatorRecord {
@@ -80,7 +80,7 @@ struct DescriptorTests {
 
     @Test func descriptorCarriesEveryField() throws {
         let descriptor = try #require(SimulatorMapping.descriptor(for: Self.record()))
-        #expect(descriptor.id == DeviceID("CF8AD760-EB5C-4656-B435-4D633CFB4E3D"))
+        #expect(descriptor.id == DeviceID("00000000-0000-0000-0000-00000000C001"))
         #expect(descriptor.name == "iPhone 17")
         #expect(descriptor.kind == .simulator)
         #expect(descriptor.platform == .iOS)
