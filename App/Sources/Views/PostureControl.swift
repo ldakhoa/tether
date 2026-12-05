@@ -63,7 +63,7 @@ struct PostureBarState: Equatable {
     }
 
     /// Added to every pose's help tag where the hinge can be set to any angle.
-    static let hingeHint = "Option-click to set the hinge angle."
+    static let hingeHint = "Hold Option to set the hinge angle."
 
     static func angleText(_ degrees: Double) -> String {
         "\(Int(degrees.rounded()))°"
@@ -90,28 +90,54 @@ struct PostureBarState: Equatable {
 }
 
 /// The posture of a foldable in the bottom bar, as Device Hub shows it: a divider, then one
-/// button per pose with the current one filled. A click folds or unfolds; an Option-click opens
-/// the hinge angle instead. Disabled, with the reason in the help tags, where the device cannot be
-/// folded from here.
+/// button per pose with the current one filled. While Option is held the buttons give way to a
+/// hinge slider, and the device folds as it is dragged. Disabled, with the reason in the help
+/// tags, where the device cannot be folded from here.
 struct PostureButtons: View {
     let mirror: MirrorModel
     let state: PostureState
-    @State private var showsControls = false
+    /// Shows the hinge slider without Option held, for previews and snapshots.
+    var alwaysShowsHinge = false
+    @State private var optionIsDown = false
+    /// The slider's value while it is dragged, so it stays put if Option is let go mid-drag.
+    @State private var dragging: Double?
+    @Environment(\.controlActiveState) private var controlActiveState
 
     var body: some View {
         let bar = PostureBarState(state: state, display: mirror.activeDisplayName, pending: mirror.pendingFold)
+        let showsHinge = bar.angleSettable && (alwaysShowsHinge || optionIsDown || dragging != nil)
         HStack(spacing: 2) {
             Divider()
                 .frame(height: 16)
                 .padding(.horizontal, 3)
+            // The buttons keep their place under the slider, so the bar does not change width.
+            poses(bar)
+                .opacity(showsHinge ? 0 : 1)
+                .allowsHitTesting(!showsHinge)
+                .accessibilityHidden(showsHinge)
+                .overlay {
+                    if showsHinge {
+                        hingeSlider(bar)
+                    }
+                }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Posture")
+        .onModifierKeysChanged(mask: .option) { _, keys in
+            optionIsDown = keys.contains(.option)
+        }
+        .onChange(of: controlActiveState) { _, active in
+            // Option let go while another window had the keyboard is never reported here.
+            if active == .inactive { optionIsDown = false }
+        }
+    }
+
+    private func poses(_ bar: PostureBarState) -> some View {
+        HStack(spacing: 2) {
             ForEach(DevicePosture.presets, id: \.self) { preset in
                 let isCurrent = bar.posture == preset
                 Button {
-                    if bar.angleSettable && NSEvent.modifierFlags.contains(.option) {
-                        showsControls.toggle()
-                    } else {
-                        mirror.fold(.posture(preset))
-                    }
+                    mirror.fold(.posture(preset))
                 } label: {
                     Label(PostureBarState.title(preset), systemImage: PostureBarState.symbol(preset))
                 }
@@ -121,77 +147,32 @@ struct PostureButtons: View {
                 .accessibilityAddTraits(isCurrent ? .isSelected : [])
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Posture")
-        .popover(isPresented: $showsControls, arrowEdge: .top) {
-            PostureControls(mirror: mirror, state: state)
-        }
-    }
-}
-
-/// The popover an Option-click on a pose opens: the poses as a segmented control and the hinge
-/// angle as a slider.
-struct PostureControls: View {
-    let mirror: MirrorModel
-    let state: PostureState
-    /// The slider's value while it is dragged; the hinge follows where it stops.
-    @State private var dragging: Double?
-
-    private var bar: PostureBarState {
-        PostureBarState(state: state, display: mirror.activeDisplayName, pending: mirror.pendingFold)
     }
 
-    var body: some View {
-        let bar = bar
-        VStack(alignment: .leading, spacing: 12) {
-            Picker("Posture", selection: Binding(
-                get: { bar.selectedPreset },
-                set: { posture in if let posture { mirror.fold(.posture(posture)) } }
-            )) {
-                ForEach(bar.presets, id: \.self) { posture in
-                    Label(PostureBarState.title(posture), systemImage: PostureBarState.symbol(posture))
-                        .tag(Optional(posture))
+    /// The hinge from closed to flat. The device follows the drag a whole degree at a time.
+    private func hingeSlider(_ bar: PostureBarState) -> some View {
+        let shown = dragging ?? bar.angle ?? 0
+        return Slider(
+            value: Binding(
+                get: { shown },
+                set: { degrees in
+                    let whole = degrees.rounded()
+                    guard whole != dragging else { return }
+                    dragging = whole
+                    mirror.fold(.hingeAngle(whole))
                 }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-
-            if bar.angleSettable {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Hinge Angle")
-                        Spacer()
-                        Text(PostureBarState.angleText(dragging ?? bar.angle ?? 0))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                    Slider(
-                        value: Binding(get: { dragging ?? bar.angle ?? 0 }, set: { dragging = $0 }),
-                        in: DevicePosture.hingeRange
-                    ) {
-                        Text("Hinge Angle")
-                    } minimumValueLabel: {
-                        Image(systemName: PostureBarState.symbol(.closed))
-                    } maximumValueLabel: {
-                        Image(systemName: PostureBarState.symbol(.open))
-                    } onEditingChanged: { editing in
-                        guard !editing, let degrees = dragging else { return }
-                        mirror.fold(.hingeAngle(degrees))
-                        dragging = nil
-                    }
-                    .labelsHidden()
-                }
-            }
-
-            if let display = bar.display {
-                Text("Showing the \(display) display")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
+            ),
+            in: DevicePosture.hingeRange
+        ) {
+            Text("Hinge Angle")
+        } onEditingChanged: { editing in
+            if !editing { dragging = nil }
         }
-        .padding(16)
-        // Segments share one width, so three need room for "Partially Open" each.
-        .frame(width: 380)
+        .labelsHidden()
+        .controlSize(.small)
+        .padding(.horizontal, 6)
+        .help("Hinge angle, \(PostureBarState.angleText(shown))")
+        .accessibilityValue(PostureBarState.angleText(shown))
     }
 }
 

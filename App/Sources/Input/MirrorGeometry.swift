@@ -32,13 +32,19 @@ struct MirrorGeometry: Equatable, Sendable {
     let screenInCanvas: CGRect
     /// Where the upright canvas sits in the view.
     let canvasRect: CGRect
+    /// How an open foldable is bent at its hinge, across the screen's middle; nil when the
+    /// device is drawn flat. The bent drawing stays inside `canvasRect`.
+    let bend: HingeBend?
 
+    /// `hingeAngle` (degrees, 180 flat) bends the drawing at the screen's horizontal middle in
+    /// native orientation; leave it nil for anything but an open foldable.
     init(
         displaySize: CGSize,
         shape: DeviceShape,
         orientation: DeviceOrientation = .portrait,
         bounds: CGRect,
-        zoom: ZoomMode = .fit
+        zoom: ZoomMode = .fit,
+        hingeAngle: Double? = nil
     ) {
         self.displaySize = displaySize
         self.shape = shape
@@ -49,6 +55,7 @@ struct MirrorGeometry: Equatable, Sendable {
         canvasSize = layout.canvas
         bodyInCanvas = layout.body
         screenInCanvas = layout.screen
+        bend = HingeBend(hingeAngle: hingeAngle, canvasSize: layout.canvas, hingeY: layout.screen.midY)
 
         let upright = orientation.uprightSize(for: layout.canvas)
         let fit = Self.fitScale(uprightCanvas: upright, in: bounds.size)
@@ -119,13 +126,15 @@ struct MirrorGeometry: Equatable, Sendable {
     /// The display size as a person sees it, turned upright.
     var uprightDisplaySize: CGSize { orientation.uprightSize(for: displaySize) }
 
-    /// The native canvas point under a view point.
+    /// The native canvas point under a view point: on a bent device, the point of the flat
+    /// drawing that is seen there.
     func canvasPoint(for viewPoint: CGPoint) -> CGPoint {
         let upright = CGPoint(
             x: (viewPoint.x - canvasRect.minX) / scale,
             y: (viewPoint.y - canvasRect.minY) / scale
         )
-        return orientation.nativePoint(for: upright, in: canvasSize)
+        let native = orientation.nativePoint(for: upright, in: canvasSize)
+        return bend?.flatPoint(forProjected: native) ?? native
     }
 
     /// The display point under `viewPoint`, or nil when it is outside the screen.
@@ -167,12 +176,14 @@ struct MirrorGeometry: Equatable, Sendable {
 
     /// Where a native display point appears in the view.
     func viewPoint(forDisplayPoint point: CGPoint) -> CGPoint {
-        let canvas = CGPoint(x: point.x + screenInCanvas.minX, y: point.y + screenInCanvas.minY)
+        let flat = CGPoint(x: point.x + screenInCanvas.minX, y: point.y + screenInCanvas.minY)
+        let canvas = bend?.projectedPoint(forFlat: flat) ?? flat
         let upright = orientation.uprightPoint(for: canvas, in: canvasSize)
         return CGPoint(x: canvasRect.minX + upright.x * scale, y: canvasRect.minY + upright.y * scale)
     }
 
-    /// The screen's rectangle in the view.
+    /// The screen's rectangle in the view, drawn flat. On a bent device the screen is seen
+    /// inside this rectangle, a little smaller.
     var screenViewRect: CGRect {
         let upright = orientation.uprightRect(for: screenInCanvas, in: canvasSize)
         return CGRect(
@@ -231,6 +242,7 @@ struct MirrorGeometry: Equatable, Sendable {
     /// with a Home button.
     func homeGestureStart(at viewPoint: CGPoint) -> CGPoint? {
         guard !isEmpty, !shape.hasHomeButton else { return nil }
+        if bend != nil { return bentHomeGestureStart(at: viewPoint) }
         let screen = screenViewRect
         let chin: CGFloat
         if shape.hasFrame {
@@ -247,5 +259,21 @@ struct MirrorGeometry: Equatable, Sendable {
         let size = uprightDisplaySize
         let start = CGPoint(x: min(max(upright.x, 0), size.width), y: size.height - 0.5)
         return nativeDisplayPoint(forUpright: start)
+    }
+
+    /// `homeGestureStart(at:)` on a bent device, worked out on the flat drawing under the pointer.
+    private func bentHomeGestureStart(at viewPoint: CGPoint) -> CGPoint? {
+        let chin: CGFloat
+        if shape.hasFrame {
+            let body = orientation.uprightRect(for: bodyInCanvas, in: canvasSize)
+            let screenUpright = orientation.uprightRect(for: screenInCanvas, in: canvasSize)
+            chin = body.maxY - screenUpright.maxY
+        } else {
+            chin = 24 / scale
+        }
+        let upright = uprightDisplayPoint(for: viewPoint)
+        let size = uprightDisplaySize
+        guard upright.y > size.height, upright.y <= size.height + chin, upright.x >= 0, upright.x <= size.width else { return nil }
+        return nativeDisplayPoint(forUpright: CGPoint(x: upright.x, y: size.height - 0.5))
     }
 }

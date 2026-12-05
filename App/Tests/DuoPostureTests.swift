@@ -200,9 +200,9 @@ struct DuoMirrorTests {
         #expect(!session.events.contains { if case .fold = $0 { true } else { false } })
     }
 
-    /// The bottom bar with the posture control, the control's popover and the Duo's frames, for
+    /// The bottom bar with the posture control, the hinge slider and the Duo's frames, for
     /// review. Written only when `TETHER_SNAPSHOT_DIR` names a folder.
-    @Test func theBarThePopoverAndTheFramesRender() async throws {
+    @Test func theBarTheHingeSliderAndTheFramesRender() async throws {
         let (settable, _) = try await connectedDuo(PostureState(
             posture: .halfOpen, settable: Set(DevicePosture.presets), hingeAngle: 130, angleSettable: true), id: "DUO-A")
         let (readOnly, _) = try await connectedDuo(PostureState(
@@ -216,8 +216,8 @@ struct DuoMirrorTests {
                                size: CGSize(width: 520, height: 64), name: "duo-bottom-bar-\(suffix)")
             try renderInWindow(MirrorBottomBar(mirror: readOnly, window: window).environment(model).padding(10), scheme: scheme,
                                size: CGSize(width: 520, height: 64), name: "duo-bottom-bar-read-only-\(suffix)")
-            try renderInWindow(PostureControls(mirror: settable, state: try #require(settable.posture)), scheme: scheme,
-                               size: CGSize(width: 380, height: 160), name: "duo-posture-popover-\(suffix)")
+            try renderInWindow(PostureButtons(mirror: settable, state: try #require(settable.posture), alwaysShowsHinge: true).padding(10),
+                               scheme: scheme, size: CGSize(width: 160, height: 50), name: "duo-hinge-slider-\(suffix)")
         }
         for (name, size) in [("closed", coverSize), ("open", innerSize)] {
             for dark in [false, true] {

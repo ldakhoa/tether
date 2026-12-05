@@ -40,6 +40,9 @@ final class MirrorModel {
     private(set) var posture: PostureState?
     /// The fold asked for and not yet finished, so the bar shows it at once.
     private(set) var pendingFold: FoldRequest?
+    /// A foldable's hinge angle in degrees, 0 closed to 180 flat: the one asked for while a fold is
+    /// under way, else the device's. Nil where it is not known, and for other devices.
+    var hingeAngle: Double? { pendingFold?.angle ?? posture?.hingeAngle }
     /// The recording in progress, whoever started it.
     private(set) var recording: Recording?
     /// How many windows show this device now.
@@ -347,13 +350,18 @@ final class MirrorModel {
         }
     }
 
-    /// Folds or unfolds a foldable (the posture control and the Device menu). A newer request
-    /// replaces one still waiting, so dragging the hinge slider sends only where it stops.
+    /// Folds or unfolds a foldable (the posture control and the Device menu). The hinge is set
+    /// one request at a time, in the order asked; a request overtaken while it waited its turn is
+    /// dropped, so dragging the hinge slider sends the angles the device can keep up with and
+    /// always the one where the drag stops.
     func fold(_ request: FoldRequest) {
         guard let session, canFold(request) else { return }
         pendingFold = request
-        foldTask?.cancel()
+        let previous = foldTask
+        previous?.cancel()
         foldTask = Task { [weak self] in
+            await previous?.value
+            guard !Task.isCancelled else { return }
             do {
                 try await session.fold(request)
                 let state = try? await session.postureState()

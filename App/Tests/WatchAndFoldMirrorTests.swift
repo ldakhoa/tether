@@ -78,8 +78,8 @@ struct FoldableMirrorTests {
         let withAngle = PostureBarState(
             state: PostureState(posture: .halfOpen, settable: Set(DevicePosture.presets), hingeAngle: 130, angleSettable: true), display: "Inner")
         // Where the hinge takes any angle, every pose says how to reach it.
-        #expect(withAngle.help(for: .halfOpen) == "Partially Open, 130°, showing the Inner display. Option-click to set the hinge angle.")
-        #expect(withAngle.help(for: .open) == "Open. Option-click to set the hinge angle.")
+        #expect(withAngle.help(for: .halfOpen) == "Partially Open, 130°, showing the Inner display. Hold Option to set the hinge angle.")
+        #expect(withAngle.help(for: .open) == "Open. Hold Option to set the hinge angle.")
     }
 
     @Test func everyPostureHasASymbolAndATitle() {

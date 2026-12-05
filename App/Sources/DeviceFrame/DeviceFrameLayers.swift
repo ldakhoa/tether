@@ -28,6 +28,18 @@ final class DeviceFrameLayers {
     private var pressed: FrameControl?
     private var isDark = false
 
+    /// Hides the drawing (the container stays, with any layers added to it). The mirror hides
+    /// it while `HingeBendLayers` draws the device bent.
+    var isDrawingHidden = false {
+        didSet {
+            guard isDrawingHidden != oldValue else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            applyVisibility()
+            CATransaction.commit()
+        }
+    }
+
     init() {
         container.anchorPoint = CGPoint(x: 0.5, y: 0.5)
 
@@ -85,7 +97,6 @@ final class DeviceFrameLayers {
         baseLayer.shadowPath = bodyPath
 
         bandLayer.frame = container.bounds
-        bandLayer.isHidden = !shape.hasFrame
         bandMask.frame = bandLayer.bounds
         let band = shape.bandWidth * s
         let inner = body.insetBy(dx: band, dy: band)
@@ -124,13 +135,20 @@ final class DeviceFrameLayers {
             let rect = CGRect(x: (center.x - diameter / 2) * s, y: (center.y - diameter / 2) * s, width: diameter * s, height: diameter * s)
             homeButtonLayer.path = CGPath(ellipseIn: rect, transform: nil)
             homeButtonLayer.lineWidth = max(1, 2.5 * s)
-            homeButtonLayer.isHidden = false
-        } else {
-            homeButtonLayer.isHidden = true
         }
 
+        applyVisibility()
         layoutButtons()
         applyColors()
+    }
+
+    private func applyVisibility() {
+        let shape = geometry?.shape
+        for layer in [buttonsLayer, baseLayer, hingeLayer, screenLayer, detailLayer, touchesLayer] {
+            layer.isHidden = isDrawingHidden
+        }
+        bandLayer.isHidden = isDrawingHidden || shape?.hasFrame != true
+        homeButtonLayer.isHidden = isDrawingHidden || geometry?.homeButtonCenter == nil || shape?.homeButtonDiameter == nil
     }
 
     private func layoutButtons() {

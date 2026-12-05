@@ -193,7 +193,8 @@ struct MirrorSurface: NSViewRepresentable {
             placeholderDisplaySize: mirror.device.placeholderScreenSize,
             capturesKeyboard: window.capturesKeyboard && mirror.canType,
             shortcutPolicy: KeyboardCapturePolicy(rawValue: shortcutPolicy) ?? .default,
-            designOverlay: designOverlay
+            designOverlay: designOverlay,
+            hingeAngle: mirror.hingeAngle
         ))
         view.pointerTool = window.designTools.pointerTool
         // The Web Inspector's element picker takes the mouse while its page is in inspect mode.

@@ -27,6 +27,9 @@ final class MirrorNSView: NSView {
         var shortcutPolicy = KeyboardCapturePolicy.default
         /// The grid, rulers, design image and highlights drawn over the screen.
         var designOverlay = DesignOverlayConfiguration()
+        /// A foldable's hinge angle in degrees (0 closed, 180 flat), or nil to draw flat. Only an
+        /// open foldable (`.foldableInner`, framed or not) is drawn bent; other shapes ignore it.
+        var hingeAngle: Double?
     }
 
     var onInput: ((InputEvent) -> Void)?
@@ -66,6 +69,18 @@ final class MirrorNSView: NSView {
     }
 
     private let frameLayers = DeviceFrameLayers()
+    /// The device drawn bent at its hinge, made the first time an open foldable is bent.
+    private var bendLayers: HingeBendLayers?
+    /// Whether `bendLayers` shows instead of the flat drawing (also while it flattens).
+    private var drawsBent = false
+    /// The bend `bendLayers` shows or is turning to; nil while it flattens.
+    private var bendTarget: HingeBend?
+    /// Bumped with each change of bend, so a finished flattening knows whether it is current.
+    private var bendGeneration = 0
+    /// The shape family drawn by the last layout, before the frame setting.
+    private var drawnFamily: DeviceShape.Family?
+    /// The shape family for the current display, before the frame setting.
+    private var baseFamily: DeviceShape.Family?
     private let designOverlay = DesignOverlayLayers()
     private var trackingArea: NSTrackingArea?
     private var display: (any DeviceDisplay)?
@@ -97,7 +112,8 @@ final class MirrorNSView: NSView {
     private var pinch = PinchSynthesizer(area: .zero)
     /// Fingers down now, in native display points, for the touch indicators.
     private var fingers: [Int: CGPoint] = [:]
-    private var dotLayers: [Int: CALayer] = [:]
+    /// Each finger's indicator, once in each touches layer (the flat drawing's and the bent one's).
+    private var dotLayers: [Int: [CALayer]] = [:]
     private var heldKeys: Set<HIDKey> = []
     private var escapeHold: Task<Void, Never>?
     private static let escapeKeyCode: UInt16 = 53
@@ -168,6 +184,7 @@ final class MirrorNSView: NSView {
         alignedCopy = nil
         shape = nil
         frameLayers.screenLayer.contents = nil
+        bendLayers?.setScreenContents(nil)
         needsLayout = true
         guard let display else { return }
         let frames = display.frames()
@@ -198,20 +215,23 @@ final class MirrorNSView: NSView {
     private static let contentsChangedSelector = NSSelectorFromString("setContentsChanged")
 
     private func present(_ frame: DisplayFrame) {
-        let screenLayer = frameLayers.screenLayer
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let currentSurface, currentSurface === frame.surface {
             if let alignedCopy { alignedCopy.update(from: frame.surface) }
             // Same surface drawn into in place: tell Core Animation to re-read it.
-            if screenLayer.responds(to: Self.contentsChangedSelector) {
-                screenLayer.perform(Self.contentsChangedSelector)
-            } else {
-                screenLayer.contents = nil
-                screenLayer.contents = frame.surface
+            for screenLayer in [frameLayers.screenLayer] + (bendLayers?.screenLayers ?? []) {
+                if screenLayer.responds(to: Self.contentsChangedSelector) {
+                    screenLayer.perform(Self.contentsChangedSelector)
+                } else {
+                    screenLayer.contents = nil
+                    screenLayer.contents = frame.surface
+                }
             }
         } else {
-            screenLayer.contents = displayableSurface(for: frame.surface)
+            let contents = displayableSurface(for: frame.surface)
+            frameLayers.screenLayer.contents = contents
+            bendLayers?.setScreenContents(contents)
             currentSurface = frame.surface
         }
         CATransaction.commit()
@@ -253,6 +273,7 @@ final class MirrorNSView: NSView {
             ?? DeviceShape.make(.generic, screenSize: size)
         let shape = configuration.showsFrame ? base : base.withoutFrame
         self.shape = shape
+        baseFamily = base.family
         return shape
     }
 
@@ -264,12 +285,15 @@ final class MirrorNSView: NSView {
             return
         }
         let shape = currentShape(for: size)
+        // Only an open foldable bends; with the frame off its bare screen bends too.
+        let bendsAtHinge = baseFamily == .foldableInner
         let geometry = MirrorGeometry(
             displaySize: size,
             shape: shape,
             orientation: configuration.orientation,
             bounds: bounds,
-            zoom: configuration.zoom
+            zoom: configuration.zoom,
+            hingeAngle: bendsAtHinge ? configuration.hingeAngle : nil
         )
         let previous = self.geometry
         self.geometry = geometry
@@ -297,6 +321,7 @@ final class MirrorNSView: NSView {
             animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             frameLayers.container.add(animation, forKey: "rotation")
         }
+        layoutBend(geometry, animated: previous != nil && window != nil && !geometry.isEmpty)
         layoutDots()
         designOverlay.layout(geometry)
         if !geometry.isEmpty { PointerScript.startIfRequested(in: self) }
@@ -360,9 +385,95 @@ final class MirrorNSView: NSView {
         updateColors()
     }
 
+    private var isDark: Bool { effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua }
+
     private func updateColors() {
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         frameLayers.setAppearance(dark: isDark)
+        bendLayers?.setAppearance(dark: isDark)
+    }
+
+    private func setPressed(_ control: FrameControl?) {
+        frameLayers.setPressed(control)
+        bendLayers?.setPressed(control)
+    }
+
+    // MARK: Bending at the hinge
+
+    /// Where an open foldable that has just unfolded from its cover display starts bending, so
+    /// the cover is replaced by the opening device rather than by a flat one.
+    static let unfoldStartAngle: Double = 90
+
+    /// Shows the device bent at its hinge when `geometry` has a bend, flat otherwise, easing
+    /// between the two. The flat drawing is the only one in play for every other device.
+    private func layoutBend(_ geometry: MirrorGeometry, animated: Bool) {
+        let unfolded = drawnFamily == .foldableCover && baseFamily == .foldableInner
+        drawnFamily = baseFamily
+        let target = geometry.bend
+        let start = unfolded && animated && configuration.hingeAngle != nil
+            ? HingeBend(hingeAngle: Self.unfoldStartAngle, canvasSize: geometry.canvasSize, hingeY: geometry.screenInCanvas.midY)
+            : nil
+        guard target != nil || drawsBent || start != nil else { return }
+        let rig = bendLayers ?? makeBendLayers()
+        rig.layout(geometry)
+
+        if let target {
+            if !drawsBent {
+                drawsBent = true
+                setBentDrawingShown(true)
+                bendTarget = target
+                bendGeneration += 1
+                // From the flat device, or from the cover display's fold.
+                rig.show(target, from: .bend(start), animated: animated)
+            } else if target != bendTarget {
+                bendTarget = target
+                bendGeneration += 1
+                rig.show(target, animated: animated)
+            }
+        } else if animated, baseFamily == .foldableInner, bendTarget != nil || start != nil {
+            // Opened flat: ease the bend out, then hand over to the flat drawing.
+            let from: HingeBendLayers.Start = drawsBent ? .onScreen : .bend(start)
+            drawsBent = true
+            setBentDrawingShown(true)
+            bendTarget = nil
+            bendGeneration += 1
+            let generation = bendGeneration
+            rig.show(nil, from: from, animated: true) { [weak self] in
+                guard let self, self.bendGeneration == generation else { return }
+                self.finishFlattening()
+            }
+        } else if !animated || baseFamily != .foldableInner {
+            // Folded to the cover display, another device, or no window to animate in.
+            finishFlattening()
+        }
+    }
+
+    private func finishFlattening() {
+        drawsBent = false
+        bendTarget = nil
+        bendGeneration += 1
+        bendLayers?.show(nil, animated: false)
+        setBentDrawingShown(false)
+    }
+
+    private func setBentDrawingShown(_ shown: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bendLayers?.layer.isHidden = !shown
+        frameLayers.isDrawingHidden = shown
+        CATransaction.commit()
+    }
+
+    private func makeBendLayers() -> HingeBendLayers {
+        let rig = HingeBendLayers()
+        rig.layer.isHidden = true
+        rig.setAppearance(dark: isDark)
+        rig.setScreenContents(frameLayers.screenLayer.contents)
+        frameLayers.container.addSublayer(rig.layer)
+        bendLayers = rig
+        // The touch indicators are remade with one in the bent drawing too.
+        for layer in dotLayers.values.flatMap({ $0 }) { layer.removeFromSuperlayer() }
+        dotLayers.removeAll()
+        return rig
     }
 
     // MARK: Touch indicators
@@ -382,21 +493,25 @@ final class MirrorNSView: NSView {
     private func layoutDots() {
         let scale = geometry?.scale ?? 0
         let visible = configuration.showsTouches && scale > 0 ? fingers : [:]
-        for (finger, layer) in dotLayers where visible[finger] == nil {
-            layer.removeFromSuperlayer()
+        for (finger, layers) in dotLayers where visible[finger] == nil {
+            for layer in layers { layer.removeFromSuperlayer() }
             dotLayers[finger] = nil
         }
         let diameter = min(max(30 * scale, 14), 48)
+        // Each touches layer gets the dot; on a bent device each half shows the part on it.
+        let hosts = [frameLayers.touchesLayer] + (bendLayers?.touchesLayers ?? [])
         for (finger, point) in visible {
-            let layer = dotLayers[finger] ?? makeDot()
-            dotLayers[finger] = layer
-            layer.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
-            layer.cornerRadius = diameter / 2
-            layer.position = CGPoint(x: point.x * scale, y: point.y * scale)
+            let layers = dotLayers[finger] ?? hosts.map(makeDot(in:))
+            dotLayers[finger] = layers
+            for layer in layers {
+                layer.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+                layer.cornerRadius = diameter / 2
+                layer.position = CGPoint(x: point.x * scale, y: point.y * scale)
+            }
         }
     }
 
-    private func makeDot() -> CALayer {
+    private func makeDot(in host: CALayer) -> CALayer {
         let dot = CALayer()
         // A ring, so what is under the finger stays visible.
         dot.backgroundColor = NSColor(white: 1, alpha: 0.18).cgColor
@@ -406,7 +521,7 @@ final class MirrorNSView: NSView {
         dot.shadowOpacity = 0.25
         dot.shadowRadius = 3
         dot.shadowOffset = .zero
-        frameLayers.touchesLayer.addSublayer(dot)
+        host.addSublayer(dot)
         return dot
     }
 
@@ -453,7 +568,7 @@ final class MirrorNSView: NSView {
         let location = location(of: event)
         if let control = geometry.control(at: location) {
             pointer = .control(control, since: .now)
-            frameLayers.setPressed(control)
+            setPressed(control)
         } else if let point = geometry.displayPoint(for: location) ?? geometry.homeGestureStart(at: location) {
             pointer = .touch
             sendTouch(.began, at: point)
@@ -477,7 +592,7 @@ final class MirrorNSView: NSView {
             if let point = geometry.clampedDisplayPoint(for: location) { sendTouch(.moved, at: point) }
         case .control(let control, _):
             // Like a button: dragging off it lets go, dragging back presses it again.
-            frameLayers.setPressed(geometry.control(at: location) == control ? control : nil)
+            setPressed(geometry.control(at: location) == control ? control : nil)
         case .none, .longPress:
             break
         }
@@ -497,7 +612,7 @@ final class MirrorNSView: NSView {
             let point = geometry?.clampedDisplayPoint(for: location) ?? lastTouchPoint
             sendTouch(.ended, at: point)
         case .control(let control, let since):
-            frameLayers.setPressed(nil)
+            setPressed(nil)
             if let geometry, geometry.control(at: location) == control {
                 onControl?(geometry.shape.click(on: control, heldFor: .now - since))
             }
@@ -876,7 +991,7 @@ final class MirrorNSView: NSView {
         case .touch, .longPress:
             sendTouch(.cancelled, at: lastTouchPoint)
         case .control:
-            frameLayers.setPressed(nil)
+            setPressed(nil)
         case .none:
             break
         }

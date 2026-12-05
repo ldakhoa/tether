@@ -1,0 +1,300 @@
+import AppKit
+import Foundation
+import Metal
+import QuartzCore
+import Testing
+import TetherCore
+import TetherCoreTesting
+@testable import Tether
+
+private let foldable = DeviceDescriptor(
+    id: "DUO", name: "TetherTest-Duo", kind: .simulator, platform: .iOS, osVersion: "27.1",
+    modelName: "iPhone Duo", modelIdentifier: "iPhone19,4", state: .booted, backendID: "test")
+private let innerScreen = CGSize(width: 669, height: 951)
+private let innerShape = DeviceShape.make(.foldableInner, screenSize: innerScreen)
+private let innerCanvas = MirrorGeometry.canvasLayout(displaySize: innerScreen, shape: innerShape)
+
+/// An open iPhone Duo drawn bent at its hinge: the maths, without layers.
+struct HingeBendTests {
+    private func bend(_ angle: Double?) -> HingeBend? {
+        HingeBend(hingeAngle: angle, canvasSize: innerCanvas.canvas, hingeY: innerCanvas.screen.midY)
+    }
+
+    private func close(_ a: CGPoint?, _ b: CGPoint, tolerance: CGFloat = 0.01) -> Bool {
+        guard let a else { return false }
+        return abs(a.x - b.x) <= tolerance && abs(a.y - b.y) <= tolerance
+    }
+
+    @Test func openedFlatThereIsNothingToBend() throws {
+        #expect(bend(180) == nil)
+        #expect(bend(nil) == nil)
+        #expect(bend(.nan) == nil)
+        let bounds = CGRect(x: 0, y: 0, width: 1200, height: 900)
+        let flat = MirrorGeometry(displaySize: innerScreen, shape: innerShape, orientation: .landscapeRight, bounds: bounds)
+        let open = MirrorGeometry(displaySize: innerScreen, shape: innerShape, orientation: .landscapeRight, bounds: bounds,
+                                  hingeAngle: 180)
+        #expect(open == flat)
+        #expect(open.bend == nil)
+        // Nearly flat is drawn nearly as flat.
+        let nearly = try #require(bend(179.9))
+        for point in [CGPoint(x: 30, y: 40), CGPoint(x: 600, y: 900)] {
+            #expect(close(nearly.projectedPoint(forFlat: point), point, tolerance: 0.5))
+        }
+    }
+
+    @Test func theHalvesMirrorEachOther() throws {
+        let half = try #require(bend(130))
+        #expect(abs(half.halfTurn - 25 * .pi / 180) < 0.0001)
+        let center = CGPoint(x: innerCanvas.canvas.width / 2, y: innerCanvas.canvas.height / 2)
+        // The Duo's bezels are even, so its hinge is the canvas's middle.
+        #expect(abs(half.hingeY - center.y) < 0.0001)
+        for offset in [CGFloat(10), 200, 470] {
+            let upper = half.projectedPoint(forFlat: CGPoint(x: 100, y: half.hingeY - offset))
+            let lower = half.projectedPoint(forFlat: CGPoint(x: 100, y: half.hingeY + offset))
+            #expect(abs(upper.x - lower.x) < 0.0001)
+            #expect(abs((center.y - upper.y) - (lower.y - center.y)) < 0.0001)
+        }
+        #expect(CATransform3DEqualToTransform(half.upperHalfTransform, CATransform3DMakeRotation(-half.halfTurn, 1, 0, 0)))
+        #expect(CATransform3DEqualToTransform(half.lowerHalfTransform, CATransform3DMakeRotation(half.halfTurn, 1, 0, 0)))
+    }
+
+    @Test func theOuterEdgesComeCloserThanTheHinge() throws {
+        let half = try #require(bend(130))
+        let canvas = innerCanvas.canvas
+        // Across the hinge direction (the outline's height once turned upright), the outer edges
+        // are drawn longer than the hinge, a few percent as in Device Hub's drawing.
+        let outer = half.projectedPoint(forFlat: CGPoint(x: canvas.width, y: 0)).x
+            - half.projectedPoint(forFlat: CGPoint(x: 0, y: 0)).x
+        let hinge = half.projectedPoint(forFlat: CGPoint(x: canvas.width, y: half.hingeY)).x
+            - half.projectedPoint(forFlat: CGPoint(x: 0, y: half.hingeY)).x
+        #expect(outer / hinge > 1.04 && outer / hinge < 1.09)
+        // Closer still, the halves turn further and the V deepens.
+        let right = try #require(bend(90))
+        let rightOuter = right.projectedPoint(forFlat: CGPoint(x: canvas.width, y: 0)).x
+            - right.projectedPoint(forFlat: CGPoint(x: 0, y: 0)).x
+        let rightHinge = right.projectedPoint(forFlat: CGPoint(x: canvas.width, y: right.hingeY)).x
+            - right.projectedPoint(forFlat: CGPoint(x: 0, y: right.hingeY)).x
+        #expect(rightOuter / rightHinge > outer / hinge)
+    }
+
+    @Test(arguments: [20.0, 90, 130, 170])
+    func theBentDrawingStaysInsideTheCanvas(angle: Double) throws {
+        let bent = try #require(bend(angle))
+        let canvas = CGRect(origin: .zero, size: innerCanvas.canvas)
+        let inside = canvas.insetBy(dx: -0.001, dy: -0.001)
+        for corner in [CGPoint.zero, CGPoint(x: canvas.maxX, y: 0), CGPoint(x: 0, y: canvas.maxY), CGPoint(x: canvas.maxX, y: canvas.maxY)] {
+            #expect(inside.contains(bent.projectedPoint(forFlat: corner)))
+        }
+        #expect(bent.fitScale <= 1)
+    }
+
+    @Test func smallAnglesAreDrawnAtTheSmallestBend() throws {
+        let smallest = try #require(bend(20))
+        #expect(bend(0) == smallest)
+        #expect(bend(5)?.angle == HingeBend.minimumAngle)
+        // The drawing never collapses to a line: each half is still seen a sixth of its flat height.
+        let top = smallest.projectedPoint(forFlat: CGPoint(x: 300, y: 0))
+        let hinge = smallest.projectedPoint(forFlat: CGPoint(x: 300, y: smallest.hingeY))
+        #expect(hinge.y - top.y > smallest.hingeY / 6)
+    }
+
+    @Test(arguments: [20.0, 90, 130])
+    func projectingAndUnprojectingRoundTrips(angle: Double) throws {
+        let bent = try #require(bend(angle))
+        for point in [CGPoint(x: 5, y: 3), CGPoint(x: 350, y: 497), CGPoint(x: 700, y: 980), CGPoint(x: 120, y: 600),
+                      CGPoint(x: 600, y: 200)] {
+            #expect(close(bent.flatPoint(forProjected: bent.projectedPoint(forFlat: point)), point, tolerance: 0.001))
+        }
+    }
+
+    @Test func aClickOnTheBentScreenReachesThePointDrawnThere() throws {
+        // The open Duo is shown turned a quarter turn, hinge upright, as the session reports it.
+        let geometry = MirrorGeometry(
+            displaySize: innerScreen, shape: innerShape, orientation: .landscapeRight,
+            bounds: CGRect(x: 0, y: 0, width: 1200, height: 900), hingeAngle: 130)
+        #expect(geometry.bend != nil)
+        // Points on both halves (above and below the native middle at y = 475.5), and near corners.
+        for point in [CGPoint(x: 100, y: 100), CGPoint(x: 600, y: 300), CGPoint(x: 334, y: 470), CGPoint(x: 334, y: 481),
+                      CGPoint(x: 50, y: 700), CGPoint(x: 640, y: 930)] {
+            let view = geometry.viewPoint(forDisplayPoint: point)
+            #expect(close(geometry.displayPoint(for: view), point, tolerance: 0.01))
+        }
+        // The middle of the screen is still its middle, and both halves are seen left and right
+        // of the upright hinge.
+        let middle = geometry.viewPoint(forDisplayPoint: CGPoint(x: innerScreen.width / 2, y: innerScreen.height / 2))
+        #expect(abs(middle.x - geometry.bounds.midX) < 0.01 && abs(middle.y - geometry.bounds.midY) < 0.01)
+        let upper = geometry.viewPoint(forDisplayPoint: CGPoint(x: 334, y: 100))
+        let lower = geometry.viewPoint(forDisplayPoint: CGPoint(x: 334, y: 850))
+        #expect(upper.x > middle.x && lower.x < middle.x)
+    }
+
+    @Test func pointsBesideTheBentDeviceAreOffTheScreen() throws {
+        let bounds = CGRect(x: 0, y: 0, width: 1200, height: 900)
+        let geometry = MirrorGeometry(displaySize: innerScreen, shape: innerShape, orientation: .landscapeRight,
+                                      bounds: bounds, hingeAngle: 90)
+        let flat = MirrorGeometry(displaySize: innerScreen, shape: innerShape, orientation: .landscapeRight, bounds: bounds)
+        // Just inside the flat screen's top edge at the hinge, the bent device's V has left room.
+        let notch = CGPoint(x: flat.screenViewRect.midX, y: flat.screenViewRect.minY + 2)
+        #expect(flat.displayPoint(for: notch) != nil)
+        #expect(geometry.displayPoint(for: notch) == nil)
+        // Far away is still clamped to the screen's edge while dragging.
+        let far = try #require(geometry.clampedDisplayPoint(for: CGPoint(x: -500, y: -500)))
+        #expect(far.x >= 0 && far.x <= innerScreen.width && far.y >= 0 && far.y <= innerScreen.height)
+    }
+
+    @Test func theHomeGestureStartsBelowTheBentScreen() throws {
+        let geometry = MirrorGeometry(
+            displaySize: innerScreen, shape: innerShape, orientation: .landscapeRight,
+            bounds: CGRect(x: 0, y: 0, width: 1200, height: 900), hingeAngle: 130)
+        // The upright bottom edge of a device turned right is its native right edge.
+        let edge = geometry.viewPoint(forDisplayPoint: CGPoint(x: innerScreen.width, y: 300))
+        let start = try #require(geometry.homeGestureStart(at: CGPoint(x: edge.x, y: edge.y + 4)))
+        #expect(abs(start.x - (innerScreen.width - 0.5)) < 0.01)
+        #expect(abs(start.y - 300) < 2)
+        #expect(geometry.homeGestureStart(at: CGPoint(x: edge.x, y: edge.y + 80)) == nil)
+    }
+}
+
+/// The layers that draw the bend agree with the maths that maps the pointer.
+@MainActor
+struct HingeBendLayersTests {
+    @Test func theLayersPutEachPointWhereTheMathsSays() throws {
+        let geometry = MirrorGeometry(displaySize: innerScreen, shape: innerShape,
+                                      bounds: CGRect(x: 0, y: 0, width: 800, height: 1100), hingeAngle: 130)
+        let bend = try #require(geometry.bend)
+        let s = geometry.scale
+        let container = CALayer()
+        container.bounds = CGRect(x: 0, y: 0, width: geometry.canvasSize.width * s, height: geometry.canvasSize.height * s)
+        let rig = HingeBendLayers()
+        container.addSublayer(rig.layer)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        rig.layout(geometry)
+        rig.show(bend, animated: false)
+        CATransaction.commit()
+        // Touch layers are in display points times the scale, one per half.
+        let screen = geometry.screenInCanvas
+        for (layer, point) in [(rig.touchesLayers[0], CGPoint(x: 100, y: 100)), (rig.touchesLayers[0], CGPoint(x: 600, y: 420)),
+                               (rig.touchesLayers[1], CGPoint(x: 100, y: 900)), (rig.touchesLayers[1], CGPoint(x: 500, y: 520))] {
+            let drawn = container.convert(CGPoint(x: point.x * s, y: point.y * s), from: layer)
+            let flat = CGPoint(x: screen.minX + point.x, y: screen.minY + point.y)
+            let expected = bend.projectedPoint(forFlat: flat)
+            #expect(abs(drawn.x - expected.x * s) < 0.5 && abs(drawn.y - expected.y * s) < 0.5,
+                    "\(point): layers \(drawn), maths \(CGPoint(x: expected.x * s, y: expected.y * s))")
+        }
+    }
+}
+
+extension HingeBendLayersTests {
+    @Test func aChangeOfAngleEasesInAndOut() throws {
+        let geometry = MirrorGeometry(displaySize: innerScreen, shape: innerShape,
+                                      bounds: CGRect(x: 0, y: 0, width: 800, height: 1100), hingeAngle: 130)
+        let rig = HingeBendLayers()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        rig.layout(geometry)
+        rig.show(geometry.bend, animated: false)
+        CATransaction.commit()
+        #expect(rig.layer.animation(forKey: "bend") == nil)
+        #expect(!CATransform3DIsIdentity(rig.layer.transform))
+        // Flattening shrinks back to full size over the animation's time.
+        rig.show(nil, from: .bend(geometry.bend), animated: true)
+        let animation = try #require(rig.layer.animation(forKey: "bend") as? CABasicAnimation)
+        #expect(animation.duration == HingeBendLayers.animationDuration)
+        #expect(animation.timingFunction == CAMediaTimingFunction(name: .easeInEaseOut))
+        #expect(CATransform3DIsIdentity(rig.layer.transform))
+    }
+}
+
+/// Pictures of the mirror drawing an open Duo at several hinge angles, for review against Device
+/// Hub. Core Animation's own renderer draws them, perspective included (`CALayer.render(in:)`
+/// leaves perspective out). Written only when `TETHER_SNAPSHOT_DIR` names a folder.
+@MainActor
+struct HingeBendSnapshotTests {
+    private static let folder = ProcessInfo.processInfo.environment["TETHER_SNAPSHOT_DIR"].map {
+        URL(filePath: $0, directoryHint: .isDirectory)
+    }
+
+    @Test func theMirrorDrawsTheBentDevice() async throws {
+        let size = CGSize(width: 1000, height: 760)
+        for angle in [180.0, 150, 130, 90, 20] {
+            let view = MirrorNSView(frame: CGRect(origin: .zero, size: size))
+            view.configure(MirrorNSView.Configuration(device: foldable, orientation: .landscapeRight, hingeAngle: angle))
+            let display = FakeDisplay(pixelSize: CGSize(width: innerScreen.width * 3, height: innerScreen.height * 3), scale: 3)
+            view.show(display)
+            // The first frame reaches the view on a main-actor task.
+            try await Task.sleep(for: .milliseconds(100))
+            view.layout()
+            let layer = try #require(view.layer)
+            let image = try #require(Self.render(layer, size: size))
+            // Just inside the flat body’s top edge beside the hinge mark: the bezel when flat, the
+            // backdrop above the V when bent.
+            let flat = MirrorGeometry(displaySize: innerScreen, shape: innerShape, orientation: .landscapeRight,
+                                      bounds: CGRect(origin: .zero, size: size))
+            let probe = CGPoint(x: size.width / 2 + 4, y: flat.canvasRect.minY + (innerShape.margin + 7) * flat.scale)
+            let level = try #require(Self.gray(image, at: probe))
+            if angle < 180 { #expect(level > 18, "angle \(angle): \(level)") } else { #expect(level < 15, "flat: \(level)") }
+            let data = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+            #expect(data.count > 1000)
+            view.stop()
+            guard let folder = Self.folder else { continue }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try data.write(to: folder.appending(path: "duo-hinge-\(Int(angle)).png"))
+        }
+    }
+
+    /// The grey level (0–255) of one pixel, counted from the top-left corner.
+    private static func gray(_ image: CGImage, at point: CGPoint) -> Int? {
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let drawn = pixel.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(data: raw.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.draw(image, in: CGRect(x: -point.x, y: point.y + 1 - CGFloat(image.height),
+                                           width: CGFloat(image.width), height: CGFloat(image.height)))
+            return true
+        }
+        return drawn ? (Int(pixel[0]) + Int(pixel[1]) + Int(pixel[2])) / 3 : nil
+    }
+
+    /// Draws `layer` with `CARenderer` into a Metal texture, over the mirror's dark backdrop.
+    private static func render(_ layer: CALayer, size: CGSize) -> CGImage? {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
+        let width = Int(size.width), height = Int(size.height)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+        descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.storageMode = device.hasUnifiedMemory ? .shared : .managed
+        guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let renderer = CARenderer(mtlTexture: texture, options: [kCARendererMetalCommandQueue: queue, kCARendererColorSpace: space])
+        renderer.layer = layer
+        renderer.bounds = CGRect(origin: .zero, size: size)
+        // The renderer draws what has been committed.
+        CATransaction.flush()
+        renderer.beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil)
+        renderer.addUpdate(renderer.bounds)
+        renderer.render()
+        renderer.endFrame()
+        guard let buffer = queue.makeCommandBuffer() else { return nil }
+        if texture.storageMode == .managed, let blit = buffer.makeBlitCommandEncoder() {
+            blit.synchronize(resource: texture)
+            blit.endEncoding()
+        }
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        texture.getBytes(&bytes, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        let info = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let picture = bytes.withUnsafeMutableBytes({ raw -> CGImage? in
+            CGContext(data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                      space: space, bitmapInfo: info)?.makeImage()
+        }), let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: space, bitmapInfo: info)
+        else { return nil }
+        context.setFillColor(gray: 0.13, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
+}
