@@ -32,8 +32,9 @@ such as Claude Code, Codex and Cursor through a Model Context Protocol (MCP) ser
 and CI through the `tether` command, with you approving anything risky.
 
 > Tether is young. Simulators are the most complete; real devices and Android emulators cover less
-> (see [What works where](#what-works-where)). There is no prebuilt download yet:
-> [build it from source](#building-from-source).
+> (see [What works where](#what-works-where)). Download the disk image from the
+> [latest release](https://github.com/ldakhoa/tether/releases/latest) (Apple silicon; it updates
+> itself from then on), or [build it from source](#building-from-source).
 
 ## Features
 

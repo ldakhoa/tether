@@ -69,7 +69,7 @@ let project = Project(
             deploymentTargets: deploymentTarget,
             infoPlist: .extendingDefault(with: [
                 "CFBundleDisplayName": "$(TETHER_DISPLAY_NAME)",
-                "CFBundleShortVersionString": "0.1.0",
+                "CFBundleShortVersionString": "0.0.1",
                 "CFBundleVersion": "1",
                 "LSApplicationCategoryType": "public.app-category.developer-tools",
                 // A connected device's screen arrives as an external capture device, which macOS
@@ -279,7 +279,7 @@ let project = Project(
                     // The EdDSA public key updates are signed with (Sparkle's generate_keys prints
                     // it; see Scripts/release-mac.sh). While it is empty the updater stays off and
                     // Check for Updates… says updates are not set up in this build.
-                    "TETHER_UPDATE_PUBLIC_KEY": "",
+                    "TETHER_UPDATE_PUBLIC_KEY": "u2mofIntiagzWv8QYnaXyqE+GVRIohCbhFcfOeJA2ec=",
                     // The name in the Dock, notifications and privacy prompts.
                     "TETHER_DISPLAY_NAME": "Tether",
                 ],
