@@ -84,6 +84,8 @@ let project = Project(
                 "SUPublicEDKey": "$(TETHER_UPDATE_PUBLIC_KEY)",
                 // Help ▸ Report a Bug… opens this page. Empty: the menu item is not shown.
                 "TetherNewIssueURL": "$(TETHER_NEW_ISSUE_URL)",
+                // The About window links here ("Star on GitHub"). Empty: the link is not shown.
+                "TetherRepositoryURL": "$(TETHER_REPOSITORY_URL)",
                 "SUEnableAutomaticChecks": true,
             ]),
             sources: ["App/Sources/**"],
@@ -276,6 +278,9 @@ let project = Project(
                     // Nothing is sent from the app; the person attaches the diagnostics and submits.
                     // Set it to "" to remove the menu item.
                     "TETHER_NEW_ISSUE_URL": .string(repositoryURL + "/issues/new"),
+                    // Where the About window's "Star on GitHub" link goes. Set it to "" to remove
+                    // the link.
+                    "TETHER_REPOSITORY_URL": .string(repositoryURL),
                     // The EdDSA public key updates are signed with (Sparkle's generate_keys prints
                     // it; see Scripts/release-mac.sh). While it is empty the updater stays off and
                     // Check for Updates… says updates are not set up in this build.

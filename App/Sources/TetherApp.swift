@@ -54,6 +54,7 @@ struct TetherApp: App {
             SidebarCommands()
             DeviceCommands(model: model)
             LaunchCommands()
+            AboutCommands()
             HelpCommands(model: model)
             UpdateCommands(updates: updates)
         }

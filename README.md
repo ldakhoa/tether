@@ -313,3 +313,6 @@ Tether is free software under the [GNU General Public License, version 3](LICENS
 it, study it, change it and share it; if you distribute a changed version, its source must be
 available under the same license. The projects it builds on keep their own licenses (see
 [Acknowledgements](#acknowledgements)).
+
+If Tether is useful to you, a [star on GitHub](https://github.com/ldakhoa/tether) helps other
+people find it.
