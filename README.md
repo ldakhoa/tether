@@ -151,18 +151,18 @@ declining an approval (4), so a script can stop instead of retrying.
 
 | | |
 | --- | --- |
-| <img src="App/Screenshots/inspector-network-dark.png" alt="The Network tab: recorded requests with status, timing and size, and a 3G condition switched on"> | <img src="App/Screenshots/inspector-build-dark.png" alt="The Build tab: Build & Run and a history of builds with median times"> |
 | Network capture, with traffic slowed to 3G | Build & Run and build history |
-| <img src="App/Screenshots/inspector-accessibility-dark.png" alt="The Accessibility tab: the audit and VoiceOver order"> | <img src="App/Screenshots/inspector-agent-dark.png" alt="The Agent tab: the MCP server's switch and agent activity"> |
+| <img src="App/Screenshots/inspector-network-dark.png" alt="The Network tab: recorded requests with status, timing and size, and a 3G condition switched on"> | <img src="App/Screenshots/inspector-build-dark.png" alt="The Build tab: Build & Run and a history of builds with median times"> |
 | Accessibility audit | The MCP server and agent activity |
-| <img src="App/Screenshots/inspector-apps-dark.png" alt="The Apps tab: installed apps"> | <img src="App/Screenshots/inspector-reports-dark.png" alt="The Reports tab: logs and crash reports"> |
+| <img src="App/Screenshots/inspector-accessibility-dark.png" alt="The Accessibility tab: the audit and VoiceOver order"> | <img src="App/Screenshots/inspector-agent-dark.png" alt="The Agent tab: the MCP server's switch and agent activity"> |
 | Apps | Logs and crash reports |
-| <img src="App/Screenshots/inspector-settings-dark.png" alt="The Device Settings tab: appearance, text size, accessibility options, location and sound"> | <img src="App/Screenshots/settings-agents.png" alt="Settings, Agents: the MCP server and one-click setup for agents"> |
+| <img src="App/Screenshots/inspector-apps-dark.png" alt="The Apps tab: installed apps"> | <img src="App/Screenshots/inspector-reports-dark.png" alt="The Reports tab: logs and crash reports"> |
 | Device Settings | Settings ▸ Agents |
-| <img src="App/Screenshots/theme-dracula.png" alt="The main window in the Dracula theme"> | <img src="App/Screenshots/theme-nord.png" alt="The main window in the Nord theme"> |
+| <img src="App/Screenshots/inspector-settings-dark.png" alt="The Device Settings tab: appearance, text size, accessibility options, location and sound"> | <img src="App/Screenshots/settings-agents.png" alt="Settings, Agents: the MCP server and one-click setup for agents"> |
 | Dracula theme | Nord theme |
-| <img src="App/Screenshots/view-inspector-dark.png" alt="The View Inspector: an app's views spread apart in 3D, the outline of views on the left and the selected button's properties on the right"> | <img src="App/Screenshots/view-inspector-light.png" alt="The View Inspector in the light appearance"> |
+| <img src="App/Screenshots/theme-dracula.png" alt="The main window in the Dracula theme"> | <img src="App/Screenshots/theme-nord.png" alt="The main window in the Nord theme"> |
 | View Inspector | View Inspector, light |
+| <img src="App/Screenshots/view-inspector-dark.png" alt="The View Inspector: an app's views spread apart in 3D, the outline of views on the left and the selected button's properties on the right"> | <img src="App/Screenshots/view-inspector-light.png" alt="The View Inspector in the light appearance"> |
 
 Every image is taken in the app's demo mode, with made-up devices and traffic.
 
