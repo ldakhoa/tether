@@ -110,7 +110,7 @@ import TetherLookinTesting
             for mode in ViewInspectorModel.CanvasMode.allCases {
                 let model = await demoModel()
                 model.mode = mode
-                let label = try #require(model.snapshot?.nodes.first { $0.className == "UILabel" && $0.subtitle == "Lisbon" })
+                let label = try #require(model.snapshot?.nodes.first { $0.className == "UILabel" && $0.subtitle == "Release checklist" })
                 model.select(label.id)
                 let window = window(for: model, size: size, dark: dark)
                 try await settle()
@@ -132,7 +132,7 @@ import TetherLookinTesting
         model.focus(on: collection.id)
         model.filterText = "label"
         model.showsHiddenViews = true
-        let cell = try #require(model.snapshot?.nodes.first { $0.subtitle == "Casa do Rio" && $0.className == "UILabel" })
+        let cell = try #require(model.snapshot?.nodes.first { $0.subtitle == "App ideas" && $0.className == "UILabel" })
         model.select(cell.id)
         let window = window(for: model, size: NSSize(width: 1280, height: 800), dark: false)
         try await settle()
@@ -153,7 +153,7 @@ import TetherLookinTesting
             let elements = ElementSnapshotSource(
                 deviceName: "Test iPhone", noteForApp: { ProbeRelauncher.note(for: $0, canRelaunch: true) },
                 elements: { ElementSample.root }, screenshot: { ElementSample.screenshot },
-                foregroundApp: { ForegroundApp(name: "Trips", bundleIdentifier: "dev.example.Trips") })
+                foregroundApp: { ForegroundApp(name: "Notes Demo", bundleIdentifier: "com.example.Notes") })
             let source = SnapshotSourceChain([
                 LookinSnapshotSource(service: FakeLookinService(), device: simulator, deviceName: "Test iPhone"), elements,
             ])
@@ -161,7 +161,7 @@ import TetherLookinTesting
             model.animatesCamera = false
             await model.load()
             model.showElementsInstead()
-            let button = try #require(model.snapshot?.nodes.first { $0.subtitle == "Check In" })
+            let button = try #require(model.snapshot?.nodes.first { $0.subtitle == "Open" })
             model.select(button.id)
             let window = window(for: model, size: size, dark: dark)
             try await settle()
@@ -173,7 +173,7 @@ import TetherLookinTesting
         }
     }
 
-    /// The demo's Check In button with its Constraints sections, one constraint drawn on the
+    /// The demo's Open button with its Constraints sections, one constraint drawn on the
     /// canvas: turned in 3D (light and dark), and flat in 2D.
     @Test func constraints() async throws {
         for (name, mode, dark) in [
@@ -181,7 +181,7 @@ import TetherLookinTesting
         ] {
             let model = await demoModel()
             model.mode = mode
-            let button = try #require(model.snapshot?.nodes.first { $0.className == "UIButton" && $0.subtitle == "Check In" })
+            let button = try #require(model.snapshot?.nodes.first { $0.className == "UIButton" && $0.subtitle == "Open" })
             model.select(button.id)
             await waitUntil { if case .loaded = model.details { true } else { false } }
             guard case .loaded(let sections) = model.details else { continue }

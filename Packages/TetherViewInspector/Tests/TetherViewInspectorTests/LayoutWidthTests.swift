@@ -133,7 +133,7 @@ import Testing
     /// The note above the canvas fits the narrowest canvas.
     @Test func theNoteFitsTheNarrowestCanvas() async {
         let note = ProbeRelauncher.note(
-            for: ForegroundApp(name: "Trips With A Long Name", bundleIdentifier: "dev.example.Trips"), canRelaunch: true)
+            for: ForegroundApp(name: "Notes Demo With A Long Name", bundleIdentifier: "com.example.Notes"), canRelaunch: true)
         #expect(note.action != nil)
         let width = ViewInspectorView.Layout.canvasMinimumWidth
         let bar = await widths(of: SnapshotNoteBar(note: note) {}, width: width, height: 120)
@@ -143,8 +143,8 @@ import Testing
         // Three lines of text at most, and the button under them.
         #expect(await height(of: SnapshotNoteBar(note: note) {}, width: width) < 100)
         // While relaunching, and after a failure.
-        for state in [ViewInspectorModel.ActionState.running("Waiting for Trips With A Long Name…"), .failed(
-            "Trips started, but Tether’s view probe didn’t load in it, so Tether shows its accessibility elements.")]
+        for state in [ViewInspectorModel.ActionState.running("Waiting for Notes Demo With A Long Name…"), .failed(
+            "Notes Demo started, but Tether’s view probe didn’t load in it, so Tether shows its accessibility elements.")]
         {
             let bar = await widths(of: SnapshotNoteBar(note: note, actionState: state) {}, width: width, height: 200)
             #expect(bar.laidOut <= width)

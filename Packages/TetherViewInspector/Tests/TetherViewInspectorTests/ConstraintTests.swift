@@ -171,15 +171,15 @@ import TetherViewProbe
 
     @Test func theDemoShowsConstraints() async throws {
         let model = await demoModel()
-        let button = try #require(model.snapshot?.nodes.first { $0.className == "UIButton" && $0.subtitle == "Check In" })
+        let button = try #require(model.snapshot?.nodes.first { $0.className == "UIButton" && $0.subtitle == "Open" })
         model.select(button.id)
         let titles = await loadedSections(model).map(\.title)
         #expect(titles.contains("Constraints"))
         #expect(titles.contains("Horizontal Constraints"))
         #expect(titles.contains("Vertical Constraints"))
         #expect(titles.contains("Constraints Not Deciding the Frame"))
-        let city = try #require(model.snapshot?.nodes.first { $0.className == "UILabel" && $0.subtitle == "Lisbon" })
-        model.select(city.id)
+        let heading = try #require(model.snapshot?.nodes.first { $0.className == "UILabel" && $0.subtitle == "Release checklist" })
+        model.select(heading.id)
         let rows = await loadedSections(model).flatMap(\.rows)
         #expect(rows.contains { $0.style == .warning })
         model.stop()
@@ -187,7 +187,7 @@ import TetherViewProbe
 
     @Test func hoveringAndClickingARowDrawsItsConstraint() async throws {
         let model = await demoModel()
-        let button = try #require(model.snapshot?.nodes.first { $0.className == "UIButton" && $0.subtitle == "Check In" })
+        let button = try #require(model.snapshot?.nodes.first { $0.className == "UIButton" && $0.subtitle == "Open" })
         model.select(button.id)
         let rows = await loadedSections(model).flatMap(\.rows).filter { $0.constraint != nil }
         let first = try #require(rows.first { $0.linkedNodeID != nil })
@@ -214,7 +214,7 @@ import TetherViewProbe
 
     @Test func followingALinkSelectsTheOtherView() async throws {
         let model = await demoModel()
-        let button = try #require(model.snapshot?.nodes.first { $0.className == "UIButton" && $0.subtitle == "Check In" })
+        let button = try #require(model.snapshot?.nodes.first { $0.className == "UIButton" && $0.subtitle == "Open" })
         model.select(button.id)
         let row = try #require(await loadedSections(model).flatMap(\.rows).first { $0.linkedNodeID != nil })
         model.toggleConstraint(row.id)
@@ -230,7 +230,7 @@ import TetherViewProbe
 
     @Test func theCanvasDrawsTheConstraintOnTheSelectedPlane() async throws {
         let model = await demoModel()
-        let button = try #require(model.snapshot?.nodes.first { $0.className == "UIButton" && $0.subtitle == "Check In" })
+        let button = try #require(model.snapshot?.nodes.first { $0.className == "UIButton" && $0.subtitle == "Open" })
         model.select(button.id)
         let row = try #require(await loadedSections(model).flatMap(\.rows).first { $0.constraint != nil })
         model.toggleConstraint(row.id)

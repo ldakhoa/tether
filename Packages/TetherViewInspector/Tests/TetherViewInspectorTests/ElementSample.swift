@@ -8,22 +8,22 @@ import Foundation
 /// match (390 × 844 points at 2×):
 ///
 ///     Application                0,0 390×844      whole screenshot
-///       NavigationBar "Trips"     0,0 390×100      containers are outlines
-///         Heading "Trips"         16,52 200×36
+///       NavigationBar "Notes"     0,0 390×100      containers are outlines
+///         Heading "Notes"         16,52 200×36
 ///         Button "Add"            340,56 32×32
 ///       ScrollArea                0,100 390×660
-///         Group "Lisbon"          16,116 358×128   picture, title and button
-///           Image "Lisbon"        16,116 358×80
-///           StaticText "Lisbon"   28,204 150×24
-///           Button "Check In"     270,206 92×30
-///         Group "Flight"          16,260 358×64
-///           StaticText "Flight…"  28,270 300×20
-///           StaticText "Thu 12…"  28,294 300×18
+///         Group "Release checklist" 16,116 358×128 picture, title and button
+///           Image "Release checklist" 16,116 358×80
+///           StaticText "Release checklist" 28,204 150×24
+///           Button "Open"         270,206 92×30
+///         Group "Groceries"        16,260 358×64
+///           StaticText "Groceries" 28,270 300×20
+///           StaticText "Milk, eggs…" 28,294 300×18
 ///         Other (no size)         200,400 0×0
 ///         StaticText "Footer"     16,900 200×20    below the screen
 ///         StaticText "Edge"       300,740 140×20   cut off by the right edge
 ///       TabGroup                  0,760 390×84
-///         Button "Trips", "Saved", "Profile"       130 wide each
+///         Button "Notes", "Folders", "Settings"    130 wide each
 enum ElementSample {
     static let screen = CGSize(width: 390, height: 844)
     static let scale = 2.0
@@ -34,31 +34,31 @@ enum ElementSample {
     }
 
     static let root: ScreenElement = element(
-        "Application", "Trips", CGRect(origin: .zero, size: screen),
+        "Application", "Notes Demo", CGRect(origin: .zero, size: screen),
         children: [
             element(
-                "NavigationBar", "Trips", CGRect(x: 0, y: 0, width: 390, height: 100),
+                "NavigationBar", "Notes", CGRect(x: 0, y: 0, width: 390, height: 100),
                 children: [
-                    element("Heading", "Trips", CGRect(x: 16, y: 52, width: 200, height: 36), traits: ["header"]),
-                    element("Button", "Add", CGRect(x: 340, y: 56, width: 32, height: 32), identifier: "add-trip"),
+                    element("Heading", "Notes", CGRect(x: 16, y: 52, width: 200, height: 36), traits: ["header"]),
+                    element("Button", "Add", CGRect(x: 340, y: 56, width: 32, height: 32), identifier: "new-note"),
                 ]),
             element(
                 "ScrollArea", nil, CGRect(x: 0, y: 100, width: 390, height: 660),
                 children: [
                     element(
-                        "Group", "Lisbon", CGRect(x: 16, y: 116, width: 358, height: 128),
+                        "Group", "Release checklist", CGRect(x: 16, y: 116, width: 358, height: 128),
                         children: [
-                            element("Image", "Lisbon", CGRect(x: 16, y: 116, width: 358, height: 80)),
-                            element("StaticText", "Lisbon", CGRect(x: 28, y: 204, width: 150, height: 24)),
+                            element("Image", "Release checklist", CGRect(x: 16, y: 116, width: 358, height: 80)),
+                            element("StaticText", "Release checklist", CGRect(x: 28, y: 204, width: 150, height: 24)),
                             element(
-                                "Button", "Check In", CGRect(x: 270, y: 206, width: 92, height: 30),
-                                identifier: "check-in"),
+                                "Button", "Open", CGRect(x: 270, y: 206, width: 92, height: 30),
+                                identifier: "open-note"),
                         ]),
                     element(
-                        "Group", nil, CGRect(x: 16, y: 260, width: 358, height: 64), value: "Flight",
+                        "Group", nil, CGRect(x: 16, y: 260, width: 358, height: 64), value: "Groceries",
                         children: [
-                            element("StaticText", "Flight to Lisbon", CGRect(x: 28, y: 270, width: 300, height: 20)),
-                            element("StaticText", "Thu 12 Mar · 07:45", CGRect(x: 28, y: 294, width: 300, height: 18)),
+                            element("StaticText", "Groceries", CGRect(x: 28, y: 270, width: 300, height: 20)),
+                            element("StaticText", "Milk, eggs, coffee beans", CGRect(x: 28, y: 294, width: 300, height: 18)),
                         ]),
                     element("Other", nil, CGRect(x: 200, y: 400, width: 0, height: 0)),
                     element("StaticText", "Footer", CGRect(x: 16, y: 900, width: 200, height: 20)),
@@ -67,9 +67,9 @@ enum ElementSample {
             element(
                 "TabGroup", nil, CGRect(x: 0, y: 760, width: 390, height: 84),
                 children: [
-                    element("Button", "Trips", CGRect(x: 0, y: 760, width: 130, height: 84), traits: ["selected"]),
-                    element("Button", "Saved", CGRect(x: 130, y: 760, width: 130, height: 84)),
-                    element("Button", "Profile", CGRect(x: 260, y: 760, width: 130, height: 84)),
+                    element("Button", "Notes", CGRect(x: 0, y: 760, width: 130, height: 84), traits: ["selected"]),
+                    element("Button", "Folders", CGRect(x: 130, y: 760, width: 130, height: 84)),
+                    element("Button", "Settings", CGRect(x: 260, y: 760, width: 130, height: 84)),
                 ]),
         ])
 
@@ -100,24 +100,24 @@ enum ElementSample {
         // Navigation bar.
         fill(CGRect(x: 0, y: 0, width: 390, height: 100), NSColor(srgbRed: 0.98, green: 0.98, blue: 0.99, alpha: 1))
         text("9:41", CGPoint(x: 32, y: 14), size: 15, weight: .semibold)
-        text("Trips", CGPoint(x: 16, y: 50), size: 30, weight: .bold)
+        text("Notes", CGPoint(x: 16, y: 50), size: 30, weight: .bold)
         fill(CGRect(x: 340, y: 56, width: 32, height: 32), NSColor.systemBlue, radius: 16)
         text("+", CGPoint(x: 349, y: 56), size: 24, weight: .medium, color: .white)
-        // The Lisbon card.
+        // The pinned note card.
         fill(CGRect(x: 16, y: 116, width: 358, height: 128), .white, radius: 14)
         fill(CGRect(x: 16, y: 116, width: 358, height: 80), NSColor(srgbRed: 0.35, green: 0.5, blue: 0.85, alpha: 1), radius: 14)
         fill(CGRect(x: 300, y: 130, width: 30, height: 30), NSColor(srgbRed: 1, green: 0.93, blue: 0.7, alpha: 1), radius: 15)
         fill(CGRect(x: 16, y: 170, width: 358, height: 26), NSColor(srgbRed: 0.2, green: 0.3, blue: 0.55, alpha: 1))
-        text("Lisbon", CGPoint(x: 28, y: 204), size: 18, weight: .semibold)
+        text("Release checklist", CGPoint(x: 28, y: 204), size: 18, weight: .semibold)
         fill(CGRect(x: 270, y: 206, width: 92, height: 30), .systemBlue, radius: 8)
-        text("Check In", CGPoint(x: 285, y: 212), size: 14, weight: .semibold, color: .white)
-        // The flight row.
+        text("Open", CGPoint(x: 301, y: 212), size: 14, weight: .semibold, color: .white)
+        // The Groceries row.
         fill(CGRect(x: 16, y: 260, width: 358, height: 64), .white, radius: 14)
-        text("Flight to Lisbon", CGPoint(x: 28, y: 270), size: 15, weight: .medium)
-        text("Thu 12 Mar · 07:45", CGPoint(x: 28, y: 294), size: 12, color: .gray)
+        text("Groceries", CGPoint(x: 28, y: 270), size: 15, weight: .medium)
+        text("Milk, eggs, coffee beans", CGPoint(x: 28, y: 294), size: 12, color: .gray)
         // The tab bar.
         fill(CGRect(x: 0, y: 760, width: 390, height: 84), NSColor(srgbRed: 0.97, green: 0.97, blue: 0.98, alpha: 1))
-        for (index, name) in ["Trips", "Saved", "Profile"].enumerated() {
+        for (index, name) in ["Notes", "Folders", "Settings"].enumerated() {
             let x = CGFloat(index) * 130
             let color: NSColor = index == 0 ? .systemBlue : .gray
             fill(CGRect(x: x + 53, y: 772, width: 24, height: 24), color, radius: 6)
@@ -129,7 +129,7 @@ enum ElementSample {
 
     static func source(
         root: ScreenElement? = root, screenshot: ScreenImage? = screenshot,
-        app: ForegroundApp? = ForegroundApp(name: "Trips", bundleIdentifier: "dev.example.Trips"), note: ViewSnapshotNote? = nil
+        app: ForegroundApp? = ForegroundApp(name: "Notes Demo", bundleIdentifier: "com.example.Notes"), note: ViewSnapshotNote? = nil
     ) -> ElementSnapshotSource {
         ElementSnapshotSource(
             deviceName: "Test iPhone", note: note, elements: { root }, screenshot: { screenshot },
@@ -138,7 +138,7 @@ enum ElementSample {
 
     static func snapshot() -> ViewSnapshot {
         ElementSnapshotSource.snapshot(
-            of: root, screenshot: screenshot, appName: "Trips", deviceName: "Test iPhone", date: Date(timeIntervalSince1970: 0)
+            of: root, screenshot: screenshot, appName: "Notes Demo", deviceName: "Test iPhone", date: Date(timeIntervalSince1970: 0)
         ).0
     }
 }

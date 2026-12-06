@@ -20,7 +20,7 @@ import TetherViewProbeTesting
         func set(_ app: ForegroundApp?) { self.app.withLock { $0 = app } }
     }
 
-    nonisolated static let trips = ForegroundApp(name: "Trips", bundleIdentifier: ProbeSample.bundleID)
+    nonisolated static let notesDemo = ForegroundApp(name: "Notes Demo", bundleIdentifier: ProbeSample.bundleID)
     nonisolated static let notes = ForegroundApp(name: "Notes Demo", bundleIdentifier: "dev.example.Notes")
     nonisolated static let library = URL(filePath: "/Users/someone/Tether.app/Contents/Resources/TetherViewProbe.dylib")
 
@@ -58,12 +58,12 @@ import TetherViewProbeTesting
     }
 
     @Test func anAppThatCouldBeProbedIsOfferedARelaunchFirst() async throws {
-        let model = model(front: Front(Self.trips))
+        let model = model(front: Front(Self.notesDemo))
         await model.load()
         let action = try #require(offered(model))
         #expect(action.kind == ProbeRelauncher.actionKind)
         #expect(action.subject == ProbeSample.bundleID)
-        #expect(action.subjectName == "Trips")
+        #expect(action.subjectName == "Notes Demo")
         // Nothing is shown behind the offer: no outline, no selection, no canvas.
         #expect(model.snapshot == nil)
         #expect(model.nodeCount == 0)
@@ -74,7 +74,7 @@ import TetherViewProbeTesting
     }
 
     @Test func choosingTheElementsShowsThemWithTheirNote() async throws {
-        let model = model(front: Front(Self.trips))
+        let model = model(front: Front(Self.notesDemo))
         await model.load()
         model.showElementsInstead()
         #expect(model.state == .loaded)
@@ -87,7 +87,7 @@ import TetherViewProbeTesting
     }
 
     @Test func theChoiceHoldsAcrossReloads() async {
-        let model = model(front: Front(Self.trips))
+        let model = model(front: Front(Self.notesDemo))
         await model.load()
         model.showElementsInstead()
         await model.load()
@@ -97,7 +97,7 @@ import TetherViewProbeTesting
     }
 
     @Test func anotherAppInFrontIsAskedAboutAgain() async throws {
-        let front = Front(Self.trips)
+        let front = Front(Self.notesDemo)
         let model = model(front: front)
         await model.load()
         model.showElementsInstead()
@@ -105,14 +105,14 @@ import TetherViewProbeTesting
         await model.load()
         #expect(offered(model)?.subjectName == "Notes Demo")
         // Back to the first app: the choice went with the change.
-        front.set(Self.trips)
+        front.set(Self.notesDemo)
         await model.load()
-        #expect(offered(model)?.subjectName == "Trips")
+        #expect(offered(model)?.subjectName == "Notes Demo")
         model.stop()
     }
 
     @Test func relaunchingFromTheOfferShowsTheViews() async throws {
-        let model = model(front: Front(Self.trips))
+        let model = model(front: Front(Self.notesDemo))
         await model.load()
         let action = try #require(offered(model))
         await model.performNow(action)
@@ -124,14 +124,14 @@ import TetherViewProbeTesting
     }
 
     @Test func aFailedRelaunchStaysOnTheOfferWithTheReason() async throws {
-        let model = model(front: Front(Self.trips), start: false)
+        let model = model(front: Front(Self.notesDemo), start: false)
         await model.load()
         let action = try #require(offered(model))
         await model.performNow(action)
         // Not quietly the elements: still asking, with why, and both choices.
         #expect(offered(model) == action)
-        #expect(model.actionState == .failed(ProbeRelauncher.didNotLoad("Trips")))
-        #expect(!ProbeRelauncher.didNotLoad("Trips").contains("accessibility elements"))
+        #expect(model.actionState == .failed(ProbeRelauncher.didNotLoad("Notes Demo")))
+        #expect(!ProbeRelauncher.didNotLoad("Notes Demo").contains("accessibility elements"))
         model.showElementsInstead()
         #expect(model.snapshot?.content == .accessibilityElements)
         #expect(model.actionState == .idle)
@@ -139,12 +139,12 @@ import TetherViewProbeTesting
     }
 
     @Test func whileRelaunchingTheOfferShowsWhatIsHappening() async throws {
-        let model = model(front: Front(Self.trips), hang: true)
+        let model = model(front: Front(Self.notesDemo), hang: true)
         await model.load()
         let action = try #require(offered(model))
         model.perform(action)
-        await waitUntil { model.actionState == .running("Relaunching Trips…") }
-        #expect(model.actionState == .running("Relaunching Trips…"))
+        await waitUntil { model.actionState == .running("Relaunching Notes Demo…") }
+        #expect(model.actionState == .running("Relaunching Notes Demo…"))
         #expect(model.isOfferingRelaunch)
         model.stop()
     }
@@ -158,7 +158,7 @@ import TetherViewProbeTesting
         #expect(system.note?.text.contains("part of the system") == true)
         system.stop()
         // The probe library missing from the build.
-        let missing = model(front: Front(Self.trips), canRelaunch: false)
+        let missing = model(front: Front(Self.notesDemo), canRelaunch: false)
         await missing.load()
         #expect(missing.state == .loaded)
         #expect(missing.note?.text.contains("missing") == true)
@@ -175,7 +175,7 @@ import TetherViewProbeTesting
                 deviceName: "Test iPhone",
                 note: ViewSnapshotNote(text: "\(ProbeRelauncher.elementsPrefix) Tether can’t read the views of apps on this device."),
                 elements: { ElementSample.root }, screenshot: { ElementSample.screenshot },
-                foregroundApp: { Self.trips }),
+                foregroundApp: { Self.notesDemo }),
             deviceName: "Test iPhone")
         await device.load()
         #expect(device.state == .loaded)
@@ -187,11 +187,11 @@ import TetherViewProbeTesting
 
     @Test func theOfferFitsTheNarrowestCanvas() async {
         let action = ProbeRelauncher.note(
-            for: ForegroundApp(name: "Trips With A Long Name", bundleIdentifier: "dev.example.Trips"), canRelaunch: true
+            for: ForegroundApp(name: "Notes Demo With A Long Name", bundleIdentifier: "com.example.Notes"), canRelaunch: true
         ).action!
         let width = ViewInspectorView.Layout.canvasMinimumWidth
         let states: [ViewInspectorModel.ActionState] = [
-            .idle, .running("Waiting for Trips With A Long Name…"), .failed(ProbeRelauncher.didNotLoad("Trips With A Long Name")),
+            .idle, .running("Waiting for Notes Demo With A Long Name…"), .failed(ProbeRelauncher.didNotLoad("Notes Demo With A Long Name")),
         ]
         for state in states {
             let controller = NSHostingController(rootView: RelaunchOfferView(action: action, actionState: state))
@@ -209,13 +209,13 @@ extension RenderTests {
         for (state, dark) in [("idle", false), ("idle", true), ("relaunching", false), ("relaunching", true), ("failed", false), ("failed", true)] {
             let tests = RelaunchOfferTests()
             let model = tests.model(
-                front: RelaunchOfferTests.Front(RelaunchOfferTests.trips), start: false, hang: state == "relaunching")
+                front: RelaunchOfferTests.Front(RelaunchOfferTests.notesDemo), start: false, hang: state == "relaunching")
             await model.load()
             let action = try #require(tests.offered(model))
             switch state {
             case "relaunching":
                 model.perform(action)
-                await waitUntil { model.actionState == .running("Relaunching Trips…") }
+                await waitUntil { model.actionState == .running("Relaunching Notes Demo…") }
             case "failed":
                 await model.performNow(action)
             default:

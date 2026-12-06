@@ -90,7 +90,7 @@ struct ViewInspectorUITests {
         let model = ui.showViews(of: device)
         await settle(model)
         #expect(model.state == .loaded)
-        #expect(model.title == "Trips")
+        #expect(model.title == "Notes Demo")
         #expect(model.subtitle.hasPrefix("Test iPhone · Views"))
         #expect(model.nodeCount == ViewSnapshot.demo.nodes.count)
         #expect(ui.model(for: device) === model)
@@ -282,7 +282,7 @@ struct ViewInspectorUITests {
 
     @Test func launchSelectionFindsAViewByItsTextOrClass() throws {
         let snapshot = ViewSnapshot.demo
-        let button = try #require(ViewInspectorUI.firstNode(matching: "Check In", in: snapshot))
+        let button = try #require(ViewInspectorUI.firstNode(matching: "Open", in: snapshot))
         #expect(button.className == "UIButton")
         #expect(ViewInspectorUI.firstNode(matching: "UITabBar", in: snapshot)?.className == "UITabBar")
         #expect(ViewInspectorUI.firstNode(matching: "none", in: snapshot) == nil)

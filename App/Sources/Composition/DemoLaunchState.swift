@@ -11,7 +11,7 @@ import TetherCore
 /// - `-DemoOpenDeviceWindow YES` gives the selected device a window of its own.
 /// - `-DemoOpenSettings YES` opens Settings.
 /// - `-DemoOpenViewInspector YES` opens Inspect Views… for the selected device (the demo's made-up
-///   screen), in 3D, with the "Check In" button selected; `-DemoViewInspectorSelect <text>`
+///   screen), in 3D, with the "Open" button selected; `-DemoViewInspectorSelect <text>`
 ///   selects the first view whose class or text is `<text>` instead (`none`: nothing), and
 ///   `-DemoViewInspectorHide sidebar|inspector` starts it with that pane hidden. With
 ///   `-DemoWindowSize` the window takes that size too. Photograph it with
@@ -139,7 +139,7 @@ enum DemoLaunchState {
         for _ in 0..<100 where views.state != .loaded {
             try? await Task.sleep(for: .milliseconds(50))
         }
-        let query = defaults.string(forKey: viewInspectorSelectKey) ?? "Check In"
+        let query = defaults.string(forKey: viewInspectorSelectKey) ?? "Open"
         if let snapshot = views.snapshot, let node = ViewInspectorUI.firstNode(matching: query, in: snapshot) {
             views.select(node.id)
         }

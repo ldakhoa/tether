@@ -35,7 +35,7 @@ public final class ViewInspectorModel {
     /// A note's action (Relaunch to Inspect): what it is doing, or why it failed.
     public enum ActionState: Equatable, Sendable {
         case idle
-        /// Running; the text says what is happening, e.g. "Waiting for Trips…".
+        /// Running; the text says what is happening, e.g. "Waiting for Notes Demo…".
         case running(String)
         case failed(String)
     }

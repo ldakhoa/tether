@@ -12,17 +12,17 @@ import TetherViewProbeTesting
 /// A small app screen as Tether's view probe reports it:
 ///
 ///     UIWindow 1                                         0,0 402×874
-///       UIView 10, TripsViewController                   0,0 402×874
-///         UILabel 20 "Lisbon"                            16,100 200×28
-///         UIButton 30 "Check In"                         16,140 120×44
+///       UIView 10, NotesViewController                   0,0 402×874
+///         UILabel 20 "Release checklist"                    16,100 200×28
+///         UIButton 30 "Open"                                 16,140 120×44
 ///         _UIHostingView<CardView> 40 (SwiftUI)          0,300 402×200
 ///           CALayer 41 (layer only, SwiftUI drawing)     16,16 370×168
 enum ProbeSample {
     static let device = ViewProbeDevice.simulator("00000000-0000-0000-0000-00000000A001")
-    static let bundleID = "dev.example.Trips"
+    static let bundleID = "com.example.Notes"
 
     static func app(processID: Int32 = 4242, state: ViewProbeApp.State = .active) -> ViewProbeApp {
-        FakeViewProbeService.app(bundleID, on: device, processID: processID, name: "Trips", state: state)
+        FakeViewProbeService.app(bundleID, on: device, processID: processID, name: "Notes Demo", state: state)
     }
 
     static func windows() -> [ViewProbeNode] {
@@ -34,17 +34,17 @@ enum ProbeSample {
                 children: [
                     ViewProbeNode(
                         id: 10, className: "UIView", frame: CGRect(x: 0, y: 0, width: 402, height: 874),
-                        viewController: ViewProbeObjectReference(id: 11, className: "TripsViewController"),
+                        viewController: ViewProbeObjectReference(id: 11, className: "NotesViewController"),
                         children: [
                             ViewProbeNode(
                                 id: 20, className: "UILabel", classChain: ["UILabel", "UIView"],
-                                frame: CGRect(x: 16, y: 100, width: 200, height: 28), text: "Lisbon"),
+                                frame: CGRect(x: 16, y: 100, width: 200, height: 28), text: "Release checklist"),
                             ViewProbeNode(
                                 id: 30, className: "UIButton", classChain: ["UIButton", "UIControl", "UIView"],
-                                frame: CGRect(x: 16, y: 140, width: 120, height: 44), accessibilityLabel: "Check In"),
+                                frame: CGRect(x: 16, y: 140, width: 120, height: 44), accessibilityLabel: "Open"),
                             ViewProbeNode(
-                                id: 40, className: "_TtGC7SwiftUI14_UIHostingViewV5Trips8CardView_",
-                                classChain: ["_TtGC7SwiftUI14_UIHostingViewV5Trips8CardView_", "UIView"],
+                                id: 40, className: "_TtGC7SwiftUI14_UIHostingViewV5Notes8CardView_",
+                                classChain: ["_TtGC7SwiftUI14_UIHostingViewV5Notes8CardView_", "UIView"],
                                 displayName: "_UIHostingView<CardView>",
                                 frame: CGRect(x: 0, y: 300, width: 402, height: 200), swiftUIRole: .hostingView,
                                 children: [
@@ -130,21 +130,21 @@ enum ViewProbeGroupSample {
     @Test func hierarchiesBecomeSnapshots() async throws {
         let source = ProbeSample.source(ProbeSample.service())
         let targets = try await source.targets()
-        #expect(targets.map(\.name) == ["Trips"])
+        #expect(targets.map(\.name) == ["Notes Demo"])
         #expect(targets.first?.stableKey == ProbeSample.bundleID)
         let snapshot = try await source.snapshot(of: try #require(targets.first))
-        #expect(snapshot.appName == "Trips")
+        #expect(snapshot.appName == "Notes Demo")
         #expect(snapshot.content == .views)
         #expect(snapshot.screenSize == CGSize(width: 402, height: 874))
         #expect(snapshot.nodes.count == 6)
         let label = try #require(snapshot.node(id: "20"))
         #expect(label.className == "UILabel")
-        #expect(label.subtitle == "Lisbon")
+        #expect(label.subtitle == "Release checklist")
         #expect(label.kind == .label)
-        #expect(snapshot.node(id: "30")?.subtitle == "Check In")
+        #expect(snapshot.node(id: "30")?.subtitle == "Open")
         #expect(snapshot.node(id: "30")?.kind == .button)
         #expect(snapshot.node(id: "10")?.kind == .controllerView)
-        #expect(snapshot.node(id: "10")?.subtitle == "TripsViewController")
+        #expect(snapshot.node(id: "10")?.subtitle == "NotesViewController")
         // SwiftUI: the readable name, and its own symbol for the hosting view and its drawing.
         let hosting = try #require(snapshot.node(id: "40"))
         #expect(hosting.className == "_UIHostingView<CardView>")
@@ -228,8 +228,8 @@ enum ViewProbeGroupSample {
                 _ = try await source.snapshot(of: target)
                 Issue.record("expected the background state")
             } catch ViewSnapshotError.inBackground(let name, let message) {
-                #expect(name == "Trips")
-                #expect(message == ViewProbeError.appNotResponding("Trips").errorDescription)
+                #expect(name == "Notes Demo")
+                #expect(message == ViewProbeError.appNotResponding("Notes Demo").errorDescription)
             }
         }
     }
@@ -241,7 +241,7 @@ enum ViewProbeGroupSample {
         let elements = ElementSnapshotSource(
             deviceName: "Test iPhone", noteForApp: { ProbeRelauncher.note(for: $0, canRelaunch: true) },
             elements: { ElementSample.root }, screenshot: { ElementSample.screenshot },
-            foregroundApp: { ForegroundApp(name: "Trips", bundleIdentifier: ProbeSample.bundleID) })
+            foregroundApp: { ForegroundApp(name: "Notes Demo", bundleIdentifier: ProbeSample.bundleID) })
         let source = SnapshotSourceChain([
             LookinSnapshotSource(service: lookin, device: simulator, deviceName: "Test iPhone"),
             ProbeSample.source(probe), elements,
@@ -267,7 +267,7 @@ enum ViewProbeGroupSample {
         await model.load()
         #expect(model.state == .loaded)
         #expect(model.snapshot?.content == .views)
-        #expect(model.title == "Trips")
+        #expect(model.title == "Notes Demo")
         #expect(model.subtitle.hasPrefix("Test iPhone · Views"))
         #expect(model.snapshot?.node(id: "40")?.kind == .swiftUI)
         #expect(model.note == nil)
@@ -281,14 +281,14 @@ enum ViewProbeGroupSample {
             Issue.record("expected the relaunch offer, got \(model.state)")
             return
         }
-        #expect(offered.subjectName == "Trips")
+        #expect(offered.subjectName == "Notes Demo")
         #expect(model.snapshot == nil)
         model.showElementsInstead()
         #expect(model.state == .loaded)
         #expect(model.snapshot?.content == .accessibilityElements)
         #expect(model.subtitle.hasPrefix("Test iPhone · Accessibility Elements"))
         let note = try #require(model.note)
-        #expect(note.text == "Showing accessibility elements cut from a screenshot, not the app’s views. Relaunch Trips from Tether to see its views.")
+        #expect(note.text == "Showing accessibility elements cut from a screenshot, not the app’s views. Relaunch Notes Demo from Tether to see its views.")
         #expect(note.action?.kind == ProbeRelauncher.actionKind)
     }
 
@@ -299,8 +299,8 @@ enum ViewProbeGroupSample {
             Issue.record("expected the background state, got \(model.state)")
             return
         }
-        #expect(name == "Trips")
-        #expect(message == ViewProbeError.appNotResponding("Trips").errorDescription)
+        #expect(name == "Notes Demo")
+        #expect(message == ViewProbeError.appNotResponding("Notes Demo").errorDescription)
     }
 
     @Test func reloadingRunsTheChainAgain() async {
@@ -312,7 +312,7 @@ enum ViewProbeGroupSample {
         probe.add(ProbeSample.app(), windows: ProbeSample.windows())
         await model.load()
         #expect(model.snapshot?.content == .views)
-        #expect(model.title == "Trips")
+        #expect(model.title == "Notes Demo")
         lookin.add(Sample.app, windows: Sample.windows())
         await model.load()
         #expect(model.title == "Profile")
@@ -360,7 +360,7 @@ enum ViewProbeGroupSample {
     var action: ViewSnapshotAction {
         ViewSnapshotAction(
             kind: ProbeRelauncher.actionKind, title: ProbeRelauncher.actionTitle, subject: ProbeSample.bundleID,
-            subjectName: "Trips")
+            subjectName: "Notes Demo")
     }
 
     @Test func relaunchingInsertsTheProbeBesideTheCamera() async throws {
@@ -374,7 +374,7 @@ enum ViewProbeGroupSample {
         #expect(inserted == [library.path, "/Users/someone/Camera.dylib"])
         #expect(environment["TETHER_VIEWPROBE_BUNDLE_ID"] == ProbeSample.bundleID)
         #expect(environment["TETHER_VIEWPROBE_DIR"] != nil)
-        #expect(progress.withLock { $0 } == ["Relaunching Trips…", "Waiting for Trips…"])
+        #expect(progress.withLock { $0 } == ["Relaunching Notes Demo…", "Waiting for Notes Demo…"])
         #expect(probe.launches.map(\.bundleIdentifier) == [ProbeSample.bundleID])
     }
 
@@ -393,7 +393,7 @@ enum ViewProbeGroupSample {
             try await relauncher(probe, recorder, timeout: .milliseconds(200)).relaunch(action) { _ in }
             Issue.record("expected a failure")
         } catch ViewSnapshotError.failed(let message) {
-            #expect(message == ProbeRelauncher.didNotLoad("Trips"))
+            #expect(message == ProbeRelauncher.didNotLoad("Notes Demo"))
             #expect(message.contains("part of the system"))
         } catch {
             Issue.record("unexpected \(error)")
@@ -410,7 +410,7 @@ enum ViewProbeGroupSample {
             try await relauncher.relaunch(action) { _ in }
             Issue.record("expected a failure")
         } catch ViewSnapshotError.failed(let message) {
-            #expect(message.hasPrefix("Tether couldn’t relaunch Trips."))
+            #expect(message.hasPrefix("Tether couldn’t relaunch Notes Demo."))
         } catch {
             Issue.record("unexpected \(error)")
         }
@@ -439,7 +439,7 @@ enum ViewProbeGroupSample {
         #expect(system.action == nil)
         #expect(system.text.contains("part of the system"))
         let missing = ProbeRelauncher.note(
-            for: ForegroundApp(name: "Trips", bundleIdentifier: ProbeSample.bundleID), canRelaunch: false)
+            for: ForegroundApp(name: "Notes Demo", bundleIdentifier: ProbeSample.bundleID), canRelaunch: false)
         #expect(missing.action == nil)
         #expect(missing.text.contains("missing"))
     }
@@ -453,7 +453,7 @@ enum ViewProbeGroupSample {
         let elements = ElementSnapshotSource(
             deviceName: "Test iPhone", noteForApp: { ProbeRelauncher.note(for: $0, canRelaunch: true) },
             elements: { ElementSample.root }, screenshot: { ElementSample.screenshot },
-            foregroundApp: { ForegroundApp(name: "Trips", bundleIdentifier: ProbeSample.bundleID) },
+            foregroundApp: { ForegroundApp(name: "Notes Demo", bundleIdentifier: ProbeSample.bundleID) },
             perform: { action, progress in try await relauncher.relaunch(action, progress: progress) })
         let model = ViewInspectorModel(
             source: SnapshotSourceChain([ProbeSample.source(probe), elements]), deviceName: "Test iPhone")
@@ -472,7 +472,7 @@ enum ViewProbeGroupSample {
         await model.performNow(action)
         #expect(model.actionState == .idle)
         #expect(model.snapshot?.content == .views)
-        #expect(model.title == "Trips")
+        #expect(model.title == "Notes Demo")
         #expect(model.note == nil)
     }
 
@@ -483,7 +483,7 @@ enum ViewProbeGroupSample {
         model.showElementsInstead()
         let action = try #require(model.note?.action)
         await model.performNow(action)
-        #expect(model.actionState == .failed(ProbeRelauncher.didNotLoad("Trips")))
+        #expect(model.actionState == .failed(ProbeRelauncher.didNotLoad("Notes Demo")))
         #expect(model.snapshot?.content == .accessibilityElements)
         #expect(model.note?.action != nil)
         model.dismissNote()

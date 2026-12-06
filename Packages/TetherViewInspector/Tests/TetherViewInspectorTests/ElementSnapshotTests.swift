@@ -18,26 +18,26 @@ import TetherLookinTesting
     @Test func eachElementIsANodeTitledWithItsRole() throws {
         let snapshot = ElementSample.snapshot()
         #expect(snapshot.content == .accessibilityElements)
-        #expect(snapshot.appName == "Trips")
+        #expect(snapshot.appName == "Notes Demo")
         #expect(snapshot.screenSize == ElementSample.screen)
         #expect(snapshot.scale == 2)
         #expect(snapshot.nodes.count == 19)
         #expect(snapshot.rootIDs == ["0"])
-        let button = try node(snapshot, "Button", "Check In")
+        let button = try node(snapshot, "Button", "Open")
         #expect(button.kind == .button)
-        #expect(button.address == "check-in")
+        #expect(button.address == "open-note")
         #expect(button.id == "0.1.0.2")
-        #expect(try node(snapshot, "Heading", "Trips").kind == .label)
-        #expect(try node(snapshot, "Application", "Trips").kind == .window)
+        #expect(try node(snapshot, "Heading", "Notes").kind == .label)
+        #expect(try node(snapshot, "Application", "Notes Demo").kind == .window)
         #expect(try node(snapshot, "TabGroup", nil).kind == .tabBar)
         #expect(try node(snapshot, "ScrollArea", nil).kind == .scrollView)
         // A label wins over a value for the second line; a value stands in when there is none.
-        #expect(try node(snapshot, "Group", "Flight").childIDs.count == 2)
+        #expect(try node(snapshot, "Group", "Groceries").childIDs.count == 2)
     }
 
     @Test func nestedElementsKeepTheirPlaceOnTheScreen() throws {
         let snapshot = ElementSample.snapshot()
-        let button = try node(snapshot, "Button", "Check In")
+        let button = try node(snapshot, "Button", "Open")
         // Frames come in screen points; the snapshot keeps each in its parent's space and places
         // it back on the screen where it was.
         #expect(button.screenFrame == CGRect(x: 270, y: 206, width: 92, height: 30))
@@ -48,11 +48,11 @@ import TetherLookinTesting
 
     @Test func levelsFollowTheUsualRule() throws {
         let snapshot = ElementSample.snapshot()
-        let application = try node(snapshot, "Application", "Trips")
-        let card = try node(snapshot, "Group", "Lisbon")
-        let picture = try node(snapshot, "Image", "Lisbon")
-        let title = try node(snapshot, "StaticText", "Lisbon")
-        let tabs = ["Trips", "Saved", "Profile"].compactMap { name in
+        let application = try node(snapshot, "Application", "Notes Demo")
+        let card = try node(snapshot, "Group", "Release checklist")
+        let picture = try node(snapshot, "Image", "Release checklist")
+        let title = try node(snapshot, "StaticText", "Release checklist")
+        let tabs = ["Notes", "Folders", "Settings"].compactMap { name in
             snapshot.nodes.first { $0.className == "Button" && $0.subtitle == name }
         }
         #expect(application.level == 0)
@@ -66,14 +66,14 @@ import TetherLookinTesting
     @Test func eachNodeIsDrawnWithTheScreenshotCutToItsFrame() throws {
         let snapshot = ElementSample.snapshot()
         // The application element: the whole screenshot.
-        let application = try #require(try node(snapshot, "Application", "Trips").image)
+        let application = try #require(try node(snapshot, "Application", "Notes Demo").image)
         #expect(application.width == 780 && application.height == 1688)
         // A leaf: its frame at 2×.
-        let button = try #require(try node(snapshot, "Button", "Check In").image)
+        let button = try #require(try node(snapshot, "Button", "Open").image)
         #expect(button.width == 184 && button.height == 60)
         // Containers are outlines: their pixels are the application's and their children's.
-        #expect(try node(snapshot, "NavigationBar", "Trips").image == nil)
-        #expect(try node(snapshot, "Group", "Lisbon").image == nil)
+        #expect(try node(snapshot, "NavigationBar", "Notes").image == nil)
+        #expect(try node(snapshot, "Group", "Release checklist").image == nil)
         #expect(try node(snapshot, "TabGroup", nil).image == nil)
     }
 
@@ -94,13 +94,13 @@ import TetherLookinTesting
             of: ScreenElement(
                 role: "Application", frame: CGRect(origin: .zero, size: ElementSample.screen),
                 children: [ScreenElement(role: "Other", frame: CGRect(x: -50, y: 2000, width: 0, height: 0))]),
-            screenshot: nil, appName: "Trips", deviceName: nil, date: Date())
+            screenshot: nil, appName: "Notes Demo", deviceName: nil, date: Date())
         #expect(offScreen.nodes[1].isEffectivelyHidden)
     }
 
     @Test func withoutAScreenshotEveryNodeIsAnOutline() {
         let (snapshot, _) = ElementSnapshotSource.snapshot(
-            of: ElementSample.root, screenshot: nil, appName: "Trips", deviceName: nil, date: Date())
+            of: ElementSample.root, screenshot: nil, appName: "Notes Demo", deviceName: nil, date: Date())
         #expect(snapshot.nodes.allSatisfy { $0.image == nil })
         // The screen's size comes from the application element.
         #expect(snapshot.screenSize == ElementSample.screen)
@@ -109,19 +109,19 @@ import TetherLookinTesting
     @Test func detailsAreIdentityAndLayout() async throws {
         let source = ElementSample.source()
         let target = try #require(try await source.targets().first)
-        #expect(target.name == "Trips")
-        #expect(target.stableKey == "dev.example.Trips")
+        #expect(target.name == "Notes Demo")
+        #expect(target.stableKey == "com.example.Notes")
         let snapshot = try await source.snapshot(of: target)
-        let button = try node(snapshot, "Button", "Check In")
+        let button = try node(snapshot, "Button", "Open")
         let sections = try await source.details(for: button, of: target)
         #expect(sections.map(\.title) == ["Identity", "Layout"])
         #expect(sections[0].rows.map(\.title) == ["Role", "Label", "Identifier", "Enabled"])
-        #expect(sections[0].rows.map(\.value) == ["Button", "Check In", "check-in", "Yes"])
+        #expect(sections[0].rows.map(\.value) == ["Button", "Open", "open-note", "Yes"])
         #expect(sections[1].rows.first?.value == "(270, 206) 92 × 30")
         let footer = try node(snapshot, "StaticText", "Footer")
         let footerLayout = try await source.details(for: footer, of: target)[1]
         #expect(footerLayout.rows.contains { $0.title == "On Screen" && $0.value == "No" })
-        let tab = try #require(snapshot.nodes.first { $0.className == "Button" && $0.subtitle == "Trips" })
+        let tab = try #require(snapshot.nodes.first { $0.className == "Button" && $0.subtitle == "Notes" })
         let tabIdentity = try await source.details(for: tab, of: target)[0]
         #expect(tabIdentity.rows.contains { $0.title == "Traits" && $0.value == "selected" })
     }
@@ -160,7 +160,7 @@ import TetherLookinTesting
         let elements = ElementSnapshotSource(
             deviceName: "Test iPhone", noteForApp: { ProbeRelauncher.note(for: $0, canRelaunch: true) },
             elements: { ElementSample.root }, screenshot: { ElementSample.screenshot },
-            foregroundApp: { ForegroundApp(name: "Trips", bundleIdentifier: "dev.example.Trips") })
+            foregroundApp: { ForegroundApp(name: "Notes Demo", bundleIdentifier: "com.example.Notes") })
         let source = SnapshotSourceChain([
             LookinSnapshotSource(service: service, device: simulator, deviceName: "Test iPhone"), elements,
         ])
@@ -175,15 +175,15 @@ import TetherLookinTesting
         model.showElementsInstead()
         #expect(model.state == .loaded)
         #expect(model.snapshot?.content == .accessibilityElements)
-        #expect(model.title == "Trips")
+        #expect(model.title == "Notes Demo")
         #expect(model.subtitle.hasPrefix("Test iPhone · Accessibility Elements"))
         let note = try #require(model.note)
-        #expect(note.text == "Showing accessibility elements cut from a screenshot, not the app’s views. Relaunch Trips from Tether to see its views.")
+        #expect(note.text == "Showing accessibility elements cut from a screenshot, not the app’s views. Relaunch Notes Demo from Tether to see its views.")
         #expect(note.action?.title == "Relaunch to Inspect")
-        #expect(note.action?.subject == "dev.example.Trips")
+        #expect(note.action?.subject == "com.example.Notes")
         // No advice about adding an SDK.
         #expect(note.detail?.contains("LookinServer") == false)
-        let button = try #require(model.snapshot?.nodes.first { $0.subtitle == "Check In" })
+        let button = try #require(model.snapshot?.nodes.first { $0.subtitle == "Open" })
         model.select(button.id)
         await waitUntil { if case .loaded = model.details { true } else { false } }
         guard case .loaded(let sections) = model.details else { return }
@@ -246,7 +246,7 @@ import TetherLookinTesting
         model.showElementsInstead()
         defer { model.stop() }
         let oldTarget = try #require(model.target)
-        let element = try #require(model.snapshot?.nodes.first { $0.subtitle == "Check In" })
+        let element = try #require(model.snapshot?.nodes.first { $0.subtitle == "Open" })
 
         service.add(Sample.app, windows: Sample.windows())
         let targets = try await model.source.targets()
