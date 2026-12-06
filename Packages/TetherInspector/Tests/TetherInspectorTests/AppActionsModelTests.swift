@@ -417,7 +417,7 @@ import TetherInspectorTesting
     @Test func aPlainSessionStillOpensLinksAndRelaunches() async throws {
         let phone = FakeSession(device: FakeBackend.sampleDevices()[2])
         phone.setApps([AppInfo(bundleID: "com.example.Notes", name: "Notes Demo", isDeveloperApp: true)])
-        let model = AppActionsModel(session: phone, store: store)
+        let model = AppActionsModel(session: PlainSession(base: phone), store: store)
         await model.refresh()
         #expect(model.actionsSession == nil)
         #expect(model.kinds.isEmpty)
@@ -430,6 +430,29 @@ import TetherInspectorTesting
         await model.openLink()
         await model.relaunch()
         #expect(phone.events == [.openURL(URL(string: "notes://home")!), .launch("com.example.Notes")])
+    }
+
+    /// What the app's demo shows: a plain fake session that offers the actions, and the demo store.
+    @Test func aFakeSessionThatOffersTheActionsEnablesEveryCard() async {
+        base.setAppActions(.all)
+        let model = AppActionsModel(session: base, store: InMemoryAppActionsStore.demo())
+        await model.refresh()
+        for action in AppActionsModel.Action.allCases {
+            #expect(model.unsupportedReason(for: action) == nil)
+        }
+        #expect(model.targetApp?.name == "Notes Demo")
+        #expect(model.canSendPush)
+        #expect(model.canChangePermission)
+        #expect(model.canResetKeychain)
+        #expect(model.savedPayloads.allSatisfy { PushPayload.problem(in: Data($0.json.utf8)) == nil })
+        #expect(model.savedLinks.map(\.url) == ["notes://product/{id}", "notes://settings"])
+
+        await model.sendPush()
+        await model.changePermission(.grant)
+        #expect(base.events == [
+            .push(Data(PushPayload.example.utf8), bundleID: "com.example.Notes"),
+            .permission(.grant, .location, bundleID: "com.example.Notes"),
+        ])
     }
 
     @Test func missingCapabilitiesDisableLinksAndRelaunch() async {
@@ -463,5 +486,27 @@ import TetherInspectorTesting
         #expect(second.actions(for: "OTHER") == nil)
         #expect(second.savedPayloads() == [SavedPushPayload(name: "A", json: "{}")])
         #expect(second.savedLinks() == [SavedDeepLink(name: "L", url: "x://{y}")])
+    }
+}
+
+/// A session that does not adopt `AppActionsSession`, as a phone's or an emulator's does not. It
+/// passes on only what opening links and relaunching need.
+private final class PlainSession: DeviceSession {
+    let base: FakeSession
+
+    init(base: FakeSession) { self.base = base }
+
+    var device: DeviceDescriptor { base.device }
+    var capabilities: DeviceCapabilities { base.capabilities }
+    var display: (any DeviceDisplay)? { base.display }
+
+    func screenshot() async throws -> Screenshot { try await base.screenshot() }
+    func installedApps() async throws -> [AppInfo] { try await base.installedApps() }
+    func foregroundApp() async throws -> AppInfo? { try await base.foregroundApp() }
+    func openURL(_ url: URL) async throws { try await base.openURL(url) }
+
+    @discardableResult
+    func launchApp(bundleID: String, options: AppLaunchOptions) async throws -> Int32? {
+        try await base.launchApp(bundleID: bundleID, options: options)
     }
 }

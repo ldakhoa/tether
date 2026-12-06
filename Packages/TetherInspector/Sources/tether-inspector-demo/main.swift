@@ -144,17 +144,7 @@ final class DemoState {
         } else {
             session = FakeAppActionsSession(base: base)
         }
-        let store = InMemoryAppActionsStore(
-            payloads: [
-                SavedPushPayload(name: "New message", json: PushPayload.example),
-                SavedPushPayload(name: "Silent refresh", json: #"{"aps":{"content-available":1}}"#),
-            ],
-            links: [
-                SavedDeepLink(name: "Product page", url: "notes://product/{id}"),
-                SavedDeepLink(name: "Settings", url: "notes://settings"),
-            ]
-        )
-        let model = AppActionsModel(session: session, store: store)
+        let model = AppActionsModel(session: session, store: InMemoryAppActionsStore.demo())
         switch scenario {
         case "actions-problem":
             model.payloadText = "{\n  \"aps\": {\n    \"alert\": \"Hello\",\n  }\n"

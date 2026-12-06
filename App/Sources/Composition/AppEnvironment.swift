@@ -183,6 +183,7 @@ final class AppEnvironment {
             buildService: FakeBuildService(),
             buildSettings: InMemoryBuildSettingsStore(),
             buildHistory: FakeBuildHistoryService.demo(),
+            appActions: InMemoryAppActionsStore.demo(),
             accessibility: FakeAccessibilityService.demo(),
             networkCapture: demoNetworkCapture(),
             remoteControl: FakeRemoteControl.demo(),

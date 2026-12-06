@@ -15,9 +15,14 @@ enum DemoContent {
         !options.isTestHost && defaults.bool(forKey: longContentKey)
     }
 
+    /// What the demo's simulators offer in the App Actions tab: what a real simulator does, apart
+    /// from editing an app's preferences, which the fake devices don't keep. The fake session
+    /// records each action and performs nothing.
+    static let appActions: AppActionKinds = [.pushNotifications, .permissions, .statusBar, .keychainReset]
+
     /// The demo backend, with the long content when the launch arguments ask for it.
     static func backend(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> any DeviceBackend {
-        let fake = FakeBackend()
+        let fake = FakeBackend(simulatorAppActions: appActions)
         return wantsLongContent(options: options, defaults: defaults) ? LongContentBackend(base: fake) : fake
     }
 

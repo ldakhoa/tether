@@ -33,11 +33,18 @@ public final class FakeBackend: DeviceBackend {
 
     private let state: Mutex<State>
     private let changes: Broadcaster<[DeviceDescriptor]>
+    private let simulatorAppActions: AppActionKinds
 
-    public init(id: String = "fake", displayName: String = "Fake Devices", devices: [DeviceDescriptor]? = nil) {
+    /// `simulatorAppActions` is what the sessions of its simulators offer as app actions (see
+    /// `FakeSession.setAppActions`); phones and emulators offer none, as real ones do.
+    public init(
+        id: String = "fake", displayName: String = "Fake Devices", devices: [DeviceDescriptor]? = nil,
+        simulatorAppActions: AppActionKinds = []
+    ) {
         let devices = devices ?? Self.sampleDevices(backendID: id)
         self.id = id
         self.displayName = displayName
+        self.simulatorAppActions = simulatorAppActions
         self.state = Mutex(State(devices: devices))
         self.changes = Broadcaster(delivery: .latestOnly, replaysLatest: true, initial: devices)
     }
@@ -186,6 +193,7 @@ public final class FakeBackend: DeviceBackend {
                 device.platform == .iPadOS
                 ? FakeSession(device: device, pixelSize: CGSize(width: 1640, height: 2360), scale: 2)
                 : FakeSession(device: device)
+            if device.kind == .simulator { session.setAppActions(simulatorAppActions) }
             state.sessions[id] = session
             return session
         }
@@ -244,10 +252,20 @@ public final class FakeSession: DeviceSession {
         case install(URL)
         case uninstall(String)
         case openURL(URL)
+        /// A push notification's payload, and the app it was for.
+        case push(Data, bundleID: String)
+        /// A nil bundle ID is every app.
+        case permission(PermissionChange, PrivacyService, bundleID: String?)
+        /// Nil removes every status bar override.
+        case statusBar(StatusBarOverride?)
+        case keychainReset
     }
 
     private struct State {
         var events: [Event] = []
+        /// The app actions on offer (see `setAppActions`).
+        var appActions: AppActionKinds = []
+        var statusBar: StatusBarOverride?
         var uiTree: UIElement
         var apps: [AppInfo]
         var foregroundBundleID: String?
@@ -667,6 +685,54 @@ public final class FakeSession: DeviceSession {
 
     private func record(_ event: Event) {
         state.withLock { $0.events.append(event) }
+    }
+}
+
+// MARK: App actions
+
+/// The fake performs none of them: it records each call and, for the status bar, keeps what it
+/// was given. A new session offers no actions until `setAppActions` says which.
+extension FakeSession: AppActionsSession {
+    public var appActions: AppActionKinds { state.withLock { $0.appActions } }
+
+    /// The actions the session offers from now on. `.userDefaults` is left out: the fake keeps
+    /// no preferences for apps.
+    public func setAppActions(_ kinds: AppActionKinds) {
+        state.withLock { $0.appActions = kinds.subtracting(.userDefaults) }
+    }
+
+    public func sendPushNotification(_ payload: Data, to bundleID: String) async throws {
+        try require(.pushNotifications, "push notifications")
+        if let problem = PushPayload.problem(in: payload) { throw problem }
+        record(.push(payload, bundleID: bundleID))
+    }
+
+    public func changePermission(_ change: PermissionChange, of service: PrivacyService, for bundleID: String?) async throws {
+        try require(.permissions, "changing permissions")
+        record(.permission(change, service, bundleID: bundleID))
+    }
+
+    public func statusBarOverride() async throws -> StatusBarOverride? {
+        try require(.statusBar, "overriding the status bar")
+        return state.withLock { $0.statusBar }
+    }
+
+    public func setStatusBarOverride(_ override: StatusBarOverride?) async throws {
+        try require(.statusBar, "overriding the status bar")
+        let override = (override?.isEmpty ?? true) ? nil : override
+        state.withLock { state in
+            state.events.append(.statusBar(override))
+            state.statusBar = override
+        }
+    }
+
+    public func resetKeychain() async throws {
+        try require(.keychainReset, "resetting the keychain")
+        record(.keychainReset)
+    }
+
+    private func require(_ kind: AppActionKinds, _ name: String) throws {
+        guard appActions.contains(kind) else { throw DeviceError.unsupported(name) }
     }
 }
 
