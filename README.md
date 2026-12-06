@@ -157,8 +157,10 @@ declining an approval (4), so a script can stop instead of retrying.
 | <img src="App/Screenshots/inspector-accessibility-dark.png" alt="The Accessibility tab: the audit and VoiceOver order"> | <img src="App/Screenshots/inspector-agent-dark.png" alt="The Agent tab: the MCP server's switch and agent activity"> |
 | Apps | Logs and crash reports |
 | <img src="App/Screenshots/inspector-apps-dark.png" alt="The Apps tab: installed apps"> | <img src="App/Screenshots/inspector-reports-dark.png" alt="The Reports tab: logs and crash reports"> |
-| Device Settings | Settings ▸ Agents |
-| <img src="App/Screenshots/inspector-settings-dark.png" alt="The Device Settings tab: appearance, text size, accessibility options, location and sound"> | <img src="App/Screenshots/settings-agents.png" alt="Settings, Agents: the MCP server and one-click setup for agents"> |
+| App Actions: push notifications, deep links and permissions | Device Settings |
+| <img src="App/Screenshots/inspector-actions-dark.png" alt="The App Actions tab: a target app, a push notification ready to send, saved deep links and permissions"> | <img src="App/Screenshots/inspector-settings-dark.png" alt="The Device Settings tab: appearance, text size, accessibility options, location and sound"> |
+| Settings ▸ Agents | Settings ▸ Remote |
+| <img src="App/Screenshots/settings-agents.png" alt="Settings, Agents: the MCP server and one-click setup for agents"> | <img src="App/Screenshots/settings-remote.png" alt="Settings, Remote: remote control switched on, with a paired iPad and iPhone"> |
 | Dracula theme | Nord theme |
 | <img src="App/Screenshots/theme-dracula.png" alt="The main window in the Dracula theme"> | <img src="App/Screenshots/theme-nord.png" alt="The main window in the Nord theme"> |
 | View Inspector | View Inspector, light |

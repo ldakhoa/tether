@@ -6,7 +6,9 @@
 #
 #   App/Scripts/screenshots.sh <Tether.app> [output folder, default App/Screenshots]
 #
-# Shots are scaled to 1x and written as PNGs.
+# Shots are written as sRGB PNGs at 2x, two pixels to a point, which is what a Retina screen
+# captures. Set TETHER_SHOT_SCALE=1 for 1x. A screen that captures fewer pixels than that fails
+# the shot.
 # The Agents pane prints the app's path, so run a copy at a neutral path such as
 # /private/tmp/tether-shot-app/Tether.app rather than one under a home folder.
 set -euo pipefail
@@ -18,19 +20,38 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$out"
 
 size="-DemoWindowSize 1200x760"
+scale="${TETHER_SHOT_SCALE:-2}"
+srgb="/System/Library/ColorSync/Profiles/sRGB Profile.icc"
 
 shot() {
     local name="$1"; shift
-    TETHER_SCREENCAPTURE=1 "$here/snapshot.sh" "$app" "$work/$name.png" "$@" >/dev/null
+    # Scroll bars only while scrolling, whatever this Mac is set to: with a mouse plugged in they
+    # stay on screen and take room from the content. A launch argument, so nothing is saved.
+    TETHER_SCREENCAPTURE=1 "$here/snapshot.sh" "$app" "$work/$name.png" \
+        -AppleShowScrollBars WhenScrolling "$@" >/dev/null
     local source="$work/$name-screen.png"
     if [[ ! -f "$source" ]]; then
         echo "no screen capture for $name (is the screen locked?)" >&2
         return 1
     fi
-    # Half the pixels of a Retina capture: 1x.
-    local width
+    # A capture records the scale it was taken at as its resolution: 72 dpi is one pixel to a
+    # point, 144 dpi two.
+    local dpi width
+    dpi=$(sips -g dpiWidth "$source" | awk '/dpiWidth/ {print int($2 + 0.5)}')
     width=$(sips -g pixelWidth "$source" | awk '/pixelWidth/ {print $2}')
-    sips --resampleWidth $((width / 2)) "$source" --out "$out/$name.png" >/dev/null
+    if ((dpi < 72 * scale)); then
+        echo "$name was captured at $dpi dpi, too few pixels for ${scale}x" >&2
+        return 1
+    fi
+    # A capture also carries the colour profile of the display it was taken on, which names that
+    # display. The published image is converted to sRGB, so it looks the same and says nothing
+    # about the screen.
+    local convert=(--matchTo "$srgb")
+    if ((dpi > 72 * scale)); then
+        convert+=(-s dpiWidth $((72 * scale)) -s dpiHeight $((72 * scale))
+            --resampleWidth $((width * 72 * scale / dpi)))
+    fi
+    sips "${convert[@]}" "$source" --out "$out/$name.png" >/dev/null
     echo "$out/$name.png"
 }
 
