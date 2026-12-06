@@ -200,6 +200,31 @@ struct QuitRequestListenerTests {
         withExtendedLifetime(listener) {}
     }
 
+    /// A quit asked for from a task on the main actor (a quit request, the move to Applications
+    /// at launch) holds the main queue while AppKit waits for the app's answer in a nested run
+    /// loop. The answer has to arrive all the same, or the app stays open and does nothing more.
+    @Test func theAnswerToQuittingArrivesWhileTheMainQueueIsHeld() {
+        let answered = AnswerFlag()
+        // Needs the main actor, which this test holds until it returns, so only patience ends it.
+        AppDelegate.afterPreparing({ await MainActor.run {} }, patience: .milliseconds(200)) { answered.value = true }
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while !answered.value, Date() < deadline {
+            RunLoop.main.run(mode: .modalPanel, before: Date(timeIntervalSinceNow: 0.05))
+        }
+        #expect(answered.value)
+    }
+
+    @Test func theAnswerToQuittingFollowsThePreparation() async throws {
+        let prepared = AnswerFlag()
+        let answered = AnswerFlag()
+        AppDelegate.afterPreparing({ await MainActor.run { prepared.value = true } }, patience: .seconds(30)) {
+            #expect(prepared.value)
+            answered.value = true
+        }
+        try await eventually { answered.value }
+        #expect(answered.value)
+    }
+
     @Test func theNameIsTheOneTheCommandPosts() {
         // The release app's, as `tether app quit` posts it (`QUIT_REQUEST` in the command).
         #expect(TetherIdentity.release.quitRequestName == "dev.tether.Tether.quitRequest")
@@ -208,4 +233,10 @@ struct QuitRequestListenerTests {
         #expect(Tether.identity.bundleIdentifier == "dev.tether.Tether.debug")
         #expect(QuitRequestListener.name.rawValue == "dev.tether.Tether.debug.quitRequest")
     }
+}
+
+/// Set on the main actor by the code under test, read there by the test.
+@MainActor
+private final class AnswerFlag {
+    var value = false
 }

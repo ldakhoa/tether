@@ -126,20 +126,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let prepare = Self.prepareToQuit else { return .terminateNow }
         Self.prepareToQuit = nil
+        Self.afterPreparing(prepare) { NSApp.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
+    }
+
+    /// Runs `prepare`, then `finish` on the main thread: when `prepare` returns, or after
+    /// `patience` if it has not by then.
+    ///
+    /// AppKit waits for the answer in a run loop nested inside whatever asked the app to quit.
+    /// When that is a job of the main queue (a task on the main actor), the queue runs nothing
+    /// else until the app has quit, so neither the wait nor the answer may need it: they run off
+    /// the main actor, and the answer comes back as a run-loop block, which the nested loop runs.
+    /// Whatever in `prepare` needs the main actor then waits in vain, and `patience` ends it.
+    nonisolated static func afterPreparing(
+        _ prepare: @escaping @Sendable () async -> Void,
+        patience: Duration = .seconds(3),
+        finish: @escaping @MainActor @Sendable () -> Void
+    ) {
         let (finished, signal) = AsyncStream<Void>.makeStream()
-        Task {
+        Task.detached(priority: .userInitiated) {
             await prepare()
             signal.yield()
         }
-        Task {
-            try? await Task.sleep(for: .seconds(3))
+        Task.detached(priority: .userInitiated) {
+            try? await Task.sleep(for: patience)
             signal.yield()
         }
-        Task { @MainActor in
+        Task.detached(priority: .userInitiated) {
             for await _ in finished { break }
-            sender.reply(toApplicationShouldTerminate: true)
+            RunLoop.main.perform(inModes: [.common, .modalPanel]) {
+                MainActor.assumeIsolated { finish() }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
         }
-        return .terminateLater
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {

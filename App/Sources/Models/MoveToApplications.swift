@@ -196,7 +196,9 @@ struct LiveAppBundleMover: AppBundleMover {
     }
 
     func quit() {
-        NSApp.terminate(nil)
+        // The move is offered from a task on the main actor, and quitting from inside one leaves
+        // the app's last work waiting for the main queue (see `HeadlessSession.terminate`).
+        HeadlessSession.terminate()
     }
 }
 
