@@ -16,6 +16,10 @@
 </p>
 
 <p align="center">
+  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a>
+</p>
+
+<p align="center">
   <a href="https://github.com/ldakhoa/tether/releases/latest"><b>Download</b></a> ·
   <a href="https://khoale.space/apps/tether/">Website</a> ·
   <a href="#install">Install</a> ·
