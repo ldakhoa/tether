@@ -9,6 +9,21 @@ struct SimulatorGuest: Sendable {
 
     static let accessibilityDomain = "com.apple.Accessibility"
 
+    /// Settings › General › AutoFill & Passwords › AutoFill Passwords and Passkeys, read by
+    /// SafariFoundation's AutoFill feature manager. With it off, iOS neither offers a strong
+    /// password in a sign-up form nor suggests saved passwords above the keyboard, and does not
+    /// offer to save a password after a sign-in. Apps read it when a field takes the focus, so
+    /// running apps follow a change at once. Checked on an iOS 27.0 simulator: with the key
+    /// missing (on) the sheet appeared after the first character typed into the sample sign-up
+    /// form's password field; with it off, the whole password went in and no sheet appeared.
+    static let passwordAutoFillDomain = "com.apple.WebUI"
+    static let passwordAutoFillKey = "AutoFillPasswords"
+
+    /// A missing key means the setting's default, which is on.
+    static func passwordAutoFillNeedsTurningOff(current: Bool?) -> Bool {
+        current != false
+    }
+
     @discardableResult
     func spawn(_ command: [String], timeout: Duration = .seconds(30), operation: String) async throws -> ProcessOutput {
         try await simctl.check(["spawn", udid] + command, timeout: timeout, operation: operation)
@@ -18,8 +33,7 @@ struct SimulatorGuest: Sendable {
     func readDefault(domain: String, key: String) async throws -> String? {
         let output = try await simctl.run(["spawn", udid, "defaults", "read", domain, key], timeout: .seconds(30))
         guard output.succeeded else {
-            // `defaults` exits 1 with "does not exist" for a missing key or domain.
-            if output.failureMessage.contains("does not exist") { return nil }
+            if SimulatorGuest.isMissingDefault(output.failureMessage) { return nil }
             throw DeviceError.operationFailed("Failed to read \(domain) \(key): \(output.failureMessage)")
         }
         return output.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -43,7 +57,7 @@ struct SimulatorGuest: Sendable {
 
     func deleteDefault(domain: String, key: String) async throws {
         let output = try await simctl.run(["spawn", udid, "defaults", "delete", domain, key], timeout: .seconds(30))
-        if !output.succeeded && !output.failureMessage.contains("does not exist") {
+        if !output.succeeded && !SimulatorGuest.isMissingDefault(output.failureMessage) {
             throw DeviceError.operationFailed("Failed to reset \(key): \(output.failureMessage)")
         }
     }
@@ -75,6 +89,12 @@ struct SimulatorGuest: Sendable {
             if parts.count == 2, parts[0] == name { return UInt64(parts[1]) }
         }
         return nil
+    }
+
+    /// Whether `defaults` failed because the key or domain is not there. Older runtimes say "does
+    /// not exist"; iOS 27 says "Could not find key 'K' in domain 'D'" and "Domain 'D' not found".
+    static func isMissingDefault(_ message: String) -> Bool {
+        message.contains("does not exist") || message.contains("Could not find key") || message.contains("not found")
     }
 
     /// `defaults read` prints booleans as 1 or 0.

@@ -18,6 +18,8 @@ let usage = """
       tap <device> <x> <y>                     display points, origin top-left
       swipe <device> <x1> <y1> <x2> <y2> [ms]
       pinch <device> <cx> <cy> <from> <to> [ms] two fingers, spread from→to points
+      stroke <device> <ms> <x,y> <x,y>...      one unbroken stroke through every point, as the
+                                               agent tools draw it (4-point steps, steady speed)
       rotate <device> <orientation>            portrait, landscapeLeft, portraitUpsideDown, landscapeRight
       fold <device> <degrees>...               a foldable's hinge: 0 closed, 180 open; several in turn
       orientation <device> [watch-seconds]     the orientation, then changes while watching
@@ -128,6 +130,28 @@ func printTree(_ element: UIElement, depth: Int = 0) {
     for child in element.children { printTree(child, depth: depth + 1) }
 }
 
+/// The moves tether-core's `stroke_samples` makes of a path, to reproduce agent strokes here.
+enum StrokeSamples {
+    static func agentPath(_ path: [CGPoint], duration: Duration, spacing: Double = 4) -> [(offset: Duration, point: CGPoint)] {
+        let lengths = zip(path, path.dropFirst()).map { hypot($1.x - $0.x, $1.y - $0.y) }
+        let total = lengths.reduce(0, +)
+        guard total > 0 else { return path.first.map { [(duration, $0)] } ?? [] }
+        var samples: [(Duration, CGPoint)] = []
+        var travelled = 0.0
+        for (index, length) in lengths.enumerated() where length > 0 {
+            let from = path[index], to = path[index + 1]
+            let pieces = max(Int((length / spacing).rounded(.up)), 1)
+            for piece in 1...pieces {
+                let fraction = Double(piece) / Double(pieces)
+                let at = travelled + length * fraction
+                samples.append((duration * min(at / total, 1), CGPoint(x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction)))
+            }
+            travelled += length
+        }
+        return samples
+    }
+}
+
 func button(named name: String) -> HardwareButton? {
     HardwareButton.allCases.first { $0.rawValue.caseInsensitiveCompare(name) == .orderedSame }
 }
@@ -203,6 +227,29 @@ func run(_ arguments: [String]) async throws {
                 try await session.sendTouches(fingers(from + (to - from) * Double(step) / Double(steps), .moved))
             }
             try await session.sendTouches(fingers(to, .ended))
+        }
+
+    case "stroke":
+        // The touches the agent tools send for a path (tether-core's stroke_samples): every
+        // vertex, steps of at most 4 points, timed by distance over the whole duration.
+        let milliseconds = try number(2, arguments)
+        let path = try arguments.dropFirst(3).map { pair -> CGPoint in
+            let parts = pair.split(separator: ",").compactMap { Double($0) }
+            guard parts.count == 2 else { throw UsageError() }
+            return CGPoint(x: parts[0], y: parts[1])
+        }
+        guard let first = path.first else { throw UsageError() }
+        let samples = StrokeSamples.agentPath(path, duration: .milliseconds(Int(milliseconds)))
+        try await withSession(try argument(1, arguments)) { session in
+            let clock = ContinuousClock()
+            try await session.sendTouch(.began, at: first)
+            let start = clock.now
+            for sample in samples {
+                try await clock.sleep(until: start + sample.offset)
+                try await session.sendTouch(.moved, at: sample.point)
+            }
+            try await session.sendTouch(.ended, at: samples.last?.point ?? first)
+            print("\(samples.count) moves in \(clock.now - start)")
         }
 
     case "fold":

@@ -264,7 +264,7 @@ extension SimulatorGuest {
     func exportDomain(_ domain: String) async throws -> [String: Any]? {
         let output = try await simctl.run(["spawn", udid, "defaults", "export", domain, "-"], timeout: .seconds(30))
         guard output.succeeded else {
-            if output.failureMessage.contains("does not exist") { return nil }
+            if SimulatorGuest.isMissingDefault(output.failureMessage) { return nil }
             throw DeviceError.operationFailed("Failed to read \(domain): \(output.failureMessage)")
         }
         return SimulatorGuest.dictionary(fromPlist: output.standardOutput)

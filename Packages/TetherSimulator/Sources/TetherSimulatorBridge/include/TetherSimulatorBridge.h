@@ -276,6 +276,14 @@ NS_SWIFT_SENDABLE
               sampleSize:(CGSize)sampleSize
               completion:(void (NS_SWIFT_SENDABLE ^)(TSBAXNode *_Nullable root, NSArray<TSBAXNode *> *extras, BOOL truncated, NSError *_Nullable error))completion;
 
+/// Where an element found by hit-testing at `point` is on screen, when its reported `frame` may
+/// be in another space: elements another process draws inside the app (a system sheet, a Home
+/// Screen widget) report frames in their own window's space. `elementAt` says whether a hit test
+/// at a screen point answers with that element. On success `offset` is what to add to the
+/// reported frame's origin: zero when the element is at its frame after all. Returns NO when the
+/// element cannot be placed reliably: the region that answers with it is not its frame's size.
++ (BOOL)placeFrame:(CGRect)frame hitAt:(CGPoint)point elementAt:(BOOL (NS_NOESCAPE ^)(CGPoint))elementAt offset:(CGPoint *)offset;
+
 /// Process identifier of the frontmost application, without reading its tree.
 + (void)frontmostApplicationPIDOfDevice:(TSBDevice *)device
                                 timeout:(NSTimeInterval)timeout

@@ -72,7 +72,9 @@ and CI through the `tether` command, with you approving anything risky.
   on your Mac, not on the network. Installing or removing an app, deleting a simulator, opening a
   URL, running a script in a web page, writing an app's files and similar actions ask you first.
   When something needs a person (Face ID, a passcode, a sign-in, a purchase), the agent hands the
-  device to you and waits. Two agents on one device take turns.
+  device to you and waits. Two agents on one device take turns. The first time an agent types on a
+  simulator, Tether turns off AutoFill Passwords and Passkeys there (Settings ▸ General ▸ AutoFill &
+  Passwords turns it back on), because its strong-password sheet swallows typed passwords.
 - **Set up in one click** for Claude Code, Codex, Cursor, VS Code and Antigravity, with a snippet
   to paste for any other MCP client. An agent skill teaches Claude Code and Codex how to use the
   tools well.
@@ -89,9 +91,9 @@ tether wait-for "Welcome" --within 20
 tether screenshot -o shot.png
 tether fold half-open                         # an iPhone Duo simulator
 tether logs --level error --last 60
+tether network requests --status error     # recorded HTTP and HTTPS traffic
 tether build-run MyApp.xcodeproj --scheme MyApp
 tether simulator run -- ./ui-tests.sh         # a temporary simulator for one job
-tether network requests --status error     # recorded HTTP and HTTPS traffic
 tether headless                               # no window; approvals in the terminal
 ```
 

@@ -27,6 +27,9 @@ public final class SimulatorSession: DeviceSession {
     let simctl: Simctl
     private let isInvalidated = Mutex(false)
     private let touchTracker = Mutex(TouchTracker())
+    private let strokePacer = Mutex(StrokePacer())
+    /// Whether a tree read has succeeded in this session (see `firstReadRetried`).
+    private let hasReadTree = Mutex(false)
     private let logChildren = LogChildren()
     /// Identifies the boot this session talks to (see `SimulatorBootState`).
     let bootTime: String?
@@ -412,6 +415,7 @@ public final class SimulatorSession: DeviceSession {
         // Ends the old display's frame streams; the mirror re-subscribes on the update below.
         current.stop()
         touchTracker.withLock { $0 = TouchTracker() }
+        strokePacer.withLock { $0 = StrokePacer() }
         hid?.touchScreenID = Self.touchScreenID(screenName: next.screenName, screenID: next.screenID)
         activeDisplays.send(Self.activeDisplay(next))
     }
@@ -440,6 +444,18 @@ public final class SimulatorSession: DeviceSession {
             }
             return
         }
+        // A one-finger stroke is paced so that the app sees its corners and its end (StrokePacer).
+        let down = touchTracker.withLock { $0.fingersDown.count }
+        let steps = strokePacer.withLock { $0.plan(touches, fingersDown: down, now: .now) }
+        for step in steps {
+            switch step {
+            case .wait(let duration): try await Task.sleep(for: duration)
+            case .send(let frameTouches): try await sendDigitizerFrame(frameTouches, hid: hid, pointSize: pointSize)
+            }
+        }
+    }
+
+    private func sendDigitizerFrame(_ touches: [TouchPoint], hid: TSBHIDClient, pointSize: CGSize) async throws {
         try await send("sending touches") { completion in
             // Updating the finger state and enqueueing the frame under one lock keeps frames from
             // concurrent callers in the same order as the state they were computed from.
@@ -480,6 +496,11 @@ public final class SimulatorSession: DeviceSession {
     /// text put on an iOS 26.3 simulator's pasteboard appeared on the Mac clipboard. `simctl
     /// pbcopy` also silently stores nothing on that runtime. Tether never touches the Mac clipboard,
     /// so it does not paste.
+    ///
+    /// Before the first text typed into a simulator, AutoFill Passwords is turned off in it (see
+    /// `SimulatorGuest.passwordAutoFillKey`). Otherwise the first character typed into a sign-up
+    /// form's password field brings up iOS's "Use Strong Password?" sheet, which takes the focus,
+    /// so the rest of the text is lost and both password fields end up holding one character.
     public func typeText(_ text: String) async throws {
         guard capabilities.contains(.keyboard) else { throw DeviceError.unsupported("keyboard input") }
         guard let strokes = USKeyboardLayout.keystrokes(for: text) else {
@@ -488,8 +509,24 @@ public final class SimulatorSession: DeviceSession {
                 "typing characters outside the US keyboard layout\(sample) on a simulator: pasting them would go through the simulator pasteboard, which Xcode syncs to the Mac clipboard")
         }
         try checkOpen()
-        for stroke in strokes {
-            try await press(stroke)
+        let platform = device.platform
+        let turnedOffNow = platform == .iOS || platform == .iPadOS || platform == .visionOS
+            ? await GuestPreparation.passwordAutoFill.prepare(guest) : false
+        guard turnedOffNow, let first = strokes.first else {
+            for stroke in strokes { try await press(stroke) }
+            return
+        }
+        // A field that took the focus before AutoFill Passwords was turned off still offers a
+        // strong password, so the first time, look for the sheet after one character. Closing it
+        // empties the password fields, and the field keeps the focus, so the whole text goes in again.
+        try await press(first)
+        try await Task.sleep(for: .milliseconds(800))
+        if let tree = try? await uiTree(), let close = StrongPasswordSheet.closeButton(in: tree) {
+            try await tap(at: CGPoint(x: close.frame.midX, y: close.frame.midY))
+            try await Task.sleep(for: .milliseconds(600))
+            for stroke in strokes { try await press(stroke) }
+        } else {
+            for stroke in strokes.dropFirst() { try await press(stroke) }
         }
     }
 
@@ -631,7 +668,7 @@ public final class SimulatorSession: DeviceSession {
     public func uiTree() async throws -> UIElement {
         try checkOpen()
         let enabledNow = await prepareAccessibility()
-        var tree = try await readTree()
+        var tree = try await firstReadRetried()
         // Apps answer once they have reloaded their accessibility settings, about a second after
         // the notification. Nothing tells the host when that happened, so retry briefly.
         var waited = Duration.zero
@@ -643,6 +680,26 @@ public final class SimulatorSession: DeviceSession {
         return tree.root
     }
 
+    /// Reads the tree, once more when the session's first read times out. The first question to a
+    /// simulator's accessibility service after it boots, or from a process that just started,
+    /// can take longer than a read's deadline: the frontmost app (or SpringBoard) loads its
+    /// accessibility support when first asked, and AccessibilityPlatformTranslation sets itself
+    /// up on the first read. Whatever was loaded stays loaded, and the next read takes about a
+    /// second, so one retry turns that first failure into a slow answer. Later timeouts are
+    /// reported at once: by then the simulator really is not answering.
+    private func firstReadRetried() async throws -> AccessibilitySnapshot {
+        do {
+            let tree = try await readTree()
+            hasReadTree.withLock { $0 = true }
+            return tree
+        } catch DeviceError.timedOut(let operation) {
+            guard !hasReadTree.withLock({ $0 }) else { throw DeviceError.timedOut(operation) }
+            let tree = try await readTree()
+            hasReadTree.withLock { $0 = true }
+            return tree
+        }
+    }
+
     /// iOS apps serve accessibility to the host only when the guest's application accessibility
     /// preference is on: apps read it at launch and on `com.apple.accessibility.cache.ax`, and
     /// WebKit gives a web content process accessibility only if it was on when the process
@@ -650,12 +707,10 @@ public final class SimulatorSession: DeviceSession {
     /// every app reports an empty tree. Turned on once per device and left on, like they do,
     /// since another client may rely on it. Returns true when this call turned it on.
     private func prepareAccessibility() async -> Bool {
-        await Self.accessibilityPreparation.prepare(guest)
+        // Shared by every session in the process: the preference lives in the device's data and
+        // survives reboots, so it is checked once per device and process.
+        await GuestPreparation.accessibility.prepare(guest)
     }
-
-    /// Shared by every session in the process: the preference lives in the device's data and
-    /// survives reboots, so it is checked once per device and process.
-    static let accessibilityPreparation = AccessibilityPreparation()
 
     private func readTree() async throws -> AccessibilitySnapshot {
         let bridgeDevice = self.bridgeDevice
@@ -1082,35 +1137,66 @@ public final class SimulatorSession: DeviceSession {
     }
 }
 
-/// Turns the guest's application accessibility preference on, once per device.
-final class AccessibilityPreparation: Sendable {
-    private let tasks = Mutex<[String: Task<Bool, Never>]>([:])
+/// iOS's "Use Strong Password?" sheet, as it appears in the accessibility tree once its elements
+/// are placed on screen: a "Fill Strong Password" button and, above it, a close button.
+enum StrongPasswordSheet {
+    static let fillIdentifier = "GenerateStrongPasswordButton"
+    static let closeIdentifier = "xmark"
 
-    /// Returns true when this call is the one that turned it on.
+    /// The sheet's close button, when the sheet is on screen. Never the fill button: Tether does
+    /// not fill a generated password.
+    static func closeButton(in tree: UIElement) -> UIElement? {
+        let elements = tree.flattened()
+        guard let fill = elements.first(where: { $0.identifier == fillIdentifier }) else { return nil }
+        return elements.first { $0.identifier == closeIdentifier && $0.role == "Button" && $0.frame.maxY <= fill.frame.minY && !$0.frame.isEmpty }
+    }
+}
+
+/// Changes one guest preference once per device and process, the first time a session needs it.
+final class GuestPreparation: Sendable {
+    private let tasks = Mutex<[String: Task<Bool, Never>]>([:])
+    /// Returns true when it changed the preference; false when it was already as wanted or could
+    /// not be changed.
+    private let body: @Sendable (SimulatorGuest) async throws -> Bool
+
+    init(_ body: @escaping @Sendable (SimulatorGuest) async throws -> Bool) {
+        self.body = body
+    }
+
+    /// Returns true when this call is the one that changed the preference.
+    @discardableResult
     func prepare(_ guest: SimulatorGuest) async -> Bool {
+        let body = self.body
         let (task, created) = tasks.withLock { tasks -> (Task<Bool, Never>, Bool) in
             if let existing = tasks[guest.udid] { return (existing, false) }
-            let task = Task<Bool, Never> {
-                do {
-                    let domain = SimulatorGuest.accessibilityDomain
-                    if try await guest.readBool(domain: domain, key: "ApplicationAccessibilityEnabled") == true { return false }
-                    try await guest.writeBool(true, domain: domain, key: "ApplicationAccessibilityEnabled")
-                    try await guest.post(["com.apple.accessibility.cache.ax", "com.apple.accessibility.cache.app.ax"])
-                    return true
-                } catch {
-                    return false  // reading still works for apps launched while it was on
-                }
-            }
+            let task = Task<Bool, Never> { (try? await body(guest)) ?? false }
             tasks[guest.udid] = task
             return (task, true)
         }
-        let enabled = await task.value
-        return created && enabled
+        let changed = await task.value
+        return created && changed
     }
 
-    /// Forgets a device, so the next read checks again (after the preference was reset).
+    /// Forgets a device, so the next call checks again (after the preference was reset).
     func forget(_ udid: String) {
         tasks.withLock { _ = $0.removeValue(forKey: udid) }
+    }
+
+    /// Turns the guest's application accessibility preference on (see `prepareAccessibility`).
+    static let accessibility = GuestPreparation { guest in
+        let domain = SimulatorGuest.accessibilityDomain
+        if try await guest.readBool(domain: domain, key: "ApplicationAccessibilityEnabled") == true { return false }
+        try await guest.writeBool(true, domain: domain, key: "ApplicationAccessibilityEnabled")
+        try await guest.post(["com.apple.accessibility.cache.ax", "com.apple.accessibility.cache.app.ax"])
+        return true
+    }
+
+    /// Turns AutoFill Passwords off (see `SimulatorSession.typeText`).
+    static let passwordAutoFill = GuestPreparation { guest in
+        let domain = SimulatorGuest.passwordAutoFillDomain, key = SimulatorGuest.passwordAutoFillKey
+        guard SimulatorGuest.passwordAutoFillNeedsTurningOff(current: try await guest.readBool(domain: domain, key: key)) else { return false }
+        try await guest.writeBool(false, domain: domain, key: key)
+        return true
     }
 }
 
@@ -1145,8 +1231,9 @@ enum AccessibilityConversion {
     }
 
     /// Puts elements found by hit-testing into the tree: each goes under the smallest element
-    /// with children whose frame contains its centre, after that element's own children, in
-    /// reading order (top to bottom, then left to right).
+    /// with children, or container listed without them (a segmented control's tab group), whose
+    /// frame contains its centre, after that element's own children, in reading order (top to
+    /// bottom, then left to right).
     static func merge(_ extras: [UIElement], into root: UIElement) -> UIElement {
         guard !extras.isEmpty else { return root }
         var root = root
@@ -1160,7 +1247,7 @@ enum AccessibilityConversion {
 
     private static func insert(_ extra: UIElement, at centre: CGPoint, into node: inout UIElement) {
         if let index = node.children.indices
-            .filter({ !node.children[$0].children.isEmpty && node.children[$0].frame.contains(centre) })
+            .filter({ holdsOthers(node.children[$0]) && node.children[$0].frame.contains(centre) && node.children[$0] != extra })
             .min(by: { area(node.children[$0].frame) < area(node.children[$1].frame) }) {
             insert(extra, at: centre, into: &node.children[index])
         } else {
@@ -1169,4 +1256,13 @@ enum AccessibilityConversion {
     }
 
     private static func area(_ rect: CGRect) -> CGFloat { rect.width * rect.height }
+
+    /// Roles that hold other elements even when the tree lists none under them; hit tests find
+    /// what is inside (the bridge's TSBAXIsContainerRole). Plain groups are left out: a leaf
+    /// group is usually a single element drawn as one.
+    static let containerRoles: Set<String> = ["TabGroup", "RadioGroup", "Toolbar", "List", "Table", "Outline", "ScrollArea", "SplitGroup", "LayoutArea", "WebArea"]
+
+    private static func holdsOthers(_ element: UIElement) -> Bool {
+        !element.children.isEmpty || containerRoles.contains(element.role)
+    }
 }
