@@ -1,0 +1,24 @@
+{
+    "_about": "What compose.sh writes in the agent pane, line by line. `at` names a step of loop-timeline.json and `when` is its start or end (default start), plus `delay` seconds. In `text`, {output} is the step's real output (one transcript line per output line; `grep` keeps the lines matching it and `context` lines around them, `max` caps the count, `trim` is a pattern removed from each), {seconds} the step's length, {title} and {detail} the first two lines of its output. `highlight` marks lines containing that text. Styles: user, agent, tool, output, diff, ok, note. `speedUp` lists the steps that play faster.",
+    "title": "agent",
+    "speedUp": ["build", "launched", "rebuild", "wait-for"],
+    "lines": [
+        { "at": "request", "style": "user", "text": "Title the notes list with how many notes match the search." },
+        { "at": "edit", "style": "agent", "text": "Edit NotesListView" },
+        { "at": "edit", "style": "diff", "text": "{output}" },
+        { "at": "build", "style": "tool", "text": "build_and_run NotesDemo" },
+        { "at": "approval-1", "style": "note", "text": "Tether asks: {title}" },
+        { "at": "approval-1", "when": "end", "style": "note", "text": "Allowed in Tether" },
+        { "at": "build", "when": "end", "style": "output", "text": "Built and launched on Test iPhone" },
+        { "at": "elements", "style": "tool", "text": "elements  (the screen as text)" },
+        { "at": "elements", "when": "end", "style": "output", "text": "{output}", "grep": "Notes\"|Groceries|Trip ideas", "trim": " \\([^()]*\\)$", "max": 3, "highlight": "0 Notes" },
+        { "at": "elements", "when": "end", "delay": 0.8, "style": "agent", "text": "The title says 0 Notes: an empty search matches no title." },
+        { "at": "fix", "style": "agent", "text": "Edit NotesListView" },
+        { "at": "fix", "style": "diff", "text": "{output}" },
+        { "at": "rebuild", "style": "tool", "text": "build_and_run NotesDemo" },
+        { "at": "rebuild", "when": "end", "style": "output", "text": "Built and launched on Test iPhone" },
+        { "at": "wait-for", "style": "tool", "text": "wait_for \"6 Notes\"" },
+        { "at": "wait-for", "when": "end", "style": "ok", "text": "{output}", "max": 1 },
+        { "at": "screenshot", "when": "end", "style": "agent", "text": "Fixed: the title counts every note until you search." }
+    ]
+}
