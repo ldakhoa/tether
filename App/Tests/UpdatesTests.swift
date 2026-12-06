@@ -160,9 +160,10 @@ struct UpdatesTests {
         #expect(url.scheme == "https")
         #expect(url.host() == "github.com")
         #expect(url.path().hasSuffix("/releases/latest/download/appcast.xml"))
-        // The public key is not set in the project yet.
-        #expect(info[UpdateConfiguration.publicKeyKey] as? String == "")
-        #expect(UpdateConfiguration.main.isComplete == false)
+        // The project carries the public half of the update key: 32 bytes, in Base64.
+        let key = try #require(info[UpdateConfiguration.publicKeyKey] as? String)
+        #expect(Data(base64Encoded: key)?.count == 32)
+        #expect(UpdateConfiguration.main.isComplete)
     }
 
     @Test func configurationReadsAnInfoDictionary() {
