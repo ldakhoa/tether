@@ -49,8 +49,8 @@ struct ToolTests {
 
         let before = phone.events.count
         let path: JSON = [["x": 50, "y": 500], ["x": 150, "y": 520], ["x": 250, "y": 500]]
-        let swipe = try await client.call("swipe", ["path": path, "duration_ms": 200])
-        #expect(swipe.text.hasPrefix("Swiped along a 3-point path from (50, 500) to (250, 500) in 200 ms"), "\(swipe.text)")
+        let swipe = try await client.call("swipe", ["path": path, "duration_ms": 1000])
+        #expect(swipe.text.hasPrefix("Swiped along a 3-point path from (50, 500) to (250, 500) in 1000 ms"), "\(swipe.text)")
         let touches = phone.events.dropFirst(before).compactMap { event -> (TouchPhase, CGPoint)? in
             if case .touch(let phase, let point) = event { (phase, point) } else { nil }
         }
