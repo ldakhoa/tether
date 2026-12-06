@@ -314,13 +314,22 @@ struct SessionCard: View {
             } else {
                 InspectorRow("Input", diagnostics?.input ?? (mirror.isConnected ? "Ready" : "–"))
             }
-            InspectorRow("Status", StatusPill.state(phase: mirror.phase, agentIsDriving: false).title)
+            InspectorRow("Status", Self.status(of: mirror.phase))
         }
         .task(id: mirror.isConnected) {
             diagnostics = await mirror.diagnostics()
         }
         .task(id: mirror.display.map(ObjectIdentifier.init)) {
             await measureFrameRate()
+        }
+    }
+
+    static func status(of phase: MirrorModel.Phase) -> String {
+        switch phase {
+        case .live: "Live"
+        case .idle, .connecting: "Connecting"
+        case .failed: "Can’t Connect"
+        case .stopped: "Stopped"
         }
     }
 

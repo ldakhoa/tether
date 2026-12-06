@@ -5,7 +5,7 @@ import TetherCore
 
 // The controls under the mirror: glass capsules.
 
-/// A round icon button inside a glass capsule.
+/// A round icon button inside a glass capsule, sized like Device Hub's bar.
 struct CapsuleIconButtonStyle: ButtonStyle {
     var isOn = false
     @Environment(\.isEnabled) private var isEnabled
@@ -13,7 +13,7 @@ struct CapsuleIconButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .labelStyle(.iconOnly)
-            .font(.system(size: 14, weight: .medium))
+            .font(.system(size: 13, weight: .regular))
             .foregroundStyle(isOn ? AnyShapeStyle(.theme.onAccent) : AnyShapeStyle(.primary))
             .frame(width: 30, height: 30)
             .background {
@@ -41,13 +41,15 @@ struct GlassCapsule<Content: View>: View {
                 VStack(spacing: 2) { content }
             }
         }
-        .padding(4)
+        .padding(3)
         .glassEffect(.regular, in: .capsule)
     }
 }
 
-/// Under the device: status, navigation, capture, rotation and more, MCP. As the canvas narrows,
-/// move groups into a popover, keeping capture within reach for as long as it fits.
+/// Under the device, as in Device Hub: Home, Screenshot and Record in one capsule, then Rotate
+/// (with a foldable's poses), then the MCP pill while the server is on. The mirror's state is not
+/// here: a picture means it is live, and the screen says when it is not. As the canvas narrows,
+/// the groups after the first move into a popover, then the first one too.
 struct MirrorBottomBar: View {
     let mirror: MirrorModel
     let window: WindowState
@@ -56,17 +58,14 @@ struct MirrorBottomBar: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             fullBar
-            compactBar(showsNavigation: true)
-            compactBar(showsNavigation: false)
-            overflow(includesNavigation: true, includesCapture: true)
+            compactBar
+            overflow(includesCapture: true)
         }
     }
 
     private var fullBar: some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                StatusPill(mirror: mirror)
-                navigationControls
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
                 captureControls
                 deviceControls
                 mcpStatus
@@ -75,45 +74,32 @@ struct MirrorBottomBar: View {
         .fixedSize()
     }
 
-    private func compactBar(showsNavigation: Bool) -> some View {
-        GlassEffectContainer(spacing: 8) {
-            HStack(spacing: 8) {
-                if showsNavigation { navigationControls }
+    private var compactBar: some View {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
                 captureControls
-                overflow(includesNavigation: !showsNavigation, includesCapture: false)
+                overflow(includesCapture: false)
             }
         }
         .fixedSize()
     }
 
-    private func overflow(includesNavigation: Bool, includesCapture: Bool) -> some View {
+    private func overflow(includesCapture: Bool) -> some View {
         MirrorControlsOverflow {
             VStack(spacing: 8) {
+                if includesCapture { captureControls }
                 HStack(spacing: 8) {
-                    StatusPill(mirror: mirror)
+                    deviceControls
                     mcpStatus
                 }
-                if includesNavigation || includesCapture {
-                    HStack(spacing: 8) {
-                        if includesNavigation { navigationControls }
-                        if includesCapture { captureControls }
-                    }
-                }
-                deviceControls
             }
-        }
-    }
-
-    private var navigationControls: some View {
-        GlassCapsule {
-            iconButton("Home", "house", enabled: mirror.canPressButtons) { mirror.press(.home) }
-            iconButton("App Switcher", "square.3.layers.3d", enabled: mirror.canPressButtons) { mirror.press(.appSwitcher) }
         }
     }
 
     private var captureControls: some View {
         GlassCapsule {
-            iconButton("Screenshot", "camera", enabled: mirror.canCaptureScreen) { mirror.saveScreenshot() }
+            iconButton("Home", "square.grid.3x3.fill", enabled: mirror.canPressButtons) { mirror.press(.home) }
+            iconButton("Screenshot", "camera.viewfinder", enabled: mirror.canCaptureScreen) { mirror.saveScreenshot() }
                 .contextMenu {
                     Button("Save Screenshot") { mirror.saveScreenshot(withFrame: false) }
                     Button("Save Screenshot with Frame") { mirror.saveScreenshot(withFrame: true) }
@@ -128,11 +114,9 @@ struct MirrorBottomBar: View {
     private var deviceControls: some View {
         GlassCapsule {
             RotateButton(mirror: mirror)
-            RotateMenu(mirror: mirror)
             if let posture = mirror.posture {
                 PostureButtons(mirror: mirror, state: posture)
             }
-            MoreMenu(mirror: mirror, window: window)
         }
     }
 
@@ -175,64 +159,61 @@ private struct MirrorControlsOverflow<Content: View>: View {
     }
 }
 
-/// "Live", "Connecting", "Agent is driving"…: the state of the mirror.
-struct StatusPill: View {
-    let mirror: MirrorModel
-    var showsTitle = true
+/// Over the canvas while an agent is using the device: which agent, and the way to its activity
+/// in the inspector. The compact window has no inspector, so there it only says who.
+struct AgentDrivingBanner: View {
+    let deviceID: DeviceID
+    let window: WindowState
     @Environment(AppModel.self) private var model
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let agent = mirror.phase == .live ? model.activity.currentActivity(on: mirror.deviceID, now: context.date) : nil
-            let state = Self.state(phase: mirror.phase, agentIsDriving: agent != nil)
-            Button {
-                switch mirror.phase {
-                case .failed: mirror.reconnect()
-                case .stopped: mirror.connect()
-                default: break
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    if state.showsSparkle {
-                        Image(systemName: "sparkle")
-                            .foregroundStyle(.pink)
-                            .symbolEffect(.pulse, isActive: agent?.outcome == .running)
+            let agent = model.activity.currentActivity(on: deviceID, now: context.date)
+            Group {
+                if let agent {
+                    if window.isCompact {
+                        label(agent, showsLink: false)
                     } else {
-                        Circle()
-                            .fill(state.color)
-                            .frame(width: 8, height: 8)
-                    }
-                    if showsTitle {
-                        Text(state.title)
-                            .font(.system(size: 13, weight: .medium))
+                        Button {
+                            window.inspectorTab = .agent
+                            window.showsInspector = true
+                        } label: {
+                            label(agent, showsLink: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Shows the agent’s activity")
                     }
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 38)
-                .contentShape(.capsule)
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular, in: .capsule)
-            .help(agent.map { "\($0.client.name) · \($0.summary)" } ?? state.title)
-            .accessibilityLabel(state.title)
-            .animation(.smooth(duration: 0.2), value: state.title)
+            .animation(.smooth(duration: 0.25), value: agent?.client.name)
         }
     }
 
-    struct State: Equatable {
-        var title: String
-        var color: Color
-        var showsSparkle = false
+    private func label(_ agent: AgentActivity, showsLink: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "sparkle")
+                .foregroundStyle(.pink)
+                .symbolEffect(.pulse, isActive: agent.outcome == .running)
+                .accessibilityHidden(true)
+            Text(Self.title(agent))
+                .lineLimit(1)
+            if showsLink {
+                Text("Show Activity")
+                    .foregroundStyle(.tint)
+                    .lineLimit(1)
+            }
+        }
+        .font(.callout.weight(.medium))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .contentShape(.capsule)
+        .glassEffect(.regular, in: .capsule)
+        .help(agent.summary)
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 
-    static func state(phase: MirrorModel.Phase, agentIsDriving: Bool) -> State {
-        switch phase {
-        case .live:
-            agentIsDriving ? State(title: "Agent is driving", color: .pink, showsSparkle: true) : State(title: "Live", color: .green)
-        case .idle, .connecting: State(title: "Connecting", color: .yellow)
-        case .failed: State(title: "Can’t Connect", color: .red)
-        case .stopped: State(title: "Stopped", color: .gray)
-        }
+    static func title(_ agent: AgentActivity) -> String {
+        "\(agent.client.name) is using this device"
     }
 }
 
@@ -282,7 +263,8 @@ struct RecordButton: View {
     }
 }
 
-/// Turns the device a quarter turn left; Option-click turns it right.
+/// Turns the device a quarter turn left; Option-click turns it right, and its shortcut menu
+/// chooses an orientation.
 struct RotateButton: View {
     let mirror: MirrorModel
 
@@ -294,11 +276,20 @@ struct RotateButton: View {
                 mirror.rotateLeft()
             }
         } label: {
-            Label("Rotate Left", systemImage: "rotate.left")
+            Label("Rotate Left", systemImage: "rectangle.portrait.rotate")
         }
         .buttonStyle(CapsuleIconButtonStyle())
         .disabled(!mirror.canRotate)
         .help("Rotate Left (Option-click to Rotate Right)")
+        .contextMenu {
+            Picker("Orientation", selection: Binding(get: { mirror.orientation }, set: { mirror.rotate(to: $0) })) {
+                ForEach(DeviceOrientation.allCases, id: \.self) { orientation in
+                    Text(orientation.title).tag(orientation)
+                }
+            }
+            .pickerStyle(.inline)
+            .disabled(!mirror.canRotate)
+        }
     }
 }
 
@@ -311,36 +302,6 @@ enum RotationDirection: Equatable {
     }
 }
 
-/// The chevron beside Rotate: choose an orientation.
-struct RotateMenu: View {
-    let mirror: MirrorModel
-
-    var body: some View {
-        Menu {
-            Picker("Orientation", selection: Binding(get: { mirror.orientation }, set: { mirror.rotate(to: $0) })) {
-                ForEach(DeviceOrientation.allCases, id: \.self) { orientation in
-                    Text(orientation.title).tag(orientation)
-                }
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-        } label: {
-            Image(systemName: "chevron.down")
-                .font(.system(size: 10, weight: .semibold))
-                .frame(width: 18, height: 30)
-                .contentShape(.rect)
-        }
-        .menuIndicator(.hidden)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .fixedSize()
-        .disabled(!mirror.canRotate)
-        .opacity(mirror.canRotate ? 1 : 0.35)
-        .help("Choose Orientation")
-        .accessibilityLabel("Orientation")
-    }
-}
-
 extension DeviceOrientation {
     var title: String {
         switch self {
@@ -349,33 +310,6 @@ extension DeviceOrientation {
         case .landscapeRight: "Landscape Right"
         case .portraitUpsideDown: "Upside Down"
         }
-    }
-}
-
-/// More Device Controls (…).
-struct MoreMenu: View {
-    let mirror: MirrorModel
-    let window: WindowState
-
-    var body: some View {
-        Menu {
-            DeviceActionItems(mirror: mirror, window: window)
-            InspectWebViewsButton(device: mirror.device)
-            InspectViewsButton(device: mirror.device, capabilities: mirror.capabilities)
-            Divider()
-            Button("Reconnect") { mirror.reconnect() }
-        } label: {
-            Label("More Device Controls", systemImage: "ellipsis")
-                .labelStyle(.iconOnly)
-                .font(.system(size: 14, weight: .medium))
-                .frame(width: 30, height: 30)
-                .contentShape(.circle)
-        }
-        .menuIndicator(.hidden)
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .fixedSize()
-        .help("More Device Controls")
     }
 }
 
@@ -400,7 +334,7 @@ struct MCPPill: View {
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(.theme.onAccent)
             .padding(.horizontal, 14)
-            .frame(height: 38)
+            .frame(height: 36)
             .background(Capsule().fill(.theme.accent))
             .contentShape(.capsule)
         }
@@ -482,17 +416,24 @@ struct MCPPopover: View {
     }
 }
 
-/// System actions and buttons, shared by the More menu and the Device menu.
+/// System actions and buttons, shared by More Actions and the Device menu.
 struct DeviceActionItems: View {
     let mirror: MirrorModel?
     let window: WindowState?
     /// The device's platform, for the names of its buttons; the mirror's when nil.
     var platform: DevicePlatform?
     var showsShortcuts = false
+    /// More Actions lists the app switcher, which the bar leaves out; the Device menu has its own.
+    var showsAppSwitcher = false
 
     var body: some View {
         let platform = platform ?? mirror?.device.platform
         Section("System") {
+            if showsAppSwitcher {
+                // Android's Overview button: the app switcher.
+                button(MenuShortcut.recents.isShown(for: platform) ? "Recents" : "App Switcher", .appSwitcher,
+                       shortcut: MenuShortcut.recents.isShown(for: platform) ? .recents : .appSwitcher)
+            }
             action("Control Center", .controlCenter)
             action("Notification Center", .notificationCenter)
             action("Spotlight Search", .spotlight)

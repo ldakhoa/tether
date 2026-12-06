@@ -415,6 +415,25 @@ struct DeviceInfoTextTests {
     }
 }
 
+// MARK: Bottom bar and agent banner
+
+@MainActor
+struct AgentDrivingBannerTests {
+    @Test func theBannerNamesTheAgent() {
+        let agent = AgentActivity(client: AgentClient(name: "Claude Code", version: "2.1"), tool: "tap",
+                                  summary: "Tap “Sign In”", deviceID: "PHONE", startedAt: .now, finishedAt: nil,
+                                  outcome: .running)
+        #expect(AgentDrivingBanner.title(agent) == "Claude Code is using this device")
+    }
+
+    @Test func theInfoTabSaysTheMirrorsState() {
+        #expect(SessionCard.status(of: .live) == "Live")
+        #expect(SessionCard.status(of: .connecting) == "Connecting")
+        #expect(SessionCard.status(of: .failed("The simulator quit.")) == "Can’t Connect")
+        #expect(SessionCard.status(of: .stopped) == "Stopped")
+    }
+}
+
 // MARK: Pictures for review
 
 /// Renders the watch frames and the Info tab, for review. The images are written only when
@@ -516,6 +535,37 @@ struct MirrorPolishSnapshotTests {
                 MCPPill(window: window, deviceID: "PHONE").environment(model).padding(8), scheme: scheme,
                 size: CGSize(width: 110, height: 54), name: "mcp-pill-\(suffix)"
             )
+        }
+    }
+
+    @Test func bottomBarAndAgentBannerRender() async throws {
+        let phone = DeviceDescriptor(id: "PHONE", name: "iPhone 17 Pro", kind: .simulator, platform: .iOS, osVersion: "26.3",
+                                     modelName: "iPhone 17 Pro", modelIdentifier: "iPhone18,1", state: .booted, backendID: "fake")
+        let model = AppModel(environment: AppEnvironment(
+            registry: DeviceRegistry(backends: [FakeBackend(devices: [phone])]), agentServer: FakeAgentServer(),
+            approvals: ApprovalCenter()
+        ))
+        await model.devices.reload()
+        let mirror = model.mirror(for: phone)
+        mirror.connect()
+        for _ in 0..<200 where mirror.phase != .live {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(mirror.phase == .live)
+        let barWindow = WindowState(isDeviceWindow: true, showsInspector: false)
+        for scheme in [ColorScheme.light, .dark] {
+            try renderInWindow(MirrorBottomBar(mirror: mirror, window: barWindow).environment(model).padding(10),
+                               scheme: scheme, size: CGSize(width: 320, height: 60),
+                               name: "bottom-bar-\(scheme == .dark ? "dark" : "light")")
+        }
+        model.activity.apply(AgentActivity(
+            client: AgentClient(name: "Claude Code", version: "2.1"), tool: "tap", summary: "Tap “Sign In” at (196, 540)",
+            deviceID: "PHONE", startedAt: .now, finishedAt: nil, outcome: .running
+        ))
+        for scheme in [ColorScheme.light, .dark] {
+            try renderInWindow(AgentDrivingBanner(deviceID: "PHONE", window: barWindow).environment(model).padding(10),
+                               scheme: scheme, size: CGSize(width: 420, height: 56),
+                               name: "agent-banner-\(scheme == .dark ? "dark" : "light")")
         }
     }
 

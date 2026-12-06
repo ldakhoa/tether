@@ -27,6 +27,7 @@ struct MirrorView: View {
                         includesUnassigned: !window.isDeviceWindow,
                         takesKeys: !window.capturesKeyboard
                     )
+                    AgentDrivingBanner(deviceID: mirror.device.id, window: window)
                     if let notice = mirror.notice {
                         NoticeBanner(notice: notice) { mirror.notice = nil }
                             .transition(.move(edge: .top).combined(with: .opacity))

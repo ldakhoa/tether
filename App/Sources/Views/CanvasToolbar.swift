@@ -188,7 +188,9 @@ struct MoreActionsMenu: View {
         }
         if let mirror {
             Divider()
-            DeviceActionItems(mirror: mirror, window: window)
+            DeviceActionItems(mirror: mirror, window: window, showsAppSwitcher: true)
+            InspectWebViewsButton(device: device)
+            InspectViewsButton(device: device, capabilities: mirror.capabilities)
             Divider()
             Toggle("Show Touches", isOn: $showsTouches)
             Button("Copy Screen") { mirror.copyScreen() }
