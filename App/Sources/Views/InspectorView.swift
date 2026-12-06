@@ -435,10 +435,14 @@ struct AgentPane: View {
                 MCPServerRow(server: server)
             }
             .padding(.top, 10)
-            InspectorCard {
-                ConnectAgentRow()
+            // The pointer to setup is for someone with no agent yet; once one is connected it
+            // only takes room from the activity list.
+            if server.connectedAgentCount == 0 {
+                InspectorCard {
+                    ConnectAgentRow()
+                }
+                .padding(.top, 8)
             }
-            .padding(.top, 8)
             HStack {
                 InspectorSectionLabel(title: "Activity")
                 Button("Clear") { model.activity.clear() }
