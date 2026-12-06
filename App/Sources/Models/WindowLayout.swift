@@ -36,7 +36,7 @@ enum CanvasToolbarGroup: Int, CaseIterable, Comparable {
     case window
     /// Capture Keyboard.
     case input
-    /// Show Inspector, only while the inspector is hidden.
+    /// Hide or Show Inspector.
     case inspector
 
     /// Lower ranks overflow first.

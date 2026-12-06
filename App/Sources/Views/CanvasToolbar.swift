@@ -33,7 +33,7 @@ struct CanvasToolbar: ToolbarContent {
         }
         .overflowPriority(.window)
 
-        if !window.showsInspector, device != nil {
+        if device != nil {
             ToolbarItem(placement: .primaryAction) {
                 InspectorToggle(window: window)
             }
@@ -212,7 +212,8 @@ struct MoreActionsMenu: View {
     }
 }
 
-/// Shows the inspector again once it was hidden. While it shows, its tabs stand in for it.
+/// Hides and shows the inspector. It ends the canvas's controls, so it sits at the inspector's
+/// edge while the inspector shows and at the window's edge once it is hidden.
 struct InspectorToggle: View {
     let window: WindowState
 
