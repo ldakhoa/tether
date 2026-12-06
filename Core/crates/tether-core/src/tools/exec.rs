@@ -6,8 +6,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 
-use super::call::{FillField, Motion, ScrollDirection, TapTarget, ToolCall, last_component};
-use super::navigation::NavigationCall;
+use super::call::{
+    FillField, Motion, ReportChoice, ScrollDirection, TapTarget, ToolCall, last_component,
+};
+use super::navigation::{self, NavigationCall};
 use super::{Content, ToolFailure, ToolHost, ToolOutput};
 use crate::build::{BuildEvent, BuildRequest, install_and_launch};
 use crate::crash;
@@ -379,6 +381,7 @@ impl Executor<'_> {
                     terminate_running: *terminate_running,
                 });
                 let pid = session.launch_app(&bundle_id, &options).await?;
+                let drawn = wait_until_drawn(session, &bundle_id).await?;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                 let variables = match environment.len() {
                     0 => String::new(),
@@ -386,7 +389,8 @@ impl Executor<'_> {
                     n => format!(" with {n} environment variables"),
                 };
                 Ok(ToolOutput::text(format!(
-                    "Launched {shown}{pid}{variables}."
+                    "Launched {shown}{pid}{variables}.{}",
+                    drawn.note()
                 )))
             }
             ToolCall::TerminateApp { bundle_id } => {
@@ -477,7 +481,18 @@ impl Executor<'_> {
                 )
                 .await
             }
-            ToolCall::ReadCrashReport { id, raw } => read_report(session, id, *raw).await,
+            ToolCall::ReadCrashReport { report, raw } => match report {
+                ReportChoice::Id(id) => read_report(session, id, *raw).await,
+                ReportChoice::Latest { app, wait_seconds } => {
+                    read_latest_report(
+                        session,
+                        app.as_deref(),
+                        Duration::from_secs(*wait_seconds),
+                        *raw,
+                    )
+                    .await
+                }
+            },
             ToolCall::ReadLogs {
                 filter,
                 last_seconds,
@@ -525,13 +540,15 @@ impl Executor<'_> {
                     .await
                     .map_err(failed)?;
                 drop(turn);
+                let drawn = wait_until_drawn(session, &product.bundle_id).await?;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                 Ok(ToolOutput::text(format!(
-                    "Built {} and launched {}{pid} on {} in {:.1} s.",
+                    "Built {} and launched {}{pid} on {} in {:.1} s.{}",
                     product.scheme,
                     product.bundle_id,
                     device.name,
-                    started.elapsed().as_secs_f64()
+                    started.elapsed().as_secs_f64(),
+                    drawn.note()
                 ))
                 .with_summary(format!("Build and run {}", product.scheme)))
             }
@@ -736,7 +753,7 @@ async fn resolve(
         TapTarget::Point(point) => Ok((*point, format::point(*point), String::new())),
         TapTarget::Element(query) => {
             let (tree, at_rest) = tree_with_element_at_rest(session, query).await?;
-            let element = ui::resolve(query, &tree).map_err(ToolFailure::Failed)?;
+            let element = resolve_clear_of_keyboard(query, &tree).map_err(ToolFailure::Failed)?;
             let mut note = String::new();
             if !element.is_enabled {
                 note.push_str(" Note: the element is disabled.");
@@ -757,6 +774,128 @@ async fn resolve(
                 note,
             ))
         }
+    }
+}
+
+/// [`ui::resolve`], refusing what the on-screen keyboard covers.
+///
+/// iOS leaves elements the keyboard hides out of the tree, so with the keyboard up a label may
+/// match nothing, or only the page's title that repeats the label of a button now under the
+/// keyboard; an element partly under it would be touched on the keyboard. Each of these says to
+/// hide the keyboard first instead of tapping something else.
+pub(crate) fn resolve_clear_of_keyboard<'a>(
+    query: &ElementQuery,
+    tree: &'a UiElement,
+) -> Result<&'a UiElement, String> {
+    let keyboard_top = navigation::keyboard_top(tree);
+    let resolved = ui::resolve(query, tree);
+    let Some(top) = keyboard_top else {
+        return resolved;
+    };
+    const ADVICE: &str =
+        "Call hide_keyboard first (or scroll the element into view), then try again.";
+    let element = match resolved {
+        Ok(element) => element,
+        Err(message) if ui::matches(query, tree).is_empty() => {
+            return Err(format!(
+                "{message} The keyboard is up, and the system leaves what it covers out of the tree, so the element may be under it. {ADVICE}"
+            ));
+        }
+        Err(message) => return Err(message),
+    };
+    let point = element.tap_point();
+    if point.y >= top && element.frame.y < top {
+        return Err(format!(
+            "The element with {} ({}) is partly under the keyboard: a touch at {} would land on the keyboard. {ADVICE}",
+            query.description(),
+            ui::line(element),
+            format::point(point)
+        ));
+    }
+    let is_title = ui::role_key(&element.role) == "heading";
+    if is_title && matches!(query, ElementQuery::Label(_)) {
+        return Err(format!(
+            "Only {} matches {}, and the keyboard is up. The system leaves what the keyboard covers out of the tree, so the element you mean (a button with the same label, say) may be under it. {ADVICE} To tap the heading itself, tap its coordinates.",
+            ui::line(element),
+            query.description()
+        ));
+    }
+    Ok(element)
+}
+
+/// How long `launch_app` and `build_and_run` wait for the launched app to draw its first
+/// screen, and the pause between looks.
+const DRAW_WAIT: Duration = Duration::from_secs(5);
+const DRAW_PAUSE: Duration = Duration::from_millis(250);
+
+/// The band at the top of the screen that the status bar takes; an element below it is the
+/// app's own.
+const STATUS_BAR_BAND: f64 = 60.0;
+
+/// Whether a launched app had drawn when the launch tool answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drawn {
+    Yes,
+    /// The wait ran out first.
+    NotYet,
+    /// The device cannot say which app is in front or what is on screen.
+    CannotTell,
+}
+
+impl Drawn {
+    /// What the launch result adds: nothing unless the app had not drawn yet.
+    fn note(self) -> &'static str {
+        match self {
+            Self::NotYet => {
+                " The app had not drawn its first screen yet after 5 s: call wait_for with an element you expect to wait for it."
+            }
+            Self::Yes | Self::CannotTell => "",
+        }
+    }
+}
+
+/// Whether the tree shows anything of the app besides the status bar: a leaf with a size that
+/// reaches below the status bar's band.
+fn shows_app_content(tree: &UiElement) -> bool {
+    let band = tree.frame.y + STATUS_BAR_BAND;
+    tree.flattened().into_iter().skip(1).any(|e| {
+        e.children.is_empty()
+            && e.frame.width > 0.0
+            && e.frame.height > 0.0
+            && e.frame.y + e.frame.height > band
+    })
+}
+
+/// Waits, for at most [`DRAW_WAIT`], until `bundle_id` is the frontmost app and its tree shows
+/// more than the status bar. A launch answers when the process starts, before the first screen
+/// is drawn, so a screenshot or a tree read right after it shows an empty screen. The wait never
+/// fails the launch: a device that cannot tell is not waited on.
+async fn wait_until_drawn(
+    session: &dyn DeviceSession,
+    bundle_id: &str,
+) -> Result<Drawn, ToolFailure> {
+    let deadline = tokio::time::Instant::now() + DRAW_WAIT;
+    loop {
+        let in_front = match session.foreground_app().await {
+            Ok(app) => app.is_some_and(|app| app.bundle_id == bundle_id),
+            Err(DeviceError::Unsupported(_)) => true,
+            Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
+            Err(_) => false,
+        };
+        let drawn = match session.ui_tree().await {
+            Ok(tree) => shows_app_content(&tree),
+            Err(DeviceError::Unsupported(_)) => return Ok(Drawn::CannotTell),
+            Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
+            Err(_) => false,
+        };
+        if in_front && drawn {
+            return Ok(Drawn::Yes);
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Ok(Drawn::NotYet);
+        }
+        pause(DRAW_PAUSE.min(deadline - now)).await?;
     }
 }
 
@@ -810,13 +949,13 @@ async fn tree_with_element_at_rest(
     query: &ElementQuery,
 ) -> Result<(UiElement, bool), ToolFailure> {
     let mut tree = tree_with_match(session, query).await?;
-    let mut frame = ui::resolve(query, &tree)
+    let mut frame = resolve_clear_of_keyboard(query, &tree)
         .map_err(ToolFailure::Failed)?
         .frame;
     for _ in 1..REST_READS {
         pause(REST_PAUSE).await?;
         tree = session.ui_tree().await?;
-        let now = ui::resolve(query, &tree)
+        let now = resolve_clear_of_keyboard(query, &tree)
             .map_err(ToolFailure::Failed)?
             .frame;
         if same_place(now, frame) {
@@ -879,7 +1018,8 @@ async fn fill(
     for (index, field) in fields.iter().enumerate() {
         let result: Result<String, ToolFailure> = async {
             let (tree, _) = tree_with_element_at_rest(session, &field.query).await?;
-            let element = ui::resolve(&field.query, &tree).map_err(ToolFailure::Failed)?;
+            let element =
+                resolve_clear_of_keyboard(&field.query, &tree).map_err(ToolFailure::Failed)?;
             let name = element_name(element, &field.query);
             let had_text = element.value.as_deref().is_some_and(|v| !v.is_empty());
             session.tap(element.center()).await?;
@@ -1158,11 +1298,13 @@ impl ReportFilter<'_> {
 /// How often `list_crash_reports` looks again while it waits.
 const REPORT_POLL: Duration = Duration::from_millis(1500);
 
-async fn list_reports(
+/// The device's reports, after waiting up to `wait` for one that matches `filter` and is newer
+/// than the call, and whether one came.
+async fn reports_after_waiting(
     session: &dyn DeviceSession,
     filter: ReportFilter<'_>,
     wait: Duration,
-) -> Result<ToolOutput, ToolFailure> {
+) -> Result<(Vec<DiagnosticReport>, bool), ToolFailure> {
     let started = SystemTime::now();
     let mut reports = session.diagnostic_reports().await?;
     let mut waited_for_a_new_one = false;
@@ -1192,6 +1334,15 @@ async fn list_reports(
             reports = session.diagnostic_reports().await?;
         }
     }
+    Ok((reports, waited_for_a_new_one))
+}
+
+async fn list_reports(
+    session: &dyn DeviceSession,
+    filter: ReportFilter<'_>,
+    wait: Duration,
+) -> Result<ToolOutput, ToolFailure> {
+    let (reports, waited_for_a_new_one) = reports_after_waiting(session, filter, wait).await?;
     let matching: Vec<&DiagnosticReport> = filter
         .matching(&reports)
         .into_iter()
@@ -1206,7 +1357,7 @@ async fn list_reports(
         let of = filter.app.map(|a| format!(" for {a}")).unwrap_or_default();
         let mut text = format!("No {what}{of} on this device.");
         if wait.is_zero() {
-            text.push_str(" A report can take up to a minute to be written after a crash; pass wait_seconds to keep looking for one.");
+            text.push_str(" A report can take up to a minute to be written after a crash; call list_crash_reports with wait_seconds to keep looking for one.");
         } else {
             text = format!("{text} {waited_note}");
         }
@@ -1227,7 +1378,58 @@ async fn list_reports(
             utc(r.date)
         )
     }));
+    let mut footer =
+        "read_crash_report with latest reads the newest crash report in one step.".to_owned();
+    if wait.is_zero() {
+        footer.push_str(" A crash from the last minute may not be listed yet: list_crash_reports with wait_seconds waits for its report.");
+    }
+    if matching.iter().any(|r| r.kind == ReportKind::Crash) {
+        lines.push(footer);
+    }
     Ok(ToolOutput::text(lines.join("\n")))
+}
+
+/// Reads the newest crash report, of `app` when given, after waiting up to `wait` for one
+/// newer than the call. The text starts with which report it is.
+async fn read_latest_report(
+    session: &dyn DeviceSession,
+    app: Option<&str>,
+    wait: Duration,
+    raw: bool,
+) -> Result<ToolOutput, ToolFailure> {
+    let filter = ReportFilter {
+        kind: Some(ReportKind::Crash),
+        app,
+        limit: 1,
+    };
+    let (reports, came) = reports_after_waiting(session, filter, wait).await?;
+    let of = app.map(|a| format!(" of {a}")).unwrap_or_default();
+    let Some(newest) = filter.matching(&reports).into_iter().next() else {
+        let mut text = format!("No crash report{of} on this device.");
+        if wait.is_zero() {
+            text.push_str(" A report can take up to a minute to be written after a crash; call read_crash_report with wait_seconds to keep looking for one.");
+        } else {
+            text.push_str(&format!(" None appeared in {} s.", wait.as_secs()));
+        }
+        return Err(ToolFailure::Failed(text));
+    };
+    let mut heading = format!(
+        "Newest crash report{of}: {} ({}, {}).",
+        newest.id,
+        newest.process_name,
+        utc(newest.date)
+    );
+    if !wait.is_zero() && !came {
+        heading = format!(
+            "No new crash report appeared in {} s; this one was already there. {heading}",
+            wait.as_secs()
+        );
+    }
+    let mut output = read_report(session, &newest.id, raw).await?;
+    if let Some(Content::Text(text)) = output.content.first_mut() {
+        *text = format!("{heading}\n{text}");
+    }
+    Ok(output)
 }
 
 async fn read_report(

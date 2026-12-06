@@ -651,7 +651,7 @@ impl Tool {
                 "List crash reports, hangs and other diagnostic reports on the device, newest first; use it after an app quits unexpectedly or freezes. A report can take up to a minute to be written after a crash: wait_seconds keeps looking until one newer than the call appears, or the time is up."
             }
             Self::ReadCrashReport => {
-                "Read one crash report as a summary: process, exception, termination reason and the crashed thread's stack, with the raw report optionally."
+                "Read one crash report as a summary: process, exception, termination reason and the crashed thread's stack, with the raw report optionally. Give the id from list_crash_reports, or latest: true for the newest crash report (of one app with app; wait_seconds keeps looking for one written after the call, as right after a crash)."
             }
             Self::ReadLogs => {
                 "Read recent lines of the device's system log, filtered by process, subsystem, text and level; use it to see why an app misbehaves."
@@ -1421,7 +1421,28 @@ impl Tool {
             ),
             Self::ReadCrashReport => object(
                 with_device(props(&[
-                    ("id", string("Report id from list_crash_reports.")),
+                    (
+                        "id",
+                        string("Report id from list_crash_reports. Leave it out with latest."),
+                    ),
+                    (
+                        "latest",
+                        boolean(
+                            "Read the newest crash report instead of one by id. Default false.",
+                        ),
+                    ),
+                    (
+                        "app",
+                        string(
+                            "With latest: only reports of this process name or bundle id, ignoring case.",
+                        ),
+                    ),
+                    (
+                        "wait_seconds",
+                        integer(
+                            "With latest: keep looking until a crash report newer than this call appears or this many seconds pass, 0 to 120, then read the newest. Default 0: look once.",
+                        ),
+                    ),
                     (
                         "raw",
                         boolean(
@@ -1429,7 +1450,7 @@ impl Tool {
                         ),
                     ),
                 ])),
-                &["id"],
+                &[],
             ),
             Self::ReadLogs => object(
                 with_device(props(&[

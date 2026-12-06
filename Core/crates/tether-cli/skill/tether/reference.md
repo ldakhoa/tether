@@ -50,8 +50,11 @@ Tether may offer more tools than this file lists.
 
 - `tap`, `double_tap`: `label`, `identifier`, or `x` with `y`. A label that matches no element
   matches a text field (text field, secure text field, text area, search field) whose value is
-  exactly that text, which is how a SwiftUI field shows its placeholder. `tap`, `double_tap`,
-  `long_press` and `fill` look again for up to about 3 seconds before failing.
+  exactly that text (on a simulator a field with no label is named by its placeholder instead,
+  and its value is what was typed). `tap`, `double_tap`, `long_press` and `fill` look again for
+  up to about 3 seconds before failing. With the on-screen keyboard up they refuse an element
+  that is partly under it, a label that only a heading matches, or a label that matches nothing,
+  since iOS leaves what the keyboard covers out of the tree: call `hide_keyboard` first.
 - `long_press`: the same, and `duration_ms`.
 - `swipe`: `from_x`, `from_y`, `to_x`, `to_y`, or `path` (2 to 500 points of `x`,`y`), and `duration_ms`.
 - `drag`: the same as `swipe`, and `hold_ms`.
@@ -106,7 +109,9 @@ page's URL or title; leave it out when the simulator has one web view.
 ## Apps
 
 - `list_apps`: `include_system`, `running_only`.
-- `launch_app`: `bundle_id` or `name`, `arguments`, `environment`, `terminate_running`.
+- `launch_app`: `bundle_id` or `name`, `arguments`, `environment`, `terminate_running`. It and
+  `build_and_run` wait up to 5 seconds for the app's first screen; the result says when it was
+  not drawn yet (then use `wait_for`).
 - `terminate_app`, `uninstall_app`: `bundle_id`*.
 - `install_app`: `path`* (absolute: a `.app` or `.ipa` for Apple devices, an `.apk` for Android).
 - `open_url`: `url`*.
@@ -121,7 +126,8 @@ page's URL or title; leave it out when the simulator has one web view.
 - `list_crash_reports`: `kind` (`crash` | `hang` | `diagnostic` | `all`), `app`, `limit`,
   `wait_seconds` (0 to 120: keep looking until a report newer than the call appears; a report can
   take up to a minute to be written after a crash).
-- `read_crash_report`: `id`*, `raw`.
+- `read_crash_report`: `id`, or `latest` (the newest crash report) with `app` and
+  `wait_seconds` (as above); `raw`.
 
 ## Build
 
@@ -199,7 +205,7 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 | `tether webviews`, `tether webviews open [id]`, `tether web-element <selector> [--page]`, `tether web-html [selector] [--page] [--max]`, `tether web-console [--page] [--limit]`, `tether web-eval <expression> [--page]` | `list_webviews`, `open_web_inspector`, `inspect_webview_element`, `get_webview_html`, `get_webview_console`, `evaluate_webview_js` |
 | `tether wait-for <label> [--gone] [--within s]` | `wait_for` |
 | `tether apps [--system] [--running]`, `tether launch`, `tether terminate`, `tether install`, `tether uninstall`, `tether open-url`, `tether foreground` | `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `open_url`, `get_foreground_app` |
-| `tether crashes [--wait s]`, `tether crash <id>`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |
+| `tether crashes [--wait s]`, `tether crash <id> \| --latest [--app name] [--wait s]`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |
 | `tether app-files <bundle id> [folder]`, `tether app-file-read <bundle id> <path> [--to path]`, `tether app-file-write <bundle id> <path> (--text t \| --from file)` | `list_app_files`, `read_app_file`, `write_app_file` |
 | `tether language <language \| locale> [--region code]` | `set_device_language` |
 | `tether settings`, `tether settings set <key> <value>`, `tether diagnostics [--output folder]` | `get_tether_settings`, `set_tether_setting`, `export_diagnostics` |

@@ -168,6 +168,21 @@ struct AccessibilityMappingTests {
         #expect(SimulatorMapping.traits(subrole: "AXSearchField", selected: true) == ["searchField", "selected"])
         #expect(SimulatorMapping.traits(subrole: nil, selected: false).isEmpty)
     }
+
+    @Test func aFieldIsNamedByItsPlaceholderAndHoldsOnlyWhatWasTyped() {
+        // Empty: the translator repeats the placeholder as the value.
+        let empty = SimulatorMapping.fieldText(label: nil, value: "Confirm password", placeholder: "Confirm password")
+        #expect(empty.label == "Confirm password" && empty.value == nil)
+        // Filled: the name stays, the value is the text (dots for a secure field).
+        let filled = SimulatorMapping.fieldText(label: nil, value: "••••••••", placeholder: "Confirm password")
+        #expect(filled.label == "Confirm password" && filled.value == "••••••••")
+        // A field with a label of its own keeps it.
+        let labelled = SimulatorMapping.fieldText(label: "Email", value: "name@example.com", placeholder: "you@example.com")
+        #expect(labelled.label == "Email" && labelled.value == "name@example.com")
+        // Without a placeholder nothing changes.
+        let plain = SimulatorMapping.fieldText(label: nil, value: "Hello", placeholder: nil)
+        #expect(plain.label == nil && plain.value == "Hello")
+    }
 }
 
 struct AppParsingTests {

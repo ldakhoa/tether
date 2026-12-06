@@ -162,11 +162,16 @@ pub fn use_commands(text: &str) -> String {
         if names.contains(&word) {
             let command = crate::commands::command_for_tool(word);
             let in_ticks = before.ends_with('`') && after.starts_with('`');
-            result.push_str(if in_ticks {
-                command.trim_matches('`')
+            if in_ticks {
+                result.push_str(command.trim_matches('`'));
+            } else if let Some((option, rest_after)) = named_option(word, after) {
+                // "launch_app with terminate_running" reads as the command with its option.
+                result.push_str(&format!("{} {option}`", command.trim_end_matches('`')));
+                rest = rest_after;
+                continue;
             } else {
-                &command
-            });
+                result.push_str(&command);
+            }
         } else {
             result.push_str(word);
         }
@@ -174,6 +179,31 @@ pub fn use_commands(text: &str) -> String {
     }
     result.push_str(rest);
     result
+}
+
+/// Arguments that tool texts name ("launch_app with terminate_running") and that the command
+/// line spells as an option of another name: tool, argument, option.
+const ARGUMENT_OPTIONS: &[(&str, &str, &str)] = &[
+    ("launch_app", "terminate_running", "--restart"),
+    ("list_apps", "running_only", "--running"),
+    ("list_apps", "include_system", "--system"),
+    ("list_crash_reports", "wait_seconds", "--wait"),
+    ("read_crash_report", "wait_seconds", "--wait"),
+    ("read_crash_report", "latest", "--latest"),
+];
+
+/// When `after` (the text following `tool`) starts with " with <argument>" for an argument in
+/// [`ARGUMENT_OPTIONS`], the option and the text after the argument.
+fn named_option<'a>(tool: &str, after: &'a str) -> Option<(&'static str, &'a str)> {
+    let named = after.strip_prefix(" with ")?;
+    ARGUMENT_OPTIONS
+        .iter()
+        .filter(|(name, _, _)| *name == tool)
+        .find_map(|(_, argument, option)| {
+            let rest = named.strip_prefix(argument)?;
+            let whole_word = !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+            whole_word.then_some((*option, rest))
+        })
 }
 
 /// Prints the result and returns the exit status.
@@ -285,7 +315,36 @@ mod tests {
             "Run `tether network status`, or (`tether network start`)."
         );
         assert_eq!(use_commands(""), "");
+        // An argument with an option of another name is written as that option.
+        assert_eq!(
+            use_commands("must be relaunched (launch_app with terminate_running)."),
+            "must be relaunched (`tether launch --restart`)."
+        );
+        assert_eq!(
+            use_commands("list_apps with running_only shows it; launch_app with language too"),
+            "`tether apps --running` shows it; `tether launch` with language too"
+        );
+        assert_eq!(
+            use_commands("launch_app with terminate_running_later"),
+            "`tether launch` with terminate_running_later"
+        );
         assert_eq!(use_commands("é read_logs é"), "é `tether logs` é");
+    }
+
+    #[test]
+    fn every_named_option_belongs_to_its_tools_command() {
+        for (tool, _, option) in ARGUMENT_OPTIONS {
+            let command = crate::commands::command_for_tool(tool);
+            let name = command.trim_matches('`').trim_start_matches("tether ");
+            let cmd = crate::commands::find(name)
+                .unwrap_or_else(|| panic!("{tool} has no command of its own"));
+            assert!(
+                cmd.options
+                    .iter()
+                    .any(|o| o.long == option.trim_start_matches("--")),
+                "`tether {name}` has no {option}"
+            );
+        }
     }
 
     #[test]

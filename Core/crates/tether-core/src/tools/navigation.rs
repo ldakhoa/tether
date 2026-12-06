@@ -453,6 +453,48 @@ pub fn inspect_keyboard(tree: &UiElement) -> KeyboardView<'_> {
     }
 }
 
+/// How far above the element that holds its keys the keyboard is drawn. On iOS 26 the keyboard's
+/// rounded glass starts about 18 points above the frame its container reports, and about 25
+/// above its top row of keys; a touch there lands on the keyboard.
+const KEYBOARD_EDGE_ABOVE_CONTAINER: f64 = 20.0;
+const KEYBOARD_EDGE_ABOVE_KEYS: f64 = 30.0;
+
+/// Where the on-screen keyboard begins, in points from the top, when the tree shows one.
+///
+/// The element that holds the keys (an unnamed element as wide as the screen that reaches its
+/// bottom and contains the keys) gives it; without one, the top row of keys does.
+pub fn keyboard_top(tree: &UiElement) -> Option<f64> {
+    if !inspect_keyboard(tree).showing {
+        return None;
+    }
+    let screen = tree.frame;
+    let lower = |e: &UiElement| e.frame.center().y >= screen.y + screen.height * 0.35;
+    let keys: Vec<&UiElement> = tree
+        .flattened()
+        .into_iter()
+        .filter(|e| e.role.eq_ignore_ascii_case("Button") && lower(e))
+        .filter(|e| {
+            let (name, label) = (name_of(e), label_or_id(e));
+            label.chars().count() == 1
+                || KEYBOARD_MARKERS.contains(&name.as_str())
+                || KEYBOARD_MARKERS.contains(&label.as_str())
+        })
+        .collect();
+    let keys_top = keys.iter().map(|k| k.frame.y).reduce(f64::min)?;
+    let container = tree.flattened().into_iter().skip(1).find(|e| {
+        let f = e.frame;
+        e.label.as_deref().is_none_or(str::is_empty)
+            && f.width >= screen.width - 1.0
+            && (f.y + f.height - (screen.y + screen.height)).abs() <= 1.0
+            && f.y <= keys_top
+            && f.y > screen.y + screen.height * 0.25
+    });
+    Some(match container {
+        Some(container) => container.frame.y - KEYBOARD_EDGE_ABOVE_CONTAINER,
+        None => keys_top - KEYBOARD_EDGE_ABOVE_KEYS,
+    })
+}
+
 /// How long the screen needs to take the keyboard away before the tree is read again.
 const KEYBOARD_SETTLE: Duration = Duration::from_millis(600);
 
@@ -549,6 +591,7 @@ mod tests {
     use super::*;
     use crate::model::Rect;
     use crate::tools::call::{ParsedCall, ToolCall};
+    use crate::ui::ElementQuery;
     use std::path::Path;
 
     fn parse(tool: &str, args: Value) -> Result<NavigationCall, String> {
@@ -849,5 +892,74 @@ mod tests {
         ));
         let tree = screen(keys);
         assert_eq!(inspect_keyboard(&tree).closing_key, None);
+    }
+
+    /// The Create Account form as the simulator reads it with the keyboard up: iOS leaves out
+    /// the button the keyboard hides, while the switch row is half under the keyboard.
+    fn form_with_keyboard() -> UiElement {
+        let mut children = vec![
+            UiElement::new("Heading", Rect::new(16.0, 120.0, 247.0, 42.7)).label("Create Account"),
+            UiElement::new("TextField", Rect::new(32.0, 388.0, 338.0, 23.0))
+                .label("Confirm password"),
+            UiElement::new("CheckBox", Rect::new(16.0, 547.3, 370.0, 54.0))
+                .label("I agree to the terms")
+                .value("0")
+                .traits(&["switch"]),
+            UiElement::new("GenericElement", Rect::new(0.0, 590.0, 402.0, 284.0)),
+        ];
+        children.extend(keyboard(Some(("Return", true))));
+        screen(children)
+    }
+
+    fn label(text: &str) -> ElementQuery {
+        ElementQuery::Label(text.into())
+    }
+
+    #[test]
+    fn the_keyboard_begins_above_the_frame_of_its_keys() {
+        assert_eq!(keyboard_top(&form_with_keyboard()), Some(570.0));
+        // Without the element that holds the keys, the top row of keys places it.
+        assert_eq!(keyboard_top(&screen(keyboard(None))), Some(560.0));
+        assert_eq!(keyboard_top(&screen(vec![])), None);
+    }
+
+    #[test]
+    fn what_the_keyboard_covers_is_refused_with_advice() {
+        use super::super::exec::resolve_clear_of_keyboard as resolve;
+        let tree = form_with_keyboard();
+        // Only the title matches: the button with the same label is under the keyboard.
+        let title = resolve(&label("Create Account"), &tree).unwrap_err();
+        assert!(
+            title.starts_with("Only Heading \"Create Account\""),
+            "{title}"
+        );
+        assert!(title.contains("hide_keyboard"), "{title}");
+        // The switch would be touched at its trailing end, which is on the keyboard.
+        let row = resolve(&label("I agree to the terms"), &tree).unwrap_err();
+        assert!(row.contains("partly under the keyboard"), "{row}");
+        assert!(row.contains("hide_keyboard"), "{row}");
+        // Nothing matches at all.
+        let missing = resolve(&label("Sign In"), &tree).unwrap_err();
+        assert!(missing.contains("may be under it"), "{missing}");
+        // What is clear of the keyboard, and the keyboard's own keys, are found as usual.
+        assert_eq!(
+            resolve(&label("Confirm password"), &tree).unwrap().role,
+            "TextField"
+        );
+        assert_eq!(resolve(&label("q"), &tree).unwrap().role, "Button");
+        assert_eq!(
+            resolve(&ElementQuery::Identifier("Return".into()), &tree)
+                .unwrap()
+                .role,
+            "Button"
+        );
+        // Without a keyboard, the title is the one match and nothing is refused.
+        let without = screen(vec![
+            UiElement::new("Heading", Rect::new(16.0, 120.0, 247.0, 42.7)).label("Create Account"),
+        ]);
+        assert_eq!(
+            resolve(&label("Create Account"), &without).unwrap().role,
+            "Heading"
+        );
     }
 }

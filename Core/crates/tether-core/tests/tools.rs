@@ -27,6 +27,81 @@ fn distance(a: Point, b: Point) -> f64 {
     ((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt()
 }
 
+// MARK: Launching and crash reports
+
+#[tokio::test]
+async fn launch_says_so_when_the_app_has_not_drawn_within_the_wait() {
+    let h = Harness::new(vec![]);
+    // Only the status bar: the app's first screen is not drawn.
+    h.phone().set_ui_tree(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("StaticText", Rect::new(52.0, 21.7, 44.3, 21.7)).label("9:41"),
+            UiElement::new("GenericElement", Rect::new(340.7, 25.3, 29.0, 13.7))
+                .label("100% battery power"),
+        ]),
+    );
+    let started = std::time::Instant::now();
+    let text = h
+        .text("launch_app", json!({"bundle_id": "com.example.Notes"}))
+        .await;
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    assert!(
+        text.starts_with("Launched com.example.Notes (pid 4242). The app had not drawn"),
+        "{text}"
+    );
+    assert!(text.contains("wait_for"), "{text}");
+}
+
+#[tokio::test]
+async fn the_newest_crash_report_is_read_in_one_step() {
+    let h = Harness::new(vec![]);
+    let text = h.text("read_crash_report", json!({"latest": true})).await;
+    assert!(
+        text.starts_with(
+            "Newest crash report: NotesDemo-2026-12-03-101500.ips (NotesDemo, 2026-12-03T"
+        ),
+        "{text}"
+    );
+    let of_app = h
+        .text(
+            "read_crash_report",
+            json!({"latest": true, "app": "com.example.notes"}),
+        )
+        .await;
+    assert!(
+        of_app.starts_with("Newest crash report of com.example.notes: NotesDemo-"),
+        "{of_app}"
+    );
+    let none = h
+        .call(
+            "read_crash_report",
+            json!({"latest": true, "app": "Trailmix"}),
+        )
+        .await;
+    assert!(
+        matches!(&none, Err(ToolFailure::Failed(m)) if m.starts_with("No crash report of Trailmix on this device.")),
+        "{none:?}"
+    );
+    let waited = h
+        .text(
+            "read_crash_report",
+            json!({"latest": true, "wait_seconds": 1}),
+        )
+        .await;
+    assert!(
+        waited.starts_with("No new crash report appeared in 1 s; this one was already there."),
+        "{waited}"
+    );
+    for bad in [
+        json!({}),
+        json!({"id": "a.ips", "latest": true}),
+        json!({"id": "a.ips", "wait_seconds": 5}),
+    ] {
+        let result = h.call("read_crash_report", bad).await;
+        assert!(matches!(result, Err(ToolFailure::Invalid(_))), "{result:?}");
+    }
+}
+
 // MARK: One tool per family
 
 #[tokio::test]
@@ -284,7 +359,7 @@ async fn apps_crashes_and_logs() {
     );
 
     let reports = h.text("list_crash_reports", json!({"kind": "crash"})).await;
-    assert_eq!(reports.lines().count(), 2, "{reports}");
+    assert_eq!(reports.lines().count(), 3, "{reports}");
     assert!(reports.contains(
         "NotesDemo-2026-12-03-101500.ips | crash | NotesDemo | com.example.Notes | 2026-12-03T"
     ));

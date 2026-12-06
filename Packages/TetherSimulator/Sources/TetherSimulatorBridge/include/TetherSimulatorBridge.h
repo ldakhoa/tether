@@ -245,6 +245,9 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly, copy, nullable) NSString *value;
 @property (nonatomic, readonly, copy, nullable) NSString *identifier;
 @property (nonatomic, readonly, copy, nullable) NSString *help;
+/// A text field's placeholder, which the translator also reports as the value of an empty
+/// field. Nil for other elements.
+@property (nonatomic, readonly, copy, nullable) NSString *placeholder;
 @property (nonatomic, readonly) CGRect frame;
 @property (nonatomic, readonly) BOOL enabled;
 @property (nonatomic, readonly) BOOL selected;

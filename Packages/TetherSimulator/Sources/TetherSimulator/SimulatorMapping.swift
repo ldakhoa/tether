@@ -170,6 +170,15 @@ enum SimulatorMapping {
         return role.hasPrefix("AX") ? String(role.dropFirst(2)) : role
     }
 
+    /// The label and value of a text field that has a placeholder. A SwiftUI field has no label
+    /// and the translator gives its placeholder as the value while it is empty, so the field
+    /// could be named only until something was typed. The placeholder names a field without a
+    /// label, and the value is only what was typed: nil for an empty field.
+    static func fieldText(label: String?, value: String?, placeholder: String?) -> (label: String?, value: String?) {
+        guard let placeholder, !placeholder.isEmpty else { return (label, value) }
+        return (label ?? placeholder, value == placeholder ? nil : value)
+    }
+
     /// Traits worth showing an agent, from the subrole and state flags.
     static func traits(subrole: String?, selected: Bool) -> [String] {
         var traits: [String] = []

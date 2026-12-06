@@ -1217,10 +1217,11 @@ struct AccessibilitySnapshot: Sendable {
 
 enum AccessibilityConversion {
     static func element(from node: TSBAXNode) -> UIElement {
-        UIElement(
+        let named = SimulatorMapping.fieldText(label: node.label, value: node.value, placeholder: node.placeholder)
+        return UIElement(
             role: SimulatorMapping.role(fromAX: node.role),
-            label: node.label,
-            value: node.value,
+            label: named.label,
+            value: named.value,
             identifier: node.identifier,
             hint: node.help,
             frame: node.frame,

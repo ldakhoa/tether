@@ -228,7 +228,7 @@ pub enum ToolCall {
         wait_seconds: u64,
     },
     ReadCrashReport {
-        id: String,
+        report: ReportChoice,
         raw: bool,
     },
     ReadLogs {
@@ -302,6 +302,47 @@ pub const BUTTON_NAMES: [(&str, HardwareButton); 8] = [
 /// The longest `press_button` hold: long enough for a watch's power-off sheet (about 2 s) and
 /// an emergency call countdown, short enough that a mistaken call ends soon.
 pub const MAX_BUTTON_HOLD_MS: u64 = 10_000;
+
+/// Which report `read_crash_report` reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReportChoice {
+    /// The one with this id, from `list_crash_reports`.
+    Id(String),
+    /// The newest crash report, optionally of one app (a process name or bundle id), after
+    /// waiting up to `wait_seconds` for one newer than the call.
+    Latest {
+        app: Option<String>,
+        wait_seconds: u64,
+    },
+}
+
+impl ReportChoice {
+    fn parse(args: &Args) -> Result<Self, ToolFailure> {
+        let latest = args.bool("latest")?.unwrap_or(false);
+        let id = args.non_empty("id")?;
+        let invalid = |text: &str| ToolFailure::Invalid(format!("read_crash_report: {text}"));
+        match (id, latest) {
+            (Some(_), true) => Err(invalid("give \"id\" or \"latest\": true, not both.")),
+            (Some(id), false) => {
+                if args.has("app") || args.has("wait_seconds") {
+                    return Err(invalid(
+                        "\"app\" and \"wait_seconds\" go with \"latest\": true; an id already names one report.",
+                    ));
+                }
+                Ok(Self::Id(id))
+            }
+            (None, true) => Ok(Self::Latest {
+                app: args.non_empty("app")?,
+                wait_seconds: args
+                    .int("wait_seconds", 0, MAX_REPORT_WAIT_SECONDS as i64)?
+                    .unwrap_or(0) as u64,
+            }),
+            (None, false) => Err(invalid(
+                "give \"id\" (from list_crash_reports), or \"latest\": true for the newest crash report.",
+            )),
+        }
+    }
+}
 
 /// The longest `list_crash_reports` waits for a report to be written.
 pub const MAX_REPORT_WAIT_SECONDS: u64 = 120;
@@ -829,7 +870,7 @@ impl ToolCall {
                     .unwrap_or(0) as u64,
             },
             Tool::ReadCrashReport => Self::ReadCrashReport {
-                id: args.required_string("id")?,
+                report: ReportChoice::parse(args)?,
                 raw: args.bool("raw")?.unwrap_or(false),
             },
             Tool::ReadLogs => {
@@ -1038,7 +1079,11 @@ impl ToolCall {
             Self::StartRecording { .. } => "Start recording".into(),
             Self::StopRecording => "Stop recording".into(),
             Self::ListCrashReports { .. } => "List crash reports".into(),
-            Self::ReadCrashReport { id, .. } => format!("Read crash report {id}"),
+            Self::ReadCrashReport {
+                report: ReportChoice::Id(id),
+                ..
+            } => format!("Read crash report {id}"),
+            Self::ReadCrashReport { .. } => "Read the newest crash report".into(),
             Self::ReadLogs { .. } => "Read logs".into(),
             Self::Lookin(call) => call.summary(),
             Self::Network(call) => call.summary(),

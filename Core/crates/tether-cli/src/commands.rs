@@ -1037,10 +1037,26 @@ fn crashes(p: &Parsed) -> Built {
 
 fn crash(p: &Parsed) -> Built {
     let mut args = Map::new();
-    args.insert(
-        "id".into(),
-        json!(positional(p, 0, "report id (see `tether crashes`)")?),
-    );
+    if p.has("latest") {
+        if !p.positionals.is_empty() {
+            return Err("give a report id or --latest, not both".into());
+        }
+        args.insert("latest".into(), json!(true));
+        set_text(&mut args, "app", p.value("app"));
+        set(&mut args, "wait_seconds", opt_whole(p, "wait")?);
+    } else {
+        if p.value("app").is_some() || p.value("wait").is_some() {
+            return Err("--app and --wait go with --latest".into());
+        }
+        args.insert(
+            "id".into(),
+            json!(positional(
+                p,
+                0,
+                "report id (see `tether crashes`), or --latest"
+            )?),
+        );
+    }
     set_flag(&mut args, "raw", p.has("raw"));
     plan("read_crash_report", args)
 }
@@ -1745,7 +1761,7 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "web-eval",
         group: Group::Screen,
-        summary: "Run JavaScript in a web view and print the result.",
+        summary: "Run JavaScript in a web view and print the result (asks you in Tether first).",
         usage: "<expression> [--page <id>]",
         options: &[PAGE],
         max_positionals: usize::MAX,
@@ -2150,14 +2166,27 @@ pub static COMMANDS: &[Cmd] = &[
         name: "crash",
         group: Group::Apps,
         summary: "Read one crash report: exception, reason, crashed thread.",
-        usage: "<id> [--raw]",
-        options: &[Opt::flag(
-            "raw",
-            "Also the report as the system wrote it, cut at 64 KB.",
-        )],
+        usage: "<id> | --latest [--app <name>] [--wait <seconds>] [--raw]",
+        options: &[
+            Opt::flag("latest", "The newest crash report instead of one by id."),
+            Opt::value(
+                "app",
+                "name-or-bundle-id",
+                "With --latest: only this process or bundle id.",
+            ),
+            Opt::value(
+                "wait",
+                "seconds",
+                "With --latest: keep looking until a crash report newer than this command appears, up to 120 seconds, then read the newest.",
+            ),
+            Opt::flag(
+                "raw",
+                "Also the report as the system wrote it, cut at 64 KB.",
+            ),
+        ],
         max_positionals: 1,
-        notes: "Ids come from `tether crashes`.",
-        example: "tether crash NotesDemo-2026-12-03-101500.ips",
+        notes: "Ids come from `tether crashes`. Right after a crash, `tether crash --latest --app <name> --wait 60` reads the report as soon as it is written.",
+        example: "tether crash NotesDemo-2026-12-03-101500.ips\n  tether crash --latest --app Trailmix --wait 60",
         build: crash,
     },
     Cmd {
@@ -2953,6 +2982,24 @@ mod tests {
             )
         );
         assert!(plan_for("crashes", &["--wait", "soon"]).is_err());
+    }
+
+    #[test]
+    fn crash_reads_the_newest_report_in_one_step() {
+        assert_eq!(
+            tool_and_args("crash", &["--latest", "--app", "Trailmix", "--wait", "60"]),
+            (
+                "read_crash_report".into(),
+                json!({"latest": true, "app": "Trailmix", "wait_seconds": 60})
+            )
+        );
+        assert_eq!(
+            tool_and_args("crash", &["--latest"]),
+            ("read_crash_report".into(), json!({"latest": true}))
+        );
+        assert!(plan_for("crash", &["a.ips", "--latest"]).is_err());
+        assert!(plan_for("crash", &["a.ips", "--wait", "5"]).is_err());
+        assert!(plan_for("crash", &[]).is_err());
     }
 
     #[test]

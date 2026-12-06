@@ -630,7 +630,7 @@ async fn an_empty_report_list_says_a_report_can_take_a_minute_and_names_the_wait
         .await;
     assert_eq!(
         text,
-        "No reports for Trailmix on this device. A report can take up to a minute to be written after a crash; pass wait_seconds to keep looking for one."
+        "No reports for Trailmix on this device. A report can take up to a minute to be written after a crash; call list_crash_reports with wait_seconds to keep looking for one."
     );
     assert!(matches!(
         h.call("list_crash_reports", json!({"wait_seconds": 121}))
@@ -669,7 +669,7 @@ async fn list_crash_reports_waits_for_a_report_written_after_the_call_began() {
         )
         .await;
     writer.await.unwrap();
-    assert_eq!(text.lines().count(), 2, "{text}");
+    assert_eq!(text.lines().count(), 3, "{text}");
     assert!(text.contains("Trailmix-2026-12-06-120000.ips"), "{text}");
     assert!(started.elapsed() < Duration::from_secs(10));
     assert_eq!(old, 3);
@@ -701,7 +701,7 @@ async fn list_crash_reports_gives_up_when_nothing_new_comes() {
         old.starts_with("No new report appeared in 1 s. These were already there:\nid | kind"),
         "{old}"
     );
-    assert_eq!(old.lines().count(), 4, "{old}");
+    assert_eq!(old.lines().count(), 5, "{old}");
 }
 
 async fn phone_reports(phone: &tether_core::testing::FakeSession) -> Vec<DiagnosticReport> {
@@ -713,7 +713,15 @@ async fn phone_reports(phone: &tether_core::testing::FakeSession) -> Vec<Diagnos
 async fn reports_are_listed_and_a_raw_one_is_cut_with_a_note() {
     let h = Harness::new(vec![]);
     let list = h.text("list_crash_reports", json!({})).await;
-    assert_eq!(list.lines().count(), 4, "header and three reports: {list}");
+    assert_eq!(
+        list.lines().count(),
+        5,
+        "header, three reports and how to read the newest: {list}"
+    );
+    assert!(
+        list.ends_with("list_crash_reports with wait_seconds waits for its report."),
+        "{list}"
+    );
     let hangs = h.text("list_crash_reports", json!({"kind": "hang"})).await;
     assert_eq!(hangs.lines().count(), 2, "{hangs}");
 

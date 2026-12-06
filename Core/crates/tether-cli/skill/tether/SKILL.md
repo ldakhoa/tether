@@ -50,8 +50,8 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 
 - `tap`, `double_tap` and `long_press` take `label` or `identifier`; coordinates (`x` with
   `y`) are the fallback. Labels match ignoring case, then as a part of the name. Prefer
-  `identifier` when the app sets one: labels change with language and copy. A SwiftUI text field
-  has no label, only its placeholder as its value; a label that matches nothing finds it by that.
+  `identifier` when the app sets one: labels change with language and copy. A text field with no
+  label of its own goes by its placeholder, before and after you type into it.
 - If a label matches several elements, the tool lists them. Use the identifier or a more
   specific label. Do not fall back to coordinates just because a label was ambiguous.
 - Use coordinates only for things the tree does not show: a canvas, a map, a drawn control.
@@ -67,9 +67,9 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 - `go_back` goes back one screen: Android's Back key, Apple TV's Menu button, and on iPhone and
   iPad the navigation bar's back button when the tree shows one, otherwise a swipe in from the
   left edge. The result says which it did; read the screen to see whether it worked.
-- `hide_keyboard` dismisses the on-screen keyboard and says whether one was showing. On iOS it
-  taps the keyboard's own hide or Done key, and does not press Go, Search, Send or Next because
-  those submit; the result says so when it leaves the keyboard up.
+- `hide_keyboard` dismisses the on-screen keyboard (it taps the hide or Done key, never Go, Search,
+  Send or Next, which submit). With the keyboard up, iOS leaves what it covers out of the tree:
+  a tap or fill aimed at such an element is refused with that advice, so hide it first.
 - `rotate` turns a simulator or an Android emulator (`orientation` is `portrait`,
   `landscape_left`, `landscape_right`, `portrait_upside_down`, or `left` or `right` for a quarter
   turn from where it is) and returns the orientation it ended in. Real devices give an error.
@@ -133,9 +133,9 @@ timeout is information, so read the screen and the logs before retrying.
 - `read_logs` reads the system log. Filter hard: `process`, `subsystem`, `text`, `level`
   (default `notice`; use `error` or `fault` to find trouble), `last_seconds` and `limit`. An
   unfiltered read is mostly noise.
-- When an app quits or freezes: `list_crash_reports` (filter by `app`, newest first; right after a crash pass `wait_seconds`, up to 120, as the report can take a minute to appear), then
-  `read_crash_report` with its `id` for the exception, reason and crashed thread's stack. Read
-  the crash before you change code. Pass `raw=true` only if the summary is not enough.
+- When an app quits: `read_crash_report` with `latest=true` and `app` reads the newest crash (pass `wait_seconds`, up to 120, right after one: a report can take a minute to appear);
+  `list_crash_reports` lists them all (hangs too) for one by `id`. You get the exception, reason
+  and crashed thread's stack. Read it before you change code; `raw=true` only if needed.
 - `download_app_data` copies an app's data container to a folder on the Mac, after approval.
 - `start_recording` and `stop_recording` capture a movie of the screen; `stop_recording`
   returns where it is.
@@ -230,7 +230,7 @@ you did not start the task with unless the person asked.
 
 The `tether` command reaches the same tools: `tether devices`, `tether elements`,
 `tether tap "Sign In"`, `tether back`, `tether rotate landscape-left`, `tether wait-for "Welcome" --within 20`, `tether screenshot -o shot.png`,
-`tether logs --level error --last 60`, `tether crashes --app <name> --wait 60`, `tether network start|requests|conditions 3g`, `tether build-run <project> --scheme <name>`. Anything
+`tether logs --level error --last 60`, `tether crash --latest --app <name> --wait 60`, `tether network start|requests|conditions 3g`, `tether build-run <project> --scheme <name>`. Anything
 without its own command: `tether call <tool> key=value …` (or `--args '<json>'`). `tether tools` lists what this Tether offers, `tether tools <tool>` shows one tool's arguments
 and `tether <command> --help` shows an example. Texts name commands, not tools (`--json` keeps the tool's own). Results go to stdout; images are saved to files and the path is printed.
 

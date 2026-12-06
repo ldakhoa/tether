@@ -16,6 +16,7 @@
 // MARK: - Nodes
 
 @interface TSBAXNode ()
+@property (nonatomic, readwrite, copy, nullable) NSString *placeholder;
 - (instancetype)initWithRole:(nullable NSString *)role subrole:(nullable NSString *)subrole label:(nullable NSString *)label value:(nullable NSString *)value identifier:(nullable NSString *)identifier help:(nullable NSString *)help frame:(CGRect)frame enabled:(BOOL)enabled selected:(BOOL)selected focused:(BOOL)focused pid:(int)pid children:(NSArray<TSBAXNode *> *)children;
 @end
 
@@ -206,6 +207,7 @@ typedef struct {
 } TSBAXWalk;
 
 static TSBAXNode *TSBAXMakeNode(NSAccessibilityElement *element, int pid, NSArray<TSBAXNode *> *children);
+static BOOL TSBAXIsTextInputRole(NSString *_Nullable role);
 
 static TSBAXNode *TSBAXReadElement(NSAccessibilityElement *element, NSString *token, NSUInteger depth, int pid, TSBAXWalk *walk, TSBAXReadContext *context) {
     walk->count += 1;
@@ -233,7 +235,17 @@ static TSBAXNode *TSBAXReadElement(NSAccessibilityElement *element, NSString *to
 }
 
 static TSBAXNode *TSBAXMakeNode(NSAccessibilityElement *element, int pid, NSArray<TSBAXNode *> *children) {
-    return [[TSBAXNode alloc] initWithRole:TSBAXString(element.accessibilityRole)
+    NSString *role = TSBAXString(element.accessibilityRole);
+    // A field's placeholder, which the translator also gives as the value of an empty field.
+    NSString *placeholder = nil;
+    if (TSBAXIsTextInputRole(role) && [element respondsToSelector:@selector(accessibilityPlaceholderValue)]) {
+        @try {
+            placeholder = TSBAXString(element.accessibilityPlaceholderValue);
+        } @catch (NSException *exception) {
+            placeholder = nil;
+        }
+    }
+    TSBAXNode *node = [[TSBAXNode alloc] initWithRole:role
                                    subrole:TSBAXString(element.accessibilitySubrole)
                                      label:TSBAXString(element.accessibilityLabel)
                                      value:TSBAXString(element.accessibilityValue)
@@ -245,6 +257,13 @@ static TSBAXNode *TSBAXMakeNode(NSAccessibilityElement *element, int pid, NSArra
                                    focused:NO
                                        pid:pid
                                   children:children];
+    node.placeholder = placeholder;
+    return node;
+}
+
+/// Roles of elements that take typed text and may show a placeholder.
+static BOOL TSBAXIsTextInputRole(NSString *_Nullable role) {
+    return [role isEqualToString:NSAccessibilityTextFieldRole] || [role isEqualToString:NSAccessibilityTextAreaRole] || [role isEqualToString:NSAccessibilityComboBoxRole];
 }
 
 static NSString *TSBAXKey(NSString *_Nullable role, NSString *_Nullable label, CGRect frame) {
@@ -323,9 +342,11 @@ static TSBAXNode *_Nullable TSBAXHit(id translator, NSString *token, NSPoint poi
 }
 
 static TSBAXNode *TSBAXOffset(TSBAXNode *node, CGPoint offset) {
-    return [[TSBAXNode alloc] initWithRole:node.role subrole:node.subrole label:node.label value:node.value identifier:node.identifier help:node.help
+    TSBAXNode *moved = [[TSBAXNode alloc] initWithRole:node.role subrole:node.subrole label:node.label value:node.value identifier:node.identifier help:node.help
                                      frame:CGRectOffset(node.frame, offset.x, offset.y) enabled:node.enabled selected:node.selected focused:node.focused
                                        pid:node.pid children:node.children];
+    moved.placeholder = node.placeholder;
+    return moved;
 }
 
 /// Elements of one window context tried before its offset is given up on, in one read.
@@ -478,8 +499,10 @@ static TSBAXNode *TSBAXWithout(TSBAXNode *node, NSSet<TSBAXNode *> *removed) {
         if ([removed containsObject:child]) continue;
         [children addObject:TSBAXWithout(child, removed)];
     }
-    return [[TSBAXNode alloc] initWithRole:node.role subrole:node.subrole label:node.label value:node.value identifier:node.identifier help:node.help
+    TSBAXNode *copy = [[TSBAXNode alloc] initWithRole:node.role subrole:node.subrole label:node.label value:node.value identifier:node.identifier help:node.help
                                      frame:node.frame enabled:node.enabled selected:node.selected focused:node.focused pid:node.pid children:children];
+    copy.placeholder = node.placeholder;
+    return copy;
 }
 
 /// Elements on screen that the tree walk did not reach: content drawn by other processes (web
