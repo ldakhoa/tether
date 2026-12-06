@@ -118,4 +118,11 @@ public struct TetherIdentity: Sendable, Hashable {
 
     /// The Keychain service the Mac's remote control identity and pairings are kept under.
     public var remoteKeychainService: String { bundleIdentifier + ".remote" }
+
+    /// `~/Library/Application Support/Tether Debug/Remote Control` for a Debug build: where a
+    /// build signed ad hoc keeps the Mac's remote control identity and pairings, readable only by
+    /// the person, instead of the Keychain (see `CodeSigningKind`).
+    public func remoteCredentialsDirectory(base: URL = .applicationSupportDirectory) -> URL {
+        applicationSupportDirectory(base: base).appending(path: "Remote Control", directoryHint: .isDirectory)
+    }
 }

@@ -23,6 +23,8 @@ struct TetherIdentityTests {
         #expect(release.quitRequestName == "dev.tether.Tether.quitRequest")
         #expect(release.passcodeKeychainService == "dev.tether.Tether.device-passcodes")
         #expect(release.remoteKeychainService == "dev.tether.Tether.remote")
+        #expect(release.remoteCredentialsDirectory(base: support).path(percentEncoded: false)
+            == "/Users/a/Library/Application Support/Tether/Remote Control/")
     }
 
     @Test func aDebugBuildHasItsOwn() {
@@ -42,6 +44,8 @@ struct TetherIdentityTests {
         #expect(debug.quitRequestName == "dev.tether.Tether.debug.quitRequest")
         #expect(debug.passcodeKeychainService == "dev.tether.Tether.debug.device-passcodes")
         #expect(debug.remoteKeychainService == "dev.tether.Tether.debug.remote")
+        #expect(debug.remoteCredentialsDirectory(base: support).path(percentEncoded: false)
+            == "/Users/a/Library/Application Support/Tether Debug/Remote Control/")
     }
 
     @Test func otherBundlesAreTheRelease() {
