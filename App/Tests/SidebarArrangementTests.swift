@@ -86,6 +86,18 @@ struct SidebarPersistenceTests {
         #expect(second.selection == "FAKE-IPAD")
     }
 
+    /// Opening the app must not save the default order, and what early builds saved at launch
+    /// (by name, under another key) is not taken for a choice.
+    @Test func sortsByRecentUseUntilAnotherOrderIsChosen() {
+        let defaults = scratchDefaults()
+        defaults.set(DeviceSortOrder.name.rawValue, forKey: "SidebarSort")
+        let model = DeviceListModel(registry: DeviceRegistry(backends: []), store: defaults)
+        #expect(model.sortOrder == .recent)
+        #expect(defaults.object(forKey: "SidebarSortOrder") == nil)
+        model.sortOrder = .name
+        #expect(DeviceListModel(registry: DeviceRegistry(backends: []), store: defaults).sortOrder == .name)
+    }
+
     @Test func remembersWhenDevicesWereLastRunning() {
         let defaults = scratchDefaults()
         let stopped = device("Stopped", .simulator, .shutdown), running = device("Running", .simulator, .booted)

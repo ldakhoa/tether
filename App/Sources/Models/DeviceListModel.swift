@@ -44,8 +44,13 @@ final class DeviceListModel {
     var filterText = "" {
         didSet { store?.set(filterText, forKey: Keys.filter) }
     }
+    /// Stored only once it changes: reading the default at launch must not save it, or a later
+    /// change of the default would never reach anyone who had opened the app before.
     var sortOrder = DeviceSortOrder.recent {
-        didSet { store?.set(sortOrder.rawValue, forKey: Keys.sort) }
+        didSet {
+            guard sortOrder != oldValue else { return }
+            store?.set(sortOrder.rawValue, forKey: Keys.sort)
+        }
     }
     var groupFilter = DeviceGroupFilter.all {
         didSet { store?.set(groupFilter.rawValue, forKey: Keys.groups) }
@@ -81,7 +86,9 @@ final class DeviceListModel {
     enum Keys {
         static let selection = "SidebarSelection"
         static let filter = "SidebarFilter"
-        static let sort = "SidebarSort"
+        /// Not "SidebarSort": early builds saved their default (by name) under that key at every
+        /// launch, so a value there says nothing about what the person chose.
+        static let sort = "SidebarSortOrder"
         static let groups = "SidebarGroups"
         static let collapsed = "SidebarCollapsedSections"
         /// Device ID to when it was last seen running, as seconds since the reference date.
