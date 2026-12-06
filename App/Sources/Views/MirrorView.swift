@@ -40,11 +40,9 @@ struct MirrorView: View {
             }
             .animation(.smooth(duration: 0.25), value: mirror.notice)
             .animation(.smooth(duration: 0.25), value: window.capturesKeyboard)
-            // The bar keeps its natural size, centred; a canvas narrower than the bar clips it
-            // rather than wrapping or shrinking it.
             MirrorBottomBar(mirror: mirror, window: window)
-                .fixedSize()
-                .frame(minWidth: 0, maxWidth: .infinity)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity)
                 .frame(height: CompactWindowSizing.actionBarHeight - 22)
                 .padding(.top, 8)
                 .padding(.bottom, 14)

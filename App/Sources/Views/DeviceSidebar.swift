@@ -23,12 +23,12 @@ struct DeviceSidebar: View {
     @State private var showsAllSimulators = false
     @FocusState private var isFilterFocused: Bool
 
-    var body: some View {
+    private var deviceList: some View {
         @Bindable var devices = model.devices
         let arrangement = devices.arrangement
         let sections = arrangement.available
         let filtering = !devices.filterText.trimmingCharacters(in: .whitespaces).isEmpty
-        List(selection: $devices.selection) {
+        return List(selection: $devices.selection) {
             if devices.groupFilter.includes(.devices),
                !filtering || sections.contains(where: { $0.group == .devices }) {
                 Section(DeviceGroup.devices.title, isExpanded: expansion(DeviceGroup.devices.sectionKey)) {
@@ -72,7 +72,6 @@ struct DeviceSidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .themedSidebar()
         .contextMenu(forSelectionType: DeviceID.self) { ids in
             if let id = ids.first, let device = devices.device(id) {
                 contextMenu(for: device)
@@ -93,11 +92,17 @@ struct DeviceSidebar: View {
                 ContentUnavailableView.search(text: devices.filterText)
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+    }
+
+    var body: some View {
+        @Bindable var devices = model.devices
+        VStack(spacing: 0) {
+            deviceList
             FilterField(text: $devices.filterText, isFocused: $isFilterFocused) {
                 SidebarOptionsMenu()
             }
         }
+        .themedSidebar()
         .toolbar {
             ToolbarItem {
                 AddDeviceMenu(isCreating: $isCreating)

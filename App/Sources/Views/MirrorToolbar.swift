@@ -46,46 +46,100 @@ struct GlassCapsule<Content: View>: View {
     }
 }
 
-/// Under the device: status, Home and App Switcher, capture, rotation and more, MCP. It keeps its
-/// natural size at every window width.
+/// Under the device: status, navigation, capture, rotation and more, MCP. As the canvas narrows,
+/// move groups into a popover, keeping capture within reach for as long as it fits.
 struct MirrorBottomBar: View {
     let mirror: MirrorModel
     let window: WindowState
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            fullBar
+            compactBar(showsNavigation: true)
+            compactBar(showsNavigation: false)
+            overflow(includesNavigation: true, includesCapture: true)
+        }
+    }
+
+    private var fullBar: some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
                 StatusPill(mirror: mirror)
-                GlassCapsule {
-                    iconButton("Home", "house", enabled: mirror.canPressButtons) { mirror.press(.home) }
-                    iconButton("App Switcher", "square.3.layers.3d", enabled: mirror.canPressButtons) { mirror.press(.appSwitcher) }
-                }
-                GlassCapsule {
-                    iconButton("Screenshot", "camera", enabled: mirror.canCaptureScreen) { mirror.saveScreenshot() }
-                        .contextMenu {
-                            Button("Save Screenshot") { mirror.saveScreenshot(withFrame: false) }
-                            Button("Save Screenshot with Frame") { mirror.saveScreenshot(withFrame: true) }
-                            Divider()
-                            Button("Copy Screen") { mirror.copyScreen(withFrame: false) }
-                            Button("Copy Screen with Frame") { mirror.copyScreen(withFrame: true) }
-                        }
-                    RecordButton(mirror: mirror)
-                }
-                GlassCapsule {
-                    RotateButton(mirror: mirror)
-                    RotateMenu(mirror: mirror)
-                    if let posture = mirror.posture {
-                        PostureButtons(mirror: mirror, state: posture)
-                    }
-                    MoreMenu(mirror: mirror, window: window)
-                }
-                if model.server.isEnabled {
-                    MCPPill(window: window, deviceID: mirror.deviceID)
-                }
+                navigationControls
+                captureControls
+                deviceControls
+                mcpStatus
             }
         }
         .fixedSize()
+    }
+
+    private func compactBar(showsNavigation: Bool) -> some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                if showsNavigation { navigationControls }
+                captureControls
+                overflow(includesNavigation: !showsNavigation, includesCapture: false)
+            }
+        }
+        .fixedSize()
+    }
+
+    private func overflow(includesNavigation: Bool, includesCapture: Bool) -> some View {
+        MirrorControlsOverflow {
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    StatusPill(mirror: mirror)
+                    mcpStatus
+                }
+                if includesNavigation || includesCapture {
+                    HStack(spacing: 8) {
+                        if includesNavigation { navigationControls }
+                        if includesCapture { captureControls }
+                    }
+                }
+                deviceControls
+            }
+        }
+    }
+
+    private var navigationControls: some View {
+        GlassCapsule {
+            iconButton("Home", "house", enabled: mirror.canPressButtons) { mirror.press(.home) }
+            iconButton("App Switcher", "square.3.layers.3d", enabled: mirror.canPressButtons) { mirror.press(.appSwitcher) }
+        }
+    }
+
+    private var captureControls: some View {
+        GlassCapsule {
+            iconButton("Screenshot", "camera", enabled: mirror.canCaptureScreen) { mirror.saveScreenshot() }
+                .contextMenu {
+                    Button("Save Screenshot") { mirror.saveScreenshot(withFrame: false) }
+                    Button("Save Screenshot with Frame") { mirror.saveScreenshot(withFrame: true) }
+                    Divider()
+                    Button("Copy Screen") { mirror.copyScreen(withFrame: false) }
+                    Button("Copy Screen with Frame") { mirror.copyScreen(withFrame: true) }
+                }
+            RecordButton(mirror: mirror)
+        }
+    }
+
+    private var deviceControls: some View {
+        GlassCapsule {
+            RotateButton(mirror: mirror)
+            RotateMenu(mirror: mirror)
+            if let posture = mirror.posture {
+                PostureButtons(mirror: mirror, state: posture)
+            }
+            MoreMenu(mirror: mirror, window: window)
+        }
+    }
+
+    @ViewBuilder private var mcpStatus: some View {
+        if model.server.isEnabled {
+            MCPPill(window: window, deviceID: mirror.deviceID)
+        }
     }
 
     private func iconButton(_ title: String, _ systemImage: String, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -95,6 +149,29 @@ struct MirrorBottomBar: View {
         .buttonStyle(CapsuleIconButtonStyle())
         .disabled(!enabled)
         .help(title)
+    }
+}
+
+private struct MirrorControlsOverflow<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @State private var isPresented = false
+
+    var body: some View {
+        GlassCapsule {
+            Button {
+                isPresented.toggle()
+            } label: {
+                Label("Show Device Controls", systemImage: "ellipsis")
+            }
+            .buttonStyle(CapsuleIconButtonStyle(isOn: isPresented))
+            .help("Show Device Controls")
+        }
+        .fixedSize()
+        .popover(isPresented: $isPresented, arrowEdge: .top) {
+            content()
+                .fixedSize()
+                .padding(12)
+        }
     }
 }
 
