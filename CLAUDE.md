@@ -32,7 +32,10 @@ the current state, open work and the rules for this machine.
   `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update.
 - `Project.swift`, `Tuist.swift`: the Tuist project. Generated `.xcodeproj`/`.xcworkspace` files are
   not committed.
-- `Scripts/`: build, release and resource-limiting helpers (see below).
+- `Makefile`: the commands for building, running and checking (`make` lists them), over the
+  scripts below.
+- `Scripts/`: build, release and resource-limiting helpers (see below). `Scripts/lib/` holds what
+  the build scripts share.
 
 The landing page is not here: it has its own repository, `tether-site` (static HTML, CSS and
 JavaScript with no build step and no third-party requests).
@@ -49,17 +52,23 @@ a Mac of your own the wrappers cost nothing.
   only devices named `TetherTest-...`; create your own and delete only the UDIDs you created. Take
   the simulator slot first, then `heavy.sh`. `Scripts/with-emulator.sh` does the same for Android.
 
-The full set of checks, from the repository root:
+`make` lists the commands that string the scripts together, each already wrapped in `heavy.sh`
+with 8 jobs: `make setup` for a clean checkout, `make build`, `make run`, `make check` for the full
+set of checks, and `make test-packages PACKAGE=TetherCore` (with `FILTER=<test>`) for one package.
+
+What `make check` runs, from the repository root:
 
 ```sh
-Scripts/heavy.sh Scripts/build-core.sh          # Rust core and its Swift bindings
-Scripts/heavy.sh Scripts/build-remote-core.sh   # remote protocol and its Swift bindings
+Scripts/heavy.sh Scripts/build-core.sh          # make core: Rust core and its Swift bindings
+Scripts/heavy.sh Scripts/build-remote-core.sh   # make remote-core: remote protocol and bindings
+# make test-core, then make lint (Clippy and the formatting check):
 (cd Core && ../Scripts/heavy.sh cargo test -j 8 --workspace)
 (cd Core && ../Scripts/heavy.sh cargo clippy -j 8 --workspace --all-targets -- -D warnings)
 (cd Core && cargo fmt --all --check)
-# each package in Packages/:
+# make test-packages, each package in Packages/:
 (cd Packages/TetherCore && ../../Scripts/heavy.sh swift test -j 8 -Xswiftc -warnings-as-errors)
-Scripts/heavy.sh tuist generate --no-open
+Scripts/heavy.sh tuist generate --no-open       # make generate
+# make test-app:
 Scripts/heavy.sh xcodebuild -jobs 8 -workspace Tether.xcworkspace -scheme Tether \
   -destination platform=macOS -derivedDataPath Derived SWIFT_TREAT_WARNINGS_AS_ERRORS=YES test
 ```

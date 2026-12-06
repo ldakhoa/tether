@@ -262,14 +262,14 @@ You need Xcode, [Tuist](https://tuist.dev) and Rust from [rustup](https://rustup
 `aarch64-apple-darwin` target.
 
 ```sh
-Scripts/build-core.sh           # the Rust core and its Swift bindings
-Scripts/build-remote-core.sh    # the remote protocol and its Swift bindings
-tuist generate --no-open
-xcodebuild -workspace Tether.xcworkspace -scheme Tether -destination platform=macOS \
-  -derivedDataPath Derived build
+make setup    # checks the tools, builds the Rust core and its Swift bindings, writes the workspace
+make run      # builds the app and opens it
 ```
 
-Or open `Tether.xcworkspace` after `tuist generate` and run the Tether scheme. The build is signed
+`make` on its own lists every command: building, the tests and lints (`make check` runs them
+all), the iOS app, a release.
+
+Or open `Tether.xcworkspace` after `make setup` and run the Tether scheme. The build is signed
 ad hoc, so it needs no developer team. A Debug build is named "Tether Debug" and keeps its own
 preferences, folders and socket, so it can run beside a release build. Because an ad hoc signature
 changes with every build, a build from source keeps remote control's keys in a file only you can
@@ -280,8 +280,9 @@ are in [CLAUDE.md](CLAUDE.md#building-and-checking). `Scripts/release-mac.sh` ma
 notarized disk image; it takes the signing identity, the notary profile and the update key from
 your Keychain and environment, never from the repository.
 
-The companion app has its own Tuist project in `iOS/`. `Scripts/install-ios-app.sh` builds it for
-your team (`TETHER_DEVELOPMENT_TEAM`) and installs it on a device.
+The companion app has its own Tuist project in `iOS/`. `make install-ios DEVICE="<device name>"`
+(`Scripts/install-ios-app.sh`) builds it for your team (`TETHER_DEVELOPMENT_TEAM`) and installs it
+on a device.
 
 ## How it is put together
 

@@ -1,0 +1,178 @@
+# One place to build, run and check Tether. `make` or `make help` lists the commands.
+#
+# Every build and test run here goes through Scripts/heavy.sh (one at a time on this Mac, at low
+# priority) with at most JOBS parallel jobs, so the commands are safe on a Mac that several people
+# or agents share. The scripts in Scripts/ still work on their own; this file only strings them
+# together in the right order.
+#
+# Written for the GNU Make 3.81 that macOS ships.
+
+SHELL := /bin/bash
+.SHELLFLAGS := -euo pipefail -c
+.DEFAULT_GOAL := help
+# The steps of a command run in the order written; parallelism belongs to the tools, through JOBS.
+.NOTPARALLEL:
+
+export PATH := $(HOME)/.cargo/bin:$(PATH)
+
+# Parallel jobs given to cargo, swift and xcodebuild.
+JOBS ?= 8
+# Extra arguments for the commands that take them (release, install-ios, icon, objc-probe).
+ARGS ?=
+
+HEAVY := Scripts/heavy.sh
+DERIVED := Derived
+WORKSPACE := Tether.xcworkspace
+IOS_WORKSPACE := iOS/TetherMobile.xcworkspace
+APP := $(DERIVED)/Build/Products/Debug/Tether.app
+CORE_FRAMEWORK := Packages/TetherAgent/Frameworks/TetherCoreRust.xcframework
+REMOTE_FRAMEWORK := Packages/TetherRemote/Frameworks/TetherRemoteRust.xcframework
+XCODEBUILD := $(HEAVY) xcodebuild -jobs $(JOBS) -workspace $(WORKSPACE) -scheme Tether \
+	-destination platform=macOS -derivedDataPath $(DERIVED)
+
+# DEBUG=1 builds the Rust code unoptimized, which compiles faster.
+BINDINGS_FLAG := $(if $(DEBUG),--debug,)
+
+##@ Start here
+
+.PHONY: help
+help: ## List these commands
+	@awk 'BEGIN { FS = ":.*## " } \
+		/^##@ / { printf "\n%s\n", substr($$0, 5); next } \
+		/^[a-z][a-z-]*:.*## / { printf "  make %-16s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+	@printf '\nOptions: JOBS=<n> (default 8), DEBUG=1 (faster Rust builds), PACKAGE=<name>,\n'
+	@printf 'FILTER=<test name>, DEVICE=<name>, ARGS="<arguments passed on>".\n'
+	@printf 'Each script in Scripts/ and App/Scripts/ explains itself in the comment at its top.\n'
+
+.PHONY: doctor
+doctor: ## Check that Xcode, Tuist and Rust are installed
+	@ok=1; \
+	need() { \
+		if command -v "$$1" >/dev/null; then printf '  ok       %s\n' "$$1"; \
+		else printf '  missing  %s: %s\n' "$$1" "$$2"; ok=0; fi; \
+	}; \
+	need xcodebuild "install Xcode and run: sudo xcode-select -s /Applications/Xcode.app"; \
+	need tuist "see https://tuist.dev"; \
+	need cargo "install Rust from https://rustup.rs"; \
+	if command -v rustup >/dev/null; then \
+		installed="$$(rustup target list --installed)"; \
+		for target in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim; do \
+			if grep -qx "$$target" <<<"$$installed"; then printf '  ok       %s\n' "$$target"; \
+			elif [[ $$target == aarch64-apple-darwin ]]; then \
+				printf '  missing  %s: rustup target add %s\n' "$$target" "$$target"; ok=0; \
+			else \
+				printf '  missing  %s (only for the iOS app): rustup target add %s\n' "$$target" "$$target"; \
+			fi; \
+		done; \
+	fi; \
+	[[ $$ok == 1 ]] || { echo "Install what is missing, then run make setup again."; exit 1; }
+
+.PHONY: setup
+setup: doctor bindings generate ## Prepare a fresh checkout: Rust bindings, then the Xcode workspace
+	@echo "Ready. Next: make run, or open $(WORKSPACE)."
+
+##@ Build and run
+
+.PHONY: build
+build: $(WORKSPACE) ## Build the Mac app (Debug, "Tether Debug")
+	$(XCODEBUILD) build
+
+.PHONY: run
+run: build ## Build the Mac app and open it
+	open $(APP)
+
+.PHONY: generate
+generate: $(CORE_FRAMEWORK) $(REMOTE_FRAMEWORK) ## Write the Xcode workspace again (after editing Project.swift)
+	$(HEAVY) tuist generate --no-open
+
+.PHONY: bindings
+bindings: core remote-core ## Build both Rust libraries and their Swift bindings
+
+.PHONY: core
+core: ## Build the Rust core, tether-mcp, the tether command and their Swift bindings
+	$(HEAVY) Scripts/build-core.sh $(BINDINGS_FLAG)
+
+.PHONY: remote-core
+remote-core: ## Build the remote protocol and its Swift bindings
+	$(HEAVY) Scripts/build-remote-core.sh $(BINDINGS_FLAG)
+
+.PHONY: clean
+clean: ## Delete what the builds made (keeps Core/target, cargo's cache)
+	rm -rf $(DERIVED) Core/build $(CORE_FRAMEWORK) $(REMOTE_FRAMEWORK) \
+		Packages/TetherSimulator/SimCamera/build Packages/TetherViewProbe/Probe/build \
+		Packages/TetherAndroid/Agent/build
+	@echo "For the Rust build cache as well: (cd Core && cargo clean)"
+
+##@ Check
+
+.PHONY: check
+check: bindings test-core lint test-packages generate test-app ## Everything a commit must pass
+
+.PHONY: test
+test: test-core test-packages test-app ## All tests: Rust, Swift packages, the app
+
+.PHONY: test-core
+test-core: ## Rust tests
+	cd Core && ../$(HEAVY) cargo test -j $(JOBS) --workspace
+
+.PHONY: test-packages
+test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore, one test: FILTER=...)
+	@failed=(); \
+	for tests in Packages/$(if $(PACKAGE),$(PACKAGE),*)/Tests; do \
+		[[ -d $$tests ]] || { echo "error: no package with tests at $$(dirname "$$tests")" >&2; exit 1; }; \
+		package="$$(dirname "$$tests")"; \
+		echo "==> $$package"; \
+		(cd "$$package" && ../../$(HEAVY) swift test -j $(JOBS) -Xswiftc -warnings-as-errors \
+			$(if $(FILTER),--filter '$(FILTER)',)) || failed+=("$$(basename "$$package")"); \
+	done; \
+	if (( $${#failed[@]} )); then echo "error: tests failed in: $${failed[*]}" >&2; exit 1; fi
+
+.PHONY: test-app
+test-app: $(WORKSPACE) ## The Mac app's unit and snapshot tests
+	$(XCODEBUILD) SWIFT_TREAT_WARNINGS_AS_ERRORS=YES test
+
+.PHONY: lint
+lint: ## Clippy with warnings as errors, and the Rust formatting check
+	cd Core && ../$(HEAVY) cargo clippy -j $(JOBS) --workspace --all-targets -- -D warnings
+	cd Core && cargo fmt --all --check
+
+.PHONY: fmt
+fmt: ## Format the Rust code
+	cd Core && cargo fmt --all
+
+##@ iOS app, release and tools
+
+.PHONY: ios
+ios: $(REMOTE_FRAMEWORK) ## Write the iOS app's Xcode workspace
+	$(HEAVY) tuist generate --path iOS --no-open
+	@echo "Open $(IOS_WORKSPACE), or: make install-ios DEVICE=\"<device name>\""
+
+.PHONY: install-ios
+install-ios: ## Build the iOS app and install it (DEVICE="<name>", needs TETHER_DEVELOPMENT_TEAM)
+	@[[ -n "$(DEVICE)" ]] || { echo 'usage: make install-ios DEVICE="<device name or identifier>" [ARGS=--launch]' >&2; exit 64; }
+	Scripts/install-ios-app.sh "$(DEVICE)" $(ARGS)
+
+.PHONY: release
+release: ## Signed, notarized disk image in build/release (ARGS=--skip-notarize to only package)
+	Scripts/release-mac.sh $(ARGS)
+
+.PHONY: icon
+icon: ## Draw the app icon (ARGS as in the comment at the top of Tools/make-icon.swift)
+	swift Tools/make-icon.swift $(ARGS)
+
+.PHONY: objc-probe
+objc-probe: ## Dump private framework classes (ARGS="class SimDevice"; see Tools/objc-probe)
+	@mkdir -p .build
+	swiftc -O Tools/objc-probe/probe.swift -o .build/objc-probe
+	.build/objc-probe $(ARGS)
+
+# What the commands above need but do not rebuild every time: made only when missing.
+
+$(CORE_FRAMEWORK):
+	$(HEAVY) Scripts/build-core.sh $(BINDINGS_FLAG)
+
+$(REMOTE_FRAMEWORK):
+	$(HEAVY) Scripts/build-remote-core.sh $(BINDINGS_FLAG)
+
+$(WORKSPACE): | $(CORE_FRAMEWORK) $(REMOTE_FRAMEWORK)
+	$(HEAVY) tuist generate --no-open
