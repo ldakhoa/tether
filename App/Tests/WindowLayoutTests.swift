@@ -122,6 +122,13 @@ struct LayoutLaunchOptionsTests {
         #expect(remote.settingsSearch == "slim")
     }
 
+    @Test func parsesTheFoldClipFolder() {
+        let options = LayoutLaunchOptions(arguments: ["Tether", "--demo", "-DemoFoldClip", "/tmp/clip", "-DemoDuo", "YES"])
+        #expect(options.foldClipFolder == "/tmp/clip")
+        #expect(options.snapshotPath == nil)
+        #expect(LayoutLaunchOptions(arguments: ["Tether", "-DemoFoldClip"]).foldClipFolder == nil)
+    }
+
     @Test func ignoresMalformedValues() {
         let options = LayoutLaunchOptions(arguments: ["Tether", "-DemoWindowSize", "wide", "-DemoSidebar", "maybe", "-DemoSnapshotDelay", "-3", "-DemoTheme"])
         #expect(options == LayoutLaunchOptions())

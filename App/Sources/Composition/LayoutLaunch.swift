@@ -4,8 +4,8 @@ import TetherCore
 import TetherViewInspector
 
 /// Carries out `LayoutLaunchOptions`: sizes the main window, opens the compact window, and
-/// renders a window to a PNG before quitting. Nothing here activates the app or makes a window
-/// key, so a launch with `open -g` stays in the background.
+/// renders a window to a PNG (or records the fold clip) before quitting. Nothing here activates
+/// the app or makes a window key, so a launch with `open -g` stays in the background.
 @MainActor
 enum LayoutLaunch {
     private static var options: LayoutLaunchOptions { LaunchOptions.current.layout }
@@ -52,6 +52,12 @@ enum LayoutLaunch {
                 CompactWindowController.shared.enter(deviceID: device.id, activates: false)
             }
         }
+        if let folder = options.foldClipFolder {
+            try? await Task.sleep(for: .seconds(options.snapshotDelay))
+            await FoldClip.record(model: model, to: URL(filePath: (folder as NSString).expandingTildeInPath, directoryHint: .isDirectory))
+            NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+            return
+        }
         guard let path = options.snapshotPath else { return }
         try? await Task.sleep(for: .seconds(options.snapshotDelay))
         let url = URL(filePath: (path as NSString).expandingTildeInPath)
@@ -78,7 +84,7 @@ enum LayoutLaunch {
         NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
     }
 
-    private static func window(for kind: LayoutLaunchOptions.SnapshotWindow) -> NSWindow? {
+    static func window(for kind: LayoutLaunchOptions.SnapshotWindow) -> NSWindow? {
         let visible = NSApp.windows.filter { $0.isVisible && !($0 is NSPanel) }
         func id(_ window: NSWindow) -> String { window.identifier?.rawValue ?? "" }
         switch kind {

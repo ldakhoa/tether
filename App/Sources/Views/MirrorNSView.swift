@@ -131,6 +131,11 @@ final class MirrorNSView: NSView {
     /// The hinge angle of the model's frame on screen, which trails `drawnHingeAngle` while the
     /// GPU draws; nil when no model is drawn.
     var shownHingeAngle: Double? { isDrawingModel ? modelLayers?.shownHingeAngle : nil }
+    /// Whether the model's frame on screen shows its current pose, with nothing left for the GPU
+    /// to draw; false when no model is drawn.
+    var isModelDrawn: Bool { isDrawingModel && modelLayers?.isDrawn == true }
+    /// Whether the model is still moving: its hinge, turn or framing springs have not settled.
+    var isModelMoving: Bool { modelLayers?.isMoving == true }
     /// View points per device point, as last laid out.
     var drawnScale: CGFloat? { geometry?.scale }
     /// The shape family drawn by the last layout, before the frame setting.

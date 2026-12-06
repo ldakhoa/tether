@@ -126,6 +126,9 @@ struct HeadlessOptions: Equatable, Sendable {
 ///   window, `popover` the popover open on any window, `views` the View Inspector window
 ///   (`-DemoOpenViewInspector YES` opens it).
 /// - `-DemoSnapshotDelay <seconds>`: how long to let the windows settle first (default 2.5).
+/// - `-DemoFoldClip <folder>`: once the windows have settled, unfold and fold the selected
+///   foldable in the main window and write every frame of that window to the folder as a PNG,
+///   with `timing.txt`, then quit (see `FoldClip`; `-DemoDuo YES` lists a foldable).
 struct LayoutLaunchOptions: Equatable, Sendable {
     enum SnapshotWindow: String, Sendable {
         case main, compact, device, settings, sheet, popover, views
@@ -147,6 +150,7 @@ struct LayoutLaunchOptions: Equatable, Sendable {
     var snapshotPath: String?
     var snapshotWindow: SnapshotWindow = .main
     var snapshotDelay: Double = 2.5
+    var foldClipFolder: String?
 
     init() {}
 
@@ -176,6 +180,7 @@ struct LayoutLaunchOptions: Equatable, Sendable {
         snapshotWindow = value("DemoSnapshotWindow").flatMap { SnapshotWindow(rawValue: $0.lowercased()) }
             ?? (opensCompactWindow ? .compact : .main)
         if let delay = value("DemoSnapshotDelay").flatMap(Double.init), delay >= 0 { snapshotDelay = delay }
+        foldClipFolder = value("DemoFoldClip")
     }
 
     /// "700x600" or "700×600".
