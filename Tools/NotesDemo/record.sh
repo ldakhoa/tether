@@ -1,7 +1,7 @@
 #!/bin/bash
 # Sets up and plays the landing page's videos: the Debug build of Tether, live (not the demo),
 # mirrors a simulator while an agent, here the `tether` command, drives Notes Demo. With RECORD
-# set it also films Tether's window. Two scenes:
+# set it also films Tether's window. Three scenes:
 #
 #   SCENE=notes (default)  an iPhone 17: the agent reads the screen, fills Email and Password,
 #                          taps Sign In and waits for the notes list.
@@ -16,19 +16,21 @@
 #   Tools/NotesDemo/record.sh                       # rehearse: build, set up, drive, clean up
 #   RECORD=~/Desktop/tether-hero.mov Tools/NotesDemo/record.sh
 #   SCENE=duo RECORD=~/Desktop/tether-duo.mov Tools/NotesDemo/record.sh
-#   SCENE=loop RECORD=~/Desktop/tether-loop.mov Tools/NotesDemo/record.sh
+#   SCENE=loop WORK=/tmp/tether-loop RECORD=/tmp/tether-loop/loop.mov Tools/NotesDemo/record.sh
+#   Tools/NotesDemo/compose.sh /tmp/tether-loop ~/Desktop/tether-loop.gif   # then the GIF
 #
 # What it does:
 #   1. Builds Notes Demo and the Debug app (into a private derived data folder, so it never
 #      touches anyone's Derived/), unless TETHER_APP names an app already built.
 #   2. Creates a simulator (notes: TetherTest-NotesDemo, iPhone 17, newest iOS 26; duo:
-#      TetherTest-Duo, iPhone Duo, newest runtime that offers it, iOS 27.1 here) and boots it
-#      through Scripts/with-simulator.sh, installs and opens Notes Demo (signed in already for the
-#      duo scene), and pins the status bar to 9:41.
-#   3. Starts that Debug app with launch arguments: the simulator selected, a 1200x760 window, dark
-#      appearance, the MCP server on for this run, the sidebar showing simulators only (so no real
-#      device's name is filmed), and the inspector on the Agent tab (notes) or closed so the
-#      device is large (duo).
+#      TetherTest-Duo, iPhone Duo, newest runtime that offers it, iOS 27.1 here; loop:
+#      TetherTest-NotesLoop, as for notes) and boots it through Scripts/with-simulator.sh,
+#      installs and opens Notes Demo (signed in already for the duo and loop scenes), and pins
+#      the status bar to 9:41. The loop scene then writes and builds its Xcode project.
+#   3. Starts that Debug app with launch arguments: the simulator selected, a 1200x760 window
+#      (900x760 for loop), dark appearance, the MCP server on for this run, the sidebar showing
+#      simulators only (so no real device's name is filmed), and the inspector on the Agent tab
+#      (notes, loop) or closed so the device is large (duo).
 #      Its MCP server listens on a socket of this run's own (/tmp/tether-demo-<pid>.sock), so it can run beside
 #      another copy of the Debug app and never meets the release app.
 #   4. Drives the app through the Debug app's own `tether` command, pointed at that socket and
@@ -45,9 +47,9 @@
 #
 # Environment:
 #   RECORD=<file.mov>     film the window to this file
-#   SCENE=notes|duo       which scene (default notes)
-#   RECORD_SECONDS=<s>    length of the film (default 32 for notes, 34 for duo; the script prints
-#                         how long the scene took, so a slower Mac can raise it)
+#   SCENE=notes|duo|loop  which scene (default notes; loop-scene.sh lists the loop's settings)
+#   RECORD_SECONDS=<s>    length of the film (default 32 for notes, 34 for duo, 48 for loop; the
+#                         script prints how long the scene took, so a slower Mac can raise it)
 #   RECORD_MODE=window|screencapture|rect  window: ScreenCaptureKit (default); screencapture:
 #                         `screencapture -v -l <id>`, which films the pointer too; rect: `-R` with
 #                         the window's frame (the window must be uncovered)
@@ -101,7 +103,7 @@ case "$SCENE" in
         : "${DISPLAY_NAME:=Test iPhone}"
         device_type="com.apple.CoreSimulator.SimDeviceType.iPhone-17"
         runtime_prefix="26."
-        : "${RECORD_SECONDS:=60}"
+        : "${RECORD_SECONDS:=48}"
         : "${INSPECTOR:=shown}"
         : "${WINDOW_SIZE:=900x760}"
         ;;

@@ -164,55 +164,66 @@ loop_step() {
 
 # Starts the helper that answers the next approval prompt; loop_approval_done waits for it.
 loop_approval_start() {
-    local mode="$1" index="$2"
-    local film=()
-    if [ -n "${RECORD:-}" ]; then
-        film=("$WORK/record-window" "$(awk -v h="$APPROVE_HOLD" 'BEGIN { print h + 2 }')" "$WORK/loop-approval-$index.mov")
-    fi
-    "$loop_helper" approve "$tether_pid" "$APPROVE_HOLD" "$mode" ${film[@]+"${film[@]}"} \
-        >"$WORK/loop-approval-$index.txt" 2>&1 &
+    local mode="$1" index="$2" within="$3"
+    local args=("$tether_pid" "$APPROVE_HOLD" "$mode")
+    [ -n "$within" ] && args+=(--within "$within")
+    [ -n "${RECORD:-}" ] && args+=("$WORK/record-window" 1.5 "$WORK/loop-approval-$index.mov")
+    "$loop_helper" approve "${args[@]}" >"$WORK/loop-approval-$index.txt" 2>&1 &
     loop_approver=$!
 }
 
 loop_approval_done() {
-    local index="$1" status=0
+    local index="$1" status=0 file="$WORK/loop-approval-$index.txt"
     wait "$loop_approver" || status=$?
-    local shown answered title detail
-    shown="$(sed -n 's/^shown //p' "$WORK/loop-approval-$index.txt")"
-    answered="$(sed -n 's/^answered //p' "$WORK/loop-approval-$index.txt")"
-    title="$(sed -n 's/^title //p' "$WORK/loop-approval-$index.txt")"
-    detail="$(sed -n 's/^detail //p' "$WORK/loop-approval-$index.txt")"
+    grep -qx 'not-asked' "$file" && return 0
+    local shown answered title detail how="$APPROVE"
+    shown="$(sed -n 's/^shown //p' "$file")"
+    answered="$(sed -n 's/^answered //p' "$file")"
+    title="$(sed -n 's/^title //p' "$file")"
+    detail="$(sed -n 's/^detail //p' "$file")"
     if [ "$status" != 0 ] || [ -z "$answered" ]; then
         echo "The approval was not answered:" >&2
-        cat "$WORK/loop-approval-$index.txt" >&2
+        cat "$file" >&2
         return 1
     fi
-    printf '%s\n%s\n' "$title" "$detail" | loop_note "approval-$index" "$shown" "$answered" "$APPROVE"
-    echo "  [approval: on screen $(awk -v a="$shown" -v b="$answered" 'BEGIN { printf "%.1f", b - a }') s, answered $APPROVE]"
+    if grep -qx 'answered-elsewhere' "$file"; then
+        how="by someone at the Mac"
+        echo "  Someone at the Mac answered the prompt before the scene did; record again for the film." >&2
+    fi
+    printf '%s\n%s\n' "$title" "$detail" | loop_note "approval-$index" "$shown" "$answered" "$how"
+    echo "  [approval: on screen $(awk -v a="$shown" -v b="$answered" 'BEGIN { printf "%.1f", b - a }') s, answered $how]"
 }
 
-# Builds and runs the copy as the agent does, answering the prompt when it comes.
+# Builds and runs the copy as the agent does, answering the prompt when it comes. After an
+# "Always" the next build is not asked about; if it is all the same (the first prompt was answered
+# Allow Once by someone at the Mac), it is answered Allow Once.
 loop_build_run() {
     local id="$1" index="$2"
-    local asks=0
-    if [ "$index" = 1 ] || [ "$APPROVE" = once ]; then asks=1; fi
-    [ "$asks" = 1 ] && loop_approval_start "$APPROVE" "$index"
-    loop_step "$id" build-run "$loop_project" --scheme NotesDemo
-    if [ "$asks" = 1 ]; then
-        loop_approval_done "$index" || exit 1
+    if [ "$index" = 1 ] || [ "$APPROVE" = once ]; then
+        loop_approval_start "$APPROVE" "$index" ""
+    else
+        loop_approval_start once "$index" 4
     fi
+    loop_step "$id" build-run "$loop_project" --scheme NotesDemo
+    loop_approval_done "$index" || exit 1
     [ "$loop_status" = 0 ] || { echo "build-run failed." >&2; exit 1; }
 }
 
 loop_run() {
     # The times count from the start of the film: record-window creates the movie file as it starts.
+    # If the file is not there yet, record.sh started the film 1.5 s ago and filming starts about
+    # half a second after that; compose.sh's OFFSET corrects what remains.
     loop_origin=""
+    local entered; entered="$(loop_now)"
     if [ -n "${RECORD:-}" ]; then
-        for _ in $(seq 1 40); do [ -f "$RECORD" ] && break; sleep 0.1; done
+        for _ in $(seq 1 20); do [ -f "$RECORD" ] && break; sleep 0.1; done
         loop_origin="$("$loop_helper" created "$RECORD" 2>/dev/null || true)"
-        [ -n "$loop_origin" ] || echo "The film has not started; the timeline counts from the scene's start." >&2
+        if [ -z "$loop_origin" ]; then
+            echo "The film has no file yet; the timeline counts from about when it started." >&2
+            loop_origin="$(awk -v t="$entered" 'BEGIN { printf "%.3f", t - 1 }')"
+        fi
     fi
-    [ -n "$loop_origin" ] || loop_origin="$(loop_now)"
+    [ -n "$loop_origin" ] || loop_origin="$entered"
     : "${STILLS:=$([ -n "${RECORD:-}" ] && echo 0 || echo 1)}"
     say "Closing the loop on Notes Demo as an agent"
     loop_still start
@@ -230,7 +241,7 @@ loop_run() {
 
     loop_build_run build 1
     loop_step launched wait-for Groceries --within 20
-    loop_still build
+    loop_still launched
     sleep 1
 
     loop_step elements elements

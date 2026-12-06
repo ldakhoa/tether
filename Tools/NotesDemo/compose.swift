@@ -14,8 +14,9 @@
 // its own, so not in the window's film); it is laid over the middle of the window while the
 // timeline says the panel was on screen. --offset: seconds to add to the timeline's times when
 // reading the film, if the two drift apart.
-// --stills: PNGs named after the timeline's steps (start.png, build.png, …), as the loop scene's
-// rehearsal writes them; each shows from its step on. The approval panel is then only outlined,
+// --stills: PNGs named after the timeline's steps (launched.png, wait-for.png, …), as the loop
+// scene's rehearsal writes them; each shows from the end of its step on, start.png before that.
+// The approval panel is then only outlined,
 // with its real wording, and marked as a preview.
 
 import AppKit
@@ -279,7 +280,7 @@ struct TranscriptPane {
         case "tool": ("→ ", body, color(0x7CC7FF))
         case "ok": ("✓ ", body, color(0x7BD88F))
         case "note": ("  ", body, color(0xE5C07B))
-        case "diff": ("  ", font(11.5 * scale), color(0xB0B4BC))
+        case "diff": ("  ", font(11 * scale), color(0xB0B4BC))
         default: ("  ", body, color(0x9AA0AA))
         }
     }
@@ -302,17 +303,25 @@ struct TranscriptPane {
         let gap = 7 * scale
 
         // Lay out every line shown so far, then keep the newest that fit.
-        struct Laid { var lines: [CTLine]; var prefix: CTLine; var color: CGColor; var highlighted: Bool; var alpha: CGFloat; var gapBefore: CGFloat; var isDiff: Bool }
+        struct Laid { var lines: [CTLine]; var prefix: CTLine; var highlighted: Bool; var alpha: CGFloat; var gapBefore: CGFloat }
         var laid: [Laid] = []
         var previousStyle: String?
         for line in lines where line.time <= time {
-            let (prefix, lineFont, lineColor) = style(line.style)
+            var (prefix, lineFont, lineColor) = style(line.style)
             var textColor = lineColor
             var text = line.text
             if line.style == "diff" {
                 if text.hasPrefix("+") { textColor = color(0x7BD88F) } else if text.hasPrefix("-") { textColor = color(0xF07178) }
             }
-            if line.style == "user" { text = line.text }
+            // The sign of a diff line and the indentation of any line belong to the prefix, so a
+            // wrapped line continues under the text, not under the sign.
+            if line.style == "diff", let sign = text.first, sign == "+" || sign == "-" {
+                prefix += String(sign) + " "
+                text = String(text.dropFirst(2))
+            }
+            let indentation = text.prefix(while: { $0 == " " })
+            prefix += indentation
+            text.removeFirst(indentation.count)
             let alpha = CGFloat(min(1, (time - line.time) / 0.25))
             // The request types itself out.
             if line.style == "user" {
@@ -326,19 +335,16 @@ struct TranscriptPane {
             laid.append(Laid(
                 lines: wrapped,
                 prefix: CTLineCreateWithAttributedString(attributed(prefix, font: lineFont, color: prefixColor)),
-                color: textColor,
                 highlighted: line.highlighted,
                 alpha: alpha,
-                gapBefore: previousStyle == nil ? 0 : (grouped ? 0 : gap),
-                isDiff: line.style == "diff"
+                gapBefore: previousStyle == nil ? 0 : (grouped ? 0 : gap)
             ))
             previousStyle = line.style
         }
         // Newest at the bottom once the pane is full: drop the oldest until the rest fit.
-        var heights = laid.map { CGFloat($0.lines.count) * lineHeight + $0.gapBefore }
+        let heights = laid.map { CGFloat($0.lines.count) * lineHeight + $0.gapBefore }
         var first = 0
         while heights[first...].reduce(0, +) > textRect.height, first < laid.count - 1 { first += 1 }
-        heights = Array(heights[first...])
 
         context.saveGState()
         context.clip(to: textRect)
@@ -398,7 +404,14 @@ final class MoviePicture: Picture {
 
     func image(at t: Double) -> CGImage? {
         let time = CMTime(seconds: min(max(0, t), duration - 0.05), preferredTimescale: 600)
-        if let image = try? generator.copyCGImage(at: time, actualTime: nil) { last = image }
+        let semaphore = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var image: CGImage?
+        generator.generateCGImageAsynchronously(for: time) { result, _, _ in
+            image = result
+            semaphore.signal()
+        }
+        semaphore.wait()
+        if let image { last = image }
         return last
     }
 }
@@ -408,6 +421,8 @@ final class StillsPicture: Picture {
 
     init(folder: String, steps: [Step]) {
         var stills: [(Double, CGImage)] = []
+        // start.png: before the first step.
+        if let image = loadImage((folder as NSString).appendingPathComponent("start.png")) { stills.append((0, image)) }
         for step in steps {
             let path = (folder as NSString).appendingPathComponent("\(step.id).png")
             if let image = loadImage(path) { stills.append((step.end, image)) }
@@ -433,7 +448,7 @@ let shownLines = transcript.lines.flatMap { expand($0, steps: stepsByID) }
 let picture: Picture = options.movie.map { MoviePicture(path: $0) as Picture }
     ?? StillsPicture(folder: options.stills!, steps: steps)
 let approvalImage: CGImage? = options.approval.flatMap { path in
-    FileManager.default.fileExists(atPath: path) ? MoviePicture(path: path).image(at: 0.8) : nil
+    FileManager.default.fileExists(atPath: path) ? MoviePicture(path: path).image(at: 0.3) : nil
 }
 let approvals = steps.filter { $0.id.hasPrefix("approval") }
 
@@ -443,7 +458,7 @@ guard let sample = picture.image(at: 0) else { fail("no picture to start from") 
 let width = options.width
 let margin = 16
 let isMovie = options.movie != nil
-let pictureWidth = Int(Double(width) * 0.6) - margin
+let pictureWidth = Int(Double(width) * 0.58) - margin
 let pictureHeight = isMovie ? Int(Double(pictureWidth) * Double(sample.height) / Double(sample.width)) : 560
 let height = (pictureHeight + margin * 2 + 1) / 2 * 2
 let paneWidth = width - pictureWidth - margin * 3

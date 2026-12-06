@@ -14,16 +14,20 @@
 //       file's stem, a dash and the FNV-1a hash of the path as given). The scene builds there
 //       before filming, so the filmed builds are incremental, and deletes it afterwards.
 //
-//   loop-helper approve <pid> <hold seconds> once|always [<record-window> <seconds> <out.mov>]
-//       Waits (up to two minutes) for Tether's approval panel, the window of process <pid> with an
+//   loop-helper approve <pid> <hold seconds> once|always [--within <s>]
+//                       [<record-window> <seconds> <out.mov>]
+//       Waits (up to two minutes, or <s> seconds after which it prints `not-asked` and exits 0)
+//       for Tether's approval panel, the window of process <pid> with an
 //       "Allow Once" button, leaves it on screen for <hold seconds>, then answers it with the
 //       panel's own controls through Accessibility actions (AXPress), not with mouse or keyboard
 //       events: `once` presses Allow Once; `always` opens the Allow menu and presses
-//       "Always for <agent>". With a record-window path it also films the panel, from the
-//       moment it is found, to <out.mov> (the main window's film does not include the panel,
-//       which is a window of its own). Prints `shown <time>`, `window <id>` and
-//       `answered <time>` lines (times as `now` prints them). The process that runs it needs
-//       Accessibility permission (System Settings ▸ Privacy & Security ▸ Accessibility).
+//       "Always for <agent>". With a record-window path it also films the panel for <seconds>,
+//       from the moment it is found, to <out.mov> (the main window's film does not include the
+//       panel, which is a window of its own), and answers only once that film is saved. Prints
+//       `shown <time>`, `title`, `detail`, `requester`, `window <id>` and `answered <time>` lines
+//       (times as `now` prints them), and `answered-elsewhere` when someone at the Mac answered
+//       the panel first. The process that runs it needs Accessibility permission (System
+//       Settings ▸ Privacy & Security ▸ Accessibility).
 //
 //   loop-helper note <timeline.jsonl> <origin> <id> <start> <end> <command>
 //       Appends one step to the timeline: {"id", "t", "end", "command", "output"}, with the times
@@ -136,22 +140,26 @@ func press(_ element: AXUIElement, what: String) {
     guard result == .success else { fail("Could not press \(what) (AXError \(result.rawValue)).", code: 1) }
 }
 
-func approve(pid: Int32, hold: Double, choice: String, recording: (tool: String, seconds: String, out: String)?) {
+func approve(pid: Int32, hold: Double, choice: String, within: Double, recording: (tool: String, seconds: String, out: String)?) {
     guard AXIsProcessTrusted() else {
         fail("This terminal needs Accessibility permission to answer Tether's prompt "
             + "(System Settings ▸ Privacy & Security ▸ Accessibility).", code: 1)
     }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 2)
-    let deadline = now() + 120
+    let deadline = now() + within
     var panel: (window: AXUIElement, allowOnce: AXUIElement)?
     while panel == nil {
-        guard now() < deadline else { fail("Tether's approval panel did not appear.", code: 1) }
+        guard now() < deadline else {
+            if within < 120 { say("not-asked"); exit(0) }
+            fail("Tether's approval panel did not appear.", code: 1)
+        }
         panel = approvalPanel(of: app)
         if panel == nil { usleep(50_000) }
     }
     let shown = now()
     say("shown \(stamp(shown))")
+    var filming: Process?
     // What the panel says, for the transcript: the title, the detail and who asks, in order.
     var texts: [String] = []
     func collect(_ element: AXUIElement, depth: Int) {
@@ -173,6 +181,7 @@ func approve(pid: Int32, hold: Double, choice: String, recording: (tool: String,
         if let id {
             say("window \(id)")
             let process = Process()
+            filming = process
             process.executableURL = URL(filePath: recording.tool)
             process.arguments = [String(id), recording.seconds, recording.out]
             process.standardOutput = FileHandle.nullDevice
@@ -181,8 +190,17 @@ func approve(pid: Int32, hold: Double, choice: String, recording: (tool: String,
             FileHandle.standardError.write(Data("The approval panel's window was not found; it is not filmed.\n".utf8))
         }
     }
-    let remaining = shown + hold - now()
-    if remaining > 0 { usleep(useconds_t(remaining * 1_000_000)) }
+    // Hold the panel on screen (and until its film is saved: a window that goes away while it is
+    // filmed can leave the film unfinished). Someone at the Mac may answer it first; then there
+    // is nothing to press, and the time it went away is when it was answered.
+    while now() < shown + hold || filming?.isRunning == true {
+        if approvalPanel(of: app) == nil {
+            say("answered-elsewhere")
+            say("answered \(stamp(now()))")
+            return
+        }
+        usleep(50_000)
+    }
 
     switch choice {
     case "once":
@@ -270,10 +288,17 @@ case "created" where arguments.count == 2:
     print(stamp(date.timeIntervalSince1970))
 case "derived-folder" where arguments.count == 2:
     print(derivedFolder(for: arguments[1]))
-case "approve" where arguments.count == 4 || arguments.count == 7:
+case "approve" where arguments.count >= 4:
     guard let pid = Int32(arguments[1]), let hold = Double(arguments[2]) else { fail("approve <pid> <hold> once|always") }
-    let recording = arguments.count == 7 ? (arguments[4], arguments[5], arguments[6]) : nil
-    approve(pid: pid, hold: hold, choice: arguments[3], recording: recording)
+    var rest = Array(arguments.dropFirst(4))
+    var within = 120.0
+    if rest.count >= 2, rest[0] == "--within", let seconds = Double(rest[1]) {
+        within = seconds
+        rest.removeFirst(2)
+    }
+    guard rest.isEmpty || rest.count == 3 else { fail("approve <pid> <hold> once|always [--within <s>] [<record-window> <seconds> <out.mov>]") }
+    let recording = rest.count == 3 ? (rest[0], rest[1], rest[2]) : nil
+    approve(pid: pid, hold: hold, choice: arguments[3], within: within, recording: recording)
 case "note" where arguments.count == 7:
     guard let origin = Double(arguments[2]), let start = Double(arguments[4]), let end = Double(arguments[5]) else {
         fail("note <file> <origin> <id> <start> <end> <command>")
