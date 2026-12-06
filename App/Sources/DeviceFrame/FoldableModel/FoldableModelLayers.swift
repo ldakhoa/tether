@@ -200,6 +200,12 @@ final class FoldableModelLayers: NSObject {
         for sublayer in [screenMeshLayer, outgoingMeshLayer, screenLayer, outgoingLayer, screenMask, outgoingMask, dotsLayer] {
             sublayer.frame = bounds
         }
+        // A layer with a mesh transform is flattened to a bitmap before it is warped, at its
+        // bounds times this scale: left at 1, a Retina screen shows the picture at half its
+        // sharpness.
+        for meshLayer in [screenMeshLayer, outgoingMeshLayer] {
+            meshLayer.rasterizationScale = layout.pixelsPerPoint
+        }
         CATransaction.commit()
 
         let grid = GridLayout(display: display, displaySize: layout.displaySize, screen: layout.screenInCanvas, canvas: layout.canvasSize,
