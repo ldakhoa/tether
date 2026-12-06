@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/ldakhoa/tether/releases/latest"><b>Download</b></a> ·
   <a href="https://khoale.space/apps/tether/">Website</a> ·
   <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
