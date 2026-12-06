@@ -519,6 +519,28 @@ struct MirrorPolishSnapshotTests {
         }
     }
 
+    /// The Start button on a shut-down device, in the system accent and in palette themes'. Drawn
+    /// as in the key window: the off-screen window is never key, and an inactive window draws
+    /// prominent buttons grey.
+    @Test func startButtonRenders() async throws {
+        let device = DeviceDescriptor(id: "OFF", name: "iPhone 17", kind: .simulator, platform: .iOS, osVersion: "26.3",
+                                      modelName: "iPhone 17", modelIdentifier: "iPhone18,3", state: .shutdown, backendID: "fake")
+        let model = AppModel(environment: AppEnvironment(
+            registry: DeviceRegistry(backends: [FakeBackend(devices: [device])]), agentServer: FakeAgentServer(),
+            approvals: ApprovalCenter()
+        ))
+        await model.devices.reload()
+        let window = WindowState(isDeviceWindow: true, showsInspector: false)
+        for themeID in [nil, "rose-pine", "dracula"] {
+            let content = DeviceContentView(device: device, window: window)
+                .environment(model)
+                .environment(\.controlActiveState, .key)
+            try renderInWindow(content, scheme: .dark,
+                               size: CGSize(width: 420, height: 640), themeID: themeID,
+                               name: "start-button-\(themeID ?? "system")")
+        }
+    }
+
     /// Renders the mirror's layers in a window that is never ordered in.
     private func render(_ view: MirrorNSView, dark: Bool, name: String) throws {
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -537,8 +559,9 @@ struct MirrorPolishSnapshotTests {
 
     /// A SwiftUI view is drawn partly by AppKit, which `ImageRenderer` leaves out: render a
     /// hosting view's layer instead, in a window that is never ordered in.
-    private func renderInWindow(_ view: some View, scheme: ColorScheme, size: CGSize, name: String) throws {
+    private func renderInWindow(_ view: some View, scheme: ColorScheme, size: CGSize, themeID: String? = nil, name: String) throws {
         let themes = ThemeStore(storage: InMemoryThemeStorage())
+        if let themeID { themes.selectedThemeID = themeID }
         let hosting = NSHostingView(rootView: view
             .tetherTheme(themes, tintsControls: false)
             .environment(\.colorScheme, scheme)

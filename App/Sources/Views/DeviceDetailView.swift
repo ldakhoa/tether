@@ -1,5 +1,6 @@
 import SwiftUI
 import TetherCore
+import TetherTheme
 
 /// The main window's detail area: the selected device, or how to connect one.
 struct DeviceDetailView: View {
@@ -91,9 +92,16 @@ struct NotBootedMessage: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else if device.state == .shutdown {
-                Button("Start") { model.devices.boot(device.id) }
-                    .controlSize(.large)
-                    .help("Start \(device.name)")
+                Button {
+                    model.devices.boot(device.id)
+                } label: {
+                    Label("Start", systemImage: "power")
+                        .fontWeight(.semibold)
+                        .padding(.horizontal, 6)
+                }
+                .buttonStyle(.themeProminent)
+                .controlSize(.extraLarge)
+                .help("Start \(device.name)")
             }
         }
     }

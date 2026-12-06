@@ -30,16 +30,33 @@ private struct FilledStyle: ButtonStyle {
     let fill: Color
     let text: Color
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var controlSize
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(text)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(fill, in: .capsule)
-            .overlay { Capsule().fill(.black.opacity(configuration.isPressed ? 0.15 : 0)) }
-            .opacity(isEnabled ? 1 : 0.45)
-            .contentShape(.capsule)
+        let padding = Self.padding(for: controlSize)
+        Group {
+            if controlSize == .extraLarge {
+                configuration.label.font(.title3)
+            } else {
+                configuration.label
+            }
+        }
+        .foregroundStyle(text)
+        .padding(.horizontal, padding.width)
+        .padding(.vertical, padding.height)
+        .background(fill, in: .capsule)
+        .overlay { Capsule().fill(.black.opacity(configuration.isPressed ? 0.15 : 0)) }
+        .opacity(isEnabled ? 1 : 0.45)
+        .contentShape(.capsule)
+    }
+
+    /// Grows with the large sizes, as `.borderedProminent` does; the smaller sizes keep one size.
+    static func padding(for controlSize: ControlSize) -> CGSize {
+        switch controlSize {
+        case .large: CGSize(width: 14, height: 7)
+        case .extraLarge: CGSize(width: 18, height: 9)
+        default: CGSize(width: 12, height: 5)
+        }
     }
 }
 
