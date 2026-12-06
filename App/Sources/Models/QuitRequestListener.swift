@@ -25,7 +25,15 @@ final class QuitRequestListener: NSObject {
         name: Notification.Name = QuitRequestListener.name,
         processID: Int32 = ProcessInfo.processInfo.processIdentifier,
         center: DistributedNotificationCenter = .default(),
-        quit: @escaping @MainActor () -> Void = { NSApp?.terminate(nil) }
+        quit: @escaping @MainActor () -> Void = {
+            // Not from inside this task: `terminate` waits for the app's last work in a nested
+            // run loop, and that work answers on the main queue, which does not run while one of
+            // its own jobs (this task) is still running. A run-loop block runs outside the queue.
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated { NSApp?.terminate(nil) }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
     ) {
         self.center = center
         self.name = name
