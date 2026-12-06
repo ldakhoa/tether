@@ -28,6 +28,12 @@ export PATH="$HOME/.cargo/bin:$PATH"
 # Match the Swift package's platform so the linker sees one deployment target.
 export MACOSX_DEPLOYMENT_TARGET="26.0"
 
+# Keep this Mac's folders out of the binaries: panic messages and debug information name source
+# files by path, and those would otherwise start with the builder's home folder.
+RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME/.cargo=/cargo"
+RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$HOME/.rustup=/rustup --remap-path-prefix=$ROOT=."
+export RUSTFLAGS
+
 command -v cargo >/dev/null || { echo "error: cargo not found; install Rust with rustup." >&2; exit 1; }
 if command -v rustup >/dev/null && ! rustup target list --installed | grep -qx "$TARGET"; then
     echo "error: the $TARGET target is missing; run: rustup target add $TARGET" >&2
