@@ -92,32 +92,45 @@ struct CaptureFilesTests {
 }
 
 struct ZoomTests {
-    @Test func zoomStepsThroughTheLevels() {
+    @Test func zoomUsesRelativeStepsAndStopsAtItsLimits() {
         #expect(ZoomLevels.zoomIn(from: 1) == 1.25)
-        #expect(ZoomLevels.zoomOut(from: 1) == 0.75)
-        // From an in-between fitted scale, the next level in each direction.
-        #expect(ZoomLevels.zoomIn(from: 0.6) == 0.67)
-        #expect(ZoomLevels.zoomOut(from: 0.6) == 0.5)
+        #expect(ZoomLevels.zoomOut(from: 1) == 0.8)
+        #expect(ZoomLevels.zoomIn(from: 0.6) == 0.75)
+        #expect(ZoomLevels.zoomOut(from: 0.75) == 0.6)
+        #expect(ZoomLevels.zoomIn(from: 2.75) == 3)
+        #expect(ZoomLevels.zoomOut(from: 0.11) == 0.1)
         #expect(ZoomLevels.zoomIn(from: 3) == nil)
-        #expect(ZoomLevels.zoomOut(from: 0.25) == nil)
-        // Rounding noise does not skip or repeat a level.
-        #expect(ZoomLevels.zoomIn(from: 0.9999) == 1.25)
-        #expect(ZoomLevels.zoomOut(from: 1.0001) == 0.75)
+        #expect(ZoomLevels.zoomOut(from: 0.1) == nil)
     }
 
-    @MainActor @Test func windowStateZoomsFromTheScaleItShows() {
+    @MainActor @Test func canvasZoomStartsAtFitAndSuccessiveClicksAccumulate() {
         let window = WindowState(isDeviceWindow: true, showsInspector: false)
         window.setEffectiveScale(0.6)
         window.zoomIn()
-        #expect(window.zoom == .scale(0.67))
-        let request = window.resizeRequest
+        #expect(window.zoom == .scale(0.75))
+        window.setEffectiveScale(0.5)
+        window.zoomIn()
+        #expect(window.zoom == .scale(0.9375))
         window.actualSize()
         #expect(window.zoom == .scale(1))
-        #expect(window.resizeRequest == request + 1)
-        window.windowWasResizedByHand()
+        #expect(window.compactResizeRequest == 0)
+        window.fitToWindow()
         #expect(window.zoom == .fit)
+        window.zoomIn()
+        #expect(window.zoom == .scale(0.625))
     }
 
+    @MainActor @Test func compactZoomResizesWithoutStoringACanvasScale() {
+        let memory = ZoomMemory(defaults: nil)
+        memory.remember(.scale(2), for: "phone")
+        let window = WindowState(isDeviceWindow: false, showsInspector: false, isCompact: true)
+        window.zoomMemory = memory
+        window.show("phone")
+        #expect(window.zoom == .fit)
+        window.actualSize()
+        #expect(window.compactResizeRequest == 1)
+        #expect(memory.zoom(for: "phone") == .scale(2))
+    }
     @Test func windowGrowsDownAndRightFromItsTopLeft() {
         let visible = CGRect(x: 0, y: 0, width: 2000, height: 1200)
         let window = CGRect(x: 100, y: 300, width: 600, height: 800)
@@ -147,6 +160,5 @@ struct ZoomTests {
         // On a small screen: the largest level that fits.
         let small = WindowSizing.initialScale(uprightCanvas: canvas, visible: CGSize(width: 1440, height: 875), chrome: CGSize(width: 0, height: 100))
         #expect(small == 0.67)
-        #expect(ZoomLevels.levels.contains(small))
     }
 }

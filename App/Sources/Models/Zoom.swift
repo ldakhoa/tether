@@ -8,24 +8,28 @@ enum ZoomMode: Equatable, Sendable {
     case scale(CGFloat)
 }
 
-/// The steps Zoom In and Zoom Out move through.
+/// Each click changes the current magnification by the same factor.
 enum ZoomLevels {
-    static let levels: [CGFloat] = [0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5, 2, 3]
+    private static let step: CGFloat = 1.25
+    private static let minimum: CGFloat = 0.1
+    private static let maximum: CGFloat = 3
 
-    /// The next level above `scale`, or nil at the top.
     static func zoomIn(from scale: CGFloat) -> CGFloat? {
-        levels.first { $0 > scale * 1.01 }
+        guard scale > 0, scale < maximum else { return nil }
+        return min(scale * step, maximum)
     }
 
-    /// The next level below `scale`, or nil at the bottom.
     static func zoomOut(from scale: CGFloat) -> CGFloat? {
-        levels.last { $0 < scale / 1.01 }
+        guard scale.isFinite, scale > minimum else { return nil }
+        return max(scale / step, minimum)
     }
 }
 
 /// Resizing a window so its mirror area takes a given size. Frames are in AppKit screen
 /// coordinates (origin bottom-left).
 enum WindowSizing {
+    private static let initialScales: [CGFloat] = [0.25, 0.33, 0.5, 0.67, 0.75]
+
     /// The window frame that changes its mirror area from `current` to `needed`, keeping the
     /// window's top-left corner where it is and the window inside `visible`.
     static func frame(window: CGRect, currentMirrorSize current: CGSize, neededMirrorSize needed: CGSize, visible: CGRect) -> CGRect {
@@ -51,7 +55,6 @@ enum WindowSizing {
         let byWidth = (visible.width * 0.9 - chrome.width - margin) / uprightCanvas.width
         let fit = min(byWidth, byHeight)
         if fit >= 1 { return 1 }
-        // Snap down to a zoom level so the menu's steps line up.
-        return ZoomLevels.levels.last { $0 <= fit } ?? max(fit, MirrorGeometry.minimumScale)
+        return initialScales.last { $0 <= fit } ?? max(fit, MirrorGeometry.minimumScale)
     }
 }

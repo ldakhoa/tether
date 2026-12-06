@@ -23,7 +23,6 @@ struct MainView: View {
         } detail: {
             DeviceDetailView(window: window)
                 .frame(minWidth: WindowLayout.minimumCanvasWidth, maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
                 .navigationTitle(device?.name ?? "Tether")
                 .navigationSubtitle(model.titleSubtitle(of: device))
                 .toolbar {

@@ -103,7 +103,7 @@ struct ZoomControl: View {
 
     var body: some View {
         let mirror = device.flatMap { model.existingMirror(for: $0.id) }
-        let hasPicture = mirror?.display != nil
+        let hasPicture = mirror?.phase == .live && mirror?.display != nil
         ControlGroup {
             Button {
                 window.zoomOut()

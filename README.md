@@ -52,8 +52,10 @@ and CI through the `tether` command, with you approving anything risky.
 
 - An iPhone Duo simulator folds and unfolds from the bar under the mirror: Closed, Partially Open
   or Open, or any hinge angle with the slider that takes the buttons' place while Option is held.
-- An open Duo is drawn bent at its hinge, and a change of posture animates from one bend to the
-  next. The mirror shows whichever screen is lit, the cover or the inner one, the right way up.
+- With its frame shown, a Duo is drawn with Xcode's own model of the device, read from the Xcode
+  the simulators run from, and folds, unfolds and turns between its screens as in Device Hub, at
+  one scale open or closed. Without that model, an open Duo is drawn bent at its hinge. The
+  mirror shows whichever screen is lit, the cover or the inner one, the right way up.
 - Clicks, touches and the screen as text follow the screen that is lit, so a tap lands on the
   point drawn under the pointer on either half.
 - Agents and scripts fold it too (`tether fold half-open`, or a hinge angle in degrees) and are

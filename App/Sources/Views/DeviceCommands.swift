@@ -166,7 +166,7 @@ struct DeviceCommands: Commands {
 
         CommandGroup(after: .toolbar) {
             let window = target?.window
-            let canZoom = mirror?.display != nil && window != nil
+            let canZoom = mirror?.phase == .live && mirror?.display != nil && window != nil
             Button("Zoom In") { window?.zoomIn() }
                 .menuShortcut(.zoomIn)
                 .disabled(!canZoom || window?.canZoomIn != true)

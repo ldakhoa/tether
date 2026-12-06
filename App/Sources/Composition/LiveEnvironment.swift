@@ -158,7 +158,14 @@ func liveBackends(physical: PhysicalDeviceBackend) -> [any DeviceBackend] {
                 .info("Android emulators are off: \(reason, privacy: .public) \(recovery ?? "", privacy: .public)")
         }
     }
-    return [SimulatorBackend(), physical, android]
+    let simulators = SimulatorBackend()
+    // Xcode's model of the foldable iPhone, which the mirror draws it with, ships in the same
+    // Xcode as the simulators. Demo mode and the tests never set this, so they draw it in 2D.
+    Task.detached(priority: .utility) {
+        guard let developer = await simulators.resolvedDeveloperDirectory() else { return }
+        await MainActor.run { FoldableModelLocator.developerDirectory = developer }
+    }
+    return [simulators, physical, android]
 }
 
 enum LiveServices {

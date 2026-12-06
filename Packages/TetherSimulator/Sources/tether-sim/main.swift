@@ -45,6 +45,7 @@ let usage = """
       location <device> route <m/s> <lat,lon> <lat,lon>…
       settings-support <device>                which settings the device can change, and why not
       display <device>                         framebuffer size, scale and colour space
+      screens <device> [watch-seconds]         each built-in screen, lit or dark, then changes while watching
       install <device> <path.app|path.ipa>     install and check it is on the device
       uninstall <device> <bundle-id>
       app-info <device> <bundle-id>            developer and removable flags
@@ -217,7 +218,8 @@ func run(_ arguments: [String]) async throws {
                 do {
                     try await session.fold(.hingeAngle(degrees))
                     let state = try await session.postureState()
-                    print("\(state.posture) at \(state.hingeAngle.map { "\($0)" } ?? "?") degrees after \(ContinuousClock.now - start)")
+                    print("\(degrees): \(state.posture) at \(state.hingeAngle.map { "\($0)" } ?? "?") degrees after \(ContinuousClock.now - start)")
+                    fflush(stdout)
                 } catch {
                     print("\(degrees): \(error.localizedDescription)")
                 }
@@ -459,6 +461,22 @@ func run(_ arguments: [String]) async throws {
                 let values = IOSurfaceCopyAllValues(unsafeBitCast(frame.surface, to: IOSurfaceRef.self))
                 print("surface values: \(String(describing: values))  pixel format: \(frame.surface.pixelFormat)")
             }
+        }
+
+    case "screens":
+        let seconds = arguments.count > 2 ? Double(arguments[2]) ?? 0 : 0
+        try await withSession(try argument(1, arguments)) { session in
+            let start = ContinuousClock.now
+            var last = ""
+            repeat {
+                let line = try await session.builtInScreens().map { "\($0.name) \($0.isLit ? "lit" : "dark")" }.joined(separator: ", ")
+                if line != last {
+                    print("\(ContinuousClock.now - start): \(line)")
+                    fflush(stdout)
+                    last = line
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            } while ContinuousClock.now - start < .seconds(seconds)
         }
 
     case "diagnostics":

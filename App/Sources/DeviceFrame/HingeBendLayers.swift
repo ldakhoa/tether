@@ -20,9 +20,13 @@ final class HingeBendLayers {
     private let lowerHalf = CALayer()
     private let upperDrawing = DeviceFrameLayers()
     private let lowerDrawing = DeviceFrameLayers()
+    /// The shadow the upper half casts on the lower one as the device closes: black at the outer
+    /// edge, clear at the hinge, cut to the body's outline.
+    private let shadow = CAGradientLayer()
+    private let shadowMask = CAShapeLayer()
 
     /// How long a change of angle takes to show.
-    static let animationDuration: CFTimeInterval = 0.35
+    static let animationDuration: CFTimeInterval = 0.3
 
     init() {
         layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
@@ -33,6 +37,13 @@ final class HingeBendLayers {
         }
         upperHalf.anchorPoint = CGPoint(x: 0.5, y: 1)
         lowerHalf.anchorPoint = CGPoint(x: 0.5, y: 0)
+        shadow.colors = [
+            CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 0.92), CGColor(gray: 0, alpha: 0.45), CGColor(gray: 0, alpha: 0),
+        ]
+        shadow.locations = [0, 0.3, 0.65, 1]
+        shadow.opacity = 0
+        shadow.mask = shadowMask
+        lowerHalf.addSublayer(shadow)
     }
 
     /// Lays both copies out for `geometry`, folding at the screen's middle. Call inside a
@@ -60,6 +71,16 @@ final class HingeBendLayers {
         // `pad` below its top, the lower half from the hinge.
         upperDrawing.container.position = CGPoint(x: canvas.midX + pad, y: canvas.midY + pad)
         lowerDrawing.container.position = CGPoint(x: canvas.midX + pad, y: canvas.midY - hinge)
+
+        // The shadow covers the canvas as the lower half sees it and runs from the far edge of
+        // the body to the hinge.
+        let body = geometry.bodyInCanvas.scaled(by: s)
+        shadow.frame = CGRect(x: pad, y: -hinge, width: canvas.width, height: canvas.height)
+        shadow.startPoint = CGPoint(x: 0.5, y: canvas.height > 0 ? body.maxY / canvas.height : 1)
+        shadow.endPoint = CGPoint(x: 0.5, y: canvas.height > 0 ? hinge / canvas.height : 0.5)
+        let radius = min(geometry.shape.bodyCornerRadius * s, body.width / 2, body.height / 2)
+        shadowMask.frame = shadow.bounds
+        shadowMask.path = CGPath(roundedRect: body, cornerWidth: radius, cornerHeight: radius, transform: nil)
     }
 
     /// Room around the canvas for the body's shadow, in view points.
@@ -97,6 +118,22 @@ final class HingeBendLayers {
             } else {
                 target.removeAnimation(forKey: "bend")
             }
+        }
+        let strength = Float(bend?.shadowStrength ?? 0)
+        let startStrength: Float = switch start {
+        case .onScreen: shadow.presentation()?.opacity ?? shadow.opacity
+        case .bend(let bend): Float(bend?.shadowStrength ?? 0)
+        }
+        shadow.opacity = strength
+        if animated, startStrength != strength {
+            let animation = CABasicAnimation(keyPath: "opacity")
+            animation.fromValue = startStrength
+            animation.toValue = strength
+            animation.duration = Self.animationDuration
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            shadow.add(animation, forKey: "bend")
+        } else {
+            shadow.removeAnimation(forKey: "bend")
         }
         CATransaction.commit()
     }

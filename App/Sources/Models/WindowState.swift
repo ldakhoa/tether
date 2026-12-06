@@ -8,16 +8,17 @@ import TetherCore
 @MainActor
 @Observable
 final class WindowState {
-    var zoom: ZoomMode = .fit
+    private(set) var zoom: ZoomMode = .fit
     var showsInspector: Bool
     var inspectorTab: InspectorTab = DemoLaunchState.initialInspectorTab() ?? .info
     var isTypingText = false
     /// Keystrokes, shortcuts included, go to the device instead of the Mac.
     var capturesKeyboard = false
-    /// The scale the mirror draws at now. The mirror view keeps it up to date.
+    /// The scale that fits the current canvas, even while a fixed zoom is selected.
     private(set) var effectiveScale: CGFloat = 1
-    /// Bumped to ask the mirror view to resize its window around the device.
-    private(set) var resizeRequest = 0
+    var isZoomedBeyondFit = false
+    /// Compact windows use the zoom commands to resize around the device.
+    private(set) var compactResizeRequest = 0
     /// A device window sizes itself to its device when it first shows it.
     let isDeviceWindow: Bool
     /// The device the window shows now.
@@ -27,6 +28,7 @@ final class WindowState {
     /// Measure, the design image and highlights over this window's screen.
     let designTools = DesignToolsState()
     @ObservationIgnored var zoomMemory: ZoomMemory = .shared
+    @ObservationIgnored private var hasHandledInitialSizing = false
 
     /// The compact window: the device and its action bar only.
     let isCompact: Bool
@@ -38,21 +40,31 @@ final class WindowState {
     }
 
     func setEffectiveScale(_ scale: CGFloat) {
-        // Rounding keeps tiny layout jitter from churning the menus.
-        let rounded = (scale * 1000).rounded() / 1000
-        if rounded != effectiveScale { effectiveScale = rounded }
+        if scale != effectiveScale { effectiveScale = scale }
     }
 
-    var canZoomIn: Bool { ZoomLevels.zoomIn(from: effectiveScale) != nil }
-    var canZoomOut: Bool { ZoomLevels.zoomOut(from: effectiveScale) != nil }
+    /// A reopened mirror in the same device window keeps that window's size.
+    func claimInitialDeviceSizing() -> Bool {
+        guard isDeviceWindow, !hasHandledInitialSizing else { return false }
+        hasHandledInitialSizing = true
+        return true
+    }
+
+    private var scaleForZoomStep: CGFloat {
+        if !isCompact, case .scale(let selected) = zoom { return selected }
+        return effectiveScale
+    }
+
+    var canZoomIn: Bool { ZoomLevels.zoomIn(from: scaleForZoomStep) != nil }
+    var canZoomOut: Bool { ZoomLevels.zoomOut(from: scaleForZoomStep) != nil }
 
     func zoomIn() {
-        guard let scale = ZoomLevels.zoomIn(from: effectiveScale) else { return }
+        guard let scale = ZoomLevels.zoomIn(from: scaleForZoomStep) else { return }
         setZoom(.scale(scale))
     }
 
     func zoomOut() {
-        guard let scale = ZoomLevels.zoomOut(from: effectiveScale) else { return }
+        guard let scale = ZoomLevels.zoomOut(from: scaleForZoomStep) else { return }
         setZoom(.scale(scale))
     }
 
@@ -61,40 +73,34 @@ final class WindowState {
     /// The device at its real size on this Mac's screen; `scale` comes from `PhysicalSize`.
     /// Nil (a screen that does not report its size) leaves the zoom as it is.
     func physicalSize(scale: CGFloat?) {
-        guard let scale, scale > 0 else { return }
+        guard let scale, scale.isFinite, scale > 0 else { return }
         setZoom(.scale(scale))
     }
 
     /// Follow the window's size from now on.
-    func fitToWindow() {
-        zoom = .fit
-        remember()
-    }
+    func fitToWindow() { setZoom(.fit) }
 
     /// Shows another device, at the zoom it was last shown at.
     func show(_ id: DeviceID?) {
         guard id != deviceID else { return }
         deviceID = id
-        zoom = id.map { zoomMemory.zoom(for: $0) } ?? .fit
+        isZoomedBeyondFit = false
+        zoom = !isCompact ? id.map { zoomMemory.zoom(for: $0) } ?? .fit : .fit
     }
 
-    /// Choosing a zoom resizes the window around the device.
     private func setZoom(_ zoom: ZoomMode) {
         self.zoom = zoom
-        resizeRequest += 1
-        remember()
+        if isCompact {
+            if case .scale = zoom { compactResizeRequest += 1 }
+        } else {
+            // A zoom command may arrive before a new window's first sizing has settled.
+            hasHandledInitialSizing = true
+            remember()
+        }
     }
 
     private func remember() {
-        if let deviceID { zoomMemory.remember(zoom, for: deviceID) }
-    }
-
-    /// The person resized the window by hand: the device follows it.
-    func windowWasResizedByHand() {
-        if zoom != .fit {
-            zoom = .fit
-            remember()
-        }
+        if !isCompact, let deviceID { zoomMemory.remember(zoom, for: deviceID) }
     }
 }
 

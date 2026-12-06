@@ -39,6 +39,21 @@ public enum DevicePosture: String, Hashable, Sendable, Codable, CaseIterable {
             self = .halfOpen
         }
     }
+
+    /// Asked to open past this many degrees, a foldable is shown from its inner display.
+    public static let innerDisplayOpening: Double = 40
+    /// Asked to close below this many degrees, a foldable is shown from its cover display.
+    public static let coverDisplayClosing: Double = 20
+
+    /// Whether a foldable asked for `degrees` is shown from its inner display rather than its
+    /// cover, Xcode's Device Hub's way: past `innerDisplayOpening` it is the inner display, below
+    /// `coverDisplayClosing` the cover, and in between whichever was shown already
+    /// (`showingInner`), so a hinge held near either angle does not flip between the two.
+    public static func showsInnerDisplay(hingeAngle degrees: Double, showingInner: Bool) -> Bool {
+        if degrees >= innerDisplayOpening { return true }
+        if degrees <= coverDisplayClosing { return false }
+        return showingInner
+    }
 }
 
 /// What a person or an agent asks a foldable to do.

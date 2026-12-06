@@ -16,10 +16,13 @@ final class MirrorNSView: NSView {
         var canMultiTouch = false
         /// A watch: the scroll wheel and ⌘↑/⌘↓ turn the Digital Crown; ⌥-scroll still drags.
         var hasDigitalCrown = false
-        /// Bumped to ask for the window to be resized around the device at `zoom`.
-        var resizeRequest = 0
+        var isCompact = false
+        /// Bumped to ask the compact window to fit the device at `zoom`.
+        var compactResizeRequest = 0
         /// Size the window to the device the first time it is shown (device windows).
         var sizesWindowToDevice = false
+        /// Room to leave for the bottom bar when fitting a full canvas.
+        var bottomFitInset: CGFloat = 0
         /// Screen size to draw the device at while there is no display (shut down, starting).
         var placeholderDisplaySize: CGSize?
         /// Capture Keyboard: shortcuts go to the device too, per `shortcutPolicy`.
@@ -30,6 +33,9 @@ final class MirrorNSView: NSView {
         /// A foldable's hinge angle in degrees (0 closed, 180 flat), or nil to draw flat. Only an
         /// open foldable (`.foldableInner`, framed or not) is drawn bent; other shapes ignore it.
         var hingeAngle: Double?
+        /// Whether a foldable is being folded or unfolded now. Its two screens differ by a
+        /// quarter turn, and the change from one to the other is not drawn as the device turning.
+        var isFolding = false
     }
 
     var onInput: ((InputEvent) -> Void)?
@@ -40,7 +46,8 @@ final class MirrorNSView: NSView {
     var onPaste: ((String) -> Void)?
     var onCopy: (() -> Void)?
     var onScaleChange: ((CGFloat) -> Void)?
-    var onResizedByHand: (() -> Void)?
+    var onZoomBeyondFitChange: ((Bool) -> Void)?
+    var claimInitialDeviceSizing: (() -> Bool)?
     /// Escape was held, or focus moved elsewhere: the keyboard is no longer captured.
     var onReleaseKeyboard: (() -> Void)?
     /// An image or PDF was dropped on the mirror: a design to compare the screen with.
@@ -55,7 +62,7 @@ final class MirrorNSView: NSView {
             oldValue?.detach(from: designOverlay.toolLayer)
             // A finger still down on the device lifts before the tool takes over.
             if pointerTool != nil { releaseHeldInput() }
-            window?.invalidateCursorRects(for: self)
+            refreshCanvasCursor()
             drawPointerTool()
             if pointerTool?.wantsKeyEvents == true {
                 // Arrow keys and Escape go to the tool, so the mirror takes the keyboard once
@@ -69,6 +76,31 @@ final class MirrorNSView: NSView {
     }
 
     private let frameLayers = DeviceFrameLayers()
+    /// When one live display last replaced another (a foldable changing screens).
+    private var displayChangedAt: ContinuousClock.Instant?
+    /// When the device was last seen folding.
+    private var lastFoldingAt: ContinuousClock.Instant?
+    /// A closed foldable asked to open, drawn open before its inner display comes on. The
+    /// simulator takes a second or two to light the inner display; as in Xcode's Device Hub, the
+    /// open device shows at once with a dark screen and unfolds, and the picture follows.
+    private struct OpeningPreview {
+        /// The inner display's size in points, worked out from the cover display's.
+        var screenSize: CGSize
+        /// The orientation the inner display's picture will have.
+        var orientation: DeviceOrientation
+        /// The cover display's picture, put back if the device does not open after all.
+        var coverContents: Any?
+    }
+
+    private var openingPreview: OpeningPreview?
+    /// Whether the open device is drawn ahead of its inner display now.
+    var isPreviewingOpening: Bool { openingPreview != nil }
+    /// The size of the screen as it is drawn now, upright, in device points.
+    var drawnUprightDisplaySize: CGSize? { geometry?.uprightDisplaySize }
+    private var openingPreviewGeneration = 0
+    /// The orientation to keep drawing after the inner display has replaced the preview, until
+    /// the session reports its own (`whileReported` is the cover display's, now out of date).
+    private var orientationAfterOpening: (drawn: DeviceOrientation, whileReported: DeviceOrientation)?
     /// The device drawn bent at its hinge, made the first time an open foldable is bent.
     private var bendLayers: HingeBendLayers?
     /// Whether `bendLayers` shows instead of the flat drawing (also while it flattens).
@@ -77,6 +109,30 @@ final class MirrorNSView: NSView {
     private var bendTarget: HingeBend?
     /// Bumped with each change of bend, so a finished flattening knows whether it is current.
     private var bendGeneration = 0
+    /// The foldable drawn with Xcode's model of it, as Device Hub draws it; nil while it is
+    /// drawn in 2D (no model found, another device, or the frame off).
+    private var modelLayers: FoldableModelLayers?
+    /// Where the foldable's model comes from: the shared store, which has it once Xcode is known
+    /// and the model has loaded. Tests hand in their own.
+    var foldableModelSource: @MainActor () -> FoldableModel? = { FoldableModelStore.shared.instance() }
+    /// Whether the model of a foldable moves only when `advanceModel(by:)` steps it, rather than
+    /// with the screen's frames: for drawing the mirror offscreen, frame by frame. Set it before
+    /// the model is first drawn.
+    var stepsModelByHand = false
+    /// Moves the foldable's model on by `seconds`, when `stepsModelByHand` is set.
+    func advanceModel(by seconds: Double) {
+        guard stepsModelByHand else { return }
+        modelLayers?.advance(by: seconds)
+    }
+    /// Whether the foldable is drawn with Xcode's model now.
+    var isDrawingModel: Bool { modelLayers?.layer.isHidden == false && geometry?.projection != nil }
+    /// The hinge angle the foldable's model is drawn at now; nil when no model is drawn.
+    var drawnHingeAngle: Double? { isDrawingModel ? modelLayers?.drawnHingeAngle : nil }
+    /// The hinge angle of the model's frame on screen, which trails `drawnHingeAngle` while the
+    /// GPU draws; nil when no model is drawn.
+    var shownHingeAngle: Double? { isDrawingModel ? modelLayers?.shownHingeAngle : nil }
+    /// View points per device point, as last laid out.
+    var drawnScale: CGFloat? { geometry?.scale }
     /// The shape family drawn by the last layout, before the frame setting.
     private var drawnFamily: DeviceShape.Family?
     /// The shape family for the current display, before the frame setting.
@@ -90,6 +146,12 @@ final class MirrorNSView: NSView {
     private var configuration = Configuration()
     private var shape: DeviceShape?
     private var geometry: MirrorGeometry?
+    private var pan = CGPoint.zero
+    private var reportedScale: CGFloat?
+    private var reportedZoomBeyondFit = false
+    private var modifierMonitor: Any?
+    private var zoomAnimation: (scale: CGFloat, pan: CGPoint, start: CFTimeInterval)?
+    private var zoomLink: CADisplayLink?
     private var angle: CGFloat = 0
     private var hasSizedWindow = false
 
@@ -101,6 +163,8 @@ final class MirrorNSView: NSView {
         case longPress(since: ContinuousClock.Instant)
         /// The left button is down on a button of the drawn device.
         case control(FrameControl, since: ContinuousClock.Instant)
+        /// Option–Command drag moves the canvas in the view.
+        case pan(lastLocation: CGPoint)
     }
 
     private var pointer = Pointer.none
@@ -121,6 +185,7 @@ final class MirrorNSView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        layer?.masksToBounds = true
         layerContentsRedrawPolicy = .never
         layer?.addSublayer(frameLayers.container)
         layer?.addSublayer(designOverlay.comparisonLayer)
@@ -129,6 +194,7 @@ final class MirrorNSView: NSView {
         layerUsesCoreImageFilters = true
         registerForDraggedTypes([.fileURL])
         updateColors()
+        NotificationCenter.default.addObserver(self, selector: #selector(foldableModelDidLoad), name: FoldableModelStore.didLoad, object: nil)
     }
 
     @available(*, unavailable)
@@ -154,17 +220,25 @@ final class MirrorNSView: NSView {
         }
         if !new.capturesKeyboard { escapeHold?.cancel() }
         if new.device != old.device || new.showsFrame != old.showsFrame { shape = nil }
+        if new.isFolding || old.isFolding { lastFoldingAt = .now }
+        if new.orientation != old.orientation { orientationAfterOpening = nil }
+        updateOpeningPreview(old: old)
         if !new.showsTouches { clearDots() }
         designOverlay.apply(new.designOverlay)
         needsLayout = true
-        // A new zoom, a turn or the frame going on or off changes the device's size: the
-        // window follows. A turn keeps the scale the device is drawn at now. Zoomed to fit in
-        // the main window, the device refits instead and the window stays as it is.
-        if new.resizeRequest != old.resizeRequest, case .scale(let scale) = new.zoom {
-            scheduleWindowResize(scale: scale)
-        } else if new.orientation != old.orientation || new.showsFrame != old.showsFrame,
-                  new.sizesWindowToDevice || new.zoom != .fit {
-            if let scale = geometry?.scale, scale > 0 { scheduleWindowResize(scale: scale) }
+        if new.device?.id != old.device?.id {
+            pan = .zero
+            stopZoomAnimation()
+        } else if !new.isCompact, new.zoom != old.zoom {
+            startZoomAnimation()
+        }
+        if new.isCompact, new.compactResizeRequest != old.compactResizeRequest, case .scale(let scale) = new.zoom {
+            // After SwiftUI finishes the update that asked for it.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.configuration.compactResizeRequest == new.compactResizeRequest,
+                      self.configuration.zoom == new.zoom else { return }
+                self.resizeWindow(scale: scale)
+            }
         }
     }
 
@@ -176,6 +250,25 @@ final class MirrorNSView: NSView {
         // devices instead of jumping.
         if display != nil, self.display != nil {
             frameLayers.container.add(Self.displayChangeTransition(), forKey: "displayChange")
+            displayChangedAt = .now
+            frameLayers.container.removeAnimation(forKey: "rotation")
+            // On the model, the half carrying the display left keeps its last picture while it
+            // turns away. The display stops with this change, so the picture is copied.
+            if let modelLayers { modelLayers.outgoingPicture = currentSurface.flatMap(stillCopy) }
+        }
+        if let preview = openingPreview {
+            // The inner display has come on (or the device went away): the preview has done its job.
+            openingPreview = nil
+            if display == nil { modelLayers?.outgoingPicture = nil }
+            openingPreviewGeneration += 1
+            if display != nil, preview.orientation != configuration.orientation {
+                orientationAfterOpening = (preview.orientation, configuration.orientation)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                    guard let self, self.orientationAfterOpening != nil else { return }
+                    self.orientationAfterOpening = nil
+                    self.needsLayout = true
+                }
+            }
         }
         frameTask?.cancel()
         frameTask = nil
@@ -183,8 +276,7 @@ final class MirrorNSView: NSView {
         currentSurface = nil
         alignedCopy = nil
         shape = nil
-        frameLayers.screenLayer.contents = nil
-        bendLayers?.setScreenContents(nil)
+        setScreenContents(nil)
         needsLayout = true
         guard let display else { return }
         let frames = display.frames()
@@ -196,6 +288,8 @@ final class MirrorNSView: NSView {
     }
 
     func stop() {
+        stopZoomAnimation()
+        removeModifierMonitor()
         releaseHeldInput()
         show(nil)
     }
@@ -214,13 +308,25 @@ final class MirrorNSView: NSView {
     // `-[CALayer setContentsChanged]` exists but is not in the public headers.
     private static let contentsChangedSelector = NSSelectorFromString("setContentsChanged")
 
+    /// A copy of the display's picture as it is now, which stays as it is when the display draws
+    /// on or stops; tagged as `displayableSurface(for:)` tags the pictures it shows.
+    private func stillCopy(of surface: IOSurface) -> IOSurface? {
+        let colorSpace = display?.info.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let copy = AlignedSurfaceCopy(matching: surface, colorSpace: colorSpace) else { return nil }
+        copy.update(from: surface)
+        return copy.surface
+    }
+
     private func present(_ frame: DisplayFrame) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let currentSurface, currentSurface === frame.surface {
             if let alignedCopy { alignedCopy.update(from: frame.surface) }
             // Same surface drawn into in place: tell Core Animation to re-read it.
-            for screenLayer in [frameLayers.screenLayer] + (bendLayers?.screenLayers ?? []) {
+            var screenLayers = [frameLayers.screenLayer] + (bendLayers?.screenLayers ?? []) + (modelLayers.map { [$0.screenLayer] } ?? [])
+            // While the device opens, the cover's live picture is on the half turning away.
+            if openingPreview != nil, let modelLayers { screenLayers.append(modelLayers.outgoingLayer) }
+            for screenLayer in screenLayers {
                 if screenLayer.responds(to: Self.contentsChangedSelector) {
                     screenLayer.perform(Self.contentsChangedSelector)
                 } else {
@@ -230,9 +336,14 @@ final class MirrorNSView: NSView {
             }
         } else {
             let contents = displayableSurface(for: frame.surface)
-            frameLayers.screenLayer.contents = contents
-            bendLayers?.setScreenContents(contents)
             currentSurface = frame.surface
+            if openingPreview != nil {
+                // The screen drawn is the inner one, still dark; this is the cover's picture.
+                openingPreview?.coverContents = contents
+                modelLayers?.outgoingPicture = contents
+            } else {
+                setScreenContents(contents)
+            }
         }
         CATransaction.commit()
         if pointerTool?.redrawsWithEachFrame == true { drawPointerTool() }
@@ -260,11 +371,87 @@ final class MirrorNSView: NSView {
         return copy.surface
     }
 
+    /// Puts the display's picture on every drawing of the screen.
+    private func setScreenContents(_ contents: Any?) {
+        frameLayers.screenLayer.contents = contents
+        bendLayers?.setScreenContents(contents)
+        modelLayers?.screenLayer.contents = contents
+    }
+
     // MARK: Layout
 
     /// The screen size the device is drawn at: the display's, or the placeholder's.
     private var displaySize: CGSize? {
-        display?.info.pointSize ?? configuration.placeholderDisplaySize
+        openingPreview?.screenSize ?? display?.info.pointSize ?? configuration.placeholderDisplaySize
+    }
+
+    /// The orientation the device is drawn in: the session's, except while a foldable opens.
+    private var drawnOrientation: DeviceOrientation {
+        if let openingPreview { return openingPreview.orientation }
+        if let held = orientationAfterOpening, held.whileReported == configuration.orientation { return held.drawn }
+        return configuration.orientation
+    }
+
+    // MARK: Opening a foldable
+
+    /// How long the preview waits for the inner display once the fold is reported done.
+    static let openingPreviewPatience: Duration = .seconds(3)
+    /// How long the cover gives way to the opening device.
+    static let openingPreviewFade: CFTimeInterval = 0.1
+
+    private func updateOpeningPreview(old: Configuration) {
+        let new = configuration
+        // The angles at which the session changes screens (see `DevicePosture.showsInnerDisplay`).
+        let opens = DevicePosture.showsInnerDisplay(hingeAngle: new.hingeAngle ?? 0, showingInner: openingPreview != nil)
+        if openingPreview != nil {
+            if !opens || new.device != old.device {
+                endOpeningPreview()
+            } else if old.isFolding, !new.isFolding {
+                // The fold is done as far as the device says; its inner display should follow.
+                let generation = openingPreviewGeneration
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: Self.openingPreviewPatience)
+                    guard let self, self.openingPreviewGeneration == generation else { return }
+                    self.endOpeningPreview()
+                }
+            }
+            return
+        }
+        guard new.isFolding, opens, let device = new.device, let cover = display?.info.pointSize,
+              DeviceShapeCatalog.family(for: device, screenSize: cover) == .foldableCover
+        else { return }
+        openingPreviewGeneration += 1
+        openingPreview = OpeningPreview(
+            screenSize: DeviceShapeCatalog.innerDisplaySize(forCover: cover),
+            orientation: new.orientation.turned(by: .landscapeRight),
+            coverContents: frameLayers.screenLayer.contents
+        )
+        modelLayers?.outgoingPicture = openingPreview?.coverContents
+        releaseHeldInput()
+        setScreenContents(nil)
+        openingPreviewChanged()
+    }
+
+    /// Goes back to the cover display's drawing: the device did not open.
+    private func endOpeningPreview() {
+        guard let preview = openingPreview else { return }
+        openingPreview = nil
+        openingPreviewGeneration += 1
+        modelLayers?.outgoingPicture = nil
+        setScreenContents(preview.coverContents)
+        openingPreviewChanged()
+    }
+
+    private func openingPreviewChanged() {
+        shape = nil
+        lastFoldingAt = .now
+        let transition = Self.displayChangeTransition()
+        transition.duration = Self.openingPreviewFade
+        frameLayers.container.add(transition, forKey: "displayChange")
+        frameLayers.container.removeAnimation(forKey: "rotation")
+        // The device is drawn at the same scale open or closed (see `fitCanvas`), so the window
+        // stays as it is.
+        needsLayout = true
     }
 
     private func currentShape(for size: CGSize) -> DeviceShape {
@@ -280,32 +467,48 @@ final class MirrorNSView: NSView {
     override func layout() {
         super.layout()
         guard let size = displaySize else {
+            stopZoomAnimation()
             geometry = nil
             frameLayers.container.isHidden = true
+            modelLayers?.layer.isHidden = true
             return
         }
         let shape = currentShape(for: size)
         // Only an open foldable bends; with the frame off its bare screen bends too.
         let bendsAtHinge = baseFamily == .foldableInner
-        let geometry = MirrorGeometry(
+        let viewport = fitViewport
+        let fitScale = MirrorGeometry.fitScale(uprightCanvas: windowCanvas(displaySize: size, shape: shape), in: viewport.size)
+        let targetScale: CGFloat = switch configuration.isCompact ? .fit : configuration.zoom {
+        case .fit: fitScale
+        case .scale(let scale): scale
+        }
+        let drawing = animatedZoom(to: targetScale)
+        var geometry = MirrorGeometry(
             displaySize: size,
             shape: shape,
-            orientation: configuration.orientation,
+            orientation: drawnOrientation,
             bounds: bounds,
-            zoom: configuration.zoom,
-            hingeAngle: bendsAtHinge ? configuration.hingeAngle : nil
+            zoom: .scale(drawing.scale),
+            hingeAngle: bendsAtHinge ? configuration.hingeAngle : nil,
+            pan: drawing.pan,
+            viewport: viewport
         )
+        pan = geometry.pan
         let previous = self.geometry
+        let drawsModel = layoutModel(geometry, animated: previous != nil && window != nil)
+        geometry.projection = drawsModel ? modelLayers?.projection : nil
         self.geometry = geometry
+        if previous?.canPan != geometry.canPan { refreshCanvasCursor() }
         scroll.area = geometry.uprightDisplaySize
         pinch.area = geometry.uprightDisplaySize
-        frameLayers.container.isHidden = geometry.isEmpty
+        // The 2D drawing stays until the model's first frame is on screen.
+        frameLayers.container.isHidden = geometry.isEmpty || (drawsModel && geometry.projection != nil)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         frameLayers.layout(geometry)
         frameLayers.container.position = CGPoint(x: geometry.canvasRect.midX, y: geometry.canvasRect.midY)
-        let target = CGFloat(configuration.orientation.quarterTurnsToUpright) * .pi / 2
+        let target = CGFloat(drawnOrientation.quarterTurnsToUpright) * .pi / 2
         // Turn the short way round: from 270° to 0° is a quarter turn, not three.
         var delta = (target - angle).truncatingRemainder(dividingBy: 2 * .pi)
         if delta > .pi { delta -= 2 * .pi }
@@ -313,7 +516,13 @@ final class MirrorNSView: NSView {
         let from = angle
         angle += delta
         frameLayers.container.transform = CATransform3DMakeRotation(angle, 0, 0, 1)
-        if delta != 0, previous != nil, window != nil {
+        // A foldable's screens differ by a quarter turn; changing screens is not the device turning.
+        // The new orientation can arrive before or after the new display, and just after the fold
+        // is reported done.
+        let now = ContinuousClock.now
+        if configuration.isFolding { lastFoldingAt = now }
+        let changedScreens = isChangingScreens(at: now)
+        if delta != 0, previous != nil, window != nil, !changedScreens {
             let animation = CABasicAnimation(keyPath: "transform.rotation.z")
             animation.fromValue = from
             animation.toValue = angle
@@ -325,7 +534,7 @@ final class MirrorNSView: NSView {
         layoutDots()
         designOverlay.layout(geometry)
         if !geometry.isEmpty { PointerScript.startIfRequested(in: self) }
-        if delta != 0, previous != nil, window != nil {
+        if delta != 0, previous != nil, window != nil, !changedScreens {
             // The overlay is drawn upright, not turned with the device: it fades in once the
             // device has turned.
             designOverlay.fadeInAfterTurn()
@@ -333,49 +542,127 @@ final class MirrorNSView: NSView {
         drawPointerTool()
         CATransaction.commit()
 
-        if previous?.scale != geometry.scale { onScaleChange?(geometry.scale) }
+        if reportedScale != fitScale {
+            reportedScale = fitScale
+            onScaleChange?(fitScale)
+        }
+        // Use the selected scale so the hint doesn't flicker during an interrupted animation.
+        let zoomBeyondFit = display != nil && fitScale > 0 && targetScale > fitScale
+        if reportedZoomBeyondFit != zoomBeyondFit {
+            reportedZoomBeyondFit = zoomBeyondFit
+            onZoomBeyondFitChange?(zoomBeyondFit)
+        }
         if configuration.sizesWindowToDevice, !hasSizedWindow, window != nil, !geometry.isEmpty {
             hasSizedWindow = true
-            sizeWindowToDevice(size: size, shape: shape)
+            sizeWindowToDevice()
+        }
+    }
+
+    /// Whether a foldable is changing screens, or has just: its screens differ by a quarter turn,
+    /// and the new orientation can arrive before or after the new display, and just after the
+    /// fold is reported done.
+    private func isChangingScreens(at now: ContinuousClock.Instant) -> Bool {
+        displayChangedAt.map { now - $0 < .milliseconds(600) } ?? false
+            || lastFoldingAt.map { now - $0 < .seconds(1) } ?? false
+    }
+
+    /// For a closed foldable, its open self, upright as it would be drawn: the device is drawn,
+    /// and its window sized, at one scale open or closed, as in Device Hub, where the closed
+    /// device is smaller in the same window. Nil for everything else.
+    private func fitCanvas(forDisplaySize size: CGSize) -> CGSize? {
+        guard baseFamily == .foldableCover else { return nil }
+        let inner = DeviceShapeCatalog.innerDisplaySize(forCover: size)
+        let shape = DeviceShape.make(.foldableInner, screenSize: inner)
+        return MirrorGeometry.uprightCanvasSize(displaySize: inner, shape: configuration.showsFrame ? shape : shape.withoutFrame,
+                                                orientation: drawnOrientation.turned(by: .landscapeRight))
+    }
+
+    /// The upright drawing the window is sized around, in device points.
+    private func windowCanvas(displaySize size: CGSize, shape: DeviceShape) -> CGSize {
+        fitCanvas(forDisplaySize: size) ?? MirrorGeometry.uprightCanvasSize(displaySize: size, shape: shape, orientation: drawnOrientation)
+    }
+
+    // MARK: Canvas zoom
+
+    /// The device fits between the bars, while an enlarged drawing can run underneath them.
+    private var fitViewport: CGRect {
+        guard configuration.bottomFitInset > 0 else { return bounds }
+        let topInset = window.map { max(0, convert($0.contentLayoutRect, from: nil).minY - bounds.minY) } ?? 0
+        return CGRect(x: bounds.minX, y: bounds.minY + topInset, width: bounds.width,
+                      height: max(0, bounds.height - topInset - configuration.bottomFitInset))
+    }
+
+    private var fitViewportSize: CGSize { fitViewport.size }
+
+    private func startZoomAnimation() {
+        stopZoomAnimation()
+        guard let geometry, !geometry.isEmpty, window?.isVisible == true,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        zoomAnimation = (geometry.scale, geometry.pan, CACurrentMediaTime())
+        let link = displayLink(target: ZoomClock(self), selector: #selector(ZoomClock.step))
+        link.add(to: .main, forMode: .common)
+        zoomLink = link
+    }
+
+    private func animatedZoom(to target: CGFloat) -> (scale: CGFloat, pan: CGPoint) {
+        let fits = configuration.isCompact || configuration.zoom == .fit
+        if let animation = zoomAnimation {
+            let remaining = 1 - (CACurrentMediaTime() - animation.start) / 0.55
+            if remaining > 0 {
+                let weight = remaining * remaining * remaining
+                let offset = fits ? CGPoint(x: animation.pan.x * weight, y: animation.pan.y * weight) : pan
+                return (target + (animation.scale - target) * weight, offset)
+            }
+            stopZoomAnimation()
+        }
+        return (target, fits ? .zero : pan)
+    }
+
+    private func stopZoomAnimation() {
+        zoomLink?.invalidate()
+        zoomLink = nil
+        zoomAnimation = nil
+    }
+
+    @MainActor
+    private final class ZoomClock: NSObject {
+        weak var view: MirrorNSView?
+
+        init(_ view: MirrorNSView) { self.view = view }
+
+        @objc func step(_ link: CADisplayLink) {
+            if let view { view.needsLayout = true } else { link.invalidate() }
         }
     }
 
     // MARK: Window size
-
-    private func scheduleWindowResize(scale: CGFloat) {
-        // After SwiftUI finishes the update that asked for it.
-        DispatchQueue.main.async { [weak self] in
-            self?.resizeWindow(scale: scale)
-        }
-    }
 
     /// Grows or shrinks the window so the device fits it at `scale`.
     private func resizeWindow(scale: CGFloat) {
         guard let window, let size = displaySize, let shape, !window.styleMask.contains(.fullScreen),
               let visible = (window.screen ?? NSScreen.main)?.visibleFrame
         else { return }
-        let needed = MirrorGeometry.viewSize(displaySize: size, shape: shape, orientation: configuration.orientation, scale: scale)
-        let frame = WindowSizing.frame(window: window.frame, currentMirrorSize: bounds.size, neededMirrorSize: needed, visible: visible)
+        let needed = MirrorGeometry.viewSize(uprightCanvas: windowCanvas(displaySize: size, shape: shape), scale: scale)
+        let frame = WindowSizing.frame(window: window.frame, currentMirrorSize: fitViewportSize, neededMirrorSize: needed, visible: visible)
         if frame != window.frame { window.setFrame(frame, display: true, animate: false) }
     }
 
-    private func sizeWindowToDevice(size: CGSize, shape: DeviceShape) {
+    private func sizeWindowToDevice() {
         // SwiftUI gives a new window its default size after the first layout pass; measure
         // the window's chrome and resize once that has settled.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, let window = self.window, !self.bounds.isEmpty,
-                  let visible = (window.screen ?? NSScreen.main)?.visibleFrame
+            guard let self, let window = self.window, !self.bounds.isEmpty, !window.inLiveResize,
+                  !window.styleMask.contains(.fullScreen),
+                  let size = self.displaySize, let shape = self.shape,
+                  let visible = (window.screen ?? NSScreen.main)?.visibleFrame,
+                  self.claimInitialDeviceSizing?() == true
             else { return }
-            let upright = MirrorGeometry.uprightCanvasSize(displaySize: size, shape: shape, orientation: self.configuration.orientation)
-            let chrome = CGSize(width: window.frame.width - self.bounds.width, height: window.frame.height - self.bounds.height)
+            let upright = self.windowCanvas(displaySize: size, shape: shape)
+            let canvas = self.fitViewportSize
+            let chrome = CGSize(width: window.frame.width - canvas.width, height: window.frame.height - canvas.height)
             let scale = WindowSizing.initialScale(uprightCanvas: upright, visible: visible.size, chrome: chrome)
             self.resizeWindow(scale: scale)
         }
-    }
-
-    override func viewDidEndLiveResize() {
-        super.viewDidEndLiveResize()
-        if window?.inLiveResize == false { onResizedByHand?() }
     }
 
     // MARK: Appearance
@@ -390,18 +677,20 @@ final class MirrorNSView: NSView {
     private func updateColors() {
         frameLayers.setAppearance(dark: isDark)
         bendLayers?.setAppearance(dark: isDark)
+        modelLayers?.setAppearance(isDark ? .dark : .light)
     }
 
     private func setPressed(_ control: FrameControl?) {
         frameLayers.setPressed(control)
         bendLayers?.setPressed(control)
+        modelLayers?.setPressed(control)
     }
 
     // MARK: Bending at the hinge
 
-    /// Where an open foldable that has just unfolded from its cover display starts bending, so
-    /// the cover is replaced by the opening device rather than by a flat one.
-    static let unfoldStartAngle: Double = 90
+    /// Where an open foldable that has just unfolded from its cover display starts bending: from
+    /// closed, so the cover is replaced by the device opening rather than by a flat one.
+    static let unfoldStartAngle: Double = 0
 
     /// Shows the device bent at its hinge when `geometry` has a bend, flat otherwise, easing
     /// between the two. The flat drawing is the only one in play for every other device.
@@ -476,6 +765,87 @@ final class MirrorNSView: NSView {
         return rig
     }
 
+    // MARK: Xcode's model of the foldable
+
+    /// Draws a foldable with Xcode's model when it is shown with its frame and the model can be
+    /// drawn, easing between poses as Device Hub does; says whether it does. Everything else, and
+    /// a foldable whose model is missing or not understood, keeps the 2D drawing.
+    private func layoutModel(_ geometry: MirrorGeometry, animated: Bool) -> Bool {
+        let display: FoldableDisplay? =
+            switch baseFamily {
+            case .foldableInner: .inner
+            case .foldableCover: .cover
+            default: nil
+            }
+        guard let display, configuration.showsFrame, MeshTransform.isAvailable else {
+            dropModelLayers()
+            return false
+        }
+        guard !geometry.isEmpty, let layers = modelLayers ?? makeModelLayers() else {
+            modelLayers?.layer.isHidden = true
+            return false
+        }
+        let screen = geometry.screenViewRect
+        let layout = FoldableModelLayers.Layout(
+            display: display,
+            quarterTurns: drawnOrientation.quarterTurnsToUpright,
+            displaySize: geometry.displaySize,
+            screenInCanvas: geometry.screenInCanvas,
+            canvasSize: geometry.canvasSize,
+            scale: geometry.scale,
+            screenCenter: CGPoint(x: screen.midX, y: screen.midY),
+            viewSize: bounds.size,
+            pixelsPerPoint: window?.backingScaleFactor ?? 2,
+            buttons: geometry.buttonPlaces
+        )
+        // The cover display is shown with the device closed, whatever the hinge reports.
+        layers.update(layout, hingeAngle: display == .inner ? configuration.hingeAngle : nil, animated: animated)
+        layers.layer.isHidden = false
+        return true
+    }
+
+    private func makeModelLayers() -> FoldableModelLayers? {
+        guard let model = foldableModelSource() else { return nil }
+        do {
+            let layers = try FoldableModelLayers(model: model, view: stepsModelByHand ? nil : self)
+            layers.setAppearance(isDark ? .dark : .light)
+            layers.outgoingPicture = openingPreview?.coverContents
+            layers.screenLayer.contents = frameLayers.screenLayer.contents
+            layers.onFrame = { [weak self] in self?.modelDidDraw() }
+            layer?.insertSublayer(layers.layer, above: frameLayers.container)
+            modelLayers = layers
+            // The touch indicators are remade with one on the model too.
+            for layer in dotLayers.values.flatMap({ $0 }) { layer.removeFromSuperlayer() }
+            dotLayers.removeAll()
+            return layers
+        } catch {
+            FoldableModelStore.shared.giveUp(because: String(describing: error))
+            return nil
+        }
+    }
+
+    private func dropModelLayers() {
+        guard let layers = modelLayers else { return }
+        layers.stop()
+        layers.layer.removeFromSuperlayer()
+        modelLayers = nil
+    }
+
+    /// A frame of the model is on screen: input maps through the pose it shows.
+    private func modelDidDraw() {
+        guard let modelLayers, geometry != nil, !modelLayers.layer.isHidden else { return }
+        geometry?.projection = modelLayers.projection
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        frameLayers.container.isHidden = true
+        layoutDots()
+        CATransaction.commit()
+    }
+
+    @objc private func foldableModelDidLoad() {
+        needsLayout = true
+    }
+
     // MARK: Touch indicators
 
     private func setFinger(_ finger: Int, _ phase: TouchPhase, at point: CGPoint) {
@@ -508,6 +878,11 @@ final class MirrorNSView: NSView {
                 layer.cornerRadius = diameter / 2
                 layer.position = CGPoint(x: point.x * scale, y: point.y * scale)
             }
+        }
+        // On the model, the dots sit where the posed screen shows each finger's point.
+        if let modelLayers, let geometry {
+            let points = visible.keys.sorted().compactMap { visible[$0] }.map { geometry.viewPoint(forDisplayPoint: $0) }
+            modelLayers.showDots(points, diameter: diameter) { [unowned self] host in self.makeDot(in: host) }
         }
     }
 
@@ -555,8 +930,14 @@ final class MirrorNSView: NSView {
     // MARK: Mouse
 
     override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
         endOtherGestures()
+        let location = location(of: event)
+        if canPan, event.modifierFlags.contains([.option, .command]) {
+            pointer = .pan(lastLocation: location)
+            updateCanvasCursor(event.modifierFlags)
+            return
+        }
+        window?.makeFirstResponder(self)
         if let tool = pointerTool {
             if let pointer = canvasPointer(for: event), let canvas = toolContext() {
                 tool.pointerDown(pointer, canvas: canvas)
@@ -564,8 +945,8 @@ final class MirrorNSView: NSView {
             }
             return
         }
-        guard let geometry else { return }
-        let location = location(of: event)
+        // While a foldable opens, the screen drawn is not the one that takes touches yet.
+        guard let geometry, openingPreview == nil else { return }
         if let control = geometry.control(at: location) {
             pointer = .control(control, since: .now)
             setPressed(control)
@@ -576,6 +957,12 @@ final class MirrorNSView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if case .pan(let lastLocation) = pointer {
+            let location = location(of: event)
+            moveCanvas(by: CGVector(dx: location.x - lastLocation.x, dy: location.y - lastLocation.y))
+            pointer = .pan(lastLocation: location)
+            return
+        }
         if let tool = pointerTool {
             if let pointer = canvasPointer(for: event), let canvas = toolContext() {
                 tool.pointerDragged(pointer, canvas: canvas)
@@ -593,12 +980,17 @@ final class MirrorNSView: NSView {
         case .control(let control, _):
             // Like a button: dragging off it lets go, dragging back presses it again.
             setPressed(geometry.control(at: location) == control ? control : nil)
-        case .none, .longPress:
+        case .none, .longPress, .pan:
             break
         }
     }
 
     override func mouseUp(with event: NSEvent) {
+        if case .pan = pointer {
+            pointer = .none
+            refreshCanvasCursor()
+            return
+        }
         if let tool = pointerTool {
             if let pointer = canvasPointer(for: event), let canvas = toolContext() {
                 tool.pointerUp(pointer, canvas: canvas)
@@ -616,7 +1008,7 @@ final class MirrorNSView: NSView {
             if let geometry, geometry.control(at: location) == control {
                 onControl?(geometry.shape.click(on: control, heldFor: .now - since))
             }
-        case .none, .longPress:
+        case .none, .longPress, .pan:
             break
         }
         pointer = .none
@@ -634,7 +1026,7 @@ final class MirrorNSView: NSView {
             }
             return
         }
-        guard let point = geometry?.displayPoint(for: location(of: event)) else { return }
+        guard openingPreview == nil, let point = geometry?.displayPoint(for: location(of: event)) else { return }
         pointer = .longPress(since: .now)
         sendTouch(.began, at: point)
     }
@@ -678,19 +1070,53 @@ final class MirrorNSView: NSView {
         convert(event.locationInWindow, from: nil)
     }
 
+    private var canPan: Bool {
+        !configuration.isCompact && configuration.zoom != .fit && display != nil && geometry?.canPan == true
+    }
+
+    private func moveCanvas(by delta: CGVector) {
+        guard canPan, let geometry else { return }
+        pan = geometry.clampedPan(CGPoint(x: pan.x + delta.dx / geometry.scale, y: pan.y + delta.dy / geometry.scale))
+        needsLayout = true
+    }
+
+    private func updateCanvasCursor(_ modifiers: NSEvent.ModifierFlags) {
+        guard window?.isKeyWindow == true else { return }
+        if case .pan = pointer {
+            NSCursor.closedHand.set()
+        } else if canPan, modifiers.contains([.option, .command]) {
+            NSCursor.openHand.set()
+        } else {
+            (pointerTool?.cursor ?? .arrow).set()
+        }
+    }
+
+    private func refreshCanvasCursor(_ modifiers: NSEvent.ModifierFlags = NSEvent.modifierFlags) {
+        guard let window, window.isKeyWindow, let content = window.contentView else { return }
+        let location = window.mouseLocationOutsideOfEventStream
+        let hit = content.hitTest(content.superview?.convert(location, from: nil) ?? location)
+        if hit === self { updateCanvasCursor(modifiers) }
+    }
+
+    private func removeModifierMonitor() {
+        if let modifierMonitor { NSEvent.removeMonitor(modifierMonitor) }
+        modifierMonitor = nil
+    }
+
     // MARK: Design tools
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let trackingArea { removeTrackingArea(trackingArea) }
         // Moves over the mirror drive the rulers' pointer marks and a tool's hover.
-        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
         trackingArea = area
     }
 
     override func mouseMoved(with event: NSEvent) {
+        updateCanvasCursor(event.modifierFlags)
         updateRulerPointer(for: event)
         let help = pointerTool == nil ? geometry?.control(at: location(of: event)).flatMap { controlHelp?($0) } : nil
         if toolTip != help { toolTip = help }
@@ -707,14 +1133,16 @@ final class MirrorNSView: NSView {
         drawPointerTool()
     }
 
-    override func resetCursorRects() {
-        if let tool = pointerTool { addCursorRect(bounds, cursor: tool.cursor) }
+    override func cursorUpdate(with event: NSEvent) {
+        updateCanvasCursor(event.modifierFlags)
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         designOverlay.setBackingScale(window?.backingScaleFactor ?? 2)
         drawPointerTool()
+        // The model is rendered at the screen's pixel density.
+        needsLayout = true
     }
 
     private func updateRulerPointer(for event: NSEvent) {
@@ -798,8 +1226,8 @@ final class MirrorNSView: NSView {
 
     /// Two-finger scrolling and the scroll wheel drag the content with one finger.
     override func scrollWheel(with event: NSEvent) {
-        guard pointerTool == nil, let geometry, !geometry.isEmpty, pinch.isActive == false, case .none = pointer,
-              longPressRelease == nil
+        guard pointerTool == nil, openingPreview == nil, let geometry, !geometry.isEmpty, pinch.isActive == false,
+              case .none = pointer, longPressRelease == nil
         else { return }
         let location = location(of: event)
         let phase = GesturePhase(event.phase)
@@ -848,7 +1276,9 @@ final class MirrorNSView: NSView {
     // MARK: Pinch and rotate
 
     override func magnify(with event: NSEvent) {
-        guard pointerTool == nil, configuration.canMultiTouch, let geometry, !geometry.isEmpty, case .none = pointer else { return }
+        guard pointerTool == nil, openingPreview == nil, configuration.canMultiTouch, let geometry, !geometry.isEmpty,
+              case .none = pointer
+        else { return }
         if !pinch.isActive {
             guard geometry.displayPoint(for: location(of: event)) != nil else { return }
             finishScroll()
@@ -858,7 +1288,9 @@ final class MirrorNSView: NSView {
     }
 
     override func rotate(with event: NSEvent) {
-        guard pointerTool == nil, configuration.canMultiTouch, let geometry, !geometry.isEmpty, case .none = pointer else { return }
+        guard pointerTool == nil, openingPreview == nil, configuration.canMultiTouch, let geometry, !geometry.isEmpty,
+              case .none = pointer
+        else { return }
         if !pinch.isActive {
             guard geometry.displayPoint(for: location(of: event)) != nil else { return }
             finishScroll()
@@ -967,6 +1399,8 @@ final class MirrorNSView: NSView {
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
+        stopZoomAnimation()
+        removeModifierMonitor()
         if newWindow == nil { releaseHeldInput() }
         super.viewWillMove(toWindow: newWindow)
     }
@@ -975,7 +1409,13 @@ final class MirrorNSView: NSView {
         super.viewDidMoveToWindow()
         // SwiftUI can lay the view out before it is in a window; a device window sizes itself
         // to the device on the first layout that has one.
-        if window != nil { needsLayout = true }
+        guard window != nil else { return }
+        needsLayout = true
+        // Modifier presses can reach another responder while the cursor is over the mirror.
+        modifierMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            self?.refreshCanvasCursor(event.modifierFlags)
+            return event
+        }
     }
 
     /// Lifts anything still pressed so the device is not left with a stuck key or finger.
@@ -992,10 +1432,11 @@ final class MirrorNSView: NSView {
             sendTouch(.cancelled, at: lastTouchPoint)
         case .control:
             setPressed(nil)
-        case .none:
+        case .none, .pan:
             break
         }
         pointer = .none
+        refreshCanvasCursor()
         finishScroll()
         sendUpright(pinch.finish())
     }

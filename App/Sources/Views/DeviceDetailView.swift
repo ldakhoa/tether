@@ -127,7 +127,6 @@ struct DeviceWindowView: View {
         .navigationTitle(device?.name ?? "Device")
         .navigationSubtitle(model.titleSubtitle(of: device))
         .frame(minWidth: WindowLayout.minimumCanvasWidth, maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
         .toolbar {
             CanvasToolbar(window: window, device: device, offersCompactWindow: false)
         }

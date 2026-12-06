@@ -68,11 +68,99 @@ struct MirrorGeometryTests {
         #expect(abs(next.x - origin.x - zoom) < 0.0001)
     }
 
-    @Test func fixedZoomThatDoesNotFitShrinksToFit() {
-        let bounds = CGRect(x: 0, y: 0, width: 400, height: 400)
-        let fit = MirrorGeometry(displaySize: Self.phone, shape: Self.island, bounds: bounds)
-        let big = MirrorGeometry(displaySize: Self.phone, shape: Self.island, bounds: bounds, zoom: .scale(3))
-        #expect(big.scale == fit.scale)
+    @Test func fixedZoomCanExtendBeyondTheViewportAndPanToTheEdges() {
+        let bounds = CGRect(x: 20, y: 30, width: 320, height: 600)
+        let big = MirrorGeometry(displaySize: Self.phone, shape: Self.frameless, bounds: bounds, zoom: .scale(2))
+        #expect(big.scale == 2)
+        #expect(big.canvasRect.midX == bounds.midX && big.canvasRect.midY == bounds.midY)
+        #expect(big.canPan)
+
+        let panned = MirrorGeometry(
+            displaySize: Self.phone, shape: Self.frameless, bounds: bounds, zoom: .scale(2),
+            pan: CGPoint(x: 1000, y: -1000)
+        )
+        // Panned all the way, the edge stops at the margin the fitted device has.
+        #expect(panned.canvasRect.minX == bounds.minX + MirrorGeometry.viewMargin)
+        #expect(panned.canvasRect.maxY == bounds.maxY - MirrorGeometry.viewMargin)
+        let devicePoint = CGPoint(x: 17, y: 850)
+        let viewPoint = panned.viewPoint(forDisplayPoint: devicePoint)
+        #expect(bounds.contains(viewPoint))
+        #expect(close(panned.displayPoint(for: viewPoint), devicePoint))
+
+        let fit = MirrorGeometry(displaySize: Self.phone, shape: Self.frameless, bounds: bounds, pan: panned.pan)
+        #expect(!fit.canPan)
+        #expect(fit.pan == .zero)
+        #expect(fit.canvasRect.midX == bounds.midX && fit.canvasRect.midY == bounds.midY)
+    }
+
+    @Test func panningOnlyMovesTheAxisThatOverflows() {
+        let geometry = MirrorGeometry(
+            displaySize: Self.phone, shape: Self.frameless, orientation: .landscapeRight,
+            bounds: CGRect(x: 0, y: 0, width: 600, height: 600), zoom: .scale(1), pan: CGPoint(x: 50, y: 100)
+        )
+        #expect(geometry.pan == CGPoint(x: 50, y: 0))
+        #expect(geometry.canvasRect.midX == 350)
+        #expect(geometry.canvasRect.midY == 300)
+    }
+
+    @Test func resizingReclampsPanWithoutChangingFixedScale() {
+        let panned = MirrorGeometry(
+            displaySize: Self.phone, shape: Self.frameless,
+            bounds: CGRect(x: 0, y: 0, width: 400, height: 600),
+            zoom: .scale(1.25), pan: CGPoint(x: 60, y: -190)
+        )
+        let resized = MirrorGeometry(
+            displaySize: Self.phone, shape: Self.frameless,
+            bounds: CGRect(x: 0, y: 0, width: 600, height: 900),
+            zoom: .scale(panned.scale), pan: panned.pan
+        )
+        #expect(resized.scale == panned.scale)
+        #expect(close(resized.pan, CGPoint(x: 0, y: -86.6)))
+        #expect(resized.canvasRect.midX == resized.bounds.midX)
+        #expect(abs(resized.canvasRect.maxY - (resized.bounds.maxY - MirrorGeometry.viewMargin)) < 0.01)
+    }
+
+    @Test func theDeviceFitsAndPansBetweenTheBars() {
+        // A window's canvas: the toolbar covers the top 52 points and the action bar the bottom 72.
+        let bounds = CGRect(x: 0, y: 0, width: 500, height: 900)
+        let viewport = CGRect(x: 0, y: 52, width: 500, height: 776)
+        let fit = MirrorGeometry(displaySize: Self.phone, shape: Self.frameless, bounds: bounds, viewport: viewport)
+        #expect(abs(fit.scale - (776 - 24) / 874) < 0.0001)
+        #expect(abs(fit.canvasRect.midY - viewport.midY) < 0.01)
+        #expect(!fit.canPan)
+
+        // Enlarged, the device runs under both bars, and panned all the way its bottom edge comes
+        // out from under the action bar.
+        let zoomed = MirrorGeometry(displaySize: Self.phone, shape: Self.frameless, bounds: bounds,
+                                    zoom: .scale(fit.scale * 1.25), viewport: viewport)
+        #expect(zoomed.canPan)
+        #expect(zoomed.canvasRect.minY < viewport.minY && zoomed.canvasRect.maxY > viewport.maxY)
+        let panned = MirrorGeometry(displaySize: Self.phone, shape: Self.frameless, bounds: bounds,
+                                    zoom: .scale(zoomed.scale), pan: CGPoint(x: 0, y: -1000), viewport: viewport)
+        #expect(abs(panned.canvasRect.maxY - (viewport.maxY - MirrorGeometry.viewMargin)) < 0.01)
+        let bottom = CGPoint(x: Self.phone.width / 2, y: Self.phone.height - 1)
+        #expect(viewport.contains(panned.viewPoint(forDisplayPoint: bottom)))
+    }
+
+    @Test func panningTranslatesBothHalvesOfAZoomedFoldable() throws {
+        let display = CGSize(width: 669, height: 951)
+        let shape = DeviceShape.make(.foldableInner, screenSize: display)
+        let bounds = CGRect(x: 0, y: 0, width: 650, height: 600)
+        let offset = CGPoint(x: 55, y: -45)
+        let centered = MirrorGeometry(displaySize: display, shape: shape, orientation: .landscapeRight,
+                                      bounds: bounds, zoom: .scale(1.25), hingeAngle: 125)
+        let panned = MirrorGeometry(displaySize: display, shape: shape, orientation: .landscapeRight,
+                                    bounds: bounds, zoom: .scale(1.25), hingeAngle: 125, pan: offset)
+        _ = try #require(panned.bend)
+        #expect(panned.pan == offset)
+
+        for point in [CGPoint(x: 320, y: 300), CGPoint(x: 340, y: 630)] {
+            let before = centered.viewPoint(forDisplayPoint: point)
+            let after = CGPoint(x: before.x + offset.x * panned.scale, y: before.y + offset.y * panned.scale)
+            #expect(bounds.contains(after))
+            #expect(close(panned.viewPoint(forDisplayPoint: point), after))
+            #expect(close(panned.displayPoint(for: after), point))
+        }
     }
 
     @Test(arguments: DeviceOrientation.allCases, [Self.island, Self.frameless])

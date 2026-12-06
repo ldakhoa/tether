@@ -15,15 +15,21 @@ import QuartzCore
 struct HingeBend: Equatable, Sendable {
     /// An open device lies flat.
     static let flatAngle: CGFloat = 180
-    /// Closer than this the halves would turn nearly edge-on and the drawing would collapse to a
-    /// line; smaller angles are drawn at this one.
-    static let minimumAngle: CGFloat = 20
+    /// How far each half is drawn turned when the device is closed, in degrees. Device Hub does
+    /// not draw the true angle, which would show a closed device edge-on as a line: its halves
+    /// turn this far at most, in proportion to the hinge, so the device stays wide enough to read.
+    static let closedHalfTurn: CGFloat = 45
     /// The eye's distance from the device, in canvas heights (the canvas's extent across the
-    /// hinge). Measured from Device Hub's drawing: half open, the outer edges look about 6%
-    /// taller than the hinge; at a right angle about 12%.
+    /// hinge). Measured from Device Hub's drawing: closed, the outer edges look about 9%
+    /// taller than the hinge; half open about 3%.
     static let eyeDistance: CGFloat = 3.5
+    /// The hinge angle below which the lower half (the left one, held upright) falls into shadow,
+    /// and the angle at which the shadow is at its darkest. Device Hub draws a half-open device
+    /// evenly lit and darkens that half quickly as it closes further.
+    static let shadowStartAngle: CGFloat = 130
+    static let shadowFullAngle: CGFloat = 70
 
-    /// The hinge angle drawn, in degrees: `minimumAngle` (nearly closed) to just under 180.
+    /// The hinge angle drawn, in degrees: 0 (closed) to just under 180.
     let angle: CGFloat
     let canvasSize: CGSize
     let hingeY: CGFloat
@@ -40,11 +46,11 @@ struct HingeBend: Equatable, Sendable {
         guard let hingeAngle, hingeAngle.isFinite, CGFloat(hingeAngle) < Self.flatAngle,
               canvasSize.width > 0, canvasSize.height > 0
         else { return nil }
-        let angle = max(Self.minimumAngle, CGFloat(hingeAngle))
+        let angle = max(0, CGFloat(hingeAngle))
         self.angle = angle
         self.canvasSize = canvasSize
         self.hingeY = hingeY
-        halfTurn = (Self.flatAngle - angle) / 2 * .pi / 180
+        halfTurn = (1 - angle / Self.flatAngle) * Self.closedHalfTurn * .pi / 180
         distance = Self.eyeDistance * canvasSize.height
         fitScale = 1
         // The canvas's corners stick out furthest; shrink until they are back inside.
@@ -58,6 +64,11 @@ struct HingeBend: Equatable, Sendable {
             if dy > 0 { fit = min(fit, center.y / dy) }
         }
         fitScale = fit
+    }
+
+    /// How dark the lower half's shadow is, 0 (none) to 1.
+    var shadowStrength: CGFloat {
+        min(1, max(0, (Self.shadowStartAngle - angle) / (Self.shadowStartAngle - Self.shadowFullAngle)))
     }
 
     private var center: CGPoint { CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2) }

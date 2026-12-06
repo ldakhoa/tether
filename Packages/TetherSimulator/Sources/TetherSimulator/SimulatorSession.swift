@@ -174,20 +174,31 @@ public final class SimulatorSession: DeviceSession {
     /// needs the simulator's newer input service.
     private var canSetHinge: Bool { hid?.supportsHinge == true }
 
-    /// The hinge angle Tether last set; nil until then (a simulator boots closed).
+    /// The hinge angle Tether last sent; nil until then (a simulator boots closed).
     private let hingeAngle = Mutex<Double?>(nil)
+    /// How fast the hinge was moving when the last angle was sent, in degrees a second: a fold
+    /// that takes over from one still easing carries on smoothly.
+    private let hingeVelocity = Mutex<Double>(0)
+    /// The screen the angle asked for shows ("primary" or "primary-1") while a fold is under way;
+    /// nil otherwise, when the session follows whichever screen the guest lights.
+    private let foldScreen = Mutex<String?>(nil)
 
     public func postureState() async throws -> PostureState {
         guard capabilities.contains(.foldable), let display = simulatorDisplay else { throw DeviceError.unsupported("folding") }
         return Self.postureState(screenName: display.screenName, hingeAngle: hingeAngle.withLock { $0 }, canSetHinge: canSetHinge)
     }
 
-    /// The posture from the lit screen and the angle Tether set. The host cannot read the hinge,
-    /// so the angle counts only while the lit screen agrees with it; the cover alone means 0°.
+    /// The posture from the screen shown and the angle Tether set. The host cannot read the
+    /// hinge, so the angle counts only while the screen agrees with it (the cover below
+    /// `DevicePosture.innerDisplayOpening`, the inner display above
+    /// `DevicePosture.coverDisplayClosing`); the cover alone means 0°.
     static func postureState(screenName: String?, hingeAngle: Double?, canSetHinge: Bool) -> PostureState {
         let lit = posture(screenName: screenName)
         var angle = hingeAngle
-        if let set = angle, lit != .unknown, (DevicePosture(hingeAngle: set) == .closed) != (lit == .closed) { angle = nil }
+        if let set = angle, lit != .unknown,
+           lit == .closed ? set >= DevicePosture.innerDisplayOpening : set <= DevicePosture.coverDisplayClosing {
+            angle = nil
+        }
         if angle == nil && lit == .closed { angle = 0 }
         return PostureState(
             posture: angle.map(DevicePosture.init(hingeAngle:)) ?? lit,
@@ -198,22 +209,96 @@ public final class SimulatorSession: DeviceSession {
         )
     }
 
-    /// Sets the hinge, then follows the screen the guest lights for the new angle.
+    /// Moves the hinge to the angle asked for, then waits for the guest to light the screen that
+    /// angle shows.
+    ///
+    /// The screen shown changes at once when the angle asked for crosses
+    /// `DevicePosture.innerDisplayOpening` or `coverDisplayClosing`, lit or not yet, as Xcode's
+    /// Device Hub turns the device then. The hinge itself eases there as Device Hub's hinge
+    /// control sends it (`hingeSmoothTime`), so the guest sees it move as a hand would move it:
+    /// it shades the halves as they fold and hands its picture from one screen to the other on
+    /// the way, where a jump makes it turn the screen it leaves off at once.
     public func fold(_ request: FoldRequest) async throws {
         guard capabilities.contains(.foldable) else { throw DeviceError.unsupported("folding") }
         guard let hid, canSetHinge else { throw DeviceError.unsupported("folding or unfolding: \(Self.postureUnsupportedReason)") }
         guard let angle = request.angle else { throw DeviceError.operationFailed("An unknown posture cannot be set.") }
         try checkOpen()
-        try await send("setting the hinge") { completion in
-            hid.sendHingeAngle(angle, completion: completion)
+        let showingInner = simulatorDisplay?.screenName == Self.innerScreenName
+        let screen = DevicePosture.showsInnerDisplay(hingeAngle: angle, showingInner: showingInner) ? Self.innerScreenName : Self.coverScreenName
+        foldScreen.withLock { $0 = screen }
+        defer {
+            // A fold cancelled for the next one leaves the screen to it.
+            if !Task.isCancelled { foldScreen.withLock { $0 = nil } }
         }
-        hingeAngle.withLock { $0 = angle }
-        try await waitForLitScreen(closed: DevicePosture(hingeAngle: angle) == .closed)
+        await showScreen(named: screen)
+        try await easeHinge(to: angle, with: hid)
+        try await waitForLitScreen(named: screen)
     }
 
-    /// Follows the screen the guest lights after a fold, for at most `timeout`.
-    private func waitForLitScreen(closed: Bool, timeout: Duration = .seconds(6)) async throws {
-        let wanted = closed ? Self.coverScreenName : Self.innerScreenName
+    /// How quickly the hinge sent follows the angle asked for: Device Hub's hinge control eases
+    /// what it sends to the simulator over the same time.
+    static let hingeSmoothTime = 0.2
+
+    /// Sends the hinge angle about every display frame, easing from the last angle sent to
+    /// `target`. Cancelled, it stops where it is and remembers how fast it was going.
+    private func easeHinge(to target: Double, with hid: TSBHIDClient) async throws {
+        let start = hingeAngle.withLock { $0 } ?? (simulatorDisplay?.screenName == Self.innerScreenName ? 180 : 0)
+        var ease = HingeEase(value: start, target: target, velocity: hingeVelocity.withLock { $0 })
+        let clock = ContinuousClock()
+        var last = clock.now
+        var step = 1.0 / 60
+        while true {
+            ease.step(step)
+            let value = ease.value
+            try await send("setting the hinge") { completion in
+                hid.sendHingeAngle(value, completion: completion)
+            }
+            hingeAngle.withLock { $0 = value }
+            hingeVelocity.withLock { $0 = ease.velocity }
+            if ease.isSettled { return }
+            try await Task.sleep(for: .milliseconds(16))
+            let now = clock.now
+            step = min(max((now - last) / .seconds(1), 0), 0.05)
+            last = now
+        }
+    }
+
+    /// Unity's SmoothDamp, as Device Hub eases its hinge: critically damped, never overshooting.
+    struct HingeEase: Equatable {
+        var value: Double
+        var target: Double
+        var velocity: Double
+
+        var isSettled: Bool { value == target && velocity == 0 }
+
+        mutating func step(_ dt: Double) {
+            let omega = 2 / hingeSmoothTime
+            let x = omega * dt
+            let e = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
+            let change = value - target
+            let temp = (velocity + omega * change) * dt
+            velocity = (velocity - omega * temp) * e
+            var next = target + (change + temp) * e
+            if (target > value) == (next > target) || (abs(next - target) < 0.05 && abs(velocity) < 0.5) {
+                next = target
+                velocity = 0
+            }
+            value = next
+        }
+    }
+
+    /// Every built-in screen and whether the guest shows something on it now, for diagnostics.
+    public func builtInScreens() async throws -> [(name: String, isLit: Bool)] {
+        let device = bridgeDevice
+        return try await runBlocking {
+            try TSBDisplay.integratedDisplays(of: device).map { display in
+                (Self.displayName(screenName: display.deviceName, screenID: display.screenID), display.isLit)
+            }
+        }
+    }
+
+    /// Waits for the guest to light `wanted`, for at most `timeout`.
+    private func waitForLitScreen(named wanted: String, timeout: Duration = .seconds(6)) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + timeout
         while clock.now < deadline {
@@ -278,18 +363,46 @@ public final class SimulatorSession: DeviceSession {
         Task { [weak self] in await self?.followLitScreen() }
     }
 
-    /// Switches `display` to the screen in use when that changed, then tells listeners.
+    /// Switches `display` to the screen in use when that changed, then tells listeners. While a
+    /// fold is under way, only to the screen its angle shows: that one stays even while dark.
     private func followLitScreen() async {
         guard let current = simulatorDisplay, !current.isLit else { return }
+        let wanted = foldScreen.withLock { $0 }
+        if let wanted, current.screenName == wanted { return }
         let device = bridgeDevice
         let scale = displayScale
         let onChange: @Sendable () -> Void = { [weak self] in self?.screenPropertiesChanged() }
         let opened = try? await runBlocking { () throws -> SimulatorDisplay? in
             let bridge = try TSBDisplay.mainDisplay(of: device)
-            guard bridge.screenID != current.screenID, bridge.isLit, let surface = bridge.framebufferSurface else { return nil }
+            guard bridge.screenID != current.screenID, bridge.isLit, wanted == nil || bridge.deviceName == wanted,
+                  let surface = bridge.framebufferSurface
+            else { return nil }
             return try SimulatorDisplay(bridge: bridge, surface: surface, reportedScale: scale, onPropertiesChanged: onChange)
         }
         guard let next = opened else { return }
+        replaceDisplay(current, with: next)
+    }
+
+    /// Switches `display` to the screen called `name`, lit or not, unless it is shown already.
+    /// A screen not lit yet shows nothing until the guest draws on it: its framebuffer still holds
+    /// what it showed when it was last on.
+    private func showScreen(named name: String) async {
+        guard let current = simulatorDisplay, current.screenName != name else { return }
+        let device = bridgeDevice
+        let scale = displayScale
+        let onChange: @Sendable () -> Void = { [weak self] in self?.screenPropertiesChanged() }
+        let opened = try? await runBlocking { () throws -> SimulatorDisplay? in
+            guard let bridge = try TSBDisplay.integratedDisplays(of: device).first(where: { $0.deviceName == name }),
+                  let surface = bridge.framebufferSurface
+            else { return nil }
+            return try SimulatorDisplay(bridge: bridge, surface: surface, reportedScale: scale, showsCurrentPicture: bridge.isLit,
+                                        onPropertiesChanged: onChange)
+        }
+        guard let next = opened else { return }
+        replaceDisplay(current, with: next)
+    }
+
+    private func replaceDisplay(_ current: SimulatorDisplay, with next: SimulatorDisplay) {
         let replaced = currentDisplay.withLock { display -> Bool in
             guard display === current else { return false }
             display = next

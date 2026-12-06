@@ -8,53 +8,101 @@ import TetherCore
 struct MirrorView: View {
     let mirror: MirrorModel
     let window: WindowState
+    @AppStorage(Preferences.hideMirrorPanHint) private var hidesPanHint = false
 
     var body: some View {
         @Bindable var window = window
-        VStack(spacing: 0) {
-            ZStack {
-                MirrorSurface(mirror: mirror, window: window)
-                    .accessibilityLabel("Screen of \(mirror.device.name)")
-                MirrorStateOverlay(mirror: mirror)
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .top) {
-                VStack(spacing: 8) {
-                    // What an agent asks the person to do here; the main window also shows the
-                    // requests that name no device.
-                    HandoffBannerSlot(
-                        deviceID: mirror.device.id,
-                        includesUnassigned: !window.isDeviceWindow,
-                        takesKeys: !window.capturesKeyboard
-                    )
-                    AgentDrivingBanner(deviceID: mirror.device.id, window: window)
-                    if let notice = mirror.notice {
-                        NoticeBanner(notice: notice) { mirror.notice = nil }
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    } else if window.capturesKeyboard {
-                        KeyboardCaptureBanner()
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
+        let barHeight = CompactWindowSizing.actionBarHeight
+        ZStack {
+            MirrorSurface(mirror: mirror, window: window,
+                          bottomFitInset: window.isCompact ? 0 : barHeight)
+                .accessibilityLabel("Screen of \(mirror.device.name)")
+                .padding(.bottom, window.isCompact ? barHeight : 0)
+                .ignoresSafeArea(.container, edges: window.isCompact ? [] : .top)
+
+            VStack(spacing: 0) {
+                ZStack {
+                    Color.clear.allowsHitTesting(false)
+                    MirrorStateOverlay(mirror: mirror)
                 }
-                .padding(.top, 12)
-                .padding(.horizontal, 16)
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .top) {
+                        VStack(spacing: 8) {
+                            // The main window also shows requests that name no device.
+                            HandoffBannerSlot(
+                                deviceID: mirror.device.id,
+                                includesUnassigned: !window.isDeviceWindow,
+                                takesKeys: !window.capturesKeyboard
+                            )
+                            AgentDrivingBanner(deviceID: mirror.device.id, window: window)
+                            if let notice = mirror.notice {
+                                NoticeBanner(notice: notice) { mirror.notice = nil }
+                                    .transition(.move(edge: .top).combined(with: .opacity))
+                            } else if window.capturesKeyboard {
+                                KeyboardCaptureBanner()
+                                    .transition(.move(edge: .top).combined(with: .opacity))
+                            }
+                        }
+                        .padding(.top, 12)
+                        .padding(.horizontal, 16)
+                    }
+                    .overlay(alignment: .bottom) {
+                        if !window.isCompact, window.zoom != .fit, window.isZoomedBeyondFit,
+                           mirror.phase == .live, mirror.display != nil, !hidesPanHint {
+                            ViewThatFits(in: .horizontal) {
+                                MirrorPanHint { hidesPanHint = true }
+                                    .fixedSize()
+                                Color.clear.frame(width: 0, height: 0)
+                            }
+                            .padding(.horizontal, 8)
+                        }
+                    }
+                    .animation(.smooth(duration: 0.25), value: mirror.notice)
+                    .animation(.smooth(duration: 0.25), value: window.capturesKeyboard)
+
+                MirrorBottomBar(mirror: mirror, window: window)
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: barHeight - 22)
+                    .padding(.top, 8)
+                    .padding(.bottom, 14)
             }
-            .animation(.smooth(duration: 0.25), value: mirror.notice)
-            .animation(.smooth(duration: 0.25), value: window.capturesKeyboard)
-            MirrorBottomBar(mirror: mirror, window: window)
-                .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity)
-                .frame(height: CompactWindowSizing.actionBarHeight - 22)
-                .padding(.top, 8)
-                .padding(.bottom, 14)
         }
-        .clipped()
         .onAppear { mirror.addViewer() }
         .onDisappear { mirror.removeViewer() }
         .onChange(of: window.designTools.comparison?.url) { warnIfDesignDoesNotFit() }
         .sheet(isPresented: $window.isTypingText) {
             TypeTextSheet(mirror: mirror)
         }
+    }
+}
+
+private struct MirrorPanHint: View {
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+                .font(.title3)
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Pan the Mirror")
+                    .font(.callout.bold())
+                Text("Hold Option–Command and drag to move around.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Button(action: dismiss) {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss Pan Hint")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.regularMaterial, in: .rect(cornerRadius: 12))
     }
 }
 
@@ -143,6 +191,7 @@ struct MirrorStateOverlay: View {
 struct MirrorSurface: NSViewRepresentable {
     let mirror: MirrorModel
     let window: WindowState
+    let bottomFitInset: CGFloat
     @AppStorage(Preferences.showDeviceFrame) private var showsFrame = true
     @AppStorage(Preferences.showTouches) private var showsTouches = true
     @AppStorage(Preferences.keyboardCapturePolicy) private var shortcutPolicy = KeyboardCapturePolicy.default.rawValue
@@ -164,7 +213,10 @@ struct MirrorSurface: NSViewRepresentable {
             // Not during the layout pass that reported it.
             DispatchQueue.main.async { window?.setEffectiveScale(scale) }
         }
-        view.onResizedByHand = { [weak window] in window?.windowWasResizedByHand() }
+        view.onZoomBeyondFitChange = { [weak window] beyondFit in
+            DispatchQueue.main.async { window?.isZoomedBeyondFit = beyondFit }
+        }
+        view.claimInitialDeviceSizing = { [weak window] in window?.claimInitialDeviceSizing() == true }
         view.onReleaseKeyboard = { [weak window] in window?.capturesKeyboard = false }
         view.onDropDesignImage = { [weak window] url in window?.designTools.loadComparison(from: url) }
         view.onScriptCommand = { [weak mirror] command in
@@ -187,13 +239,16 @@ struct MirrorSurface: NSViewRepresentable {
             zoom: window.zoom,
             canMultiTouch: mirror.canMultiTouch,
             hasDigitalCrown: mirror.hasDigitalCrown,
-            resizeRequest: window.resizeRequest,
+            isCompact: window.isCompact,
+            compactResizeRequest: window.compactResizeRequest,
             sizesWindowToDevice: window.isDeviceWindow,
+            bottomFitInset: bottomFitInset,
             placeholderDisplaySize: mirror.device.placeholderScreenSize,
             capturesKeyboard: window.capturesKeyboard && mirror.canType,
             shortcutPolicy: KeyboardCapturePolicy(rawValue: shortcutPolicy) ?? .default,
             designOverlay: designOverlay,
-            hingeAngle: mirror.hingeAngle
+            hingeAngle: mirror.hingeAngle,
+            isFolding: mirror.pendingFold != nil
         ))
         view.pointerTool = window.designTools.pointerTool
         // The Web Inspector's element picker takes the mouse while its page is in inspect mode.
@@ -246,7 +301,10 @@ extension DeviceDescriptor {
     /// A typical screen size for the device's kind, in points, for drawing it before its
     /// display is known.
     var placeholderScreenSize: CGSize {
-        switch platform {
+        // A foldable that is not running is drawn closed, with its cover display's own shape:
+        // a typical phone's taller screen does not fit the closed device.
+        if DeviceShapeCatalog.isFoldable(self) { return DeviceShapeCatalog.coverDisplaySize }
+        return switch platform {
         case .iPadOS: CGSize(width: 820, height: 1180)
         case .watchOS: CGSize(width: 205, height: 251)
         case .tvOS: CGSize(width: 960, height: 540)

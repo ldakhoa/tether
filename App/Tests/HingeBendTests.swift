@@ -44,7 +44,7 @@ struct HingeBendTests {
 
     @Test func theHalvesMirrorEachOther() throws {
         let half = try #require(bend(130))
-        #expect(abs(half.halfTurn - 25 * .pi / 180) < 0.0001)
+        #expect(abs(half.halfTurn - (1 - 130.0 / 180) * HingeBend.closedHalfTurn * .pi / 180) < 0.0001)
         let center = CGPoint(x: innerCanvas.canvas.width / 2, y: innerCanvas.canvas.height / 2)
         // The Duo's bezels are even, so its hinge is the canvas's middle.
         #expect(abs(half.hingeY - center.y) < 0.0001)
@@ -67,7 +67,7 @@ struct HingeBendTests {
             - half.projectedPoint(forFlat: CGPoint(x: 0, y: 0)).x
         let hinge = half.projectedPoint(forFlat: CGPoint(x: canvas.width, y: half.hingeY)).x
             - half.projectedPoint(forFlat: CGPoint(x: 0, y: half.hingeY)).x
-        #expect(outer / hinge > 1.04 && outer / hinge < 1.09)
+        #expect(outer / hinge > 1.01 && outer / hinge < 1.05)
         // Closer still, the halves turn further and the V deepens.
         let right = try #require(bend(90))
         let rightOuter = right.projectedPoint(forFlat: CGPoint(x: canvas.width, y: 0)).x
@@ -88,14 +88,26 @@ struct HingeBendTests {
         #expect(bent.fitScale <= 1)
     }
 
-    @Test func smallAnglesAreDrawnAtTheSmallestBend() throws {
-        let smallest = try #require(bend(20))
-        #expect(bend(0) == smallest)
-        #expect(bend(5)?.angle == HingeBend.minimumAngle)
-        // The drawing never collapses to a line: each half is still seen a sixth of its flat height.
-        let top = smallest.projectedPoint(forFlat: CGPoint(x: 300, y: 0))
-        let hinge = smallest.projectedPoint(forFlat: CGPoint(x: 300, y: smallest.hingeY))
-        #expect(hinge.y - top.y > smallest.hingeY / 6)
+    @Test func aClosedDeviceIsStillDrawnWide() throws {
+        let closed = try #require(bend(0))
+        #expect(abs(closed.halfTurn - HingeBend.closedHalfTurn * .pi / 180) < 0.0001)
+        // Anything below closed is drawn closed.
+        #expect(bend(-5) == closed)
+        // The drawing never collapses to a line: each half is still seen at over half its flat height.
+        let top = closed.projectedPoint(forFlat: CGPoint(x: 300, y: 0))
+        let hinge = closed.projectedPoint(forFlat: CGPoint(x: 300, y: closed.hingeY))
+        #expect(hinge.y - top.y > closed.hingeY / 2)
+    }
+
+
+    @Test func theLowerHalfFallsIntoShadowAsTheDeviceCloses() throws {
+        // Half open, the device is evenly lit, as Device Hub draws it.
+        #expect(try #require(bend(130)).shadowStrength == 0)
+        #expect(try #require(bend(170)).shadowStrength == 0)
+        let closing = try #require(bend(100)).shadowStrength
+        #expect(closing > 0 && closing < 1)
+        #expect(try #require(bend(70)).shadowStrength == 1)
+        #expect(try #require(bend(0)).shadowStrength == 1)
     }
 
     @Test(arguments: [20.0, 90, 130])
@@ -217,7 +229,7 @@ struct HingeBendSnapshotTests {
 
     @Test func theMirrorDrawsTheBentDevice() async throws {
         let size = CGSize(width: 1000, height: 760)
-        for angle in [180.0, 150, 130, 90, 20] {
+        for angle in [180.0, 150, 130, 100, 60, 0] {
             let view = MirrorNSView(frame: CGRect(origin: .zero, size: size))
             view.configure(MirrorNSView.Configuration(device: foldable, orientation: .landscapeRight, hingeAngle: angle))
             let display = FakeDisplay(pixelSize: CGSize(width: innerScreen.width * 3, height: innerScreen.height * 3), scale: 3)
@@ -241,6 +253,135 @@ struct HingeBendSnapshotTests {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try data.write(to: folder.appending(path: "duo-hinge-\(Int(angle)).png"))
         }
+    }
+
+    /// Asked to open, a closed device is drawn open at once, its screen dark, without waiting
+    /// for the simulator to light the inner display.
+    @Test func aClosedDeviceAskedToOpenIsDrawnOpenAtOnce() async throws {
+        let size = CGSize(width: 1000, height: 760)
+        let coverScreen = CGSize(width: 466, height: 678)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
+        let view = MirrorNSView(frame: CGRect(origin: .zero, size: size))
+        window.contentView = view
+        view.configure(MirrorNSView.Configuration(device: foldable, orientation: .portrait, hingeAngle: 0))
+        view.show(FakeDisplay(pixelSize: CGSize(width: coverScreen.width * 3, height: coverScreen.height * 3), scale: 3))
+        try await Task.sleep(for: .milliseconds(100))
+        view.layout()
+        #expect(!view.isPreviewingOpening)
+        // The closed device is drawn upright: taller than wide.
+        let closedWidth = try #require(Self.widthOfDevice(in: view, size: size))
+
+        // A few degrees is not open: the device stays on its cover display.
+        view.configure(MirrorNSView.Configuration(device: foldable, orientation: .portrait, hingeAngle: 4, isFolding: true))
+        #expect(!view.isPreviewingOpening)
+
+        view.configure(MirrorNSView.Configuration(device: foldable, orientation: .portrait, hingeAngle: 180, isFolding: true))
+        #expect(view.isPreviewingOpening)
+        view.layout()
+        let layer = try #require(view.layer)
+        // It opens from the closed pose rather than turning from the cover's drawing.
+        #expect(!(layer.sublayers ?? []).contains { $0.animation(forKey: "rotation") != nil })
+        for sublayer in layer.sublayers ?? [] { Self.removeAnimations(in: sublayer) }
+        let image = try #require(Self.render(layer, size: size))
+        // The open device lies on its side, wider than the cover, and its screen is dark.
+        let openWidth = try #require(Self.widthOfDevice(in: view, size: size))
+        #expect(openWidth > closedWidth * 1.5, "closed \(closedWidth), open \(openWidth)")
+        #expect(try #require(Self.gray(image, at: CGPoint(x: size.width / 2, y: size.height / 2))) < 8)
+        if let folder = Self.folder {
+            let data = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try data.write(to: folder.appending(path: "duo-opening.png"))
+        }
+
+        // The inner display takes over from the preview without a turn.
+        view.configure(MirrorNSView.Configuration(device: foldable, orientation: .portrait, hingeAngle: 180))
+        view.show(FakeDisplay(pixelSize: CGSize(width: innerScreen.width * 3, height: innerScreen.height * 3), scale: 3))
+        #expect(!view.isPreviewingOpening)
+        view.layout()
+        #expect(!(layer.sublayers ?? []).contains { $0.animation(forKey: "rotation") != nil })
+        #expect(abs(try #require(Self.widthOfDevice(in: view, size: size)) - openWidth) < 1)
+        view.configure(MirrorNSView.Configuration(device: foldable, orientation: .landscapeRight, hingeAngle: 180))
+        view.layout()
+        #expect(!(layer.sublayers ?? []).contains { $0.animation(forKey: "rotation") != nil })
+        #expect(abs(try #require(Self.widthOfDevice(in: view, size: size)) - openWidth) < 1)
+        view.stop()
+    }
+
+    /// Asked to close again before the inner display came on, the device goes back to its cover.
+    @Test func anOpeningCalledOffGoesBackToTheCover() async throws {
+        let size = CGSize(width: 1000, height: 760)
+        let view = MirrorNSView(frame: CGRect(origin: .zero, size: size))
+        view.configure(MirrorNSView.Configuration(device: foldable, orientation: .portrait, hingeAngle: 0))
+        view.show(FakeDisplay(pixelSize: CGSize(width: 466 * 3, height: 678 * 3), scale: 3))
+        try await Task.sleep(for: .milliseconds(100))
+        view.layout()
+        let closedWidth = try #require(Self.widthOfDevice(in: view, size: size))
+        view.configure(MirrorNSView.Configuration(device: foldable, orientation: .portrait, hingeAngle: 130, isFolding: true))
+        #expect(view.isPreviewingOpening)
+        view.configure(MirrorNSView.Configuration(device: foldable, orientation: .portrait, hingeAngle: 0, isFolding: true))
+        #expect(!view.isPreviewingOpening)
+        view.layout()
+        #expect(abs(try #require(Self.widthOfDevice(in: view, size: size)) - closedWidth) < 1)
+        view.stop()
+    }
+
+    /// A foldable is drawn at one scale open or closed, as in Device Hub: zoomed to fit, the
+    /// closed device fits its open self, so it is smaller than the open one rather than zoomed to
+    /// fill the view, and folding neither zooms nor resizes the window.
+    @Test func foldingKeepsTheScale() async throws {
+        let size = CGSize(width: 1000, height: 760)
+        let view = MirrorNSView(frame: CGRect(origin: .zero, size: size))
+        view.foldableModelSource = { nil }
+        var scales: [CGFloat] = []
+        view.onScaleChange = { scales.append($0) }
+        view.configure(MirrorNSView.Configuration(device: foldable, orientation: .portrait, hingeAngle: 0))
+        view.show(FakeDisplay(pixelSize: CGSize(width: 466 * 3, height: 678 * 3), scale: 3))
+        try await Task.sleep(for: .milliseconds(100))
+        view.layout()
+        let open = MirrorGeometry(displaySize: innerScreen, shape: innerShape, orientation: .landscapeRight, bounds: CGRect(origin: .zero, size: size))
+        let closed = try #require(scales.last)
+        #expect(abs(closed - open.scale) < 1e-9, "closed \(closed), open \(open.scale)")
+        // On its own the closed device would be drawn larger.
+        let alone = MirrorGeometry(displaySize: CGSize(width: 466, height: 678), shape: DeviceShape.make(.foldableCover, screenSize: CGSize(width: 466, height: 678)),
+                                   bounds: CGRect(origin: .zero, size: size))
+        #expect(alone.scale > closed)
+
+        view.configure(MirrorNSView.Configuration(device: foldable, orientation: .portrait, hingeAngle: 180, isFolding: true))
+        view.layout()
+        view.configure(MirrorNSView.Configuration(device: foldable, orientation: .landscapeRight, hingeAngle: 180))
+        view.show(FakeDisplay(pixelSize: CGSize(width: innerScreen.width * 3, height: innerScreen.height * 3), scale: 3))
+        view.layout()
+        #expect(scales.allSatisfy { abs($0 - closed) < 1e-9 }, "\(scales)")
+        view.stop()
+    }
+
+    /// How wide the screen is drawn, upright, in device points.
+    private static func widthOfDevice(in view: MirrorNSView, size: CGSize) -> CGFloat? {
+        view.drawnUprightDisplaySize?.width
+    }
+
+    private static func removeAnimations(in layer: CALayer) {
+        layer.removeAllAnimations()
+        for sublayer in layer.sublayers ?? [] { removeAnimations(in: sublayer) }
+    }
+
+    /// A foldable's screens differ by a quarter turn. Turning the device animates; changing
+    /// screens during a fold does not.
+    @Test(arguments: [false, true])
+    func aFoldIsNotDrawnAsATurn(isFolding: Bool) async throws {
+        let size = CGSize(width: 1000, height: 760)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
+        let view = MirrorNSView(frame: CGRect(origin: .zero, size: size))
+        window.contentView = view
+        view.configure(MirrorNSView.Configuration(device: foldable, orientation: .portrait))
+        view.show(FakeDisplay(pixelSize: CGSize(width: innerScreen.width * 3, height: innerScreen.height * 3), scale: 3))
+        try await Task.sleep(for: .milliseconds(100))
+        view.layout()
+        view.configure(MirrorNSView.Configuration(device: foldable, orientation: .landscapeRight, isFolding: isFolding))
+        view.layout()
+        let turning = (view.layer?.sublayers ?? []).contains { $0.animation(forKey: "rotation") != nil }
+        #expect(turning == !isFolding)
+        view.stop()
     }
 
     /// The grey level (0–255) of one pixel, counted from the top-left corner.

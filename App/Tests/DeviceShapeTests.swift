@@ -26,6 +26,13 @@ struct DeviceShapeTests {
         #expect(DeviceShapeCatalog.family(for: device(name, identifier), screenSize: size) == family)
     }
 
+    @Test func aFoldableThatIsNotRunningIsDrawnWithItsCoverDisplay() {
+        let duo = device("iPhone Duo", "iPhone19,4")
+        #expect(duo.placeholderScreenSize == DeviceShapeCatalog.coverDisplaySize)
+        #expect(DeviceShapeCatalog.family(for: duo, screenSize: duo.placeholderScreenSize) == .foldableCover)
+        #expect(device("iPhone 17", "iPhone18,3").placeholderScreenSize == CGSize(width: 402, height: 874))
+    }
+
     @Test func phonesWithoutAnIdentifierAreRecognisedByNameAndSize() {
         let size = CGSize(width: 393, height: 852)
         #expect(DeviceShapeCatalog.family(for: device("iPhone 18 Pro", nil), screenSize: size) == .phoneWithIsland)

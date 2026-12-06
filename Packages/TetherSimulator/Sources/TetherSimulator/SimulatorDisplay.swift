@@ -25,12 +25,17 @@ public final class SimulatorDisplay: DeviceDisplay {
 
     /// `onPropertiesChanged` runs on the display's queue when the guest turns this screen's
     /// backlight on or off (a foldable being folded or unfolded).
-    init(bridge: TSBDisplay, surface: IOSurface, reportedScale: Double, onPropertiesChanged: (@Sendable () -> Void)? = nil) throws {
+    ///
+    /// Unless `showsCurrentPicture`, the picture the surface holds now is not published, only
+    /// what the guest draws from now on: a foldable's screen opened before the guest lights it
+    /// still holds whatever it showed when it was last on, which is out of date.
+    init(bridge: TSBDisplay, surface: IOSurface, reportedScale: Double, showsCurrentPicture: Bool = true,
+         onPropertiesChanged: (@Sendable () -> Void)? = nil) throws {
         self.bridge = bridge
         self.reportedScale = reportedScale
         let info = Self.info(for: surface, reportedScale: reportedScale)
         self.state = Mutex(State(surface: surface, seed: surface.seed, info: info))
-        broadcaster.send(DisplayFrame(surface: surface, sequence: 0))
+        if showsCurrentPicture { broadcaster.send(DisplayFrame(surface: surface, sequence: 0)) }
         do {
             try bridge.start(
                 frameHandler: { [weak self] in self?.frameRendered() },

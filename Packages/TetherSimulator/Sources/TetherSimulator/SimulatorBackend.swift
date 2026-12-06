@@ -225,6 +225,12 @@ public final class SimulatorBackend: DeviceBackend {
         }
     }
 
+    /// The Xcode developer directory the simulators run from (an Xcode's `Contents/Developer`),
+    /// once CoreSimulator has loaded from it; nil while it cannot be loaded.
+    public func resolvedDeveloperDirectory() async -> URL? {
+        try? await connection().simctl.developerDirectory
+    }
+
     func simctlOrThrow() async throws -> Simctl {
         try await connectionOrThrow().simctl
     }

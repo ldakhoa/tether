@@ -139,6 +139,39 @@ struct FoldableDisplayTests {
         let closedButInnerLit = SimulatorSession.postureState(screenName: "primary-1", hingeAngle: 0, canSetHinge: true)
         #expect(closedButInnerLit.posture == .open)
         #expect(closedButInnerLit.hingeAngle == nil)
+        // Between the angles where the screen shown changes, either screen agrees.
+        let ajarOnTheCover = SimulatorSession.postureState(screenName: "primary", hingeAngle: 30, canSetHinge: true)
+        #expect(ajarOnTheCover.posture == .halfOpen)
+        #expect(ajarOnTheCover.hingeAngle == 30)
+        let ajarOnTheInner = SimulatorSession.postureState(screenName: "primary-1", hingeAngle: 30, canSetHinge: true)
+        #expect(ajarOnTheInner.hingeAngle == 30)
+    }
+
+    @Test func theScreenShownChangesAtDeviceHubsAnglesAndHoldsBetweenThem() {
+        #expect(DevicePosture.showsInnerDisplay(hingeAngle: 40, showingInner: false))
+        #expect(!DevicePosture.showsInnerDisplay(hingeAngle: 39, showingInner: false))
+        #expect(DevicePosture.showsInnerDisplay(hingeAngle: 21, showingInner: true))
+        #expect(!DevicePosture.showsInnerDisplay(hingeAngle: 20, showingInner: true))
+        #expect(!DevicePosture.showsInnerDisplay(hingeAngle: 0, showingInner: true))
+        #expect(DevicePosture.showsInnerDisplay(hingeAngle: 180, showingInner: false))
+    }
+
+    /// The hinge sent eases to the angle asked for as Device Hub's does: critically damped,
+    /// most of the way within a few tenths of a second, there within about a second, and never
+    /// past it.
+    @Test func theHingeSentEasesToTheAngleAskedFor() {
+        var ease = SimulatorSession.HingeEase(value: 0, target: 180, velocity: 0)
+        var values: [Double] = []
+        for _ in 0..<90 {
+            ease.step(1.0 / 60)
+            values.append(ease.value)
+        }
+        #expect(zip(values, values.dropFirst()).allSatisfy { $0 <= $1 })
+        #expect(values.allSatisfy { $0 <= 180 })
+        // After 0.2 s (one smoothing time) about 60 % of the way, as SmoothDamp goes.
+        #expect(abs(values[11] - 180 * 0.594) < 6)
+        #expect(ease.isSettled)
+        #expect(ease.value == 180)
     }
 }
 

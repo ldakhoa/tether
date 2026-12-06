@@ -149,6 +149,9 @@ struct PostureButtons: View {
         }
     }
 
+    /// How near an end of the slider a drag snaps to it, in degrees.
+    static let snapDistance: Double = 10
+
     /// The hinge from closed to flat. The device follows the drag a whole degree at a time.
     private func hingeSlider(_ bar: PostureBarState) -> some View {
         let shown = dragging ?? bar.angle ?? 0
@@ -166,7 +169,15 @@ struct PostureButtons: View {
         ) {
             Text("Hinge Angle")
         } onEditingChanged: { editing in
-            if !editing { dragging = nil }
+            guard !editing, let stopped = dragging else { return }
+            dragging = nil
+            // Let go next to an end, the hinge goes all the way: a device left a few degrees
+            // from closed or flat settles on neither screen.
+            if stopped < Self.snapDistance {
+                mirror.fold(.posture(.closed))
+            } else if stopped > DevicePosture.hingeRange.upperBound - Self.snapDistance {
+                mirror.fold(.posture(.open))
+            }
         }
         .labelsHidden()
         .controlSize(.small)

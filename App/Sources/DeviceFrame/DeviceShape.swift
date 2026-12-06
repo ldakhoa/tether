@@ -265,6 +265,18 @@ enum DeviceShapeCatalog {
     /// The inner display of iPhone Duo is 669 points wide, the cover display 466.
     static let innerDisplayMinimumWidth: CGFloat = 560
 
+    /// The size of iPhone Duo's inner display, in points as its pixels lie, for a cover display
+    /// of `cover` points: 669 by 951 beside the cover's 466 by 678. For drawing the open device
+    /// before its inner display has come on.
+    static func innerDisplaySize(forCover cover: CGSize) -> CGSize {
+        let unit = min(cover.width, cover.height) / 466
+        return CGSize(width: 669 * unit, height: 951 * unit)
+    }
+
+    /// The size of iPhone Duo's cover display, in points: what a closed one is drawn with before
+    /// its display is known.
+    static let coverDisplaySize = CGSize(width: 466, height: 678)
+
     static func isFoldable(_ device: DeviceDescriptor) -> Bool {
         guard device.platform == .iOS else { return false }
         if let identifier = device.modelIdentifier, identifier == "iPhone19,4" { return true }

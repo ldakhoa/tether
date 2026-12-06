@@ -7,6 +7,8 @@ enum Preferences {
     static let showDeviceFrame = "ShowDeviceFrame"
     /// Bool, default true: show a dot where the person's touches land.
     static let showTouches = "ShowTouches"
+    /// Bool, default false: the pan hint over a zoomed mirror was dismissed.
+    static let hideMirrorPanHint = "HideMirrorPanHint"
     /// Bool, default true: start simulators without their optional background services.
     static let startSimulatorsSlim = "StartSimulatorsSlim"
     /// String, a folder path. Default: the Desktop.

@@ -19,8 +19,11 @@ struct MirrorGeometry: Equatable, Sendable {
     let displaySize: CGSize
     let shape: DeviceShape
     let orientation: DeviceOrientation
-    /// Area the device is fitted into.
+    /// The whole view the device is drawn in.
     let bounds: CGRect
+    /// The part of `bounds` the device is fitted and centred in, and can be panned to the edges
+    /// of: the canvas between the window's bars, while an enlarged drawing still runs under them.
+    let viewport: CGRect
     /// View points per device point.
     let scale: CGFloat
 
@@ -32,24 +35,43 @@ struct MirrorGeometry: Equatable, Sendable {
     let screenInCanvas: CGRect
     /// Where the upright canvas sits in the view.
     let canvasRect: CGRect
+    /// Translation from the view's centre, in upright device points.
+    let pan: CGPoint
+    private let panLimit: CGSize
+    var canPan: Bool { panLimit != .zero }
     /// How an open foldable is bent at its hinge, across the screen's middle; nil when the
     /// device is drawn flat. The bent drawing stays inside `canvasRect`.
     let bend: HingeBend?
+    /// Where a foldable drawn with Xcode's model shows each point of the flat drawing, as last
+    /// drawn; nil when the device is drawn in 2D. Input maps through it, so what is under the
+    /// pointer on the model is what is touched.
+    var projection: FoldableProjection?
 
     /// `hingeAngle` (degrees, 180 flat) bends the drawing at the screen's horizontal middle in
     /// native orientation; leave it nil for anything but an open foldable.
+    ///
+    /// `fitCanvas` is the upright drawing, in device points, that zooming to fit fits into
+    /// `bounds` instead of this one: a closed foldable fits its open self, so it is drawn at the
+    /// same scale either way and folding does not zoom.
+    ///
+    /// `viewport` defaults to `bounds`.
     init(
         displaySize: CGSize,
         shape: DeviceShape,
         orientation: DeviceOrientation = .portrait,
         bounds: CGRect,
         zoom: ZoomMode = .fit,
-        hingeAngle: Double? = nil
+        hingeAngle: Double? = nil,
+        fitCanvas: CGSize? = nil,
+        pan: CGPoint = .zero,
+        viewport: CGRect? = nil
     ) {
         self.displaySize = displaySize
         self.shape = shape
         self.orientation = orientation
         self.bounds = bounds
+        let viewport = viewport ?? bounds
+        self.viewport = viewport
 
         let layout = Self.canvasLayout(displaySize: displaySize, shape: shape)
         canvasSize = layout.canvas
@@ -58,29 +80,49 @@ struct MirrorGeometry: Equatable, Sendable {
         bend = HingeBend(hingeAngle: hingeAngle, canvasSize: layout.canvas, hingeY: layout.screen.midY)
 
         let upright = orientation.uprightSize(for: layout.canvas)
-        let fit = Self.fitScale(uprightCanvas: upright, in: bounds.size)
         let scale: CGFloat =
             switch zoom {
-            case .fit: fit
-            // A fixed zoom that does not fit (the screen is too small for the window it
-            // needs) shrinks to fit rather than cropping the device.
-            case .scale(let requested): min(requested, fit)
+            case .fit: Self.fitScale(uprightCanvas: fitCanvas ?? upright, in: viewport.size)
+            case .scale(let requested): requested
             }
-        guard displaySize.width > 0, displaySize.height > 0, scale >= Self.minimumScale else {
+        guard !bounds.isEmpty, !viewport.isEmpty, displaySize.width > 0, displaySize.height > 0,
+              scale.isFinite, scale >= Self.minimumScale else {
             self.scale = 0
             canvasRect = .zero
+            self.pan = .zero
+            panLimit = .zero
             return
         }
         self.scale = scale
+        // An enlarged device can be moved until its edge, with the fitting margin, reaches the
+        // viewport's edge, so every part of it can be brought out from under the bars. Larger
+        // than it is when fitted, it can move along that axis.
+        let margin = min(Self.viewMargin, min(viewport.width, viewport.height) / 8)
+        // Rounding at the fitted scale leaves crumbs; under a hundredth of a point is no room.
+        func room(_ drawn: CGFloat, _ available: CGFloat) -> CGFloat {
+            let room = (drawn - (available - 2 * margin) / scale) / 2
+            return room > 0.01 ? room : 0
+        }
+        let limit = CGSize(width: room(upright.width, viewport.width), height: room(upright.height, viewport.height))
+        panLimit = limit
+        let offset = Self.clampPan(pan, to: limit)
+        self.pan = offset
         canvasRect = CGRect(
-            x: bounds.midX - upright.width * scale / 2,
-            y: bounds.midY - upright.height * scale / 2,
+            x: viewport.midX + (offset.x - upright.width / 2) * scale,
+            y: viewport.midY + (offset.y - upright.height / 2) * scale,
             width: upright.width * scale,
             height: upright.height * scale
         )
     }
 
     var isEmpty: Bool { scale == 0 }
+
+    func clampedPan(_ pan: CGPoint) -> CGPoint { Self.clampPan(pan, to: panLimit) }
+
+    private static func clampPan(_ pan: CGPoint, to limit: CGSize) -> CGPoint {
+        CGPoint(x: min(max(pan.x, -limit.width), limit.width),
+                y: min(max(pan.y, -limit.height), limit.height))
+    }
 
     /// The canvas, body and screen for a display and shape, in device points.
     static func canvasLayout(displaySize: CGSize, shape: DeviceShape) -> (canvas: CGSize, body: CGRect, screen: CGRect) {
@@ -114,8 +156,13 @@ struct MirrorGeometry: Equatable, Sendable {
 
     /// The mirror view size that shows the device at `scale` with the margin around it.
     static func viewSize(displaySize: CGSize, shape: DeviceShape, orientation: DeviceOrientation, scale: CGFloat) -> CGSize {
-        let upright = uprightCanvasSize(displaySize: displaySize, shape: shape, orientation: orientation)
-        return CGSize(
+        viewSize(uprightCanvas: uprightCanvasSize(displaySize: displaySize, shape: shape, orientation: orientation), scale: scale)
+    }
+
+    /// The mirror view size that shows an upright drawing of `upright` device points at `scale`
+    /// with the margin around it.
+    static func viewSize(uprightCanvas upright: CGSize, scale: CGFloat) -> CGSize {
+        CGSize(
             width: (upright.width * scale + 2 * viewMargin).rounded(.up),
             height: (upright.height * scale + 2 * viewMargin).rounded(.up)
         )
@@ -126,9 +173,10 @@ struct MirrorGeometry: Equatable, Sendable {
     /// The display size as a person sees it, turned upright.
     var uprightDisplaySize: CGSize { orientation.uprightSize(for: displaySize) }
 
-    /// The native canvas point under a view point: on a bent device, the point of the flat
-    /// drawing that is seen there.
+    /// The native canvas point under a view point: on a bent device or the model, the point of
+    /// the flat drawing that is seen there.
     func canvasPoint(for viewPoint: CGPoint) -> CGPoint {
+        if let projection { return projection.flatPoint(forView: viewPoint) }
         let upright = CGPoint(
             x: (viewPoint.x - canvasRect.minX) / scale,
             y: (viewPoint.y - canvasRect.minY) / scale
@@ -177,13 +225,14 @@ struct MirrorGeometry: Equatable, Sendable {
     /// Where a native display point appears in the view.
     func viewPoint(forDisplayPoint point: CGPoint) -> CGPoint {
         let flat = CGPoint(x: point.x + screenInCanvas.minX, y: point.y + screenInCanvas.minY)
+        if let projection { return projection.viewPoint(forFlat: flat) }
         let canvas = bend?.projectedPoint(forFlat: flat) ?? flat
         let upright = orientation.uprightPoint(for: canvas, in: canvasSize)
         return CGPoint(x: canvasRect.minX + upright.x * scale, y: canvasRect.minY + upright.y * scale)
     }
 
     /// The screen's rectangle in the view, drawn flat. On a bent device the screen is seen
-    /// inside this rectangle, a little smaller.
+    /// inside this rectangle, a little smaller; on the model it is where the flat screen is seen.
     var screenViewRect: CGRect {
         let upright = orientation.uprightRect(for: screenInCanvas, in: canvasSize)
         return CGRect(
@@ -203,10 +252,22 @@ struct MirrorGeometry: Equatable, Sendable {
         if let center = homeButtonCenter, let diameter = shape.homeButtonDiameter {
             if hypot(point.x - center.x, point.y - center.y) <= diameter / 2 + slop { return .button(.home) }
         }
-        for button in shape.buttons where buttonRect(button).insetBy(dx: -slop, dy: -slop).contains(point) {
+        // On the model, a button is where the model shows it: the nearest one under the pointer.
+        // One the screen is in front of cannot be reached.
+        let modelButtons = projection?.buttons ?? []
+        let reachable = modelButtons.filter { $0.contains(viewPoint, slop: max(2 * scale, 5)) && displayPoint(for: $0.centre) == nil }
+        if let hit = reachable.min(by: { $0.depth < $1.depth }) { return hit.control }
+        let onModel = Set(modelButtons.map(\.control))
+        for button in shape.buttons where !onModel.contains(button.control) && buttonRect(button).insetBy(dx: -slop, dy: -slop).contains(point) {
             return button.control
         }
         return nil
+    }
+
+    /// The drawn buttons and their rectangles, for finding them on the model.
+    var buttonPlaces: [FoldableButtonPlace] {
+        guard shape.hasFrame else { return [] }
+        return shape.buttons.map { FoldableButtonPlace(control: $0.control, rect: buttonRect($0)) }
     }
 
     /// Small buttons stay easy to hit when the device is drawn small.
@@ -242,7 +303,7 @@ struct MirrorGeometry: Equatable, Sendable {
     /// with a Home button.
     func homeGestureStart(at viewPoint: CGPoint) -> CGPoint? {
         guard !isEmpty, !shape.hasHomeButton else { return nil }
-        if bend != nil { return bentHomeGestureStart(at: viewPoint) }
+        if bend != nil || projection != nil { return bentHomeGestureStart(at: viewPoint) }
         let screen = screenViewRect
         let chin: CGFloat
         if shape.hasFrame {
@@ -261,7 +322,8 @@ struct MirrorGeometry: Equatable, Sendable {
         return nativeDisplayPoint(forUpright: start)
     }
 
-    /// `homeGestureStart(at:)` on a bent device, worked out on the flat drawing under the pointer.
+    /// `homeGestureStart(at:)` on a bent device or the model, worked out on the flat drawing under
+    /// the pointer.
     private func bentHomeGestureStart(at viewPoint: CGPoint) -> CGPoint? {
         let chin: CGFloat
         if shape.hasFrame {
