@@ -101,3 +101,69 @@ struct DemoAppActionsTests {
         try data.write(to: url.appending(path: "\(name).png"))
     }
 }
+
+/// `-DemoDuo YES`: the demo lists an iPhone Duo that folds as a simulator does, for recording the
+/// fold clip.
+@MainActor
+struct DemoDuoTests {
+    private static let app = LaunchOptions(arguments: ["Tether", "--demo"], environment: [:])
+
+    private func withDefaults(duo: Bool, _ body: @MainActor (UserDefaults) async throws -> Void) async throws {
+        let suite = "DemoDuoTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(duo, forKey: DemoContent.duoKey)
+        try await body(defaults)
+    }
+
+    @Test func theDuoIsListedOnlyWhenAskedFor() async throws {
+        try await withDefaults(duo: true) { defaults in
+            let devices = try await DemoContent.backend(options: Self.app, defaults: defaults).devices()
+            let duo = try #require(devices.first { $0.id == "FAKE-IPHONE-DUO" })
+            #expect(duo.isBooted && DeviceShapeCatalog.isFoldable(duo))
+            // The other demo devices stay as they are.
+            #expect(devices.filter { $0.id != duo.id } == FakeBackend.sampleDevices())
+            // The test host never lists it.
+            let host = LaunchOptions(arguments: ["Tether"], environment: ["XCTestConfigurationFilePath": "x"])
+            #expect(try await DemoContent.backend(options: host, defaults: defaults).devices() == FakeBackend.sampleDevices())
+        }
+        try await withDefaults(duo: false) { defaults in
+            let devices = try await DemoContent.backend(options: Self.app, defaults: defaults).devices()
+            #expect(devices == FakeBackend.sampleDevices())
+        }
+    }
+
+    @Test func theMirrorShowsTheDuosInnerScreenWhenItOpens() async throws {
+        try await withDefaults(duo: true) { defaults in
+            let registry = DeviceRegistry(backends: [DemoContent.backend(options: Self.app, defaults: defaults)])
+            _ = await registry.refresh()
+            let mirror = MirrorModel(device: FakeBackend.sampleFoldable(), registry: registry)
+            mirror.connect()
+            try await waitUntil { mirror.phase == .live && mirror.posture != nil }
+            #expect(mirror.activeDisplayName == "Cover")
+            #expect(mirror.display?.info.pointSize == CGSize(width: 466, height: 678))
+            #expect(mirror.orientation == .portrait)
+
+            mirror.fold(.posture(.open))
+            try await waitUntil { mirror.pendingFold == nil }
+            #expect(mirror.activeDisplayName == "Inner")
+            #expect(mirror.display?.info.pointSize == CGSize(width: 669, height: 951))
+            // The inner panel draws sideways: the picture is upright after a quarter turn.
+            #expect(mirror.orientation == .landscapeRight)
+            #expect(mirror.posture?.posture == .open)
+
+            mirror.fold(.posture(.closed))
+            try await waitUntil { mirror.pendingFold == nil }
+            #expect(mirror.activeDisplayName == "Cover")
+            #expect(mirror.orientation == .portrait)
+            mirror.stopMirroring()
+        }
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<300 where !condition() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(condition())
+    }
+}

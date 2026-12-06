@@ -52,4 +52,49 @@ import TetherCoreTesting
         await #expect(throws: DeviceError.self) { try await readOnly.fold(.posture(.open)) }
         #expect(try await readOnly.postureState().posture == .closed)
     }
+
+    @Test func aFakeIPhoneDuoChangesScreensAsItFolds() async throws {
+        let backend = FakeBackend(id: "fake", devices: [FakeBackend.sampleFoldable()])
+        let session = try #require(try await backend.openSession(for: "FAKE-IPHONE-DUO") as? FakeSession)
+        #expect(session.capabilities.contains(.foldable))
+        let cover = session.fakeDisplay
+        #expect(session.shownDisplay === cover)
+        #expect(cover.info.pointSize == CGSize(width: 466, height: 678))
+        #expect(session.orientation == .portrait)
+        #expect(try await session.postureState().posture == .closed)
+
+        var displays = session.activeDisplayUpdates().makeAsyncIterator()
+        var orientations = session.orientationUpdates().makeAsyncIterator()
+        #expect(await displays.next()?.name == "Cover")
+        #expect(await orientations.next() == .portrait)
+
+        // Opening past 40° shows the inner screen, whose picture is turned a quarter turn.
+        try await session.fold(.posture(.open))
+        #expect(await displays.next()?.name == "Inner")
+        #expect(await orientations.next() == .landscapeRight)
+        let inner = session.shownDisplay
+        #expect(inner !== cover && inner.picture == .twoPanesSideways)
+        #expect(inner.info.pointSize == CGSize(width: 669, height: 951))
+        #expect(session.display === inner)
+        #expect(session.orientation == .landscapeRight)
+        #expect(try await session.postureState().hingeAngle == 180)
+
+        // Between 20° and 40° the screen shown stays; below 20° it is the cover again.
+        try await session.fold(.hingeAngle(30))
+        #expect(session.shownDisplay === inner)
+        try await session.fold(.posture(.closed))
+        #expect(session.shownDisplay === cover)
+        #expect(session.orientation == .portrait)
+        #expect(try await session.postureState().posture == .closed)
+    }
+
+    @Test func turningAnOpenDuoKeepsTheInnerScreensQuarterTurn() async throws {
+        let session = FakeSession.iPhoneDuo(device: FakeBackend.sampleFoldable())
+        try await session.fold(.posture(.open))
+        // Asked to show its picture upright, the device is held a quarter turn anticlockwise.
+        try await session.setOrientation(.portrait)
+        #expect(session.orientation == .portrait)
+        try await session.fold(.posture(.closed))
+        #expect(session.orientation == .landscapeLeft)
+    }
 }

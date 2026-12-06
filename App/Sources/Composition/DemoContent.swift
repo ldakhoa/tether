@@ -2,13 +2,19 @@ import Foundation
 import Synchronization
 import TetherCore
 import TetherCoreTesting
+import TetherSimulator
 
 /// `-DemoLongContent YES`: the demo's running devices get what a real, well-used iPhone has:
 /// many crash and spin reports with long process and file names from the last few days, and
 /// about 80 apps, some with long names and bundle IDs. The names are invented (example.com-style
 /// bundle IDs) or Apple's own apps. For checking that the inspector fits its column.
+///
+/// `-DemoDuo YES`: the demo also lists a booted iPhone Duo with the simulator's two screens, which
+/// folds as one does (`FakeBackend.sampleFoldable`), drawn with Xcode's model of it when this Mac
+/// has an Xcode that ships the model. For recording the fold (`-DemoFoldClip`).
 enum DemoContent {
     static let longContentKey = "DemoLongContent"
+    static let duoKey = "DemoDuo"
 
     /// Whether `-DemoLongContent` asks for the long content.
     static func wantsLongContent(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Bool {
@@ -20,10 +26,30 @@ enum DemoContent {
     /// records each action and performs nothing.
     static let appActions: AppActionKinds = [.pushNotifications, .permissions, .statusBar, .keychainReset]
 
-    /// The demo backend, with the long content when the launch arguments ask for it.
+    /// Whether `-DemoDuo` asks for the iPhone Duo.
+    static func wantsDuo(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Bool {
+        !options.isTestHost && defaults.bool(forKey: duoKey)
+    }
+
+    /// The demo backend, with the long content and the iPhone Duo when the launch arguments ask
+    /// for them.
     static func backend(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> any DeviceBackend {
-        let fake = FakeBackend(simulatorAppActions: appActions)
+        var devices = FakeBackend.sampleDevices()
+        if wantsDuo(options: options, defaults: defaults) { devices.append(FakeBackend.sampleFoldable()) }
+        let fake = FakeBackend(devices: devices, simulatorAppActions: appActions)
         return wantsLongContent(options: options, defaults: defaults) ? LongContentBackend(base: fake) : fake
+    }
+
+    /// Lets the mirror draw the demo's iPhone Duo with Xcode's model of it, read from the Xcode
+    /// the simulators would run from, as a live Tether does once its simulators are up. Without
+    /// that Xcode, or a model in it, the Duo is drawn in 2D.
+    static func useXcodesFoldableModel() {
+        Task.detached(priority: .utility) {
+            guard let developer = await SimulatorBackend.installedDeveloperDirectory(),
+                  FileManager.default.fileExists(atPath: FoldableModelLocator.modelURL(developerDirectory: developer).path)
+            else { return }
+            await MainActor.run { FoldableModelLocator.developerDirectory = developer }
+        }
     }
 
     /// Crash and spin reports from widget extensions and other long-named processes, newest

@@ -68,6 +68,18 @@ public final class FakeBackend: DeviceBackend {
         ]
     }
 
+    /// A booted iPhone Duo simulator. Its session has a cover and an inner screen and folds (see
+    /// `FakeSession.iPhoneDuo`). Not among `sampleDevices`: pass it in `devices` to list it.
+    public static func sampleFoldable(backendID: String = "fake") -> DeviceDescriptor {
+        DeviceDescriptor(
+            id: "FAKE-IPHONE-DUO", name: "Fake iPhone Duo", kind: .simulator, platform: .iOS, osVersion: "27.1",
+            modelName: "iPhone Duo", modelIdentifier: Self.duoModelIdentifier, state: .booted, backendID: backendID
+        )
+    }
+
+    /// The model identifier the fake iPhone Duo reports, as the simulator does.
+    private static let duoModelIdentifier = "iPhone19,4"
+
     public func devices() async throws -> [DeviceDescriptor] {
         state.withLock { $0.devices }
     }
@@ -188,11 +200,15 @@ public final class FakeBackend: DeviceBackend {
             }
             guard device.isBooted else { throw DeviceError.notBooted(device.name) }
             if let existing = state.sessions[id] { return existing }
-            // Tablets get a tablet-shaped screen.
+            // Tablets get a tablet-shaped screen, and an iPhone Duo its two screens.
             let session =
-                device.platform == .iPadOS
-                ? FakeSession(device: device, pixelSize: CGSize(width: 1640, height: 2360), scale: 2)
-                : FakeSession(device: device)
+                if device.platform == .iPadOS {
+                    FakeSession(device: device, pixelSize: CGSize(width: 1640, height: 2360), scale: 2)
+                } else if device.modelIdentifier == Self.duoModelIdentifier {
+                    FakeSession.iPhoneDuo(device: device)
+                } else {
+                    FakeSession(device: device)
+                }
             if device.kind == .simulator { session.setAppActions(simulatorAppActions) }
             state.sessions[id] = session
             return session
@@ -279,12 +295,24 @@ public final class FakeSession: DeviceSession {
         var running: [String]? = []
         /// Set by `makeFoldable`: what the device reports about its posture and display.
         var fold: (state: PostureState, display: ActiveDisplay)?
+        /// Set by `makeTwoScreenFoldable`: the second screen, and whether it is the one shown.
+        var innerScreen: InnerScreen?
         var unsupportedSettings: [DeviceSettingKey: String] = [:]
         var settings = DeviceSettingsState(
             appearance: .light, contentSize: .large, increaseContrast: false, reduceMotion: false,
             reduceTransparency: false, showBorders: false, voiceOver: false, slowAnimations: false, colorFilter: ColorFilter.none,
             liquidGlass: 0, volume: 0.5, audioOutput: .system, audioInput: .system
         )
+    }
+
+    /// A foldable's inner screen, shown while the device is open. `fakeDisplay` is its cover.
+    private struct InnerScreen {
+        var display: FakeDisplay
+        var cover: ActiveDisplay
+        var inner: ActiveDisplay
+        var isShown = false
+        /// How long a fold takes to finish after the screen changed, as a simulator's hinge eases.
+        var foldDuration: Duration
     }
 
     public let device: DeviceDescriptor
@@ -303,8 +331,20 @@ public final class FakeSession: DeviceSession {
     private let state: Mutex<State>
     private let liveLogs = Broadcaster<LogEntry>(delivery: .everyValue, replaysLatest: false)
     private let orientations = Broadcaster<DeviceOrientation>(delivery: .latestOnly, replaysLatest: true, initial: .portrait)
+    /// The screen shown, for a foldable with two (see `makeTwoScreenFoldable`).
+    private let activeDisplays = Broadcaster<ActiveDisplay>(delivery: .latestOnly, replaysLatest: true)
 
-    public var display: (any DeviceDisplay)? { fakeDisplay }
+    /// The screen shown now: a two-screen foldable's inner screen while it is open, otherwise
+    /// `fakeDisplay`.
+    public var display: (any DeviceDisplay)? { shownDisplay }
+
+    /// `display`, as the fake display it is.
+    public var shownDisplay: FakeDisplay {
+        state.withLock { state -> FakeDisplay? in
+            guard let inner = state.innerScreen, inner.isShown else { return nil }
+            return inner.display
+        } ?? fakeDisplay
+    }
 
     public init(device: DeviceDescriptor, pixelSize: CGSize = CGSize(width: 1206, height: 2622), scale: Double = 3) {
         self.device = device
@@ -313,13 +353,43 @@ public final class FakeSession: DeviceSession {
         self.state = Mutex(State(uiTree: Self.sampleTree(pointSize: pointSize), apps: Self.sampleApps))
     }
 
+    /// A closed iPhone Duo with the simulator's two screens: the cover, and the inner screen, a
+    /// portrait panel that draws its two-pane picture sideways. It folds as a simulator does (see
+    /// `makeTwoScreenFoldable`).
+    public static func iPhoneDuo(device: DeviceDescriptor) -> FakeSession {
+        let session = FakeSession(device: device, pixelSize: CGSize(width: 1398, height: 2034), scale: 3)
+        session.makeTwoScreenFoldable(inner: FakeDisplay(pixelSize: CGSize(width: 2007, height: 2853), scale: 3, picture: .twoPanesSideways))
+        return session
+    }
+
     // MARK: Test access
 
     public var events: [Event] { state.withLock { $0.events } }
 
-    /// Makes the device a foldable that reports `posture` and shows `display`.
+    /// Makes the device a foldable that reports `posture` and shows `display`, one screen that a
+    /// fold does not change (any second screen from `makeTwoScreenFoldable` is dropped).
     public func makeFoldable(_ posture: PostureState, display: ActiveDisplay) {
-        state.withLock { $0.fold = (posture, display) }
+        state.withLock { state in
+            state.fold = (posture, display)
+            state.innerScreen = nil
+        }
+    }
+
+    /// Makes the device a closed foldable with a second screen, `inner`, that folds as an iPhone
+    /// Duo simulator does. `fakeDisplay` is the cover. A fold changes the screen shown at once
+    /// when the angle asked for crosses `DevicePosture.innerDisplayOpening` or
+    /// `coverDisplayClosing`, reports it through `activeDisplayUpdates()`, and turns the picture's
+    /// orientation a quarter turn clockwise while the inner screen is shown, as the inner panel
+    /// draws sideways. The fold then takes `foldDuration` to return, as a simulator's hinge eases.
+    public func makeTwoScreenFoldable(inner: FakeDisplay, foldDuration: Duration = .milliseconds(600)) {
+        let cover = ActiveDisplay(id: 1, name: "Cover", info: fakeDisplay.info)
+        let screen = InnerScreen(display: inner, cover: cover, inner: ActiveDisplay(id: 3, name: "Inner", info: inner.info),
+                                 foldDuration: foldDuration)
+        state.withLock { state in
+            state.fold = (PostureState(posture: .closed, settable: Set(DevicePosture.presets), hingeAngle: 0, angleSettable: true), cover)
+            state.innerScreen = screen
+        }
+        activeDisplays.send(cover)
     }
     public var isInvalidated: Bool { state.withLock { $0.isInvalidated } }
 
@@ -391,12 +461,18 @@ public final class FakeSession: DeviceSession {
 
     // MARK: DeviceSession
 
-    public var orientation: DeviceOrientation { state.withLock { $0.orientation } }
+    /// How the picture is turned: the way the device is held, turned a quarter turn clockwise
+    /// while a two-screen foldable shows its inner screen, as a simulator reports it.
+    public var orientation: DeviceOrientation { state.withLock { Self.pictureOrientation($0) } }
+
+    private static func pictureOrientation(_ state: State) -> DeviceOrientation {
+        state.orientation.turned(by: state.innerScreen?.isShown == true ? .landscapeRight : .portrait)
+    }
 
     public func setOrientation(_ orientation: DeviceOrientation) async throws {
         state.withLock { state in
             state.events.append(.orientation(orientation))
-            state.orientation = orientation
+            state.orientation = orientation.turnedBack(by: state.innerScreen?.isShown == true ? .landscapeRight : .portrait)
         }
         orientations.send(orientation)
     }
@@ -469,7 +545,7 @@ public final class FakeSession: DeviceSession {
 
     public func sendTouch(_ phase: TouchPhase, at point: CGPoint) async throws {
         record(.touch(phase, point))
-        fakeDisplay.render(touch: phase == .ended || phase == .cancelled ? nil : point)
+        shownDisplay.render(touch: phase == .ended || phase == .cancelled ? nil : point)
     }
 
     public func sendTouches(_ touches: [TouchPoint]) async throws {
@@ -526,9 +602,10 @@ public final class FakeSession: DeviceSession {
     }
 
     /// Takes the posture or angle asked for when the state says it can be set, as a simulator
-    /// does, and fails with the state's reason otherwise.
+    /// does, and fails with the state's reason otherwise. A two-screen foldable also changes the
+    /// screen it shows (see `makeTwoScreenFoldable`).
     public func fold(_ request: FoldRequest) async throws {
-        try state.withLock { state in
+        let change = try state.withLock { state -> (display: ActiveDisplay, orientation: DeviceOrientation, duration: Duration)? in
             guard var fold = state.fold else { throw DeviceError.unsupported("folding") }
             let allowed = switch request {
             case .posture(let posture): fold.state.settable.contains(posture)
@@ -539,13 +616,27 @@ public final class FakeSession: DeviceSession {
             }
             fold.state.hingeAngle = angle
             fold.state.posture = DevicePosture(hingeAngle: angle)
+            state.events.append(.fold(request))
+            guard var inner = state.innerScreen else {
+                state.fold = fold
+                return nil
+            }
+            let wasShown = inner.isShown
+            inner.isShown = DevicePosture.showsInnerDisplay(hingeAngle: angle, showingInner: wasShown)
+            fold.display = inner.isShown ? inner.inner : inner.cover
             state.fold = fold
+            state.innerScreen = inner
+            return (fold.display, Self.pictureOrientation(state), inner.foldDuration)
         }
-        record(.fold(request))
+        guard let change else { return }
+        activeDisplays.send(change.display)
+        orientations.send(change.orientation)
+        try await Task.sleep(for: change.duration)
     }
 
     public func activeDisplayUpdates() -> AsyncStream<ActiveDisplay> {
-        let fold = state.withLock { $0.fold }
+        let (fold, twoScreens) = state.withLock { ($0.fold, $0.innerScreen != nil) }
+        if twoScreens { return activeDisplays.stream() }
         let info = fakeDisplay.info
         return AsyncStream { continuation in
             continuation.yield(fold?.display ?? ActiveDisplay(id: 0, name: "Display", info: info))
@@ -681,6 +772,7 @@ public final class FakeSession: DeviceSession {
         state.withLock { $0.isInvalidated = true }
         liveLogs.finish()
         orientations.finish()
+        activeDisplays.finish()
     }
 
     private func record(_ event: Event) {
@@ -738,13 +830,25 @@ extension FakeSession: AppActionsSession {
 
 /// A display backed by a real `IOSurface` with a drawn test pattern.
 public final class FakeDisplay: DeviceDisplay {
+    /// What the display shows.
+    public enum Picture: Sendable {
+        /// One screen of rows under a light band.
+        case standard
+        /// Two panes side by side under a light band, drawn a quarter turn anticlockwise in the
+        /// panel, so it is upright after a quarter turn clockwise, with the panes either side of
+        /// the turned picture's middle: an iPhone Duo's inner screen draws its picture this way.
+        case twoPanesSideways
+    }
+
     public let info: DisplayInfo
+    public let picture: Picture
     private let surface: IOSurface
     private let sequence = Mutex<UInt64>(0)
     private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
 
-    public init(pixelSize: CGSize, scale: Double) {
+    public init(pixelSize: CGSize, scale: Double, picture: Picture = .standard) {
         self.info = DisplayInfo(pixelSize: pixelSize, scale: scale)
+        self.picture = picture
         let width = Int(pixelSize.width)
         let height = Int(pixelSize.height)
         guard
@@ -788,20 +892,16 @@ public final class FakeDisplay: DeviceDisplay {
             context.scaleBy(x: info.scale, y: -info.scale)
             let size = info.pointSize
 
-            let colors = [CGColor(red: 0.11, green: 0.13, blue: 0.22, alpha: 1), CGColor(red: 0.20, green: 0.33, blue: 0.55, alpha: 1)] as CFArray
-            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
-                context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+            switch picture {
+            case .standard:
+                Self.drawScreen(in: context, size: size)
+            case .twoPanesSideways:
+                // Upright point (u, v) lands at panel point (v, height - u).
+                context.saveGState()
+                context.concatenate(CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: size.height))
+                Self.drawTwoPanes(in: context, size: CGSize(width: size.height, height: size.width))
+                context.restoreGState()
             }
-            // A light band at the top makes an upside-down image obvious.
-            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.9))
-            context.fill(CGRect(x: 0, y: 0, width: size.width, height: 54))
-
-            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.16))
-            for row in 0..<3 {
-                let rect = CGRect(x: 24, y: 200 + CGFloat(row) * 70, width: size.width - 48, height: 50)
-                context.addPath(CGPath(roundedRect: rect, cornerWidth: 12, cornerHeight: 12, transform: nil))
-            }
-            context.fillPath()
 
             if let touch {
                 context.setFillColor(CGColor(red: 1, green: 0.62, blue: 0.04, alpha: 0.9))
@@ -815,6 +915,47 @@ public final class FakeDisplay: DeviceDisplay {
             return value
         }
         broadcaster.send(DisplayFrame(surface: surface, sequence: next))
+    }
+
+    /// The background and the light band at the top, which makes an upside-down image obvious.
+    private static func drawBackground(in context: CGContext, size: CGSize) {
+        let colors = [CGColor(red: 0.11, green: 0.13, blue: 0.22, alpha: 1), CGColor(red: 0.20, green: 0.33, blue: 0.55, alpha: 1)] as CFArray
+        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+            context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: size.height), options: [])
+        }
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.9))
+        context.fill(CGRect(x: 0, y: 0, width: size.width, height: 54))
+    }
+
+    private static func fillRoundedRects(_ rects: [CGRect], radius: CGFloat, in context: CGContext) {
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.16))
+        for rect in rects {
+            context.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        }
+        context.fillPath()
+    }
+
+    /// `Picture.standard`, in points with a top-left origin.
+    private static func drawScreen(in context: CGContext, size: CGSize) {
+        drawBackground(in: context, size: size)
+        let rows = (0..<3).map { CGRect(x: 24, y: 200 + CGFloat($0) * 70, width: size.width - 48, height: 50) }
+        fillRoundedRects(rows, radius: 12, in: context)
+    }
+
+    /// `Picture.twoPanesSideways` as it looks upright, in points with a top-left origin: a list
+    /// in the left pane and cards in the right, either side of the middle where the hinge runs.
+    private static func drawTwoPanes(in context: CGContext, size: CGSize) {
+        drawBackground(in: context, size: size)
+        let pane = size.width / 2
+        let rows = (0..<5).map { CGRect(x: 24, y: 96 + CGFloat($0) * 64, width: pane - 48, height: 48) }
+        fillRoundedRects(rows, radius: 12, in: context)
+        let cardWidth = (pane - 60) / 2
+        let cards = [
+            CGRect(x: pane + 24, y: 96, width: pane - 48, height: 220),
+            CGRect(x: pane + 24, y: 332, width: cardWidth, height: 140),
+            CGRect(x: pane + 36 + cardWidth, y: 332, width: cardWidth, height: 140),
+        ]
+        fillRoundedRects(cards, radius: 16, in: context)
     }
 }
 

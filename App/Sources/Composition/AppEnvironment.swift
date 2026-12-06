@@ -179,7 +179,8 @@ final class AppEnvironment {
 
     /// In-memory devices and a server that only reports what it is told.
     static func demo() -> AppEnvironment {
-        AppEnvironment(
+        if DemoContent.wantsDuo() { DemoContent.useXcodesFoldableModel() }
+        return AppEnvironment(
             registry: DeviceRegistry(backends: [DemoContent.backend()]),
             agentServer: FakeAgentServer(),
             serverAddress: Tether.mcpSocketURL,

@@ -231,6 +231,13 @@ public final class SimulatorBackend: DeviceBackend {
         try? await connection().simctl.developerDirectory
     }
 
+    /// The developer directory of the Xcode a simulator backend would run from (DEVELOPER_DIR,
+    /// then `xcode-select -p`, then /Applications/Xcode.app), found without loading CoreSimulator;
+    /// nil without a usable Xcode. Demo mode reads Xcode's resources from it.
+    public static func installedDeveloperDirectory() async -> URL? {
+        try? await XcodeLocator.developerDirectory(override: nil).get()
+    }
+
     func simctlOrThrow() async throws -> Simctl {
         try await connectionOrThrow().simctl
     }
