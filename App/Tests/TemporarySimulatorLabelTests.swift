@@ -99,6 +99,11 @@ struct TemporarySimulatorLabelTests {
                 .background(Color.accentColor, in: .rect(cornerRadius: 8))
                 .environment(\.backgroundProminence, .increased)
             DeviceRow(device: Self.simulator("iPhone 17", state: .shutdown)).padding(.horizontal, 8)
+            // Selected while shut down: the dim outline must still show on the light tile.
+            DeviceRow(device: Self.simulator("iPhone 16e", state: .shutdown))
+                .padding(.horizontal, 8)
+                .background(Color.accentColor, in: .rect(cornerRadius: 8))
+                .environment(\.backgroundProminence, .increased)
             DeviceRow(device: tablet).padding(.horizontal, 8)
             DeviceRow(device: phone).padding(.horizontal, 8)
             DeviceRow(device: duo).padding(.horizontal, 8)
@@ -109,7 +114,7 @@ struct TemporarySimulatorLabelTests {
         .padding(8)
         .environment(model)
         for scheme in [ColorScheme.light, .dark] {
-            try render(rows, scheme: scheme, size: CGSize(width: 260, height: 410), name: "sidebar-rows-\(scheme.name)")
+            try render(rows, scheme: scheme, size: CGSize(width: 260, height: 460), name: "sidebar-rows-\(scheme.name)")
         }
     }
 

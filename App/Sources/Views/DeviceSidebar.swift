@@ -356,6 +356,13 @@ private struct DeviceGlyph: View {
     let systemImage: String
     let isActive: Bool
     let family: DeviceShape.Family?
+    @Environment(\.backgroundProminence) private var prominence
+
+    /// The dim outline of a stopped device. On a selected row the tile is light, where the
+    /// theme's tertiary text would vanish, so the outline turns dark there.
+    private var dimLine: AnyShapeStyle {
+        prominence == .increased ? AnyShapeStyle(Color.black.opacity(0.5)) : AnyShapeStyle(.theme.tertiaryText)
+    }
 
     enum Drawn {
         /// An all-screen phone: a pill at the top for the sensors, the Home indicator below.
@@ -405,10 +412,11 @@ private struct DeviceGlyph: View {
         if let drawn = Drawn(systemImage: systemImage, family: family) {
             let outline = drawn.outline
             // The bezel and the marks on the screen: near black around a lit screen, dim otherwise.
-            let line = isActive ? AnyShapeStyle(Color.black.opacity(0.85)) : AnyShapeStyle(.theme.tertiaryText)
+            let line = isActive ? AnyShapeStyle(Color.black.opacity(0.85)) : dimLine
             outline
                 // A lit screen takes the accent; a dark one is a shade lighter than the tile.
-                .fill(isActive ? AnyShapeStyle(.theme.accent) : AnyShapeStyle(.theme.tertiaryText.opacity(0.16)))
+                .fill(isActive ? AnyShapeStyle(.theme.accent)
+                      : prominence == .increased ? AnyShapeStyle(Color.black.opacity(0.08)) : AnyShapeStyle(.theme.tertiaryText.opacity(0.16)))
                 // The screen's light: brighter towards the bottom, as on Device Hub's glyphs.
                 .overlay {
                     if isActive {
@@ -446,7 +454,7 @@ private struct DeviceGlyph: View {
             Image(systemName: systemImage)
                 .symbolVariant(isActive ? .fill : .none)
                 .font(.system(size: 17))
-                .foregroundStyle(isActive ? AnyShapeStyle(.theme.accent) : AnyShapeStyle(.theme.tertiaryText))
+                .foregroundStyle(isActive ? AnyShapeStyle(.theme.accent) : dimLine)
         }
     }
 }
