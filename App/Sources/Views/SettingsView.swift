@@ -128,23 +128,24 @@ struct SettingsPaneLabel: View {
             Text(pane.title)
         } icon: {
             Image(systemName: pane.systemImage)
-                .font(.system(size: 11, weight: .medium))
+                .symbolRenderingMode(.monochrome)
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 20, height: 20)
-                .background(tint.gradient, in: .rect(cornerRadius: 5))
+                .background(tileColor, in: .rect(cornerRadius: 5))
         }
     }
 
-    private var tint: Color {
+    // Opaque sRGB fills give the white symbols at least 5:1 contrast in every appearance.
+    private var tileColor: Color {
         switch pane {
-        case .general: .gray
-        case .appearance: .indigo
-        case .simulators: .blue
-        case .capture: .pink
-        case .agents: .teal
-        case .automation: .orange
-        case .remote: .green
-        case .advanced: .gray
+        case .general, .advanced: Color(red: 0.40, green: 0.43, blue: 0.48)
+        case .appearance: Color(red: 0.38, green: 0.30, blue: 0.72)
+        case .simulators: Color(red: 0.08, green: 0.37, blue: 0.70)
+        case .capture: Color(red: 0.69, green: 0.20, blue: 0.39)
+        case .agents: Color(red: 0.03, green: 0.43, blue: 0.47)
+        case .automation: Color(red: 0.64, green: 0.32, blue: 0.07)
+        case .remote: Color(red: 0.13, green: 0.43, blue: 0.27)
         }
     }
 }
