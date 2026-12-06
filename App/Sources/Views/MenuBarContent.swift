@@ -61,13 +61,18 @@ struct MenuBarLabel: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let symbol = switch model.server.status {
-        case .running: "cable.connector"
-        case .failed: "cable.connector.slash"
-        case .stopped: "cable.connector"
+        if model.handoffs.count > 0 {
+            Image(systemName: "hand.raised.fill")
+                .accessibilityLabel("Tether, a device needs you")
+        } else {
+            let failed = switch model.server.status {
+            case .failed: true
+            case .running, .stopped: false
+            }
+            // The app icon's puppeteer, crossed out while the MCP server cannot start.
+            Image(nsImage: MenuBarIcon.image(slashed: failed))
+                .renderingMode(.template)
+                .accessibilityLabel("Tether")
         }
-        let needsYou = model.handoffs.count > 0
-        Image(systemName: needsYou ? "hand.raised.fill" : symbol)
-            .accessibilityLabel(needsYou ? "Tether, a device needs you" : "Tether")
     }
 }
