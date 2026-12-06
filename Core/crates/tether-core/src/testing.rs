@@ -721,7 +721,7 @@ impl FakeSession {
         self.state().settings
     }
 
-    /// Makes these settings unsupported, as a simulator is for VoiceOver or the volume: their
+    /// Makes these settings unsupported, as a simulator is for VoiceOver or colour filters: their
     /// fields read `None`, `settings_support` gives the reason and `apply_setting` fails.
     pub fn set_unsupported_settings(&self, reasons: HashMap<SettingKey, String>) {
         self.state().unsupported_settings = reasons;

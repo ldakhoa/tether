@@ -202,9 +202,9 @@ to code: use it to try a value, then make the change in the source.
 
 `get_device_settings` first (devices differ in what they can change), then `set_device_setting`
 with `setting` and `value` to check Dark Mode, large text, an accessibility option or how a
-foldable (iPhone Duo or foldable Android) folds (`posture` or `hinge_angle`). `set_location`,
-`clear_location` and `play_route` simulate where the device is. Settings stay until changed back:
-restore what you changed when the task ends.
+foldable (iPhone Duo or foldable Android) folds (`posture` or `hinge_angle`); `volume` 0 mutes an
+iPhone or iPad simulator's apps, not the Mac. `set_location`, `clear_location` and `play_route`
+simulate where the device is. Settings stay until changed back: restore them when the task ends.
 
 To see an app in another language or region, use `set_device_language` with `language`,
 `region` or `locale` (for example "fr", "FR" or "fr_FR"; a part you leave out stays as it is).

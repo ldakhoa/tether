@@ -311,15 +311,10 @@ impl Executor<'_> {
                     }
                     None => {
                         session.press_button(*button).await?;
-                        let device = session.device();
-                        let no_volume = device.kind == DeviceKind::Simulator
-                            && matches!(
-                                device.platform,
-                                DevicePlatform::Ios | DevicePlatform::IpadOs
-                            )
-                            && name.starts_with("volume");
-                        let note = if no_volume {
-                            " An iOS simulator keeps no volume of its own: sound plays at the Mac's volume, which no tool changes, so to stay quiet do not start audio or video."
+                        let simulator_volume = name.starts_with("volume")
+                            && super::settings::is_ios_simulator(&session.device());
+                        let note = if simulator_volume {
+                            " On an iOS simulator a volume button moves the simulator's own volume by one sixteenth, on top of the Mac's volume; to mute it in one step, call set_device_setting with volume 0."
                         } else {
                             ""
                         };

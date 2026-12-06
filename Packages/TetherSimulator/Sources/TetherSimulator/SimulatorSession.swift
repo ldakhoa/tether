@@ -1028,7 +1028,7 @@ public final class SimulatorSession: DeviceSession {
         try checkOpen()
         let audio = try? await audioRoutes()
         return try await SimulatorSettings.read(
-            simctl: simctl, guest: guest, audio: audio, location: SimulatedLocations.shared.location(for: device.id.rawValue, bootTime: bootTime))
+            simctl: simctl, guest: guest, audio: audio, volume: volumeControl(), location: SimulatedLocations.shared.location(for: device.id.rawValue, bootTime: bootTime))
     }
 
     public func settingsSupport() async -> DeviceSettingsSupport {
@@ -1036,8 +1036,9 @@ public final class SimulatorSession: DeviceSession {
         guard (try? checkOpen()) != nil else { return .none(reason: "The session for \(device.name) was closed.") }
         let audio = try? await audioRoutes()
         do {
-            let state = try await SimulatorSettings.read(simctl: simctl, guest: guest, audio: audio, location: nil)
-            return SimulatorSettings.support(state: state, audioAvailable: audio != nil, locationReason: locationReason)
+            let volume = volumeControl()
+            let state = try await SimulatorSettings.read(simctl: simctl, guest: guest, audio: audio, volume: volume, location: nil)
+            return SimulatorSettings.support(state: state, audioAvailable: audio != nil, volumeAvailable: volume != nil, locationReason: locationReason)
         } catch {
             var support = DeviceSettingsSupport.none(reason: "The simulator's settings could not be read: \(error.localizedDescription)")
             support[.simulatedLocation] = locationReason.map { .unsupported(reason: $0) } ?? .supported
@@ -1047,7 +1048,15 @@ public final class SimulatorSession: DeviceSession {
 
     public func apply(_ setting: DeviceSetting) async throws {
         try checkOpen()
-        try await SimulatorSettings.apply(setting, simctl: simctl, guest: guest) { try await self.audioRoutes() }
+        try await SimulatorSettings.apply(setting, simctl: simctl, guest: guest, volume: volumeControl()) { try await self.audioRoutes() }
+    }
+
+    /// The simulator's own volume, on devices with volume buttons (see `SimulatorVolume`).
+    private func volumeControl() -> (any SimulatorVolumeControl)? {
+        guard (try? buttonClient(for: .volumeDown)) != nil, let dataPath = bridgeDevice.info().dataPath else { return nil }
+        return SessionVolumeControl(settingsFile: SimulatorVolume.settingsFile(dataPath: dataPath)) { [self] up in
+            try await pressButton(up ? .volumeUp : .volumeDown)
+        }
     }
 
     private func audioRoutes() async throws -> TSBAudioRoutes {

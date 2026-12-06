@@ -1910,7 +1910,7 @@ pub static COMMANDS: &[Cmd] = &[
             "Hold the button this long before releasing it (1 to 10000).",
         )],
         max_positionals: 3,
-        notes: "On Apple Watch, home presses the Digital Crown, side opens Control Center (hold about 2000 ms for the power-off sheet) and action is the Ultra's Action button.",
+        notes: "On Apple Watch, home presses the Digital Crown, side opens Control Center (hold about 2000 ms for the power-off sheet) and action is the Ultra's Action button. On an iPhone or iPad simulator a volume button moves the simulator's own volume by one sixteenth; `tether call set_device_setting setting=volume value=0` mutes it in one step, leaving the Mac's volume alone.",
         example: "tether press home\n  tether press side --hold 2000",
         build: press,
     },

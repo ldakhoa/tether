@@ -610,7 +610,7 @@ impl Tool {
                 "Press one hardware-keyboard key, such as return, escape, tab, delete, an arrow or a letter, with optional modifiers held."
             }
             Self::PressButton => {
-                "Press a hardware button such as home, lock, volume up or down, siri or the app switcher; with hold_ms, hold it that long before releasing. On Apple Watch, home presses the Digital Crown, app_switcher double-presses it, side opens Control Center (hold about 2000 ms for the power-off sheet) and action is the Action button of Apple Watch Ultra."
+                "Press a hardware button such as home, lock, volume up or down, siri or the app switcher; with hold_ms, hold it that long before releasing. To mute an iPhone or iPad simulator, use set_device_setting with volume 0 rather than volume down. On Apple Watch, home presses the Digital Crown, app_switcher double-presses it, side opens Control Center (hold about 2000 ms for the power-off sheet) and action is the Action button of Apple Watch Ultra."
             }
             Self::RotateCrown => {
                 "Turn an Apple Watch's Digital Crown by amount crown units over duration_ms; positive moves a list toward its end, negative back. 100 units scroll watchOS Settings about three rows and 27 move a SwiftUI crown value at medium sensitivity by about 0.7; a faster turn goes further, as on a real watch. Fails on a device without a Digital Crown."

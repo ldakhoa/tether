@@ -314,7 +314,7 @@ impl DeviceSettingsState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingSupport {
     Supported,
-    /// One user-facing sentence, e.g. "The iOS Simulator plays at the Mac's volume."
+    /// One user-facing sentence, e.g. "The iOS Simulator's display does not apply colour filters."
     Unsupported(String),
 }
 

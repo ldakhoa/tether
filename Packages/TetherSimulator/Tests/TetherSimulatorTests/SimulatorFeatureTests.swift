@@ -145,10 +145,12 @@ struct SimulatorSettingsParsingTests {
     }
 
     @Test func unsupportedSettingsSayWhy() {
-        for setting: DeviceSetting in [.voiceOver(true), .colorFilter(.grayscale), .volume(0.5)] {
+        for setting: DeviceSetting in [.voiceOver(true), .colorFilter(.grayscale)] {
             #expect(SimulatorSettings.unsupportedReason(for: setting) != nil)
         }
         #expect(SimulatorSettings.unsupportedReason(for: .reduceMotion(true)) == nil)
+        // The volume is the simulator's own: see SimulatorVolumeTests.
+        #expect(SimulatorSettings.unsupportedReason(for: .volume(0)) == nil)
     }
 
     @Test func coreDeviceReportsClearOrTintedGlassAndLargerTextSizes() throws {

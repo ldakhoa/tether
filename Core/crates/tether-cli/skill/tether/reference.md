@@ -69,7 +69,8 @@ Tether may offer more tools than this file lists.
 - `rotate`: `orientation`* (`portrait`, `landscape_left`, `landscape_right`,
   `portrait_upside_down`, `left`, `right`). Simulators and Android emulators.
 - `press_button`: `button`* (`home`, `lock`, `volume_up`, `volume_down`, `siri`, `app_switcher`,
-  `side`, `action`), `hold_ms` (hold before releasing, 1 to 10000).
+  `side`, `action`), `hold_ms` (hold before releasing, 1 to 10000). On an iPhone or iPad
+  simulator a volume button moves its volume a sixteenth; `set_device_setting` `volume` 0 mutes it.
 - `rotate_crown` (Apple Watch only; listed while a watch is known): `amount`* (crown units,
   positive toward the end of a list; 100 scroll Settings about three rows), `duration_ms`
   (default 300).
@@ -172,7 +173,10 @@ step, after which only apps that trust user certificates (such as Chrome) are re
   takes). Folding waits for the display to change and answers with the posture, the angle and
   the display now in use. Works on foldable Android emulators and iPhone Duo simulators (Xcode 27+).
   If Xcode reports the Clear and Tinted presets for a simulator, `liquid_glass` values below 0.5
-  select Clear and values from 0.5 select Tinted.
+  select Clear and values from 0.5 select Tinted. An iPhone or iPad simulator's `volume` is its
+  own level, applied on top of the Mac's volume and moved in sixteenths with its volume buttons:
+  0 mutes its apps without touching the Mac's volume, output device or other apps, until the
+  simulator restarts (which sets 0.6 again).
 - `set_location`: `latitude`*, `longitude`*.
 - `clear_location`.
 - `play_route`: `points`* (each `latitude`, `longitude`), `speed` (metres per second).

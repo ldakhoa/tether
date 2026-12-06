@@ -259,7 +259,7 @@ extension DeviceSettingsState {
 /// Whether a device can change one setting, and if not, why.
 public enum SettingSupport: Hashable, Sendable, Codable {
     case supported
-    /// `reason` is one user-facing sentence, e.g. "The iOS Simulator plays at the Mac's volume."
+    /// `reason` is one user-facing sentence, e.g. "The iOS Simulator's display does not apply colour filters."
     case unsupported(reason: String)
 
     public var isSupported: Bool {

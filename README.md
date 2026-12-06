@@ -211,7 +211,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | Touch, keys, buttons, the screen as text | Yes | After Set Up Control… (below) | Yes (multi-touch) | Yes (multi-touch) |
 | Apps and crash reports | Yes | Yes | Yes | Yes |
 | Logs | Yes | Not yet | Yes | Yes |
-| Device settings, simulated location | Yes | Yes | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume, location & routes) | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume) |
+| Device settings, simulated location | Yes (volume is the simulator's own, on top of the Mac's; 0 mutes it) | Yes | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume, location & routes) | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume) |
 | Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No | No |
 | Network capture | Routed automatically | You set the proxy and trust the certificate on the device; Tether lists the steps | Routed automatically | Routed automatically via `adb reverse` |
 | Rotate | Yes | No | Yes | Yes (via `user_rotation`) |

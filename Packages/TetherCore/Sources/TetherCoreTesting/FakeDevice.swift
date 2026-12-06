@@ -485,7 +485,7 @@ public final class FakeSession: DeviceSession {
         SessionDiagnostics(engine: "Demo device", mirror: "Generated frames", quality: "Lossless · native resolution", input: "Ready")
     }
 
-    /// Makes these settings unsupported, as a simulator is for VoiceOver or the volume: their
+    /// Makes these settings unsupported, as a simulator is for VoiceOver or colour filters: their
     /// fields read nil, `settingsSupport()` gives the reason, and `apply` throws it.
     public func setUnsupportedSettings(_ reasons: [DeviceSettingKey: String]) {
         state.withLock { $0.unsupportedSettings = reasons }

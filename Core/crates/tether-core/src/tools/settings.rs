@@ -17,8 +17,8 @@ use super::catalog::Tool;
 use super::{ToolFailure, ToolOutput};
 use crate::device::DeviceSession;
 use crate::model::{
-    Capabilities, DeviceDescriptor, DeviceError, DevicePosture, FoldRequest, HINGE_MAX_DEGREES,
-    PostureState,
+    Capabilities, DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, DevicePosture,
+    FoldRequest, HINGE_MAX_DEGREES, PostureState,
 };
 use crate::settings::*;
 
@@ -84,10 +84,10 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::GetDeviceSettings => {
-            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass, volume and the simulated location) and say which of them this device can change; simulators, emulators and physical phones differ, so call it before set_device_setting. On a foldable (iPhone Duo or foldable Android) it also gives the posture and the display in use (Cover when closed, Inner when open), whose size coordinates are in."
+            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass, volume and the simulated location) and say which of them this device can change; simulators, emulators and physical phones differ, so call it before set_device_setting. An iPhone or iPad simulator's volume is its own level, applied on top of the Mac's volume; 0 means it is muted. On a foldable (iPhone Duo or foldable Android) it also gives the posture and the display in use (Cover when closed, Inner when open), whose size coordinates are in."
         }
         Tool::SetDeviceSetting => {
-            "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text, with an accessibility option on or with its animations slowed to watch a transition. On a foldable (iPhone Duo or foldable Android) posture and hinge_angle fold or unfold it, which switches between the cover and the inner display. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back."
+            "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text, with an accessibility option on or with its animations slowed to watch a transition. On a foldable (iPhone Duo or foldable Android) posture and hinge_angle fold or unfold it, which switches between the cover and the inner display. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back. To keep an iPhone or iPad simulator quiet, set volume to 0: it mutes the simulator's apps without touching the Mac's volume or other apps, until the simulator restarts."
         }
         Tool::SetLocation => {
             "Tell the device it is at a latitude and longitude, so apps that use location see that place; it stays until clear_location or another location replaces it."
@@ -121,7 +121,7 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             properties.insert(
                 "value".into(),
                 json!({"description": format!(
-                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over and slow_animations: true or false (slow_animations plays animations ten times slower on simulators and Android devices). color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1. posture (foldables): \"closed\", \"half_open\" or \"open\". hinge_angle (foldables): degrees from 0 (closed) to 180 (flat)."
+                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over and slow_animations: true or false (slow_animations plays animations ten times slower on simulators and Android devices). color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1 (volume 0 mutes; an iPhone or iPad simulator's volume moves in sixteenths). posture (foldables): \"closed\", \"half_open\" or \"open\". hinge_angle (foldables): degrees from 0 (closed) to 180 (flat)."
                 )}),
             );
         }
@@ -485,11 +485,20 @@ pub async fn run(
             let value = setting.value_text();
             let mut text = format!("Set {name} to {value} on {}.", device.name);
             // Ask the device what it holds now, so the agent hears what really happened.
+            let simulator_volume =
+                matches!(setting, DeviceSetting::Volume(_)) && is_ios_simulator(device);
             if let Ok(state) = session.settings().await
                 && let Some(actual) = state.value_text(key)
             {
                 if actual == value {
                     text.push_str(&format!(" The device reports {name}: {actual}."));
+                } else if simulator_volume
+                    && let (DeviceSetting::Volume(asked), Some(level)) = (setting, state.volume)
+                    && (asked.clamp(0.0, 1.0) - level).abs() < SIMULATOR_VOLUME_HALF_STEP
+                {
+                    text.push_str(&format!(
+                        " The device reports {name}: {actual}, the nearest step: a simulator's volume moves in sixteenths, one volume button press each."
+                    ));
                 } else {
                     text.push_str(&format!(
                         " The device reports {name}: {actual}, not {value}; it may have changed or ignored the request."
@@ -500,6 +509,11 @@ pub async fn run(
                 text.push_str(
                     " With VoiceOver on, one tap only selects an element and a double tap activates it; set voice_over to false when you are done.",
                 );
+            }
+            if simulator_volume {
+                text.push_str(&simulator_volume_note(
+                    matches!(setting, DeviceSetting::Volume(v) if *v < SIMULATOR_VOLUME_HALF_STEP),
+                ));
             }
             if matches!(setting, DeviceSetting::SlowAnimations(true)) {
                 text.push_str(
@@ -603,6 +617,30 @@ async fn fold(
     Ok(ToolOutput::text(text).with_summary(format!("Set {what} on {}", device.name)))
 }
 
+/// Half of one step of an iOS simulator's volume, which the volume buttons move in sixteenths.
+const SIMULATOR_VOLUME_HALF_STEP: f64 = 0.5 / 16.0;
+
+/// Whether the device is an iPhone or iPad simulator. Its volume is a level of its own that its
+/// apps apply on top of the Mac's volume: the volume buttons step it, CoreSimulator hands it to
+/// every app, and at 0 the apps are muted on the Mac's output device. It resets when the
+/// simulator boots.
+pub(crate) fn is_ios_simulator(device: &DeviceDescriptor) -> bool {
+    device.kind == DeviceKind::Simulator
+        && matches!(
+            device.platform,
+            DevicePlatform::Ios | DevicePlatform::IpadOs
+        )
+}
+
+/// What setting an iOS simulator's volume did, after the device's report.
+fn simulator_volume_note(muted: bool) -> String {
+    if muted {
+        " The simulator's apps are muted; the Mac's volume and its other apps are unchanged. It lasts until the simulator restarts, which sets the volume back to 0.6.".into()
+    } else {
+        " This is the simulator's own volume, applied on top of the Mac's volume, which no tool changes; set it to 0 to mute the simulator. It goes back to 0.6 when the simulator restarts.".into()
+    }
+}
+
 async fn require_location(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
@@ -632,6 +670,13 @@ async fn get(
         let value = state.value_text(key);
         if support.is_supported(key) {
             lines.push(match (key, value) {
+                (SettingKey::Volume, Some(value)) if is_ios_simulator(device) => {
+                    if state.volume == Some(0.0) {
+                        format!("{name}: {value} (muted: the simulator's apps play nothing; the Mac's volume is unchanged)")
+                    } else {
+                        format!("{name}: {value} (the simulator's own volume, applied on top of the Mac's volume; 0 mutes it)")
+                    }
+                }
                 (_, Some(value)) => format!("{name}: {value}"),
                 (SettingKey::SimulatedLocation, None) => {
                     format!("{name}: not simulated (the device uses its own)")

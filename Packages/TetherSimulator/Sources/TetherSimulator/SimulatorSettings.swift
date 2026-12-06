@@ -21,7 +21,9 @@ import TetherSimulatorBridge
 //   lives in the simulator's notifyd, so a reboot resets it to normal.
 // - audio output and input: CoreSimulator's audio routing port, the one behind Simulator.app's
 //   I/O > Audio Output / Audio Input menus.
-// - VoiceOver, colour filters and volume cannot be changed on a simulator: see
+// - volume: the simulator's own volume, which its apps apply on top of the Mac's volume; read from
+//   CoreSimulator's audio settings file and changed with the volume buttons: see `SimulatorVolume`.
+// - VoiceOver and colour filters cannot be changed on a simulator: see
 //   `SimulatorSettings.unsupportedReason(for:)`.
 
 /// A switch in Accessibility settings, kept in the guest's com.apple.Accessibility preferences.
@@ -48,7 +50,9 @@ enum SimulatorSettings {
 
     /// Reads the settings through `simctl ui`, the accessibility preferences and the audio port,
     /// concurrently. A setting the simulator cannot report stays nil.
-    static func read(simctl: Simctl, guest: SimulatorGuest, audio: TSBAudioRoutes?, location: GeoLocation?) async throws -> DeviceSettingsState {
+    static func read(
+        simctl: Simctl, guest: SimulatorGuest, audio: TSBAudioRoutes?, volume: (any SimulatorVolumeControl)?, location: GeoLocation?
+    ) async throws -> DeviceSettingsState {
         let udid = guest.udid
         async let appearance = simctl.run(["ui", udid, "appearance"], timeout: .seconds(20))
         async let coreDevice = try? SimulatorAppearance(guest: guest).read()
@@ -73,11 +77,14 @@ enum SimulatorSettings {
             state.audioOutput = try? audioRoute(fromUID: audio.hostDeviceUID(forInput: false))
             state.audioInput = try? audioRoute(fromUID: audio.hostDeviceUID(forInput: true))
         }
+        state.volume = volume?.level()
         state.simulatedLocation = location
         return state
     }
 
-    static func apply(_ setting: DeviceSetting, simctl: Simctl, guest: SimulatorGuest, audio: () async throws -> TSBAudioRoutes) async throws {
+    static func apply(
+        _ setting: DeviceSetting, simctl: Simctl, guest: SimulatorGuest, volume: (any SimulatorVolumeControl)?, audio: () async throws -> TSBAudioRoutes
+    ) async throws {
         let udid = guest.udid
         switch setting {
         case .appearance(let value):
@@ -100,7 +107,10 @@ enum SimulatorSettings {
             try await setAudio(route, input: true, routes: try await audio())
         case .liquidGlass(let value):
             try await SimulatorAppearance(guest: guest).setLiquidGlass(value)
-        case .voiceOver, .colorFilter, .volume:
+        case .volume(let value):
+            guard let volume else { throw DeviceError.unsupported(noVolumeReason) }
+            try await SimulatorVolume.set(value, control: volume)
+        case .voiceOver, .colorFilter:
             throw DeviceError.unsupported(unsupportedReason(for: setting) ?? "this setting")
         }
     }
@@ -117,10 +127,6 @@ enum SimulatorSettings {
             // GrayscaleDisplay and the MediaAccessibility filter keys reach apps, but the
             // simulator's display does not apply filters and its Settings has no Color Filters.
             "colour filters (the iOS Simulator's display does not apply them)"
-        case .volume:
-            // The volume buttons are accepted but the simulator keeps no volume level and shows no
-            // volume HUD; sound plays at the Mac's volume.
-            "the volume (the iOS Simulator plays at the Mac's volume)"
         default:
             nil
         }
@@ -128,7 +134,10 @@ enum SimulatorSettings {
 
     /// Which settings this simulator can change, from a settings read: the ones the simulator
     /// cannot change at all say why, and the rest are supported when they could be read.
-    static func support(state: DeviceSettingsState, audioAvailable: Bool, locationReason: String?) -> DeviceSettingsSupport {
+    /// Why a simulator without volume buttons (Apple Watch, Apple TV) cannot change its volume.
+    static let noVolumeReason = "the volume (only iPhone and iPad simulators have volume buttons, which set it)"
+
+    static func support(state: DeviceSettingsState, audioAvailable: Bool, volumeAvailable: Bool, locationReason: String?) -> DeviceSettingsSupport {
         var support = DeviceSettingsSupport([:], fallbackReason: "The simulator did not report this setting.")
         let readable: [DeviceSettingKey: String] = [
             .appearance: "`simctl ui` could not read the appearance on this runtime.",
@@ -147,7 +156,13 @@ enum SimulatorSettings {
             support[key] = audioAvailable && state.reports(key)
                 ? .supported : .unsupported(reason: "This version of Xcode has no audio routing for simulators.")
         }
-        for key in [DeviceSettingKey.voiceOver, .colorFilter, .volume] {
+        if !volumeAvailable {
+            support[.volume] = .unsupported(reason: "Only iPhone and iPad simulators have volume buttons, which set the volume.")
+        } else {
+            support[.volume] = state.reports(.volume)
+                ? .supported : .unsupported(reason: "CoreSimulator has not written this simulator's audio settings; it does once the simulator has booted.")
+        }
+        for key in [DeviceSettingKey.voiceOver, .colorFilter] {
             support[key] = .unsupported(reason: unsupportedSentence(for: key))
         }
         support[.simulatedLocation] = locationReason.map { .unsupported(reason: $0) } ?? .supported
@@ -159,7 +174,6 @@ enum SimulatorSettings {
         switch key {
         case .voiceOver: "The iOS Simulator cannot run the VoiceOver screen reader. Use Accessibility Inspector instead."
         case .colorFilter: "The iOS Simulator's display does not apply colour filters."
-        case .volume: "The iOS Simulator keeps no volume level; it plays at the Mac's volume."
         default: "The simulator cannot change this setting."
         }
     }

@@ -40,7 +40,7 @@ let usage = """
       set <device> <setting> <value>           appearance light|dark, contentSize <size>,
                                                increaseContrast|reduceMotion|reduceTransparency|
                                                showBorders|voiceOver|slowAnimations on|off, colorFilter <filter>,
-                                               liquidGlass|volume <0…1>, audioOutput|audioInput system|<uid>
+                                               liquidGlass|volume <0…1> (volume 0 mutes), audioOutput|audioInput system|<uid>
       audio-devices                            the Mac's audio devices and their UIDs
       location <device> set <lat> <lon>
       location <device> clear

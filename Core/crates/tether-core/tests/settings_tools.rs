@@ -10,7 +10,7 @@ use common::*;
 use serde_json::{Value, json};
 use tether_core::model::*;
 use tether_core::settings::*;
-use tether_core::testing::FakeEvent;
+use tether_core::testing::{FakeEvent, sample_devices};
 use tether_core::tools::{Tool, ToolFailure, ToolOutput};
 
 fn failure(result: Result<ToolOutput, ToolFailure>) -> String {
@@ -44,7 +44,7 @@ fn changes(h: &Harness) -> Vec<FakeEvent> {
 fn volume_unsupported() -> HashMap<SettingKey, String> {
     HashMap::from([(
         SettingKey::Volume,
-        "The iOS Simulator plays at the Mac's volume.".to_owned(),
+        "Only iPhone and iPad simulators have volume buttons, which set the volume.".to_owned(),
     )])
 }
 
@@ -147,7 +147,8 @@ async fn reads_every_setting_and_what_is_supported() {
             "slow_animations: off",
             "color_filter: none",
             "liquid_glass: 0",
-            "volume: 0.5",
+            // The sample device is an iPhone simulator, whose volume is its own.
+            "volume: 0.5 (the simulator's own volume, applied on top of the Mac's volume; 0 mutes it)",
             "location: not simulated (the device uses its own)",
             // The sample device cannot read or change its language and region.
             "This device cannot change:",
@@ -165,7 +166,7 @@ async fn unsupported_settings_are_listed_with_the_device_s_reason() {
     h.phone().set_unsupported_settings(HashMap::from([
         (
             SettingKey::Volume,
-            "The iOS Simulator plays at the Mac's volume.".to_owned(),
+            "Only iPhone and iPad simulators have volume buttons, which set the volume.".to_owned(),
         ),
         (
             SettingKey::SimulatedLocation,
@@ -177,7 +178,9 @@ async fn unsupported_settings_are_listed_with_the_device_s_reason() {
     assert!(!text.contains("\nvolume: "), "{text}");
     assert!(text.contains("This device cannot change:"), "{text}");
     assert!(
-        text.contains("- volume: The iOS Simulator plays at the Mac's volume."),
+        text.contains(
+            "- volume: Only iPhone and iPad simulators have volume buttons, which set the volume."
+        ),
         "{text}"
     );
     assert!(
@@ -257,7 +260,10 @@ async fn every_setting_takes_its_own_kind_of_value() {
             json!({"setting": "liquid_glass", "value": 0.75}),
             "liquid_glass: 0.75",
         ),
-        (json!({"setting": "volume", "value": 0.2}), "volume: 0.2"),
+        (
+            json!({"setting": "volume", "value": 0.2}),
+            "volume: 0.2 (the simulator's own volume, applied on top of the Mac's volume; 0 mutes it)",
+        ),
     ];
     for (arguments, expected) in cases {
         h.text("set_device_setting", arguments).await;
@@ -265,6 +271,93 @@ async fn every_setting_takes_its_own_kind_of_value() {
         assert!(text.lines().any(|l| l == expected), "{expected} in\n{text}");
     }
     assert_eq!(changes(&h).len(), 9);
+}
+
+#[tokio::test]
+async fn volume_zero_mutes_an_ios_simulator_and_says_the_mac_is_untouched() {
+    let h = Harness::new(vec![]);
+    let text = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "volume", "value": 0}),
+        )
+        .await;
+    assert!(
+        text.starts_with("Set volume to 0 on Fake iPhone. The device reports volume: 0."),
+        "{text}"
+    );
+    assert!(
+        text.contains("The simulator's apps are muted; the Mac's volume and its other apps are unchanged. It lasts until the simulator restarts"),
+        "{text}"
+    );
+    assert_eq!(
+        changes(&h),
+        vec![FakeEvent::Setting(DeviceSetting::Volume(0.0))]
+    );
+    let settings = h.text("get_device_settings", json!({})).await;
+    assert!(
+        settings.lines().any(|l| l
+            == "volume: 0 (muted: the simulator's apps play nothing; the Mac's volume is unchanged)"),
+        "{settings}"
+    );
+
+    let text = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "volume", "value": 0.5}),
+        )
+        .await;
+    assert!(
+        text.contains("This is the simulator's own volume, applied on top of the Mac's volume, which no tool changes; set it to 0 to mute the simulator."),
+        "{text}"
+    );
+    assert!(!text.contains("muted"), "{text}");
+}
+
+#[tokio::test]
+async fn volume_on_a_device_that_is_not_an_ios_simulator_has_no_simulator_note() {
+    let h = Harness::new(vec![]);
+    let mut devices = sample_devices("fake");
+    let mut android = devices[0].clone();
+    android.id = "FAKE-ANDROID".into();
+    android.name = "Fake Pixel".into();
+    android.kind = DeviceKind::Emulator;
+    android.platform = DevicePlatform::Android;
+    devices.push(android);
+    h.backend.set_devices(devices);
+    let text = h
+        .text(
+            "set_device_setting",
+            json!({"device": "FAKE-ANDROID", "setting": "volume", "value": 0}),
+        )
+        .await;
+    assert_eq!(
+        text,
+        "Set volume to 0 on Fake Pixel. The device reports volume: 0."
+    );
+    let settings = h
+        .text("get_device_settings", json!({"device": "FAKE-ANDROID"}))
+        .await;
+    assert!(settings.lines().any(|l| l == "volume: 0"), "{settings}");
+    let pressed = h
+        .text(
+            "press_button",
+            json!({"device": "FAKE-ANDROID", "button": "volume_down"}),
+        )
+        .await;
+    assert_eq!(pressed, "Pressed the volume down button.");
+}
+
+#[tokio::test]
+async fn a_volume_button_on_an_ios_simulator_points_to_muting_in_one_step() {
+    let h = Harness::new(vec![]);
+    let text = h
+        .text("press_button", json!({"button": "volume_down"}))
+        .await;
+    assert_eq!(
+        text,
+        "Pressed the volume down button. On an iOS simulator a volume button moves the simulator's own volume by one sixteenth, on top of the Mac's volume; to mute it in one step, call set_device_setting with volume 0."
+    );
 }
 
 #[tokio::test]
@@ -324,7 +417,7 @@ async fn an_unsupported_setting_fails_naming_what_is_supported() {
     );
     assert!(
         message.ends_with(
-            " cannot change volume: The iOS Simulator plays at the Mac's volume. It can change: appearance, text_size, increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over, slow_animations, color_filter, liquid_glass."
+            " cannot change volume: Only iPhone and iPad simulators have volume buttons, which set the volume. It can change: appearance, text_size, increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over, slow_animations, color_filter, liquid_glass."
         ),
         "{message}"
     );

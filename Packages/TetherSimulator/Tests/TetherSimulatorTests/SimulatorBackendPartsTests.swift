@@ -312,24 +312,24 @@ struct SimulatorSettingsSupportTests {
         state.appearance = .dark
         state.reduceMotion = false
         state.slowAnimations = false
-        let support = SimulatorSettings.support(state: state, audioAvailable: false, locationReason: nil)
+        let support = SimulatorSettings.support(state: state, audioAvailable: false, volumeAvailable: true, locationReason: nil)
         #expect(support.isSupported(.appearance))
         #expect(support.isSupported(.reduceMotion))
         #expect(support.isSupported(.slowAnimations))
-        #expect(SimulatorSettings.support(state: DeviceSettingsState(), audioAvailable: false, locationReason: nil).reason(for: .slowAnimations)?.isEmpty == false)
+        #expect(SimulatorSettings.support(state: DeviceSettingsState(), audioAvailable: false, volumeAvailable: true, locationReason: nil).reason(for: .slowAnimations)?.isEmpty == false)
         #expect(support.isSupported(.simulatedLocation))
         #expect(!support.isSupported(.contentSize))
         #expect(support.reason(for: .audioOutput)?.contains("audio routing") == true)
         for key in [DeviceSettingKey.voiceOver, .colorFilter, .liquidGlass, .volume] {
             #expect(support.reason(for: key)?.isEmpty == false)
         }
-        let noLocation = SimulatorSettings.support(state: state, audioAvailable: true, locationReason: "No location.")
+        let noLocation = SimulatorSettings.support(state: state, audioAvailable: true, volumeAvailable: true, locationReason: "No location.")
         #expect(noLocation.reason(for: .simulatedLocation) == "No location.")
     }
 
     @Test func glassIsSupportedWhenXcodeReportsIt() {
         let state = DeviceSettingsState(liquidGlass: 0, liquidGlassControl: .clearOrTinted)
-        #expect(SimulatorSettings.support(state: state, audioAvailable: false, locationReason: nil).isSupported(.liquidGlass))
+        #expect(SimulatorSettings.support(state: state, audioAvailable: false, volumeAvailable: true, locationReason: nil).isSupported(.liquidGlass))
         #expect(state.applying(.liquidGlass(0.7)).liquidGlass == 1)
         #expect(state.applying(.liquidGlass(0.3)).liquidGlass == 0)
     }
