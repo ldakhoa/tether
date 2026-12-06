@@ -276,4 +276,7 @@ the emulator console and gRPC, with no adb or Java install needed.
 
 ## License
 
-Tether does not have a license file yet. One will be added before the first release.
+Tether is free software under the [GNU General Public License, version 3](LICENSE). You may use
+it, study it, change it and share it; if you distribute a changed version, its source must be
+available under the same license. The projects it builds on keep their own licenses (see
+[Acknowledgements](#acknowledgements)).

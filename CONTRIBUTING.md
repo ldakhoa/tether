@@ -40,5 +40,13 @@ Open a pull request against `main`. Before you do:
   identifiers or absolute paths. Tests and fixtures use made-up ones (`Test iPhone`,
   `/Users/someone`, `example.com`, `192.0.2.4`), and published pictures come from the app's demo
   mode.
-- Code adapted from another project needs that project's license to allow it, and an entry in a
-  `NOTICE` file beside it (see [Packages/TetherSimulator/NOTICE](Packages/TetherSimulator/NOTICE)).
+- Code adapted from another project needs a license that allows its use under the GNU General
+  Public License, version 3, and an entry in a `NOTICE` file beside it (see
+  [Packages/TetherSimulator/NOTICE](Packages/TetherSimulator/NOTICE)).
+
+## License
+
+Tether is licensed under the [GNU General Public License, version 3](LICENSE). By sending a change
+you agree that it is released under that license. You also agree that the maintainer may
+distribute builds containing it through Apple's App Store and TestFlight, whose terms add
+conditions the license does not have; the companion app in `iOS/` is distributed that way.

@@ -15,7 +15,7 @@ members = [
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-license = "UNLICENSED"
+license = "GPL-3.0-only"
 publish = false
 
 # Exact versions: the generated Swift bindings must match the uniffi runtime, and the MCP SDK

@@ -94,7 +94,9 @@ means something was not rebuilt.
   and SF Symbols; no custom chrome where the system has a component.
 - The iOS app is native Apple UI throughout.
 - Write comments, names and documents for an outside reader.
-- Code adapted from elsewhere gets a `NOTICE` entry (see `Packages/TetherSimulator/NOTICE`).
+- Tether is licensed under GPL-3.0 (`LICENSE`). Code adapted from elsewhere, and every new
+  dependency, must have a license that allows that (MIT, BSD, Apache-2.0 and MPL-2.0 do), and
+  adapted code gets a `NOTICE` entry (see `Packages/TetherSimulator/NOTICE`).
 
 ## What must never be committed
 
