@@ -84,6 +84,25 @@ import Testing
         model.stop()
     }
 
+    @Test func aClosedBranchIsOneCanvasPlaneAndCanBeOpenedFromTheCanvas() async throws {
+        let model = ViewInspectorModel(source: FixedSnapshotSource(snapshot: Self.snapshot()), deviceName: "Test iPhone")
+        defer { model.stop() }
+        await model.load()
+
+        let group = try #require(model.scene.first { $0.id == "button" })
+        #expect(group.fragments.map(\.id) == ["button", "buttonLabel"])
+        #expect(model.canvasItemID(containing: "buttonLabel") == "button")
+        model.openCanvasItem("button")
+        #expect(model.focusedID == nil)
+        #expect(model.rows.contains { $0.id == "buttonLabel" })
+        let child = try #require(model.scene.first { $0.id == "buttonLabel" })
+        #expect(child.level > group.level)
+
+        model.toggleExpanded("button")
+        #expect(!model.scene.contains { $0.id == "buttonLabel" })
+        #expect(model.scene.first { $0.id == "button" } == group)
+    }
+
     @Test func deepRowsAreIndentedLessPerLevel() {
         typealias Outline = HierarchyOutlineView
         #expect(Outline.indentation(forLevel: 0) == 0)

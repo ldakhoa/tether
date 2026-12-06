@@ -337,14 +337,9 @@ public struct ViewSnapshot: Sendable {
     /// The node and everything inside it, in draw order.
     public func subtree(of id: String) -> [ViewSnapshotNode] {
         guard let start = indexByID[id] else { return [] }
-        var inside: Set<String> = [id]
-        var result = [nodes[start]]
-        for node in nodes[(start + 1)...] {
-            guard let parent = node.parentID, inside.contains(parent) else { continue }
-            inside.insert(node.id)
-            result.append(node)
-        }
-        return result
+        let depth = nodes[start].depth
+        let descendants = nodes[(start + 1)...].prefix { $0.depth > depth }
+        return Array(nodes[start..<(start + 1 + descendants.count)])
     }
 
     /// The highest level of any node.
@@ -370,6 +365,8 @@ public struct ViewSnapshotTarget: Identifiable, Hashable, Sendable {
     /// e.g. the bundle identifier, for the picker.
     public var detail: String?
     public var isInBackground: Bool
+    /// Each enclosing source chain records which child listed this target.
+    var sourceIndexes: [Int] = []
 
     public init(id: String, stableKey: String, name: String, detail: String? = nil, isInBackground: Bool = false) {
         self.id = id
@@ -420,10 +417,12 @@ public struct ViewDetailRow: Identifiable, Sendable, Equatable {
     /// For a rectangle (a frame, bounds): its numbers, which the inspector lays out as X, Y,
     /// width and height; `value` says the same in one line.
     public var rect: CGRect?
+    /// The original value when the property is a boolean.
+    public var flag: Bool?
 
     public init(
         id: String, title: String, value: String, color: ViewDetailColor? = nil, style: Style = .plain,
-        linkedNodeID: String? = nil, constraint: ViewConstraintDrawing? = nil, rect: CGRect? = nil
+        linkedNodeID: String? = nil, constraint: ViewConstraintDrawing? = nil, rect: CGRect? = nil, flag: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -433,6 +432,7 @@ public struct ViewDetailRow: Identifiable, Sendable, Equatable {
         self.linkedNodeID = linkedNodeID
         self.constraint = constraint
         self.rect = rect
+        self.flag = flag
     }
 }
 

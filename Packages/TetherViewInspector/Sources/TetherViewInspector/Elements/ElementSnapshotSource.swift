@@ -286,11 +286,11 @@ public final class ElementSnapshotSource: ViewSnapshotSource {
         for (id, title, value) in optional {
             if let value = nonEmpty(value) { identity.append(ViewDetailRow(id: id, title: title, value: value)) }
         }
-        identity.append(ViewDetailRow(id: "enabled", title: "Enabled", value: element.isEnabled ? "Yes" : "No"))
+        identity.append(ViewDetailRow(id: "enabled", title: "Enabled", value: element.isEnabled ? "Yes" : "No", flag: element.isEnabled))
         var layout = [
             ViewDetailRow(id: "frame", title: "Frame", value: ViewValueFormat.rect(element.frame), rect: element.frame)
         ]
-        if node.isHidden { layout.append(ViewDetailRow(id: "onScreen", title: "On Screen", value: "No")) }
+        if node.isHidden { layout.append(ViewDetailRow(id: "onScreen", title: "On Screen", value: "No", flag: false)) }
         layout.append(ViewDetailRow(id: "children", title: "Children", value: String(element.children.count)))
         return [
             ViewDetailSection(id: "identity", title: "Identity", rows: identity),

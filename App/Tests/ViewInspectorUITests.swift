@@ -162,6 +162,31 @@ struct ViewInspectorUITests {
         model.stop()
     }
 
+    @Test func lookinOnlyTakesPrecedenceForTheForegroundApp() async throws {
+        let device = Self.device()
+        let (registry, session) = try await registry(with: device)
+        let server = LookinApp(
+            device: .simulator(device.id.rawValue), port: 47164, bundleIdentifier: "com.example.Notes", name: "Notes Demo")
+        let lookin = SilentLookinService(available: [server])
+        let probe = EmptyViewProbe()
+        let ui = ViewInspectorUI(
+            source: .lookin(lookin), registry: registry, viewProbe: probe, probeLibrary: nil, showsWindows: false)
+        let model = ViewInspectorModel(source: ui.source(for: device, lookin: lookin), deviceName: device.name)
+        defer { model.stop() }
+
+        try await session.launchApp(bundleID: "com.example.Notes", options: AppLaunchOptions())
+        await model.load()
+        #expect(model.snapshot?.content == .views)
+        #expect(model.target?.id == server.id)
+        #expect(probe.calls == 0)
+
+        try await session.launchApp(bundleID: "com.apple.Preferences", options: AppLaunchOptions())
+        await model.load()
+        #expect(model.snapshot?.content == .accessibilityElements)
+        #expect(model.target?.stableKey == "com.apple.Preferences")
+        #expect(probe.calls == 1)
+    }
+
     @Test func otherDevicesShowTheirAccessibilityElementsWithoutAskingLookin() async throws {
         let device = Self.device("Test Pixel", kind: .emulator, platform: .android)
         let (registry, _) = try await registry(with: device)
@@ -290,12 +315,14 @@ private final class CountingLookinService: LookinService {
     }
 }
 
-/// A Lookin service on a device where no app embeds LookinServer.
+/// A Lookin service with scripted discovery and an empty hierarchy for any app it finds.
 private struct SilentLookinService: LookinService {
     struct Unused: Error {}
 
-    func apps(on device: LookinDevice) async throws -> [LookinApp] { [] }
-    func hierarchy(of app: LookinApp) async throws -> LookinHierarchy { throw Unused() }
+    var available: [LookinApp] = []
+
+    func apps(on device: LookinDevice) async throws -> [LookinApp] { available }
+    func hierarchy(of app: LookinApp) async throws -> LookinHierarchy { LookinHierarchy(app: app, windows: []) }
     func attributes(of app: LookinApp, layerOID: UInt64) async throws -> [LookinAttributeGroup] { throw Unused() }
     func image(of app: LookinApp, layerOID: UInt64, scope: LookinImageScope) async throws -> LookinImage { throw Unused() }
     func screenshot(of app: LookinApp) async throws -> LookinImage { throw Unused() }

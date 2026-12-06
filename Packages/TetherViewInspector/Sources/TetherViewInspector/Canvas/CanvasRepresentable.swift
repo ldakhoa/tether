@@ -13,7 +13,7 @@ struct CanvasRepresentable: NSViewRepresentable {
         view.onHover = { [weak model] id in model?.hoveredID = id }
         view.onFocus = { [weak model] id in
             guard let model else { return }
-            if let id { model.focus(on: id) }
+            if let id { model.openCanvasItem(id) }
         }
         view.onCameraChange = { [weak model] camera in model?.cameraChangedOnCanvas(camera) }
         view.onResize = { [weak model] size in
@@ -27,12 +27,20 @@ struct CanvasRepresentable: NSViewRepresentable {
 
     func updateNSView(_ view: LayerCanvasView, context: Context) {
         view.allowsRotation = model.mode == .threeD
-        view.animatesChanges = model.animatesCamera
+        view.animatesChanges = model.animatesCamera && !context.environment.accessibilityReduceMotion
+        let constraint = model.drawnConstraint
+        var frames: [String: CGRect] = [:]
+        if let constraint {
+            for id in [constraint.first.nodeID, constraint.second?.nodeID].compactMap({ $0 }) {
+                frames[id] = model.snapshot?.node(id: id)?.screenFrame
+            }
+        }
         view.update(
             content: LayerCanvasView.Content(
                 items: model.scene, contentSize: model.contentSize, wireframeOnly: model.wireframeOnly),
             images: model.images, imageGeneration: model.imageGeneration, visibleLevels: model.levelRange,
-            selectedID: model.selectedID, hoveredID: model.hoveredID, constraint: model.drawnConstraint)
-        view.setCamera(model.camera, animated: true)
+            selectedID: model.canvasItemID(containing: model.selectedID), hoveredID: model.canvasItemID(containing: model.hoveredID),
+            constraint: constraint, constraintFrames: frames)
+        view.setCamera(model.camera, animated: !model.isAdjustingCamera)
     }
 }

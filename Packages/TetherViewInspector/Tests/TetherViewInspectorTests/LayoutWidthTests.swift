@@ -4,18 +4,13 @@ import Testing
 
 @testable import TetherViewInspector
 
-/// The window must stay usable at every size: the control bar under the canvas gives way in steps
-/// instead of running past the canvas, the columns keep their limits, and the smallest window
-/// holds all three columns. In the style of the inspector's width tests: host a view in a fixed
-/// width, then read the widths SwiftUI asks for and look for AppKit controls past the edges.
+/// Exercises the controls and split view at the smallest supported sizes.
 @MainActor @Suite(.serialized) struct LayoutWidthTests {
     struct Widths {
         var minimum: CGFloat
         var laidOut: CGFloat
         /// AppKit controls drawn past the container's sides, with their frames.
         var pastEdges: [String]
-        /// The AppKit controls shown, by class name.
-        var controls: [String]
     }
 
     func demoModel() async -> ViewInspectorModel {
@@ -42,11 +37,9 @@ import Testing
             try? await Task.sleep(for: .milliseconds(60))
         }
         var pastEdges: [String] = []
-        var controls: [String] = []
         func visit(_ view: NSView) {
             for subview in view.subviews where !subview.isHiddenOrHasHiddenAncestor {
                 if subview is NSControl {
-                    controls.append(String(describing: type(of: subview)))
                     let frame = subview.convert(subview.bounds, to: container)
                     if frame.width > 0, frame.minX < -0.5 || frame.maxX > width + 0.5 {
                         pastEdges.append("\(type(of: subview)) at x \(frame.minX)…\(frame.maxX)")
@@ -59,45 +52,20 @@ import Testing
         let result = Widths(
             minimum: controller.sizeThatFits(in: CGSize(width: 0, height: height)).width,
             laidOut: controller.sizeThatFits(in: CGSize(width: width, height: height)).width,
-            pastEdges: pastEdges, controls: controls)
+            pastEdges: pastEdges)
         hosting.removeFromSuperview()
         return result
     }
 
-    @Test(arguments: [CGFloat(300), 380, 460, 560, 700, 1000])
-    func theControlBarFitsTheCanvasAtEveryWidth(width: CGFloat) async {
+    @Test func displaySettingsAndZoomControlsFitTheirContainers() async {
         let model = await demoModel()
-        let bar = await widths(of: CanvasControlBar(model: model), width: width)
-        #expect(bar.minimum <= width, "minimum \(bar.minimum) at \(width)")
-        #expect(bar.laidOut <= width, "laid out \(bar.laidOut) at \(width)")
-        #expect(bar.pastEdges.isEmpty, "\(bar.pastEdges)")
-    }
-
-    @Test func theControlBarGivesWayInSteps() async {
-        let model = await demoModel()
-        // SwiftUI draws the slider itself, so only the steppers and the segmented controls (the
-        // 3D/2D picker, and the zoom buttons when they are not a menu) show up as AppKit controls.
-        func segments(_ widths: Widths) -> Int { widths.controls.filter { $0.contains("Segmented") }.count }
-        // Wide: the level steppers and the zoom buttons.
-        let wide = await widths(of: CanvasControlBar(model: model), width: 1000)
-        #expect(wide.controls.contains { $0.contains("Stepper") }, "\(wide.controls)")
-        #expect(segments(wide) == 2, "\(wide.controls)")
-        // As narrow as the canvas goes: menus instead of the steppers and the zoom buttons.
-        let narrow = await widths(of: CanvasControlBar(model: model), width: ViewInspectorView.Layout.canvasMinimumWidth)
-        #expect(!narrow.controls.contains { $0.contains("Stepper") }, "\(narrow.controls)")
-        #expect(segments(narrow) == 1, "\(narrow.controls)")
-    }
-
-    @Test func eachLayoutIsNarrowerThanTheOneBefore() async {
-        let model = await demoModel()
-        var last = CGFloat.infinity
-        for layout in CanvasControlBar.Layout.allCases {
-            let measured = await widths(of: CanvasControlBar(model: model, fixedLayout: layout), width: 2000)
-            #expect(measured.minimum < last, "\(layout) is \(measured.minimum), not narrower than \(last)")
-            last = measured.minimum
-        }
-        // The narrowest fits the narrowest canvas.
-        #expect(last <= ViewInspectorView.Layout.canvasMinimumWidth)
+        let settings = await widths(of: CanvasDisplayOptions(model: model), width: 250, height: 240)
+        #expect(settings.minimum <= 250)
+        #expect(settings.pastEdges.isEmpty, "\(settings.pastEdges)")
+        let zoom = await widths(of: CanvasZoomControl(model: model), width: 170)
+        #expect(zoom.minimum <= 170)
+        #expect(zoom.pastEdges.isEmpty, "\(zoom.pastEdges)")
+        model.stop()
     }
 
     @Test func theSmallestWindowHoldsEveryColumnAtItsNarrowest() {
@@ -121,8 +89,7 @@ import Testing
         #expect(window.contentMinSize == ViewInspectorView.Layout.minimumWindow)
     }
 
-    /// Every toolbar button, Show Clipped Content among them, fits the smallest window: none goes
-    /// to the overflow menu.
+    /// The toolbar keeps access to the display settings at the smallest window size.
     @Test func theToolbarFitsTheSmallestWindow() async throws {
         let model = await demoModel()
         let controller = ViewInspectorWindowController(model: model)
@@ -139,7 +106,7 @@ import Testing
         let visible = Set((toolbar.visibleItems ?? []).map(\.itemIdentifier))
         #expect(items.count >= 5, "\(items.map(\.label))")
         let labels = items.map { $0.label.isEmpty ? $0.paletteLabel : $0.label }
-        #expect(labels.contains("Show Clipped Content"), "\(labels)")
+        #expect(labels.contains("Display Options"), "\(labels)")
         let overflowing = items.filter { !visible.contains($0.itemIdentifier) }.map { $0.label.isEmpty ? $0.paletteLabel : $0.label }
         #expect(overflowing.isEmpty, "in the overflow menu: \(overflowing)")
         model.stop()

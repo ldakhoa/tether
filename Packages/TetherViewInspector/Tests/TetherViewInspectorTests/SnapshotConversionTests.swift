@@ -114,6 +114,7 @@ import TetherLookinTesting
             ])
         #expect(sections[1].rows.map(\.title) == ["Hidden", "Opacity", "Background"])
         #expect(sections[1].rows.map(\.value) == ["No", "0.5", "#0080FF"])
+        #expect(sections[1].rows[0].flag == false)
         #expect(sections[1].rows[2].color == ViewDetailColor(red: 0, green: 0.5, blue: 1))
         // An identifier without a known title keeps its identifier.
         #expect(sections[2].rows.map(\.title) == ["Text", "lb_x_y"])

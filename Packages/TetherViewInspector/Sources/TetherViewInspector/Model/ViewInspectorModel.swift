@@ -86,7 +86,12 @@ public final class ViewInspectorModel {
     }
     public var hoveredID: String?
     public var expandedIDs: Set<String> = [] {
-        didSet { if expandedIDs != oldValue { rebuildRows() } }
+        didSet {
+            guard expandedIDs != oldValue else { return }
+            rebuildRows()
+            rebuildScene(keepingRange: true)
+            if isFitted { fitToView() }
+        }
     }
     public var filterText = "" {
         didSet {
@@ -96,14 +101,18 @@ public final class ViewInspectorModel {
         }
     }
     public var showsHiddenViews = false {
-        didSet { if showsHiddenViews != oldValue { rebuildScene(keepingRange: false) } }
+        didSet {
+            guard showsHiddenViews != oldValue else { return }
+            rebuildScene(keepingRange: true)
+            if isFitted { fitToView() }
+        }
     }
     /// Whether the canvas draws what the app clips away: nodes wholly outside the screen or a
     /// clipping ancestor, and the clipped parts of the others. Off, as in Xcode's view debugger.
     public var showsClippedContent = false {
         didSet {
             guard showsClippedContent != oldValue else { return }
-            rebuildScene(keepingRange: false)
+            rebuildScene(keepingRange: true)
             if isFitted { fitToView() }
         }
     }
@@ -113,6 +122,8 @@ public final class ViewInspectorModel {
     public var isSidebarPresented = true
     /// Whether the canvas animates camera changes it did not make (off for snapshot tests).
     public var animatesCamera = true
+    /// A toolbar slider follows the pointer directly while the person is dragging it.
+    var isAdjustingCamera = false
 
     /// 3D: turned and spread; 2D: straight on and flat, and dragging moves instead of turning.
     public var mode: CanvasMode = .threeD {
@@ -148,6 +159,8 @@ public final class ViewInspectorModel {
     }
 
     @ObservationIgnored private var preferredTargetKey: String?
+    @ObservationIgnored private var appliedTarget: ViewSnapshotTarget?
+    @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var imageTask: Task<Void, Never>?
     @ObservationIgnored private var detailTask: Task<Void, Never>?
@@ -190,6 +203,7 @@ public final class ViewInspectorModel {
 
     /// Stops loading, as closing the window does.
     public func stop() {
+        loadGeneration += 1
         loadTask?.cancel()
         imageTask?.cancel()
         detailTask?.cancel()
@@ -199,6 +213,7 @@ public final class ViewInspectorModel {
         detailTask = nil
         actionTask = nil
         isLoadingImages = false
+        isReloading = false
     }
 
     /// Takes a snapshot now; returns when it is on screen or failed (images keep arriving).
@@ -207,19 +222,25 @@ public final class ViewInspectorModel {
             state = .deviceNotRunning
             return
         }
+        loadGeneration += 1
+        let generation = loadGeneration
         if snapshot == nil, !isOfferingRelaunch { state = .loading }
         isReloading = snapshot != nil
-        defer { isReloading = false }
+        defer { if generation == loadGeneration { isReloading = false } }
+        var requestedTarget: ViewSnapshotTarget?
         do {
             let targets = try await source.targets()
             try Task.checkCancellation()
+            guard generation == loadGeneration else { return }
             self.targets = targets
             guard let chosen = choose(from: targets) else {
                 throw ViewSnapshotError.noTarget("Nothing answered.")
             }
-            target = chosen
+            requestedTarget = chosen
             let snapshot = try await source.snapshot(of: chosen)
             try Task.checkCancellation()
+            guard generation == loadGeneration else { return }
+            target = chosen
             // The choice of elements lasts while the same app is in front.
             if let key = elementsChosenKey, key != chosen.stableKey { elementsChosenKey = nil }
             if let action = ProbeRelauncher.offer(in: snapshot), elementsChosenKey != chosen.stableKey {
@@ -233,6 +254,8 @@ public final class ViewInspectorModel {
             state = .loaded
         } catch is CancellationError {
         } catch let error as ViewSnapshotError {
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            target = requestedTarget
             clearSnapshot()
             offeredSnapshot = nil
             switch error {
@@ -241,7 +264,10 @@ public final class ViewInspectorModel {
             case .failed(let message): state = .failed(message)
             }
         } catch {
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            target = requestedTarget
             clearSnapshot()
+            offeredSnapshot = nil
             state = .failed(error.localizedDescription)
         }
     }
@@ -296,6 +322,7 @@ public final class ViewInspectorModel {
         imageTask = nil
         isLoadingImages = false
         snapshot = nil
+        appliedTarget = nil
         images = [:]
         scene = []
         rows = []
@@ -309,7 +336,13 @@ public final class ViewInspectorModel {
     private func apply(_ snapshot: ViewSnapshot, target: ViewSnapshotTarget) {
         // A failure stays beside the note that offered the action, and goes with it.
         if case .failed = actionState, snapshot.note?.action == nil { actionState = .idle }
-        let first = self.snapshot == nil
+        let first = appliedTarget?.id != target.id || appliedTarget?.stableKey != target.stableKey
+            || appliedTarget?.sourceIndexes != target.sourceIndexes || self.snapshot?.content != snapshot.content
+        appliedTarget = target
+        if first {
+            focusedID = nil
+            selectedID = nil
+        }
         self.snapshot = snapshot
         var images: [String: CGImage] = [:]
         for node in snapshot.nodes { if let image = node.image { images[node.id] = image } }
@@ -587,6 +620,21 @@ public final class ViewInspectorModel {
 
     public var focusedNode: ViewSnapshotNode? { focusedID.flatMap { snapshot?.node(id: $0) } }
 
+    /// Opens a group on the canvas, or isolates the subtree of an already open view.
+    func openCanvasItem(_ id: String) {
+        guard let node = snapshot?.node(id: id) else { return }
+        if !node.childIDs.isEmpty, !expandedIDs.contains(id), focusedID != id {
+            expandedIDs.insert(id)
+        } else {
+            focus(on: id)
+        }
+    }
+
+    func canvasItemID(containing id: String?) -> String? {
+        guard let id else { return nil }
+        return scene.first { $0.id == id || $0.fragments.contains { $0.id == id } }?.id
+    }
+
     private func rebuildScene(keepingRange: Bool) {
         guard let snapshot else {
             scene = []
@@ -594,31 +642,50 @@ public final class ViewInspectorModel {
             levelRange = 0...0
             return
         }
-        var included = focusedID.map { snapshot.subtree(of: $0) } ?? snapshot.nodes
-        if !showsHiddenViews {
-            included.removeAll { $0.isEffectivelyHidden && $0.id != focusedID }
-        }
         let clips = !showsClippedContent
-        if clips {
-            included.removeAll { $0.isClipped && $0.id != focusedID }
+        func isIncluded(_ node: ViewSnapshotNode) -> Bool {
+            node.id == focusedID || ((showsHiddenViews || !node.isEffectivelyHidden) && (!clips || !node.isClipped))
         }
         // A focused node that is clipped away is drawn whole.
         func drawnFrame(_ node: ViewSnapshotNode) -> CGRect {
             clips && !node.isClipped ? node.visibleFrame : node.screenFrame
         }
-        var index: [String: Int] = [:]
-        for (offset, node) in included.enumerated() { index[node.id] = offset }
-        let levels = ViewLevels.assign(
-            included.map { node in
-                ViewLevels.Item(
-                    parent: node.parentID.flatMap { index[$0] }, frame: drawnFrame(node), isVisible: true,
-                    drawsContent: node.drawsContent)
-            })
-        scene = zip(included, levels).map { node, level in
-            CanvasItem(
-                id: node.id, frame: drawnFrame(node), fullFrame: node.screenFrame, level: level,
+        var items: [CanvasItem] = []
+        var inputs: [ViewLevels.Item] = []
+        func visit(_ id: String, parent: Int?) {
+            guard let node = snapshot.node(id: id) else { return }
+            guard isIncluded(node) else {
+                // A clipped parent can still have visible children outside its own bounds.
+                for childID in node.childIDs { visit(childID, parent: parent) }
+                return
+            }
+            let grouped = !node.childIDs.isEmpty && !expandedIDs.contains(id) && id != focusedID
+            var item = CanvasItem(
+                id: id, frame: drawnFrame(node), fullFrame: node.screenFrame, level: 0,
                 drawOrder: node.drawOrder, isHidden: node.isEffectivelyHidden, drawsContent: node.drawsContent)
+            if grouped {
+                for member in snapshot.subtree(of: id) where isIncluded(member) {
+                    let frame = drawnFrame(member)
+                    guard !frame.isEmpty else { continue }
+                    item.frame = item.frame.isEmpty ? frame : item.frame.union(frame)
+                    item.drawsContent = item.drawsContent || member.drawsContent
+                    item.fragments.append(CanvasFragment(
+                        id: member.id, frame: frame, contentsRect: CanvasItem.contentsRect(for: frame, in: member.screenFrame),
+                        isDimmed: member.isEffectivelyHidden && !item.isHidden))
+                }
+            }
+            let index = items.count
+            items.append(item)
+            inputs.append(ViewLevels.Item(
+                parent: parent, frame: item.frame, isVisible: !item.isHidden, drawsContent: item.drawsContent))
+            if !grouped {
+                for childID in node.childIDs { visit(childID, parent: index) }
+            }
         }
+        for id in focusedID.map({ [$0] }) ?? snapshot.rootIDs { visit(id, parent: nil) }
+        let levels = ViewLevels.assign(inputs)
+        for index in items.indices { items[index].level = levels[index] }
+        scene = items
         let wasFull = levelRange == 0...maxLevel
         maxLevel = levels.max() ?? 0
         adaptSpacing()
@@ -646,7 +713,9 @@ public final class ViewInspectorModel {
     public var contentSize: CGSize { snapshot?.screenSize ?? CGSize(width: 390, height: 844) }
 
     private var projection: CanvasProjection {
-        CanvasProjection(camera: camera, contentSize: contentSize, viewSize: canvasSize, visibleLevels: levelRange)
+        CanvasProjection(
+            camera: camera, contentSize: contentSize, viewSize: canvasSize, visibleLevels: levelRange,
+            sceneBounds: CanvasProjection.screenBounds(of: scene))
     }
 
     /// Zooms and moves so the drawn nodes fill the canvas.
@@ -670,15 +739,15 @@ public final class ViewInspectorModel {
     public func zoomOut() { zoom(by: 0.8) }
 
     /// One screen point to one canvas point.
-    public func zoomToActualSize() {
-        isFitted = false
-        camera = projection.zoomed(to: 1, keeping: CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2))
-    }
+    public func zoomToActualSize() { setZoom(1) }
 
     private func zoom(by factor: Double) {
+        setZoom(camera.zoom * factor)
+    }
+
+    func setZoom(_ zoom: Double) {
         isFitted = false
-        camera = projection.zoomed(
-            to: camera.zoom * factor, keeping: CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2))
+        camera = projection.zoomed(to: zoom, keeping: CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2))
     }
 
     /// The spread between levels, as the slider sets it (3D only).
@@ -719,10 +788,12 @@ public final class ViewInspectorModel {
             target.yaw = 0
             target.pitch = 0
             target.spacing = 0
+            target.perspective = 0
         case .threeD:
             target.yaw = last3DCamera.yaw
             target.pitch = last3DCamera.pitch
             target.spacing = last3DCamera.spacing
+            target.perspective = last3DCamera.perspective
             if target.isFlat {
                 target = CanvasCamera.exploded
                 if !spacingWasSet { target.spacing = Self.defaultSpacing(levelCount: maxLevel + 1, screenSize: contentSize) }

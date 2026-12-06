@@ -35,7 +35,7 @@ public final class ViewInspectorWindows {
 
     private func show(key: String, deviceName: String, makeSource: () -> any ViewSnapshotSource) -> ViewInspectorModel {
         if let existing = windows[key] {
-            if existing.model.state == .loaded || existing.model.isOfferingRelaunch { existing.model.reload() }
+            if existing.model.state != .loading { existing.model.reload() }
             if showsWindows { existing.bringForward() }
             return existing.model
         }

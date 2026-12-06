@@ -36,18 +36,19 @@ import TetherLookinTesting
         model.stop()
     }
 
-    /// The window opens with the stack turned about its vertical axis by 25° to 35° and hardly
-    /// tilted, so the screen stays upright: its top edge slopes by a few percent at most.
-    @Test func theDefaultCameraShowsTheScreenUprightFromTheSide() {
+    /// The default angle keeps the side edges close to vertical and shows the depth of the stack.
+    @Test func theDefaultCameraShowsTheScreenUprightFromTheSide() throws {
         let camera = CanvasCamera.exploded
         #expect((25.0...35.0).contains(abs(camera.yaw) * 180 / .pi))
         #expect(abs(camera.pitch) <= 0.1)
         let projection = CanvasProjection(
             camera: camera, contentSize: CGSize(width: 402, height: 874), viewSize: CGSize(width: 600, height: 500),
             visibleLevels: 0...10)
-        let transform = projection.transform(forLevel: 5)
-        #expect(abs(transform.b / transform.a) < 0.06)
-        #expect(transform.c == 0)
+        let frame = CGRect(origin: .zero, size: projection.contentSize)
+        let quad = projection.quad(for: CanvasItem(id: "screen", frame: frame, level: 5, drawOrder: 0))
+        try #require(quad.count == 4)
+        #expect(abs((quad[3].x - quad[0].x) / (quad[3].y - quad[0].y)) < 0.04)
+        #expect(quad[2].y - quad[1].y > quad[3].y - quad[0].y)
     }
 
     /// The demo, fitted at the canvas sizes the window can give it, sits inside the canvas with a
@@ -62,7 +63,8 @@ import TetherLookinTesting
             model.canvasSize = size
             model.fitToView()
             let projection = CanvasProjection(
-                camera: model.camera, contentSize: model.contentSize, viewSize: size, visibleLevels: model.levelRange)
+                camera: model.camera, contentSize: model.contentSize, viewSize: size, visibleLevels: model.levelRange,
+                sceneBounds: CanvasProjection.screenBounds(of: model.scene))
             let box = projection.bounds(of: model.scene)
             #expect(box.minX >= 31 && box.minY >= 31, "\(mode) at \(size): \(box)")
             #expect(box.maxX <= size.width - 31 && box.maxY <= size.height - 31, "\(mode) at \(size): \(box)")

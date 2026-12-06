@@ -45,7 +45,7 @@ public struct FixedSnapshotSource: ViewSnapshotSource {
             ViewDetailSection(
                 id: "view", title: "View",
                 rows: [
-                    ViewDetailRow(id: "hidden", title: "Hidden", value: node.isHidden ? "Yes" : "No"),
+                    ViewDetailRow(id: "hidden", title: "Hidden", value: node.isHidden ? "Yes" : "No", flag: node.isHidden),
                     ViewDetailRow(id: "alpha", title: "Opacity", value: ViewValueFormat.number(node.alpha)),
                     ViewDetailRow(id: "children", title: "Subviews", value: String(node.childIDs.count)),
                 ]),

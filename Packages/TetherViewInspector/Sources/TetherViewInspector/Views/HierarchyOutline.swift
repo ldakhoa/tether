@@ -317,8 +317,11 @@ final class HierarchyCellView: NSTableCellView {
 
     private let symbol = NSImageView()
     private let title = NSTextField(labelWithString: "")
+    private let caption = NSTextField(labelWithString: "")
     private var nodeClassName = ""
     private var subtitle: String?
+    private var kind: ViewNodeKind = .view
+    private var isHiddenInApp = false
 
     init() {
         super.init(frame: NSRect(x: 0, y: 0, width: 200, height: HierarchyOutlineView.rowHeight))
@@ -326,22 +329,29 @@ final class HierarchyCellView: NSTableCellView {
         symbol.translatesAutoresizingMaskIntoConstraints = false
         symbol.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
         symbol.imageScaling = .scaleProportionallyDown
-        title.translatesAutoresizingMaskIntoConstraints = false
-        title.lineBreakMode = .byTruncatingTail
+        title.lineBreakMode = .byTruncatingMiddle
         title.cell?.truncatesLastVisibleLine = true
         title.maximumNumberOfLines = 1
-        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        caption.font = Self.font
+        caption.lineBreakMode = .byTruncatingTail
+        caption.cell?.truncatesLastVisibleLine = true
+        caption.maximumNumberOfLines = 1
+        caption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let text = NSStackView(views: [title, caption])
+        text.alignment = .firstBaseline
+        text.spacing = 5
+        text.translatesAutoresizingMaskIntoConstraints = false
         addSubview(symbol)
-        addSubview(title)
+        addSubview(text)
         imageView = symbol
         textField = title
         NSLayoutConstraint.activate([
             symbol.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
             symbol.centerYAnchor.constraint(equalTo: centerYAnchor),
             symbol.widthAnchor.constraint(equalToConstant: 16),
-            title.leadingAnchor.constraint(equalTo: symbol.trailingAnchor, constant: 4),
-            title.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -2),
-            title.centerYAnchor.constraint(equalTo: centerYAnchor),
+            text.leadingAnchor.constraint(equalTo: symbol.trailingAnchor, constant: 4),
+            text.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -2),
+            text.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
 
@@ -350,6 +360,8 @@ final class HierarchyCellView: NSTableCellView {
 
     func show(_ node: ViewSnapshotNode) {
         nodeClassName = node.className
+        kind = node.kind
+        isHiddenInApp = node.isEffectivelyHidden
         subtitle = node.subtitle.flatMap { $0.isEmpty ? nil : $0 }
         symbol.image = NSImage(systemSymbolName: node.kind.systemImage, accessibilityDescription: nil)
         alphaValue = node.isEffectivelyHidden || node.isClipped ? 0.45 : 1
@@ -369,16 +381,29 @@ final class HierarchyCellView: NSTableCellView {
         let primary: NSColor = emphasized ? .alternateSelectedControlTextColor : .labelColor
         let secondary: NSColor =
             emphasized ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.75) : .secondaryLabelColor
-        symbol.contentTintColor = secondary
+        symbol.contentTintColor = emphasized ? secondary : Self.tint(for: kind)
         let text = NSMutableAttributedString(
             string: nodeClassName, attributes: [.font: Self.font, .foregroundColor: primary])
-        if let subtitle {
-            text.append(
-                NSAttributedString(string: "  " + subtitle, attributes: [.font: Self.font, .foregroundColor: secondary]))
+        if isHiddenInApp {
+            text.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: NSRange(location: 0, length: text.length))
         }
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.lineBreakMode = .byTruncatingMiddle
         text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
         title.attributedStringValue = text
+        caption.stringValue = subtitle ?? ""
+        caption.textColor = secondary
+        caption.isHidden = subtitle == nil
+    }
+
+    private static func tint(for kind: ViewNodeKind) -> NSColor {
+        switch kind {
+        case .window, .controllerView, .navigationBar, .tabBar: .systemIndigo
+        case .button, .control, .toggle: .systemBlue
+        case .label, .textField, .textView: .systemTeal
+        case .image: .systemGreen
+        case .swiftUI: .systemOrange
+        default: .secondaryLabelColor
+        }
     }
 }

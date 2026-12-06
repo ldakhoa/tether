@@ -239,6 +239,22 @@ import TetherLookinTesting
         #expect(model.subtitle.hasPrefix("Test iPhone · Views"))
     }
 
+    @Test func rediscoveringTargetsDoesNotRerouteDetailsForAnExistingSnapshot() async throws {
+        let service = FakeLookinService()
+        let model = fallbackModel(service)
+        await model.load()
+        model.showElementsInstead()
+        defer { model.stop() }
+        let oldTarget = try #require(model.target)
+        let element = try #require(model.snapshot?.nodes.first { $0.subtitle == "Check In" })
+
+        service.add(Sample.app, windows: Sample.windows())
+        let targets = try await model.source.targets()
+        #expect(targets.first?.id == Sample.app.id)
+        let details = try await model.source.details(for: element, of: oldTarget)
+        #expect(details.first?.title == "Identity")
+    }
+
     @Test func neitherSourceHavingAnythingIsNoAppToInspect() async {
         let source = SnapshotSourceChain([
             LookinSnapshotSource(service: FakeLookinService(), device: simulator, deviceName: "Test iPhone"),

@@ -138,6 +138,51 @@ import Testing
         #expect(below.blueComponent < 0.5, "\(below)")
     }
 
+    @Test func aGroupedChildKeepsItsPlacementAndCropAndHitsTheGroup() throws {
+        let image = try #require(Self.twoColourImage())
+        let canvas = LayerCanvasView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+        var group = CanvasItem(id: "group", frame: CGRect(x: 0, y: 0, width: 100, height: 100), level: 0, drawOrder: 0)
+        group.fragments = [CanvasFragment(
+            id: "child", frame: CGRect(x: 10, y: 15, width: 30, height: 25),
+            contentsRect: CGRect(x: 0, y: 0, width: 1, height: 0.5), isDimmed: false)]
+        canvas.setCamera(.flat, animated: false)
+        canvas.update(
+            content: .init(items: [group], contentSize: CGSize(width: 100, height: 100)), images: ["child": image],
+            imageGeneration: 1, visibleLevels: 0...0, selectedID: nil, hoveredID: nil)
+
+        let bitmap = NSBitmapImageRep(cgImage: try #require(canvas.renderedImage(scale: 1)))
+        let red = try #require(bitmap.colorAt(x: 75, y: 75)?.usingColorSpace(.sRGB))
+        let outside = try #require(bitmap.colorAt(x: 75, y: 100)?.usingColorSpace(.sRGB))
+        #expect(red.redComponent > 0.8 && red.blueComponent < 0.2, "\(red)")
+        #expect(abs(outside.redComponent - outside.blueComponent) < 0.1, "\(outside)")
+        #expect(canvas.node(at: CGPoint(x: 75, y: 75)) == "group")
+    }
+
+    @Test func aPerspectiveLayerDrawsAndHitsItsProjectedPixels() throws {
+        let image = try #require(Self.twoColourImage())
+        let canvas = LayerCanvasView(frame: CGRect(x: 0, y: 0, width: 240, height: 220))
+        let frame = CGRect(x: 18, y: 23, width: 80, height: 60)
+        let item = CanvasItem(id: "view", frame: frame, level: 2, drawOrder: 0)
+        canvas.setCamera(CanvasCamera(yaw: -0.62, pitch: 0.28, spacing: 20), animated: false)
+        canvas.update(
+            content: .init(items: [item], contentSize: CGSize(width: 110, height: 100)), images: [item.id: image],
+            imageGeneration: 1, visibleLevels: 0...2, selectedID: nil, hoveredID: nil)
+
+        let bitmap = NSBitmapImageRep(cgImage: try #require(canvas.renderedImage(scale: 1)))
+        let top = try #require(canvas.projection.project(CGPoint(x: frame.midX, y: frame.minY + 12), onLevel: item.level))
+        let bottom = try #require(canvas.projection.project(CGPoint(x: frame.midX, y: frame.maxY - 12), onLevel: item.level))
+        let red = try #require(bitmap.colorAt(x: Int(top.x), y: Int(top.y))?.usingColorSpace(.sRGB))
+        let blue = try #require(bitmap.colorAt(x: Int(bottom.x), y: Int(bottom.y))?.usingColorSpace(.sRGB))
+        #expect(red.redComponent > 0.8 && red.blueComponent < 0.2)
+        #expect(blue.blueComponent > 0.8 && blue.redComponent < 0.2)
+        #expect(canvas.node(at: top) == item.id && canvas.node(at: bottom) == item.id)
+
+        let root = try #require(canvas.layer)
+        let liveLayer = try #require(root.sublayers?.first?.sublayers?.first)
+        let converted = root.convert(CGPoint(x: frame.width / 2, y: 12), from: liveLayer)
+        #expect(hypot(converted.x - top.x, converted.y - top.y) < 0.01)
+    }
+
     /// 10 × 10 pixels: the top five rows red, the bottom five blue.
     static func twoColourImage() -> CGImage? {
         var pixels = [UInt8](repeating: 0, count: 10 * 10 * 4)

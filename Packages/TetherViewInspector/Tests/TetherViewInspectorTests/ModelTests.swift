@@ -287,11 +287,13 @@ final class ReplaceableSource: ViewSnapshotSource {
         model.spacing = 40
         model.mode = .twoD
         #expect(model.camera.isFlat)
+        #expect(model.camera.perspective == 0)
         model.spacing = 60  // ignored in 2D
         #expect(model.camera.spacing == 0)
         model.mode = .threeD
         #expect(model.camera.yaw == CanvasCamera.exploded.yaw)
         #expect(model.camera.spacing == 40)
+        #expect(model.camera.perspective == CanvasCamera.exploded.perspective)
     }
 
     @Test func levelRangeStaysOrdered() async {
@@ -335,8 +337,10 @@ final class ReplaceableSource: ViewSnapshotSource {
         await model.load()
         #expect(!model.scene.contains { $0.id == "40" })
         model.showsHiddenViews = true
-        #expect(model.scene.first { $0.id == "40" }?.isHidden == true)
-        #expect(model.scene.count == 8)
+        let group = model.scene.first { $0.id == "40" }
+        #expect(group?.isHidden == true)
+        #expect(group?.fragments.map(\.id) == ["40", "50"])
+        #expect(!model.scene.contains { $0.id == "50" })
     }
 
     // MARK: Windows

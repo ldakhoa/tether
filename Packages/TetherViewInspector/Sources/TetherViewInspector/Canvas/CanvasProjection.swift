@@ -1,5 +1,7 @@
 public import CoreGraphics
 import Foundation
+import QuartzCore
+import simd
 
 /// How the canvas looks at the stack: turned, spread, zoomed and moved.
 public struct CanvasCamera: Sendable, Equatable {
@@ -13,13 +15,18 @@ public struct CanvasCamera: Sendable, Equatable {
     public var zoom: Double
     /// How far the stack's centre is moved from the view's centre, in view points.
     public var pan: CGPoint
+    /// How much the camera foreshortens distance. The flat view uses zero.
+    public var perspective: Double
 
-    public init(yaw: Double, pitch: Double, spacing: Double, zoom: Double = 1, pan: CGPoint = .zero) {
+    public init(
+        yaw: Double, pitch: Double, spacing: Double, zoom: Double = 1, pan: CGPoint = .zero, perspective: Double = 1
+    ) {
         self.yaw = yaw
         self.pitch = pitch
         self.spacing = spacing
         self.zoom = zoom
         self.pan = pan
+        self.perspective = perspective
     }
 
     /// The farthest the stack tilts up or down.
@@ -27,14 +34,12 @@ public struct CanvasCamera: Sendable, Equatable {
     public static let zoomRange: ClosedRange<Double> = 0.05...16
     public static let spacingRange: ClosedRange<Double> = 0...120
 
-    /// The turned, spread view the window opens with: turned about the vertical axis by about
-    /// 30°, so the screen reads as a phone seen from its side, with a slight tilt that only
-    /// hints at depth. More tilt shears the screen, since the projection has no perspective.
+    /// The stack opens turned about the vertical axis by about 30°, with a slight upward tilt.
     public static let exploded = CanvasCamera(yaw: defaultYaw, pitch: defaultPitch, spacing: 26)
     static let defaultYaw = -0.52
     static let defaultPitch = 0.05
     /// Straight on, flat: the screen as the app draws it.
-    public static let flat = CanvasCamera(yaw: 0, pitch: 0, spacing: 0)
+    public static let flat = CanvasCamera(yaw: 0, pitch: 0, spacing: 0, perspective: 0)
 
     /// Whether this camera looks straight at a flat stack.
     public var isFlat: Bool { yaw == 0 && pitch == 0 && spacing == 0 }
@@ -45,6 +50,7 @@ public struct CanvasCamera: Sendable, Equatable {
         copy.pitch = min(max(pitch, -Self.pitchLimit), Self.pitchLimit)
         copy.zoom = min(max(zoom, Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
         copy.spacing = min(max(spacing, Self.spacingRange.lowerBound), Self.spacingRange.upperBound)
+        copy.perspective = min(max(perspective, 0), 1)
         if abs(yaw) > .pi { copy.yaw = remainder(yaw, 2 * .pi) }
         return copy
     }
@@ -54,7 +60,8 @@ public struct CanvasCamera: Sendable, Equatable {
         func mix(_ a: Double, _ b: Double) -> Double { a + (b - a) * t }
         return CanvasCamera(
             yaw: mix(yaw, other.yaw), pitch: mix(pitch, other.pitch), spacing: mix(spacing, other.spacing),
-            zoom: mix(zoom, other.zoom), pan: CGPoint(x: mix(pan.x, other.pan.x), y: mix(pan.y, other.pan.y)))
+            zoom: mix(zoom, other.zoom), pan: CGPoint(x: mix(pan.x, other.pan.x), y: mix(pan.y, other.pan.y)),
+            perspective: mix(perspective, other.perspective))
     }
 }
 
@@ -73,6 +80,8 @@ public struct CanvasItem: Sendable, Equatable, Identifiable {
     /// Likely draws something itself rather than only holding other nodes (see
     /// `ViewSnapshotNode.drawsContent`); the canvas lets containers recede.
     public var drawsContent: Bool
+    /// The pictures sharing this plane when the outline branch is closed.
+    var fragments: [CanvasFragment] = []
 
     public init(
         id: String, frame: CGRect, fullFrame: CGRect? = nil, level: Int, drawOrder: Int, isHidden: Bool = false,
@@ -90,6 +99,10 @@ public struct CanvasItem: Sendable, Equatable, Identifiable {
     /// The part of the node's image that `frame` shows, in unit coordinates (a layer's
     /// `contentsRect`): all of it unless the node is clipped.
     public var contentsRect: CGRect {
+        Self.contentsRect(for: frame, in: fullFrame)
+    }
+
+    static func contentsRect(for frame: CGRect, in fullFrame: CGRect) -> CGRect {
         guard fullFrame.width > 0, fullFrame.height > 0, frame != fullFrame else {
             return CGRect(x: 0, y: 0, width: 1, height: 1)
         }
@@ -99,12 +112,16 @@ public struct CanvasItem: Sendable, Equatable, Identifiable {
     }
 }
 
-/// The orthographic projection of the stack into the canvas.
-///
-/// A node's rectangle lies on its level's plane, `spacing` points in front of the level below;
-/// the planes are turned by yaw, then pitch, and seen without perspective, so every rectangle
-/// becomes a parallelogram: one affine transform per level. The stack's centre (the screen's
-/// centre, halfway through the visible levels) sits at the view's centre plus `pan`.
+struct CanvasFragment: Sendable, Equatable {
+    var id: String
+    var frame: CGRect
+    var contentsRect: CGRect
+    var isDimmed: Bool
+}
+
+/// Projects the screen's parallel planes into the canvas. The screen and the middle level
+/// define the stack's centre. Yaw and pitch turn the stack about that centre, then perspective
+/// makes nearer layers larger. Zoom and pan act on the projected image.
 public struct CanvasProjection: Sendable, Equatable {
     public var camera: CanvasCamera
     /// The device's screen, in points.
@@ -113,77 +130,118 @@ public struct CanvasProjection: Sendable, Equatable {
     public var viewSize: CGSize
     /// The levels drawn; others are left out and cannot be clicked.
     public var visibleLevels: ClosedRange<Int>
+    /// A box covering the content, including views drawn outside the screen.
+    public var sceneBounds: CGRect
+    /// Offsets from the assigned plane during a hierarchy transition, in level units.
+    var levelOffsets: [String: Double] = [:] {
+        didSet { maximumLevelOffset = levelOffsets.values.reduce(0) { max($0, abs($1)) } }
+    }
+    private var maximumLevelOffset: Double = 0
 
-    public init(camera: CanvasCamera, contentSize: CGSize, viewSize: CGSize, visibleLevels: ClosedRange<Int>) {
+    public init(
+        camera: CanvasCamera, contentSize: CGSize, viewSize: CGSize, visibleLevels: ClosedRange<Int>, sceneBounds: CGRect = .null
+    ) {
         self.camera = camera
         self.contentSize = contentSize
         self.viewSize = viewSize
         self.visibleLevels = visibleLevels
+        self.sceneBounds = sceneBounds
     }
 
-    /// The plane's distance from the stack's middle, in points.
-    func depth(ofLevel level: Int) -> Double {
-        let middle = Double(visibleLevels.lowerBound + visibleLevels.upperBound) / 2
-        return (Double(level) - middle) * camera.spacing
+    static func screenBounds(of items: [CanvasItem]) -> CGRect {
+        items.reduce(CGRect.null) { bounds, item in bounds.union(item.frame) }
     }
 
-    /// Maps screen points on a level's plane to view points.
-    public func transform(forLevel level: Int) -> CGAffineTransform {
-        let (sinYaw, cosYaw) = (sin(camera.yaw), cos(camera.yaw))
-        let (sinPitch, cosPitch) = (sin(camera.pitch), cos(camera.pitch))
-        let zoom = camera.zoom
-        let z = depth(ofLevel: level)
+    private func centeredLevel(_ level: Int) -> Double {
+        Double(level) - (Double(visibleLevels.lowerBound) + Double(visibleLevels.upperBound)) / 2
+    }
+
+    func plane(of item: CanvasItem) -> Double {
+        centeredLevel(item.level) + (levelOffsets[item.id] ?? 0)
+    }
+
+    /// Maps a device-screen point on a level's plane into the canvas.
+    public func project(_ point: CGPoint, onLevel level: Int) -> CGPoint? {
+        transform(atDepth: centeredLevel(level) * camera.spacing).project(point)
+    }
+
+    /// Finds the device-screen point on a level that the canvas point looks through.
+    public func unproject(_ point: CGPoint, onLevel level: Int) -> CGPoint? {
+        transform(atDepth: centeredLevel(level) * camera.spacing).unproject(point)
+    }
+
+    /// Keeps the camera outside a sphere containing the visible and animating layers. This
+    /// keeps even offscreen content in front of the near plane throughout a rotation.
+    private var inverseDistance: Double {
+        guard camera.perspective > 0 else { return 0 }
+        let extent = CGRect(origin: .zero, size: contentSize).union(sceneBounds)
         let centreX = contentSize.width / 2
         let centreY = contentSize.height / 2
-        // x_view = zoom (cosYaw (x - cx) + sinYaw z) + vx
-        // y_view = zoom (cosPitch (y - cy) + sinPitch sinYaw (x - cx) - sinPitch cosYaw z) + vy
-        let a = zoom * cosYaw
-        let b = zoom * sinPitch * sinYaw
-        let c = 0.0
-        let d = zoom * cosPitch
-        let tx = zoom * (-cosYaw * centreX + sinYaw * z) + viewSize.width / 2 + camera.pan.x
-        let ty = zoom * (-cosPitch * centreY - sinPitch * sinYaw * centreX - sinPitch * cosYaw * z)
-            + viewSize.height / 2 + camera.pan.y
-        return CGAffineTransform(a: a, b: b, c: c, d: d, tx: tx, ty: ty)
+        let x = max(abs(extent.minX - centreX), abs(extent.maxX - centreX))
+        let y = max(abs(extent.minY - centreY), abs(extent.maxY - centreY))
+        let z = (abs(centeredLevel(visibleLevels.upperBound)) + maximumLevelOffset) * camera.spacing
+        let radius = hypot(hypot(x, y), z)
+        let distance = max(1, max(contentSize.width, contentSize.height) * 1.05, radius * 1.4)
+        return min(1, camera.perspective) / distance
     }
 
-    /// Maps the item's own coordinates (0,0 at its top-left corner, in points) to view points:
-    /// the transform for a layer whose anchor and position are at the origin.
-    public func transform(for item: CanvasItem) -> CGAffineTransform {
-        CGAffineTransform(translationX: item.frame.minX, y: item.frame.minY)
-            .concatenating(transform(forLevel: item.level))
+    func planeTransform(for item: CanvasItem, origin: CGPoint = .zero) -> CanvasPlaneProjection {
+        transform(atDepth: plane(of: item) * camera.spacing, origin: origin)
+    }
+
+    private func transform(atDepth z: Double, origin: CGPoint = .zero) -> CanvasPlaneProjection {
+        let (sinYaw, cosYaw) = (sin(camera.yaw), cos(camera.yaw))
+        let (sinPitch, cosPitch) = (sin(camera.pitch), cos(camera.pitch))
+        let x = origin.x - contentSize.width / 2
+        let y = origin.y - contentSize.height / 2
+        // Each row maps (x, y, 1) on the layer's plane to a camera coordinate.
+        let horizontal = SIMD3<Double>(cosYaw, 0, cosYaw * x + sinYaw * z)
+        let vertical = SIMD3<Double>(
+            sinPitch * sinYaw, cosPitch, sinPitch * sinYaw * x + cosPitch * y - sinPitch * cosYaw * z)
+        let depth = SIMD3<Double>(
+            -cosPitch * sinYaw, sinPitch, -cosPitch * sinYaw * x + sinPitch * y + cosPitch * cosYaw * z)
+        let weight = SIMD3<Double>(0, 0, 1) - depth * inverseDistance
+        let viewX = viewSize.width / 2 + camera.pan.x
+        let viewY = viewSize.height / 2 + camera.pan.y
+        return CanvasPlaneProjection(
+            horizontal: horizontal * camera.zoom + weight * viewX,
+            vertical: vertical * camera.zoom + weight * viewY,
+            weight: weight)
+    }
+
+    /// Projects a frame on the item's plane. The frame is in device-screen coordinates.
+    func quad(for frame: CGRect, on item: CanvasItem) -> [CGPoint] {
+        planeTransform(for: item).quad(of: frame)
     }
 
     /// The item's corners in the view: top-left, top-right, bottom-right, bottom-left.
     public func quad(for item: CanvasItem) -> [CGPoint] {
-        let transform = transform(forLevel: item.level)
-        let frame = item.frame
-        return [
-            CGPoint(x: frame.minX, y: frame.minY), CGPoint(x: frame.maxX, y: frame.minY),
-            CGPoint(x: frame.maxX, y: frame.maxY), CGPoint(x: frame.minX, y: frame.maxY),
-        ].map { $0.applying(transform) }
+        quad(for: item.frame, on: item)
     }
-
-    /// Whether higher levels are nearer the viewer (false when the stack is seen from behind).
-    var frontIsHigher: Bool { cos(camera.yaw) * cos(camera.pitch) >= 0 }
 
     /// The items to draw, back to front: those on visible levels, farthest plane first, and in
     /// the app's draw order within a plane.
     public func paintersOrder(_ items: [CanvasItem]) -> [CanvasItem] {
-        let higherInFront = frontIsHigher
-        return items.filter { visibleLevels.contains($0.level) }.sorted { a, b in
-            if a.level != b.level { return higherInFront ? a.level < b.level : a.level > b.level }
-            return a.drawOrder < b.drawOrder
+        let facing = cos(camera.yaw) * cos(camera.pitch)
+        let inverseDistance = inverseDistance
+        // A sightline crosses planes in order of distance along the stack's axis. Near a
+        // side view, the eye can lie between two planes. They appear on either side of it.
+        let visible = items.lazy.filter { visibleLevels.contains($0.level) }.map { item in
+            let level = plane(of: item)
+            let distance = inverseDistance > 0
+                ? abs(facing - level * camera.spacing * inverseDistance)
+                : (facing >= 0 ? -level : level)
+            return (item: item, distance: distance)
         }
+        return visible.sorted { a, b in
+            a.distance == b.distance ? a.item.drawOrder < b.item.drawOrder : a.distance > b.distance
+        }.map(\.item)
     }
 
     /// The front-most item under a view point, among those drawn.
     public func hitTest(_ point: CGPoint, in items: [CanvasItem]) -> CanvasItem? {
         for item in paintersOrder(items).reversed() {
-            let transform = transform(forLevel: item.level)
-            let determinant = transform.a * transform.d - transform.b * transform.c
-            guard abs(determinant) > 1e-9 else { continue }  // seen edge on
-            let local = point.applying(transform.inverted())
+            guard let local = planeTransform(for: item).unproject(point) else { continue }
             if item.frame.contains(local) { return item }
         }
         return nil
@@ -231,5 +289,47 @@ public struct CanvasProjection: Sendable, Equatable {
             x: anchor.x - centre.x - (anchor.x - centre.x - camera.pan.x) * factor,
             y: anchor.y - centre.y - (anchor.y - centre.y - camera.pan.y) * factor)
         return zoomed
+    }
+}
+
+/// A projective map from a layer's plane to the canvas. The third row gives the homogeneous
+/// divisor. Drawing, hit-testing and fitting use the same coefficients.
+struct CanvasPlaneProjection {
+    let horizontal: SIMD3<Double>
+    let vertical: SIMD3<Double>
+    let weight: SIMD3<Double>
+
+    func project(_ point: CGPoint) -> CGPoint? {
+        let input = SIMD3<Double>(point.x, point.y, 1)
+        let divisor = dot(weight, input)
+        guard divisor > 1e-9 else { return nil }
+        return CGPoint(x: dot(horizontal, input) / divisor, y: dot(vertical, input) / divisor)
+    }
+
+    func unproject(_ point: CGPoint) -> CGPoint? {
+        let x = horizontal - weight * point.x
+        let y = vertical - weight * point.y
+        let determinant = x.x * y.y - x.y * y.x
+        guard abs(determinant) > 1e-9 else { return nil }
+        let screen = CGPoint(x: (x.y * y.z - y.y * x.z) / determinant, y: (y.x * x.z - x.x * y.z) / determinant)
+        guard dot(weight, SIMD3<Double>(screen.x, screen.y, 1)) > 1e-9 else { return nil }
+        return screen
+    }
+
+    func quad(of frame: CGRect) -> [CGPoint] {
+        [
+            CGPoint(x: frame.minX, y: frame.minY), CGPoint(x: frame.maxX, y: frame.minY),
+            CGPoint(x: frame.maxX, y: frame.maxY), CGPoint(x: frame.minX, y: frame.maxY),
+        ].compactMap(project)
+    }
+
+    /// Uses the layer's local origin. The z coordinate is unused because the canvas orders
+    /// its planes explicitly and Core Animation only needs to warp each layer's image.
+    var layerTransform: CATransform3D {
+        CATransform3D(
+            m11: horizontal.x, m12: vertical.x, m13: 0, m14: weight.x,
+            m21: horizontal.y, m22: vertical.y, m23: 0, m24: weight.y,
+            m31: 0, m32: 0, m33: 1, m34: 0,
+            m41: horizontal.z, m42: vertical.z, m43: 0, m44: weight.z)
     }
 }

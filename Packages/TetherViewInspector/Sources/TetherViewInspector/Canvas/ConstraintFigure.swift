@@ -3,9 +3,8 @@ import Foundation
 
 /// A layout constraint laid out on the screen, ready for the canvas to draw on one level's plane.
 ///
-/// Everything here is in screen points (top-left origin). The canvas maps the points through
-/// `CanvasProjection.transform(forLevel:)`, so the figure turns with the stack, and draws the
-/// strokes and the label at a fixed size in the view.
+/// Everything here is in screen points with a top-left origin. The canvas projects the points
+/// on the selected layer's plane and draws strokes and labels at a fixed size.
 struct ConstraintFigure: Equatable {
     /// The line the constraint measures: between two edges or centres, or across a view for
     /// its width or height.

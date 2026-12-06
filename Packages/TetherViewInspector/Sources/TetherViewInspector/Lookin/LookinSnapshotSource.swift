@@ -19,26 +19,48 @@ public final class LookinSnapshotSource: ViewSnapshotSource {
     private let service: any LookinService
     private let device: LookinDevice
     private let deviceName: String
+    private let foregroundBundleIdentifier: (@Sendable () async throws -> String?)?
     private let state = Mutex(State())
     /// How many images are asked for at once.
     private let imageConcurrency: Int
     /// At most this many labels and buttons have their text read, so huge screens stay quick.
     static let textReadLimit = 300
 
-    public init(service: any LookinService, device: LookinDevice, deviceName: String, imageConcurrency: Int = 6) {
+    /// With a foreground lookup, inspect only the app on screen. A failed lookup leaves the
+    /// server's own list available, for example when the device cannot report the foreground app.
+    public init(
+        service: any LookinService, device: LookinDevice, deviceName: String,
+        foregroundBundleIdentifier: (@Sendable () async throws -> String?)? = nil, imageConcurrency: Int = 6
+    ) {
         self.service = service
         self.device = device
         self.deviceName = deviceName
+        self.foregroundBundleIdentifier = foregroundBundleIdentifier
         self.imageConcurrency = imageConcurrency
     }
 
     public func targets() async throws -> [ViewSnapshotTarget] {
-        let apps: [LookinApp]
+        var apps: [LookinApp]
         do {
             apps = try await service.apps(on: device)
         } catch {
             throw Self.snapshotError(error, deviceName: deviceName)
         }
+        if !apps.isEmpty, let foregroundBundleIdentifier {
+            do {
+                if let bundleID = try await foregroundBundleIdentifier() {
+                    apps = apps.filter { $0.bundleIdentifier?.caseInsensitiveCompare(bundleID) == .orderedSame }
+                } else {
+                    apps = []
+                }
+            } catch let error as CancellationError {
+                throw error
+            } catch {
+                // If the device can't tell, trust servers that report an active app.
+                apps.removeAll(where: \.isInBackground)
+            }
+        }
+        try Task.checkCancellation()
         guard !apps.isEmpty else {
             throw ViewSnapshotError.noTarget(LookinError.noServer(device: deviceName).errorDescription ?? "")
         }

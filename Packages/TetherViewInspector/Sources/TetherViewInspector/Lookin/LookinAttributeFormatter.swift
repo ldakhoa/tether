@@ -74,8 +74,10 @@ enum LookinAttributeFormatter {
         }
         var rect: CGRect?
         if case .rect(let value) = attribute.value { rect = value }
+        var flag: Bool?
+        if case .bool(let value) = attribute.value { flag = value }
         return ViewDetailRow(
-            id: attribute.identifier, title: title, value: text(attribute.value), color: color, rect: rect)
+            id: attribute.identifier, title: title, value: text(attribute.value), color: color, rect: rect, flag: flag)
     }
 
     /// A value as the inspector shows it.

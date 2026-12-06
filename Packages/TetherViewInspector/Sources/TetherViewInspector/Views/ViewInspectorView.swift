@@ -12,7 +12,7 @@ public struct ViewInspectorView: View {
         public static let sidebarIdeal: CGFloat = 260
         public static let inspector: ClosedRange<CGFloat> = 240...400
         public static let inspectorIdeal: CGFloat = 280
-        /// The canvas with its path bar and the narrowest control bar.
+        /// The canvas width reserved alongside the panes.
         public static let canvasMinimumWidth: CGFloat = 300
         public static let minimumWindow = CGSize(
             width: sidebarIdeal + canvasMinimumWidth + inspector.lowerBound, height: 480)
@@ -20,6 +20,7 @@ public struct ViewInspectorView: View {
     }
 
     @Bindable var model: ViewInspectorModel
+    @State private var showsDisplayOptions = false
 
     public init(model: ViewInspectorModel) {
         self.model = model
@@ -79,18 +80,35 @@ public struct ViewInspectorView: View {
             }
             .keyboardShortcut("r")
             .help("Read the view hierarchy again")
-            Toggle(isOn: $model.showsHiddenViews) {
-                Label("Show Hidden Views", systemImage: model.showsHiddenViews ? "eye" : "eye.slash")
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Picker("Projection", selection: $model.mode) {
+                ForEach(ViewInspectorModel.CanvasMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
             }
-            .help("Show views that are hidden or fully transparent")
-            Toggle(isOn: $model.showsClippedContent) {
-                Label("Show Clipped Content", systemImage: "crop")
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .disabled(model.snapshot == nil)
+            .help("Switch between a flat preview and exploded layers")
+        }
+        ToolbarItem(placement: .primaryAction) {
+            CanvasZoomControl(model: model)
+                .disabled(model.snapshot == nil)
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                showsDisplayOptions.toggle()
+            } label: {
+                Label("Display Options", systemImage: "slider.horizontal.3")
             }
-            .help("Show what the app clips away, such as content scrolled off the screen")
-            Toggle(isOn: $model.wireframeOnly) {
-                Label("Wireframes", systemImage: "square.dashed")
+            .help("Adjust depth and layer visibility")
+            .popover(isPresented: $showsDisplayOptions, arrowEdge: .bottom) {
+                CanvasDisplayOptions(model: model)
+                    .padding(14)
             }
-            .help("Show outlines only, without the views' contents")
+            .disabled(model.snapshot == nil)
         }
         ToolbarItem(placement: .primaryAction) {
             Button {
@@ -116,6 +134,83 @@ public struct ViewInspectorView: View {
             set: { id in
                 if let target = model.targets.first(where: { $0.id == id }) { model.choose(target) }
             })
+    }
+}
+
+struct CanvasZoomControl: View {
+    let model: ViewInspectorModel
+
+    private var zoom: Binding<Double> {
+        Binding(get: { log2(model.camera.zoom) }, set: { model.setZoom(pow(2, $0)) })
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Button(action: model.zoomOut) {
+                Label("Zoom Out", systemImage: "minus")
+            }
+            Slider(value: zoom, in: log2(CanvasCamera.zoomRange.lowerBound)...log2(CanvasCamera.zoomRange.upperBound)) {
+                Text("Zoom")
+            } onEditingChanged: { editing in
+                model.isAdjustingCamera = editing
+            }
+            .labelsHidden()
+            .frame(width: 70)
+            .accessibilityValue(model.camera.zoom.formatted(.percent.precision(.fractionLength(0))))
+            .help(model.camera.zoom.formatted(.percent.precision(.fractionLength(0))))
+            Button(action: model.zoomIn) {
+                Label("Zoom In", systemImage: "plus")
+            }
+            Menu {
+                Button("Actual Size", action: model.zoomToActualSize)
+                Button("Zoom to Fit", action: model.fitToView)
+            } label: {
+                Label("Zoom Options", systemImage: "magnifyingglass")
+            }
+            .menuIndicator(.hidden)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .fixedSize()
+        .onDisappear { model.isAdjustingCamera = false }
+    }
+}
+
+struct CanvasDisplayOptions: View {
+    @Bindable var model: ViewInspectorModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            LabeledContent("Layer Spacing") {
+                Slider(value: $model.spacing, in: CanvasCamera.spacingRange) {
+                    Text("Layer Spacing")
+                } onEditingChanged: { editing in
+                    model.isAdjustingCamera = editing
+                }
+                .labelsHidden()
+            }
+            .disabled(model.mode == .twoD)
+            VStack(alignment: .leading, spacing: 6) {
+                Stepper(value: Binding(get: { model.levelRange.lowerBound }, set: model.setLowestLevel), in: 0...model.maxLevel) {
+                    LabeledContent("Farthest Level", value: model.levelRange.lowerBound.formatted())
+                }
+                Stepper(value: Binding(get: { model.levelRange.upperBound }, set: model.setHighestLevel), in: 0...model.maxLevel) {
+                    LabeledContent("Nearest Level", value: model.levelRange.upperBound.formatted())
+                }
+                Button("Show All Levels") { model.levelRange = 0...model.maxLevel }
+                    .disabled(model.levelRange == 0...model.maxLevel)
+            }
+            .monospacedDigit()
+            .disabled(model.maxLevel == 0)
+            Divider()
+            Toggle("Show Hidden Views", isOn: $model.showsHiddenViews)
+            Toggle("Show Clipped Content", isOn: $model.showsClippedContent)
+            Toggle("Wireframes", isOn: $model.wireframeOnly)
+        }
+        .controlSize(.small)
+        .frame(width: 222)
+        .onDisappear { model.isAdjustingCamera = false }
     }
 }
 

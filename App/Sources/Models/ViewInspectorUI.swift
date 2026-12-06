@@ -103,21 +103,29 @@ final class ViewInspectorUI {
     /// On iPhone and iPad simulators: Lookin, then the probe, then the elements offering to
     /// relaunch the app in front with the probe. The elements alone elsewhere.
     func source(for device: DeviceDescriptor, lookin service: any LookinService) -> any ViewSnapshotSource {
-        let lookin = LookinSnapshotSource(service: service, device: .simulator(device.id.rawValue), deviceName: device.name)
-        guard let registry else { return lookin }
+        let id = device.id
+        let lookinDevice = LookinDevice.simulator(id.rawValue)
+        guard let registry else {
+            return LookinSnapshotSource(service: service, device: lookinDevice, deviceName: device.name)
+        }
         guard Self.triesLookin(device) else {
             let note = Self.elementsNote
             return Self.elementSource(for: device, registry: registry, note: { _ in note })
         }
+        let foregroundBundleID: @Sendable () async throws -> String? = {
+            try await registry.session(for: id).foregroundApp()?.bundleID
+        }
+        let lookin = LookinSnapshotSource(
+            service: service, device: lookinDevice, deviceName: device.name,
+            foregroundBundleIdentifier: foregroundBundleID)
         var sources: [any ViewSnapshotSource] = [lookin]
         var relauncher: ProbeRelauncher?
         if let viewProbe {
-            let id = device.id
             let probeDevice = ViewProbeDevice.simulator(device.id.rawValue)
             sources.append(
                 ProbeSnapshotSource(
                     service: viewProbe, device: probeDevice, deviceName: device.name,
-                    foregroundBundleIdentifier: { try await registry.session(for: id).foregroundApp()?.bundleID }))
+                    foregroundBundleIdentifier: foregroundBundleID))
             if let probeLibrary {
                 let launch: ProbeRelauncher.Launch = { bundleID, environment in
                     let session = try await registry.session(for: id)

@@ -7,27 +7,41 @@ import SwiftUI
 /// middle, with the whole value as their help tag.
 struct NodeInspector: View {
     let model: ViewInspectorModel
+    @State private var filter = ""
+    @State private var closedSections: Set<String> = []
+
+    private var query: String { filter.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         if let node = model.selectedNode {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    header(node)
-                    if model.snapshot?.content == .accessibilityElements {
-                        // The element's own Identity section (role, label, identifier and so on)
-                        // follows; this one only places it.
-                        InspectorGroup(title: "Hierarchy", systemImage: Self.systemImage(forSection: "Hierarchy")) {
-                            parentRow(node)
-                            levelRow(node)
+            VStack(spacing: 0) {
+                HStack(spacing: 5) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Filter Properties", text: $filter)
+                        .textFieldStyle(.plain)
+                        .onExitCommand { filter = "" }
+                    if !filter.isEmpty {
+                        Button { filter = "" } label: {
+                            Label("Clear Property Filter", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
                         }
-                    } else {
-                        viewIdentity(node)
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
                     }
-                    details
                 }
+                .padding(6)
+                .background(.fill.quaternary, in: .rect(cornerRadius: 6))
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 8)
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        header(node)
+                        properties(for: node)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             .controlSize(.small)
             .font(.callout)
@@ -40,44 +54,23 @@ struct NodeInspector: View {
         }
     }
 
-    @ViewBuilder private func parentRow(_ node: ViewSnapshotNode) -> some View {
-        if let parentID = node.parentID, let parent = model.snapshot?.node(id: parentID) {
-            PropertyRow(title: "Parent") {
-                Button(parent.className) { model.select(parentID) }
-                    .buttonStyle(.link)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help("Select \(parent.className)")
-            }
-        }
-    }
-
-    private func levelRow(_ node: ViewSnapshotNode) -> some View {
-        PropertyRow(title: "Level") {
-            Text(level(of: node), format: .number)
-                .monospacedDigit()
-        }
-    }
-
-    private func viewIdentity(_ node: ViewSnapshotNode) -> some View {
-        InspectorGroup(title: "Identity", systemImage: Self.systemImage(forSection: "Identity")) {
-            PropertyRow(title: "Class") {
-                // Private classes run long and have no spaces to wrap at.
-                ValueText(text: node.className, lineLimit: 2)
-            }
+    private func identity(of node: ViewSnapshotNode) -> ViewDetailSection {
+        let isElement = model.snapshot?.content == .accessibilityElements
+        var rows: [ViewDetailRow] = []
+        if !isElement {
+            rows.append(ViewDetailRow(id: "class", title: "Class", value: node.className))
             if let subtitle = node.subtitle {
-                PropertyRow(title: subtitleTitle(node.kind)) {
-                    ValueText(text: subtitle, lineLimit: 3)
-                }
+                rows.append(ViewDetailRow(id: "description", title: subtitleTitle(node.kind), value: subtitle))
             }
             if let address = node.address {
-                PropertyRow(title: "Object ID") {
-                    ValueText(text: address, lineLimit: 1)
-                }
+                rows.append(ViewDetailRow(id: "object", title: "Object ID", value: address))
             }
-            parentRow(node)
-            levelRow(node)
         }
+        if let parentID = node.parentID, let parent = model.snapshot?.node(id: parentID) {
+            rows.append(ViewDetailRow(id: "parent", title: "Parent", value: parent.className, linkedNodeID: parentID))
+        }
+        rows.append(ViewDetailRow(id: "level", title: "Level", value: level(of: node).formatted()))
+        return ViewDetailSection(id: "node-identity", title: isElement ? "Hierarchy" : "Identity", rows: rows)
     }
 
     private func header(_ node: ViewSnapshotNode) -> some View {
@@ -105,7 +98,8 @@ struct NodeInspector: View {
 
     /// The level the node is drawn on in the canvas now.
     private func level(of node: ViewSnapshotNode) -> Int {
-        model.scene.first { $0.id == node.id }?.level ?? node.level
+        let id = model.canvasItemID(containing: node.id)
+        return model.scene.first { $0.id == id }?.level ?? node.level
     }
 
     private func subtitleTitle(_ kind: ViewNodeKind) -> String {
@@ -117,10 +111,14 @@ struct NodeInspector: View {
         }
     }
 
-    @ViewBuilder private var details: some View {
+    @ViewBuilder private func properties(for node: ViewSnapshotNode) -> some View {
+        let identity = identity(of: node)
+        let details = if case .loaded(let details) = model.details { details } else { [ViewDetailSection]() }
+        let sections = Self.filtered([identity] + details, by: query)
+        ForEach(sections) { section($0) }
         switch model.details {
-        case .none:
-            EmptyView()
+        case .none, .loaded:
+            if sections.isEmpty { Text("No matching properties").foregroundStyle(.secondary) }
         case .loading:
             HStack {
                 Spacer()
@@ -129,26 +127,46 @@ struct NodeInspector: View {
             }
             .padding(.vertical, 6)
         case .failed(let message):
-            InspectorGroup(title: "Properties", systemImage: "list.bullet") {
+            InspectorGroup(title: "Properties", systemImage: "list.bullet", isExpanded: .constant(true)) {
                 Text(message)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 3)
             }
-        case .loaded(let sections):
-            ForEach(sections) { section in
-                InspectorGroup(title: section.title, systemImage: Self.systemImage(forSection: section.title)) {
-                    ForEach(section.rows) { row in
-                        switch row.style {
-                        case .code, .dimmedCode:
-                            ConstraintRowView(row: row, model: model)
-                        case .plain, .warning:
-                            if let rect = row.rect {
-                                RectRowView(title: row.title, rect: rect)
-                            } else {
-                                DetailRowView(row: row, select: link(for: row))
-                            }
-                        }
+        }
+    }
+
+    static func filtered(_ sections: [ViewDetailSection], by query: String) -> [ViewDetailSection] {
+        guard !query.isEmpty else { return sections }
+        return sections.compactMap { section in
+            if section.title.localizedStandardContains(query) { return section }
+            var result = section
+            result.rows = section.rows.filter {
+                $0.title.localizedStandardContains(query) || $0.value.localizedStandardContains(query)
+            }
+            return result.rows.isEmpty ? nil : result
+        }
+    }
+
+    private func section(_ section: ViewDetailSection) -> some View {
+        InspectorGroup(
+            title: section.title, systemImage: Self.systemImage(forSection: section.title),
+            isExpanded: Binding(
+                get: { !query.isEmpty || !closedSections.contains(section.id) },
+                set: { opened in
+                    guard query.isEmpty else { return }
+                    if opened { closedSections.remove(section.id) } else { closedSections.insert(section.id) }
+                })
+        ) {
+            ForEach(section.rows) { row in
+                switch row.style {
+                case .code, .dimmedCode:
+                    ConstraintRowView(row: row, model: model)
+                case .plain, .warning:
+                    if let rect = row.rect {
+                        RectRowView(title: row.title, rect: rect)
+                    } else {
+                        DetailRowView(row: row, select: link(for: row))
                     }
                 }
             }
@@ -202,24 +220,14 @@ struct NodeInspector: View {
 
 /// A titled group of properties: a small symbol and the title, over a rounded card of compact
 /// rows, in the style of the device window's inspector.
-struct InspectorGroup<Content: View>: View {
+private struct InspectorGroup<Content: View>: View {
     let title: String
     let systemImage: String
+    @Binding var isExpanded: Bool
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label {
-                Text(title)
-            } icon: {
-                Image(systemName: systemImage)
-                    .imageScale(.small)
-            }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .padding(.leading, 2)
-            .accessibilityAddTraits(.isHeader)
+        DisclosureGroup(isExpanded: $isExpanded) {
             VStack(alignment: .leading, spacing: 0) {
                 content
             }
@@ -227,42 +235,14 @@ struct InspectorGroup<Content: View>: View {
             .padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.fill.quaternary, in: .rect(cornerRadius: 8))
-        }
-    }
-}
-
-/// One compact row: the title in secondary text, the value at the trailing edge.
-struct PropertyRow<Value: View>: View {
-    let title: String
-    @ViewBuilder var value: Value
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title)
+        } label: {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .layoutPriority(1)
-            Spacer(minLength: 4)
-            value
+                .padding(.leading, 2)
+                .accessibilityAddTraits(.isHeader)
         }
-        .padding(.vertical, 2.5)
-    }
-}
-
-/// A value that may run long: selectable, right-aligned, wrapped up to `lineLimit` lines and cut
-/// in the middle beyond, with the whole value as its help tag.
-struct ValueText: View {
-    let text: String
-    var lineLimit = 2
-
-    var body: some View {
-        Text(text)
-            .monospacedDigit()
-            .lineLimit(lineLimit)
-            .truncationMode(.middle)
-            .multilineTextAlignment(.trailing)
-            .textSelection(.enabled)
-            .help(text)
     }
 }
 
@@ -376,6 +356,10 @@ struct DetailRowView: View {
                 Button(row.value, action: select)
                     .buttonStyle(.link)
                     .help("Select \(row.value)")
+            } else if let flag = row.flag {
+                Image(systemName: flag ? "checkmark.circle.fill" : "minus.circle")
+                    .foregroundStyle(flag ? Color.accentColor : Color.secondary)
+                    .accessibilityLabel(row.value)
             } else {
                 Text(row.value)
                     .monospacedDigit()

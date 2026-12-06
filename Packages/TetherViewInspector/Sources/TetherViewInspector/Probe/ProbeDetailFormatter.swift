@@ -35,9 +35,11 @@ public enum ProbeDetailFormatter {
         if case .object(let reference) = property.value { linked = nodeID(reference.id) }
         var rect: CGRect?
         if case .rect(let value) = property.value { rect = value }
+        var flag: Bool?
+        if case .bool(let value) = property.value { flag = value }
         return ViewDetailRow(
             id: property.key, title: property.title, value: text(property.value), color: color, linkedNodeID: linked,
-            rect: rect)
+            rect: rect, flag: flag)
     }
 
     /// A value as the inspector shows it.
@@ -82,7 +84,7 @@ public enum ProbeDetailFormatter {
             ViewDetailRow(id: "intrinsic", title: "Intrinsic Size", value: intrinsicSize(layout)),
             ViewDetailRow(
                 id: "autoresizing", title: "Autoresizing Constraints",
-                value: layout.translatesAutoresizingMaskIntoConstraints ? "Yes" : "No"),
+                value: layout.translatesAutoresizingMaskIntoConstraints ? "Yes" : "No", flag: layout.translatesAutoresizingMaskIntoConstraints),
         ]
         var sections = [ViewDetailSection(id: "constraints", title: "Constraints", rows: rows)]
         var horizontal: [ViewDetailRow] = []

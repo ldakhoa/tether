@@ -10,15 +10,9 @@ import Synchronization
 /// those are for the person to fix, and the next source would only hide them. Each snapshot
 /// carries its own source's kind and note.
 public final class SnapshotSourceChain: ViewSnapshotSource {
-    private struct State {
-        /// Which source each target of the last listing came from, by target id.
-        var sourceByTarget: [String: Int] = [:]
-        /// The source of the last snapshot, which a note's action goes to.
-        var lastSource: Int?
-    }
-
     private let sources: [any ViewSnapshotSource]
-    private let state = Mutex(State())
+    /// The source of the last snapshot, which a note's action goes to.
+    private let lastSource = Mutex<Int?>(nil)
 
     public init(_ sources: [any ViewSnapshotSource]) {
         precondition(!sources.isEmpty, "A chain needs at least one source.")
@@ -28,43 +22,50 @@ public final class SnapshotSourceChain: ViewSnapshotSource {
     public func targets() async throws -> [ViewSnapshotTarget] {
         var lastReason: ViewSnapshotError?
         for (index, source) in sources.enumerated() {
+            try Task.checkCancellation()
             do {
                 let targets = try await source.targets()
+                try Task.checkCancellation()
                 guard !targets.isEmpty else { continue }
-                state.withLock { state in
-                    state.sourceByTarget = Dictionary(targets.map { ($0.id, index) }, uniquingKeysWith: { first, _ in first })
+                return targets.map { target in
+                    var target = target
+                    target.sourceIndexes.append(index)
+                    return target
                 }
-                return targets
             } catch let error as ViewSnapshotError {
                 guard case .noTarget = error else { throw error }
                 lastReason = error
             }
         }
-        state.withLock { $0.sourceByTarget = [:] }
         throw lastReason ?? ViewSnapshotError.noTarget("Nothing answered.")
     }
 
     public func snapshot(of target: ViewSnapshotTarget) async throws -> ViewSnapshot {
-        let index = index(for: target)
+        let (index, target) = route(to: target)
         let snapshot = try await sources[index].snapshot(of: target)
-        state.withLock { $0.lastSource = index }
+        try Task.checkCancellation()
+        lastSource.withLock { $0 = index }
         return snapshot
     }
 
     public func images(for snapshot: ViewSnapshot, of target: ViewSnapshotTarget) -> AsyncStream<ViewSnapshotImage> {
-        sources[index(for: target)].images(for: snapshot, of: target)
+        let (index, target) = route(to: target)
+        return sources[index].images(for: snapshot, of: target)
     }
 
     public func details(for node: ViewSnapshotNode, of target: ViewSnapshotTarget) async throws -> [ViewDetailSection] {
-        try await sources[index(for: target)].details(for: node, of: target)
+        let (index, target) = route(to: target)
+        return try await sources[index].details(for: node, of: target)
     }
 
     public func perform(_ action: ViewSnapshotAction, progress: @escaping @Sendable (String) -> Void) async throws {
-        let index = state.withLock { $0.lastSource } ?? sources.count - 1
+        let index = lastSource.withLock { $0 } ?? sources.count - 1
         try await sources[index].perform(action, progress: progress)
     }
 
-    private func index(for target: ViewSnapshotTarget) -> Int {
-        state.withLock { $0.sourceByTarget[target.id] } ?? 0
+    private func route(to target: ViewSnapshotTarget) -> (Int, ViewSnapshotTarget) {
+        var original = target
+        let index = original.sourceIndexes.popLast() ?? 0
+        return (sources.indices.contains(index) ? index : 0, original)
     }
 }
