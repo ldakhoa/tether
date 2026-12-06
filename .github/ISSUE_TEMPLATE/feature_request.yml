@@ -1,0 +1,29 @@
+name: Suggest a feature
+description: Something Tether could do, for a person or for an agent.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do
+      description: The task you were in the middle of, and where Tether stopped helping.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: >-
+        How you picture it: a control in the window, a tab in the inspector, an MCP tool, a
+        `tether` command.
+  - type: dropdown
+    id: device-kind
+    attributes:
+      label: Kind of device
+      multiple: true
+      options:
+        - iOS or iPadOS simulator
+        - watchOS simulator
+        - Real iPhone or iPad
+        - Android emulator
+        - Not about a device

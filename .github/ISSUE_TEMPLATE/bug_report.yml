@@ -1,0 +1,58 @@
+name: Report a problem
+description: Something in Tether does not work the way it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please leave out anything personal: no screenshots, logs or network captures of a real
+        device that show private data.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what Tether did instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: device-kind
+    attributes:
+      label: Kind of device
+      multiple: true
+      options:
+        - iOS or iPadOS simulator
+        - watchOS simulator
+        - Real iPhone or iPad
+        - Android emulator
+        - No device (the app itself, the MCP server or the tether command)
+    validations:
+      required: true
+  - type: input
+    id: device-os
+    attributes:
+      label: Device and OS version
+      placeholder: iPhone 17 simulator, iOS 26.3
+  - type: input
+    id: mac
+    attributes:
+      label: macOS and Xcode versions
+      placeholder: macOS 26.2, Xcode 26.3
+    validations:
+      required: true
+  - type: input
+    id: tether-version
+    attributes:
+      label: Tether version or commit
+      placeholder: The version in About Tether, or the commit you built
+  - type: input
+    id: agent
+    attributes:
+      label: Agent or client, if one was involved
+      placeholder: Claude Code, Codex, Cursor, the tether command
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: >-
+        Drag in the file from Help ▸ Export Diagnostics… if you can. It scrubs names, paths and
+        device identifiers.
