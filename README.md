@@ -113,7 +113,7 @@ declining an approval (4), so a script can stop instead of retrying.
   told which screen is in use. Folding needs Xcode 27 or later.
 
 <p align="center">
-  <img src="App/Screenshots/duo-fold.gif" width="600" alt="An iPhone Duo simulator in Tether unfolding from its cover screen to its inner screen and folding closed again">
+  <img src="App/Screenshots/duo-fold.webp" width="900" alt="Tether's main window with an iPhone Duo selected: the Duo unfolds from its cover screen to its inner screen, turning sideways, and folds closed again">
 </p>
 
 ### One list for every device
