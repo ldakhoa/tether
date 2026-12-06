@@ -623,6 +623,93 @@ async fn a_small_log_comes_back_whole_without_a_note() {
 }
 
 #[tokio::test]
+async fn an_empty_report_list_says_a_report_can_take_a_minute_and_names_the_wait() {
+    let h = Harness::new(vec![]);
+    let text = h
+        .text("list_crash_reports", json!({"app": "Trailmix"}))
+        .await;
+    assert_eq!(
+        text,
+        "No reports for Trailmix on this device. A report can take up to a minute to be written after a crash; pass wait_seconds to keep looking for one."
+    );
+    assert!(matches!(
+        h.call("list_crash_reports", json!({"wait_seconds": 121}))
+            .await,
+        Err(ToolFailure::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn list_crash_reports_waits_for_a_report_written_after_the_call_began() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    let mut reports = phone_reports(&phone).await;
+    let old = reports.len();
+    let late = DiagnosticReport {
+        id: "Trailmix-2026-12-06-120000.ips".into(),
+        kind: ReportKind::Crash,
+        name: "Trailmix-2026-12-06-120000.ips".into(),
+        process_name: "Trailmix".into(),
+        bundle_id: Some("com.example.Trailmix".into()),
+        date: std::time::SystemTime::now(),
+    };
+    reports.push(late);
+    let writer = tokio::spawn({
+        let phone = phone.clone();
+        async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            phone.set_reports(reports);
+        }
+    });
+    let started = std::time::Instant::now();
+    let text = h
+        .text(
+            "list_crash_reports",
+            json!({"app": "trailmix", "wait_seconds": 20}),
+        )
+        .await;
+    writer.await.unwrap();
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert!(text.contains("Trailmix-2026-12-06-120000.ips"), "{text}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(old, 3);
+}
+
+#[tokio::test]
+async fn list_crash_reports_gives_up_when_nothing_new_comes() {
+    let h = Harness::new(vec![]);
+    let started = std::time::Instant::now();
+    let none = h
+        .text(
+            "list_crash_reports",
+            json!({"app": "Trailmix", "wait_seconds": 1}),
+        )
+        .await;
+    assert_eq!(
+        none,
+        "No reports for Trailmix on this device. No new report appeared in 1 s."
+    );
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    // Reports that were already there are listed, with a line saying none is new.
+    let old = h
+        .text(
+            "list_crash_reports",
+            json!({"app": "NotesDemo", "wait_seconds": 1}),
+        )
+        .await;
+    assert!(
+        old.starts_with("No new report appeared in 1 s. These were already there:\nid | kind"),
+        "{old}"
+    );
+    assert_eq!(old.lines().count(), 4, "{old}");
+}
+
+async fn phone_reports(phone: &tether_core::testing::FakeSession) -> Vec<DiagnosticReport> {
+    use tether_core::device::DeviceSession;
+    phone.diagnostic_reports().await.unwrap()
+}
+
+#[tokio::test]
 async fn reports_are_listed_and_a_raw_one_is_cut_with_a_note() {
     let h = Harness::new(vec![]);
     let list = h.text("list_crash_reports", json!({})).await;
@@ -747,6 +834,52 @@ async fn type_text_confirms_from_the_screen_when_the_device_cannot_report_focus(
     assert_eq!(
         text,
         "Typed \"me@example.com\": TextField \"Email\" now holds \"me@example.com\"."
+    );
+}
+
+#[tokio::test]
+async fn type_text_can_empty_the_field_first() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(form(true));
+    let text = h
+        .text("type_text", json!({"text": "hi", "clear": true}))
+        .await;
+    assert_eq!(
+        text,
+        "Cleared the field first. Typed \"hi\" into TextField \"Email\"."
+    );
+    let downs: Vec<HidKey> = h
+        .phone()
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            FakeEvent::Key(key, KeyPhase::Down) => Some(*key),
+            _ => None,
+        })
+        .collect();
+    // Command-A and Delete, then the two letters.
+    assert_eq!(
+        downs,
+        vec![
+            HidKey::LEFT_COMMAND,
+            HidKey(0x04),
+            HidKey::DELETE_BACKWARD,
+            HidKey(0x0b),
+            HidKey(0x0c)
+        ]
+    );
+    let only_clear = h
+        .text("type_text", json!({"text": "", "clear": true}))
+        .await;
+    assert_eq!(only_clear, "Cleared TextField \"Email\".");
+    let without = Harness::new(vec![]);
+    without.phone().set_ui_tree(form(true));
+    without.text("type_text", json!({"text": "a"})).await;
+    assert!(
+        !without
+            .phone()
+            .events()
+            .contains(&FakeEvent::Key(HidKey::DELETE_BACKWARD, KeyPhase::Down))
     );
 }
 

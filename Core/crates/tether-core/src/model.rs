@@ -641,6 +641,24 @@ impl UiElement {
         self.frame.center()
     }
 
+    /// Where a tap acts on the element: its centre, except for a switch that spans a whole row
+    /// (a SwiftUI `Toggle` reports the row as the switch), where only a tap on the switch itself,
+    /// at the row's trailing end, flips it. Left-to-right layouts only: in a right-to-left one
+    /// the switch is at the other end and the point lands on the row's text.
+    pub fn tap_point(&self) -> Point {
+        const SWITCH_WIDTH: f64 = 120.0;
+        const SWITCH_CENTRE_FROM_END: f64 = 45.0;
+        let is_switch = self.traits.iter().any(|t| t == "switch");
+        if is_switch && self.frame.width > SWITCH_WIDTH {
+            Point::new(
+                self.frame.x + self.frame.width - SWITCH_CENTRE_FROM_END,
+                self.frame.y + self.frame.height / 2.0,
+            )
+        } else {
+            self.center()
+        }
+    }
+
     /// This element followed by all descendants, depth first.
     pub fn flattened(&self) -> Vec<&UiElement> {
         let mut result = Vec::new();

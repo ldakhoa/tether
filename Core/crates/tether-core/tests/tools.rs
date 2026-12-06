@@ -124,6 +124,68 @@ async fn an_element_that_leaves_while_it_is_awaited_is_not_tapped() {
 }
 
 #[tokio::test]
+async fn waits_for_an_element_that_is_not_drawn_yet() {
+    let h = Harness::new(vec![]);
+    let empty = || UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0));
+    // The app has just launched: the first reads show nothing, then the screen is there.
+    h.phone().show_ui_trees_first(vec![empty(), empty()]);
+    h.phone().set_ui_tree(list_with_general_at(299.0));
+    let text = h.text("tap", json!({"label": "General"})).await;
+    assert_eq!(text, "Tapped \"General\" at (201, 326).");
+}
+
+#[tokio::test]
+async fn gives_up_on_an_element_that_never_appears_after_a_few_seconds() {
+    let h = Harness::new(vec![]);
+    let started = std::time::Instant::now();
+    let failure = h
+        .call("tap", json!({"label": "Nowhere"}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failure,
+        ToolFailure::Failed(
+            "No element with label \"Nowhere\" is on screen. Call describe_ui to see what is available."
+                .into()
+        )
+    );
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(2500) && waited < Duration::from_secs(10),
+        "{waited:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_text_field_is_found_by_its_placeholder_when_it_has_no_label() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("TextField", Rect::new(20.0, 100.0, 300.0, 40.0)).value("Full name"),
+            UiElement::new("SecureTextField", Rect::new(20.0, 160.0, 300.0, 40.0))
+                .value("Password"),
+        ]),
+    );
+    let text = h
+        .text(
+            "fill",
+            json!({"fields": [{"label": "Full name", "text": "Ada"}, {"label": "password", "text": "x"}]}),
+        )
+        .await;
+    assert_eq!(
+        text,
+        "Filled TextField \"Full name\" with \"Ada\".\nFilled SecureTextField \"password\" with \"x\"."
+    );
+    let waited = h
+        .text("wait_for", json!({"label": "Full name", "timeout_ms": 500}))
+        .await;
+    assert!(
+        waited.starts_with("Element with label \"Full name\" appeared"),
+        "{waited}"
+    );
+}
+
+#[tokio::test]
 async fn describes_the_ui_and_takes_screenshots() {
     let h = Harness::new(vec![]);
     let tree = h.text("describe_ui", json!({})).await;
@@ -541,22 +603,30 @@ async fn swipes_along_a_path_as_one_evenly_spaced_stroke() {
     let points: Vec<_> = path.iter().map(|p| json!({"x": p.x, "y": p.y})).collect();
     let started = tokio::time::Instant::now();
     let text = h
-        .text("swipe", json!({"path": points, "duration_ms": 300}))
+        .text("swipe", json!({"path": points, "duration_ms": 2000}))
         .await;
     assert_eq!(
         text,
-        "Swiped along a 4-point path from (50, 100) to (60, 520) in 300 ms."
+        "Swiped along a 4-point path from (50, 100) to (60, 520) in 2000 ms."
     );
-    assert!(started.elapsed() >= Duration::from_millis(280));
+    assert!(started.elapsed() >= Duration::from_millis(1900));
     let touches = h.phone().touches();
     assert_one_stroke(&touches, &path);
     // Steady speed: sample times grow with arc length.
-    let samples = stroke_samples(&path, Duration::from_millis(300));
+    let samples = stroke_samples(&path, Duration::from_millis(2000));
     // Began, one update per sample, Ended.
     assert_eq!(samples.len() + 2, touches.len());
     for pair in samples.windows(2) {
         assert!(pair[1].0 >= pair[0].0);
     }
+    // Asked to go faster than its corners allow, the stroke takes the time it needs and says so.
+    let text = h
+        .text("swipe", json!({"path": points, "duration_ms": 300}))
+        .await;
+    assert_eq!(
+        text,
+        "Swiped along a 4-point path from (50, 100) to (60, 520) in 1456 ms."
+    );
 }
 
 #[tokio::test]

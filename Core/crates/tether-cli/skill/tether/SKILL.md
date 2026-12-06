@@ -50,15 +50,16 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 
 - `tap`, `double_tap` and `long_press` take `label` or `identifier`; coordinates (`x` with
   `y`) are the fallback. Labels match ignoring case, then as a part of the name. Prefer
-  `identifier` when the app sets one: labels change with language and copy.
+  `identifier` when the app sets one: labels change with language and copy. A SwiftUI text field
+  has no label, only its placeholder as its value; a label that matches nothing finds it by that.
 - If a label matches several elements, the tool lists them. Use the identifier or a more
   specific label. Do not fall back to coordinates just because a label was ambiguous.
 - Use coordinates only for things the tree does not show: a canvas, a map, a drawn control.
   Take them from a fresh `screenshot`, never from memory of an earlier one.
 - Text: `fill` completes several fields at once (`fields` holds `label` or `identifier`
   and `text` for each; `submit=true` presses Return after the last). `type_text` types into
-  the field that already has focus. `press_key` sends one key (return, tab, escape,
-  a letter) with `modifiers` held.
+  the field that already has focus (`clear=true` empties it first). `press_key` sends one key
+  (return, tab, escape, a letter) with `modifiers` held.
 - Movement: `scroll` (`direction` is where the content moves into view, so `down` reveals
   what is further down; `distance` is a fraction of the screen), `swipe` for a precise
   stroke (give `from_x`, `from_y`, `to_x`, `to_y`, or `path` for a curve), `drag` for
@@ -132,7 +133,7 @@ timeout is information, so read the screen and the logs before retrying.
 - `read_logs` reads the system log. Filter hard: `process`, `subsystem`, `text`, `level`
   (default `notice`; use `error` or `fault` to find trouble), `last_seconds` and `limit`. An
   unfiltered read is mostly noise.
-- When an app quits or freezes: `list_crash_reports` (filter by `app`, newest first), then
+- When an app quits or freezes: `list_crash_reports` (filter by `app`, newest first; right after a crash pass `wait_seconds`, up to 120, as the report can take a minute to appear), then
   `read_crash_report` with its `id` for the exception, reason and crashed thread's stack. Read
   the crash before you change code. Pass `raw=true` only if the summary is not enough.
 - `download_app_data` copies an app's data container to a folder on the Mac, after approval.
@@ -229,10 +230,9 @@ you did not start the task with unless the person asked.
 
 The `tether` command reaches the same tools: `tether devices`, `tether elements`,
 `tether tap "Sign In"`, `tether back`, `tether rotate landscape-left`, `tether wait-for "Welcome" --within 20`, `tether screenshot -o shot.png`,
-`tether logs --level error --last 60`, `tether build-run <project> --scheme <name>`. Anything
-without its own command: `tether call <tool> key=value …` (or `--args '<json>'`). `tether tools`
-lists what this Tether offers and `tether <command> --help` shows an example. Results go to
-stdout; images are saved to files and the path is printed.
+`tether logs --level error --last 60`, `tether crashes --app <name> --wait 60`, `tether network start|requests|conditions 3g`, `tether build-run <project> --scheme <name>`. Anything
+without its own command: `tether call <tool> key=value …` (or `--args '<json>'`). `tether tools` lists what this Tether offers, `tether tools <tool>` shows one tool's arguments
+and `tether <command> --help` shows an example. Texts name commands, not tools (`--json` keeps the tool's own). Results go to stdout; images are saved to files and the path is printed.
 
 Exit status: 0 success; 1 the tool failed or timed out; 2 bad usage; 3 Tether is not running or its server is off;
 4 the person declined an approval (stop, as in section 8); 5 this Tether lacks the tool; 6 another Tether already runs.

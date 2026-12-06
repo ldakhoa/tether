@@ -152,6 +152,8 @@ pub enum ToolCall {
     TypeText {
         text: String,
         submit: bool,
+        /// Empty the focused field first, the way `fill` empties a field.
+        clear: bool,
     },
     Fill {
         fields: Vec<FillField>,
@@ -222,6 +224,8 @@ pub enum ToolCall {
         kind: Option<ReportKind>,
         app: Option<String>,
         limit: usize,
+        /// How long to keep looking for a report written after the call started; 0 looks once.
+        wait_seconds: u64,
     },
     ReadCrashReport {
         id: String,
@@ -298,6 +302,9 @@ pub const BUTTON_NAMES: [(&str, HardwareButton); 8] = [
 /// The longest `press_button` hold: long enough for a watch's power-off sheet (about 2 s) and
 /// an emergency call countdown, short enough that a mistaken call ends soon.
 pub const MAX_BUTTON_HOLD_MS: u64 = 10_000;
+
+/// The longest `list_crash_reports` waits for a report to be written.
+pub const MAX_REPORT_WAIT_SECONDS: u64 = 120;
 
 /// The largest `rotate_crown` turn in one call. 100 units scroll watchOS Settings about three
 /// rows, so this is a long list; a bigger turn is better split so the agent can look between.
@@ -548,6 +555,7 @@ impl ToolCall {
                 Self::TypeText {
                     text,
                     submit: args.bool("submit")?.unwrap_or(false),
+                    clear: args.bool("clear")?.unwrap_or(false),
                 }
             }
             Tool::Fill => {
@@ -816,6 +824,9 @@ impl ToolCall {
                 },
                 app: args.non_empty("app")?,
                 limit: args.int("limit", 1, 200)?.unwrap_or(20) as usize,
+                wait_seconds: args
+                    .int("wait_seconds", 0, MAX_REPORT_WAIT_SECONDS as i64)?
+                    .unwrap_or(0) as u64,
             },
             Tool::ReadCrashReport => Self::ReadCrashReport {
                 id: args.required_string("id")?,
@@ -955,10 +966,15 @@ impl ToolCall {
             Self::Pinch { scale, .. } => format!("Pinch ×{}", format::number(*scale)),
             Self::Scroll { direction, .. } => format!("Scroll {}", direction.as_str()),
             // Only how much, never what: the text may be a password, and the list is on screen.
-            Self::TypeText { text, submit } => {
+            Self::TypeText {
+                text,
+                submit,
+                clear,
+            } => {
                 let count = text.chars().count();
                 format!(
-                    "Type {count} character{}{}",
+                    "{} {count} character{}{}",
+                    if *clear { "Clear and type" } else { "Type" },
                     if count == 1 { "" } else { "s" },
                     if *submit { " and submit" } else { "" }
                 )
@@ -1181,6 +1197,16 @@ mod tests {
             "type_text: \"text\" is required."
         );
         assert!(parse("type_text", json!({"text": ""})).is_ok());
+        assert!(matches!(
+            parse("type_text", json!({"text": "a"})).unwrap().call,
+            ToolCall::TypeText { clear: false, .. }
+        ));
+        assert!(matches!(
+            parse("type_text", json!({"text": "a", "clear": true}))
+                .unwrap()
+                .call,
+            ToolCall::TypeText { clear: true, .. }
+        ));
         assert_eq!(
             parse("press_key", json!({"key": "banana"})).unwrap_err(),
             "press_key: unknown key \"banana\". Use one of backspace, delete, down, end, enter, esc, escape, forwarddelete, home, left, pagedown, pageup, return, right, space, tab, up or a single character."

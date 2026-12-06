@@ -16,6 +16,79 @@ pub fn find(name: &str) -> Option<&'static Cmd> {
     COMMANDS.iter().find(|c| c.name == name)
 }
 
+// MARK: Tools and their commands
+
+/// The command that calls each tool, for the tools that have one of their own; the words are
+/// what to type after `tether`. A tool left out is reached with `tether call <tool>`.
+const TOOL_COMMANDS: &[(&str, &str)] = &[
+    ("list_devices", "devices"),
+    ("select_device", "devices select"),
+    ("remove_device_from_list", "devices remove"),
+    ("unpair_device", "devices unpair"),
+    ("get_tether_settings", "settings"),
+    ("set_tether_setting", "settings set"),
+    ("export_diagnostics", "diagnostics"),
+    ("boot_device", "boot"),
+    ("shutdown_device", "shutdown"),
+    ("create_simulator", "sim-create"),
+    ("delete_simulator", "sim-delete"),
+    ("start_mirroring", "mirror start"),
+    ("stop_mirroring", "mirror stop"),
+    ("reconnect_mirroring", "mirror reconnect"),
+    ("describe_ui", "elements"),
+    ("start_recording", "record start"),
+    ("stop_recording", "record stop"),
+    ("list_webviews", "webviews"),
+    ("open_web_inspector", "webviews open"),
+    ("inspect_webview_element", "web-element"),
+    ("get_webview_html", "web-html"),
+    ("get_webview_console", "web-console"),
+    ("evaluate_webview_js", "web-eval"),
+    ("get_alert", "alert"),
+    ("handle_alert", "alert"),
+    ("press_button", "press"),
+    ("go_back", "back"),
+    ("hide_keyboard", "hide-keyboard"),
+    ("rotate_crown", "crown"),
+    ("system_action", "system"),
+    ("press_key", "key"),
+    ("wait_for", "wait-for"),
+    ("set_device_language", "language"),
+    ("list_apps", "apps"),
+    ("launch_app", "launch"),
+    ("terminate_app", "terminate"),
+    ("install_app", "install"),
+    ("uninstall_app", "uninstall"),
+    ("open_url", "open-url"),
+    ("get_foreground_app", "foreground"),
+    ("list_crash_reports", "crashes"),
+    ("read_crash_report", "crash"),
+    ("read_logs", "logs"),
+    ("download_app_data", "app-data"),
+    ("list_app_files", "app-files"),
+    ("read_app_file", "app-file-read"),
+    ("write_app_file", "app-file-write"),
+    ("network_start", "network start"),
+    ("network_stop", "network stop"),
+    ("network_status", "network status"),
+    ("network_requests", "network requests"),
+    ("network_request", "network request"),
+    ("network_clear", "network clear"),
+    ("network_export_har", "network har"),
+    ("network_set_conditions", "network conditions"),
+    ("list_schemes", "schemes"),
+    ("build_and_run", "build-run"),
+];
+
+/// How to run `tool` from the command line: its own command in backticks, or `tether call` for
+/// a tool without one.
+pub fn command_for_tool(tool: &str) -> String {
+    match TOOL_COMMANDS.iter().find(|(name, _)| *name == tool) {
+        Some((_, command)) => format!("`tether {command}`"),
+        None => format!("`tether call {tool}`"),
+    }
+}
+
 // MARK: Reading arguments
 
 /// `200` rather than `200.0` when the number is whole, so what the tool receives reads as typed.
@@ -258,8 +331,8 @@ fn headless(p: &Parsed) -> Built {
     .without_launch())
 }
 
-fn tools(_: &Parsed) -> Built {
-    Ok(Plan::of(Action::Tools))
+fn tools(p: &Parsed) -> Built {
+    Ok(Plan::of(Action::Tools(p.positionals.first().cloned())))
 }
 
 fn call(p: &Parsed) -> Built {
@@ -603,6 +676,7 @@ fn type_text(p: &Parsed) -> Built {
     }
     let mut args = Map::new();
     args.insert("text".into(), json!(p.positionals.join(" ")));
+    set_flag(&mut args, "clear", p.has("clear"));
     set_flag(&mut args, "submit", p.has("submit"));
     plan("type_text", args)
 }
@@ -957,6 +1031,7 @@ fn crashes(p: &Parsed) -> Built {
     set_text(&mut args, "kind", p.value("kind"));
     set_text(&mut args, "app", p.value("app"));
     set(&mut args, "limit", opt_whole(p, "limit")?);
+    set(&mut args, "wait_seconds", opt_whole(p, "wait")?);
     plan("list_crash_reports", args)
 }
 
@@ -1077,6 +1152,96 @@ fn app_file_write(p: &Parsed) -> Built {
     plan("write_app_file", args)
 }
 
+// MARK: Network
+
+/// `tether network <action>`: the network capture tools, one action each.
+fn network(p: &Parsed) -> Built {
+    let action = positional(
+        p,
+        0,
+        "action: start, stop, status, requests, request, clear, har or conditions",
+    )?;
+    let extra = |used: usize| match p.positionals.get(used) {
+        Some(word) => Err(format!("unexpected argument \"{word}\"")),
+        None => Ok(()),
+    };
+    // Each action takes some of the options; one it does not take is a mistake, not ignored.
+    let only = |allowed: &[&str]| -> Result<(), String> {
+        for option in NETWORK_OPTIONS {
+            let given = p.value(option.long).is_some() || p.has(option.long);
+            if given && !allowed.contains(&option.long) {
+                return Err(format!(
+                    "--{} does not apply to network {action}",
+                    option.long
+                ));
+            }
+        }
+        Ok(())
+    };
+    let mut args = Map::new();
+    match action {
+        "start" | "stop" | "status" | "clear" => {
+            extra(1)?;
+            only(&[])?;
+            let tool = match action {
+                "start" => "network_start",
+                "stop" => "network_stop",
+                "status" => "network_status",
+                _ => "network_clear",
+            };
+            plan(tool, args)
+        }
+        "requests" => {
+            extra(1)?;
+            only(&["url", "method", "status", "after", "limit"])?;
+            set_text(&mut args, "url_contains", p.value("url"));
+            set_text(&mut args, "method", p.value("method"));
+            set_text(&mut args, "status", p.value("status"));
+            set(&mut args, "after_id", opt_whole(p, "after")?);
+            set(&mut args, "limit", opt_whole(p, "limit")?);
+            plan("network_requests", args)
+        }
+        "request" => {
+            extra(2)?;
+            only(&["body", "max-bytes", "curl"])?;
+            let id = positional(p, 1, "request id (see `tether network requests`)")?;
+            args.insert("id".into(), json!(id));
+            set_text(&mut args, "body", p.value("body"));
+            set(&mut args, "max_body_bytes", opt_whole(p, "max-bytes")?);
+            set_flag(&mut args, "curl", p.has("curl"));
+            plan("network_request", args)
+        }
+        "har" => {
+            extra(1)?;
+            only(&["path"])?;
+            set_text(&mut args, "path", p.value("path").map(absolute).as_deref());
+            plan("network_export_har", args)
+        }
+        "conditions" => {
+            extra(2)?;
+            only(&["latency", "down", "up", "failure", "offline", "hosts"])?;
+            set_text(
+                &mut args,
+                "preset",
+                p.positionals.get(1).map(String::as_str),
+            );
+            set(&mut args, "latency_ms", opt_whole(p, "latency")?);
+            set(&mut args, "download_kbps", opt_whole(p, "down")?);
+            set(&mut args, "upload_kbps", opt_whole(p, "up")?);
+            set(&mut args, "failure_percent", opt_whole(p, "failure")?);
+            set_flag(&mut args, "offline", p.has("offline"));
+            set_text(&mut args, "hosts", p.value("hosts"));
+            if args.is_empty() {
+                return Err("say which conditions: a preset (wifi, lte, 3g, edge, very-bad, offline, or off to lift them) or --latency, --down, --up, --failure, --offline".into());
+            }
+            plan("network_set_conditions", args)
+        }
+        other => Err(format!(
+            "unknown action \"{other}\"; use start, stop, status, requests, request, clear, har or conditions"
+        )),
+    }
+}
+
 // MARK: Build
 
 fn schemes(p: &Parsed) -> Built {
@@ -1132,6 +1297,80 @@ const PATH: Opt = Opt::value(
     "\"x,y x,y …\"",
     "Points to pass through as one unbroken stroke (2 to 500), instead of --from and --to.",
 );
+/// Every option `tether network` takes; each action takes some of them.
+const NETWORK_OPTIONS: &[Opt] = &[
+    Opt::value(
+        "url",
+        "text",
+        "requests: only URLs containing this text, ignoring case.",
+    ),
+    Opt::value(
+        "method",
+        "method",
+        "requests: only this HTTP method, such as POST.",
+    ),
+    Opt::value(
+        "status",
+        "status",
+        "requests: only this status: 404, a class such as 4xx, or error.",
+    ),
+    Opt::value(
+        "after",
+        "id",
+        "requests: only requests after this id, to see what is new since the last look.",
+    ),
+    Opt::value(
+        "limit",
+        "n",
+        "requests: at most this many of the newest, 1 to 200. Default 50.",
+    ),
+    Opt::value(
+        "body",
+        "none|request|response|both",
+        "request: which bodies to show. Default both.",
+    ),
+    Opt::value(
+        "max-bytes",
+        "n",
+        "request: at most this many bytes of each body, 1 to 262144. Default 16384.",
+    ),
+    Opt::flag(
+        "curl",
+        "request: also print a cURL command that repeats it.",
+    ),
+    Opt::value(
+        "path",
+        "file",
+        "har: where to write the .har file, or a folder. Default: ~/Downloads.",
+    ),
+    Opt::value(
+        "latency",
+        "ms",
+        "conditions: milliseconds added to each request, 0 to 60000.",
+    ),
+    Opt::value(
+        "down",
+        "kbps",
+        "conditions: download limit in kbit/s; 0 for none.",
+    ),
+    Opt::value(
+        "up",
+        "kbps",
+        "conditions: upload limit in kbit/s; 0 for none.",
+    ),
+    Opt::value(
+        "failure",
+        "percent",
+        "conditions: percent of new connections that fail, 0 to 100.",
+    ),
+    Opt::flag("offline", "conditions: every new connection fails."),
+    Opt::value(
+        "hosts",
+        "a.com,b.com",
+        "conditions: only these hosts (example.com covers its subdomains too).",
+    ),
+];
+
 const SUBMIT: Opt = Opt::flag("submit", "Press Return afterwards.");
 const OUTPUT: Opt = Opt::value(
     "output",
@@ -1219,12 +1458,12 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "tools",
         group: Group::Control,
-        summary: "List the tools this Tether offers.",
-        usage: "",
+        summary: "List the tools this Tether offers, or show one with its arguments.",
+        usage: "[<tool>]",
         options: &[],
-        max_positionals: 0,
-        notes: "With --json, the full tool list with every argument schema.",
-        example: "tether tools",
+        max_positionals: 1,
+        notes: "With a tool name it prints that tool's full description and every argument: its type, whether it is required, what it means and the values it allows; these are the keys for `tether call`. With --json, the full tool list (or the one tool) with every argument schema.",
+        example: "tether tools\n  tether tools list_apps",
         build: tools,
     },
     Cmd {
@@ -1620,11 +1859,17 @@ pub static COMMANDS: &[Cmd] = &[
         name: "type",
         group: Group::Touch,
         summary: "Type text into the field that has keyboard focus.",
-        usage: "<text> [--submit]",
-        options: &[SUBMIT],
+        usage: "<text> [--clear] [--submit]",
+        options: &[
+            Opt::flag(
+                "clear",
+                "Empty the focused field first (select all, then delete).",
+            ),
+            SUBMIT,
+        ],
         max_positionals: usize::MAX,
-        notes: "Several words are typed with spaces between them. Put -- before text that starts with a dash.",
-        example: "tether type \"hello@example.com\" --submit",
+        notes: "Several words are typed with spaces between them. Put -- before text that starts with a dash. To empty the focused field without typing, pass an empty text: tether type --clear \"\".",
+        example: "tether type \"hello@example.com\" --submit\n  tether type --clear \"new name\"",
         build: type_text,
     },
     Cmd {
@@ -1877,7 +2122,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "crashes",
         group: Group::Apps,
         summary: "List crash reports, hangs and diagnostics, newest first.",
-        usage: "[--kind <kind>] [--app <name>] [--limit <n>]",
+        usage: "[--kind <kind>] [--app <name>] [--limit <n>] [--wait <seconds>]",
         options: &[
             Opt::value(
                 "kind",
@@ -1890,10 +2135,15 @@ pub static COMMANDS: &[Cmd] = &[
                 "Only this process or bundle id.",
             ),
             Opt::value("limit", "n", "At most this many, 1 to 200. Default 20."),
+            Opt::value(
+                "wait",
+                "seconds",
+                "Keep looking until a report newer than this command appears, up to 120 seconds. Default: look once.",
+            ),
         ],
         max_positionals: 0,
-        notes: "",
-        example: "tether crashes --app com.example.Notes",
+        notes: "A report can take up to a minute to be written after a crash: right after one, pass --wait.",
+        example: "tether crashes --app com.example.Notes\n  tether crashes --app Trailmix --wait 60",
         build: crashes,
     },
     Cmd {
@@ -2043,6 +2293,32 @@ pub static COMMANDS: &[Cmd] = &[
         notes: "Tether asks the person at the Mac to approve; the command waits for the answer. Exits 4 if they decline. A file that is replaced is first copied to a folder on this Mac and the result says where, so it can be put back with --from.",
         example: "tether app-file-write com.example.Notes Documents/seed.json --from ./seed.json\n  tether app-file-write com.example.Notes tmp/flag.txt --text on",
         build: app_file_write,
+    },
+    Cmd {
+        name: "network",
+        group: Group::Apps,
+        summary: "Record the device's HTTP(S) traffic, read it, and slow the network down.",
+        usage: "start | stop | status | requests | request <id> | clear | har | conditions [<preset>]",
+        options: NETWORK_OPTIONS,
+        max_positionals: 2,
+        notes: "\
+  start       Start recording through a proxy on this Mac (asks you in Tether first).
+              A simulator or Android emulator is routed automatically; a phone needs its
+              Wi-Fi proxy set and a certificate trusted, which status explains.
+  stop        Stop recording; what was recorded stays until clear.
+  status      Whether capture is on, how many requests, the conditions, what is still missing.
+  requests    List the recorded requests, oldest first: id, method, status, URL, size, time.
+              --url, --method, --status filter; --after <id> shows only what is new.
+  request <id>  One request in full: headers and bodies (--body, --max-bytes), and --curl.
+  clear       Forget the recorded requests; capture keeps running.
+  har         Write the requests to a .har file and print its path (--path).
+  conditions  Simulate a network: a preset (wifi, lte, 3g, edge, very-bad, offline; off lifts
+              them) or --latency, --down, --up, --failure, --offline, --hosts. Capture must be on.
+
+Recorded traffic is shown as the app sent it, credentials included. Each action takes only the
+options marked with its name.",
+        example: "tether network start\n  tether network requests --status error\n  tether network request 12 --curl\n  tether network conditions 3g",
+        build: network,
     },
     // Build
     Cmd {
@@ -2653,6 +2929,187 @@ mod tests {
             tool_and_args("pinch", &["out"]),
             ("pinch".into(), json!({"scale": 0.5}))
         );
+    }
+
+    #[test]
+    fn type_can_empty_the_field_first() {
+        assert_eq!(
+            tool_and_args("type", &["--clear", "new"]),
+            ("type_text".into(), json!({"text": "new", "clear": true}))
+        );
+        assert_eq!(
+            tool_and_args("type", &["--clear", ""]),
+            ("type_text".into(), json!({"text": "", "clear": true}))
+        );
+    }
+
+    #[test]
+    fn crashes_can_wait_for_a_report() {
+        assert_eq!(
+            tool_and_args("crashes", &["--app", "Trailmix", "--wait", "60"]),
+            (
+                "list_crash_reports".into(),
+                json!({"app": "Trailmix", "wait_seconds": 60})
+            )
+        );
+        assert!(plan_for("crashes", &["--wait", "soon"]).is_err());
+    }
+
+    #[test]
+    fn network_has_a_command_for_each_tool() {
+        let cases: &[(&[&str], &str, Value)] = &[
+            (&["start"], "network_start", json!({})),
+            (&["stop"], "network_stop", json!({})),
+            (&["status"], "network_status", json!({})),
+            (&["clear"], "network_clear", json!({})),
+            (&["requests"], "network_requests", json!({})),
+            (
+                &[
+                    "requests", "--url", "api", "--method", "post", "--status", "4xx", "--after",
+                    "7", "--limit", "5",
+                ],
+                "network_requests",
+                json!({"url_contains": "api", "method": "post", "status": "4xx", "after_id": 7, "limit": 5}),
+            ),
+            (
+                &[
+                    "request",
+                    "12",
+                    "--body",
+                    "response",
+                    "--max-bytes",
+                    "100",
+                    "--curl",
+                ],
+                "network_request",
+                json!({"id": "12", "body": "response", "max_body_bytes": 100, "curl": true}),
+            ),
+            (
+                &["har", "--path", "/tmp/out.har"],
+                "network_export_har",
+                json!({"path": "/tmp/out.har"}),
+            ),
+            (&["har"], "network_export_har", json!({})),
+            (
+                &["conditions", "3g"],
+                "network_set_conditions",
+                json!({"preset": "3g"}),
+            ),
+            (
+                &[
+                    "conditions",
+                    "--latency",
+                    "300",
+                    "--down",
+                    "500",
+                    "--up",
+                    "100",
+                    "--failure",
+                    "10",
+                    "--hosts",
+                    "a.com,b.com",
+                ],
+                "network_set_conditions",
+                json!({"latency_ms": 300, "download_kbps": 500, "upload_kbps": 100, "failure_percent": 10, "hosts": "a.com,b.com"}),
+            ),
+            (
+                &["conditions", "--offline"],
+                "network_set_conditions",
+                json!({"offline": true}),
+            ),
+        ];
+        for (args, tool, expected) in cases {
+            assert_eq!(
+                tool_and_args("network", args),
+                ((*tool).to_owned(), expected.clone()),
+                "{args:?}"
+            );
+        }
+        for bad in [
+            &[][..],
+            &["fly"],
+            &["start", "now"],
+            &["request"],
+            &["request", "1", "2"],
+            &["conditions"],
+            &["start", "--limit", "3"],
+            &["requests", "--curl"],
+            &["requests", "--limit", "many"],
+        ] {
+            assert!(plan_for("network", bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn each_tool_command_is_a_real_command_for_a_real_tool() {
+        let tools: Vec<&str> = tether_core::tools::Tool::ALL
+            .iter()
+            .map(|tool| tool.name())
+            .collect();
+        for (tool, command) in TOOL_COMMANDS {
+            assert!(tools.contains(tool), "{tool} is not a tool");
+            let name = command.split(' ').next().unwrap();
+            assert!(find(name).is_some(), "{name} is not a command");
+        }
+        // The whole word, so a tool and its prefix do not mix up.
+        assert_eq!(command_for_tool("list_apps"), "`tether apps`");
+        assert_eq!(
+            command_for_tool("network_request"),
+            "`tether network request`"
+        );
+        assert_eq!(
+            command_for_tool("set_device_setting"),
+            "`tether call set_device_setting`"
+        );
+        // Spot checks that a command really reaches its tool.
+        for (command, args, tool) in [
+            ("devices", vec!["select"], "select_device"),
+            ("settings", vec!["set", "k", "v"], "set_tether_setting"),
+            ("record", vec!["start"], "start_recording"),
+            ("webviews", vec!["open"], "open_web_inspector"),
+            ("alert", vec![], "get_alert"),
+            ("alert", vec!["accept"], "handle_alert"),
+            ("mirror", vec!["stop"], "stop_mirroring"),
+            ("elements", vec![], "describe_ui"),
+            ("wait-for", vec!["Home"], "wait_for"),
+            ("hide-keyboard", vec![], "hide_keyboard"),
+            (
+                "app-file-read",
+                vec!["com.example.A", "a.txt"],
+                "read_app_file",
+            ),
+        ] {
+            let (called, _) = tool_and_args(command, &args);
+            assert_eq!(called, tool, "{command} {args:?}");
+            let (_, words) = TOOL_COMMANDS.iter().find(|(t, _)| *t == tool).unwrap();
+            assert!(
+                words.starts_with(command),
+                "{tool} is listed under {words}, not {command}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_help_column_follows_the_longest_name() {
+        let overview = crate::help::overview(COMMANDS);
+        let longest = COMMANDS.iter().max_by_key(|c| c.name.len()).unwrap();
+        let line = overview
+            .lines()
+            .find(|l| l.trim_start().starts_with(longest.name))
+            .unwrap();
+        assert_eq!(
+            line,
+            format!("  {}  {}", longest.name, longest.summary),
+            "{line}"
+        );
+        for command in COMMANDS {
+            let line = overview
+                .lines()
+                .find(|l| l.starts_with(&format!("  {} ", command.name)))
+                .unwrap_or_else(|| panic!("{} has no line", command.name));
+            let summary_at = line.find(command.summary).unwrap();
+            assert_eq!(summary_at, longest.name.len() + 4, "{line}");
+        }
     }
 
     #[test]

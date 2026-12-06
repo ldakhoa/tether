@@ -138,6 +138,44 @@ fn write_text(to_stderr: bool, text: &str) {
     let _ = result;
 }
 
+/// Rewrites the tool names in `text` as the commands that run them.
+///
+/// Tool texts speak to an agent on MCP ("Call describe_ui to see what is available"), where the
+/// tool is the thing to call; on the command line the thing to run is `tether elements`, or
+/// `tether call <tool>` for a tool without a command. Only whole words that are tool names with
+/// an underscore are changed: `tap` and `type` are plain words too, and `include_system` is an
+/// argument, not a tool. A name already inside backticks is replaced inside them.
+pub fn use_commands(text: &str) -> String {
+    let names: Vec<&str> = tether_core::tools::Tool::ALL
+        .iter()
+        .map(|tool| tool.name())
+        .filter(|name| name.contains('_'))
+        .collect();
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(is_word) {
+        let (before, from) = rest.split_at(start);
+        let end = from.find(|c: char| !is_word(c)).unwrap_or(from.len());
+        let (word, after) = from.split_at(end);
+        result.push_str(before);
+        if names.contains(&word) {
+            let command = crate::commands::command_for_tool(word);
+            let in_ticks = before.ends_with('`') && after.starts_with('`');
+            result.push_str(if in_ticks {
+                command.trim_matches('`')
+            } else {
+                &command
+            });
+        } else {
+            result.push_str(word);
+        }
+        rest = after;
+    }
+    result.push_str(rest);
+    result
+}
+
 /// Prints the result and returns the exit status.
 pub fn show(result: &Value, output: &Output) -> i32 {
     let is_error = result.get("isError").and_then(Value::as_bool) == Some(true);
@@ -176,7 +214,7 @@ pub fn show(result: &Value, output: &Output) -> i32 {
             eprintln!("tether: {} failed.", output.tool);
         }
         for text in texts {
-            write_text(true, text);
+            write_text(true, &use_commands(text));
         }
         return code;
     }
@@ -190,7 +228,7 @@ pub fn show(result: &Value, output: &Output) -> i32 {
     };
     let to_stderr = output.path_only && !saved.is_empty();
     for text in texts {
-        write_text(to_stderr, text);
+        write_text(to_stderr, &use_commands(text));
     }
     for path in &saved {
         write_text(false, &path.to_string_lossy());
@@ -217,6 +255,37 @@ mod tests {
         assert_eq!(show(&declined, &output), exit::DECLINED);
         assert_eq!(show(&failed, &output), exit::FAILED);
         assert_eq!(show(&json!({"content": []}), &output), exit::OK);
+    }
+
+    #[test]
+    fn tool_names_become_commands() {
+        assert_eq!(
+            use_commands(
+                "No element with label \"x\" is on screen. Call describe_ui to see what is available."
+            ),
+            "No element with label \"x\" is on screen. Call `tether elements` to see what is available."
+        );
+        // A tool without a command of its own is reached through `tether call`.
+        assert_eq!(
+            use_commands("Use set_device_setting, then list_apps."),
+            "Use `tether call set_device_setting`, then `tether apps`."
+        );
+        // Names without an underscore are plain words, arguments are not tools, and longer
+        // words that hold a tool's name are left alone.
+        assert_eq!(
+            use_commands("tap the field, then type; pass include_system or wait_seconds"),
+            "tap the field, then type; pass include_system or wait_seconds"
+        );
+        assert_eq!(
+            use_commands("list_apps_now and my_list_apps and list_apps2"),
+            "list_apps_now and my_list_apps and list_apps2"
+        );
+        assert_eq!(
+            use_commands("Run `network_status`, or (network_start)."),
+            "Run `tether network status`, or (`tether network start`)."
+        );
+        assert_eq!(use_commands(""), "");
+        assert_eq!(use_commands("é read_logs é"), "é `tether logs` é");
     }
 
     #[test]

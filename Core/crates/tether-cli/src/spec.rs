@@ -118,7 +118,8 @@ pub enum Action {
     Headless(crate::headless::Request),
     /// `tether simulator run`: a temporary simulator for one command.
     SimulatorRun(crate::simulator_run::Request),
-    Tools,
+    /// `tether tools`: the list, or one tool in full.
+    Tools(Option<String>),
     /// Any tool, by name: `key=value` pairs are typed by the tool's own schema.
     Call {
         tool: String,

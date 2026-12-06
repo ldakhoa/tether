@@ -105,6 +105,18 @@ pub fn stroke_samples(path: &[Point], duration: Duration) -> Vec<(Duration, Poin
     samples
 }
 
+/// The shortest time a stroke along `path` may take and still be drawn as given: 1.5 ms for each
+/// point of distance and 60 ms for each corner. A straight line (two points) has no minimum, so
+/// flicks stay fast.
+pub fn stroke_min_duration(path: &[Point]) -> Duration {
+    if path.len() < 3 {
+        return Duration::ZERO;
+    }
+    let total: f64 = path.windows(2).map(|pair| distance(pair[0], pair[1])).sum();
+    let corners = (path.len() - 2) as f64;
+    Duration::from_secs_f64((total * 1.5 + corners * 60.0) / 1000.0)
+}
+
 fn distance(a: Point, b: Point) -> f64 {
     (b.x - a.x).hypot(b.y - a.y)
 }

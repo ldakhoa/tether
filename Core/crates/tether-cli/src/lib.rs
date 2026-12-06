@@ -183,6 +183,97 @@ fn tool_lines(tools: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// One tool in full: its whole description, then each argument with its type, whether it is
+/// required, what it means and the values it allows.
+fn tool_detail(tool: &Value) -> String {
+    let name = tool.get("name").and_then(Value::as_str).unwrap_or("?");
+    let mut text = format!("{name}\n");
+    if let Some(description) = tool.get("description").and_then(Value::as_str) {
+        text.push_str(&format!("\n{description}\n"));
+    }
+    let schema = tool.get("inputSchema");
+    let properties = schema
+        .and_then(|s| s.get("properties"))
+        .and_then(Value::as_object);
+    let required: Vec<&str> = schema
+        .and_then(|s| s.get("required"))
+        .and_then(Value::as_array)
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    match properties.filter(|p| !p.is_empty()) {
+        None => text.push_str("\nArguments: none.\n"),
+        Some(properties) => {
+            text.push_str(&format!(
+                "\nArguments (key=value after the name in `tether call {name}`, or --args '<json>'):\n"
+            ));
+            for (key, property) in properties {
+                text.push_str(&argument_lines(
+                    key,
+                    property,
+                    required.contains(&key.as_str()),
+                    "  ",
+                ));
+            }
+        }
+    }
+    text.trim_end().to_owned()
+}
+
+/// `name  type, required` and under it the description and the allowed values; an array of
+/// objects lists the properties of its items one level further in.
+fn argument_lines(key: &str, property: &Value, required: bool, indent: &str) -> String {
+    let kind = type_name(property);
+    let need = if required { "required" } else { "optional" };
+    let mut text = format!("{indent}{key}  {kind}, {need}\n");
+    let deeper = format!("{indent}    ");
+    if let Some(description) = property.get("description").and_then(Value::as_str) {
+        text.push_str(&format!("{deeper}{description}\n"));
+    }
+    if let Some(values) = property.get("enum").and_then(Value::as_array) {
+        let values: Vec<String> = values
+            .iter()
+            .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+            .collect();
+        text.push_str(&format!("{deeper}One of: {}.\n", values.join(", ")));
+    }
+    if let Some(items) = property.get("items")
+        && let Some(inner) = items.get("properties").and_then(Value::as_object)
+    {
+        let inner_required: Vec<&str> = items
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|names| names.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        text.push_str(&format!("{deeper}Each item has:\n"));
+        for (inner_key, inner_property) in inner {
+            text.push_str(&argument_lines(
+                inner_key,
+                inner_property,
+                inner_required.contains(&inner_key.as_str()),
+                &format!("{deeper}  "),
+            ));
+        }
+    }
+    text
+}
+
+/// `string`, `integer`, `array of string`: the schema's type in words.
+fn type_name(property: &Value) -> String {
+    let declared = match property.get("type") {
+        Some(Value::String(kind)) => kind.clone(),
+        Some(Value::Array(kinds)) => kinds
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" or "),
+        _ => "any".to_owned(),
+    };
+    match property.get("items").and_then(|items| items.get("type")) {
+        Some(Value::String(item)) if declared == "array" => format!("array of {item}"),
+        _ => declared,
+    }
+}
+
 fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
     let globals = match globals(parsed) {
         Ok(globals) => globals,
@@ -226,13 +317,28 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
         return simulator_run::run(request, &mut simulator_run::Live { session });
     }
     let (name, mut arguments, pairs) = match plan.action {
-        Action::Tools => {
+        Action::Tools(Some(name)) => {
+            let Some(tool) = session.tool(&name) else {
+                eprintln!(
+                    "tether: this Tether does not offer a tool called \"{name}\". `tether tools` lists the ones it does."
+                );
+                return exit::FAILED;
+            };
+            if globals.json {
+                render::print_json(tool);
+            } else {
+                println!("{}", tool_detail(tool));
+            }
+            return exit::OK;
+        }
+        Action::Tools(None) => {
             if globals.json {
                 render::print_json(&json!({"tools": session.tools}));
             } else {
                 for line in tool_lines(&session.tools) {
                     println!("{line}");
                 }
+                println!("\n`tether tools <tool>` shows a tool's full description and arguments.");
             }
             return exit::OK;
         }
@@ -351,6 +457,48 @@ mod tests {
         assert!(read_invocation(&words(&["tap", "a", "b"])).is_err());
         assert!(read_invocation(&words(&["tap", "--wat"])).is_err());
         assert!(read_invocation(&words(&["--wat", "tap"])).is_err());
+    }
+
+    #[test]
+    fn a_tool_is_shown_in_full() {
+        let tool = json!({
+            "name": "list_crash_reports",
+            "description": "List reports. Use it after a crash.",
+            "inputSchema": {"type": "object", "properties": {
+                "kind": {"type": "string", "description": "Which reports.", "enum": ["crash", "hang"]},
+                "limit": {"type": "integer", "description": "At most this many."},
+                "names": {"type": "array", "items": {"type": "string"}, "description": "Some names."},
+                "fields": {"type": "array", "description": "The fields.", "items": {
+                    "type": "object",
+                    "properties": {"label": {"type": "string", "description": "The label."}, "text": {"type": "string"}},
+                    "required": ["text"],
+                }},
+            }, "required": ["limit"]},
+        });
+        assert_eq!(
+            tool_detail(&tool),
+            "\
+list_crash_reports
+
+List reports. Use it after a crash.
+
+Arguments (key=value after the name in `tether call list_crash_reports`, or --args '<json>'):
+  fields  array of object, optional
+      The fields.
+      Each item has:
+        label  string, optional
+            The label.
+        text  string, required
+  kind  string, optional
+      Which reports.
+      One of: crash, hang.
+  limit  integer, required
+      At most this many.
+  names  array of string, optional
+      Some names."
+        );
+        let bare = json!({"name": "get_alert", "description": "Read the alert.", "inputSchema": {"type": "object", "properties": {}}});
+        assert!(tool_detail(&bare).ends_with("Arguments: none."));
     }
 
     #[test]

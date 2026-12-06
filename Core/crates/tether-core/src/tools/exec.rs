@@ -184,6 +184,10 @@ impl Executor<'_> {
                         )))
                     }
                     Motion::Path(points) => {
+                        // A path with corners needs time: a device follows the finger once a
+                        // frame, and a corner passed between two frames is cut.
+                        let duration = duration.max(crate::device::stroke_min_duration(points));
+                        let duration_ms = duration.as_millis();
                         session.stroke(points, duration).await?;
                         Ok(ToolOutput::text(format!(
                             "Swiped along a {}-point path from {} to {} in {duration_ms} ms.",
@@ -263,7 +267,11 @@ impl Executor<'_> {
                 direction,
                 distance,
             } => scroll(session, *direction, *distance).await,
-            ToolCall::TypeText { text, submit } => type_text(session, text, *submit).await,
+            ToolCall::TypeText {
+                text,
+                submit,
+                clear,
+            } => type_text(session, text, *submit, *clear).await,
             ToolCall::Fill { fields, submit } => fill(session, fields, *submit).await,
             ToolCall::PressKey {
                 key,
@@ -452,8 +460,22 @@ impl Executor<'_> {
                     path.display()
                 )))
             }
-            ToolCall::ListCrashReports { kind, app, limit } => {
-                list_reports(session, *kind, app.as_deref(), *limit).await
+            ToolCall::ListCrashReports {
+                kind,
+                app,
+                limit,
+                wait_seconds,
+            } => {
+                list_reports(
+                    session,
+                    ReportFilter {
+                        kind: *kind,
+                        app: app.as_deref(),
+                        limit: *limit,
+                    },
+                    Duration::from_secs(*wait_seconds),
+                )
+                .await
             }
             ToolCall::ReadCrashReport { id, raw } => read_report(session, id, *raw).await,
             ToolCall::ReadLogs {
@@ -724,10 +746,14 @@ async fn resolve(
                     " Note: the element was still moving; check the screen before the next step.",
                 );
             }
-            let center = element.center();
+            let center = element.tap_point();
             Ok((
                 center,
-                format!("{} at {}", ui::display_name(element), format::point(center)),
+                format!(
+                    "{} at {}",
+                    element_name(element, query),
+                    format::point(center)
+                ),
                 note,
             ))
         }
@@ -737,6 +763,41 @@ async fn resolve(
 /// How many times the tree is read while an element keeps moving, and the wait between reads.
 const REST_READS: usize = 4;
 const REST_PAUSE: Duration = Duration::from_millis(200);
+
+/// How a result names an element. One with no label or identifier, like a SwiftUI text field
+/// found by its placeholder, is named by the role and the label it was asked for.
+fn element_name(element: &UiElement, query: &ElementQuery) -> String {
+    let name = ui::display_name(element);
+    match query {
+        ElementQuery::Label(label) if name == element.role => {
+            format!("{} {}", element.role, format::q(label))
+        }
+        _ => name,
+    }
+}
+
+/// How long a tool that acts on an element keeps looking for it, and the wait between looks.
+/// `launch_app` returns before the first screen is drawn, so the element a call names may not
+/// exist yet.
+const APPEAR_WAIT: Duration = Duration::from_secs(3);
+const APPEAR_PAUSE: Duration = Duration::from_millis(250);
+
+/// The tree as soon as something matches the query, or the last tree read once the element has
+/// not appeared for [`APPEAR_WAIT`], so the caller reports its usual failure.
+async fn tree_with_match(
+    session: &dyn DeviceSession,
+    query: &ElementQuery,
+) -> Result<UiElement, ToolFailure> {
+    let deadline = tokio::time::Instant::now() + APPEAR_WAIT;
+    loop {
+        let tree = session.ui_tree().await?;
+        let now = tokio::time::Instant::now();
+        if !ui::matches(query, &tree).is_empty() || now >= deadline {
+            return Ok(tree);
+        }
+        pause(APPEAR_PAUSE.min(deadline - now)).await?;
+    }
+}
 
 /// The tree once the element the query names has stopped moving, and whether it did.
 ///
@@ -748,7 +809,7 @@ async fn tree_with_element_at_rest(
     session: &dyn DeviceSession,
     query: &ElementQuery,
 ) -> Result<(UiElement, bool), ToolFailure> {
-    let mut tree = session.ui_tree().await?;
+    let mut tree = tree_with_match(session, query).await?;
     let mut frame = ui::resolve(query, &tree)
         .map_err(ToolFailure::Failed)?
         .frame;
@@ -819,18 +880,13 @@ async fn fill(
         let result: Result<String, ToolFailure> = async {
             let (tree, _) = tree_with_element_at_rest(session, &field.query).await?;
             let element = ui::resolve(&field.query, &tree).map_err(ToolFailure::Failed)?;
-            let name = ui::display_name(element);
+            let name = element_name(element, &field.query);
             let had_text = element.value.as_deref().is_some_and(|v| !v.is_empty());
             session.tap(element.center()).await?;
             // Give the field a moment to take keyboard focus.
             pause(Duration::from_millis(250)).await?;
             if field.clear && had_text {
-                session
-                    .press(Keystroke::new(HidKey(0x04), KeyModifiers::COMMAND))
-                    .await?;
-                session
-                    .press(Keystroke::plain(HidKey::DELETE_BACKWARD))
-                    .await?;
+                clear_focused_field(session).await?;
             }
             session.type_text(&field.text).await?;
             Ok(format!(
@@ -862,6 +918,16 @@ async fn fill(
     Ok(ToolOutput::text(lines.join("\n")))
 }
 
+/// Empties the focused field: select all (Command-A), then delete.
+async fn clear_focused_field(session: &dyn DeviceSession) -> DeviceResult<()> {
+    session
+        .press(Keystroke::new(HidKey(0x04), KeyModifiers::COMMAND))
+        .await?;
+    session
+        .press(Keystroke::plain(HidKey::DELETE_BACKWARD))
+        .await
+}
+
 /// Types into the focused field and says what the device could tell about where it went.
 ///
 /// A physical device marks the focused element in its tree and refuses to type when none is, so
@@ -872,8 +938,12 @@ async fn type_text(
     session: &dyn DeviceSession,
     text: &str,
     submit: bool,
+    clear: bool,
 ) -> Result<ToolOutput, ToolFailure> {
     let before = session.ui_tree().await.ok();
+    if clear {
+        clear_focused_field(session).await?;
+    }
     session.type_text(text).await?;
     let shown = format::quoted(text, 60);
     let after = match (&before, text.is_empty()) {
@@ -884,7 +954,12 @@ async fn type_text(
         .as_ref()
         .and_then(ui::focused)
         .map(ui::display_name_with_role);
-    let sentence = if let Some(name) = focused_name {
+    let sentence = if clear && text.is_empty() {
+        match focused_name {
+            Some(name) => format!("Cleared {name}."),
+            None => "Cleared the focused field.".to_owned(),
+        }
+    } else if let Some(name) = focused_name {
         format!("Typed {shown} into {name}.")
     } else if text.is_empty() {
         "Typed nothing: the text was empty.".to_owned()
@@ -903,6 +978,11 @@ async fn type_text(
         format!(
             "Sent the keystrokes for {shown}. This device cannot report which element has keyboard focus and the screen could not be read to check, so it is not confirmed that any field received the text."
         )
+    };
+    let sentence = if clear && !text.is_empty() {
+        format!("Cleared the field first. {sentence}")
+    } else {
+        sentence
     };
     if submit {
         session.press(Keystroke::plain(HidKey::RETURN)).await?;
@@ -1047,35 +1127,96 @@ pub fn utc(date: SystemTime) -> String {
     DateTime::<Utc>::from(date).to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+/// Which reports `list_crash_reports` is asked for.
+#[derive(Clone, Copy)]
+struct ReportFilter<'a> {
+    kind: Option<ReportKind>,
+    app: Option<&'a str>,
+    limit: usize,
+}
+
+impl ReportFilter<'_> {
+    /// The reports that match, newest first, not cut to the limit.
+    fn matching<'r>(&self, reports: &'r [DiagnosticReport]) -> Vec<&'r DiagnosticReport> {
+        let mut found: Vec<&DiagnosticReport> = reports
+            .iter()
+            .filter(|r| self.kind.is_none_or(|k| r.kind == k))
+            .filter(|r| {
+                self.app.is_none_or(|app| {
+                    r.process_name.eq_ignore_ascii_case(app)
+                        || r.bundle_id
+                            .as_deref()
+                            .is_some_and(|b| b.eq_ignore_ascii_case(app))
+                })
+            })
+            .collect();
+        found.sort_by_key(|r| std::cmp::Reverse(r.date));
+        found
+    }
+}
+
+/// How often `list_crash_reports` looks again while it waits.
+const REPORT_POLL: Duration = Duration::from_millis(1500);
+
 async fn list_reports(
     session: &dyn DeviceSession,
-    kind: Option<ReportKind>,
-    app: Option<&str>,
-    limit: usize,
+    filter: ReportFilter<'_>,
+    wait: Duration,
 ) -> Result<ToolOutput, ToolFailure> {
+    let started = SystemTime::now();
     let mut reports = session.diagnostic_reports().await?;
-    reports.sort_by_key(|r| std::cmp::Reverse(r.date));
-    let matching: Vec<&DiagnosticReport> = reports
-        .iter()
-        .filter(|r| kind.is_none_or(|k| r.kind == k))
-        .filter(|r| {
-            app.is_none_or(|app| {
-                r.process_name.eq_ignore_ascii_case(app)
-                    || r.bundle_id
-                        .as_deref()
-                        .is_some_and(|b| b.eq_ignore_ascii_case(app))
-            })
-        })
-        .take(limit)
+    let mut waited_for_a_new_one = false;
+    if !wait.is_zero() {
+        // A report counts as new when it is dated after the call began, or was not there at the
+        // first look (a report is dated by the crash, which came before the call).
+        let known: Vec<String> = filter
+            .matching(&reports)
+            .iter()
+            .map(|r| r.id.clone())
+            .collect();
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            let has_new = filter
+                .matching(&reports)
+                .iter()
+                .any(|r| r.date >= started || !known.contains(&r.id));
+            let now = tokio::time::Instant::now();
+            if has_new {
+                waited_for_a_new_one = true;
+                break;
+            }
+            if now >= deadline {
+                break;
+            }
+            pause(REPORT_POLL.min(deadline - now)).await?;
+            reports = session.diagnostic_reports().await?;
+        }
+    }
+    let matching: Vec<&DiagnosticReport> = filter
+        .matching(&reports)
+        .into_iter()
+        .take(filter.limit)
         .collect();
+    let waited_note = format!("No new report appeared in {} s.", wait.as_secs());
     if matching.is_empty() {
-        let what = kind
+        let what = filter
+            .kind
             .map(|k| format!("{} reports", k.as_str()))
             .unwrap_or_else(|| "reports".into());
-        let of = app.map(|a| format!(" for {a}")).unwrap_or_default();
-        return Ok(ToolOutput::text(format!("No {what}{of} on this device.")));
+        let of = filter.app.map(|a| format!(" for {a}")).unwrap_or_default();
+        let mut text = format!("No {what}{of} on this device.");
+        if wait.is_zero() {
+            text.push_str(" A report can take up to a minute to be written after a crash; pass wait_seconds to keep looking for one.");
+        } else {
+            text = format!("{text} {waited_note}");
+        }
+        return Ok(ToolOutput::text(text));
     }
-    let mut lines = vec!["id | kind | process | bundle id | date".to_owned()];
+    let mut lines = Vec::new();
+    if !wait.is_zero() && !waited_for_a_new_one {
+        lines.push(format!("{waited_note} These were already there:"));
+    }
+    lines.push("id | kind | process | bundle id | date".to_owned());
     lines.extend(matching.iter().map(|r| {
         format!(
             "{} | {} | {} | {} | {}",

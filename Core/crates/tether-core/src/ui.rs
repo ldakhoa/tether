@@ -268,13 +268,37 @@ pub fn matches<'a>(query: &ElementQuery, root: &'a UiElement) -> Vec<&'a UiEleme
                 e.identifier.as_deref().is_some_and(|v| fold(v) == wanted)
             })
         }
-        ElementQuery::Label(wanted) => exact_then_contains(root, wanted, |e| e.label.as_deref()),
+        ElementQuery::Label(wanted) => {
+            let found = exact_then_contains(root, wanted, |e| e.label.as_deref());
+            if !found.is_empty() {
+                return found;
+            }
+            // A SwiftUI text field has no label and reports its placeholder as its value, so a
+            // label that names no element may name a field by what it shows.
+            let wanted = fold(wanted);
+            collect(root, &|e| {
+                is_text_field(e) && e.value.as_deref().is_some_and(|v| fold(v) == wanted)
+            })
+        }
         ElementQuery::Value(wanted) => exact_then_contains(root, wanted, |e| e.value.as_deref()),
         ElementQuery::Role(wanted) => {
             let wanted = role_key(wanted);
             collect(root, &|e| role_key(&e.role) == wanted)
         }
     }
+}
+
+/// A field the user types into: a text field, secure text field, text area or search field.
+fn is_text_field(element: &UiElement) -> bool {
+    matches!(
+        role_key(&element.role).as_str(),
+        "textfield"
+            | "securetextfield"
+            | "textarea"
+            | "textview"
+            | "searchfield"
+            | "searchtextfield"
+    )
 }
 
 /// Elements whose text equals `wanted`, ignoring case and accents; failing that, those whose
@@ -306,6 +330,18 @@ pub fn resolve<'a>(query: &ElementQuery, root: &'a UiElement) -> Result<&'a UiEl
             .collect();
         if !visible.is_empty() {
             found = visible;
+        }
+    }
+    if found.len() > 1 {
+        // A screen's title often repeats the label of its main button: text that only names
+        // something gives way to an element that can be acted on.
+        let actionable: Vec<&UiElement> = found
+            .iter()
+            .copied()
+            .filter(|e| !matches!(role_key(&e.role).as_str(), "heading" | "statictext"))
+            .collect();
+        if !actionable.is_empty() {
+            found = actionable;
         }
     }
     let Some(element) = found.first().copied() else {
@@ -591,5 +627,118 @@ mod tests {
             resolve(&ElementQuery::Label("OK".into()), &ambiguous).unwrap_err(),
             "label \"OK\" matches 2 elements:\n- Button \"OK\" (0,0 10×10)\n- Button \"OK\" (20,0 10×10)\nUse the identifier, a more specific label, or x and y."
         );
+    }
+
+    #[test]
+    fn a_label_that_matches_nothing_finds_a_text_field_by_its_placeholder() {
+        let screen = |extra: Vec<UiElement>| {
+            let mut children = vec![
+                UiElement::new("TextField", Rect::new(0.0, 0.0, 300.0, 40.0)).value("Full name"),
+                UiElement::new("SecureTextField", Rect::new(0.0, 50.0, 300.0, 40.0))
+                    .value("Password"),
+                UiElement::new("SearchField", Rect::new(0.0, 100.0, 300.0, 40.0)).value("Search"),
+                UiElement::new("TextArea", Rect::new(0.0, 150.0, 300.0, 40.0)).value("Notes"),
+                UiElement::new("Switch", Rect::new(0.0, 200.0, 50.0, 40.0)).value("Remember"),
+            ];
+            children.extend(extra);
+            UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(children)
+        };
+        let root = screen(vec![]);
+        for (wanted, role) in [
+            ("Full name", "TextField"),
+            ("password", "SecureTextField"),
+            ("SEARCH", "SearchField"),
+            ("notes", "TextArea"),
+        ] {
+            let found = resolve(&ElementQuery::Label(wanted.into()), &root).unwrap();
+            assert_eq!(found.role, role, "{wanted}");
+        }
+        // Only a whole value counts, and only on a field: not part of one, not another control.
+        for wanted in ["Full", "Remember"] {
+            assert!(
+                resolve(&ElementQuery::Label(wanted.into()), &root).is_err(),
+                "{wanted}"
+            );
+        }
+        // A real label match wins, even a partial one, over a field's value.
+        let labelled = screen(vec![
+            UiElement::new("Button", Rect::new(0.0, 250.0, 100.0, 40.0)).label("Full name help"),
+        ]);
+        assert_eq!(
+            resolve(&ElementQuery::Label("Full name".into()), &labelled)
+                .unwrap()
+                .role,
+            "Button"
+        );
+        let exact = screen(vec![
+            UiElement::new("Button", Rect::new(0.0, 250.0, 100.0, 40.0)).label("Full name"),
+        ]);
+        assert_eq!(
+            matches(&ElementQuery::Label("full name".into()), &exact).len(),
+            1
+        );
+    }
+}
+
+#[cfg(test)]
+mod actionable_tests {
+    use super::*;
+    use crate::model::Rect;
+
+    #[test]
+    fn a_button_wins_over_a_title_with_the_same_label() {
+        let root = UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("Heading", Rect::new(16.0, 120.0, 247.0, 42.0)).label("Create Account"),
+            UiElement::new("Button", Rect::new(16.0, 636.0, 370.0, 54.0)).label("Create Account"),
+        ]);
+        let found = resolve(&ElementQuery::Label("Create Account".into()), &root).unwrap();
+        assert_eq!(found.role, "Button");
+
+        // Two elements that can both be acted on are still ambiguous.
+        let two = UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("Button", Rect::new(16.0, 120.0, 100.0, 44.0)).label("Save"),
+            UiElement::new("Button", Rect::new(16.0, 636.0, 100.0, 44.0)).label("Save"),
+        ]);
+        assert!(resolve(&ElementQuery::Label("Save".into()), &two).is_err());
+
+        // Text alone is still found.
+        let text = UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("StaticText", Rect::new(16.0, 120.0, 100.0, 44.0)).label("Welcome"),
+        ]);
+        assert_eq!(
+            resolve(&ElementQuery::Label("Welcome".into()), &text)
+                .unwrap()
+                .role,
+            "StaticText"
+        );
+    }
+
+    #[test]
+    fn a_switch_that_spans_a_row_is_tapped_at_its_trailing_end() {
+        let mut row = UiElement::new("CheckBox", Rect::new(16.0, 547.0, 370.0, 54.0));
+        row.traits = vec!["switch".into()];
+        assert_eq!(row.tap_point(), crate::model::Point::new(341.0, 574.0));
+        let mut small = UiElement::new("CheckBox", Rect::new(300.0, 547.0, 60.0, 32.0));
+        small.traits = vec!["switch".into()];
+        assert_eq!(small.tap_point(), small.center());
+        let button = UiElement::new("Button", Rect::new(16.0, 547.0, 370.0, 54.0));
+        assert_eq!(button.tap_point(), button.center());
+    }
+
+    #[test]
+    fn a_path_with_corners_has_a_shortest_duration_and_a_line_has_none() {
+        use crate::device::stroke_min_duration;
+        use crate::model::Point;
+        use std::time::Duration;
+        let line = [Point::new(0.0, 0.0), Point::new(0.0, 400.0)];
+        assert_eq!(stroke_min_duration(&line), Duration::ZERO);
+        let square = [
+            Point::new(100.0, 300.0),
+            Point::new(300.0, 300.0),
+            Point::new(300.0, 500.0),
+            Point::new(100.0, 500.0),
+            Point::new(100.0, 300.0),
+        ];
+        assert_eq!(stroke_min_duration(&square), Duration::from_millis(1380));
     }
 }

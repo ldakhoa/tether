@@ -48,13 +48,16 @@ Tether may offer more tools than this file lists.
 
 ## Touch and keys
 
-- `tap`, `double_tap`: `label`, `identifier`, or `x` with `y`.
+- `tap`, `double_tap`: `label`, `identifier`, or `x` with `y`. A label that matches no element
+  matches a text field (text field, secure text field, text area, search field) whose value is
+  exactly that text, which is how a SwiftUI field shows its placeholder. `tap`, `double_tap`,
+  `long_press` and `fill` look again for up to about 3 seconds before failing.
 - `long_press`: the same, and `duration_ms`.
 - `swipe`: `from_x`, `from_y`, `to_x`, `to_y`, or `path` (2 to 500 points of `x`,`y`), and `duration_ms`.
 - `drag`: the same as `swipe`, and `hold_ms`.
 - `pinch`: `scale`*, `x`, `y`, `duration_ms`.
 - `scroll`: `direction`* (`up` | `down` | `left` | `right`), `distance` (0 to 1).
-- `type_text`: `text`*, `submit`.
+- `type_text`: `text`*, `clear` (empty the focused field first), `submit`.
 - `fill`: `fields`* (each `label` or `identifier`, `text`*, `clear`), `submit`.
 - `press_key`: `key`* (return, escape, tab, space, delete, an arrow, home, end, pageup,
   pagedown or one character), `modifiers` (`shift`, `control`, `option`, `command`).
@@ -115,7 +118,9 @@ page's URL or title; leave it out when the simulator has one web view.
 
 - `read_logs`: `process`, `subsystem`, `text`, `level` (`debug` | `info` | `notice` | `error` |
   `fault`), `last_seconds`, `limit`.
-- `list_crash_reports`: `kind` (`crash` | `hang` | `diagnostic` | `all`), `app`, `limit`.
+- `list_crash_reports`: `kind` (`crash` | `hang` | `diagnostic` | `all`), `app`, `limit`,
+  `wait_seconds` (0 to 120: keep looking until a report newer than the call appears; a report can
+  take up to a minute to be written after a crash).
 - `read_crash_report`: `id`*, `raw`.
 
 ## Build
@@ -189,18 +194,20 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 | `tether devices select [<device>]`, `tether devices remove <device>`, `tether devices unpair <device>`, `tether mirror start\|stop\|reconnect [<device>]` | `select_device`, `remove_device_from_list`, `unpair_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` |
 | `tether screenshot [-o file]`, `tether elements [--interactive]` | `screenshot`, `describe_ui` |
 | `tether tap`, `tether double-tap`, `tether long-press`, `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `scroll`, `pinch` |
-| `tether type`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether fold <closed\|half-open\|open\|degrees>`, `tether back`, `tether hide-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `set_device_setting`, `go_back`, `hide_keyboard` |
+| `tether type [--clear]`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether fold <closed\|half-open\|open\|degrees>`, `tether back`, `tether hide-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `set_device_setting`, `go_back`, `hide_keyboard` |
 | `tether alert [<action>]` | `get_alert`, `handle_alert` |
 | `tether webviews`, `tether webviews open [id]`, `tether web-element <selector> [--page]`, `tether web-html [selector] [--page] [--max]`, `tether web-console [--page] [--limit]`, `tether web-eval <expression> [--page]` | `list_webviews`, `open_web_inspector`, `inspect_webview_element`, `get_webview_html`, `get_webview_console`, `evaluate_webview_js` |
 | `tether wait-for <label> [--gone] [--within s]` | `wait_for` |
 | `tether apps [--system] [--running]`, `tether launch`, `tether terminate`, `tether install`, `tether uninstall`, `tether open-url`, `tether foreground` | `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `open_url`, `get_foreground_app` |
-| `tether crashes`, `tether crash <id>`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |
+| `tether crashes [--wait s]`, `tether crash <id>`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |
 | `tether app-files <bundle id> [folder]`, `tether app-file-read <bundle id> <path> [--to path]`, `tether app-file-write <bundle id> <path> (--text t \| --from file)` | `list_app_files`, `read_app_file`, `write_app_file` |
 | `tether language <language \| locale> [--region code]` | `set_device_language` |
 | `tether settings`, `tether settings set <key> <value>`, `tether diagnostics [--output folder]` | `get_tether_settings`, `set_tether_setting`, `export_diagnostics` |
 | `tether record start`, `tether record stop` | `start_recording`, `stop_recording` |
+| `tether network start\|stop\|status\|clear`, `tether network requests [--url t] [--method m] [--status s] [--after id] [--limit n]`, `tether network request <id> [--body b] [--max-bytes n] [--curl]`, `tether network har [--path file]`, `tether network conditions [<preset>] [--latency ms] [--down kbps] [--up kbps] [--failure pct] [--offline] [--hosts a,b]` | `network_start`, `network_stop`, `network_status`, `network_clear`, `network_requests`, `network_request`, `network_export_har`, `network_set_conditions` |
 | `tether schemes <project>`, `tether build-run <project>` | `list_schemes`, `build_and_run` |
-| `tether call <tool> key=value …` | any tool, including the network, view inspection and settings tools |
+| `tether tools [<tool>]` | none: the list, or one tool's full description and arguments |
+| `tether call <tool> key=value …` | any tool, including the view inspection and settings tools |
 | `tether app open [--hidden \| --headless]`, `tether app quit`, `tether headless`, `tether mcp [status]`, `tether mcp on\|off`, `tether mcp setup claude\|codex [--print] [--headless]`, `tether mcp config` | no tool: they act on Tether itself, without its MCP server |
 
 ## Running Tether headless

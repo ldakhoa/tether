@@ -91,11 +91,12 @@ tether fold half-open                         # an iPhone Duo simulator
 tether logs --level error --last 60
 tether build-run MyApp.xcodeproj --scheme MyApp
 tether simulator run -- ./ui-tests.sh         # a temporary simulator for one job
+tether network requests --status error     # recorded HTTP and HTTPS traffic
 tether headless                               # no window; approvals in the terminal
 ```
 
-`tether call <tool> key=value …` reaches any tool without its own command, and `tether tools`
-lists them. Exit statuses tell a failed tool (1) from Tether not running (3) and from a person
+`tether call <tool> key=value …` reaches any tool without its own command, `tether tools` lists
+them and `tether tools <tool>` shows one with its arguments. Exit statuses tell a failed tool (1) from Tether not running (3) and from a person
 declining an approval (4), so a script can stop instead of retrying.
 
 ### Mirror and control

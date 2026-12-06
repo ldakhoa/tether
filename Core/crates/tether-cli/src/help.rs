@@ -35,10 +35,12 @@ pub fn overview(commands: &[Cmd]) -> String {
     let mut text = String::new();
     text.push_str("tether: drive Tether's simulators and devices from the command line.\n\n");
     text.push_str("Usage:\n  tether [options] <command> [arguments]\n  tether <command> --help\n");
+    // The column follows the longest name, so a long name never runs into its summary.
+    let width = commands.iter().map(|c| c.name.len()).max().unwrap_or(0) + 2;
     for group in Group::ALL {
         text.push_str(&format!("\n{}:\n", group.title()));
         for command in commands.iter().filter(|c| c.group == group) {
-            text.push_str(&format!("  {:<13}{}\n", command.name, command.summary));
+            text.push_str(&format!("  {:<width$}{}\n", command.name, command.summary));
         }
     }
     text.push_str("\nOptions for every command:\n");
@@ -59,7 +61,7 @@ pub fn overview(commands: &[Cmd]) -> String {
     text.push_str("  TETHER_BUNDLE_ID      The build of Tether to start, switch and quit: dev.tether.Tether.debug for a\n                        Debug build (for contributors; a tool inside an app uses that app). Default:\n                        the release, dev.tether.Tether. Pair it with --socket.\n");
     text.push_str("  TETHER_DEVICE         The device a command acts on when none is given (--device replaces it).\n                        `tether simulator run` sets it for the command it runs.\n");
     text.push_str("\nExamples:\n  tether devices\n  tether screenshot -o home.png\n  tether tap \"Sign In\"\n  tether call list_apps include_system=true --json\n  tether skill install\n");
-    text.push_str("\nEvery command has --help with an example. `tether tools` lists every tool\nTether offers; `tether call <tool>` reaches the ones without a command.\n");
+    text.push_str("\nEvery command has --help with an example. `tether tools` lists every tool\nTether offers, `tether tools <tool>` shows one with its arguments, and\n`tether call <tool>` reaches the ones without a command.\n");
     text
 }
 

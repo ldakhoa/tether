@@ -235,7 +235,7 @@ impl World for Live {
     fn call(&mut self, tool: &str, arguments: Map<String, Value>) -> Result<String, Failure> {
         self.session.require(tool)?;
         let result = self.session.call(tool, arguments)?;
-        let text = render::texts(&result).join("\n");
+        let text = render::use_commands(&render::texts(&result).join("\n"));
         if result.get("isError").and_then(Value::as_bool) == Some(true) {
             let code = if text.starts_with(render::DECLINED_PREFIX) {
                 exit::DECLINED

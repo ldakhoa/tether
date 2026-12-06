@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tether_core::device::DeviceRegistry;
 use tether_core::host::{ApprovalDecision, FixedApprovals, NoObserver, RecordingService};
-use tether_core::model::{HardwareButton, Recording};
+use tether_core::model::{HardwareButton, HidKey, KeyPhase, Recording};
 use tether_core::server::AgentServer;
 use tether_core::server::socket::scratch_socket_path;
 use tether_core::statefile::{ServerState, ServerSwitch, write_state};
@@ -304,13 +304,104 @@ fn lists_the_tools() {
     let line = ran.stdout.lines().find(|l| l.starts_with("tap ")).unwrap();
     assert!(line.contains("Tap a point"), "{line}");
     assert!(ran.stdout.lines().any(|l| l.starts_with("list_devices")));
-    // Every line is one tool: a name, then a sentence.
-    assert!(ran.stdout.lines().all(|l| l.contains("  ")));
+    // Every line up to the closing hint is one tool: a name, then a sentence.
+    let (list, hint) = ran.stdout.split_once("\n\n").unwrap();
+    assert!(list.lines().all(|l| l.contains("  ")), "{list}");
+    assert_eq!(
+        hint,
+        "`tether tools <tool>` shows a tool's full description and arguments.\n"
+    );
 
     let full = world.tether(&["tools", "--json"]).json();
     let tools = full["tools"].as_array().unwrap();
     let tap = tools.iter().find(|t| t["name"] == "tap").unwrap();
     assert_eq!(tap["inputSchema"]["properties"]["label"]["type"], "string");
+}
+
+#[test]
+fn shows_one_tool_with_its_arguments() {
+    let world = allow();
+    let ran = world.tether(&["tools", "type_text"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        ran.stdout.starts_with("type_text\n\nType text into"),
+        "{}",
+        ran.stdout
+    );
+    for expected in [
+        "Arguments (key=value after the name in `tether call type_text`, or --args '<json>'):",
+        "  text  string, required\n      The text to type.",
+        "  clear  boolean, optional\n      Empty the focused field before typing.",
+        "  submit  boolean, optional",
+    ] {
+        assert!(ran.stdout.contains(expected), "{expected}\n{}", ran.stdout);
+    }
+    let fill = world.tether(&["tools", "fill"]).stdout;
+    assert!(fill.contains("Each item has:"), "{fill}");
+    assert!(fill.contains("text  string, required"), "{fill}");
+    // A value that is one of a few is said with its choices.
+    let crashes = world.tether(&["tools", "list_crash_reports"]).stdout;
+    assert!(
+        crashes.contains("One of: crash, hang, diagnostic, all."),
+        "{crashes}"
+    );
+    assert!(
+        crashes.contains("wait_seconds  integer, optional"),
+        "{crashes}"
+    );
+
+    let json = world.tether(&["tools", "tap", "--json"]).json();
+    assert_eq!(json["name"], "tap");
+    assert_eq!(json["inputSchema"]["properties"]["label"]["type"], "string");
+
+    let unknown = world.tether(&["tools", "fly"]);
+    assert_eq!(unknown.code, 1);
+    assert!(
+        unknown
+            .stderr
+            .contains("does not offer a tool called \"fly\""),
+        "{}",
+        unknown.stderr
+    );
+    assert!(unknown.stdout.is_empty());
+}
+
+#[test]
+fn errors_name_commands_not_tools() {
+    let world = allow();
+    let ran = world.tether(&["tap", "Nowhere"]);
+    assert_eq!(ran.code, 1);
+    assert_eq!(
+        ran.stderr,
+        "No element with label \"Nowhere\" is on screen. Call `tether elements` to see what is available.\n"
+    );
+    // --json is the tool's own text, untouched.
+    let json = world.tether(&["tap", "Nowhere", "--json"]);
+    assert_eq!(json.code, 1);
+    assert!(
+        json.stdout.contains("Call describe_ui to see"),
+        "{}",
+        json.stdout
+    );
+}
+
+#[test]
+fn type_can_empty_the_field_first() {
+    let world = allow();
+    let ran = world.tether(&["type", "--clear", "hi"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let keys: Vec<HidKey> = world
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            FakeEvent::Key(key, KeyPhase::Down) => Some(*key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        &keys[..3],
+        &[HidKey::LEFT_COMMAND, HidKey(0x04), HidKey::DELETE_BACKWARD]
+    );
 }
 
 #[test]
@@ -1196,7 +1287,9 @@ mod web_views {
             "{}",
             ran.stderr
         );
-        assert!(ran.stderr.contains("get_webview_html"), "{}", ran.stderr);
+        // The text names the command, not the tool it calls.
+        assert!(ran.stderr.contains("`tether web-html`"), "{}", ran.stderr);
+        assert!(!ran.stderr.contains("get_webview_html"), "{}", ran.stderr);
     }
 
     #[test]
