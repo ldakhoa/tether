@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://khoale.space/apps/tether/">Website</a> ·
   <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#what-works-where">What works where</a> ·
