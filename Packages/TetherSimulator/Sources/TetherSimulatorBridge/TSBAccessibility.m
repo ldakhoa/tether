@@ -422,6 +422,14 @@ static id _Nullable TSBAXFrontmost(id translator, TSBAXDispatcher *dispatcher, T
     context.simDevice = device.simDevice;
     [dispatcher setContext:context forToken:token];
     id application = [(id<TSBAXPTranslator>)translator frontmostApplicationWithDisplayId:0 bridgeDelegateToken:token];
+    // The first question to a simulator's accessibility service after it boots often comes back
+    // empty even though an app is in front; asking again a moment later answers. Retry a few
+    // times, within the read's deadline, before reporting that nothing is frontmost.
+    for (int attempt = 0; !application && !context.timedOut && attempt < 4; attempt++) {
+        if (dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)) >= context.deadline) break;
+        [NSThread sleepForTimeInterval:0.25];
+        application = [(id<TSBAXPTranslator>)translator frontmostApplicationWithDisplayId:0 bridgeDelegateToken:token];
+    }
     if (!application) {
         if (error) {
             *error = context.timedOut ? TSBMakeError(TSBErrorTimedOut, @"the simulator's accessibility service", nil)
