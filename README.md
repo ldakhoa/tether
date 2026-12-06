@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://github.com/ldakhoa/tether/releases/latest"><b>Download</b></a> ·
   <a href="https://khoale.space/apps/tether/">Website</a> ·
+  <a href="#install">Install</a> ·
   <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#what-works-where">What works where</a> ·
@@ -33,11 +34,59 @@ such as Claude Code, Codex and Cursor through a Model Context Protocol (MCP) ser
 and CI through the `tether` command, with you approving anything risky.
 
 > Tether is young. Simulators are the most complete; real devices and Android emulators cover less
-> (see [What works where](#what-works-where)). Download the disk image from the
-> [latest release](https://github.com/ldakhoa/tether/releases/latest) (Apple silicon; it updates
-> itself from then on), or [build it from source](#building-from-source).
+> (see [What works where](#what-works-where)).
+
+## Install
+
+1. Download the disk image from the
+   [latest release](https://github.com/ldakhoa/tether/releases/latest) and drag Tether to
+   Applications. It needs macOS 26 on Apple silicon and updates itself from then on. Or
+   [build it from source](#building-from-source).
+2. Open Tether and pick a simulator, an emulator or a connected device in the sidebar. Simulators
+   need Xcode; see [Requirements](#requirements).
+3. To hand devices to a coding agent, turn the MCP server on and press Connect next to your agent
+   in Settings ▸ Agents; see [Connecting an agent](#connecting-an-agent).
 
 ## Features
+
+### Built for coding agents
+
+- **An MCP server with more than 90 tools.** An agent reads the screen as an accessibility tree in
+  text (`describe_ui`), taps by label or identifier instead of guessing pixels, waits for elements
+  instead of sleeping (`wait_for`), fills forms, runs a batch of steps, builds and runs a project,
+  reads logs and crash reports, captures network traffic, finds an element in a web view by CSS
+  selector and reads the page's HTML and console, reads and changes live UIKit views (through
+  [LookinServer](https://github.com/QMUI/LookinServer)), feeds an image, a video or a Mac camera
+  to a simulator's camera, folds an iPhone Duo, and sets location, language and device settings.
+- **You stay in charge.** The server is off until you turn it on, and it listens on a Unix socket
+  on your Mac, not on the network. Installing or removing an app, deleting a simulator, opening a
+  URL, running a script in a web page, writing an app's files and similar actions ask you first.
+  When something needs a person (Face ID, a passcode, a sign-in, a purchase), the agent hands the
+  device to you and waits. Two agents on one device take turns.
+- **Set up in one click** for Claude Code, Codex, Cursor, VS Code and Antigravity, with a snippet
+  to paste for any other MCP client. An agent skill teaches Claude Code and Codex how to use the
+  tools well.
+
+### The `tether` command
+
+The same tools from a shell, a script or CI:
+
+```sh
+tether devices
+tether elements                               # the screen as text
+tether tap "Sign In"
+tether wait-for "Welcome" --within 20
+tether screenshot -o shot.png
+tether fold half-open                         # an iPhone Duo simulator
+tether logs --level error --last 60
+tether build-run MyApp.xcodeproj --scheme MyApp
+tether simulator run -- ./ui-tests.sh         # a temporary simulator for one job
+tether headless                               # no window; approvals in the terminal
+```
+
+`tether call <tool> key=value …` reaches any tool without its own command, and `tether tools`
+lists them. Exit statuses tell a failed tool (1) from Tether not running (3) and from a person
+declining an approval (4), so a script can stop instead of retrying.
 
 ### Mirror and control
 
@@ -93,58 +142,19 @@ and CI through the `tether` command, with you approving anything risky.
 
 - **View Inspector** (Device ▸ Inspect Views…): the app in front taken apart layer by layer, in
   perspective 3D or flat 2D, with an outline and a searchable property inspector. Close a branch
-  to combine its contents on one canvas plane, or double-click it there to open it. On iPhone and
-  iPad simulators it shows the real views of any app Tether relaunches for inspection (Relaunch to
-  Inspect) without an SDK in the app. The probe reads UIKit views and draws their Auto Layout
-  constraints, as well as the hosting views and drawing layers of SwiftUI screens. An app that
-  includes [LookinServer](https://github.com/QMUI/LookinServer) is read through it. For an app it
-  hasn't relaunched, the window asks first and can show its accessibility elements instead; on
-  other simulators, Android emulators and real devices Tether can control, and for system apps, it
-  shows the accessibility elements, each drawn with its part of the screen.
+  to combine its contents on one canvas plane, or double-click it there to open it.
+  - On iPhone and iPad simulators it shows the real views of any app Tether relaunches for
+    inspection (Relaunch to Inspect), with no SDK in the app: UIKit views with their Auto Layout
+    constraints, and the hosting views and drawing layers of SwiftUI screens.
+  - An app that includes [LookinServer](https://github.com/QMUI/LookinServer) is read through it.
+  - For an app it hasn't relaunched, the window asks first and can show the app's accessibility
+    elements instead. System apps, other simulators, Android emulators and real devices Tether
+    can control show accessibility elements too, each drawn with its part of the screen.
 - **Web Inspector** (Device ▸ Inspect Web Views…): the Web Views window lists the Safari pages and
   inspectable web views of an iPhone or iPad simulator by app, and opens Safari's own Web
   Inspector on any of them in a Tether window. The inspector's element picker works on the mirror:
   move over the device's screen to highlight the element under the pointer, and click to select
   it. A web view inside an app is listed when the app sets `isInspectable`.
-
-### Built for coding agents
-
-- **An MCP server with more than 90 tools.** An agent reads the screen as an accessibility tree in
-  text (`describe_ui`), taps by label or identifier instead of guessing pixels, waits for elements
-  instead of sleeping (`wait_for`), fills forms, runs a batch of steps, builds and runs a project,
-  reads logs and crash reports, captures network traffic, finds an element in a web view by CSS
-  selector and reads the page's HTML and console, reads and changes live UIKit views (through
-  [LookinServer](https://github.com/QMUI/LookinServer)), feeds an image, a video or a Mac camera
-  to a simulator's camera, folds an iPhone Duo, and sets location, language and device settings.
-- **You stay in charge.** The server is off until you turn it on, and it listens on a Unix socket
-  on your Mac, not on the network. Installing or removing an app, deleting a simulator, opening a
-  URL, running a script in a web page, writing an app's files and similar actions ask you first.
-  When something needs a person (Face ID, a passcode, a sign-in, a purchase), the agent hands the
-  device to you and waits. Two agents on one device take turns.
-- **Set up in one click** for Claude Code, Codex, Cursor, VS Code and Antigravity, with a snippet
-  to paste for any other MCP client. An agent skill teaches Claude Code and Codex how to use the
-  tools well.
-
-### The `tether` command
-
-The same tools from a shell, a script or CI:
-
-```sh
-tether devices
-tether elements                               # the screen as text
-tether tap "Sign In"
-tether wait-for "Welcome" --within 20
-tether screenshot -o shot.png
-tether fold half-open                         # an iPhone Duo simulator
-tether logs --level error --last 60
-tether build-run MyApp.xcodeproj --scheme MyApp
-tether simulator run -- ./ui-tests.sh         # a temporary simulator for one job
-tether headless                               # no window; approvals in the terminal
-```
-
-`tether call <tool> key=value …` reaches any tool without its own command, and `tether tools`
-lists them. Exit statuses tell a failed tool (1) from Tether not running (3) and from a person
-declining an approval (4), so a script can stop instead of retrying.
 
 ### And more
 
