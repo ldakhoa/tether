@@ -29,7 +29,8 @@ public struct PairedClient: Identifiable, Hashable, Sendable, Codable {
     var trusted: TrustedClient { TrustedClient(clientId: id, clientName: name, publicKey: publicKey) }
 }
 
-/// This Mac's identity and the clients it trusts, kept in a secure store (the Keychain in the app).
+/// This Mac's identity and the clients it trusts, kept in a secure store: the Keychain, or files
+/// only the person can read in a build signed ad hoc.
 struct HostCredentials: Sendable {
     static let identityAccount = "host-identity"
     static let clientsAccount = "paired-clients"

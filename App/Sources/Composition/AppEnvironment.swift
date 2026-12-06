@@ -31,6 +31,9 @@ final class AppEnvironment {
     /// Settings ▸ Automation: unlocks devices and enters their saved passcodes when the person
     /// allows it. Its saved passcodes are in memory unless the live app passes the Keychain's.
     let automation: DeviceAutomation
+    /// Where the remote control keys and the saved passcodes are kept: memory in the demo and
+    /// under tests, else the Keychain or, in a build signed ad hoc, a file and memory.
+    let secretStorage: SecretStorage
     /// The Mac's notification centre for those requests. Silent in the demo and under tests,
     /// which never ask for permission or post.
     let handoffNotifications: any HandoffNotificationCenter
@@ -62,7 +65,7 @@ final class AppEnvironment {
     /// time). Nil in the demo and under tests.
     let lookin: LookinClient?
     /// Serves the devices to paired iPhones and iPads (Settings ▸ Remote). A fake in the demo and
-    /// under tests, which never touch the network or the Keychain.
+    /// under tests, which never touch the network, the Keychain or a file of secrets.
     let remoteControl: any RemoteControlService
     /// Connects Claude Code, Codex, Cursor, VS Code and Antigravity for the person. A fake in the
     /// demo and under tests, which never run their CLIs, open their links or edit their settings.
@@ -107,6 +110,7 @@ final class AppEnvironment {
         approvals: ApprovalCenter,
         handoffs: HandoffCenter? = nil,
         automation: DeviceAutomation? = nil,
+        secretStorage: SecretStorage = .memory,
         handoffNotifications: (any HandoffNotificationCenter)? = nil,
         attention: (any UserAttention)? = nil,
         recording: (any RecordingService)? = nil,
@@ -140,6 +144,7 @@ final class AppEnvironment {
         self.automation = automation ?? DeviceAutomation(
             store: InMemoryPasscodeStore(), person: self.handoffs, unlockers: { _ in nil }
         )
+        self.secretStorage = secretStorage
         self.handoffNotifications = handoffNotifications ?? SilentHandoffNotificationCenter()
         self.attention = attention ?? SilentUserAttention()
         self.recording = recording
@@ -205,7 +210,13 @@ final class AppEnvironment {
         return service
     }
 
-    static func make(for options: LaunchOptions) -> AppEnvironment {
-        options.usesDemo ? demo() : makeLiveEnvironment()
+    /// The demo for `--demo` and the test host; otherwise the live services, keeping secrets
+    /// where the running app's signature allows without asking (`SecretStorage`).
+    static func make(
+        for options: LaunchOptions,
+        signature: any CodeSignatureReader = SecurityCodeSignatureReader()
+    ) -> AppEnvironment {
+        if options.usesDemo { return demo() }
+        return makeLiveEnvironment(secrets: SecretStorage.choose(for: options, signature: signature.runningSigningKind()))
     }
 }

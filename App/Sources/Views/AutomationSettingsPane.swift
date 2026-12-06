@@ -44,7 +44,7 @@ struct AutomationSettingsForm: View {
                     Button("Add…") { adding = true }
                         .fixedSize()
                 } label: {
-                    ItemLabel(.savedPasscodes)
+                    ItemLabel(settings.savedPasscodesItem)
                 }
                 if let error = settings.storeError {
                     Label(error, systemImage: "exclamationmark.triangle")
@@ -94,7 +94,7 @@ struct AddPasscodeSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Save a Device Passcode")
                 .font(.headline)
-            Text("Tether enters it on the device’s lock screen or passcode prompt when Automation allows. It is kept in your Keychain, and agents never see it.")
+            Text("Tether enters it on the device’s lock screen or passcode prompt when Automation allows. \(settings.whereSaved), and agents never see it.")
                 .font(.callout)
                 .foregroundStyle(.theme.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)

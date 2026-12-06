@@ -53,7 +53,9 @@ public struct SavedPasscode: Hashable, Sendable, Identifiable {
     }
 }
 
-/// Where saved passcodes live: the Keychain in the app (`KeychainPasscodeStore`), memory in tests.
+/// Where saved passcodes live: the Keychain in a build signed with a team's certificate, such as
+/// the release (`KeychainPasscodeStore`); memory, until the app quits, in a build signed ad hoc
+/// (see `CodeSigningKind`), in the demo and in tests.
 public protocol PasscodeStore: Sendable {
     /// The devices that have a passcode, by name.
     func saved() throws -> [SavedPasscode]
@@ -64,7 +66,7 @@ public protocol PasscodeStore: Sendable {
     func remove(_ deviceID: DeviceID) throws
 }
 
-/// A store in memory, for tests and the demo.
+/// A store in memory, for tests, the demo and a build signed ad hoc.
 public final class InMemoryPasscodeStore: PasscodeStore {
     private let entries = Mutex<[DeviceID: (passcode: Passcode, name: String)]>([:])
 

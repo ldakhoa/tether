@@ -261,7 +261,9 @@ xcodebuild -workspace Tether.xcworkspace -scheme Tether -destination platform=ma
 
 Or open `Tether.xcworkspace` after `tuist generate` and run the Tether scheme. The build is signed
 ad hoc, so it needs no developer team. A Debug build is named "Tether Debug" and keeps its own
-preferences, folders and socket, so it can run beside a release build.
+preferences, folders and socket, so it can run beside a release build. Because an ad hoc signature
+changes with every build, a build from source keeps remote control's keys in a file only you can
+read, and device passcodes only until it quits, instead of in the Keychain.
 
 The tests and lints, and the rules for running them on a Mac that several people or agents share,
 are in [CLAUDE.md](CLAUDE.md#building-and-checking). `Scripts/release-mac.sh` makes a signed,

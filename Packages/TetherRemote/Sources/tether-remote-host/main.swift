@@ -24,7 +24,7 @@ let usage = """
       --no-bonjour           do not advertise; clients connect by address
       --state-dir <dir>      where the host key and paired devices are kept
                              (default: ~/Library/Application Support/Tether/remote-host)
-      --keychain             keep them in the login Keychain instead, as the app does
+      --keychain             keep them in the login Keychain instead, as a release does
       --verbose              print each input clients send and any the device refused
     """
 

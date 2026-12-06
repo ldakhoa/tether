@@ -14,8 +14,10 @@ import TetherViewProbe
 import TetherWebInspector
 
 /// Builds the environment the shipping app runs against.
+///
+/// - Parameter secrets: where the remote control keys and the saved passcodes are kept.
 @MainActor
-func makeLiveEnvironment() -> AppEnvironment {
+func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     // What the person chose ahead of time (Settings ▸ Agents ▸ Safety) is kept in the preferences.
     let approvals = ApprovalCenter(policy: ApprovalPolicy(store: .standard))
     let handoffs = HandoffCenter()
@@ -38,8 +40,9 @@ func makeLiveEnvironment() -> AppEnvironment {
     // LookinServer serves a single client per app.
     let lookin = LookinClient()
     // Settings ▸ Remote: serves the same devices to paired iPhones and iPads. Off until the person
-    // turns it on; the Keychain is read only then.
-    let remote = LiveRemoteControl(registry: registry)
+    // turns it on; its keys (in the Keychain, or a file in a build signed ad hoc) are read only
+    // then.
+    let remote = LiveRemoteControl(registry: registry, store: secrets.remoteStore())
     // Build & Run in the window and the agent's build_and_run build into the same folder, which
     // Settings ▸ Advanced shows and clears.
     let builds = BuildCache.defaultFolder
@@ -71,10 +74,10 @@ func makeLiveEnvironment() -> AppEnvironment {
     // diagnostics; they work headless too.
     let appControl = AgentAppRelay()
     // Settings ▸ Automation: unlocks a locked device before an agent's input reaches it, and
-    // answers its passcode prompt, with the passcode saved in the Keychain, when the person allows
-    // it; else the person is asked, as before.
+    // answers its passcode prompt, with the passcode saved in the Keychain (in memory in a build
+    // signed ad hoc), when the person allows it; else the person is asked, as before.
     let automation = DeviceAutomation(
-        mode: Preferences.automationMode(), store: KeychainPasscodeStore(), person: handoffs,
+        mode: Preferences.automationMode(), store: secrets.passcodeStore(), person: handoffs,
         unlockers: LiveServices.unlockers(registry: registry)
     )
     // One inspector client for the agent's web view tools and the Web Inspector window, so they
@@ -118,6 +121,7 @@ func makeLiveEnvironment() -> AppEnvironment {
         approvals: approvals,
         handoffs: handoffs,
         automation: automation,
+        secretStorage: secrets,
         handoffNotifications: notifications,
         attention: SystemUserAttention(),
         recording: recording,

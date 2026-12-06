@@ -53,7 +53,11 @@ struct HandoffBanner: View {
                             .textFieldStyle(.roundedBorder)
                             .frame(maxWidth: 200)
                             .onSubmit(saveAndEnter)
-                            .accessibilityHint("Saved in your Keychain. Agents never see it.")
+                            .accessibilityHint(
+                                automation?.keepsPasscodeUntilQuit == true
+                                    ? "Kept until Tether quits. Agents never see it."
+                                    : "Saved in your Keychain. Agents never see it."
+                            )
                         Button("Save & Enter", action: saveAndEnter)
                             .disabled(typed.isEmpty || isWorking)
                             .accessibilityHint("Saves the passcode for this device and enters it.")

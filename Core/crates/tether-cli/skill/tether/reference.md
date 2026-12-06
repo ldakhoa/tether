@@ -251,6 +251,7 @@ steps that matter.
 
 A Debug build is `dev.tether.Tether.debug` ("Tether Debug") with its own socket
 (~/Library/Application Support/Tether Debug/mcp.sock), folders, Keychain items and quit request,
-so it never touches the release app. The `tether` and `tether-mcp` inside it reach it; any other
+so it never touches the release app. Signed ad hoc, it keeps remote control's keys in a file in
+its folder and passcodes only until it quits, instead of in the Keychain. The `tether` and `tether-mcp` inside it reach it; any other
 copy reaches the release unless `TETHER_BUNDLE_ID=dev.tether.Tether.debug` is set, with
 `--socket` (or `TETHER_MCP_SOCKET`) pointing at the Debug socket.

@@ -29,6 +29,8 @@ struct HandoffAutomationOffer: Equatable {
     var isWorking = false
     /// Why the last try did not work.
     var failure: String?
+    /// A passcode typed here is kept only until Tether quits (a build signed ad hoc).
+    var keepsPasscodeUntilQuit = false
 }
 
 /// Settings ▸ Automation, and the handoff banner's "Let Tether Do It": the mode and the saved
@@ -53,12 +55,18 @@ final class AutomationSettings {
     private(set) var failures: [UUID: String] = [:]
 
     let automation: DeviceAutomation
+    /// Saved passcodes are forgotten when Tether quits: a build signed ad hoc keeps them in memory
+    /// (`SecretStorage.adHocBuild`). Settings and the banner say so instead of naming the Keychain.
+    let keepsPasscodesUntilQuit: Bool
     private let handoffs: HandoffCenter
     private let defaults: UserDefaults?
 
-    /// - Parameter store: where the mode is kept; nil (the demo, the tests) keeps it in memory.
-    init(automation: DeviceAutomation, handoffs: HandoffCenter, store: UserDefaults?) {
+    /// - Parameters:
+    ///   - store: where the mode is kept; nil (the demo, the tests) keeps it in memory.
+    ///   - keepsPasscodesUntilQuit: whether `automation`'s store forgets them when Tether quits.
+    init(automation: DeviceAutomation, handoffs: HandoffCenter, store: UserDefaults?, keepsPasscodesUntilQuit: Bool = false) {
         self.automation = automation
+        self.keepsPasscodesUntilQuit = keepsPasscodesUntilQuit
         self.handoffs = handoffs
         self.defaults = store
         mode = store.map { Preferences.automationMode(in: $0) } ?? automation.mode
@@ -92,6 +100,18 @@ final class AutomationSettings {
         case .physical: device.platform == .iOS || device.platform == .iPadOS
         case .simulator: false
         }
+    }
+
+    /// The Saved Passcodes row, saying where they are kept.
+    var savedPasscodesItem: SettingsItem {
+        keepsPasscodesUntilQuit ? .savedPasscodesUntilQuit : .savedPasscodes
+    }
+
+    /// Where a passcode saved now is kept, for the Add sheet.
+    var whereSaved: String {
+        keepsPasscodesUntilQuit
+            ? "This build is signed ad hoc, so it keeps it only until Tether quits"
+            : "It is kept in your Keychain"
     }
 
     func hasPasscode(for deviceID: DeviceID) -> Bool {
@@ -142,7 +162,8 @@ final class AutomationSettings {
               DeviceAutomation.action(for: item.request) != nil
         else { return nil }
         return HandoffAutomationOffer(
-            hasSavedPasscode: hasPasscode(for: device.id), isWorking: working.contains(item.id), failure: failures[item.id]
+            hasSavedPasscode: hasPasscode(for: device.id), isWorking: working.contains(item.id), failure: failures[item.id],
+            keepsPasscodeUntilQuit: keepsPasscodesUntilQuit
         )
     }
 

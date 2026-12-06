@@ -149,7 +149,10 @@ final class AppModel {
             store: store,
             source: DevicePromptMonitor.liveSource(registry: environment.registry)
         )
-        automation = AutomationSettings(automation: environment.automation, handoffs: environment.handoffs, store: store)
+        automation = AutomationSettings(
+            automation: environment.automation, handoffs: environment.handoffs, store: store,
+            keepsPasscodesUntilQuit: environment.secretStorage.keepsPasscodesUntilQuit
+        )
         promptMonitor.automation = environment.automation
         loginItem = LoginItemModel(service: environment.loginItems)
         buildCache = BuildCacheModel(folder: environment.buildCacheFolder)

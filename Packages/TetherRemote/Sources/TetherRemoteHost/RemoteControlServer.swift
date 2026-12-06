@@ -88,6 +88,7 @@ public final class RemoteControlServer: Sendable {
     /// - Parameters:
     ///   - registry: the devices to serve.
     ///   - store: where the Mac's key and the paired devices are kept; the Keychain by default.
+    ///     The app passes files instead in a build signed ad hoc (see `CodeSigningKind`).
     ///   - hostName: the name clients see; the Mac's computer name by default.
     ///   - port: a fixed port, or `.any` (the default) to let the system choose.
     ///   - advertises: whether to announce the Mac over Bonjour. Off for tests that connect by

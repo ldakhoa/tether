@@ -7,7 +7,7 @@ import TetherRemoteHost
 /// iPads, pairing new ones and forgetting them. `RemoteControlServer` in the live app, a fake in
 /// the demo and under tests.
 protocol RemoteControlService: AnyObject, Sendable {
-    /// Reads this Mac's identity and the paired devices (from the Keychain in the live app). Call
+    /// Reads this Mac's identity and the paired devices (from the live app's `SecretStorage`). Call
     /// before anything else; calling it again after it succeeded does nothing.
     func load() throws
 
@@ -36,13 +36,14 @@ protocol RemoteControlService: AnyObject, Sendable {
 }
 
 /// The app's one `RemoteControlServer`, made on first use so a Mac that never turns remote
-/// control on never reads the Keychain for it.
+/// control on never reads its keys.
 final class LiveRemoteControl: RemoteControlService {
     private let make: @Sendable () throws -> RemoteControlServer
     private let server = Mutex<RemoteControlServer?>(nil)
 
-    init(registry: DeviceRegistry) {
-        make = { try RemoteControlServer(registry: registry) }
+    /// - Parameter store: where the Mac's identity and the paired devices are kept.
+    init(registry: DeviceRegistry, store: any RemoteSecureStore) {
+        make = { try RemoteControlServer(registry: registry, store: store) }
     }
 
     private var current: RemoteControlServer? { server.withLock { $0 } }
@@ -95,7 +96,7 @@ final class LiveRemoteControl: RemoteControlService {
     }
 }
 
-/// Remote control for the demo and the tests: no network, no Keychain. It reports what it is
+/// Remote control for the demo and the tests: no network, no Keychain, no files. It reports what it is
 /// told, and pairing hands out a fixed code until `completePairing` pairs a device.
 final class FakeRemoteControl: RemoteControlService {
     static let demoPort: UInt16 = 52_731

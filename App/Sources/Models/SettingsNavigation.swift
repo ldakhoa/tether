@@ -118,6 +118,11 @@ extension SettingsItem {
         "Saved Passcodes",
         "The device passcodes Tether may enter, kept in your Keychain. Agents never see them."
     )
+    /// The same row in a build signed ad hoc, which keeps passcodes in memory (`SecretStorage`).
+    static let savedPasscodesUntilQuit = SettingsItem(
+        "Saved Passcodes",
+        "The device passcodes Tether may enter, kept only until it quits in a build signed ad hoc. Agents never see them."
+    )
 
     // Advanced
     static let buildCache = SettingsItem(
