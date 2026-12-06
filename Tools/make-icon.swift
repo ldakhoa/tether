@@ -17,6 +17,9 @@
 //       iOS variant (1024, full-bleed, opaque) goes to Design/AppIcon/AppIcon-iOS-1024.png.
 //   swift Tools/make-icon.swift --design
 //       Writes Design/AppIcon/concepts/concept-{a,b,c}.png and the contact sheet sheet.png.
+//   swift Tools/make-icon.swift --empty-state [asset-catalog]
+//       Writes the image sets the main window shows when no device is selected (the icon's bot
+//       with its strings hanging loose over an empty outline) into App/Resources/Assets.xcassets.
 //
 // macOS geometry: an 824 pt continuous-corner tile centred on a 1024 canvas, soft drop shadow,
 // transparent edges. At 32 px and below a simplified drawing (fewer details, thicker ink) is used.
@@ -709,6 +712,81 @@ func drawConceptC(_ p: Painter) {
     p.sparkle(P(820, 820), 17, 0xF6BF58, 0.85)
 }
 
+// MARK: - Empty state (the puppeteer waiting for a device)
+
+/// The two images the main window stacks when no device is selected. `rig` is the agent bot
+/// holding the marionette bar; `slot` is the dashed outline where a phone would hang, in a warm
+/// grey that reads on light and dark windows alike. The loose strings and the sparkles are not
+/// in either image: the app draws them itself so they can move (`ConnectIllustration`, which
+/// repeats the bar and sparkle positions used here).
+enum EmptyStateLayer: String, CaseIterable {
+    case rig = "EmptyStateRig"
+    case slot = "EmptyStateSlot"
+}
+
+/// The part of the 1000-unit tile the empty state occupies, and its size in points.
+let emptyStateBounds = CGRect(x: 150, y: 20, width: 700, height: 880)
+let emptyStatePoints = CGSize(width: 240, height: 302)
+
+func drawEmptyState(_ p: Painter, layer: EmptyStateLayer) {
+    let barY: CGFloat = 330, barL: CGFloat = 300, barR: CGFloat = 700
+    let slotC = P(500, 672), slotW: CGFloat = 300, slotH: CGFloat = 420
+    let slotGrey: UInt32 = 0xA39389
+
+    switch layer {
+    case .slot:
+        let body = squircle(CGRect(x: slotC.x - slotW / 2, y: slotC.y - slotH / 2, width: slotW, height: slotH),
+                            radius: slotW * 0.30)
+        p.fill(body, rgb(slotGrey, 0.07))
+        p.ctx.saveGState()
+        p.ctx.setLineDash(phase: 0, lengths: [20, 22])
+        p.stroke(body, 9, rgb(slotGrey, 0.9))
+        p.ctx.restoreGState()
+        // Sleeping eyes, so the outline reads as Pip not being here yet.
+        let eyes = CGMutablePath()
+        for side: CGFloat in [-1, 1] {
+            eyes.move(to: P(slotC.x + side * 56 - 20, slotC.y + 6))
+            eyes.addQuadCurve(to: P(slotC.x + side * 56 + 20, slotC.y + 6), control: P(slotC.x + side * 56, slotC.y + 26))
+        }
+        p.stroke(eyes, 8, rgb(slotGrey, 0.9))
+
+    case .rig:
+        p.shadowGroup(dy: 12, blur: 26, warmShadow) {
+            let bar = CGMutablePath()
+            bar.move(to: P(barL, barY)); bar.addLine(to: P(barR, barY))
+            let cross = CGMutablePath()
+            cross.move(to: P(500, barY - 40)); cross.addLine(to: P(500, barY + 40))
+            p.tube(bar, core: 34, lw: 10, 0xF5B959, highlight: 0xFFF4C2)
+            p.tube(cross, core: 30, lw: 10, 0xF0B04E, highlight: 0xFFF4C2)
+            for x in [barL, barR] {
+                p.fill(ellipse(x, barY, 8, 8), rgb(0x9E5E24, 0.6))
+            }
+            p.local(P(500, 196), scale: 0.78) {
+                for side: CGFloat in [-1, 1] {
+                    let arm = CGMutablePath()
+                    arm.move(to: P(side * 110, 60))
+                    arm.addQuadCurve(to: P(side * 128, 170), control: P(side * 160, 110))
+                    p.tube(arm, core: 34, lw: 12, 0xF6E4D2)
+                }
+                drawBot(p, lw: 12)
+            }
+        }
+    }
+}
+
+func renderEmptyState(layer: EmptyStateLayer, scale: Int) -> CGImage {
+    let W = Int(emptyStatePoints.width) * scale, H = Int(emptyStatePoints.height) * scale
+    let ctx = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: 0, space: cs,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.interpolationQuality = .high
+    let unit = CGFloat(W) / emptyStateBounds.width
+    ctx.translateBy(x: 0, y: CGFloat(H))
+    ctx.scaleBy(x: unit, y: -unit)
+    ctx.translateBy(x: -emptyStateBounds.minX, y: -emptyStateBounds.minY)
+    drawEmptyState(Painter(ctx: ctx, px: unit, simple: false, tiny: false), layer: layer)
+    return ctx.makeImage()!
+}
+
 func drawArtwork(_ p: Painter, concept: Concept) {
     drawBackground(p, concept: concept)
     switch concept {
@@ -827,6 +905,7 @@ let defaultConcept = Concept.c
 var concept = defaultConcept
 var outputArg: String?
 var designMode = false
+var emptyStateMode = false
 var arguments = CommandLine.arguments.dropFirst()
 while let arg = arguments.popFirst() {
     if arg == "--concept" || arg.hasPrefix("--concept=") {
@@ -837,6 +916,8 @@ while let arg = arguments.popFirst() {
         concept = chosen
     } else if arg == "--design" {
         designMode = true
+    } else if arg == "--empty-state" {
+        emptyStateMode = true
     } else {
         outputArg = arg
     }
@@ -854,6 +935,25 @@ if designMode {
     }
     writePNG(makeSheet(references: refs), to: dir.appendingPathComponent("sheet.png"))
     print("Wrote concepts and sheet to \(dir.path)")
+    exit(0)
+}
+
+if emptyStateMode {
+    let assets = outputArg.map { URL(fileURLWithPath: $0) }
+        ?? repoRoot.appendingPathComponent("App/Resources/Assets.xcassets")
+    for layer in EmptyStateLayer.allCases {
+        let dir = assets.appendingPathComponent("\(layer.rawValue).imageset")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let images = [1, 2].map { scale -> String in
+            let name = scale == 1 ? "\(layer.rawValue).png" : "\(layer.rawValue)@\(scale)x.png"
+            writePNG(renderEmptyState(layer: layer, scale: scale), to: dir.appendingPathComponent(name))
+            return "    { \"filename\" : \"\(name)\", \"idiom\" : \"mac\", \"scale\" : \"\(scale)x\" }"
+        }
+        let contents = "{\n  \"images\" : [\n\(images.joined(separator: ",\n"))\n  ],\n"
+            + "  \"info\" : { \"author\" : \"xcode\", \"version\" : 1 }\n}\n"
+        try contents.write(to: dir.appendingPathComponent("Contents.json"), atomically: true, encoding: .utf8)
+    }
+    print("Wrote the empty-state images to \(assets.path)")
     exit(0)
 }
 
