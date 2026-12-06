@@ -60,6 +60,12 @@ public enum ColorFilter: String, Sendable, Codable, CaseIterable {
     case tritanopia
 }
 
+/// The choices the device exposes for Liquid Glass.
+public enum LiquidGlassControl: String, Sendable, Codable {
+    case opacity
+    case clearOrTinted
+}
+
 /// The Mac audio device a simulator or emulator plays through or listens to.
 public enum AudioRoute: Hashable, Sendable, Codable {
     /// Whatever the Mac's system default is, following it when it changes.
@@ -104,6 +110,7 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
     public var slowAnimations: Bool?
     public var colorFilter: ColorFilter?
     public var liquidGlass: Double?
+    public var liquidGlassControl: LiquidGlassControl?
     public var volume: Double?
     public var audioOutput: AudioRoute?
     public var audioInput: AudioRoute?
@@ -122,7 +129,8 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         liquidGlass: Double? = nil,
         volume: Double? = nil,
         audioOutput: AudioRoute? = nil,
-        audioInput: AudioRoute? = nil
+        audioInput: AudioRoute? = nil,
+        liquidGlassControl: LiquidGlassControl? = nil
     ) {
         self.appearance = appearance
         self.contentSize = contentSize
@@ -135,6 +143,7 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         self.slowAnimations = slowAnimations
         self.colorFilter = colorFilter
         self.liquidGlass = liquidGlass
+        self.liquidGlassControl = liquidGlassControl
         self.volume = volume
         self.audioOutput = audioOutput
         self.audioInput = audioInput
@@ -153,7 +162,8 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         case .voiceOver(let value): copy.voiceOver = value
         case .slowAnimations(let value): copy.slowAnimations = value
         case .colorFilter(let value): copy.colorFilter = value
-        case .liquidGlass(let value): copy.liquidGlass = min(max(value, 0), 1)
+        case .liquidGlass(let value):
+            copy.liquidGlass = liquidGlassControl == .clearOrTinted ? (value >= 0.5 ? 1 : 0) : min(max(value, 0), 1)
         case .volume(let value): copy.volume = min(max(value, 0), 1)
         case .audioOutput(let value): copy.audioOutput = value
         case .audioInput(let value): copy.audioInput = value

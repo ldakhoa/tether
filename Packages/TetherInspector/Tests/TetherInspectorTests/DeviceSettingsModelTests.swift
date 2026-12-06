@@ -99,6 +99,28 @@ import TetherInspectorTesting
         #expect(model.applying.isEmpty)
     }
 
+    @Test func rapidTextSizeChangesKeepTheLastSelectionWhileAWriteIsInFlight() async {
+        let session = ScriptedSession(base: base)
+        session.delay(.apply, by: .milliseconds(200))
+        let model = DeviceSettingsModel(session: session, audioDevices: devices)
+        await model.refresh()
+
+        let first = Task { await model.apply(.contentSize(.extraSmall)) }
+        await waitUntil { session.applyCallCount == 1 }
+        let second = Task { await model.apply(.contentSize(.accessibilityLarge)) }
+        await waitUntil { model.state?.contentSize == .accessibilityLarge }
+        let last = Task { await model.apply(.contentSize(.large)) }
+        await waitUntil { model.state?.contentSize == .large }
+        await model.refresh()
+
+        await first.value
+        await second.value
+        await last.value
+        #expect(base.events == [.setting(.contentSize(.extraSmall)), .setting(.contentSize(.large))])
+        #expect(model.state?.contentSize == .large)
+        #expect(model.applying.isEmpty)
+    }
+
     @Test func doesNotApplySettingsTheDeviceCannotChange() async {
         let session = ScriptedSession(base: base)
         session.hideSettings([.contentSize])

@@ -326,4 +326,11 @@ struct SimulatorSettingsSupportTests {
         let noLocation = SimulatorSettings.support(state: state, audioAvailable: true, locationReason: "No location.")
         #expect(noLocation.reason(for: .simulatedLocation) == "No location.")
     }
+
+    @Test func glassIsSupportedWhenXcodeReportsIt() {
+        let state = DeviceSettingsState(liquidGlass: 0, liquidGlassControl: .clearOrTinted)
+        #expect(SimulatorSettings.support(state: state, audioAvailable: false, locationReason: nil).isSupported(.liquidGlass))
+        #expect(state.applying(.liquidGlass(0.7)).liquidGlass == 1)
+        #expect(state.applying(.liquidGlass(0.3)).liquidGlass == 0)
+    }
 }

@@ -74,7 +74,7 @@ and CI through the `tether` command, with you approving anything risky.
 | Tab | What it does |
 | --- | --- |
 | Info | Model, OS, connection, identifier, and how the mirror is running (engine, resolution, frame rate). |
-| Device Settings | Appearance, text size, accessibility options, simulated location and route playback, language and region. |
+| Device Settings | Appearance, Liquid Glass, text size, accessibility options, simulated location and route playback, language and region. |
 | Apps | Installed apps; install by dropping an `.app`, `.ipa` or `.apk`; launch, terminate, uninstall; download an app's data. |
 | Reports | The system log with process and level filters, pause and follow; crash reports summarised to the exception and the crashed thread. |
 | Network | Records HTTP and HTTPS traffic through Tether's own proxy; status, timing, size, headers and bodies; HAR and cURL export; slow or fail traffic (3G, Offline, your own latency and bandwidth, for some hosts only). |
@@ -179,6 +179,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | Apps and crash reports | Yes | Yes | Yes |
 | Logs | Yes | Not yet | Yes |
 | Device settings, simulated location | Yes | Yes | Yes |
+| Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No |
 | Network capture | Routed automatically | You set the proxy and trust the certificate on the device; Tether lists the steps | Routed automatically |
 | Rotate | Yes | No | Yes |
 | Fold and unfold an iPhone Duo | Yes, with Xcode 27 or later | No | No |

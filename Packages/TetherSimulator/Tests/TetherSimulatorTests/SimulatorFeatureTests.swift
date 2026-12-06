@@ -145,10 +145,84 @@ struct SimulatorSettingsParsingTests {
     }
 
     @Test func unsupportedSettingsSayWhy() {
-        for setting: DeviceSetting in [.voiceOver(true), .colorFilter(.grayscale), .liquidGlass(0.5), .volume(0.5)] {
+        for setting: DeviceSetting in [.voiceOver(true), .colorFilter(.grayscale), .volume(0.5)] {
             #expect(SimulatorSettings.unsupportedReason(for: setting) != nil)
         }
         #expect(SimulatorSettings.unsupportedReason(for: .reduceMotion(true)) == nil)
+    }
+
+    @Test func coreDeviceReportsClearOrTintedGlassAndLargerTextSizes() throws {
+        let data = Data(#"{"textSize":"Accessibility Extra Large","lookAndFeel":"Tinted Liquid Glass","supportedLooksAndFeels":["Clear Liquid Glass","Tinted Liquid Glass"]}"#.utf8)
+        let appearance = try JSONDecoder().decode(SimulatorAppearance.Values.self, from: data)
+        #expect(appearance.contentSize == .accessibilityExtraLarge)
+        #expect(appearance.liquidGlass?.value == 1)
+        #expect(appearance.liquidGlass?.control == .clearOrTinted)
+    }
+
+    @Test func coreDeviceReportsOpacityAndLeavesUnreportedGlassUnavailable() throws {
+        let decoder = JSONDecoder()
+        let opacity = try decoder.decode(SimulatorAppearance.Values.self, from: Data(#"{"liquidGlassOpacity":0.7}"#.utf8))
+        #expect(opacity.liquidGlass?.value == 0.7)
+        #expect(opacity.liquidGlass?.control == .opacity)
+        let unsupported = try decoder.decode(SimulatorAppearance.Values.self, from: Data(#"{"lookAndFeel":"Liquid Glass"}"#.utf8))
+        #expect(unsupported.liquidGlass == nil)
+    }
+
+    @Test func coreDeviceSetsTintedGlassAndVerifiesTheRuntimeAppliedIt() async throws {
+        let simulator = SimulatorGuest(simctl: Simctl(developerDirectory: URL(filePath: "/Developer")), udid: "test-simulator")
+        let commands = AppearanceCommands(outputs: [
+            #"{"result":{"lookAndFeel":"Clear Liquid Glass","supportedLooksAndFeels":["Clear Liquid Glass","Tinted Liquid Glass"]}}"#,
+            "",
+            #"{"result":{"lookAndFeel":"Tinted Liquid Glass","supportedLooksAndFeels":["Clear Liquid Glass","Tinted Liquid Glass"]}}"#,
+        ])
+        let appearance = SimulatorAppearance(guest: simulator, runProcess: { _, arguments, _, _ in
+            try await commands.run(arguments)
+        })
+        try await appearance.setLiquidGlass(1)
+        let arguments = await commands.arguments
+        #expect(arguments.count == 3)
+        #expect(Array(arguments[1].prefix(6)) == ["devicectl", "device", "settings", "appearance", "--look-and-feel", "tinted"])
+        #expect(arguments.allSatisfy { $0.contains("test-simulator") })
+    }
+
+    @Test func coreDeviceRejectsAnOpacityChangeThatTheRuntimeDidNotApply() async {
+        let simulator = SimulatorGuest(simctl: Simctl(developerDirectory: URL(filePath: "/Developer")), udid: "test-simulator")
+        let unchanged = #"{"result":{"liquidGlassOpacity":0.5}}"#
+        let commands = AppearanceCommands(outputs: [unchanged, "", unchanged])
+        let appearance = SimulatorAppearance(guest: simulator, runProcess: { _, arguments, _, _ in
+            try await commands.run(arguments)
+        })
+        await #expect(throws: DeviceError.self) { try await appearance.setLiquidGlass(0.7) }
+        let arguments = await commands.arguments
+        #expect(arguments.count == 3)
+        #expect(Array(arguments[1].prefix(6)) == ["devicectl", "device", "settings", "appearance", "--liquid-glass-opacity", "0.7"])
+    }
+
+    @Test func coreDeviceEnablesLargerSizesOnlyForAnAccessibilitySize() async throws {
+        let simulator = SimulatorGuest(simctl: Simctl(developerDirectory: URL(filePath: "/Developer")), udid: "test-simulator")
+        let commands = AppearanceCommands(outputs: ["", ""])
+        let appearance = SimulatorAppearance(guest: simulator, runProcess: { _, arguments, _, _ in
+            try await commands.run(arguments)
+        })
+        try await appearance.setContentSize(.accessibilityExtraExtraExtraLarge)
+        try await appearance.setContentSize(.small)
+        let arguments = await commands.arguments
+        #expect(Array(arguments[0].prefix(8)) == ["devicectl", "device", "settings", "appearance", "--text-size",
+                                                  "accessibility-extra-extra-extra-large", "--larger-accessibility-sizes", "on"])
+        #expect(!arguments[1].contains("--larger-accessibility-sizes"))
+    }
+
+    private actor AppearanceCommands {
+        private var outputs: [String]
+        private(set) var arguments: [[String]] = []
+
+        init(outputs: [String]) { self.outputs = outputs }
+
+        func run(_ arguments: [String]) throws -> ProcessOutput {
+            self.arguments.append(arguments)
+            guard !outputs.isEmpty else { throw DeviceError.operationFailed("Unexpected appearance command.") }
+            return ProcessOutput(status: 0, standardOutput: outputs.removeFirst(), standardError: "")
+        }
     }
 }
 

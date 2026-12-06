@@ -63,11 +63,25 @@ public final class DeviceSettingsModel {
     public let session: any DeviceSession
 
     /// The settings as last read, with a change shown at once while it is applied.
-    public private(set) var state: DeviceSettingsState?
+    public var state: DeviceSettingsState? {
+        guard var current = confirmedState else { return nil }
+        if let inFlightSetting { current = current.applying(inFlightSetting) }
+        return pendingSettings.reduce(current) { $0.applying($1) }
+    }
     public private(set) var hasLoaded = false
-    /// Settings being applied now.
-    public private(set) var applying: Set<SettingField> = []
+    /// Settings being applied or waiting to be applied.
+    public var applying: Set<SettingField> {
+        var fields = Set(pendingSettings.map(SettingField.init))
+        if let inFlightSetting { fields.insert(SettingField(inFlightSetting)) }
+        return fields
+    }
     public var errorMessage: String?
+
+    private var confirmedState: DeviceSettingsState?
+    private var inFlightSetting: DeviceSetting?
+    private var pendingSettings: [DeviceSetting] = []
+    @ObservationIgnored private var settingsTask: Task<Void, Never>?
+    @ObservationIgnored private var settingsRevision = 0
 
     public var latitudeText = ""
     public var longitudeText = ""
@@ -132,7 +146,7 @@ public final class DeviceSettingsModel {
         self.audioDevices = audioDevices
     }
 
-    /// Whether the control for `field` can be used: the device reports it and it isn't being applied.
+    /// Whether the device reported a value for this control.
     public func canChange(_ field: SettingField) -> Bool {
         guard let state else { return false }
         return field.isReported(in: state)
@@ -160,36 +174,54 @@ public final class DeviceSettingsModel {
                 (provider.outputDevices(), provider.inputDevices())
             }.value
         }
+        guard applying.isEmpty, !Task.isCancelled else { return }
+        settingsRevision += 1
+        let revision = settingsRevision
         do {
             let current = try await session.settings()
-            state = current
+            guard revision == settingsRevision, !Task.isCancelled else { return }
+            confirmedState = current
             if latitudeText.isEmpty, longitudeText.isEmpty, let location = current.simulatedLocation {
                 fill(location)
             }
         } catch is CancellationError {
         } catch {
-            if supportsSettings { errorMessage = describe(error) }
+            if revision == settingsRevision, !Task.isCancelled, supportsSettings { errorMessage = describe(error) }
         }
     }
 
     /// Shows the change at once, applies it, then reads the settings back. When the device
     /// refuses, the control goes back to what it was and the error is shown.
     public func apply(_ setting: DeviceSetting) async {
-        guard let previous = state else { return }
         let field = SettingField(setting)
-        guard field.isReported(in: previous) else { return }
-        let updated = previous.applying(setting)
-        guard updated != previous else { return }
-        state = updated
-        applying.insert(field)
-        defer { applying.remove(field) }
-        do {
-            try await session.apply(setting)
-        } catch {
-            state = previous
-            errorMessage = describe(error)
+        guard let state, field.isReported(in: state), state.applying(setting) != state else { return }
+
+        settingsRevision += 1
+        errorMessage = nil
+        pendingSettings.removeAll { $0.key == setting.key }
+        pendingSettings.append(setting)
+        if settingsTask == nil {
+            settingsTask = Task { await applyPendingSettings() }
         }
-        await refresh()
+        await settingsTask?.value
+    }
+
+    private func applyPendingSettings() async {
+        defer { settingsTask = nil }
+        repeat {
+            while !pendingSettings.isEmpty {
+                let setting = pendingSettings.removeFirst()
+                inFlightSetting = setting
+                do {
+                    try await session.apply(setting)
+                    confirmedState = confirmedState?.applying(setting)
+                } catch {
+                    errorMessage = describe(error)
+                }
+                inFlightSetting = nil
+            }
+            await refresh()
+        } while !pendingSettings.isEmpty
     }
 
     // MARK: Location

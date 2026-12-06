@@ -18,6 +18,7 @@ public final class ScriptedSession: DeviceSession {
         var failures: [Operation: String] = [:]
         var delays: [Operation: Duration] = [:]
         var hiddenSettings: Set<DeviceSettingsModel.SettingField> = []
+        var applyCallCount = 0
         var iconless: Set<String> = []
         var iconRequests: [String: Int] = [:]
         var runningIconRequests = 0
@@ -57,6 +58,8 @@ public final class ScriptedSession: DeviceSession {
     public func hideSettings(_ fields: Set<DeviceSettingsModel.SettingField>) {
         state.withLock { $0.hiddenSettings = fields }
     }
+
+    public var applyCallCount: Int { state.withLock { $0.applyCallCount } }
 
     /// Makes `appIcon` return nil for these bundle identifiers, as a device without their icons would.
     public func withoutIcons(for bundleIDs: Set<String>) {
@@ -185,6 +188,7 @@ public final class ScriptedSession: DeviceSession {
     }
 
     public func apply(_ setting: DeviceSetting) async throws {
+        state.withLock { $0.applyCallCount += 1 }
         try await check(.apply)
         try await base.apply(setting)
     }

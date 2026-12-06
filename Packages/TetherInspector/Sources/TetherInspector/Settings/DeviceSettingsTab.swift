@@ -46,6 +46,7 @@ private struct DeviceSettingsContent: View {
     @Bindable var model: DeviceSettingsModel
     /// Slider positions while they are being dragged; the device's value shows otherwise.
     @State private var dragged: [DeviceSettingsModel.SettingField: Double] = [:]
+    @State private var editingSliders: Set<DeviceSettingsModel.SettingField> = []
     @State private var isEditingCustomLocation = false
     @State private var isEditingRoute = false
     @State private var isChoosingGPX = false
@@ -82,7 +83,7 @@ private struct DeviceSettingsContent: View {
 
     @ViewBuilder
     private var displayRows: some View {
-        InspectorRow("Appearance", systemImage: "circle.lefthalf.filled") {
+        settingRow("Appearance", systemImage: "circle.lefthalf.filled", field: .appearance) {
             InspectorPopUp(
                 "Appearance",
                 selection: binding(\.appearance, default: .light, apply: DeviceSetting.appearance),
@@ -92,12 +93,10 @@ private struct DeviceSettingsContent: View {
                 Text("Dark").tag(Appearance.dark)
             }
         }
-        .disabled(!model.canChange(.appearance))
         RowDivider()
-        sliderRow("Liquid Glass", systemImage: "square.on.square", field: .liquidGlass, range: 0...1, step: 0.1,
-                  value: model.state?.liquidGlass ?? 1) { .liquidGlass($0) }
+        liquidGlassRow
         RowDivider()
-        InspectorRow("Color Filter", systemImage: "camera.filters") {
+        settingRow("Color Filter", systemImage: "camera.filters", field: .colorFilter) {
             InspectorPopUp(
                 "Color Filter",
                 selection: binding(\.colorFilter, default: .none, apply: DeviceSetting.colorFilter),
@@ -110,7 +109,6 @@ private struct DeviceSettingsContent: View {
                 }
             }
         }
-        .disabled(!model.canChange(.colorFilter))
         RowDivider()
         textSizeRow
         RowDivider()
@@ -133,32 +131,33 @@ private struct DeviceSettingsContent: View {
                   apply: DeviceSetting.slowAnimations)
     }
 
-    private var textSizeRow: some View {
-        let sizes = ContentSize.allCases
-        let current = model.state?.contentSize ?? .large
-        let position = dragged[.contentSize] ?? Double(current.step)
-        let shown = sizes[min(sizes.count - 1, max(0, Int(position.rounded())))]
-        return InspectorRow("Text Size", systemImage: "textformat.size") {
-            Slider(
-                value: Binding(get: { position }, set: { dragged[.contentSize] = $0 }),
-                in: 0...Double(sizes.count - 1),
-                step: 1
-            ) {
-                Text("Text Size")
-            } onEditingChanged: { editing in
-                guard !editing, let value = dragged[.contentSize] else { return }
-                let size = sizes[Int(value.rounded())]
-                Task {
-                    await model.apply(.contentSize(size))
-                    dragged[.contentSize] = nil
+    @ViewBuilder
+    private var liquidGlassRow: some View {
+        if model.state?.liquidGlassControl == .clearOrTinted {
+            settingRow("Liquid Glass", systemImage: "square.on.square", field: .liquidGlass) {
+                InspectorPopUp(
+                    "Liquid Glass",
+                    selection: binding(\.liquidGlass, default: 0, apply: DeviceSetting.liquidGlass),
+                    valueTitle: model.state?.liquidGlass == 1 ? "Tinted" : "Clear"
+                ) {
+                    Text("Clear").tag(0.0)
+                    Text("Tinted").tag(1.0)
                 }
             }
-            .labelsHidden()
-            .frame(minWidth: 80, maxWidth: 150)
-            .help(shown.title)
-            .accessibilityValue(shown.title)
+        } else {
+            sliderRow("Liquid Glass", systemImage: "square.on.square", field: .liquidGlass, range: 0...1, step: 0.1,
+                      value: { model.state?.liquidGlass ?? 0 }, setting: DeviceSetting.liquidGlass)
         }
-        .disabled(!model.canChange(.contentSize))
+    }
+
+    private var textSizeRow: some View {
+        let sizes = ContentSize.allCases
+        return sliderRow("Text Size", systemImage: "textformat.size", field: .contentSize,
+                         range: 0...Double(sizes.count - 1), step: 1,
+                         value: { Double((model.state?.contentSize ?? .large).step) },
+                         valueTitle: { sizes[Int($0.rounded())].title }) {
+            .contentSize(sizes[Int($0.rounded())])
+        }
     }
 
     private func sliderRow(
@@ -166,32 +165,53 @@ private struct DeviceSettingsContent: View {
         systemImage: String,
         field: DeviceSettingsModel.SettingField,
         range: ClosedRange<Double>,
-        step: Double?,
-        value: Double,
+        step: Double,
+        value: @escaping () -> Double,
+        valueTitle: (Double) -> String = { "\(Int(($0 * 100).rounded())) percent" },
         setting: @escaping (Double) -> DeviceSetting
     ) -> some View {
-        let position = dragged[field] ?? value
-        let binding = Binding(get: { position }, set: { dragged[field] = $0 })
-        let finish: (Bool) -> Void = { editing in
-            guard !editing, let value = dragged[field] else { return }
-            Task {
-                await model.apply(setting(value))
-                dragged[field] = nil
-            }
-        }
-        return InspectorRow(title, systemImage: systemImage) {
-            Group {
-                if let step {
-                    Slider(value: binding, in: range, step: step, label: { Text(title) }, onEditingChanged: finish)
+        let binding = Binding(
+            get: { dragged[field] ?? value() },
+            set: { newValue in
+                if editingSliders.contains(field) {
+                    dragged[field] = newValue
                 } else {
-                    Slider(value: binding, in: range, label: { Text(title) }, onEditingChanged: finish)
+                    // Keyboard and accessibility adjustments can set the value outside a drag.
+                    Task { await model.apply(setting(newValue)) }
+                }
+            }
+        )
+        let shown = valueTitle(binding.wrappedValue)
+        return settingRow(title, systemImage: systemImage, field: field) {
+            Slider(value: binding, in: range, step: step) { Text(title) } onEditingChanged: { editing in
+                if editing {
+                    editingSliders.insert(field)
+                } else {
+                    editingSliders.remove(field)
+                    if let newValue = dragged.removeValue(forKey: field) {
+                        Task { await model.apply(setting(newValue)) }
+                    }
                 }
             }
             .labelsHidden()
             .frame(minWidth: 80, maxWidth: 150)
-            .accessibilityValue("\(Int((position * 100).rounded())) percent")
+            .help(shown)
+            .accessibilityValue(shown)
         }
-        .disabled(!model.canChange(field))
+    }
+
+    private func settingRow<Control: View>(
+        _ title: String, systemImage: String, field: DeviceSettingsModel.SettingField,
+        @ViewBuilder control: () -> Control
+    ) -> some View {
+        InspectorRow(title, systemImage: systemImage) {
+            if model.canChange(field) {
+                control()
+            } else {
+                Text(model.hasLoaded ? "Unavailable" : "—")
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func toggleRow(
@@ -201,13 +221,12 @@ private struct DeviceSettingsContent: View {
         field: DeviceSettingsModel.SettingField,
         apply: @escaping (Bool) -> DeviceSetting
     ) -> some View {
-        InspectorRow(title, systemImage: systemImage) {
+        settingRow(title, systemImage: systemImage, field: field) {
             Toggle(title, isOn: binding(keyPath, default: false, apply: apply))
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .controlSize(.small)
         }
-        .disabled(!model.canChange(field))
     }
 
     /// A binding to one optional setting that applies the new value through the model.
@@ -294,7 +313,7 @@ private struct DeviceSettingsContent: View {
     @ViewBuilder
     private var soundRows: some View {
         sliderRow("Sound", systemImage: "speaker.wave.2", field: .volume, range: 0...1, step: 0.1,
-                  value: model.state?.volume ?? 0.5) { .volume($0) }
+                  value: { model.state?.volume ?? 0.5 }, setting: DeviceSetting.volume)
         RowDivider()
         audioRouteRow("Output", systemImage: "headphones", keyPath: \.audioOutput, field: .audioOutput,
                       devices: model.outputDevices, apply: DeviceSetting.audioOutput)
@@ -316,7 +335,7 @@ private struct DeviceSettingsContent: View {
             if case .device(let uid) = current, !devices.contains(where: { $0.uid == uid }) { return uid }
             return nil
         }()
-        return InspectorRow(title, systemImage: systemImage) {
+        return settingRow(title, systemImage: systemImage, field: field) {
             InspectorPopUp(
                 title,
                 selection: binding(keyPath, default: .system, apply: apply),
@@ -332,7 +351,6 @@ private struct DeviceSettingsContent: View {
                 }
             }
         }
-        .disabled(!model.canChange(field))
     }
 }
 

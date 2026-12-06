@@ -4,8 +4,10 @@ import Synchronization
 import TetherCore
 import TetherSimulatorBridge
 
-// How each setting is read and changed on an iOS simulator (checked on iOS 26.3):
-// - appearance, content size, increase contrast: `simctl ui`, Apple's supported interface.
+// How each setting is read and changed on an iOS simulator:
+// - appearance and increase contrast: `simctl ui`.
+// - text size and Liquid Glass: CoreDevice's appearance settings. Text size also uses `simctl ui`
+//   on versions of Xcode that don't expose it through CoreDevice.
 // - reduce motion, reduce transparency, show borders: the guest's com.apple.Accessibility
 //   preference that Settings writes, then the Darwin notifications Settings posts so running apps
 //   pick the change up at once (UIAccessibility's status notifications fire in apps).
@@ -19,7 +21,7 @@ import TetherSimulatorBridge
 //   lives in the simulator's notifyd, so a reboot resets it to normal.
 // - audio output and input: CoreSimulator's audio routing port, the one behind Simulator.app's
 //   I/O > Audio Output / Audio Input menus.
-// - VoiceOver, colour filters, Liquid Glass and volume cannot be changed on a simulator: see
+// - VoiceOver, colour filters and volume cannot be changed on a simulator: see
 //   `SimulatorSettings.unsupportedReason(for:)`.
 
 /// A switch in Accessibility settings, kept in the guest's com.apple.Accessibility preferences.
@@ -49,14 +51,18 @@ enum SimulatorSettings {
     static func read(simctl: Simctl, guest: SimulatorGuest, audio: TSBAudioRoutes?, location: GeoLocation?) async throws -> DeviceSettingsState {
         let udid = guest.udid
         async let appearance = simctl.run(["ui", udid, "appearance"], timeout: .seconds(20))
-        async let contentSize = simctl.run(["ui", udid, "content_size"], timeout: .seconds(20))
+        async let coreDevice = try? SimulatorAppearance(guest: guest).read()
         async let contrast = simctl.run(["ui", udid, "increase_contrast"], timeout: .seconds(20))
         async let accessibility = guest.exportDomain(SimulatorGuest.accessibilityDomain)
         async let slowAnimations = guest.notificationState(SimulatorSettings.slowAnimationsNotification)
 
         var state = DeviceSettingsState()
         state.appearance = parseAppearance(try await appearance)
-        state.contentSize = parseContentSize(try await contentSize)
+        let appearanceSettings = await coreDevice
+        state.contentSize = appearanceSettings?.contentSize
+        if state.contentSize == nil { state.contentSize = try? await simctlContentSize(guest) }
+        state.liquidGlass = appearanceSettings?.liquidGlass?.value
+        state.liquidGlassControl = appearanceSettings?.liquidGlass?.control
         state.increaseContrast = parseIncreaseContrast(try await contrast)
         let preferences = try await accessibility
         state.reduceMotion = switchValue(.reduceMotion, in: preferences)
@@ -77,7 +83,7 @@ enum SimulatorSettings {
         case .appearance(let value):
             try await simctl.check(["ui", udid, "appearance", value.rawValue], timeout: .seconds(20), operation: "to set the appearance")
         case .contentSize(let value):
-            try await simctl.check(["ui", udid, "content_size", value.rawValue], timeout: .seconds(20), operation: "to set the text size")
+            try await setContentSize(value, guest: guest)
         case .increaseContrast(let value):
             try await simctl.check(["ui", udid, "increase_contrast", value ? "enabled" : "disabled"], timeout: .seconds(20), operation: "to set Increase Contrast")
         case .reduceMotion(let value):
@@ -92,7 +98,9 @@ enum SimulatorSettings {
             try await setAudio(route, input: false, routes: try await audio())
         case .audioInput(let route):
             try await setAudio(route, input: true, routes: try await audio())
-        case .voiceOver, .colorFilter, .liquidGlass, .volume:
+        case .liquidGlass(let value):
+            try await SimulatorAppearance(guest: guest).setLiquidGlass(value)
+        case .voiceOver, .colorFilter, .volume:
             throw DeviceError.unsupported(unsupportedReason(for: setting) ?? "this setting")
         }
     }
@@ -109,8 +117,6 @@ enum SimulatorSettings {
             // GrayscaleDisplay and the MediaAccessibility filter keys reach apps, but the
             // simulator's display does not apply filters and its Settings has no Color Filters.
             "colour filters (the iOS Simulator's display does not apply them)"
-        case .liquidGlass:
-            "the Liquid Glass setting (the iOS Simulator's Settings has no Display & Brightness page)"
         case .volume:
             // The volume buttons are accepted but the simulator keeps no volume level and shows no
             // volume HUD; sound plays at the Mac's volume.
@@ -126,7 +132,8 @@ enum SimulatorSettings {
         var support = DeviceSettingsSupport([:], fallbackReason: "The simulator did not report this setting.")
         let readable: [DeviceSettingKey: String] = [
             .appearance: "`simctl ui` could not read the appearance on this runtime.",
-            .contentSize: "`simctl ui` could not read the text size on this runtime.",
+            .contentSize: "Xcode could not read the text size on this simulator runtime.",
+            .liquidGlass: "Xcode did not report a Liquid Glass setting for this simulator runtime.",
             .increaseContrast: "`simctl ui` could not read Increase Contrast on this runtime.",
             .reduceMotion: "The simulator's accessibility preferences could not be read.",
             .reduceTransparency: "The simulator's accessibility preferences could not be read.",
@@ -140,7 +147,7 @@ enum SimulatorSettings {
             support[key] = audioAvailable && state.reports(key)
                 ? .supported : .unsupported(reason: "This version of Xcode has no audio routing for simulators.")
         }
-        for key in [DeviceSettingKey.voiceOver, .colorFilter, .liquidGlass, .volume] {
+        for key in [DeviceSettingKey.voiceOver, .colorFilter, .volume] {
             support[key] = .unsupported(reason: unsupportedSentence(for: key))
         }
         support[.simulatedLocation] = locationReason.map { .unsupported(reason: $0) } ?? .supported
@@ -152,7 +159,6 @@ enum SimulatorSettings {
         switch key {
         case .voiceOver: "The iOS Simulator cannot run the VoiceOver screen reader. Use Accessibility Inspector instead."
         case .colorFilter: "The iOS Simulator's display does not apply colour filters."
-        case .liquidGlass: "The iOS Simulator's Settings has no Display & Brightness page for Liquid Glass."
         case .volume: "The iOS Simulator keeps no volume level; it plays at the Mac's volume."
         default: "The simulator cannot change this setting."
         }
@@ -196,6 +202,32 @@ enum SimulatorSettings {
     }
 
     // MARK: Changing
+
+    private static func simctlContentSize(_ guest: SimulatorGuest) async throws -> ContentSize? {
+        let output = try await guest.simctl.run(["ui", guest.udid, "content_size"], timeout: .seconds(20))
+        return parseContentSize(output)
+    }
+
+    private static func setContentSize(_ size: ContentSize, guest: SimulatorGuest) async throws {
+        let appearance = SimulatorAppearance(guest: guest)
+        if (try? await appearance.setContentSize(size)) != nil,
+           (try? await appearance.read())?.contentSize == size {
+            return
+        }
+
+        try Task.checkCancellation()
+        try await guest.simctl.check(["ui", guest.udid, "content_size", size.rawValue], timeout: .seconds(20), operation: "to set the text size")
+        let current = try? await appearance.read()
+        let reported: ContentSize?
+        if let size = current?.contentSize {
+            reported = size
+        } else {
+            reported = try await simctlContentSize(guest)
+        }
+        guard reported == size else {
+            throw DeviceError.operationFailed("The simulator did not apply the requested text size.")
+        }
+    }
 
     private static func set(_ setting: AccessibilitySwitch, to value: Bool, guest: SimulatorGuest) async throws {
         try await guest.writeBool(value, domain: SimulatorGuest.accessibilityDomain, key: setting.key)
