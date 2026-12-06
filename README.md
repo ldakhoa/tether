@@ -61,6 +61,10 @@ and CI through the `tether` command, with you approving anything risky.
 - Agents and scripts fold it too (`tether fold half-open`, or a hinge angle in degrees) and are
   told which screen is in use. Folding needs Xcode 27 or later.
 
+<p align="center">
+  <img src="App/Screenshots/duo-fold.gif" width="600" alt="An iPhone Duo simulator in Tether unfolding from its cover screen to its inner screen and folding closed again">
+</p>
+
 ### One list for every device
 
 - Real iPhones and iPads, iOS, iPadOS and watchOS simulators and Android emulators in one sidebar,
