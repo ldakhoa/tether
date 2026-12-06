@@ -227,7 +227,6 @@ your team (`TETHER_DEVELOPMENT_TEAM`) and installs it on a device.
 | [`Packages/`](Packages) | Swift packages, one per concern: simulators, real devices, Android, the inspector, recording, themes, the Web Inspector, the View Inspector, remote control, diagnostics. |
 | [`Core/`](Core) | The Rust workspace: the tools, approvals and MCP server (`tether-core`), the `tether` command, the capture proxy, the remote protocol, and the UniFFI bindings Swift links. See [Core/README.md](Core/README.md). |
 | [`iOS/`](iOS) | The iPhone and iPad companion app. |
-| [`Site/`](Site) | The landing page: static HTML, CSS and JavaScript with no build step. |
 | [`Scripts/`](Scripts) | Building the Rust core, releasing, and taking turns at builds and simulators on a shared Mac. |
 
 Simulators are driven through the frameworks Xcode installs (CoreSimulator and SimulatorKit); real

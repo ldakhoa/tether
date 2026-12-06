@@ -13,7 +13,7 @@ the current state, open work and the rules for this machine.
 - `App/`: the macOS app (SwiftUI, Swift 6 with complete strict concurrency, macOS 26). `Sources/`,
   `Tests/` (the app's unit and snapshot tests), `Scripts/` (`snapshot.sh` renders one window of the
   demo app to a PNG, `screenshots.sh` retakes the whole set), `Screenshots/` (demo-mode images
-  only; `README.md` and the site show them).
+  only; `README.md` shows them and the landing page shows crops of them).
 - `Packages/`: Swift packages the app links, one per concern: `TetherCore` (device model, sessions,
   identity), `TetherSimulator`, `TetherAndroid`, `TetherPhysical` (real devices and the input
   driver), `TetherAgent` (the bridge to the Rust core), `TetherInspector` (the inspector column),
@@ -28,13 +28,14 @@ the current state, open work and the rules for this machine.
   `tether-net` (the HTTP and HTTPS capture proxy), `uniffi-bindgen-swift` (writes the bindings at
   build time). `Core/README.md` says how the pieces fit.
 - `iOS/`: the iOS companion app (`TetherMobile`), with its own Tuist project and UI tests.
-- `Site/`: the landing page. Static HTML, CSS and JavaScript with no build step and no third-party
-  requests; it must work when the folder alone is deployed.
 - `Tools/`: `make-icon.swift` draws the app icon (the iOS variant goes to `Design/AppIcon/`);
   `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update.
 - `Project.swift`, `Tuist.swift`: the Tuist project. Generated `.xcodeproj`/`.xcworkspace` files are
   not committed.
 - `Scripts/`: build, release and resource-limiting helpers (see below).
+
+The landing page is not here: it has its own repository, `tether-site` (static HTML, CSS and
+JavaScript with no build step and no third-party requests).
 
 ## Building and checking
 
@@ -120,7 +121,8 @@ Everything tracked is published, and so is its history.
 - `README.md` is the public description. When a feature lands or changes what a kind of device can
   do, update its feature list and its "What works where" table in the same commit; retake the
   screenshots it shows when the window changes (`App/Scripts/screenshots.sh`).
-- `Site/` repeats the headline features. Keep its claims no wider than the README's.
+- The landing page, in the `tether-site` repository, repeats the headline features. Keep its
+  claims no wider than the README's, and update it when the README's feature list changes.
 - `Core/crates/tether-cli/skill/tether/` is what agents read: `SKILL.md` and `reference.md` change
   with the tools.
 
