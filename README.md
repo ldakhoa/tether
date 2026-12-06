@@ -10,6 +10,14 @@
 </p>
 
 <p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#what-works-where">What works where</a> ·
+  <a href="#connecting-an-agent">Connect an agent</a> ·
+  <a href="#building-from-source">Build from source</a>
+</p>
+
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="App/Screenshots/main-light.png">
     <img src="App/Screenshots/main-dark.png" width="900" alt="Tether's main window: a sidebar of devices, a mirrored iPhone in the middle and the inspector on the right">
@@ -18,8 +26,9 @@
 
 Tether is a macOS app. It shows a device's screen in a Mac window, lets you touch and type on it,
 and puts the tools you reach for while building an app (logs, crashes, network traffic, Build & Run,
-accessibility checks) in an inspector beside it. The same devices are available to AI agents through
-an MCP server and to scripts through the `tether` command, with you approving anything risky.
+accessibility checks) in an inspector beside it. The same devices are available to AI coding agents
+such as Claude Code, Codex and Cursor through a Model Context Protocol (MCP) server, and to scripts
+and CI through the `tether` command, with you approving anything risky.
 
 > Tether is young. Simulators are the most complete; real devices and Android emulators cover less
 > (see [What works where](#what-works-where)). There is no prebuilt download yet:
@@ -37,6 +46,17 @@ an MCP server and to scripts through the `tether` command, with you approving an
   device's physical size; a compact window with only the screen.
 - Screenshots and screen recordings (MPEG-4 or QuickTime), with or without the device drawn
   around them.
+
+### iPhone Duo
+
+- An iPhone Duo simulator folds and unfolds from the bar under the mirror: Closed, Partially Open
+  or Open, or any hinge angle with the slider that takes the buttons' place while Option is held.
+- An open Duo is drawn bent at its hinge, and a change of posture animates from one bend to the
+  next. The mirror shows whichever screen is lit, the cover or the inner one, the right way up.
+- Clicks, touches and the screen as text follow the screen that is lit, so a tap lands on the
+  point drawn under the pointer on either half.
+- Agents and scripts fold it too (`tether fold half-open`, or a hinge angle in degrees) and are
+  told which screen is in use. Folding needs Xcode 27 or later.
 
 ### One list for every device
 
@@ -60,15 +80,33 @@ an MCP server and to scripts through the `tether` command, with you approving an
 | Accessibility | Audits the screen for missing labels, small touch targets, low text contrast, unlabelled images and repeated labels, at the largest text size too; shows the order VoiceOver reads it in. |
 | Agent | The MCP server's switch, connected agents and what they did on this device. |
 
+### Inspect views and web pages
+
+- **View Inspector** (Device ▸ Inspect Views…): the app in front taken apart layer by layer, in
+  perspective 3D or flat 2D, with an outline and a searchable property inspector. Close a branch
+  to combine its contents on one canvas plane, or double-click it there to open it. On iPhone and
+  iPad simulators it shows the real views of any app Tether relaunches for inspection (Relaunch to
+  Inspect) without an SDK in the app. The probe reads UIKit views and draws their Auto Layout
+  constraints, as well as the hosting views and drawing layers of SwiftUI screens. An app that
+  includes [LookinServer](https://github.com/QMUI/LookinServer) is read through it. For an app it
+  hasn't relaunched, the window asks first and can show its accessibility elements instead; on
+  other simulators, Android emulators and real devices Tether can control, and for system apps, it
+  shows the accessibility elements, each drawn with its part of the screen.
+- **Web Inspector** (Device ▸ Inspect Web Views…): the Web Views window lists the Safari pages and
+  inspectable web views of an iPhone or iPad simulator by app, and opens Safari's own Web
+  Inspector on any of them in a Tether window. The inspector's element picker works on the mirror:
+  move over the device's screen to highlight the element under the pointer, and click to select
+  it. A web view inside an app is listed when the app sets `isInspectable`.
+
 ### Built for coding agents
 
 - **An MCP server with more than 90 tools.** An agent reads the screen as an accessibility tree in
   text (`describe_ui`), taps by label or identifier instead of guessing pixels, waits for elements
   instead of sleeping (`wait_for`), fills forms, runs a batch of steps, builds and runs a project,
-  reads logs and crash reports, captures network traffic, inspects web views, reads and changes
-  live UIKit views (through [LookinServer](https://github.com/QMUI/LookinServer)), feeds an image,
-  a video or a Mac camera to a simulator's camera, and sets location, language and device
-  settings.
+  reads logs and crash reports, captures network traffic, finds an element in a web view by CSS
+  selector and reads the page's HTML and console, reads and changes live UIKit views (through
+  [LookinServer](https://github.com/QMUI/LookinServer)), feeds an image, a video or a Mac camera
+  to a simulator's camera, folds an iPhone Duo, and sets location, language and device settings.
 - **You stay in charge.** The server is off until you turn it on, and it listens on a Unix socket
   on your Mac, not on the network. Installing or removing an app, deleting a simulator, opening a
   URL, running a script in a web page, writing an app's files and similar actions ask you first.
@@ -88,6 +126,7 @@ tether elements                               # the screen as text
 tether tap "Sign In"
 tether wait-for "Welcome" --within 20
 tether screenshot -o shot.png
+tether fold half-open                         # an iPhone Duo simulator
 tether logs --level error --last 60
 tether build-run MyApp.xcodeproj --scheme MyApp
 tether simulator run -- ./ui-tests.sh         # a temporary simulator for one job
@@ -100,18 +139,6 @@ declining an approval (4), so a script can stop instead of retrying.
 
 ### And more
 
-- **Web Inspector** for Safari and inspectable web views on simulators, with element picking on
-  the mirror.
-- **View Inspector**: the app in front taken apart layer by layer, in perspective 3D or flat 2D,
-  with an outline and a searchable property inspector. Close a branch to combine its contents on
-  one canvas plane, or double-click it there to open it. On iPhone and iPad simulators it shows the
-  real views of any app Tether relaunches for inspection (Relaunch to Inspect) without an SDK in
-  the app. The probe reads UIKit views and draws their Auto Layout constraints, as well as the
-  hosting views and drawing layers of SwiftUI screens. An app that includes
-  [LookinServer](https://github.com/QMUI/LookinServer) is read through it. For an app it hasn't
-  relaunched, the window asks first and can show its accessibility elements instead; on other
-  simulators, Android emulators and real devices Tether can control, and for system apps, it shows
-  the accessibility elements, each drawn with its part of the screen.
 - **Remote**: a companion iPhone and iPad app (in [`iOS/`](iOS)) mirrors and controls the Mac's
   devices over the network. Pair with a code, a QR code or a link.
 - **Themes**: 27 built-in colour themes and your own, imported and exported as JSON files.
@@ -133,6 +160,8 @@ declining an approval (4), so a script can stop instead of retrying.
 | Device Settings | Settings ▸ Agents |
 | <img src="App/Screenshots/theme-dracula.png" alt="The main window in the Dracula theme"> | <img src="App/Screenshots/theme-nord.png" alt="The main window in the Nord theme"> |
 | Dracula theme | Nord theme |
+| <img src="App/Screenshots/view-inspector-dark.png" alt="The View Inspector: an app's views spread apart in 3D, the outline of views on the left and the selected button's properties on the right"> | <img src="App/Screenshots/view-inspector-light.png" alt="The View Inspector in the light appearance"> |
+| View Inspector | View Inspector, light |
 
 Every image is taken in the app's demo mode, with made-up devices and traffic.
 
@@ -147,6 +176,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | Device settings, simulated location | Yes | Yes | Yes |
 | Network capture | Routed automatically | You set the proxy and trust the certificate on the device; Tether lists the steps | Routed automatically |
 | Rotate | Yes | No | Yes |
+| Fold and unfold an iPhone Duo | Yes, with Xcode 27 or later | No | No |
 | App actions, camera feed | Yes | No | No |
 | Web view tools and Web Inspector | Yes | No | No |
 | View Inspector | Views and constraints of apps Tether relaunches for inspection, or that include LookinServer; accessibility elements of others | Accessibility elements, after Set Up Control… | Accessibility elements |
