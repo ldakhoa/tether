@@ -12,6 +12,14 @@ struct EmulatorController: Sendable {
         case rgb888 = 2
     }
 
+    /// Sub-region active when a single-display foldable is folded (`FoldedDisplay`).
+    struct FoldedDisplay: Sendable, Equatable {
+        var width: Int
+        var height: Int
+        var xOffset: Int
+        var yOffset: Int
+    }
+
     /// One `Image` message.
     struct Image: Sendable {
         var format: ImageFormat
@@ -20,19 +28,81 @@ struct EmulatorController: Sendable {
         /// Coarse orientation of the device, as the emulator derives it: 0 portrait, 1 landscape
         /// (a quarter turn), 2 reverse portrait, 3 reverse landscape.
         var rotation: Int
+        var display: Int
+        var foldedDisplay: FoldedDisplay?
         var pixels: Data
         var sequence: UInt32
         var timestampMicroseconds: UInt64
 
         init(_ data: Data) {
-            let format = ProtoReader.bytes(data, field: 1) ?? Data()
-            self.format = ImageFormat(rawValue: Int(ProtoReader.varint(format, field: 1) ?? 0)) ?? .png
-            rotation = Int(ProtoReader.bytes(format, field: 2).flatMap { ProtoReader.varint($0, field: 1) } ?? 0)
-            width = Int(ProtoReader.varint(format, field: 3) ?? ProtoReader.varint(data, field: 2) ?? 0)
-            height = Int(ProtoReader.varint(format, field: 4) ?? ProtoReader.varint(data, field: 3) ?? 0)
-            pixels = ProtoReader.bytes(data, field: 4) ?? Data()
-            sequence = UInt32(ProtoReader.varint(data, field: 5) ?? 0)
-            timestampMicroseconds = ProtoReader.varint(data, field: 6) ?? 0
+            var formatBytes = Data()
+            var legacyWidth = 0
+            var legacyHeight = 0
+            var pixels = Data()
+            var sequence: UInt32 = 0
+            var timestampMicroseconds: UInt64 = 0
+
+            for (field, value) in ProtoReader.fields(data) {
+                switch (field, value) {
+                case (1, .bytes(let b)): formatBytes = b
+                case (2, .varint(let v)): legacyWidth = Int(v)
+                case (3, .varint(let v)): legacyHeight = Int(v)
+                case (4, .bytes(let b)): pixels = b
+                case (5, .varint(let v)): sequence = UInt32(v)
+                case (6, .varint(let v)): timestampMicroseconds = v
+                default: break
+                }
+            }
+
+            var parsedFormat: ImageFormat = .png
+            var parsedRotation = 0
+            var parsedWidth: Int?
+            var parsedHeight: Int?
+            var parsedDisplay = 0
+            var parsedFolded: FoldedDisplay?
+
+            for (field, value) in ProtoReader.fields(formatBytes) {
+                switch (field, value) {
+                case (1, .varint(let v)):
+                    parsedFormat = ImageFormat(rawValue: Int(v)) ?? .png
+                case (2, .bytes(let rot)):
+                    parsedRotation = Int(ProtoReader.varint(rot, field: 1) ?? 0)
+                case (3, .varint(let v)):
+                    parsedWidth = Int(v)
+                case (4, .varint(let v)):
+                    parsedHeight = Int(v)
+                case (5, .varint(let v)):
+                    parsedDisplay = Int(v)
+                case (7, .bytes(let folded)):
+                    var fw = 0, fh = 0, fx = 0, fy = 0
+                    for (fField, fVal) in ProtoReader.fields(folded) {
+                        if case .varint(let v) = fVal {
+                            switch fField {
+                            case 1: fw = Int(v)
+                            case 2: fh = Int(v)
+                            case 3: fx = Int(v)
+                            case 4: fy = Int(v)
+                            default: break
+                            }
+                        }
+                    }
+                    if fw > 0, fh > 0 {
+                        parsedFolded = FoldedDisplay(width: fw, height: fh, xOffset: fx, yOffset: fy)
+                    }
+                default:
+                    break
+                }
+            }
+
+            self.format = parsedFormat
+            self.rotation = parsedRotation
+            self.width = parsedWidth ?? legacyWidth
+            self.height = parsedHeight ?? legacyHeight
+            self.display = parsedDisplay
+            self.foldedDisplay = parsedFolded
+            self.pixels = pixels
+            self.sequence = sequence
+            self.timestampMicroseconds = timestampMicroseconds
         }
     }
 
@@ -42,9 +112,18 @@ struct EmulatorController: Sendable {
         var hardware: [String: String]
     }
 
-    static func imageFormatRequest(_ format: ImageFormat) -> Data {
+    static func imageFormatRequest(_ format: ImageFormat, display: Int = 0, mmapPath: String? = nil) -> Data {
         var writer = ProtoWriter()
         writer.varint(1, UInt64(format.rawValue))
+        if display > 0 { writer.varint(5, UInt64(display)) }
+        if let mmapPath, !mmapPath.isEmpty {
+            // `ImageTransport { channel = MMAP (1), handle = "file://..." }`
+            writer.message(6) { transport in
+                transport.varint(1, 1)
+                let handle = mmapPath.hasPrefix("file://") ? mmapPath : "file://\(mmapPath)"
+                transport.string(2, handle)
+            }
+        }
         return writer.data
     }
 
@@ -77,7 +156,7 @@ struct EmulatorController: Sendable {
         var pressure: Int
     }
 
-    func sendTouches(_ touches: [Touch]) async throws {
+    func sendTouches(_ touches: [Touch], display: Int = 0) async throws {
         var writer = ProtoWriter()
         for touch in touches {
             writer.message(1) { message in
@@ -89,6 +168,7 @@ struct EmulatorController: Sendable {
                 message.varint(7, 1)  // NEVER_EXPIRE: every finger is lifted explicitly.
             }
         }
+        if display > 0 { writer.int(2, display) }
         _ = try await client.unary("sendTouch", writer.data)
     }
 
@@ -157,5 +237,107 @@ struct EmulatorController: Sendable {
         writer.varint(1, 1)  // ROTATION
         writer.message(3) { $0.floats(1, [x, y, z]) }
         _ = try await client.unary("setPhysicalModel", writer.data)
+    }
+
+    // MARK: Foldables (hinge & posture)
+
+    /// `PhysicalModelValue.PhysicalType` values relevant to foldables.
+    enum PhysicalType: UInt64, Sendable {
+        case rotation = 1
+        case hingeAngle0 = 10
+        case posture = 16
+    }
+
+    /// `Posture.PostureValue` from `emulator_controller.proto`.
+    enum EmulatorPosture: UInt64, Sendable {
+        case unknown = 0
+        case closed = 1
+        case halfOpened = 2
+        case opened = 3
+        case flipped = 4
+        case tent = 5
+
+        init(_ posture: DevicePosture) {
+            switch posture {
+            case .closed: self = .closed
+            case .halfOpen: self = .halfOpened
+            case .open: self = .opened
+            case .unknown: self = .unknown
+            }
+        }
+
+        var devicePosture: DevicePosture {
+            switch self {
+            case .closed: .closed
+            case .halfOpened, .tent: .halfOpen
+            case .opened, .flipped: .open
+            case .unknown: .unknown
+            }
+        }
+    }
+
+    /// Reads one physical model parameter (e.g. `HINGE_ANGLE0` or `POSTURE`).
+    func getPhysicalModel(_ type: PhysicalType) async throws -> [Float] {
+        var writer = ProtoWriter()
+        writer.varint(1, type.rawValue)
+        let response = try await client.unary("getPhysicalModel", writer.data)
+        guard let param = ProtoReader.bytes(response, field: 3) else { return [] }
+        return ProtoReader.floats(param, field: 1)
+    }
+
+    /// Sets one physical model parameter (`STEP` interpolation so posture switches apply promptly).
+    func setPhysicalModel(_ type: PhysicalType, values: [Float]) async throws {
+        var writer = ProtoWriter()
+        writer.varint(1, type.rawValue)
+        writer.message(3) { $0.floats(1, values) }
+        writer.varint(4, 1)  // Interpolation.STEP
+        _ = try await client.unary("setPhysicalModel", writer.data)
+    }
+
+    /// Reads the primary hinge angle in degrees (`HINGE_ANGLE0`).
+    func hingeAngle() async throws -> Double? {
+        try await getPhysicalModel(.hingeAngle0).first.map(Double.init)
+    }
+
+    /// Sets the primary hinge angle in degrees (`HINGE_ANGLE0`, 0..180).
+    func setHingeAngle(_ degrees: Double) async throws {
+        let clamped = Float(min(max(degrees, 0), 180))
+        try await setPhysicalModel(.hingeAngle0, values: [clamped])
+    }
+
+    /// Reads the current emulator posture (`PhysicalType.POSTURE`).
+    func posture() async throws -> DevicePosture? {
+        guard let raw = try await getPhysicalModel(.posture).first else { return nil }
+        return EmulatorPosture(rawValue: UInt64(raw.rounded()))?.devicePosture
+    }
+
+    /// Sets the emulator posture via `setPosture(Posture)`.
+    func setPosture(_ posture: DevicePosture) async throws {
+        var writer = ProtoWriter()
+        // `message Posture { PostureValue value = 3; }`
+        writer.varint(3, EmulatorPosture(posture).rawValue)
+        _ = try await client.unary("setPosture", writer.data)
+    }
+
+    /// Subscribes to `streamNotification` and notifies whenever the emulator reports a posture
+    /// change (field 4 = `Posture`). Returns the stream ID for cancellation.
+    @discardableResult
+    func streamNotifications(
+        onPosture: @escaping @Sendable (DevicePosture) -> Void,
+        onEnd: @escaping @Sendable ((any Error)?) -> Void = { _ in }
+    ) throws -> UInt32 {
+        try client.start(
+            "streamNotification",
+            Data(),
+            onMessage: { message in
+                if let postureBytes = ProtoReader.bytes(message, field: 4),
+                   let raw = ProtoReader.varint(postureBytes, field: 3),
+                   let parsed = EmulatorPosture(rawValue: raw)
+                {
+                    onPosture(parsed.devicePosture)
+                }
+            },
+            onEnd: onEnd
+        )
     }
 }

@@ -1,5 +1,6 @@
 import Accelerate
 import CoreGraphics
+import Darwin
 import Foundation
 import IOSurface
 import Synchronization
@@ -18,16 +19,32 @@ public struct FrameStatistics: Sendable {
 /// The live screen of an emulator, from its gRPC `streamScreenshot`.
 ///
 /// The emulator sends a frame whenever the guest draws one. Each is converted from RGBA to
-/// BGRA into one of a few IOSurfaces at the native resolution and orientation (the emulator turns
-/// pictures upright for its own rotation; this undoes that), and broadcast newest-only.
+/// BGRA into one of a few IOSurfaces at the active display's native resolution and orientation
+/// (the emulator turns pictures upright for its own rotation; this undoes that), and broadcast
+/// newest-only.
 ///
-/// Pixels travel inside the gRPC messages. The emulator can instead write them into a file both
-/// sides map (`ImageTransport.MMAP`), but emulator 30.9 corrupted its heap and aborted within
-/// seconds every time that was tried, so it is not offered.
+/// Supports foldable emulators:
+/// - **Dual-display foldables** (Pixel Fold, Pixel 9 Pro Fold): `displayID` picks display 0
+///   (inner) or display 1 (cover); each screen gets its own `AndroidDisplay` instance.
+/// - **Sub-region foldables** (7.6" / 6.7" foldable): when the emulator sends `foldedDisplay`
+///   metadata or streams a resized framebuffer, the surface pool reallocates dynamically, crops
+///   any uncropped folded region, updates `info`, and notifies `onGeometryChange`.
 final class AndroidDisplay: DeviceDisplay {
-    let info: DisplayInfo
+    struct GeometryUpdate: Sendable, Equatable {
+        var pixelSize: CGSize
+        /// Offset of the active region within the emulator's full framebuffer, in native pixels.
+        var foldedOrigin: CGPoint
+        var isFolded: Bool
+    }
 
     private struct State {
+        var info: DisplayInfo
+        var surfaces: [IOSurface]
+        var scratch: FrameScratch
+        var mmap: MmapFrameBuffer?
+        var useMMAP: Bool
+        var receivedMMAPFrame = false
+        var receivedAnyFrameOnCurrentStream = false
         var latest: DisplayFrame?
         var sequence: UInt64 = 0
         var nextSurface = 0
@@ -38,46 +55,99 @@ final class AndroidDisplay: DeviceDisplay {
         var delayTotal: Double = 0
         var delayCount = 0
         var lastFrameAt: ContinuousClock.Instant?
+        var lastGeometry: GeometryUpdate
     }
 
+    let displayID: Int
     private let controller: EmulatorController
-    private let surfaces: [IOSurface]
-    private let state = Mutex(State())
+    private let scale: Double
+    private let state: Mutex<State>
     private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
-    private let scratch: FrameScratch
+    private let onGeometryChange: (@Sendable (GeometryUpdate) -> Void)?
 
-    init(controller: EmulatorController, pixelSize: CGSize, scale: Double) throws {
+    /// True once frames are arriving over the zero-copy `ImageTransport.MMAP` shared-memory channel.
+    var isUsingMMAP: Bool { state.withLock { $0.receivedMMAPFrame } }
+
+    init(
+        controller: EmulatorController,
+        pixelSize: CGSize,
+        scale: Double,
+        displayID: Int = 0,
+        onGeometryChange: (@Sendable (GeometryUpdate) -> Void)? = nil
+    ) throws {
         self.controller = controller
-        self.info = DisplayInfo(pixelSize: pixelSize, scale: scale)
-        let width = Int(pixelSize.width)
-        let height = Int(pixelSize.height)
-        surfaces = try (0..<3).map { _ in try Self.makeSurface(width: width, height: height) }
-        scratch = FrameScratch(byteCount: width * height * 4)
+        self.scale = scale
+        self.displayID = displayID
+        self.onGeometryChange = onGeometryChange
+        let width = max(1, Int(pixelSize.width))
+        let height = max(1, Int(pixelSize.height))
+        let surfaces = try (0..<3).map { _ in try Self.makeSurface(width: width, height: height) }
+        let scratch = FrameScratch(byteCount: width * height * 4)
+        // Reserve at least 32 MB so even large unfolded displays (e.g. 2076×2152 RGBA = 17.9 MB)
+        // fit in a single shared-memory region without reallocating when unfolding.
+        let mmapBytes = max(width * height * 4, 32 * 1024 * 1024)
+        let mmap = MmapFrameBuffer.create(byteCount: mmapBytes)
+        let info = DisplayInfo(pixelSize: pixelSize, scale: scale)
+        self.state = Mutex(
+            State(
+                info: info,
+                surfaces: surfaces,
+                scratch: scratch,
+                mmap: mmap,
+                useMMAP: mmap != nil,
+                lastGeometry: GeometryUpdate(pixelSize: pixelSize, foldedOrigin: .zero, isFolded: false)
+            ))
     }
+
+    var info: DisplayInfo { state.withLock { $0.info } }
 
     var latestFrame: DisplayFrame? { state.withLock { $0.latest } }
 
     func frames() -> AsyncStream<DisplayFrame> { broadcaster.stream() }
 
-    /// Starts streaming; restarts the stream if the emulator ends it, until `invalidate`.
+    /// Starts streaming; uses zero-copy `ImageTransport.MMAP` when available and automatically
+    /// falls back to inline gRPC frames if the emulator rejects the MMAP stream.
     func start() throws {
-        let request = EmulatorController.imageFormatRequest(.rgba8888)
+        let mmapPath: String? = state.withLock { state in
+            state.receivedAnyFrameOnCurrentStream = false
+            return state.useMMAP ? state.mmap?.resolvedPath : nil
+        }
+        let request = EmulatorController.imageFormatRequest(.rgba8888, display: displayID, mmapPath: mmapPath)
         let streamID = try controller.client.start(
             "streamScreenshot", request,
             onMessage: { [weak self] message in self?.receive(message) },
             onEnd: { [weak self] _ in
-                guard let self, !self.state.withLock({ $0.invalidated }) else { return }
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [weak self] in try? self?.start() }
+                guard let self else { return }
+                let (shouldRetry, immediateFallback) = self.state.withLock { state -> (Bool, Bool) in
+                    guard !state.invalidated else { return (false, false) }
+                    if state.useMMAP && !state.receivedAnyFrameOnCurrentStream {
+                        // Emulator did not accept MMAP (e.g. older build or path policy): switch to
+                        // standard inline gRPC immediately without delay.
+                        state.useMMAP = false
+                        state.receivedMMAPFrame = false
+                        return (true, true)
+                    }
+                    return (true, false)
+                }
+                guard shouldRetry else { return }
+                if immediateFallback {
+                    DispatchQueue.global().async { [weak self] in try? self?.start() }
+                } else {
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [weak self] in try? self?.start() }
+                }
             })
         state.withLock { $0.streamID = streamID }
     }
 
     func invalidate() {
-        let streamID = state.withLock { state -> UInt32? in
+        let (streamID, mmap) = state.withLock { state -> (UInt32?, MmapFrameBuffer?) in
             state.invalidated = true
-            return state.streamID
+            let buffer = state.mmap
+            state.mmap = nil
+            return (state.streamID, buffer)
         }
         if let streamID { controller.client.cancel(streamID) }
+        mmap?.close()
         broadcaster.finish()
     }
 
@@ -109,16 +179,113 @@ final class AndroidDisplay: DeviceDisplay {
         let image = EmulatorController.Image(message)
         guard image.width > 0, image.height > 0 else { return }
         let byteCount = image.width * image.height * 4
-        let surfaceIndex = state.withLock { state -> Int in
-            defer { state.nextSurface = (state.nextSurface + 1) % surfaces.count }
-            return state.nextSurface
+        let usesInlinePixels = image.pixels.count >= byteCount
+        let mmapBuffer: MmapFrameBuffer? = usesInlinePixels ? nil : state.withLock { $0.mmap }
+        if !usesInlinePixels {
+            guard let mmapBuffer, image.pixels.isEmpty, byteCount <= mmapBuffer.byteCount else { return }
         }
-        let surface = surfaces[surfaceIndex]
-        guard image.pixels.count >= byteCount,
-            image.pixels.withUnsafeBytes({ bytes in
-                write(bytes.baseAddress!, width: image.width, height: image.height, rotation: image.rotation, into: surface)
-            })
-        else { return }
+
+        let turns = AndroidDisplay.clockwiseTurnsToNative(emulatorRotation: image.rotation)
+        let swapped = turns % 2 == 1
+        let uncroppedNativeW = swapped ? image.height : image.width
+        let uncroppedNativeH = swapped ? image.width : image.height
+
+        // Check whether the emulator sent a sub-region folded display inside a full framebuffer, or
+        // already cropped the frame to the folded dimensions.
+        var cropOrigin = CGPoint.zero
+        var targetNativeW = uncroppedNativeW
+        var targetNativeH = uncroppedNativeH
+        var isFolded = false
+        var needsCrop = false
+        if let folded = image.foldedDisplay, folded.width > 0, folded.height > 0 {
+            isFolded = true
+            cropOrigin = CGPoint(x: folded.xOffset, y: folded.yOffset)
+            if folded.width < uncroppedNativeW || folded.height < uncroppedNativeH {
+                if folded.xOffset + folded.width <= uncroppedNativeW && folded.yOffset + folded.height <= uncroppedNativeH {
+                    targetNativeW = folded.width
+                    targetNativeH = folded.height
+                    needsCrop = true
+                }
+            }
+        }
+
+        let geometryUpdate = GeometryUpdate(
+            pixelSize: CGSize(width: targetNativeW, height: targetNativeH),
+            foldedOrigin: cropOrigin,
+            isFolded: isFolded
+        )
+
+        let (surface, scratch, geometryChanged) = state.withLock {
+            state -> (IOSurface?, FrameScratch?, Bool) in
+            guard !state.invalidated else { return (nil, nil, false) }
+            state.receivedAnyFrameOnCurrentStream = true
+            if !usesInlinePixels { state.receivedMMAPFrame = true }
+            let changed = state.lastGeometry != geometryUpdate
+            let currentSurfaceW = state.surfaces.first?.width ?? 0
+            let currentSurfaceH = state.surfaces.first?.height ?? 0
+            if currentSurfaceW != targetNativeW || currentSurfaceH != targetNativeH {
+                guard let newSurfaces = try? (0..<3).map({ _ in try Self.makeSurface(width: targetNativeW, height: targetNativeH) }) else {
+                    return (nil, nil, false)
+                }
+                state.surfaces = newSurfaces
+                state.nextSurface = 0
+                state.info = DisplayInfo(pixelSize: CGSize(width: targetNativeW, height: targetNativeH), scale: scale)
+            }
+            let requiredScratch = max(uncroppedNativeW * uncroppedNativeH, targetNativeW * targetNativeH) * 4
+            if state.scratch.byteCount < requiredScratch {
+                state.scratch = FrameScratch(byteCount: requiredScratch)
+            }
+            if changed {
+                state.lastGeometry = geometryUpdate
+                state.info = DisplayInfo(pixelSize: CGSize(width: targetNativeW, height: targetNativeH), scale: scale)
+            }
+            let surface = state.surfaces[state.nextSurface]
+            state.nextSurface = (state.nextSurface + 1) % state.surfaces.count
+            return (surface, state.scratch, changed)
+        }
+        guard let surface, let scratch else { return }
+
+        let convertFromBase: (UnsafeRawPointer) -> Bool = { base in
+            scratch.withPointer { scratchPtr in
+                if needsCrop {
+                    return Self.convertAndCrop(
+                        base,
+                        width: image.width,
+                        height: image.height,
+                        clockwiseTurns: turns,
+                        cropX: Int(cropOrigin.x),
+                        cropY: Int(cropOrigin.y),
+                        into: surface,
+                        scratch: scratchPtr
+                    )
+                } else {
+                    return Self.convert(
+                        base,
+                        width: image.width,
+                        height: image.height,
+                        clockwiseTurns: turns,
+                        into: surface,
+                        scratch: scratchPtr
+                    )
+                }
+            }
+        }
+
+        let converted: Bool
+        if usesInlinePixels {
+            converted = image.pixels.withUnsafeBytes { bytes -> Bool in
+                guard let base = bytes.baseAddress else { return false }
+                return convertFromBase(base)
+            }
+        } else if let mmapBuffer {
+            converted = mmapBuffer.withBaseAddress { base in
+                guard let base else { return false }
+                return convertFromBase(base)
+            }
+        } else {
+            converted = false
+        }
+        guard converted else { return }
 
         let now = ContinuousClock.now
         let delay: Double? =
@@ -139,20 +306,13 @@ final class AndroidDisplay: DeviceDisplay {
             return frame
         }
         broadcaster.send(frame)
-    }
-
-    private func write(_ pixels: UnsafeRawPointer, width: Int, height: Int, rotation: Int, into surface: IOSurface) -> Bool {
-        scratch.withPointer { scratch in
-            Self.convert(
-                pixels, width: width, height: height, clockwiseTurns: AndroidDisplay.clockwiseTurnsToNative(emulatorRotation: rotation),
-                into: surface, scratch: scratch)
+        if geometryChanged {
+            onGeometryChange?(geometryUpdate)
         }
     }
 
     /// Quarter turns clockwise that bring a picture the emulator turned upright for its
-    /// `rotation` back to the native orientation. The emulator's rotation 1 is the device turned
-    /// a quarter turn counter-clockwise (`landscapeLeft`), whose upright picture is the native one
-    /// turned counter-clockwise.
+    /// `rotation` back to the native orientation.
     static func clockwiseTurnsToNative(emulatorRotation rotation: Int) -> Int {
         let orientation = AndroidParsing.orientation(rotation: rotation)
         return (4 - orientation.quarterTurnsToUpright) % 4
@@ -196,6 +356,75 @@ final class AndroidDisplay: DeviceDisplay {
         return vImagePermuteChannels_ARGB8888(&rotated, &destination, toBGRA, vImage_Flags(kvImageNoFlags)) == kvImageNoError
     }
 
+    /// Turns an uncropped RGBA framebuffer to native orientation, then crops `(cropX, cropY)` of
+    /// size `surface.width × surface.height` and permutes RGBA -> BGRA into `surface`.
+    static func convertAndCrop(
+        _ pixels: UnsafeRawPointer,
+        width: Int,
+        height: Int,
+        clockwiseTurns: Int,
+        cropX: Int,
+        cropY: Int,
+        into surface: IOSurface,
+        scratch: UnsafeMutableRawPointer
+    ) -> Bool {
+        let turns = ((clockwiseTurns % 4) + 4) % 4
+        let swapped = turns % 2 == 1
+        let fullW = swapped ? height : width
+        let fullH = swapped ? width : height
+        let cropW = surface.width
+        let cropH = surface.height
+        guard cropX >= 0, cropY >= 0, cropX + cropW <= fullW, cropY + cropH <= fullH else { return false }
+
+        let nativeBase: UnsafeMutableRawPointer
+        let nativeRowBytes = fullW * 4
+        if turns == 0 {
+            nativeBase = UnsafeMutableRawPointer(mutating: pixels)
+        } else {
+            var source = vImage_Buffer(
+                data: UnsafeMutableRawPointer(mutating: pixels),
+                height: vImagePixelCount(height),
+                width: vImagePixelCount(width),
+                rowBytes: width * 4
+            )
+            var rotated = vImage_Buffer(
+                data: scratch,
+                height: vImagePixelCount(fullH),
+                width: vImagePixelCount(fullW),
+                rowBytes: nativeRowBytes
+            )
+            let constant: UInt8 =
+                switch turns {
+                case 1: UInt8(kRotate90DegreesClockwise)
+                case 2: UInt8(kRotate180DegreesClockwise)
+                default: UInt8(kRotate90DegreesCounterClockwise)
+                }
+            var black: [UInt8] = [0, 0, 0, 255]
+            guard vImageRotate90_ARGB8888(&source, &rotated, constant, &black, vImage_Flags(kvImageNoFlags)) == kvImageNoError else {
+                return false
+            }
+            nativeBase = scratch
+        }
+
+        let offset = cropY * nativeRowBytes + cropX * 4
+        var cropped = vImage_Buffer(
+            data: nativeBase.advanced(by: offset),
+            height: vImagePixelCount(cropH),
+            width: vImagePixelCount(cropW),
+            rowBytes: nativeRowBytes
+        )
+        surface.lock(options: [], seed: nil)
+        defer { surface.unlock(options: [], seed: nil) }
+        var destination = vImage_Buffer(
+            data: surface.baseAddress,
+            height: vImagePixelCount(cropH),
+            width: vImagePixelCount(cropW),
+            rowBytes: surface.bytesPerRow
+        )
+        let toBGRA: [UInt8] = [2, 1, 0, 3]
+        return vImagePermuteChannels_ARGB8888(&cropped, &destination, toBGRA, vImage_Flags(kvImageNoFlags)) == kvImageNoError
+    }
+
     static func makeSurface(width: Int, height: Int) throws -> IOSurface {
         let properties: [IOSurfacePropertyKey: any Sendable] = [
             .width: width,
@@ -214,11 +443,11 @@ final class AndroidDisplay: DeviceDisplay {
 /// One frame's worth of memory for turning pictures, used by one conversion at a time.
 final class FrameScratch: Sendable {
     private let pointer: Mutex<Int>
-    private let byteCount: Int
+    let byteCount: Int
 
     init(byteCount: Int) {
-        self.byteCount = byteCount
-        pointer = Mutex(Int(bitPattern: UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 64)))
+        self.byteCount = max(16, byteCount)
+        pointer = Mutex(Int(bitPattern: UnsafeMutableRawPointer.allocate(byteCount: self.byteCount, alignment: 64)))
     }
 
     deinit {
@@ -227,5 +456,85 @@ final class FrameScratch: Sendable {
 
     func withPointer<T>(_ body: (UnsafeMutableRawPointer) -> T) -> T {
         pointer.withLock { body(UnsafeMutableRawPointer(bitPattern: $0)!) }
+    }
+}
+
+/// File-backed shared memory region for Android Emulator's zero-copy `ImageTransport.MMAP`
+/// screenshot stream. The emulator writes raw RGBA pixels directly into this mapped file inside
+/// `/tmp` (an allowed shared-memory directory) and sends tiny metadata-only gRPC notifications.
+final class MmapFrameBuffer: Sendable {
+    private struct Mapping {
+        var address: Int?
+        var fd: Int32
+        var path: String
+    }
+
+    let resolvedPath: String
+    let byteCount: Int
+    private let mapping: Mutex<Mapping>
+
+    private init(resolvedPath: String, byteCount: Int, fd: Int32, address: UnsafeMutableRawPointer) {
+        self.resolvedPath = resolvedPath
+        self.byteCount = byteCount
+        self.mapping = Mutex(Mapping(address: Int(bitPattern: address), fd: fd, path: resolvedPath))
+    }
+
+    deinit {
+        close()
+    }
+
+    /// Creates a regular file in `/tmp` (resolved via `realpath` so macOS `/tmp` -> `/private/tmp`
+    /// matches the emulator's path check), sizes it to `byteCount`, and maps it `MAP_SHARED`.
+    static func create(byteCount: Int, directory: String = "/tmp") -> MmapFrameBuffer? {
+        guard byteCount > 0 else { return nil }
+        let resolvedDir: String
+        if let real = Darwin.realpath(directory, nil) {
+            defer { Darwin.free(real) }
+            resolvedDir = String(decoding: UnsafeBufferPointer(start: real, count: strlen(real)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        } else {
+            resolvedDir = directory
+        }
+        let trimmedDir = resolvedDir.hasSuffix("/") ? String(resolvedDir.dropLast()) : resolvedDir
+        let path = "\(trimmedDir)/tether-emu-frame-\(UUID().uuidString).rgb"
+        let fd = Darwin.open(path, O_RDWR | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else { return nil }
+        guard ftruncate(fd, off_t(byteCount)) == 0 else {
+            Darwin.close(fd)
+            Darwin.unlink(path)
+            return nil
+        }
+        let ptr = Darwin.mmap(nil, byteCount, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
+        guard let ptr, ptr != MAP_FAILED else {
+            Darwin.close(fd)
+            Darwin.unlink(path)
+            return nil
+        }
+        return MmapFrameBuffer(resolvedPath: path, byteCount: byteCount, fd: fd, address: ptr)
+    }
+
+    func withBaseAddress<T>(_ body: (UnsafeRawPointer?) -> T) -> T {
+        mapping.withLock { state in
+            guard let raw = state.address, let ptr = UnsafeRawPointer(bitPattern: raw) else {
+                return body(nil)
+            }
+            return body(ptr)
+        }
+    }
+
+    func close() {
+        mapping.withLock { state in
+            if let raw = state.address, let ptr = UnsafeMutableRawPointer(bitPattern: raw) {
+                munmap(ptr, byteCount)
+                state.address = nil
+            }
+            if state.fd >= 0 {
+                Darwin.close(state.fd)
+                state.fd = -1
+            }
+            if !state.path.isEmpty {
+                Darwin.unlink(state.path)
+                state.path = ""
+            }
+        }
     }
 }

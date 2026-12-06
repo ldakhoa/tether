@@ -17,8 +17,9 @@ struct InspectorView: View {
             case .info:
                 if let device { DeviceInfoPane(device: device) } else { noDevice }
             case .build:
-                // The build history needs no device, so it shows without one or with one shut down.
-                if let device, device.isBooted {
+                // Xcode build history needs no Apple device, so it shows without one or with a
+                // shut-down Apple simulator. Shut-down Android emulators show the regular start prompt.
+                if let device, device.isBooted || device.platform == .android {
                     DeviceSessionTab(device: device, tab: .build, window: window)
                 } else if let history = model.environment.buildHistoryModel {
                     BuildHistoryView(model: history)
@@ -112,6 +113,7 @@ struct DeviceInfoPane: View {
     }
 
     var body: some View {
+        let mirror = model.existingMirror(for: device.id)
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
                 InspectorSectionLabel(title: "Device")
@@ -119,7 +121,16 @@ struct DeviceInfoPane: View {
                     InspectorRow("Name", device.name)
                     InspectorRow("Model", device.modelIdentifier.map { "\(device.modelName) (\($0))" } ?? device.modelName)
                     InspectorRow(device.platform.displayName, device.osVersion)
-                    if let screen = DeviceInfoText.screen(model.existingMirror(for: device.id)?.displayInfo) {
+                    if let formFactor = DeviceInfoText.formFactor(for: device) {
+                        InspectorRow("Form Factor", formFactor)
+                    }
+                    if let activeDisplay = DeviceInfoText.activeDisplay(
+                        name: mirror?.activeDisplayName,
+                        hingeAngle: mirror?.hingeAngle
+                    ) {
+                        InspectorRow("Display", activeDisplay)
+                    }
+                    if let screen = DeviceInfoText.screen(mirror?.displayInfo, platform: device.platform) {
                         InspectorRow("Screen", screen)
                     }
                     if device.kind == .simulator, device.isBooted {
@@ -145,13 +156,13 @@ struct DeviceInfoPane: View {
                         InspectorRow("Paired iPhone", model.devices.device(pairedPhone.phone)?.name ?? pairedPhone.phoneName)
                     }
                     InspectorRow("Connection", device.connectionName)
-                    InspectorRow(label: "UDID") {
+                    InspectorRow(label: DeviceInfoText.identifierLabel(for: device)) {
                         Text(device.id.rawValue)
                             .font(.caption.monospaced())
                             .textSelection(.enabled)
                             .truncationMode(.middle)
                     }
-                    if let serialNumber = device.serialNumber {
+                    if let serialNumber = device.serialNumber, serialNumber != device.id.rawValue {
                         InspectorRow(label: "Serial Number") {
                             Text(serialNumber)
                                 .font(.caption.monospaced())
@@ -209,17 +220,53 @@ enum DeviceInfoText {
         return pairs.first { $0.watch == device.id }
     }
 
-    /// "402 × 874 pt, 1206 × 2622 px, @3x"; nil when the display is not known.
-    static func screen(_ info: DisplayInfo?) -> String? {
+    /// "AVD Name" for Android emulators, "ADB Serial" for physical Android devices, "UDID" for Apple.
+    static func identifierLabel(for device: DeviceDescriptor) -> String {
+        guard device.platform == .android else { return "UDID" }
+        return device.kind == .emulator ? "AVD Name" : "ADB Serial"
+    }
+
+    /// The Android form factor ("Foldable", "Flip", "Tablet", "Phone"); nil on Apple platforms
+    /// where the OS row already distinguishes iPhone, iPad, Watch, TV and Vision.
+    static func formFactor(for device: DeviceDescriptor) -> String? {
+        guard device.platform == .android else { return nil }
+        return switch DeviceShapeCatalog.listFamily(for: device) {
+        case .androidFoldableCover, .androidFoldableInner: "Foldable"
+        case .androidFlipCover, .androidFlipInner: "Flip"
+        case .androidTablet: "Tablet"
+        default: "Phone"
+        }
+    }
+
+    /// The active foldable display and hinge angle ("Inner · 180°", "Cover · 0°", or "Inner").
+    static func activeDisplay(name: String?, hingeAngle: Double?) -> String? {
+        guard let name, !name.isEmpty else { return nil }
+        guard let hingeAngle else { return name }
+        return "\(name) · \(PostureBarState.angleText(hingeAngle))"
+    }
+
+    /// "402 × 874 pt, 1206 × 2622 px, @3x" on Apple, or "411 × 914 dp, 1080 × 2400 px, 420 dpi"
+    /// on Android; nil when the display is not known.
+    static func screen(_ info: DisplayInfo?, platform: DevicePlatform = .iOS) -> String? {
         guard let info, info.scale > 0, info.pixelSize.width >= 1, info.pixelSize.height >= 1 else { return nil }
         let points = info.pointSize
-        let scale = info.scale.formatted(.number.precision(.fractionLength(0...3)).locale(Locale(identifier: "en_US_POSIX")))
+        let measures: [String]
+        if platform == .android {
+            let dpi = Int((info.scale * 160).rounded())
+            measures = [
+                "\(Int(points.width.rounded())) × \(Int(points.height.rounded())) dp",
+                "\(Int(info.pixelSize.width)) × \(Int(info.pixelSize.height)) px",
+                "\(dpi) dpi",
+            ]
+        } else {
+            let scale = info.scale.formatted(.number.precision(.fractionLength(0...3)).locale(Locale(identifier: "en_US_POSIX")))
+            measures = [
+                "\(Int(points.width.rounded())) × \(Int(points.height.rounded())) pt",
+                "\(Int(info.pixelSize.width)) × \(Int(info.pixelSize.height)) px",
+                "@\(scale)x",
+            ]
+        }
         // No-break spaces inside each measurement, so a narrow inspector wraps only between them.
-        let measures = [
-            "\(Int(points.width.rounded())) × \(Int(points.height.rounded())) pt",
-            "\(Int(info.pixelSize.width)) × \(Int(info.pixelSize.height)) px",
-            "@\(scale)x",
-        ]
         return measures.map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }.joined(separator: ", ")
     }
 }

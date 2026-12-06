@@ -34,7 +34,12 @@ struct NetworkSetupGuide: View {
                         .background(.orange.opacity(0.12), in: .rect(cornerRadius: 6))
                     }
                     ForEach(Array(model.setupSteps.enumerated()), id: \.element.id) { index, step in
-                        SetupStepCard(number: index + 1, step: step, status: model.status)
+                        SetupStepCard(
+                            number: index + 1,
+                            step: step,
+                            status: model.status,
+                            platform: model.session.device.platform
+                        )
                     }
                     if !model.needsSetup || !model.requests.isEmpty {
                         Button("Show Requests") { model.hideSetupGuide() }
@@ -70,6 +75,9 @@ private struct SetupStepCard: View {
     let number: Int
     let step: NetworkModel.SetupStep
     let status: NetworkCaptureStatus
+    let platform: DevicePlatform
+
+    private var isAndroid: Bool { platform == .android }
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -133,13 +141,17 @@ private struct SetupStepCard: View {
         switch step.kind {
         case .proxy:
             VStack(alignment: .leading, spacing: 6) {
-                Text("Put the phone on the same Wi-Fi as this Mac. Then open Settings › Wi-Fi, tap ⓘ next to the network, choose Configure Proxy › Manual and enter:")
-                CopyableValue(label: "Server", value: status.proxyHost ?? "—")
+                Text(isAndroid
+                    ? "Put the device on the same Wi-Fi as this Mac. Then open Settings › Network & internet › Internet, tap the gear next to the network, tap the edit pencil › Advanced options › Proxy › Manual and enter:"
+                    : "Put the phone on the same Wi-Fi as this Mac. Then open Settings › Wi-Fi, tap ⓘ next to the network, choose Configure Proxy › Manual and enter:")
+                CopyableValue(label: isAndroid ? "Host" : "Server", value: status.proxyHost ?? "—")
                 CopyableValue(label: "Port", value: status.proxyPort.map(String.init) ?? "—")
             }
         case .installCertificate:
             VStack(alignment: .leading, spacing: 6) {
-                Text("In Safari on the phone, open this address and allow the download:")
+                Text(isAndroid
+                    ? "In Chrome on the device, open this address to download the certificate:"
+                    : "In Safari on the phone, open this address and allow the download:")
                 if let url = status.certificateDownloadURL {
                     CopyableValue(label: nil, value: url.absoluteString)
                     QRCodeView(text: url.absoluteString)
@@ -148,13 +160,19 @@ private struct SetupStepCard: View {
                     Text("The address appears once capture has started.")
                         .foregroundStyle(.secondary)
                 }
-                Text("Then install the profile in Settings › General › VPN & Device Management.")
+                Text(isAndroid
+                    ? "Then open Settings › Security & privacy › Encryption & credentials › Install a certificate › CA certificate and select the downloaded file."
+                    : "Then install the profile in Settings › General › VPN & Device Management.")
             }
         case .trustCertificate:
             VStack(alignment: .leading, spacing: 6) {
-                Text("Open Settings › General › About › Certificate Trust Settings and turn on full trust for Tether’s certificate.")
+                Text(isAndroid
+                    ? "Once installed as a user CA, Chrome and debug apps configured to trust user certificates will use Tether’s certificate."
+                    : "Open Settings › General › About › Certificate Trust Settings and turn on full trust for Tether’s certificate.")
                 if step.state == .warning {
-                    Text("The phone refused the certificate so far.")
+                    Text(isAndroid
+                        ? "The device refused the certificate so far."
+                        : "The phone refused the certificate so far.")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }

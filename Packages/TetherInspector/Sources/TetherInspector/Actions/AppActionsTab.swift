@@ -23,18 +23,44 @@ public struct AppActionsTab: View {
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                TargetAppCard(model: model, openingQuery: targetPickerQuery)
-                PushCard(model: model)
-                DeepLinkCard(model: model)
-                PermissionsCard(model: model)
-                StatusBarCard(model: model)
-                RelaunchCard(model: model)
-                CameraCard(model: model)
-                KeychainCard(model: model)
+        Group {
+            if model.hasVisibleCards {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if model.showsTargetAppCard {
+                            TargetAppCard(model: model, openingQuery: targetPickerQuery)
+                        }
+                        if model.showsPushCard {
+                            PushCard(model: model)
+                        }
+                        if model.showsDeepLinkCard {
+                            DeepLinkCard(model: model)
+                        }
+                        if model.showsPermissionsCard {
+                            PermissionsCard(model: model)
+                        }
+                        if model.showsStatusBarCard {
+                            StatusBarCard(model: model)
+                        }
+                        if model.showsRelaunchCard {
+                            RelaunchCard(model: model)
+                        }
+                        if model.showsCameraCard {
+                            CameraCard(model: model)
+                        }
+                        if model.showsKeychainCard {
+                            KeychainCard(model: model)
+                        }
+                    }
+                    .padding(10)
+                }
+            } else {
+                UnsupportedView(
+                    title: "App Actions Unavailable",
+                    systemImage: "bolt",
+                    message: "No app actions are available on \(model.session.device.kindPhrase)."
+                )
             }
-            .padding(10)
         }
         .task { await model.refresh() }
     }
@@ -232,7 +258,9 @@ private struct TargetAppCard: View {
             .disabled(model.apps.isEmpty)
             .accessibilityLabel("Target App")
             .accessibilityValue(model.targetApp.map { "\($0.name), \($0.bundleID)" } ?? "None")
-            .accessibilityHint("Push notifications, permissions and relaunch act on this app.")
+            .accessibilityHint(model.isAndroid
+                ? "Permissions and relaunch act on this app."
+                : "Push notifications, permissions and relaunch act on this app.")
             .popover(isPresented: $isPicking, arrowEdge: .bottom) {
                 AppPickerPopover(
                     apps: model.apps, selected: model.targetBundleID, icons: model.icons, query: $pickerQuery,

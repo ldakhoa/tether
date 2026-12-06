@@ -31,14 +31,19 @@ struct LogSection: View {
     }
 
     private var controls: some View {
-        VStack(spacing: 6) {
+        let platform = model.session.device.platform
+        return VStack(spacing: 6) {
             HStack(spacing: 6) {
-                TextField("Process", text: $model.process, prompt: Text("Process"))
+                TextField(
+                    model.isAndroid ? "Package or Tag" : "Process",
+                    text: $model.process,
+                    prompt: Text(model.isAndroid ? "Package or Tag" : "Process")
+                )
                     .textFieldStyle(.roundedBorder)
                     .frame(minWidth: 60)
                 Picker("Level", selection: $model.minimumLevel) {
                     ForEach(LogLevel.allCases, id: \.self) { level in
-                        Text(level.title).tag(level)
+                        Text(level.title(for: platform)).tag(level)
                     }
                 }
                 .labelsHidden()
@@ -50,10 +55,10 @@ struct LogSection: View {
                 Group {
                     if model.isPaused {
                         Button("Resume", systemImage: "play.fill") { model.resume() }
-                            .help("Resume the log")
+                            .help(model.isAndroid ? "Resume logcat" : "Resume the log")
                     } else {
                         Button("Pause", systemImage: "pause.fill") { model.pause() }
-                            .help("Pause the log")
+                            .help(model.isAndroid ? "Pause logcat" : "Pause the log")
                     }
                     Button("Clear", systemImage: "trash") {
                         selection = []
@@ -77,17 +82,19 @@ struct LogSection: View {
     private var lines: some View {
         if model.lines.isEmpty {
             ContentUnavailableView(
-                model.isLive ? "Waiting for Log Lines" : "No Log Lines",
+                model.isLive
+                    ? (model.isAndroid ? "Waiting for Logcat" : "Waiting for Log Lines")
+                    : (model.isAndroid ? "No Logcat Lines" : "No Log Lines"),
                 systemImage: "text.alignleft",
                 description: Text(model.isPaused
-                    ? "The log is paused."
+                    ? (model.isAndroid ? "Logcat is paused." : "The log is paused.")
                     : "Lines matching the filter appear here as the device writes them.")
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollViewReader { proxy in
                 List(model.lines, selection: $selection) { line in
-                    LogRow(line: line)
+                    LogRow(line: line, platform: model.session.device.platform)
                         .id(line.id)
                         .listRowInsets(EdgeInsets(top: 1, leading: 6, bottom: 1, trailing: 6))
                 }
@@ -156,6 +163,15 @@ struct LogSection: View {
 
 private struct LogRow: View {
     let line: LogLine
+    let platform: DevicePlatform
+
+    private var sourceLabel: String {
+        let entry = line.entry
+        if platform == .android, let tag = entry.category, !tag.isEmpty, tag != entry.process {
+            return "\(entry.process) · \(tag)"
+        }
+        return entry.process
+    }
 
     var body: some View {
         let entry = line.entry
@@ -168,7 +184,7 @@ private struct LogRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     Text(entry.date, format: LogLine.timeFormat)
-                    Text(entry.process)
+                    Text(sourceLabel)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 0)
@@ -185,7 +201,7 @@ private struct LogRow: View {
         .font(.caption.monospaced())
         .help(line.formatted)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(entry.level.title), \(entry.process): \(entry.message)")
+        .accessibilityLabel("\(entry.level.title(for: platform)), \(sourceLabel): \(entry.message)")
     }
 }
 

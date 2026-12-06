@@ -1,7 +1,11 @@
 import AppKit
 import QuartzCore
+import TetherCore
 
 /// Draws an open foldable bent at its hinge (see `HingeBend`) with public Core Animation only.
+///
+/// Supports both horizontal folds (upper/lower halves: iPhone Duo, Android flip) and vertical
+/// folds (left/right halves: book-style Android foldables).
 ///
 /// `layer` covers the device's canvas, like `DeviceFrameLayers.container`, and goes inside that
 /// container, so the container's turn upright turns it too. It holds one clipping layer per half
@@ -20,8 +24,8 @@ final class HingeBendLayers {
     private let lowerHalf = CALayer()
     private let upperDrawing = DeviceFrameLayers()
     private let lowerDrawing = DeviceFrameLayers()
-    /// The shadow the upper half casts on the lower one as the device closes: black at the outer
-    /// edge, clear at the hinge, cut to the body's outline.
+    /// The shadow cast on the second half as the device closes: black at the outer edge, clear at
+    /// the hinge, cut to the body's outline.
     private let shadow = CAGradientLayer()
     private let shadowMask = CAShapeLayer()
 
@@ -46,39 +50,62 @@ final class HingeBendLayers {
         lowerHalf.addSublayer(shadow)
     }
 
-    /// Lays both copies out for `geometry`, folding at the screen's middle. Call inside a
-    /// transaction with actions disabled; the angle is set separately by `show(_:from:animated:)`.
+    /// Lays both copies out for `geometry`, folding at the screen's middle along its hinge axis.
+    /// Call inside a transaction with actions disabled; the angle is set separately by
+    /// `show(_:from:animated:)`.
     func layout(_ geometry: MirrorGeometry) {
         let s = geometry.scale
         let canvas = CGRect(x: 0, y: 0, width: geometry.canvasSize.width * s, height: geometry.canvasSize.height * s)
-        let hinge = geometry.screenInCanvas.midY * s
+        let axis = geometry.bend?.axis ?? geometry.shape.hinge?.foldAxis ?? .horizontal
+        let pad = Self.shadowRoom
+
         layer.bounds = canvas
         layer.position = CGPoint(x: canvas.midX, y: canvas.midY)
-        layer.sublayerTransform = HingeBend.perspective(canvasHeight: geometry.canvasSize.height, scale: s)
-
-        // The halves clip at the hinge only: elsewhere they reach past the canvas so the body's
-        // shadow is not cut off.
-        let pad = Self.shadowRoom
-        upperHalf.bounds = CGRect(x: 0, y: 0, width: canvas.width + 2 * pad, height: hinge + pad)
-        upperHalf.position = CGPoint(x: canvas.midX, y: hinge)
-        lowerHalf.bounds = CGRect(x: 0, y: 0, width: canvas.width + 2 * pad, height: canvas.height - hinge + pad)
-        lowerHalf.position = CGPoint(x: canvas.midX, y: hinge)
+        let span = axis == .vertical ? geometry.canvasSize.width : geometry.canvasSize.height
+        layer.sublayerTransform = HingeBend.perspective(canvasSpan: span, scale: s)
 
         for drawing in [upperDrawing, lowerDrawing] {
             drawing.layout(geometry)
         }
-        // Inside a half, the canvas starts `pad` in from the left; the upper half shows it from
-        // `pad` below its top, the lower half from the hinge.
-        upperDrawing.container.position = CGPoint(x: canvas.midX + pad, y: canvas.midY + pad)
-        lowerDrawing.container.position = CGPoint(x: canvas.midX + pad, y: canvas.midY - hinge)
 
-        // The shadow covers the canvas as the lower half sees it and runs from the far edge of
-        // the body to the hinge.
         let body = geometry.bodyInCanvas.scaled(by: s)
-        shadow.frame = CGRect(x: pad, y: -hinge, width: canvas.width, height: canvas.height)
-        shadow.startPoint = CGPoint(x: 0.5, y: canvas.height > 0 ? body.maxY / canvas.height : 1)
-        shadow.endPoint = CGPoint(x: 0.5, y: canvas.height > 0 ? hinge / canvas.height : 0.5)
         let radius = min(geometry.shape.bodyCornerRadius * s, body.width / 2, body.height / 2)
+
+        switch axis {
+        case .horizontal:
+            let hinge = geometry.screenInCanvas.midY * s
+            upperHalf.anchorPoint = CGPoint(x: 0.5, y: 1)
+            lowerHalf.anchorPoint = CGPoint(x: 0.5, y: 0)
+            // The halves clip at the hinge only: elsewhere they reach past the canvas so the body's
+            // shadow is not cut off.
+            upperHalf.bounds = CGRect(x: 0, y: 0, width: canvas.width + 2 * pad, height: hinge + pad)
+            upperHalf.position = CGPoint(x: canvas.midX, y: hinge)
+            lowerHalf.bounds = CGRect(x: 0, y: 0, width: canvas.width + 2 * pad, height: canvas.height - hinge + pad)
+            lowerHalf.position = CGPoint(x: canvas.midX, y: hinge)
+
+            upperDrawing.container.position = CGPoint(x: canvas.midX + pad, y: canvas.midY + pad)
+            lowerDrawing.container.position = CGPoint(x: canvas.midX + pad, y: canvas.midY - hinge)
+
+            shadow.frame = CGRect(x: pad, y: -hinge, width: canvas.width, height: canvas.height)
+            shadow.startPoint = CGPoint(x: 0.5, y: canvas.height > 0 ? body.maxY / canvas.height : 1)
+            shadow.endPoint = CGPoint(x: 0.5, y: canvas.height > 0 ? hinge / canvas.height : 0.5)
+        case .vertical:
+            let hinge = geometry.screenInCanvas.midX * s
+            upperHalf.anchorPoint = CGPoint(x: 1, y: 0.5)
+            lowerHalf.anchorPoint = CGPoint(x: 0, y: 0.5)
+            upperHalf.bounds = CGRect(x: 0, y: 0, width: hinge + pad, height: canvas.height + 2 * pad)
+            upperHalf.position = CGPoint(x: hinge, y: canvas.midY)
+            lowerHalf.bounds = CGRect(x: 0, y: 0, width: canvas.width - hinge + pad, height: canvas.height + 2 * pad)
+            lowerHalf.position = CGPoint(x: hinge, y: canvas.midY)
+
+            upperDrawing.container.position = CGPoint(x: canvas.midX + pad, y: canvas.midY + pad)
+            lowerDrawing.container.position = CGPoint(x: canvas.midX - hinge, y: canvas.midY + pad)
+
+            shadow.frame = CGRect(x: -hinge, y: pad, width: canvas.width, height: canvas.height)
+            shadow.startPoint = CGPoint(x: canvas.width > 0 ? body.maxX / canvas.width : 1, y: 0.5)
+            shadow.endPoint = CGPoint(x: canvas.width > 0 ? hinge / canvas.width : 0.5, y: 0.5)
+        }
+
         shadowMask.frame = shadow.bounds
         shadowMask.path = CGPath(roundedRect: body, cornerWidth: radius, cornerHeight: radius, transform: nil)
     }

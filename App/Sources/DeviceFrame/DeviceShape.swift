@@ -64,6 +64,34 @@ struct DeviceShape: Equatable, Sendable {
         case foldableCover
         /// iPhone Duo open: the inner display, folding across its middle.
         case foldableInner
+        /// Android phone: slim even bezels, punch-hole camera, power and volume on the right.
+        case androidPhone
+        /// Android tablet: even bezels, top power button and right volume buttons.
+        case androidTablet
+        /// Book-style Android foldable closed: left spine, tight hinge corners, right-edge buttons.
+        case androidFoldableCover
+        /// Book-style Android foldable open: wide inner display with a vertical center crease.
+        case androidFoldableInner
+        /// Clamshell Android flip phone closed: compact cover display with a top hinge spine.
+        case androidFlipCover
+        /// Clamshell Android flip phone open: tall display with a horizontal center crease.
+        case androidFlipInner
+
+        /// True for any open foldable display that can bend in 3D along its hinge.
+        var isOpenFoldable: Bool {
+            switch self {
+            case .foldableInner, .androidFoldableInner, .androidFlipInner: true
+            default: false
+            }
+        }
+
+        /// True for any closed foldable cover display.
+        var isFoldableCover: Bool {
+            switch self {
+            case .foldableCover, .androidFoldableCover, .androidFlipCover: true
+            default: false
+            }
+        }
     }
 
     /// Corner radii that differ from corner to corner.
@@ -90,11 +118,24 @@ struct DeviceShape: Equatable, Sendable {
 
     /// Where a foldable folds, drawn on the body.
     enum Hinge: Equatable, Sendable {
-        /// Closed: the folded hinge shows as a spine of this width along the body's left edge.
+        /// Closed book foldable: the folded hinge shows as a spine of this width along the body's left edge.
         case spine(width: CGFloat)
-        /// Open: the fold runs across the screen's middle, marked by a short line in the bezel on
-        /// each side.
+        /// Closed flip foldable: the folded hinge shows as a spine of this height along the body's top edge.
+        case topSpine(height: CGFloat)
+        /// Open horizontal fold (iPhone Duo native, Android flip): runs across `screen.midY`,
+        /// marked by short lines in the left and right bezels.
         case crease
+        /// Open vertical fold (book-style Android foldables): runs down `screen.midX`, marked by
+        /// short lines in the top and bottom bezels.
+        case verticalCrease
+
+        var foldAxis: FoldAxis? {
+            switch self {
+            case .crease: .horizontal
+            case .verticalCrease: .vertical
+            case .spine, .topSpine: nil
+            }
+        }
     }
 
     enum Edge: Equatable, Sendable {
@@ -123,6 +164,8 @@ struct DeviceShape: Equatable, Sendable {
         case island(size: CGSize, top: CGFloat)
         /// A notch hanging from the screen's top edge.
         case notch(size: CGSize)
+        /// A circular front-camera punch-hole centred below the screen's top edge (Android).
+        case punchHole(diameter: CGFloat, top: CGFloat)
     }
 
     var family: Family
@@ -202,27 +245,46 @@ enum DeviceShapeCatalog {
         var matches: @Sendable (DeviceDescriptor, CGSize) -> Bool
     }
 
-    static func shape(for device: DeviceDescriptor, screenSize: CGSize) -> DeviceShape {
-        let family = family(for: device, screenSize: screenSize)
+    static func shape(for device: DeviceDescriptor, screenSize: CGSize, isCover: Bool? = nil) -> DeviceShape {
+        let family = family(for: device, screenSize: screenSize, isCover: isCover)
         return DeviceShape.make(family, screenSize: screenSize)
     }
 
-    static func family(for device: DeviceDescriptor, screenSize: CGSize) -> DeviceShape.Family {
-        rules.first { $0.matches(device, screenSize) }?.family ?? .generic
+    static func family(for device: DeviceDescriptor, screenSize: CGSize, isCover: Bool? = nil) -> DeviceShape.Family {
+        if let isCover {
+            if isAndroidFlip(device) { return isCover ? .androidFlipCover : .androidFlipInner }
+            if isAndroidBookFoldable(device) { return isCover ? .androidFoldableCover : .androidFoldableInner }
+            if isAppleFoldable(device) { return isCover ? .foldableCover : .foldableInner }
+        }
+        return rules.first { $0.matches(device, screenSize) }?.family ?? .generic
     }
 
     /// The family to draw in a device list, where no screen has been measured: the model's
     /// identifier and name decide alone. A foldable is its closed shape.
     static func listFamily(for device: DeviceDescriptor) -> DeviceShape.Family {
-        // Taller than 2:1, so the screen's shape never argues for a Home button.
+        // Taller than 2:1, so the screen's shape never argues for a Home button, and tiny enough
+        // that foldable cover rules win.
         family(for: device, screenSize: CGSize(width: 1, height: 3))
     }
 
     static let rules: [Rule] = [
         // iPhone Duo folds: closed it shows the cover display, open the larger inner display. Both
         // screens are nearly 4:3, so it must come before the Home-button rule.
-        Rule(family: .foldableInner) { device, size in isFoldable(device) && min(size.width, size.height) >= innerDisplayMinimumWidth },
-        Rule(family: .foldableCover) { device, _ in isFoldable(device) },
+        Rule(family: .foldableInner) { device, size in isAppleFoldable(device) && min(size.width, size.height) >= innerDisplayMinimumWidth },
+        Rule(family: .foldableCover) { device, _ in isAppleFoldable(device) },
+        // Android clamshell / flip foldables: tall when open, square/compact on the cover display.
+        Rule(family: .androidFlipInner) { device, size in
+            isAndroidFlip(device) && max(size.width, size.height) >= 500 && aspect(size) >= 1.6
+        },
+        Rule(family: .androidFlipCover) { device, _ in isAndroidFlip(device) },
+        // Android book-style foldables: wide/nearly-square inner screen, narrow phone cover screen.
+        Rule(family: .androidFoldableInner) { device, size in
+            isAndroidBookFoldable(device) && (min(size.width, size.height) >= innerDisplayMinimumWidth || aspect(size) < 1.55)
+        },
+        Rule(family: .androidFoldableCover) { device, _ in isAndroidBookFoldable(device) },
+        // Android tablets and phones.
+        Rule(family: .androidTablet) { device, size in isAndroidTablet(device, screenSize: size) },
+        Rule(family: .androidPhone) { device, _ in device.platform == .android },
         // Phones. The hardware identifier is the most reliable signal, then the name, then the
         // screen's shape (Home-button phones are 16:9, the rest are taller).
         Rule(family: .phoneWithHomeButton) { device, size in
@@ -277,10 +339,46 @@ enum DeviceShapeCatalog {
     /// its display is known.
     static let coverDisplaySize = CGSize(width: 466, height: 678)
 
-    static func isFoldable(_ device: DeviceDescriptor) -> Bool {
+    /// True for Xcode's iPhone Duo foldable simulator (which uses Xcode's 3D Duo model and
+    /// quarter-turn inner display layout).
+    static func isAppleFoldable(_ device: DeviceDescriptor) -> Bool {
         guard device.platform == .iOS else { return false }
         if let identifier = device.modelIdentifier, identifier == "iPhone19,4" { return true }
         return nameContains(device, ["iPhone Duo"])
+    }
+
+    static func isAndroidFlip(_ device: DeviceDescriptor) -> Bool {
+        guard device.platform == .android else { return false }
+        if device.formFactor == .flip { return true }
+        if device.formFactor != nil { return false }
+        let id = (device.modelIdentifier ?? "").lowercased()
+        return nameContains(device, ["flip", "razr", "6.7in", "clamshell"])
+            || id.contains("flip") || id.contains("6.7in")
+            || ["b2q", "b4q", "b5q", "b6q", "b7q"].contains(id)
+    }
+
+    static func isAndroidBookFoldable(_ device: DeviceDescriptor) -> Bool {
+        guard device.platform == .android, !isAndroidFlip(device) else { return false }
+        if device.formFactor == .foldable { return true }
+        if device.formFactor != nil { return false }
+        let id = (device.modelIdentifier ?? "").lowercased()
+        return nameContains(device, ["fold"]) || id.contains("fold")
+            || ["felix", "comet", "q2q", "q4q", "q5q", "q6q", "q7q"].contains(id)
+    }
+
+    static func isAndroidTablet(_ device: DeviceDescriptor, screenSize: CGSize) -> Bool {
+        guard device.platform == .android, !isAndroidBookFoldable(device), !isAndroidFlip(device) else { return false }
+        if device.formFactor == .tablet { return true }
+        if device.formFactor == .phone { return false }
+        let id = (device.modelIdentifier ?? "").lowercased()
+        if nameContains(device, ["tablet", "tab ", "pixel c"]) || id == "pixel_c" || id == "tangorpro" || id.contains("tablet") {
+            return true
+        }
+        return min(screenSize.width, screenSize.height) >= 600
+    }
+
+    static func isFoldable(_ device: DeviceDescriptor) -> Bool {
+        isAppleFoldable(device) || isAndroidBookFoldable(device) || isAndroidFlip(device)
     }
 
     private static func identifierMajor(_ device: DeviceDescriptor, prefix: String) -> Int? {
@@ -397,9 +495,80 @@ extension DeviceShape {
                 ],
                 hinge: .crease
             )
+        case .androidPhone:
+            let u = width / 412
+            let insets = Insets.uniform(15 * u)
+            return DeviceShape(
+                family: family, insets: insets, screenCornerRadius: 42 * u, bodyCornerRadius: 56 * u,
+                bandWidth: 3.5 * u, cutout: .punchHole(diameter: 18 * u, top: 13 * u),
+                homeButtonDiameter: nil,
+                buttons: androidRightButtons(screenHeight: screenSize.height, insets: insets)
+            )
+        case .androidTablet:
+            let u = width / 800
+            let insets = Insets.uniform(28 * u)
+            return DeviceShape(
+                family: family, insets: insets, screenCornerRadius: 18 * u, bodyCornerRadius: 46 * u,
+                bandWidth: 3.5 * u, cutout: .none, homeButtonDiameter: nil,
+                buttons: tabletButtons(screenWidth: screenSize.width, insets: insets, unit: u)
+            )
+        case .androidFoldableCover:
+            let u = width / 412
+            let insets = Insets(top: 14 * u, left: 24 * u, bottom: 14 * u, right: 16 * u)
+            let screen = Corners(topLeft: 10 * u, topRight: 44 * u, bottomRight: 44 * u, bottomLeft: 10 * u)
+            return DeviceShape(
+                family: family, insets: insets, screenCornerRadius: 44 * u, bodyCornerRadius: 58 * u,
+                bandWidth: 3 * u, cutout: .punchHole(diameter: 17 * u, top: 12 * u),
+                homeButtonDiameter: nil,
+                buttons: androidRightButtons(screenHeight: screenSize.height, insets: insets),
+                screenCorners: screen,
+                bodyCorners: Corners(topLeft: 18 * u, topRight: 58 * u, bottomRight: 58 * u, bottomLeft: 18 * u),
+                hinge: .spine(width: 8 * u)
+            )
+        case .androidFoldableInner:
+            let u = width / 790
+            let insets = Insets.uniform(20 * u)
+            return DeviceShape(
+                family: family, insets: insets, screenCornerRadius: 26 * u, bodyCornerRadius: 46 * u,
+                bandWidth: 3.5 * u, cutout: .none, homeButtonDiameter: nil,
+                buttons: androidRightButtons(screenHeight: screenSize.height, insets: insets),
+                hinge: .verticalCrease
+            )
+        case .androidFlipCover:
+            let u = width / 400
+            let insets = Insets(top: 24 * u, left: 15 * u, bottom: 15 * u, right: 15 * u)
+            let screen = Corners(topLeft: 10 * u, topRight: 10 * u, bottomRight: 38 * u, bottomLeft: 38 * u)
+            return DeviceShape(
+                family: family, insets: insets, screenCornerRadius: 38 * u, bodyCornerRadius: 52 * u,
+                bandWidth: 3 * u, cutout: .none, homeButtonDiameter: nil,
+                buttons: androidRightButtons(screenHeight: screenSize.height, insets: insets),
+                screenCorners: screen,
+                bodyCorners: Corners(topLeft: 18 * u, topRight: 18 * u, bottomRight: 52 * u, bottomLeft: 52 * u),
+                hinge: .topSpine(height: 8 * u)
+            )
+        case .androidFlipInner:
+            let u = width / 412
+            let insets = Insets.uniform(15 * u)
+            return DeviceShape(
+                family: family, insets: insets, screenCornerRadius: 40 * u, bodyCornerRadius: 54 * u,
+                bandWidth: 3.5 * u, cutout: .punchHole(diameter: 18 * u, top: 12 * u),
+                homeButtonDiameter: nil,
+                buttons: androidRightButtons(screenHeight: screenSize.height, insets: insets),
+                hinge: .crease
+            )
         case .screenOnly:
             return .screenOnly(cornerRadius: width * 0.06)
         }
+    }
+
+    /// Power and volume buttons on the right edge, as on modern Android phones and foldables.
+    private static func androidRightButtons(screenHeight: CGFloat, insets: Insets) -> [SideButton] {
+        let body = screenHeight + insets.top + insets.bottom
+        return [
+            SideButton(edge: .right, center: body * 0.27, length: body * 0.068, control: .button(.volumeUp)),
+            SideButton(edge: .right, center: body * 0.355, length: body * 0.068, control: .button(.volumeDown)),
+            SideButton(edge: .right, center: body * 0.48, length: body * 0.085, control: .button(.lock), holds: true),
+        ]
     }
 
     /// The Digital Crown above the side button on the right edge, and on an Ultra the Action

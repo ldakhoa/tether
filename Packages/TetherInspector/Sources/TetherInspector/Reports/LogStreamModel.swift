@@ -34,6 +34,18 @@ extension LogLevel {
         case .fault: "Fault"
         }
     }
+
+    /// Platform-idiomatic log severity name (Android logcat uses Warn and Fatal).
+    public func title(for platform: DevicePlatform) -> String {
+        guard platform == .android else { return title }
+        return switch self {
+        case .debug: "Debug"
+        case .info: "Info"
+        case .notice: "Warn"
+        case .error: "Error"
+        case .fault: "Fatal"
+        }
+    }
 }
 
 /// A live, bounded view of a device's system log.
@@ -77,6 +89,7 @@ public final class LogStreamModel {
         self.recentLimit = recentLimit
     }
 
+    public var isAndroid: Bool { session.device.platform == .android }
     public var isSupported: Bool { session.capabilities.contains(.logs) }
 
     /// What the controls ask for, as the device's filter.

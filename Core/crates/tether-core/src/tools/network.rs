@@ -20,7 +20,7 @@ use super::catalog::Tool;
 use super::exec::unused_name;
 use super::{ToolFailure, ToolHost, ToolOutput};
 use crate::device::current_cancellation;
-use crate::model::{DeviceDescriptor, DeviceKind, DevicePlatform};
+use crate::model::{DeviceDescriptor, DevicePlatform};
 use crate::network::*;
 
 /// The largest body one call shows.
@@ -671,10 +671,10 @@ pub fn status_text(
     lines.join("\n")
 }
 
-/// How an Android emulator is routed, and what is still needed for its HTTPS.
+/// How an Android device or emulator is routed, and what is still needed for its HTTPS.
 fn android_lines(status: &NetworkCaptureStatus, lines: &mut Vec<String>) {
     lines.push(
-        "Tether sends this emulator's traffic through the proxy with Android's global HTTP proxy setting, so apps that follow it are captured from their next connection, apps already running included; apps that ignore it are not captured, and the setting is taken off when capture stops.".into(),
+        "Tether sends this Android device's traffic through the proxy with Android's global HTTP proxy setting (using adb reverse on physical devices), so apps that follow it are captured from their next connection, apps already running included; apps that ignore it are not captured, and the setting is taken off when capture stops.".into(),
     );
     let trust = status.certificate_trust;
     match &status.certificate_step {
@@ -970,12 +970,6 @@ pub async fn run(
             "Network capture is not available in this build of Tether.".into(),
         ));
     };
-    if device.platform == DevicePlatform::Android && device.kind != DeviceKind::Emulator {
-        return Err(ToolFailure::Failed(format!(
-            "Network capture works on iOS devices, simulators and Android emulators; {} is an Android phone.",
-            device.name
-        )));
-    }
     let android = device.platform == DevicePlatform::Android;
     let id = device.id.as_str();
     // How many requests the device has recorded, when the host can say.

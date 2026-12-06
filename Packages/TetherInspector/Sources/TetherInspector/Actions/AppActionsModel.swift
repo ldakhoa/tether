@@ -52,6 +52,8 @@ public final class AppActionsModel {
 
     // MARK: Support
 
+    public var isAndroid: Bool { session.device.platform == .android }
+
     /// The actions this session's device can do.
     public var kinds: AppActionKinds { actionsSession?.appActions ?? [] }
 
@@ -59,6 +61,36 @@ public final class AppActionsModel {
 
     public var canListApps: Bool { session.capabilities.contains(.apps) }
     public var canOpenURLs: Bool { session.capabilities.contains(.openURL) }
+
+    /// Only cards supported on the current device are shown; unavailable cards are hidden.
+    public var showsPushCard: Bool { unsupportedReason(for: .push) == nil }
+    public var showsDeepLinkCard: Bool { unsupportedReason(for: .deepLink) == nil }
+    public var showsPermissionsCard: Bool { unsupportedReason(for: .permission) == nil }
+    public var showsStatusBarCard: Bool { unsupportedReason(for: .statusBar) == nil }
+    public var showsRelaunchCard: Bool { unsupportedReason(for: .relaunch) == nil }
+    public var showsCameraCard: Bool { CameraFeedModel(session: session).unsupportedReason == nil }
+    public var showsKeychainCard: Bool { unsupportedReason(for: .keychain) == nil }
+
+    /// Target App is shown whenever at least one app-targeted card is visible.
+    public var showsTargetAppCard: Bool {
+        canListApps && (showsPushCard || showsPermissionsCard || showsRelaunchCard || showsCameraCard)
+    }
+
+    public var hasVisibleCards: Bool {
+        showsTargetAppCard || showsPushCard || showsDeepLinkCard || showsPermissionsCard
+            || showsStatusBarCard || showsRelaunchCard || showsCameraCard || showsKeychainCard
+    }
+
+    /// Android System UI Demo Mode has no carrier-name override; Apple status bars do.
+    public var supportsStatusBarCarrier: Bool { !isAndroid }
+
+    /// Android per-app locales (`cmd locale set-app-locales`) override language/locale, not time zone.
+    public var supportsTimeZoneOverride: Bool { !isAndroid }
+
+    /// Runtime permissions offered in the Permissions card for this platform.
+    public var availablePrivacyServices: [PrivacyService] {
+        PrivacyService.cases(for: session.device.platform)
+    }
 
     /// The sentence a card shows when its action cannot be used on this device, or nil when it can.
     public func unsupportedReason(for action: Action) -> String? {
@@ -335,7 +367,8 @@ public final class AppActionsModel {
     public func changePermission(_ change: PermissionChange) async {
         guard canChangePermission, let actionsSession, let app = targetApp else { return }
         let service = privacyService
-        await run(.permission, done: "\(change.pastTense) \(service.title) for \(app.name)") {
+        let label = service.title(for: session.device.platform)
+        await run(.permission, done: "\(change.pastTense) \(label) for \(app.name)") {
             try await actionsSession.changePermission(change, of: service, for: app.bundleID)
         }
     }
@@ -408,7 +441,7 @@ public final class AppActionsModel {
     }
 
     public var launchOverrides: LaunchOverrides {
-        let zone = CommonTimeZones.identifier(matching: timeZone)
+        let zone = supportsTimeZoneOverride ? CommonTimeZones.identifier(matching: timeZone) : nil
         func value(_ text: String) -> String? {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
@@ -417,7 +450,7 @@ public final class AppActionsModel {
     }
 
     public var canRelaunch: Bool {
-        canListApps && targetApp != nil && timeZoneProblem == nil && !isRunning(.relaunch)
+        canListApps && targetApp != nil && (!supportsTimeZoneOverride || timeZoneProblem == nil) && !isRunning(.relaunch)
     }
 
     public func relaunch() async {

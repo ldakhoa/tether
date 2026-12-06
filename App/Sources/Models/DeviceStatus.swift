@@ -120,6 +120,15 @@ enum UnavailabilityAdvice {
     static func advice(for device: DeviceDescriptor) -> String {
         let reason = device.unavailabilityReason?.lowercased() ?? ""
         let isPhysical = device.kind == .physical
+        if reason.contains("usb debugging") || reason.contains("unauthorized") {
+            return "Unlock the Android device and tap Allow on the “Allow USB debugging?” prompt."
+        }
+        if reason.contains("offline") {
+            return "Reconnect the USB cable, or toggle USB debugging off and back on in Developer Options."
+        }
+        if reason.contains("recovery") || reason.contains("sideload") || reason.contains("bootloader") {
+            return "Restart the Android device normally into Android so Tether can connect."
+        }
         if reason.contains("developer mode") {
             return "On the device, open Settings › Privacy & Security › Developer Mode, turn it on and restart when asked."
         }

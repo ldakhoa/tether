@@ -123,10 +123,11 @@ public enum AndroidParsing {
                 package = rest[rest.index(after: equals)...]
             }
             let isSystem = path.map { !$0.hasPrefix("/data/") } ?? false
+            let bundleID = String(package)
             apps.append(
                 AppInfo(
-                    bundleID: String(package), name: String(package), version: version, isSystemApp: isSystem,
-                    isDeveloperApp: !isSystem))
+                    bundleID: bundleID, name: friendlyAppName(forPackage: bundleID), version: version,
+                    isSystemApp: isSystem, isDeveloperApp: !isSystem))
         }
         return apps.sorted { $0.bundleID < $1.bundleID }
     }
@@ -316,6 +317,89 @@ public enum AndroidParsing {
     /// The text size whose font scale is nearest `scale`.
     public static func contentSize(fontScale scale: Double) -> ContentSize {
         ContentSize.allCases.min { abs(fontScale(for: $0) - scale) < abs(fontScale(for: $1) - scale) } ?? .large
+    }
+
+    /// Maps Tether's `ColorFilter` to Android's `accessibility_display_daltonizer` value (nil for `.none`).
+    public static func daltonizerMode(for filter: ColorFilter) -> Int? {
+        switch filter {
+        case .none: nil
+        case .grayscale: 0
+        case .protanopia: 11
+        case .deuteranopia: 12
+        case .tritanopia: 13
+        }
+    }
+
+    /// Maps Android's `accessibility_display_daltonizer_enabled` + `accessibility_display_daltonizer`
+    /// settings back to `ColorFilter`.
+    public static func colorFilter(daltonizerEnabled: Bool, mode: Int?) -> ColorFilter {
+        guard daltonizerEnabled else { return .none }
+        switch mode {
+        case 0: return .grayscale
+        case 11: return .protanopia
+        case 12: return .deuteranopia
+        case 13: return .tritanopia
+        default: return .none
+        }
+    }
+
+    /// Parses media stream volume from `cmd media_session volume --stream 3 --get`
+    /// ("volume is 7 in range [0..15]"). Returns 0...1.
+    public static func mediaVolume(_ output: String) -> (current: Int, max: Int)? {
+        guard let match = output.firstMatch(of: /volume is (\d+) in range \[\d+\.\.(\d+)\]/),
+              let current = Int(match.1), let max = Int(match.2), max > 0
+        else { return nil }
+        return (current, max)
+    }
+
+    /// Parses a double from `settings get ...` output (returns nil for `"null"` or empty).
+    public static func settingDouble(_ text: String?) -> Double? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty, trimmed != "null"
+        else { return nil }
+        return Double(trimmed)
+    }
+
+    /// Parses an integer from `settings get ...` output (returns nil for `"null"` or empty).
+    public static func settingInt(_ text: String?) -> Int? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty, trimmed != "null"
+        else { return nil }
+        return Int(trimmed)
+    }
+
+    /// Extracts `-AppleLanguages (fr)` or `-AppleLocale fr_FR` from `LaunchOverrides`-style
+    /// `AppLaunchOptions.arguments` into a BCP-47 tag suitable for Android 13+'s
+    /// `cmd locale set-app-locales`.
+    public static func androidLocaleOverride(from options: AppLaunchOptions) -> String? {
+        if let idx = options.arguments.firstIndex(of: "-AppleLanguages"), idx + 1 < options.arguments.count {
+            let raw = options.arguments[idx + 1]
+                .trimmingCharacters(in: CharacterSet(charactersIn: "() \"'"))
+                .split(separator: ",").first.map(String.init)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let raw, !raw.isEmpty { return raw.replacingOccurrences(of: "_", with: "-") }
+        }
+        if let idx = options.arguments.firstIndex(of: "-AppleLocale"), idx + 1 < options.arguments.count {
+            let raw = options.arguments[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !raw.isEmpty { return raw.replacingOccurrences(of: "_", with: "-") }
+        }
+        return nil
+    }
+
+    /// Turns a package name (`com.google.android.apps.maps` -> `Maps`, `com.android.settings` ->
+    /// `Settings`) into a readable fallback name when no explicit label is known.
+    public static func friendlyAppName(forPackage package: String) -> String {
+        let parts = package.split(separator: ".").map(String.init)
+        guard let tail = parts.last, !tail.isEmpty else { return package }
+        // Avoid generic trailing segments like `.android` or `.app`.
+        let candidate: String
+        if ["android", "app", "mobile", "client"].contains(tail.lowercased()), parts.count >= 2 {
+            candidate = parts[parts.count - 2]
+        } else {
+            candidate = tail
+        }
+        let spaced = candidate.replacingOccurrences(of: "_", with: " ")
+        return spaced.prefix(1).uppercased() + spaced.dropFirst()
     }
 
     // MARK: Input

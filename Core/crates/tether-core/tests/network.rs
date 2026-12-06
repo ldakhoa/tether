@@ -1139,17 +1139,22 @@ fn add_android(s: &Setup, id: &str, name: &str, kind: DeviceKind) {
 }
 
 #[tokio::test]
-async fn android_phones_cannot_be_captured() {
-    let s = setup();
+async fn android_phones_are_routed_automatically() {
+    let s = setup_with(vec![Some(ApprovalDecision::AllowOnce)], vec![]);
     add_android(&s, "PHONE-1", "Pixel", DeviceKind::Physical);
-    assert_eq!(
-        failure(
-            s.h.call("network_status", json!({"device": "PHONE-1"}))
-                .await
-        ),
-        "Network capture works on iOS devices, simulators and Android emulators; Pixel is an Android phone."
+    let mut status = automatic("PHONE-1");
+    status.proxy_host = Some("127.0.0.1".into());
+    status.proxy_port = Some(9300);
+    s.network.set_status(status);
+
+    let text =
+        s.h.text("network_start", json!({"device": "PHONE-1"}))
+            .await;
+    assert!(
+        text.contains("Network capture on Pixel is on: proxy 127.0.0.1:9300."),
+        "{text}"
     );
-    assert!(s.network.calls().is_empty());
+    assert!(text.contains("adb reverse"), "{text}");
 }
 
 #[tokio::test]

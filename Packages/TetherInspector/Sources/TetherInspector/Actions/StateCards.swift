@@ -10,13 +10,18 @@ struct PermissionsCard: View {
     @Bindable var model: AppActionsModel
 
     var body: some View {
+        let platform = model.session.device.platform
         ActionCard("Permissions", unsupportedReason: model.unsupportedReason(for: .permission)) {
-            InspectorRow("Service", systemImage: "hand.raised") {
-                InspectorPopUp("Service", selection: $model.privacyService, valueTitle: model.privacyService.title) {
-                    Text(PrivacyService.all.title).tag(PrivacyService.all)
+            InspectorRow(model.isAndroid ? "Permission" : "Service", systemImage: "hand.raised") {
+                InspectorPopUp(
+                    model.isAndroid ? "Permission" : "Service",
+                    selection: $model.privacyService,
+                    valueTitle: model.privacyService.title(for: platform)
+                ) {
+                    Text(PrivacyService.all.title(for: platform)).tag(PrivacyService.all)
                     Divider()
-                    ForEach(PrivacyService.allCases.filter { $0 != .all }, id: \.self) { service in
-                        Text(service.title).tag(service)
+                    ForEach(model.availablePrivacyServices.filter { $0 != .all }, id: \.self) { service in
+                        Text(service.title(for: platform)).tag(service)
                     }
                 }
             }
@@ -32,7 +37,9 @@ struct PermissionsCard: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(!model.canChangePermission)
-                CardNote("The device may quit the app when its permissions change.")
+                CardNote(model.isAndroid
+                    ? "Revoking a runtime permission may stop the app."
+                    : "The device may quit the app when its permissions change.")
             }
             .padding(.vertical, 10)
             ActionStatusView(model: model, action: .permission, runningText: "Changing…")
@@ -41,7 +48,7 @@ struct PermissionsCard: View {
 
     private func help(for change: PermissionChange) -> String {
         let app = model.targetApp?.name ?? "the app"
-        let service = model.privacyService.title
+        let service = model.privacyService.title(for: model.session.device.platform)
         return switch change {
         case .grant: "Allow \(app) to use \(service) without asking"
         case .revoke: "Refuse \(app) access to \(service) without asking"
@@ -59,7 +66,9 @@ struct StatusBarCard: View {
         ActionCard("Status Bar", unsupportedReason: model.unsupportedReason(for: .statusBar)) {
             HStack {
                 Button("Clean (9:41)", systemImage: "sparkles") { Task { await model.applyCleanStatusBar() } }
-                    .help("9:41, full signal, no carrier name, full battery")
+                    .help(model.isAndroid
+                        ? "9:41, full signal, full battery (System UI Demo Mode)"
+                        : "9:41, full signal, no carrier name, full battery")
                     .disabled(model.isRunning(.statusBar))
                 Spacer()
             }
@@ -72,7 +81,9 @@ struct StatusBarCard: View {
                     .multilineTextAlignment(.trailing)
                     .frame(maxWidth: 110)
                     .controlSize(.small)
-                    .help("Clock text, e.g. 9:41, or an ISO 8601 date")
+                    .help(model.isAndroid
+                        ? "Clock text, e.g. 9:41 or 0941"
+                        : "Clock text, e.g. 9:41, or an ISO 8601 date")
             }
             RowDivider()
             InspectorRow("Data Network", systemImage: "antenna.radiowaves.left.and.right") {
@@ -115,22 +126,24 @@ struct StatusBarCard: View {
                     Text("No SIM").tag(StatusBarFields.Cellular.notSupported)
                 }
             }
-            RowDivider()
-            InspectorRow("Carrier", systemImage: "simcard") {
-                InspectorPopUp("Carrier", selection: $model.statusBarFields.carrier, valueTitle: carrierTitle) {
-                    Text("Real").tag(StatusBarFields.Carrier.real)
-                    Text("None").tag(StatusBarFields.Carrier.none)
-                    Text("Custom").tag(StatusBarFields.Carrier.custom)
-                }
-            }
-            if model.statusBarFields.carrier == .custom {
+            if model.supportsStatusBarCarrier {
                 RowDivider()
-                InspectorRow("Carrier Name") {
-                    TextField("Carrier Name", text: $model.statusBarFields.carrierName, prompt: Text("Carrier"))
-                        .textFieldStyle(.roundedBorder)
-                        .multilineTextAlignment(.trailing)
-                        .frame(maxWidth: 140)
-                        .controlSize(.small)
+                InspectorRow("Carrier", systemImage: "simcard") {
+                    InspectorPopUp("Carrier", selection: $model.statusBarFields.carrier, valueTitle: carrierTitle) {
+                        Text("Real").tag(StatusBarFields.Carrier.real)
+                        Text("None").tag(StatusBarFields.Carrier.none)
+                        Text("Custom").tag(StatusBarFields.Carrier.custom)
+                    }
+                }
+                if model.statusBarFields.carrier == .custom {
+                    RowDivider()
+                    InspectorRow("Carrier Name") {
+                        TextField("Carrier Name", text: $model.statusBarFields.carrierName, prompt: Text("Carrier"))
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 140)
+                            .controlSize(.small)
+                    }
                 }
             }
             RowDivider()
@@ -172,6 +185,9 @@ struct StatusBarCard: View {
                         .help("Show exactly what the fields above show; Real fields show the real value")
                 }
                 .controlSize(.small)
+                if model.isAndroid {
+                    CardNote("Uses Android System UI Demo Mode.")
+                }
             }
             .padding(.vertical, 10)
             ActionStatusView(model: model, action: .statusBar, runningText: "Applying…")
@@ -252,35 +268,37 @@ struct RelaunchCard: View {
                         .help("A locale identifier, e.g. fr_CA; dates, numbers and currency follow it")
                 }
             }
-            RowDivider()
-            InspectorRow("Time Zone", systemImage: "clock.badge") {
-                HStack(spacing: 4) {
-                    TextField("Time Zone", text: $model.timeZone, prompt: Text("Device"))
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 130)
-                        .controlSize(.small)
-                        .autocorrectionDisabled()
-                        .help("A time zone name, e.g. Europe/Paris")
-                    Menu {
-                        Button("Device Default") { model.timeZone = "" }
-                        Divider()
-                        ForEach(CommonTimeZones.identifiers, id: \.self) { zone in
-                            Button(zone.replacingOccurrences(of: "_", with: " ")) { model.timeZone = zone }
+            if model.supportsTimeZoneOverride {
+                RowDivider()
+                InspectorRow("Time Zone", systemImage: "clock.badge") {
+                    HStack(spacing: 4) {
+                        TextField("Time Zone", text: $model.timeZone, prompt: Text("Device"))
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 130)
+                            .controlSize(.small)
+                            .autocorrectionDisabled()
+                            .help("A time zone name, e.g. Europe/Paris")
+                        Menu {
+                            Button("Device Default") { model.timeZone = "" }
+                            Divider()
+                            ForEach(CommonTimeZones.identifiers, id: \.self) { zone in
+                                Button(zone.replacingOccurrences(of: "_", with: " ")) { model.timeZone = zone }
+                            }
+                        } label: {
+                            Image(systemName: "chevron.down")
                         }
-                    } label: {
-                        Image(systemName: "chevron.down")
+                        .menuStyle(.button)
+                        .buttonStyle(.borderless)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .accessibilityLabel("Common Time Zones")
+                        .help("Choose a common time zone")
                     }
-                    .menuStyle(.button)
-                    .buttonStyle(.borderless)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .accessibilityLabel("Common Time Zones")
-                    .help("Choose a common time zone")
                 }
             }
             RowDivider()
             VStack(alignment: .leading, spacing: 8) {
-                if let problem = model.timeZoneProblem {
+                if model.supportsTimeZoneOverride, let problem = model.timeZoneProblem {
                     CardNote(problem, style: .problem)
                 }
                 Button {
@@ -294,8 +312,12 @@ struct RelaunchCard: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .disabled(!model.canRelaunch)
-                .help("Quit the app and start it with this language, region and time zone. The device keeps its own.")
-                CardNote("Only this launch uses them; the device’s settings stay as they are.")
+                .help(model.isAndroid
+                    ? "Force-stop the app, set its per-app language (Android 13+), and launch it again."
+                    : "Quit the app and start it with this language, region and time zone. The device keeps its own.")
+                CardNote(model.isAndroid
+                    ? "Applies a per-app language on Android 13+ while keeping the device’s own language."
+                    : "Only this launch uses them; the device’s settings stay as they are.")
             }
             .padding(.vertical, 10)
             ActionStatusView(model: model, action: .relaunch, runningText: "Relaunching…")

@@ -19,6 +19,15 @@ public final class AccessibilityModel {
             case .voiceOver: "VoiceOver"
             }
         }
+
+        /// Platform-idiomatic section name: TalkBack on Android, VoiceOver on Apple platforms.
+        public func title(for platform: DevicePlatform) -> String {
+            guard platform == .android else { return title }
+            return switch self {
+            case .audit: "Audit"
+            case .voiceOver: "TalkBack"
+            }
+        }
     }
 
     public let session: any DeviceSession
@@ -66,6 +75,11 @@ public final class AccessibilityModel {
         self.speaker = speaker
         self.settleDelay = settleDelay
     }
+
+    public var isAndroid: Bool { session.device.platform == .android }
+
+    /// "TalkBack" on Android, "VoiceOver" on Apple platforms.
+    public var screenReaderName: String { isAndroid ? "TalkBack" : "VoiceOver" }
 
     /// Nil when the device can read its screen's elements; otherwise why the tab cannot work.
     public var unsupportedReason: String? {

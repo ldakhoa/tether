@@ -101,15 +101,16 @@ struct ProtoReader {
                 fields.append((field, .varint(value)))
             case 1:
                 guard data.endIndex - index >= 8 else { return fields }
-                fields.append((field, .fixed64(Data(data[index..<index + 8]).readLE(UInt64.self, at: 0))))
+                fields.append((field, .fixed64(data[index..<index + 8].readLE(UInt64.self, at: 0))))
                 index += 8
             case 2:
                 guard let length = varint(), data.endIndex - index >= Int(length) else { return fields }
-                fields.append((field, .bytes(data.subdata(in: index..<index + Int(length)))))
+                // Zero-copy slice: avoids copying multi-megabyte image payloads on every scan.
+                fields.append((field, .bytes(data[index..<index + Int(length)])))
                 index += Int(length)
             case 5:
                 guard data.endIndex - index >= 4 else { return fields }
-                fields.append((field, .fixed32(Data(data[index..<index + 4]).readLE(UInt32.self, at: 0))))
+                fields.append((field, .fixed32(data[index..<index + 4].readLE(UInt32.self, at: 0))))
                 index += 4
             default:
                 return fields
@@ -141,5 +142,25 @@ struct ProtoReader {
 
     static func string(_ data: Data, field: Int) -> String? {
         bytes(data, field: field).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// Reads a repeated float field, supporting both packed (wire type 2) and unpacked (wire type 5).
+    static func floats(_ data: Data, field: Int) -> [Float] {
+        var result: [Float] = []
+        for (number, value) in fields(data) where number == field {
+            switch value {
+            case .fixed32(let bits):
+                result.append(Float(bitPattern: bits))
+            case .bytes(let packed):
+                var offset = 0
+                while offset + 4 <= packed.count {
+                    result.append(Float(bitPattern: packed.readLE(UInt32.self, at: offset)))
+                    offset += 4
+                }
+            default:
+                break
+            }
+        }
+        return result
     }
 }

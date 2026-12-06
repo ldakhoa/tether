@@ -54,6 +54,25 @@ extension PrivacyService {
         case .siri: "Siri"
         }
     }
+
+    /// The services supported on `platform`: Android omits iOS-only privacy services (Reminders,
+    /// Siri, limited Contacts, add-only Photos).
+    public static func cases(for platform: DevicePlatform) -> [PrivacyService] {
+        guard platform == .android else { return allCases }
+        return [.all, .location, .locationAlways, .contacts, .calendar, .photos, .mediaLibrary, .microphone, .motion]
+    }
+
+    /// Platform-idiomatic permission label.
+    public func title(for platform: DevicePlatform) -> String {
+        guard platform == .android else { return title }
+        return switch self {
+        case .all: "All Permissions"
+        case .photos: "Photos & Videos"
+        case .mediaLibrary: "Music & Audio"
+        case .motion: "Physical Activity"
+        default: title
+        }
+    }
 }
 
 extension PermissionChange {

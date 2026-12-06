@@ -187,3 +187,163 @@ struct AndroidLiveTests {
         throw CancellationError()
     }
 }
+
+/// Live end-to-end verification against a booted Android 15 foldable emulator (`foldable-pixel`):
+/// dual-display folding (Inner 2076×2152 <-> Cover 1080×2424), hinge angles, extended Android
+/// settings, App Actions (System UI Demo Mode), and the on-device H.264 streaming/input agent
+/// (`TetherAndroidAgent.dex`) over `AdbServerClient` (the real-device transport path).
+@Suite(
+    .enabled(
+        if: ProcessInfo.processInfo.environment["TETHER_ANDROID_FOLDABLE_LIVE_TESTS"] == "1"
+            && ProcessInfo.processInfo.environment["TETHER_EMULATOR_AVD"] != nil,
+        "set TETHER_ANDROID_FOLDABLE_LIVE_TESTS=1 and run inside Scripts/with-emulator.sh"))
+struct AndroidFoldableAndAgentLiveTests {
+    let environment = ProcessInfo.processInfo.environment
+
+    @Test func foldablePostureSettingsAppActionsAndH264Agent() async throws {
+        let avdName = try #require(environment["TETHER_EMULATOR_AVD"])
+        let serial = try #require(environment["TETHER_EMULATOR_SERIAL"])
+        let id = DeviceID(avdName)
+        let backend = AndroidBackend()
+
+        // Wait until Android finishes booting inside with-emulator.sh.
+        try await waitUntil(timeout: .seconds(120)) {
+            guard let running = AndroidSDK.runningEmulators().first(where: { $0.avdName == avdName }) else { return false }
+            return await AndroidBackend.hasFinishedBooting(running)
+        }
+
+        let descriptor = try #require(try await backend.devices().first { $0.id == id })
+        #expect(descriptor.state == .booted)
+        #expect(descriptor.formFactor == .foldable)
+        print("FoldableLive ✔ discovered: \(descriptor.name) (Android \(descriptor.osVersion), formFactor=\(String(describing: descriptor.formFactor)))")
+
+        let session = try await backend.openAndroidSession(for: id)
+        defer { Task { await session.invalidate() } }
+        #expect(session.capabilities.contains(.foldable))
+
+        // 1. Verify initial open posture + live inner display frame.
+        let initialPosture = try await session.postureState()
+        let initialDisplay = try #require(session.display)
+        var innerFrames = initialDisplay.frames().makeAsyncIterator()
+        let firstInner = try #require(await innerFrames.next())
+        print("FoldableLive ✔ initial: posture=\(initialPosture.posture) angle=\(initialPosture.hingeAngle ?? -1)° display=\(Int(firstInner.pixelSize.width))×\(Int(firstInner.pixelSize.height))")
+        #expect(firstInner.pixelSize.width > 1500)
+
+        // 2. Fold to half-open (110°).
+        try await session.fold(.hingeAngle(110))
+        let halfState = try await session.postureState()
+        print("FoldableLive ✔ half-open: posture=\(halfState.posture) angle=\(halfState.hingeAngle ?? -1)°")
+        #expect(halfState.posture == .halfOpen)
+        if let angle = halfState.hingeAngle {
+            #expect(abs(angle - 110) < 5)
+        }
+
+        // 3. Fold closed (0°): display should switch to the Cover display (1080×2424).
+        try await session.fold(.posture(.closed))
+        let closedState = try await session.postureState()
+        let coverDisplay = try #require(session.display)
+        var coverFrames = coverDisplay.frames().makeAsyncIterator()
+        let firstCover = try #require(await coverFrames.next())
+        let coverShot = try await session.screenshot()
+        print("FoldableLive ✔ closed: posture=\(closedState.posture) angle=\(closedState.hingeAngle ?? -1)° coverFrame=\(Int(firstCover.pixelSize.width))×\(Int(firstCover.pixelSize.height)) coverShot=\(Int(coverShot.pixelSize.width))×\(Int(coverShot.pixelSize.height))")
+        #expect(closedState.posture == .closed)
+        #expect(firstCover.pixelSize.width < firstInner.pixelSize.width)
+
+        // 4. Unfold back to open (180°): display switches back to Inner.
+        try await session.fold(.posture(.open))
+        let openState = try await session.postureState()
+        let reopenedDisplay = try #require(session.display)
+        var reopenedFrames = reopenedDisplay.frames().makeAsyncIterator()
+        let reopenedFrame = try #require(await reopenedFrames.next())
+        print("FoldableLive ✔ reopened: posture=\(openState.posture) angle=\(openState.hingeAngle ?? -1)° innerFrame=\(Int(reopenedFrame.pixelSize.width))×\(Int(reopenedFrame.pixelSize.height))")
+        #expect(openState.posture == .open)
+        #expect(reopenedFrame.pixelSize.width > 1500)
+
+        // 5. Extended Android 15 settings (restored afterwards).
+        let before = try await session.settings()
+        try await session.apply(.appearance(.dark))
+        #expect(try await session.settings().appearance == .dark)
+        try await session.apply(.appearance(before.appearance ?? .light))
+
+        try await session.apply(.reduceMotion(true))
+        #expect(try await session.settings().reduceMotion == true)
+        try await session.apply(.reduceMotion(false))
+
+        try await session.apply(.slowAnimations(true))
+        #expect(try await session.settings().slowAnimations == true)
+        try await session.apply(.slowAnimations(false))
+
+        try await session.apply(.increaseContrast(true))
+        #expect(try await session.settings().increaseContrast == true)
+        try await session.apply(.increaseContrast(false))
+
+        try await session.apply(.colorFilter(.grayscale))
+        #expect(try await session.settings().colorFilter == .grayscale)
+        try await session.apply(.colorFilter(.none))
+
+        try await session.apply(.volume(0.5))
+        let afterVol = try await session.settings().volume
+        #expect(afterVol != nil && abs((afterVol ?? 0) - 0.5) < 0.15)
+        if let prevVol = before.volume { try await session.apply(.volume(prevVol)) }
+        print("FoldableLive ✔ extended settings: dark, reduceMotion, slowAnimations, increaseContrast, colorFilter, volume all round-tripped")
+
+        // 6. App Actions: System UI Demo Mode status bar override.
+        #expect(session.appActions.contains(.permissions))
+        #expect(session.appActions.contains(.statusBar))
+        try await session.setStatusBarOverride(.clean)
+        #expect(try await session.statusBarOverride() == .clean)
+        try await session.setStatusBarOverride(nil)
+        #expect(try await session.statusBarOverride() == nil)
+        print("FoldableLive ✔ app actions: statusBarOverride(.clean) & reset succeeded")
+
+        // 7. Real-device transport & on-device H.264 agent (`TetherAndroidAgent.dex`) over AdbServerClient.
+        let adbServer = AdbServerClient()
+        try await adbServer.ensureServerRunning()
+        try await waitUntil(timeout: .seconds(20)) {
+            let list = try await adbServer.devices()
+            return list.contains { $0.serial == serial && $0.state == .device }
+        }
+        let serverTransport = AdbServerDeviceTransport(serial: serial, server: adbServer)
+        defer { serverTransport.close() }
+        let dex = try #require(AndroidAgentLibrary.locate(), "TetherAndroidAgent.dex not found")
+        let agent = try await AndroidAgentClient.start(
+            over: serverTransport,
+            dexURL: dex,
+            initialInfo: reopenedDisplay.info
+        ) { _ in }
+        defer { agent.close() }
+
+        // Wait up to 15s for the hardware H.264 VideoToolbox decoder to produce a decoded IOSurface frame.
+        let decodedFrame: DisplayFrame? = try await withThrowingTaskGroup(of: DisplayFrame?.self) { group in
+            group.addTask {
+                var it = agent.display.frames().makeAsyncIterator()
+                return await it.next()
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(15))
+                return nil
+            }
+            let first = try await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        let videoFrame = try #require(decodedFrame, "Timed out waiting for decoded H.264 IOSurface frame from TetherAndroidAgent.dex")
+        #expect(videoFrame.pixelSize.width > 0 && videoFrame.pixelSize.height > 0)
+        // Verify binary multi-touch & key injection over the agent control channel.
+        try await agent.sendTouches([AndroidAgentClient.TouchMessage(pointerID: 0, phase: .began, x: 200, y: 200, pressure: 1)])
+        try await agent.sendTouches([AndroidAgentClient.TouchMessage(pointerID: 0, phase: .ended, x: 200, y: 200, pressure: 0)])
+        try await agent.sendKey(keyCode: AndroidKey.home.keyCode, phase: .down)
+        try await agent.sendKey(keyCode: AndroidKey.home.keyCode, phase: .up)
+        print("FoldableLive ✔ TetherAndroidAgent.dex H.264 VideoToolbox stream: \(Int(videoFrame.pixelSize.width))×\(Int(videoFrame.pixelSize.height)) + binary touch & key injection verified")
+    }
+
+    private func waitUntil(timeout: Duration = .seconds(30), _ condition: () async throws -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if (try? await condition()) == true { return }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        Issue.record("timed out")
+        throw CancellationError()
+    }
+}

@@ -140,7 +140,7 @@ public final class AndroidBackend: DeviceBackend {
             id: DeviceID(avd.name), name: avd.displayName, kind: .emulator, platform: .android,
             osVersion: avd.apiLevel.map(AndroidParsing.androidVersion(apiLevel:)) ?? "",
             modelName: avd.modelName, modelIdentifier: avd.config["hw.device.name"], state: state,
-            backendID: backendID, unavailabilityReason: reason)
+            backendID: backendID, unavailabilityReason: reason, formFactor: avd.formFactor)
     }
 
     public func deviceChanges() -> AsyncStream<[DeviceDescriptor]> {
@@ -309,18 +309,96 @@ public final class AndroidBackend: DeviceBackend {
         guard descriptor.state == .booted,
             let emulator = AndroidSDK.runningEmulators().first(where: { $0.avdName == id.rawValue })
         else { throw DeviceError.notBooted(descriptor.name) }
-        return try await AndroidSession.open(device: descriptor, emulator: emulator)
+        let avd = try? sdkOrThrow().avd(named: id.rawValue)
+        return try await AndroidSession.open(device: descriptor, emulator: emulator, foldableSpec: avd?.foldableSpec)
     }
 
     // MARK: Creating and removing AVDs
 
     public var supportsDeviceManagement: Bool { true }
 
-    /// Hardware profiles a new AVD can have.
-    static let templates: [(template: DeviceTemplate, width: Int, height: Int, density: Int)] = [
-        (DeviceTemplate(id: "phone", name: "Phone (1080 × 2340, 440 dpi)", platform: .android, modelIdentifier: "pixel_5"), 1080, 2340, 440),
-        (DeviceTemplate(id: "small-phone", name: "Small Phone (720 × 1280, 320 dpi)", platform: .android, modelIdentifier: "pixel"), 720, 1280, 320),
-        (DeviceTemplate(id: "tablet", name: "Tablet (1600 × 2560, 320 dpi)", platform: .android, modelIdentifier: "pixel_c"), 1600, 2560, 320),
+    /// Foldable hardware profile for creating foldable AVDs.
+    struct FoldableProfile: Sendable {
+        var axis: FoldAxis
+        /// When set on API 34+, creates a dual-display foldable (Pixel Fold / Pixel 9 Pro Fold).
+        var dualDisplayCover: (width: Int, height: Int, density: Int)?
+        /// Sub-region cover dimensions (`hw.displayRegion.0.1.*`), used for single-display
+        /// foldables and as fallback on older API levels.
+        var coverRegion: (x: Int, y: Int, width: Int, height: Int)
+        var hingeArea: String
+    }
+
+    struct AVDProfile: Sendable {
+        var template: DeviceTemplate
+        var width: Int
+        var height: Int
+        var density: Int
+        var foldable: FoldableProfile?
+    }
+
+    /// Hardware profiles a new AVD can have: phones, tablets, and book/flip foldables.
+    static let profiles: [AVDProfile] = [
+        AVDProfile(
+            template: DeviceTemplate(id: "phone", name: "Phone (1080 × 2340, 440 dpi)", platform: .android, modelIdentifier: "pixel_5"),
+            width: 1080, height: 2340, density: 440, foldable: nil
+        ),
+        AVDProfile(
+            template: DeviceTemplate(id: "pixel-9", name: "Pixel 9 (1080 × 2424, 420 dpi)", platform: .android, modelIdentifier: "pixel_9"),
+            width: 1080, height: 2424, density: 420, foldable: nil
+        ),
+        AVDProfile(
+            template: DeviceTemplate(id: "small-phone", name: "Small Phone (720 × 1280, 320 dpi)", platform: .android, modelIdentifier: "pixel"),
+            width: 720, height: 1280, density: 320, foldable: nil
+        ),
+        AVDProfile(
+            template: DeviceTemplate(id: "tablet", name: "Tablet (1600 × 2560, 320 dpi)", platform: .android, modelIdentifier: "pixel_c"),
+            width: 1600, height: 2560, density: 320, foldable: nil
+        ),
+        AVDProfile(
+            template: DeviceTemplate(
+                id: "foldable-pixel",
+                name: "Pixel 9 Pro Fold (2076 × 2152 · Foldable)",
+                platform: .android,
+                modelIdentifier: "pixel_9_pro_fold"
+            ),
+            width: 2076, height: 2152, density: 390,
+            foldable: FoldableProfile(
+                axis: .vertical,
+                dualDisplayCover: nil,
+                coverRegion: (x: 0, y: 0, width: 1080, height: 2424),
+                hingeArea: "1038-0-0-2152"
+            )
+        ),
+        AVDProfile(
+            template: DeviceTemplate(
+                id: "foldable-book",
+                name: "7.6\" Book Foldable (1768 × 2208 · Foldable)",
+                platform: .android,
+                modelIdentifier: "7.6in_foldable"
+            ),
+            width: 1768, height: 2208, density: 420,
+            foldable: FoldableProfile(
+                axis: .vertical,
+                dualDisplayCover: nil,
+                coverRegion: (x: 0, y: 0, width: 884, height: 2208),
+                hingeArea: "884-0-0-2208"
+            )
+        ),
+        AVDProfile(
+            template: DeviceTemplate(
+                id: "foldable-flip",
+                name: "6.7\" Flip Foldable (1080 × 2640 · Clamshell)",
+                platform: .android,
+                modelIdentifier: "6.7in_foldable"
+            ),
+            width: 1080, height: 2640, density: 420,
+            foldable: FoldableProfile(
+                axis: .horizontal,
+                dualDisplayCover: nil,
+                coverRegion: (x: 0, y: 0, width: 1080, height: 1320),
+                hingeArea: "0-1320-1080-0"
+            )
+        ),
     ]
 
     public func catalog() async throws -> DeviceCatalog {
@@ -331,31 +409,33 @@ public final class AndroidBackend: DeviceBackend {
                 name: "Android \(AndroidParsing.androidVersion(apiLevel: image.apiLevel)) (API \(image.apiLevel)) · \(image.tagDisplay)",
                 platform: .android, version: AndroidParsing.androidVersion(apiLevel: image.apiLevel))
         }
-        return DeviceCatalog(templates: Self.templates.map(\.template), runtimes: runtimes)
+        return DeviceCatalog(templates: Self.profiles.map(\.template), runtimes: runtimes)
     }
 
     public func createDevice(name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID) async throws -> DeviceDescriptor {
         let sdk = try sdkOrThrow()
-        guard name.wholeMatch(of: /[A-Za-z0-9._-]+/) != nil else {
-            throw DeviceError.operationFailed("An AVD name may only contain letters, digits, dots, dashes and underscores.")
+        let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let avdID = AndroidAVDFiles.avdID(from: displayName) else {
+            throw DeviceError.operationFailed("An AVD name must contain at least one letter or digit.")
         }
         guard let image = sdk.systemImages().first(where: { $0.path == runtimeID }) else {
             throw DeviceError.operationFailed("No installed system image \(runtimeID).")
         }
-        guard let profile = Self.templates.first(where: { $0.template.id == templateID }) else {
+        guard let profile = Self.profiles.first(where: { $0.template.id == templateID }) else {
             throw DeviceError.operationFailed("No device profile \(templateID).")
         }
-        let ini = sdk.avdHome.appending(path: "\(name).ini")
-        let folder = sdk.avdHome.appending(path: "\(name).avd", directoryHint: .isDirectory)
+        let ini = sdk.avdHome.appending(path: "\(avdID).ini")
+        let folder = sdk.avdHome.appending(path: "\(avdID).avd", directoryHint: .isDirectory)
         let fileManager = FileManager.default
         guard !fileManager.fileExists(atPath: ini.path), !fileManager.fileExists(atPath: folder.path) else {
-            throw DeviceError.operationFailed("An AVD named \(name) already exists.")
+            throw DeviceError.operationFailed("An AVD named \(displayName) already exists.")
         }
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
         let pointer = AndroidAVDFiles.pointer(folder: folder, avdHome: sdk.avdHome, apiLevel: image.apiLevel)
         let config = AndroidAVDFiles.config(
-            name: name, image: image, width: profile.width, height: profile.height, density: profile.density,
-            deviceName: profile.template.modelIdentifier ?? "generic")
+            name: avdID, displayName: displayName, image: image, width: profile.width, height: profile.height,
+            density: profile.density, deviceName: profile.template.modelIdentifier ?? "generic",
+            foldable: profile.foldable)
         do {
             try config.write(to: folder.appending(path: "config.ini"), atomically: true, encoding: .utf8)
             try pointer.write(to: ini, atomically: true, encoding: .utf8)
@@ -364,7 +444,7 @@ public final class AndroidBackend: DeviceBackend {
             try? fileManager.removeItem(at: ini)
             throw DeviceError.operationFailed("Could not write the AVD: \(error.localizedDescription)")
         }
-        guard let avd = sdk.avd(named: name) else { throw DeviceError.operationFailed("The new AVD could not be read back.") }
+        guard let avd = sdk.avd(named: avdID) else { throw DeviceError.operationFailed("The new AVD could not be read back.") }
         return Self.descriptor(for: avd, emulator: nil, isBooted: false, isStarting: false)
     }
 
@@ -385,6 +465,31 @@ public final class AndroidBackend: DeviceBackend {
 
 /// The two files that make an AVD.
 enum AndroidAVDFiles {
+    /// Turns a friendly display name like "Pixel 9 Pro Fold" into a safe AVD file/folder ID
+    /// ("Pixel_9_Pro_Fold"). Returns nil when the name has no ASCII letters or digits.
+    static func avdID(from displayName: String) -> String? {
+        let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var result = ""
+        var lastWasSeparator = false
+        for scalar in trimmed.unicodeScalars {
+            let isSafe = (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || (scalar.value >= 0x41 && scalar.value <= 0x5A)
+                || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+                || scalar == "." || scalar == "-" || scalar == "_"
+            if isSafe {
+                result.unicodeScalars.append(scalar)
+                lastWasSeparator = false
+            } else if !lastWasSeparator {
+                result.append("_")
+                lastWasSeparator = true
+            }
+        }
+        let cleaned = result.trimmingCharacters(in: CharacterSet(charactersIn: "_."))
+        guard cleaned.contains(where: { $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
+        return cleaned
+    }
+
     static func pointer(folder: URL, avdHome: URL, apiLevel: Int) -> String {
         """
         avd.ini.encoding=UTF-8
@@ -395,18 +500,29 @@ enum AndroidAVDFiles {
         """
     }
 
-    static func config(name: String, image: SystemImage, width: Int, height: Int, density: Int, deviceName: String) -> String {
+    static func config(
+        name: String,
+        displayName: String? = nil,
+        image: SystemImage,
+        width: Int,
+        height: Int,
+        density: Int,
+        deviceName: String,
+        foldable: AndroidBackend.FoldableProfile? = nil
+    ) -> String {
         let cpu = image.abi.hasPrefix("arm64") ? "arm64" : image.abi.hasPrefix("x86_64") ? "x86_64" : image.abi
-        let lines: [(String, String)] = [
+        let ramSize = image.apiLevel >= 33 ? "3072" : "2048"
+        let shownName = displayName.flatMap { $0.isEmpty ? nil : $0 } ?? name
+        var lines: [(String, String)] = [
             ("AvdId", name),
-            ("avd.ini.displayname", name),
+            ("avd.ini.displayname", shownName),
             ("avd.ini.encoding", "UTF-8"),
             ("abi.type", image.abi),
             ("hw.cpu.arch", cpu),
-            ("hw.cpu.ncore", "2"),
-            ("hw.ramSize", "2048"),
+            ("hw.cpu.ncore", "4"),
+            ("hw.ramSize", ramSize),
             ("vm.heapSize", "256"),
-            ("disk.dataPartition.size", "2G"),
+            ("disk.dataPartition.size", "4G"),
             ("image.sysdir.1", image.path),
             ("tag.id", image.tag),
             ("tag.display", image.tagDisplay),
@@ -428,6 +544,36 @@ enum AndroidAVDFiles {
             ("showDeviceFrame", "no"),
             ("PlayStore.enabled", "false"),
         ]
+        if let foldable {
+            let hingeType = foldable.axis == .horizontal ? "0" : "1"
+            lines.append(contentsOf: [
+                ("hw.keyboard.lid", "yes"),
+                ("hw.sensor.hinge", "yes"),
+                ("hw.sensor.hinge.count", "1"),
+                ("hw.sensor.hinge.type", hingeType),
+                ("hw.sensor.hinge.sub_type", "1"),
+                ("hw.sensor.hinge.ranges", "0-180"),
+                ("hw.sensor.hinge.defaults", "180"),
+                ("hw.sensor.hinge.areas", foldable.hingeArea),
+                ("hw.sensor.posture_list", "1, 2, 3"),
+                ("hw.sensor.hinge_angles_posture_definitions", "0-30, 30-150, 150-180"),
+                ("hw.sensor.hinge.fold_to_displayRegion.0.1_at_posture", "1"),
+                ("hw.displayRegion.0.1.xOffset", String(foldable.coverRegion.x)),
+                ("hw.displayRegion.0.1.yOffset", String(foldable.coverRegion.y)),
+                ("hw.displayRegion.0.1.width", String(foldable.coverRegion.width)),
+                ("hw.displayRegion.0.1.height", String(foldable.coverRegion.height)),
+            ])
+            if let dual = foldable.dualDisplayCover {
+                lines.append(contentsOf: [
+                    ("hw.display1.width", String(dual.width)),
+                    ("hw.display1.height", String(dual.height)),
+                    ("hw.display1.density", String(dual.density)),
+                    ("hw.display1.xOffset", "-1"),
+                    ("hw.display1.yOffset", "-1"),
+                    ("hw.display1.flag", "0"),
+                ])
+            }
+        }
         return lines.map { "\($0.0)=\($0.1)" }.joined(separator: "\n") + "\n"
     }
 }

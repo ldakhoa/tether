@@ -236,6 +236,27 @@ let project = Project(
                     inputPaths: ["$(SRCROOT)/Packages/TetherViewProbe/Probe/build/TetherViewProbe.dylib"],
                     outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/TetherViewProbe.dylib"]
                 ),
+                // The on-device Android mirroring & multi-touch input agent (`TetherAndroidAgent.dex`),
+                // built when an Android SDK and JDK are available on this Mac. Skipped cleanly otherwise.
+                .pre(
+                    script: """
+                    set -euo pipefail
+                    "${SRCROOT}/Scripts/build-android-agent.sh" --optional
+                    """,
+                    name: "Build Android streaming agent",
+                    basedOnDependencyAnalysis: false
+                ),
+                .post(
+                    script: """
+                    set -euo pipefail
+                    dex="${SRCROOT}/Packages/TetherAndroid/Agent/build/TetherAndroidAgent.dex"
+                    if [[ -f "$dex" ]]; then
+                        cp -f "$dex" "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/TetherAndroidAgent.dex"
+                    fi
+                    """,
+                    name: "Embed Android streaming agent",
+                    basedOnDependencyAnalysis: false
+                ),
             ],
             dependencies: [
                 .package(product: "TetherCore"),

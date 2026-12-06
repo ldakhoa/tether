@@ -7,9 +7,9 @@ struct ConnectDeviceView: View {
         VStack(spacing: 20) {
             ConnectIllustration()
             VStack(spacing: 6) {
-                Text("Connect an iPhone or iPad")
+                Text("Connect a Device")
                     .font(.title2.weight(.semibold))
-                Text("Plug in an iPhone or iPad, unlock it and trust this Mac when it asks.\nTo use a simulator instead, add one with the + button.")
+                Text("Plug in an iPhone, iPad or Android device, unlock it and trust this Mac when it asks.\nTo use a simulator or emulator instead, add one with the + button.")
                     .foregroundStyle(.theme.secondaryText)
                     .multilineTextAlignment(.center)
             }

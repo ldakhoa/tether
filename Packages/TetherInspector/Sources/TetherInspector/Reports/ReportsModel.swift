@@ -29,6 +29,17 @@ public final class ReportsModel {
             }
         }
 
+        /// Platform-idiomatic section name: Android uses "ANRs" for hangs and "Logcat" for logs.
+        public func title(for platform: DevicePlatform) -> String {
+            guard platform == .android else { return title }
+            return switch self {
+            case .crashes: "Crashes"
+            case .spins: "ANRs"
+            case .logs: "Logcat"
+            case .diagnostics: "Diagnostics"
+            }
+        }
+
         /// The report kind this section lists; nil for Logs.
         public var reportKind: DiagnosticReport.Kind? {
             switch self {
@@ -75,9 +86,19 @@ public final class ReportsModel {
             ?? FileManager.default.temporaryDirectory.appending(path: "TetherReports", directoryHint: .isDirectory)
     }
 
+    public var isAndroid: Bool { session.device.platform == .android }
     public var supportsReports: Bool { session.capabilities.contains(.diagnosticReports) }
     public var supportsLogs: Bool { session.capabilities.contains(.logs) }
     public var isSupported: Bool { supportsReports || supportsLogs }
+
+    /// Sections available on this device; unavailable sections are omitted.
+    public var availableSections: [Section] {
+        Section.allCases.filter { $0 == .logs ? supportsLogs : supportsReports }
+    }
+
+    public func title(for section: Section) -> String {
+        section.title(for: session.device.platform)
+    }
 
     /// The reports of the current section that match the filter, newest first.
     public var visibleReports: [DiagnosticReport] {

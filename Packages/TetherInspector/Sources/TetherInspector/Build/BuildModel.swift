@@ -69,6 +69,7 @@ public final class BuildModel {
         }
     }
 
+    public var isAndroid: Bool { session.device.platform == .android }
     public var isSupported: Bool { session.capabilities.contains(.apps) }
     public var isRunning: Bool { phase == .running }
     public var canBuild: Bool { projectURL != nil && !isRunning && isSupported }
@@ -77,6 +78,44 @@ public final class BuildModel {
 
     public nonisolated static func isProject(_ url: URL) -> Bool {
         ["xcodeproj", "xcworkspace"].contains(url.pathExtension.lowercased())
+    }
+
+    private nonisolated static let gradleMarkerNames: Set<String> = [
+        "settings.gradle.kts", "settings.gradle", "gradlew", "build.gradle.kts", "build.gradle",
+    ]
+
+    public nonisolated static func isGradleProject(_ url: URL) -> Bool {
+        gradleProject(at: url) != nil
+    }
+
+    /// Resolves a Gradle Android project root from a folder or Gradle build file, or nil if none.
+    public nonisolated static func gradleProject(at url: URL) -> URL? {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        let exists = fm.fileExists(atPath: url.path, isDirectory: &isDir)
+        let name = url.lastPathComponent
+        if !isDir.boolValue {
+            guard gradleMarkerNames.contains(name) else { return nil }
+            let parent = url.deletingLastPathComponent()
+            let grandparent = parent.deletingLastPathComponent()
+            if (name == "build.gradle" || name == "build.gradle.kts"),
+               ["settings.gradle.kts", "settings.gradle", "gradlew"].contains(where: {
+                   fm.fileExists(atPath: grandparent.appending(path: $0).path)
+               })
+            {
+                return grandparent
+            }
+            return parent
+        }
+        guard exists else { return nil }
+        if gradleMarkerNames.contains(where: { fm.fileExists(atPath: url.appending(path: $0).path) }) {
+            return url
+        }
+        let nested = url.appending(path: "android", directoryHint: .isDirectory)
+        if gradleMarkerNames.contains(where: { fm.fileExists(atPath: nested.appending(path: $0).path) }) {
+            return nested
+        }
+        return nil
     }
 
     /// The project `url` names: the URL itself for an `.xcodeproj` or `.xcworkspace`, or for a
@@ -91,13 +130,20 @@ public final class BuildModel {
             ?? sorted.first { $0.pathExtension.lowercased() == "xcodeproj" }
     }
 
+    /// Resolves a project for `platform`: Gradle project for Android, Xcode project/workspace otherwise.
+    public nonisolated static func project(at url: URL, platform: DevicePlatform) -> URL? {
+        platform == .android ? gradleProject(at: url) : project(at: url)
+    }
+
     // MARK: Project
 
-    /// Uses the project at `url` from now on and loads its schemes. A scheme that the project
+    /// Uses the project at `url` from now on and loads its schemes/modules. A scheme that the project
     /// does not have goes back to Automatic.
     public func chooseProject(_ chosen: URL) async {
-        guard let url = Self.project(at: chosen) else {
-            schemesError = "\(chosen.lastPathComponent) isn’t an Xcode project or workspace, and has none in it."
+        guard let url = Self.project(at: chosen, platform: session.device.platform) else {
+            schemesError = isAndroid
+                ? "\(chosen.lastPathComponent) isn’t an Android Gradle project (no settings.gradle, build.gradle or gradlew)."
+                : "\(chosen.lastPathComponent) isn’t an Xcode project or workspace, and has none in it."
             return
         }
         if projectURL != url {

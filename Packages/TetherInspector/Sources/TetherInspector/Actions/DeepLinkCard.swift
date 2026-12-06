@@ -19,7 +19,9 @@ struct DeepLinkCard: View {
                     Button("Open") { Task { await model.openLink() } }
                         .buttonStyle(.borderedProminent)
                         .disabled(!model.canOpenLink)
-                        .help("Open the link on the device")
+                        .help(model.isAndroid
+                            ? "Open the deep link or App Link on the device"
+                            : "Open the link on the device")
                 }
                 ForEach(model.linkPlaceholders, id: \.self) { name in
                     HStack(spacing: 6) {

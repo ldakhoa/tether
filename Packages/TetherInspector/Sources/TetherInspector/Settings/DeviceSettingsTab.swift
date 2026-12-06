@@ -54,21 +54,42 @@ private struct DeviceSettingsContent: View {
     private static let gpxType = Files.type(forExtension: "gpx", conformingTo: .xml)
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if let message = model.errorMessage {
-                    ErrorBanner(message: message) { model.errorMessage = nil }
-                        .padding(.horizontal, -10)
-                        .padding(.vertical, -6)
+        Group {
+            if !model.hasLoaded && model.state == nil && model.supportsSettings {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.hasLoaded && !model.hasAvailableControls {
+                VStack(spacing: 0) {
+                    if let message = model.errorMessage {
+                        ErrorBanner(message: message) { model.errorMessage = nil }
+                    }
+                    UnsupportedView(
+                        title: "No Settings Available",
+                        systemImage: "slider.horizontal.3",
+                        message: "No device settings can be changed on \(model.session.device.name)."
+                    )
                 }
-                InspectorCard { displayRows }
-                    .disabled(!model.supportsSettings)
-                InspectorCard { locationRow }
-                    .disabled(!model.supportsLocation)
-                InspectorCard { soundRows }
-                    .disabled(!model.supportsSettings)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let message = model.errorMessage {
+                            ErrorBanner(message: message) { model.errorMessage = nil }
+                                .padding(.horizontal, -10)
+                                .padding(.vertical, -6)
+                        }
+                        if !model.availableDisplayFields.isEmpty {
+                            InspectorCard { displayRows }
+                        }
+                        if model.showsLocationCard {
+                            InspectorCard { locationRow }
+                        }
+                        if !model.availableSoundFields.isEmpty {
+                            InspectorCard { soundRows }
+                        }
+                    }
+                    .padding(10)
+                }
             }
-            .padding(10)
         }
         .task { await model.refresh() }
         .fileImporter(isPresented: $isChoosingGPX, allowedContentTypes: [Self.gpxType]) { result in
@@ -83,60 +104,79 @@ private struct DeviceSettingsContent: View {
 
     @ViewBuilder
     private var displayRows: some View {
-        settingRow("Appearance", systemImage: "circle.lefthalf.filled", field: .appearance) {
-            InspectorPopUp(
-                "Appearance",
-                selection: binding(\.appearance, default: .light, apply: DeviceSetting.appearance),
-                valueTitle: (model.state?.appearance ?? .light) == .dark ? "Dark" : "Light"
-            ) {
-                Text("Light").tag(Appearance.light)
-                Text("Dark").tag(Appearance.dark)
-            }
+        let fields = model.availableDisplayFields
+        ForEach(Array(fields.enumerated()), id: \.element) { index, field in
+            if index > 0 { RowDivider() }
+            displayRow(for: field)
         }
-        RowDivider()
-        liquidGlassRow
-        RowDivider()
-        settingRow("Color Filter", systemImage: "camera.filters", field: .colorFilter) {
-            InspectorPopUp(
-                "Color Filter",
-                selection: binding(\.colorFilter, default: .none, apply: DeviceSetting.colorFilter),
-                valueTitle: (model.state?.colorFilter ?? .none).title
-            ) {
-                Text(ColorFilter.none.title).tag(ColorFilter.none)
-                Divider()
-                ForEach(ColorFilter.allCases.filter { $0 != .none }, id: \.self) { filter in
-                    Text(filter.title).tag(filter)
+    }
+
+    @ViewBuilder
+    private func displayRow(for field: DeviceSettingsModel.SettingField) -> some View {
+        let title = model.title(for: field)
+        switch field {
+        case .appearance:
+            settingRow(title, systemImage: "circle.lefthalf.filled", field: .appearance) {
+                InspectorPopUp(
+                    title,
+                    selection: binding(\.appearance, default: .light, apply: DeviceSetting.appearance),
+                    valueTitle: (model.state?.appearance ?? .light) == .dark ? "Dark" : "Light"
+                ) {
+                    Text("Light").tag(Appearance.light)
+                    Text("Dark").tag(Appearance.dark)
                 }
             }
+        case .liquidGlass:
+            liquidGlassRow
+        case .colorFilter:
+            settingRow(title, systemImage: "camera.filters", field: .colorFilter) {
+                InspectorPopUp(
+                    title,
+                    selection: binding(\.colorFilter, default: .none, apply: DeviceSetting.colorFilter),
+                    valueTitle: (model.state?.colorFilter ?? .none).title
+                ) {
+                    Text(ColorFilter.none.title).tag(ColorFilter.none)
+                    Divider()
+                    ForEach(ColorFilter.allCases.filter { $0 != .none }, id: \.self) { filter in
+                        Text(filter.title).tag(filter)
+                    }
+                }
+            }
+        case .contentSize:
+            textSizeRow
+        case .reduceMotion:
+            toggleRow(title, systemImage: "circle.dotted.circle", keyPath: \.reduceMotion, field: .reduceMotion,
+                      apply: DeviceSetting.reduceMotion)
+        case .increaseContrast:
+            toggleRow(title, systemImage: "circle.righthalf.filled", keyPath: \.increaseContrast,
+                      field: .increaseContrast, apply: DeviceSetting.increaseContrast)
+        case .showBorders:
+            toggleRow(title, systemImage: "square.dashed", keyPath: \.showBorders, field: .showBorders,
+                      apply: DeviceSetting.showBorders)
+        case .reduceTransparency:
+            toggleRow(title, systemImage: "square.on.square.dashed", keyPath: \.reduceTransparency,
+                      field: .reduceTransparency, apply: DeviceSetting.reduceTransparency)
+        case .voiceOver:
+            toggleRow(title, systemImage: "accessibility", keyPath: \.voiceOver, field: .voiceOver,
+                      apply: DeviceSetting.voiceOver)
+        case .slowAnimations:
+            toggleRow(title, systemImage: "tortoise", keyPath: \.slowAnimations, field: .slowAnimations,
+                      apply: DeviceSetting.slowAnimations)
+                .help(model.isAndroid
+                    ? "Sets Android’s window, transition and animator scales to 10×."
+                    : "Slows animations on the device.")
+        case .volume, .audioOutput, .audioInput:
+            EmptyView()
         }
-        RowDivider()
-        textSizeRow
-        RowDivider()
-        toggleRow("Reduce Motion", systemImage: "circle.dotted.circle", keyPath: \.reduceMotion, field: .reduceMotion,
-                  apply: DeviceSetting.reduceMotion)
-        RowDivider()
-        toggleRow("Increase Contrast", systemImage: "circle.righthalf.filled", keyPath: \.increaseContrast,
-                  field: .increaseContrast, apply: DeviceSetting.increaseContrast)
-        RowDivider()
-        toggleRow("Show Borders", systemImage: "square.dashed", keyPath: \.showBorders, field: .showBorders,
-                  apply: DeviceSetting.showBorders)
-        RowDivider()
-        toggleRow("Reduce Transparency", systemImage: "square.on.square.dashed", keyPath: \.reduceTransparency,
-                  field: .reduceTransparency, apply: DeviceSetting.reduceTransparency)
-        RowDivider()
-        toggleRow("VoiceOver", systemImage: "accessibility", keyPath: \.voiceOver, field: .voiceOver,
-                  apply: DeviceSetting.voiceOver)
-        RowDivider()
-        toggleRow("Slow Animations", systemImage: "tortoise", keyPath: \.slowAnimations, field: .slowAnimations,
-                  apply: DeviceSetting.slowAnimations)
     }
 
     @ViewBuilder
     private var liquidGlassRow: some View {
+        let title = model.title(for: .liquidGlass)
         if model.state?.liquidGlassControl == .clearOrTinted {
-            settingRow("Liquid Glass", systemImage: "square.on.square", field: .liquidGlass) {
+            settingRow(title, systemImage: "square.on.square", field: .liquidGlass) {
                 InspectorPopUp(
-                    "Liquid Glass",
+                    title,
                     selection: binding(\.liquidGlass, default: 0, apply: DeviceSetting.liquidGlass),
                     valueTitle: model.state?.liquidGlass == 1 ? "Tinted" : "Clear"
                 ) {
@@ -145,17 +185,18 @@ private struct DeviceSettingsContent: View {
                 }
             }
         } else {
-            sliderRow("Liquid Glass", systemImage: "square.on.square", field: .liquidGlass, range: 0...1, step: 0.1,
+            sliderRow(title, systemImage: "square.on.square", field: .liquidGlass, range: 0...1, step: 0.1,
                       value: { model.state?.liquidGlass ?? 0 }, setting: DeviceSetting.liquidGlass)
         }
     }
 
     private var textSizeRow: some View {
         let sizes = ContentSize.allCases
-        return sliderRow("Text Size", systemImage: "textformat.size", field: .contentSize,
+        let platform = model.session.device.platform
+        return sliderRow(model.title(for: .contentSize), systemImage: "textformat.size", field: .contentSize,
                          range: 0...Double(sizes.count - 1), step: 1,
                          value: { Double((model.state?.contentSize ?? .large).step) },
-                         valueTitle: { sizes[Int($0.rounded())].title }) {
+                         valueTitle: { sizes[Int($0.rounded())].title(for: platform) }) {
             .contentSize(sizes[Int($0.rounded())])
         }
     }
@@ -205,12 +246,7 @@ private struct DeviceSettingsContent: View {
         @ViewBuilder control: () -> Control
     ) -> some View {
         InspectorRow(title, systemImage: systemImage) {
-            if model.canChange(field) {
-                control()
-            } else {
-                Text(model.hasLoaded ? "Unavailable" : "—")
-                    .foregroundStyle(.secondary)
-            }
+            control()
         }
     }
 
@@ -312,14 +348,28 @@ private struct DeviceSettingsContent: View {
 
     @ViewBuilder
     private var soundRows: some View {
-        sliderRow("Sound", systemImage: "speaker.wave.2", field: .volume, range: 0...1, step: 0.1,
-                  value: { model.state?.volume ?? 0.5 }, setting: DeviceSetting.volume)
-        RowDivider()
-        audioRouteRow("Output", systemImage: "headphones", keyPath: \.audioOutput, field: .audioOutput,
-                      devices: model.outputDevices, apply: DeviceSetting.audioOutput)
-        RowDivider()
-        audioRouteRow("Input", systemImage: "mic", keyPath: \.audioInput, field: .audioInput,
-                      devices: model.inputDevices, apply: DeviceSetting.audioInput)
+        let fields = model.availableSoundFields
+        ForEach(Array(fields.enumerated()), id: \.element) { index, field in
+            if index > 0 { RowDivider() }
+            soundRow(for: field)
+        }
+    }
+
+    @ViewBuilder
+    private func soundRow(for field: DeviceSettingsModel.SettingField) -> some View {
+        switch field {
+        case .volume:
+            sliderRow(model.title(for: .volume), systemImage: "speaker.wave.2", field: .volume, range: 0...1, step: 0.1,
+                      value: { model.state?.volume ?? 0.5 }, setting: DeviceSetting.volume)
+        case .audioOutput:
+            audioRouteRow(model.title(for: .audioOutput), systemImage: "headphones", keyPath: \.audioOutput, field: .audioOutput,
+                          devices: model.outputDevices, apply: DeviceSetting.audioOutput)
+        case .audioInput:
+            audioRouteRow(model.title(for: .audioInput), systemImage: "mic", keyPath: \.audioInput, field: .audioInput,
+                          devices: model.inputDevices, apply: DeviceSetting.audioInput)
+        default:
+            EmptyView()
+        }
     }
 
     private func audioRouteRow(

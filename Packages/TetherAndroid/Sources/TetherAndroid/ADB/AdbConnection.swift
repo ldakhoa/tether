@@ -68,7 +68,7 @@ struct ShellResult: Sendable {
 /// This is what the adb server does for an emulator; doing it here means Tether needs no adb
 /// binary (the SDK's may not run on this Mac) and no adb server, and never disturbs one that a
 /// person or Android Studio runs. Many streams share one connection.
-final class AdbConnection: Sendable {
+final class AdbConnection: AdbTransport, Sendable {
     private struct Stream {
         var remoteID: UInt32 = 0
         var opened: CheckedContinuation<UInt32, any Error>?
@@ -162,7 +162,7 @@ final class AdbConnection: Sendable {
         _ service: String,
         onData: @escaping @Sendable (Data) -> Void,
         onClose: @escaping @Sendable ((any Error)?) -> Void
-    ) async throws -> AdbStream {
+    ) async throws -> any AdbStreamHandle {
         let localID = try state.withLock { state -> UInt32 in
             if let failure = state.failure { throw failure }
             defer { state.nextLocalID += 1 }
@@ -322,7 +322,7 @@ final class AdbConnection: Sendable {
 }
 
 /// An open adb service stream.
-struct AdbStream: Sendable {
+struct AdbStream: AdbStreamHandle, Sendable {
     fileprivate let connection: AdbConnection
     let localID: UInt32
     let remoteID: UInt32

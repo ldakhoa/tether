@@ -236,4 +236,68 @@ import TetherInspectorTesting
         let widths = await widths(of: AccessibilityTab(model: model))
         #expect(widths.fits, "Accessibility, \(section.title): \(widths)")
     }
+
+    // MARK: Android tabs
+
+    private func longAndroidSession() -> FakeSession {
+        let device = DeviceDescriptor(
+            id: "Pixel_9_Pro_Fold_API_35", name: "Pixel 9 Pro Fold", kind: .emulator, platform: .android,
+            osVersion: "15", modelName: "Pixel 9 Pro Fold", state: .booted, backendID: "android",
+            formFactor: .foldable
+        )
+        let session = FakeSession(device: device)
+        session.setApps(Self.longApps)
+        session.setReports(Self.longReports())
+        session.setAppActions([.permissions, .statusBar])
+        session.appendLog(LogEntry(
+            date: .now, level: .error, process: "com.example.travel.planner.companion.internal", processID: 4242,
+            category: "TimelineSyncWorker",
+            message: "Request to https://api.example.com/v2/accounts/0123456789abcdef/widgets/timeline failed"
+        ))
+        return session
+    }
+
+    @Test func androidInspectorTabsFitColumn() async {
+        let session = longAndroidSession()
+
+        let settingsWidths = await widths(of: DeviceSettingsTab(session: session))
+        #expect(settingsWidths.fits, "Android Settings: \(settingsWidths)")
+
+        let appsModel = AppsModel(session: session)
+        await appsModel.refresh()
+        let appsWidths = await widths(of: AppsTab(model: appsModel))
+        #expect(appsWidths.fits, "Android Apps: \(appsWidths)")
+
+        let actionsModel = AppActionsModel(
+            session: FakeAppActionsSession(base: session, appActions: [.permissions, .statusBar]),
+            store: InMemoryAppActionsStore()
+        )
+        await actionsModel.refresh()
+        let actionsWidths = await widths(of: AppActionsTab(model: actionsModel))
+        #expect(actionsWidths.fits, "Android App Actions: \(actionsWidths)")
+
+        let reportsModel = ReportsModel(session: session)
+        await reportsModel.refresh()
+        for section in [ReportsModel.Section.crashes, .spins, .logs] {
+            reportsModel.section = section
+            let w = await widths(of: ReportsTab(model: reportsModel))
+            #expect(w.fits, "Android Reports (\(reportsModel.title(for: section))): \(w)")
+        }
+
+        let networkService = FakeNetworkCaptureService(defaultRouting: .manual)
+        let networkModel = NetworkModel(session: session, service: networkService)
+        await networkModel.startCapture()
+        let setupWidths = await widths(of: NetworkTab(model: networkModel))
+        #expect(setupWidths.fits, "Android Network Setup: \(setupWidths)")
+
+        let buildModel = BuildModel(session: session, service: FakeBuildService(), store: InMemoryBuildSettingsStore())
+        let buildWidths = await widths(of: BuildTab(model: buildModel, history: BuildHistoryModel(service: FakeBuildHistoryService.demo())))
+        #expect(buildWidths.fits, "Android Build: \(buildWidths)")
+
+        let accessibilityModel = AccessibilityModel(session: session, service: FakeAccessibilityService.demo())
+        accessibilityModel.section = .voiceOver
+        await accessibilityModel.refreshStops()
+        let accessibilityWidths = await widths(of: AccessibilityTab(model: accessibilityModel))
+        #expect(accessibilityWidths.fits, "Android Accessibility (TalkBack): \(accessibilityWidths)")
+    }
 }

@@ -1,0 +1,425 @@
+import CoreGraphics
+import Foundation
+import IOSurface
+import TetherCore
+import Testing
+
+@testable import TetherAndroid
+
+@Suite("ADB server client & device tracking")
+struct AdbServerClientTests {
+    @Test func parsesUSBWirelessAndUnavailableDevices() {
+        let output = """
+            R5CX401ABCD            device usb:1-1.2 product:q6qxxx model:SM_F956U1 device:q6q transport_id:4
+            192.168.1.42:5555      device product:comet model:Pixel_9_Pro_Fold device:comet transport_id:7
+            adb-R3CT12345-abc._adb-tls-connect._tcp device product:b6q model:SM_F741U1 device:b6q transport_id:9
+            emulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm64 device:emu64a transport_id:1
+            9A12345678             unauthorized usb:1-2 transport_id:5
+            9B87654321             offline usb:1-3 transport_id:6
+            """
+        let devices = AdbTrackedDevice.parseList(output)
+        #expect(devices.count == 6)
+
+        #expect(devices[0].serial == "R5CX401ABCD")
+        #expect(devices[0].state == .device)
+        #expect(devices[0].connection == .usb)
+        #expect(devices[0].model == "SM_F956U1")
+        #expect(devices[0].deviceCodeName == "q6q")
+        #expect(!devices[0].isEmulator)
+
+        #expect(devices[1].serial == "192.168.1.42:5555")
+        #expect(devices[1].connection == .wifi)
+        #expect(devices[1].model == "Pixel_9_Pro_Fold")
+
+        #expect(devices[2].connection == .wifi)
+        #expect(devices[2].deviceCodeName == "b6q")
+
+        #expect(devices[3].isEmulator)
+
+        #expect(devices[4].state == .unauthorized)
+        #expect(devices[5].state == .offline)
+    }
+
+    @Test func encodesSmartSocketLengthPrefixedRequests() {
+        let data = AdbServerClient.encodeRequest("host:devices-l")
+        #expect(String(data: data, encoding: .utf8) == "000ehost:devices-l")
+    }
+
+    @Test func readsDefaultPortFromEnvironment() {
+        #expect(AdbServerClient.defaultPort(environment: [:]) == 5037)
+        #expect(AdbServerClient.defaultPort(environment: ["ANDROID_ADB_SERVER_PORT": "5038"]) == 5038)
+        #expect(AdbServerClient.defaultPort(environment: ["ANDROID_ADB_SERVER_PORT": "invalid"]) == 5037)
+    }
+}
+
+@Suite("Physical Android device probing & descriptors")
+struct AndroidPhysicalBackendTests {
+    @Test func probesPixel9ProFold() {
+        let output = """
+            mfr=Google
+            model=Pixel 9 Pro Fold
+            dev=comet
+            rel=15
+            sdk=35
+            ser=4815162342
+            char=default
+            hinge=true
+            Physical size: 2076x2152
+            Physical density: 420
+            Supported states: [
+              DeviceState{identifier=0, name='CLOSED', app_accessible=true},
+              DeviceState{identifier=1, name='TENT', app_accessible=true},
+              DeviceState{identifier=2, name='HALF_OPENED', app_accessible=true},
+              DeviceState{identifier=3, name='OPENED', app_accessible=true},
+            ]
+            """
+        let probed = AndroidPhysicalBackend.parseProbeOutput(output)
+        #expect(probed.modelName == "Google Pixel 9 Pro Fold")
+        #expect(probed.modelIdentifier == "comet")
+        #expect(probed.osVersion == "15")
+        #expect(probed.apiLevel == 35)
+        #expect(probed.serialNumber == "4815162342")
+        #expect(probed.formFactor == .foldable)
+        #expect(probed.foldableSpec?.axis == .vertical)
+        #expect(probed.foldableSpec?.deviceStateIDs[.closed] == 0)
+        #expect(probed.foldableSpec?.deviceStateIDs[.halfOpen] == 2)
+        #expect(probed.foldableSpec?.deviceStateIDs[.open] == 3)
+    }
+
+    @Test func probesClamshellFlipPhone() {
+        let output = """
+            mfr=samsung
+            model=Galaxy Z Flip6
+            dev=b6q
+            rel=15
+            sdk=35
+            ser=R3CT0001
+            char=default
+            hinge=true
+            Physical size: 1080x2640
+            Physical density: 425
+            """
+        let probed = AndroidPhysicalBackend.parseProbeOutput(output)
+        #expect(probed.formFactor == .flip)
+        #expect(probed.foldableSpec?.axis == .horizontal)
+    }
+
+    @Test func probesTabletByCharacteristicsAndSmallestWidth() {
+        let output = """
+            mfr=Google
+            model=Pixel Tablet
+            dev=tangorpro
+            rel=15
+            sdk=35
+            ser=TAB123
+            char=tablet
+            hinge=false
+            Physical size: 2560x1600
+            Physical density: 320
+            """
+        let probed = AndroidPhysicalBackend.parseProbeOutput(output)
+        #expect(probed.formFactor == .tablet)
+        #expect(probed.foldableSpec == nil)
+    }
+
+    @Test func unauthorizedAndOfflineProduceActionableReasons() {
+        let unauth = AdbTrackedDevice(serial: "ABC", state: .unauthorized, usb: "1-1")
+        let unauthDesc = AndroidPhysicalBackend.descriptor(for: unauth, probed: nil)
+        #expect(unauthDesc.state == .unavailable)
+        #expect(unauthDesc.kind == .physical)
+        #expect(unauthDesc.platform == .android)
+        #expect(unauthDesc.unavailabilityReason?.lowercased().contains("usb debugging") == true)
+
+        let offline = AdbTrackedDevice(serial: "192.168.1.9:5555", state: .offline)
+        let offlineDesc = AndroidPhysicalBackend.descriptor(for: offline, probed: nil)
+        #expect(offlineDesc.state == .unavailable)
+        #expect(offlineDesc.connection == .wifi)
+        #expect(offlineDesc.unavailabilityReason?.lowercased().contains("offline") == true)
+    }
+}
+
+@Suite("Android foldable specs, AVD templates & video framing")
+struct AndroidFoldableTests {
+    @Test func parsesDualDisplayPixelFoldConfig() {
+        let config: [String: String] = [
+            "hw.device.name": "pixel_9_pro_fold",
+            "hw.lcd.width": "2076",
+            "hw.lcd.height": "2152",
+            "hw.lcd.density": "420",
+            "hw.display1.width": "1080",
+            "hw.display1.height": "2424",
+            "hw.display1.density": "420",
+            "hw.sensor.hinge": "yes",
+            "hw.sensor.hinge.count": "1",
+            "hw.sensor.hinge.type": "1",
+            "hw.sensor.posture_list": "1, 2, 3",
+            "hw.sensor.hinge_angles_posture_definitions": "0-30, 30-150, 150-180",
+        ]
+        let spec = AndroidFoldableSpec.fromAVDConfig(config)
+        #expect(spec?.axis == .vertical)
+        #expect(spec?.formFactor == .foldable)
+        #expect(spec?.closedMaxAngle == 30)
+        #expect(spec?.openMinAngle == 150)
+        #expect(spec?.posture(forAngle: 0) == .closed)
+        #expect(spec?.posture(forAngle: 110) == .halfOpen)
+        #expect(spec?.posture(forAngle: 180) == .open)
+        if case .dualDisplay(let inner, _, let cover, _) = spec?.layout {
+            #expect(inner == CGSize(width: 2076, height: 2152))
+            #expect(cover == CGSize(width: 1080, height: 2424))
+        } else {
+            Issue.record("Expected dualDisplay layout")
+        }
+    }
+
+    @Test func parsesSubRegionFlipConfig() {
+        let config: [String: String] = [
+            "hw.device.name": "6.7in_foldable",
+            "hw.lcd.width": "1080",
+            "hw.lcd.height": "2636",
+            "hw.lcd.density": "420",
+            "hw.sensor.hinge": "yes",
+            "hw.sensor.hinge.type": "0",
+            "hw.displayRegion.0.1.xOffset": "0",
+            "hw.displayRegion.0.1.yOffset": "1318",
+            "hw.displayRegion.0.1.width": "1080",
+            "hw.displayRegion.0.1.height": "1318",
+        ]
+        let spec = AndroidFoldableSpec.fromAVDConfig(config)
+        #expect(spec?.axis == .horizontal)
+        #expect(spec?.formFactor == .flip)
+        if case .displayRegion(let full, _, let coverRegion) = spec?.layout {
+            #expect(full == CGSize(width: 1080, height: 2636))
+            #expect(coverRegion == CGRect(x: 0, y: 1318, width: 1080, height: 1318))
+        } else {
+            Issue.record("Expected displayRegion layout")
+        }
+    }
+
+    @Test func generatesPixel9ProFoldAVDConfigWithCoverDisplayRegionAndHinge() throws {
+        let profile = try #require(AndroidBackend.profiles.first { $0.template.id == "foldable-pixel" })
+        let image35 = SystemImage(
+            path: "system-images/android-35/google_apis/arm64-v8a/", apiLevel: 35,
+            tag: "google_apis", tagDisplay: "Google APIs", abi: "arm64-v8a"
+        )
+        let cfg35 = AndroidAVDFiles.config(
+            name: "Fold35", image: image35, width: profile.width, height: profile.height,
+            density: profile.density, deviceName: profile.template.modelIdentifier ?? "pixel_9_pro_fold",
+            foldable: profile.foldable
+        )
+        let props = AndroidParsing.properties(cfg35)
+        #expect(props["hw.keyboard.lid"] == "yes")
+        #expect(props["hw.display1.width"] == nil)
+        let parsed35 = AndroidFoldableSpec.fromAVDConfig(props)
+        if case .displayRegion(let full, _, let cover) = parsed35?.layout {
+            #expect(full == CGSize(width: 2076, height: 2152))
+            #expect(cover == CGRect(x: 0, y: 0, width: 1080, height: 2424))
+        } else {
+            Issue.record("Expected displayRegion layout for Pixel 9 Pro Fold AVD")
+        }
+    }
+
+    @Test func parsesDeviceStatePrintOutput() {
+        let supported = AndroidFoldableSpec.parseSupportedDeviceStates(
+            """
+            DeviceState{identifier=0, name='CLOSED'}
+            DeviceState{identifier=1, name='HALF_OPENED'}
+            DeviceState{identifier=2, name='OPENED'}
+            """
+        )
+        #expect(supported == [.closed: 0, .halfOpen: 1, .open: 2])
+        #expect(AndroidFoldableSpec.parseCurrentDeviceState("DeviceState{identifier=1, name='HALF_OPENED'}", supported: supported) == .halfOpen)
+        #expect(AndroidFoldableSpec.parseCurrentDeviceState("0", supported: supported) == .closed)
+    }
+
+    @Test func cropsSubRegionFromRGBAFrameIntoSurface() throws {
+        // 4x4 RGBA image where pixel (x=2, y=1) is pure red (255, 0, 0, 255).
+        var rgba = [UInt8](repeating: 0, count: 4 * 4 * 4)
+        let idx = (1 * 4 + 2) * 4
+        rgba[idx] = 255
+        rgba[idx + 1] = 10
+        rgba[idx + 2] = 20
+        rgba[idx + 3] = 255
+
+        let surface = try AndroidDisplay.makeSurface(width: 2, height: 2)
+        let scratch = UnsafeMutableRawPointer.allocate(byteCount: 4 * 4 * 4, alignment: 16)
+        defer { scratch.deallocate() }
+
+        let ok = rgba.withUnsafeBytes { bytes in
+            AndroidDisplay.convertAndCrop(
+                bytes.baseAddress!, width: 4, height: 4, clockwiseTurns: 0,
+                cropX: 2, cropY: 1, into: surface, scratch: scratch
+            )
+        }
+        #expect(ok)
+
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        let dst = surface.baseAddress.assumingMemoryBound(to: UInt8.self)
+        // BGRA pixel at (0, 0) in the cropped 2x2 surface should be (B=20, G=10, R=255, A=255).
+        #expect(dst[0] == 20)
+        #expect(dst[1] == 10)
+        #expect(dst[2] == 255)
+        #expect(dst[3] == 255)
+    }
+
+    @Test func splitsAnnexBNALUnitsAndBuildsAVCCPayload() {
+        let annexB = Data([
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1E,  // SPS (type 7)
+            0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C,              // PPS (type 8)
+            0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84,        // IDR (type 5)
+        ])
+        let units = H264AnnexB.split(annexB)
+        #expect(units.count == 3)
+        #expect(units[0].type == 7)
+        #expect(units[0].data == Data([0x67, 0x42, 0x00, 0x1E]))
+        #expect(units[1].type == 8)
+        #expect(units[1].data == Data([0x68, 0xCE, 0x3C]))
+        #expect(units[2].type == 5)
+
+        let avcc = H264AnnexB.avccPayload(from: [units[2]])
+        #expect(avcc == Data([0x00, 0x00, 0x00, 0x03, 0x65, 0x88, 0x84]))
+    }
+
+    @Test func mapsHIDUsagesToAndroidKeycodes() {
+        #expect(AndroidHIDKeyMap.androidKeyCode(for: HIDKey(0x04)) == 29)
+        #expect(AndroidHIDKeyMap.androidKeyCode(for: .returnKey) == 66)
+        #expect(AndroidHIDKeyMap.androidKeyCode(for: .deleteBackward) == 67)
+        #expect(AndroidHIDKeyMap.androidKeyCode(for: .escape) == 111)
+        #expect(AndroidHIDKeyMap.androidKeyCode(for: .upArrow) == 19)
+    }
+
+    @Test func decodesFoldedDisplayAndFloatsInProtobuf() {
+        var folded = ProtoWriter()
+        folded.varint(1, 1080)
+        folded.varint(2, 2424)
+        folded.varint(3, 0)
+        folded.varint(4, 0)
+
+        var format = ProtoWriter()
+        format.varint(1, 1)  // RGBA8888
+        format.varint(3, 2076)
+        format.varint(4, 2152)
+        format.varint(5, 0)  // display 0
+        format.bytes(7, folded.data)
+
+        var image = ProtoWriter()
+        image.bytes(1, format.data)
+        image.bytes(4, Data([1, 2, 3, 4]))
+
+        let decoded = EmulatorController.Image(image.data)
+        #expect(decoded.width == 2076)
+        #expect(decoded.height == 2152)
+        #expect(decoded.display == 0)
+        #expect(decoded.foldedDisplay == EmulatorController.FoldedDisplay(width: 1080, height: 2424, xOffset: 0, yOffset: 0))
+
+        // Packed floats in PhysicalModelValue.ParameterValue (field 1).
+        var packed = Data()
+        var angle: Float = 110.5
+        withUnsafeBytes(of: &angle) { packed.append(contentsOf: $0) }
+        var param = ProtoWriter()
+        param.bytes(1, packed)
+        let floats = ProtoReader.floats(param.data, field: 1)
+        #expect(floats.count == 1)
+        #expect(abs(floats[0] - 110.5) < 0.001)
+    }
+}
+
+@Suite("Android App Actions & extended settings parsing")
+struct AndroidAppActionsAndSettingsTests {
+    @Test func mapsPrivacyPermissionsByAPILevel() {
+        #expect(AndroidAppActions.androidPermissions(for: .photos, apiLevel: 35) == [
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VIDEO",
+        ])
+        #expect(AndroidAppActions.androidPermissions(for: .photos, apiLevel: 31) == [
+            "android.permission.READ_EXTERNAL_STORAGE",
+            "android.permission.WRITE_EXTERNAL_STORAGE",
+        ])
+        #expect(AndroidAppActions.androidPermissions(for: .location, apiLevel: 35)?.contains("android.permission.ACCESS_FINE_LOCATION") == true)
+        #expect(AndroidAppActions.androidPermissions(for: .siri, apiLevel: 35) == nil)
+    }
+
+    @Test func formatsDemoModeClockAndCommands() {
+        #expect(AndroidAppActions.demoClockHHMM(from: "9:41") == "0941")
+        #expect(AndroidAppActions.demoClockHHMM(from: "2007-01-09T09:41:00Z") == "0941")
+        #expect(AndroidAppActions.demoClockHHMM(from: "14:05") == "1405")
+
+        let clean = AndroidAppActions.statusBarCommands(for: .clean)
+        #expect(clean.contains { $0.contains("sysui_demo_allowed 1") })
+        #expect(clean.contains { $0.contains("command enter") })
+        #expect(clean.contains { $0.contains("command clock -e hhmm 0941") })
+        #expect(clean.contains { $0.contains("command battery -e level 100") })
+
+        let reset = AndroidAppActions.statusBarCommands(for: nil)
+        #expect(reset == ["am broadcast -a com.android.systemui.demo -e command exit"])
+    }
+
+    @Test func sanitizesFriendlyDisplayNamesIntoAVDIDs() {
+        #expect(AndroidAVDFiles.avdID(from: "Pixel 9 Pro Fold") == "Pixel_9_Pro_Fold")
+        #expect(AndroidAVDFiles.avdID(from: "Pixel_9_API_35") == "Pixel_9_API_35")
+        #expect(AndroidAVDFiles.avdID(from: "  .My Test-Phone 2. ") == "My_Test-Phone_2")
+        #expect(AndroidAVDFiles.avdID(from: "   ") == nil)
+        #expect(AndroidAVDFiles.avdID(from: "!!!") == nil)
+
+        let image = SystemImage(
+            path: "system-images/android-35/google_apis/arm64-v8a/", apiLevel: 35,
+            tag: "google_apis", tagDisplay: "Google APIs", abi: "arm64-v8a"
+        )
+        let cfg = AndroidAVDFiles.config(
+            name: "Pixel_9_Pro_Fold", displayName: "Pixel 9 Pro Fold",
+            image: image, width: 2076, height: 2152, density: 390, deviceName: "pixel_9_pro_fold"
+        )
+        #expect(cfg.contains("AvdId=Pixel_9_Pro_Fold"))
+        #expect(cfg.contains("avd.ini.displayname=Pixel 9 Pro Fold"))
+    }
+
+    @Test func encodesMmapTransportAndMapsSharedFrameBuffer() throws {
+        let request = EmulatorController.imageFormatRequest(.rgba8888, display: 1, mmapPath: "/private/tmp/frame.rgb")
+        #expect(ProtoReader.varint(request, field: 1) == 1)
+        #expect(ProtoReader.varint(request, field: 5) == 1)
+        let transport = try #require(ProtoReader.bytes(request, field: 6))
+        #expect(ProtoReader.varint(transport, field: 1) == 1)
+        #expect(ProtoReader.string(transport, field: 2) == "file:///private/tmp/frame.rgb")
+
+        let buffer = try #require(MmapFrameBuffer.create(byteCount: 4096))
+        let path = buffer.resolvedPath
+        #expect(FileManager.default.fileExists(atPath: path))
+        #expect(path.hasPrefix("/private/tmp/"))
+
+        // Write a 2×2 RGBA frame into the mapped file in place (preserving file size) and verify
+        // zero-copy readback + vImage conversion into an IOSurface.
+        let handle = try FileHandle(forUpdating: URL(filePath: path))
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: Data([10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255]))
+        try handle.close()
+        let surface = try AndroidDisplay.makeSurface(width: 2, height: 2)
+        let scratch = FrameScratch(byteCount: 16)
+        let converted = buffer.withBaseAddress { ptr -> Bool in
+            guard let ptr else { return false }
+            return scratch.withPointer { scratchPtr in
+                AndroidDisplay.convert(ptr, width: 2, height: 2, clockwiseTurns: 0, into: surface, scratch: scratchPtr)
+            }
+        }
+        #expect(converted)
+        buffer.close()
+        #expect(!FileManager.default.fileExists(atPath: path))
+    }
+
+    @Test func parsesDaltonizerVolumeLocaleAndFriendlyNames() {
+        for filter in ColorFilter.allCases {
+            let mode = AndroidParsing.daltonizerMode(for: filter)
+            #expect(AndroidParsing.colorFilter(daltonizerEnabled: mode != nil, mode: mode) == filter)
+        }
+        #expect(AndroidParsing.colorFilter(daltonizerEnabled: false, mode: 0) == .none)
+
+        let vol = AndroidParsing.mediaVolume("volume is 7 in range [0..15]")
+        #expect(vol?.current == 7)
+        #expect(vol?.max == 15)
+
+        let localeOpts = AppLaunchOptions(arguments: ["-AppleLanguages", "(fr-FR)", "-AppleLocale", "fr_FR"])
+        #expect(AndroidParsing.androidLocaleOverride(from: localeOpts) == "fr-FR")
+
+        #expect(AndroidParsing.friendlyAppName(forPackage: "com.google.android.apps.maps") == "Maps")
+        #expect(AndroidParsing.friendlyAppName(forPackage: "com.example.demo.android") == "Demo")
+    }
+}

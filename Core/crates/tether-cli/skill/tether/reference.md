@@ -163,14 +163,14 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 
 ## Settings and location
 
-- `get_device_settings`. On a foldable (iPhone Duo) it adds the posture, the hinge angle and the
-  display in use (Cover when closed, Inner when open), whose points touches use.
+- `get_device_settings`. On a foldable (iPhone Duo or foldable Android) it adds the posture, the
+  hinge angle and the display in use (Cover when closed, Inner when open), whose points touches use.
 - `set_device_setting`: `setting`* (`appearance`, `text_size`, `increase_contrast`,
-  `reduce_motion`, `reduce_transparency`, `show_borders`, `voice_over`, `color_filter`,
-  `liquid_glass`, `volume`; on a foldable `posture`: "closed", "half_open" (130°) or "open"
+  `reduce_motion`, `reduce_transparency`, `show_borders`, `voice_over`, `slow_animations`,
+  `color_filter`, `liquid_glass`, `volume`; on a foldable `posture`: "closed", "half_open" or "open"
   (180°), and `hinge_angle`: degrees from 0 to 180), `value`* (its description lists what each
   takes). Folding waits for the display to change and answers with the posture, the angle and
-  the display now in use. iPhone Duo simulators fold with Xcode 27 or later.
+  the display now in use. Works on foldable Android emulators and iPhone Duo simulators (Xcode 27+).
   If Xcode reports the Clear and Tinted presets for a simulator, `liquid_glass` values below 0.5
   select Clear and values from 0.5 select Tinted.
 - `set_location`: `latitude`*, `longitude`*.

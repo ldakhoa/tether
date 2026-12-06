@@ -25,7 +25,7 @@ struct CanvasToolbar: ToolbarContent {
 
         ToolbarItemGroup(placement: .primaryAction) {
             DesignToolsButton(window: window, device: device)
-            DeviceFrameToggle()
+            DeviceFrameToggle(platform: device?.platform)
             if offersCompactWindow {
                 CompactWindowButton(device: device)
             }
@@ -84,11 +84,12 @@ struct CaptureKeyboardToggle: View {
 
 /// Draws the device around its screen, or the screen alone.
 struct DeviceFrameToggle: View {
+    var platform: DevicePlatform?
     @AppStorage(Preferences.showDeviceFrame) private var showsFrame = true
 
     var body: some View {
         Toggle(isOn: $showsFrame) {
-            Label("Show Device Frame", systemImage: "iphone.gen3")
+            Label("Show Device Frame", systemImage: platform == .android ? "smartphone" : "iphone.gen3")
         }
         .toggleStyle(.button)
         .help(showsFrame ? "Hide Device Frame" : "Show Device Frame")
@@ -189,7 +190,9 @@ struct MoreActionsMenu: View {
         if let mirror {
             Divider()
             DeviceActionItems(mirror: mirror, window: window, showsAppSwitcher: true)
-            InspectWebViewsButton(device: device)
+            if device.platform != .android {
+                InspectWebViewsButton(device: device)
+            }
             InspectViewsButton(device: device, capabilities: mirror.capabilities)
             Divider()
             Toggle("Show Touches", isOn: $showsTouches)

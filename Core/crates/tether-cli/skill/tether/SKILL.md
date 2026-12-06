@@ -1,11 +1,11 @@
 ---
 name: tether
-description: Drive iOS simulators and real iPhones through Tether's tools (list_devices, describe_ui, tap, wait_for, build_and_run, read_logs and more). Use when the task needs an iOS app to run on a device, to be looked at, tapped through, tested, debugged from its logs, crash reports or network traffic, or built and launched from an Xcode project.
+description: Drive iOS simulators, real iPhones/iPads, Android emulators and real Android devices (including foldables) through Tether's tools (list_devices, describe_ui, tap, wait_for, build_and_run, read_logs and more). Use when the task needs an iOS or Android app to run on a device, to be looked at, tapped through, tested, debugged from its logs, crash reports or network traffic, or built and launched from an Xcode or Gradle project.
 ---
 
 # Working with devices through Tether
 
-Tether is a Mac app that mirrors iOS simulators and iPhones and gives you their screen, touch,
+Tether is a Mac app that mirrors iOS simulators, iPhones, iPads, Android emulators and real Android devices and gives you their screen, touch,
 apps, logs and builds as tools. The person sees the same device in the Tether window, so work
 as if they were watching: small steps, no surprises.
 
@@ -142,11 +142,10 @@ timeout is information, so read the screen and the logs before retrying.
 
 ## 7. Build and run a project
 
-1. `list_schemes` with the `project` path (an `.xcodeproj`, `.xcworkspace` or the folder that
-   holds one). Paths are absolute.
-2. `build_and_run` with `project`, `scheme` and optionally `configuration` (default Debug)
-   builds with `xcodebuild`, installs on the device and launches. It asks the person first. On a
-   build failure it returns the compiler errors: fix those in the source, then call it again.
+1. `list_schemes` with the absolute `project` path (an `.xcodeproj`, `.xcworkspace`, Android Gradle
+   project, or folder holding one).
+2. `build_and_run` with `project`, `scheme` (or Gradle module on Android) and optional `configuration`
+   (default Debug) builds, installs and launches after approval, returning compiler errors on failure.
 3. After it launches, look (section 2) and check the change on the device. A successful build
    is not a working feature.
 
@@ -202,9 +201,10 @@ to code: use it to try a value, then make the change in the source.
 ## 12. Settings, language and location
 
 `get_device_settings` first (devices differ in what they can change), then `set_device_setting`
-with `setting` and `value` to check Dark Mode, large text, an accessibility option or how an
-iPhone Duo folds (`posture`). `set_location`, `clear_location` and `play_route` simulate where
-the device is. Settings stay until changed back: restore what you changed when the task ends.
+with `setting` and `value` to check Dark Mode, large text, an accessibility option or how a
+foldable (iPhone Duo or foldable Android) folds (`posture` or `hinge_angle`). `set_location`,
+`clear_location` and `play_route` simulate where the device is. Settings stay until changed back:
+restore what you changed when the task ends.
 
 To see an app in another language or region, use `set_device_language` with `language`,
 `region` or `locale` (for example "fr", "FR" or "fr_FR"; a part you leave out stays as it is).

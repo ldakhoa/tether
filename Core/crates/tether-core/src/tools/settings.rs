@@ -84,10 +84,10 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::GetDeviceSettings => {
-            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass, volume and the simulated location) and say which of them this device can change; simulators and phones differ, so call it before set_device_setting. On a foldable (iPhone Duo) it also gives the posture and the display in use (Cover when closed, Inner when open), whose size coordinates are in."
+            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass, volume and the simulated location) and say which of them this device can change; simulators, emulators and physical phones differ, so call it before set_device_setting. On a foldable (iPhone Duo or foldable Android) it also gives the posture and the display in use (Cover when closed, Inner when open), whose size coordinates are in."
         }
         Tool::SetDeviceSetting => {
-            "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text, with an accessibility option on or with its animations slowed to watch a transition. On a foldable (iPhone Duo) posture and hinge_angle fold or unfold it, which switches between the cover and the inner display. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back."
+            "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text, with an accessibility option on or with its animations slowed to watch a transition. On a foldable (iPhone Duo or foldable Android) posture and hinge_angle fold or unfold it, which switches between the cover and the inner display. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back."
         }
         Tool::SetLocation => {
             "Tell the device it is at a latitude and longitude, so apps that use location see that place; it stays until clear_location or another location replaces it."
@@ -121,7 +121,7 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             properties.insert(
                 "value".into(),
                 json!({"description": format!(
-                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over and slow_animations: true or false (slow_animations plays every animation about ten times slower, on simulators only). color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1. posture (foldables): \"closed\", \"half_open\" or \"open\". hinge_angle (foldables): degrees from 0 (closed) to 180 (flat)."
+                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over and slow_animations: true or false (slow_animations plays animations ten times slower on simulators and Android devices). color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1. posture (foldables): \"closed\", \"half_open\" or \"open\". hinge_angle (foldables): degrees from 0 (closed) to 180 (flat)."
                 )}),
             );
         }

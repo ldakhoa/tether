@@ -262,12 +262,33 @@ final class GRPCClient: Sendable {
             var offset = call.buffer.startIndex
             while call.buffer.endIndex - offset >= 5 {
                 let length = Int(call.buffer.readBE(UInt32.self, at: offset - call.buffer.startIndex + 1))
-                guard call.buffer.endIndex - offset >= 5 + length else { break }
-                messages.append(call.buffer.subdata(in: offset + 5..<offset + 5 + length))
-                offset += 5 + length
+                guard call.buffer.endIndex - offset >= 5 + length else {
+                    // Reserve once for multi-megabyte frames so subsequent HTTP/2 chunks append in place.
+                    if call.buffer.count < 5 + length {
+                        call.buffer.reserveCapacity(5 + length)
+                    }
+                    break
+                }
+                let start = offset + 5
+                let end = start + length
+                if offset == call.buffer.startIndex && end == call.buffer.endIndex {
+                    // Single complete frame occupying the entire buffer: pass zero-copy slice and
+                    // replace the buffer cleanly without duplicating the payload.
+                    let payloadSlice = call.buffer[start..<end]
+                    messages.append(payloadSlice)
+                    offset = end
+                    call.buffer = Data()
+                    break
+                }
+                messages.append(call.buffer.subdata(in: start..<end))
+                offset = end
             }
-            if offset != call.buffer.startIndex {
-                call.buffer = call.buffer.subdata(in: offset..<call.buffer.endIndex)
+            if offset != call.buffer.startIndex && !call.buffer.isEmpty {
+                if offset == call.buffer.endIndex {
+                    call.buffer.removeAll(keepingCapacity: true)
+                } else {
+                    call.buffer = call.buffer.subdata(in: offset..<call.buffer.endIndex)
+                }
             }
             state.calls[streamID] = call
             return (messages, call.onMessage, connectionCredit, streamCredit)

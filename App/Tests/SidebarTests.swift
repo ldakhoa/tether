@@ -137,4 +137,57 @@ struct CreateSimulatorFormTests {
         #expect(form.selectedChoice == nil)
         #expect(!form.canCreate)
     }
+
+    @Test func switchingBetweenAppleAndAndroidFiltersChoicesAndAdaptsFields() {
+        let androidCatalog = BackendCatalog(
+            backendID: "android", displayName: "Android Emulators",
+            catalog: DeviceCatalog(
+                templates: [
+                    DeviceTemplate(id: "pixel-9", name: "Pixel 9 (1080 × 2424, 420 dpi)", platform: .android),
+                    DeviceTemplate(id: "foldable-pixel", name: "Pixel 9 Pro Fold (2076 × 2152 · Foldable)", platform: .android),
+                ],
+                runtimes: [
+                    OSRuntime(
+                        id: "system-images/android-35/google_apis/arm64-v8a/",
+                        name: "Android 15 (API 35) · Google APIs",
+                        platform: .android,
+                        version: "15"
+                    ),
+                ]
+            )
+        )
+        var form = CreateSimulatorForm(catalogs: catalogs + [androidCatalog])
+        #expect(form.availablePlatforms == [.iOS, .iPadOS, .android])
+        #expect(form.selectedPlatform == .iOS)
+        #expect(!form.isAndroid)
+        #expect(form.sheetTitle == "New Simulator")
+        #expect(form.devicePickerTitle == "Device Type")
+        #expect(form.runtimePickerTitle == "OS Version")
+        #expect(form.choicesForSelectedPlatform.map(\.template.id) == ["phone-new", "phone-old"])
+
+        form.selectPlatform(.android)
+        #expect(form.isAndroid)
+        #expect(form.sheetTitle == "New Android Emulator")
+        #expect(form.devicePickerTitle == "Device")
+        #expect(form.runtimePickerTitle == "System Image")
+        #expect(form.choicesForSelectedPlatform.map(\.template.id) == ["pixel-9", "foldable-pixel"])
+        #expect(form.name == "Pixel 9")
+        #expect(form.selectedDeviceSpecs == "1080 × 2424, 420 dpi")
+        #expect(form.androidAVDIDPreview == "Pixel_9")
+        #expect(form.canCreate)
+
+        form.select("android/foldable-pixel")
+        #expect(form.name == "Pixel 9 Pro Fold")
+        #expect(form.selectedDeviceSpecs == "2076 × 2152 · Foldable")
+        #expect(form.androidAVDIDPreview == "Pixel_9_Pro_Fold")
+
+        form.setName("!!!")
+        #expect(form.nameProblem != nil)
+        #expect(!form.canCreate)
+
+        form.setName("My Fold Test")
+        #expect(form.nameProblem == nil)
+        #expect(form.androidAVDIDPreview == "My_Fold_Test")
+        #expect(form.canCreate)
+    }
 }

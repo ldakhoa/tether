@@ -7,12 +7,17 @@ import TetherInspector
 /// nothing in it is not shown, so the menu never fills with disabled items.
 struct DeviceSettingsMenus: View {
     let settings: DeviceMenuSettings
+    var platform: DevicePlatform?
+
+    private var isAndroid: Bool { platform == .android }
 
     var body: some View {
+        let currentPlatform = platform ?? .iOS
         if let state = settings.state {
             if let appearance = state.appearance {
-                Menu("Appearance") {
-                    Picker("Appearance", selection: binding(appearance) { .appearance($0) }) {
+                let title = isAndroid ? "Theme" : "Appearance"
+                Menu(title) {
+                    Picker(title, selection: binding(appearance) { .appearance($0) }) {
                         Text("Light").tag(Appearance.light)
                         Text("Dark").tag(Appearance.dark)
                     }
@@ -22,19 +27,19 @@ struct DeviceSettingsMenus: View {
             }
             if hasAccessibility(state) {
                 Menu("Accessibility") {
-                    toggle("VoiceOver", state.voiceOver) { .voiceOver($0) }
-                    toggle("Increase Contrast", state.increaseContrast) { .increaseContrast($0) }
-                    toggle("Reduce Motion", state.reduceMotion) { .reduceMotion($0) }
+                    toggle(isAndroid ? "TalkBack" : "VoiceOver", state.voiceOver) { .voiceOver($0) }
+                    toggle(isAndroid ? "High Contrast Text" : "Increase Contrast", state.increaseContrast) { .increaseContrast($0) }
+                    toggle(isAndroid ? "Remove Animations" : "Reduce Motion", state.reduceMotion) { .reduceMotion($0) }
                     toggle("Reduce Transparency", state.reduceTransparency) { .reduceTransparency($0) }
                     toggle("Show Borders", state.showBorders) { .showBorders($0) }
                     if let filter = state.colorFilter {
-                        Picker("Color Filter", selection: binding(filter) { .colorFilter($0) }) {
+                        Picker(isAndroid ? "Color Correction" : "Color Filter", selection: binding(filter) { .colorFilter($0) }) {
                             ForEach(ColorFilter.allCases, id: \.self) { Text($0.title).tag($0) }
                         }
                     }
                     if let size = state.contentSize {
-                        Picker("Text Size", selection: binding(size) { .contentSize($0) }) {
-                            ForEach(ContentSize.allCases, id: \.self) { Text($0.title).tag($0) }
+                        Picker(isAndroid ? "Font Size" : "Text Size", selection: binding(size) { .contentSize($0) }) {
+                            ForEach(ContentSize.allCases, id: \.self) { Text($0.title(for: currentPlatform)).tag($0) }
                         }
                     }
                 }
@@ -54,7 +59,7 @@ struct DeviceSettingsMenus: View {
             Toggle("Slow Animations", isOn: Binding(get: { slow }, set: { apply(.slowAnimations($0)) }))
         }
         if let volume = settings.state?.volume {
-            Menu("Sound") {
+            Menu(isAndroid ? "Media Volume" : "Sound") {
                 let level = DeviceMenuSettings.nearestVolumeLevel(to: volume)
                 ForEach(DeviceMenuSettings.volumeLevels, id: \.self) { value in
                     Toggle(value == 0 ? "Mute" : "Volume \(Int(value * 100))%", isOn: Binding(

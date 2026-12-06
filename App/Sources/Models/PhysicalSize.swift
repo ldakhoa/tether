@@ -12,6 +12,8 @@ enum PhysicalSize {
     static func devicePointsPerInch(_ family: DeviceShape.Family) -> CGFloat {
         switch family {
         case .phoneWithIsland, .phoneWithNotch, .foldableCover, .foldableInner: 460.0 / 3
+        case .androidPhone, .androidFoldableCover, .androidFoldableInner, .androidFlipCover, .androidFlipInner: 420.0 / 2.625
+        case .androidTablet: 320.0 / 2
         case .phoneWithHomeButton: 326.0 / 2
         case .tablet, .tabletWithHomeButton: 264.0 / 2
         case .watch, .watchWithActionButton: 326.0 / 2

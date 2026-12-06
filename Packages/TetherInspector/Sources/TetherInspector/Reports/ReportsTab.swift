@@ -34,11 +34,14 @@ private struct ReportsContent: View {
     @Bindable var model: ReportsModel
 
     var body: some View {
+        let sections = model.availableSections
         VStack(spacing: 0) {
-            sectionPicker
-                .padding(.horizontal, 10)
-                .padding(.top, 10)
-                .padding(.bottom, 8)
+            if sections.count > 1 {
+                sectionPicker(sections)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
+            }
             if model.section == .logs {
                 if model.supportsLogs {
                     LogSection(model: model.logs)
@@ -61,12 +64,19 @@ private struct ReportsContent: View {
                 ReportList(model: model)
             }
         }
-        .task { await model.refresh() }
+        .task {
+            if !sections.contains(model.section), let first = sections.first {
+                model.section = first
+            }
+            await model.refresh()
+        }
     }
 
     /// Four equal segments ask for more than the column, so this becomes a pop-up button there.
-    private var sectionPicker: some View {
-        AdaptivePicker("Section", values: ReportsModel.Section.allCases, selection: $model.section, title: \.title)
+    private func sectionPicker(_ sections: [ReportsModel.Section]) -> some View {
+        AdaptivePicker("Section", values: sections, selection: $model.section) {
+            model.title(for: $0)
+        }
     }
 }
 
@@ -105,11 +115,13 @@ private struct ReportList: View {
         if !model.hasLoaded && model.reports.isEmpty {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if reports.isEmpty {
+            let sectionTitle = model.title(for: model.section)
+            let emptyNoun = model.isAndroid && model.section == .spins ? "ANR" : sectionTitle.lowercased()
             ContentUnavailableView(
-                model.filterText.isEmpty ? "No \(model.section.title)" : "No Results",
+                model.filterText.isEmpty ? "No \(sectionTitle)" : "No Results",
                 systemImage: model.filterText.isEmpty ? "checkmark.seal" : "magnifyingglass",
                 description: Text(model.filterText.isEmpty
-                    ? "\(model.session.device.name) has no \(model.section.title.lowercased()) reports."
+                    ? "\(model.session.device.name) has no \(emptyNoun) reports."
                     : "No report matches “\(model.filterText)”.")
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -231,7 +243,7 @@ private struct ReportDetail: View {
                 Button {
                     model.clearSelection()
                 } label: {
-                    Label(model.section.title, systemImage: "chevron.left")
+                    Label(model.title(for: model.section), systemImage: "chevron.left")
                 }
                 .buttonStyle(.borderless)
                 .help("Back to the list")

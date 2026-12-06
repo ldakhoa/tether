@@ -20,6 +20,26 @@ extension ContentSize {
         case .accessibilityExtraExtraExtraLarge: "Accessibility XXX Large"
         }
     }
+
+    /// The font-size label for `platform`: Dynamic Type names on Apple platforms, font-scale
+    /// percentages on Android.
+    public func title(for platform: DevicePlatform) -> String {
+        guard platform == .android else { return title }
+        return switch self {
+        case .extraSmall: "80%"
+        case .small: "85%"
+        case .medium: "90%"
+        case .large: "100% (Default)"
+        case .extraLarge: "115%"
+        case .extraExtraLarge: "130%"
+        case .extraExtraExtraLarge: "150%"
+        case .accessibilityMedium: "170%"
+        case .accessibilityLarge: "185%"
+        case .accessibilityExtraLarge: "200%"
+        case .accessibilityExtraExtraLarge: "225%"
+        case .accessibilityExtraExtraExtraLarge: "250%"
+        }
+    }
 }
 
 /// A named place for the location presets.
@@ -160,15 +180,90 @@ public final class DeviceSettingsModel {
         return "Custom"
     }
 
+    public var isAndroid: Bool { session.device.platform == .android }
     public var supportsSettings: Bool { session.capabilities.contains(.settings) }
     public var supportsLocation: Bool { session.capabilities.contains(.location) }
     public var isSupported: Bool { supportsSettings || supportsLocation }
+
+    /// Display & accessibility rows relevant to this device's platform. Android leaves out
+    /// Apple-only controls (Liquid Glass, Show Borders, Reduce Transparency, VoiceOver).
+    public var visibleDisplayFields: [SettingField] {
+        if isAndroid {
+            [.appearance, .colorFilter, .contentSize, .reduceMotion, .increaseContrast, .slowAnimations]
+        } else {
+            [
+                .appearance, .liquidGlass, .colorFilter, .contentSize, .reduceMotion,
+                .increaseContrast, .showBorders, .reduceTransparency, .voiceOver, .slowAnimations,
+            ]
+        }
+    }
+
+    /// Display & accessibility rows reported as available by this device. Unavailable fields
+    /// are omitted rather than shown disabled.
+    public var availableDisplayFields: [SettingField] {
+        guard supportsSettings else { return [] }
+        return visibleDisplayFields.filter { canChange($0) }
+    }
+
+    /// Sound & audio-route rows reported as available by this device.
+    public var availableSoundFields: [SettingField] {
+        guard supportsSettings else { return [] }
+        let candidates: [SettingField] = showsAudioRoutes ? [.volume, .audioOutput, .audioInput] : [.volume]
+        return candidates.filter { canChange($0) }
+    }
+
+    /// Whether the Location card is shown: omitted whenever the device cannot simulate location.
+    public var showsLocationCard: Bool { supportsLocation }
+
+    /// Mac audio Output/Input routing is simulator-only; Android controls media volume only.
+    public var showsAudioRoutes: Bool { !isAndroid }
+
+    /// Whether at least one setting or location control is available to show.
+    public var hasAvailableControls: Bool {
+        !availableDisplayFields.isEmpty || showsLocationCard || !availableSoundFields.isEmpty
+    }
+
+    /// Platform-idiomatic row title for `field`.
+    public func title(for field: SettingField) -> String {
+        if isAndroid {
+            return switch field {
+            case .appearance: "Theme"
+            case .liquidGlass: "Liquid Glass"
+            case .colorFilter: "Color Correction"
+            case .contentSize: "Font Size"
+            case .reduceMotion: "Remove Animations"
+            case .increaseContrast: "High Contrast Text"
+            case .showBorders: "Show Borders"
+            case .reduceTransparency: "Reduce Transparency"
+            case .voiceOver: "TalkBack"
+            case .slowAnimations: "Slow Animations"
+            case .volume: "Media Volume"
+            case .audioOutput: "Output"
+            case .audioInput: "Input"
+            }
+        }
+        return switch field {
+        case .appearance: "Appearance"
+        case .liquidGlass: "Liquid Glass"
+        case .colorFilter: "Color Filter"
+        case .contentSize: "Text Size"
+        case .reduceMotion: "Reduce Motion"
+        case .increaseContrast: "Increase Contrast"
+        case .showBorders: "Show Borders"
+        case .reduceTransparency: "Reduce Transparency"
+        case .voiceOver: "VoiceOver"
+        case .slowAnimations: "Slow Animations"
+        case .volume: "Sound"
+        case .audioOutput: "Output"
+        case .audioInput: "Input"
+        }
+    }
 
     // MARK: Settings
 
     public func refresh() async {
         defer { hasLoaded = true }
-        if outputDevices.isEmpty && inputDevices.isEmpty {
+        if showsAudioRoutes && outputDevices.isEmpty && inputDevices.isEmpty {
             let provider = audioDevices
             (outputDevices, inputDevices) = await Task.detached(priority: .userInitiated) {
                 (provider.outputDevices(), provider.inputDevices())

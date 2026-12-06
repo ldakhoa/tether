@@ -47,7 +47,9 @@ private struct AccessibilityContent: View {
     var body: some View {
         VStack(spacing: 0) {
             Picker("Section", selection: $model.section) {
-                ForEach(AccessibilityModel.Section.allCases) { Text($0.title).tag($0) }
+                ForEach(AccessibilityModel.Section.allCases) {
+                    Text($0.title(for: model.session.device.platform)).tag($0)
+                }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -74,13 +76,16 @@ private struct AuditSection: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 InspectorCard {
-                    InspectorRow("Largest Text Size", systemImage: "textformat.size") {
-                        Toggle("Check with the largest text size", isOn: $model.checksLargestText)
+                    InspectorRow(model.isAndroid ? "Largest Font Size" : "Largest Text Size", systemImage: "textformat.size") {
+                        Toggle(model.isAndroid ? "Check with the largest font size" : "Check with the largest text size",
+                               isOn: $model.checksLargestText)
                             .labelsHidden()
                             .toggleStyle(.switch)
                             .controlSize(.mini)
                     }
-                    .help("Also switches the device to the largest accessibility text size for a few seconds, reads the screen again and switches back.")
+                    .help(model.isAndroid
+                        ? "Also switches the device to the largest Android font scale for a few seconds, reads the screen again and switches back."
+                        : "Also switches the device to the largest accessibility text size for a few seconds, reads the screen again and switches back.")
                     RowDivider()
                     HStack {
                         Button {
@@ -271,7 +276,7 @@ private struct NavigatorSection: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Label(
-                        "Reproduces VoiceOver from the accessibility tree; it isn’t the real VoiceOver, and an app that sets its own reading order may be read differently.",
+                        "Reproduces \(model.screenReaderName) from the accessibility tree; it isn’t the real \(model.screenReaderName), and an app that sets its own reading order may be read differently.",
                         systemImage: "info.circle"
                     )
                     .font(.caption)
@@ -341,7 +346,7 @@ private struct CurrentCard: View {
                 if !stop.traits.isEmpty { detailRow("Traits", stop.traits.joined(separator: ", ")) }
                 if let hint = stop.hint { detailRow("Hint", hint) }
             } else {
-                Text(model.isReadingStops ? "Reading the screen…" : "Nothing on screen for VoiceOver to read.")
+                Text(model.isReadingStops ? "Reading the screen…" : "Nothing on screen for \(model.screenReaderName) to read.")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
@@ -393,7 +398,7 @@ private struct ControlsCard: View {
                 } label: {
                     Label("Activate", systemImage: "hand.tap")
                 }
-                .help("Tap the element’s centre, as VoiceOver’s double tap does (Return)")
+                .help("Tap the element’s centre, as \(model.screenReaderName)’s double tap does (Return)")
                 .disabled(model.current == nil)
                 Spacer(minLength: 0)
                 Toggle(isOn: $model.speaks) {

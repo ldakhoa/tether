@@ -105,7 +105,7 @@ struct DeviceSidebar: View {
         .themedSidebar()
         .toolbar {
             ToolbarItem {
-                AddDeviceMenu(isCreating: $isCreating)
+                AddDeviceMenu(isCreating: $isCreating, creatingPlatform: $creatingPlatform)
             }
         }
         .onChange(of: model.filterFocusRequest) { isFilterFocused = true }
@@ -139,8 +139,10 @@ struct DeviceSidebar: View {
             "Delete “\(deleting?.name ?? "")”?", isPresented: isPresented($deleting), presenting: deleting
         ) { device in
             Button("Delete", role: .destructive) { devices.delete(device.id) }
-        } message: { _ in
-            Text("The simulator and all of its apps and data will be deleted. This can’t be undone.")
+        } message: { device in
+            Text(device.kind == .emulator
+                ? "The Android emulator and all of its apps and data will be deleted. This can’t be undone."
+                : "The simulator and all of its apps and data will be deleted. This can’t be undone.")
         }
         .confirmationDialog(
             UnpairPrompt.title(for: unpairing?.name ?? ""), isPresented: isPresented($unpairing), presenting: unpairing
@@ -175,7 +177,7 @@ struct DeviceSidebar: View {
             }
         }
         Divider()
-        Button("Copy UDID") {
+        Button("Copy \(DeviceInfoText.identifierLabel(for: device))") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(device.id.rawValue, forType: .string)
         }
@@ -228,19 +230,48 @@ struct DeviceSidebar: View {
     }
 }
 
-/// The "+" in the title bar: start a simulator you have, or create one.
+/// The "+" in the title bar: start a simulator or Android emulator you have, or create one.
 struct AddDeviceMenu: View {
     @Binding var isCreating: Bool
+    @Binding var creatingPlatform: DevicePlatform?
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        let stopped = model.devices.listedDevices.filter { $0.kind != .physical && $0.state == .shutdown }
+        let platforms = CreateSimulatorForm.platforms(in: model.devices.catalogs)
+        let hasApple = platforms.contains { $0 != .android }
+        let hasAndroid = platforms.contains(.android)
+        let stoppedSimulators = model.devices.listedDevices.filter { $0.kind == .simulator && $0.state == .shutdown }
+        let stoppedEmulators = model.devices.listedDevices.filter { $0.kind == .emulator && $0.state == .shutdown }
+        let label = hasAndroid ? "Add Virtual Device" : "Add Simulator"
+
         Menu {
-            Button("New Simulator…") { isCreating = true }
+            if hasApple || !hasAndroid {
+                Button("New Simulator…") {
+                    creatingPlatform = platforms.first { $0 != .android }
+                    isCreating = true
+                }
                 .disabled(!model.devices.canCreateDevices)
-            if !stopped.isEmpty {
+            }
+            if hasAndroid {
+                Button("New Android Emulator…") {
+                    creatingPlatform = .android
+                    isCreating = true
+                }
+                .disabled(!model.devices.canCreateDevices)
+            }
+            if !stoppedSimulators.isEmpty {
                 Section("Start a Simulator") {
-                    ForEach(stopped) { device in
+                    ForEach(stoppedSimulators) { device in
+                        Button(device.name) {
+                            model.devices.selection = device.id
+                            model.devices.boot(device.id)
+                        }
+                    }
+                }
+            }
+            if !stoppedEmulators.isEmpty {
+                Section("Start an Emulator") {
+                    ForEach(stoppedEmulators) { device in
                         Button(device.name) {
                             model.devices.selection = device.id
                             model.devices.boot(device.id)
@@ -249,10 +280,10 @@ struct AddDeviceMenu: View {
                 }
             }
         } label: {
-            Label("Add Simulator", systemImage: "plus")
+            Label(label, systemImage: "plus")
         }
         .menuIndicator(.hidden)
-        .help("Add Simulator")
+        .help(label)
     }
 }
 
@@ -376,7 +407,12 @@ private struct DeviceGlyph: View {
 
         init?(systemImage: String, family: DeviceShape.Family?) {
             switch (systemImage, family) {
-            case (_, .foldableCover?), (_, .foldableInner?): self = .foldable
+            case (_, .foldableCover?), (_, .foldableInner?),
+                 (_, .androidFoldableCover?), (_, .androidFoldableInner?),
+                 (_, .androidFlipCover?), (_, .androidFlipInner?):
+                self = .foldable
+            case (_, .androidTablet?):
+                self = .tablet
             case (_, .phoneWithHomeButton?): self = .phoneWithHomeButton
             case ("iphone", _), ("smartphone", _): self = .phone
             case ("ipad", _): self = .tablet
@@ -552,7 +588,7 @@ struct NoDevicesRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("No devices")
                     .fontWeight(.medium)
-                Text("Connect an iPhone or iPad")
+                Text("Connect an iPhone, iPad or Android")
                     .font(.subheadline)
                     .foregroundStyle(.theme.secondaryText)
             }
@@ -604,7 +640,7 @@ struct EmptyDevicesView: View {
             Label(problems.isEmpty ? "No Devices" : "Devices Unavailable", systemImage: "iphone.slash")
         } description: {
             if problems.isEmpty {
-                Text("Create a simulator with the + button, or connect a device.")
+                Text("Create a simulator or Android emulator with the + button, or connect a device.")
             } else {
                 VStack(spacing: 8) {
                     ForEach(problems) { backend in

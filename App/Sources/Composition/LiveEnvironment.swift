@@ -152,14 +152,20 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
 func liveBackends(physical: PhysicalDeviceBackend) -> [any DeviceBackend] {
     // A slim boot that a crashed Tether left half done would make the next boot slim too.
     SimulatorSlimBoot.recoverInterruptedBoots()
-    // Android emulators from the Android SDK, when this Mac has one. Without it the backend lists
-    // nothing; the sidebar does not ask anyone to install it (`BackendStatus.isQuietWhenUnavailable`),
-    // and the reason goes to the log once.
+    // Android emulators and real Android devices (USB / Wireless Debugging), when this Mac has the
+    // Android SDK / platform-tools. Without them the backends list nothing; the sidebar does not
+    // ask anyone to install them (`BackendStatus.isQuietWhenUnavailable`), and the reason goes to
+    // the log once.
     let android = AndroidBackend()
+    let androidPhysical = AndroidPhysicalBackend()
     Task.detached(priority: .utility) {
         if case .unavailable(let reason, let recovery) = await android.availability() {
             Logger(subsystem: Tether.identity.loggerSubsystem, category: "Android")
                 .info("Android emulators are off: \(reason, privacy: .public) \(recovery ?? "", privacy: .public)")
+        }
+        if case .unavailable(let reason, let recovery) = await androidPhysical.availability() {
+            Logger(subsystem: Tether.identity.loggerSubsystem, category: "Android")
+                .info("Real Android devices are off: \(reason, privacy: .public) \(recovery ?? "", privacy: .public)")
         }
     }
     let simulators = SimulatorBackend()
@@ -169,7 +175,7 @@ func liveBackends(physical: PhysicalDeviceBackend) -> [any DeviceBackend] {
         guard let developer = await simulators.resolvedDeveloperDirectory() else { return }
         await MainActor.run { FoldableModelLocator.developerDirectory = developer }
     }
-    return [simulators, physical, android]
+    return [simulators, physical, androidPhysical, android]
 }
 
 enum LiveServices {

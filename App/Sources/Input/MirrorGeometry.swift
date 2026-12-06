@@ -47,8 +47,9 @@ struct MirrorGeometry: Equatable, Sendable {
     /// pointer on the model is what is touched.
     var projection: FoldableProjection?
 
-    /// `hingeAngle` (degrees, 180 flat) bends the drawing at the screen's horizontal middle in
-    /// native orientation; leave it nil for anything but an open foldable.
+    /// `hingeAngle` (degrees, 180 flat) bends the drawing along `foldAxis` (defaulting to the
+    /// shape's hinge crease axis, or `.horizontal`) through the screen's middle; leave it nil for
+    /// anything but an open foldable.
     ///
     /// `fitCanvas` is the upright drawing, in device points, that zooming to fit fits into
     /// `bounds` instead of this one: a closed foldable fits its open self, so it is drawn at the
@@ -62,6 +63,7 @@ struct MirrorGeometry: Equatable, Sendable {
         bounds: CGRect,
         zoom: ZoomMode = .fit,
         hingeAngle: Double? = nil,
+        foldAxis: FoldAxis? = nil,
         fitCanvas: CGSize? = nil,
         pan: CGPoint = .zero,
         viewport: CGRect? = nil
@@ -77,7 +79,9 @@ struct MirrorGeometry: Equatable, Sendable {
         canvasSize = layout.canvas
         bodyInCanvas = layout.body
         screenInCanvas = layout.screen
-        bend = HingeBend(hingeAngle: hingeAngle, canvasSize: layout.canvas, hingeY: layout.screen.midY)
+        let resolvedAxis = foldAxis ?? shape.hinge?.foldAxis ?? .horizontal
+        let hingePos = resolvedAxis == .vertical ? layout.screen.midX : layout.screen.midY
+        bend = HingeBend(hingeAngle: hingeAngle, canvasSize: layout.canvas, hingePosition: hingePos, axis: resolvedAxis)
 
         let upright = orientation.uprightSize(for: layout.canvas)
         let scale: CGFloat =

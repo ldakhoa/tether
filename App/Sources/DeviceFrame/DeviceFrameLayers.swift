@@ -208,6 +208,9 @@ final class DeviceFrameLayers {
             path.addLine(to: CGPoint(x: x1, y: top + outer))
             path.addQuadCurve(to: CGPoint(x: x1 + outer, y: top), control: CGPoint(x: x1, y: top))
             path.closeSubpath()
+        case .punchHole(let diameter, let top):
+            let rect = CGRect(x: screen.midX - diameter / 2, y: screen.minY + top, width: diameter, height: diameter).scaled(by: s)
+            path.addEllipse(in: rect)
         case .none:
             break
         }
@@ -235,6 +238,10 @@ final class DeviceFrameLayers {
             let inset = geometry.shape.bandWidth
             let spine = CGRect(x: body.minX, y: body.minY + inset, width: width, height: body.height - 2 * inset).scaled(by: s)
             path.addRoundedRect(in: spine, cornerWidth: spine.width / 2, cornerHeight: spine.width / 2)
+        case .topSpine(let height):
+            let inset = geometry.shape.bandWidth
+            let spine = CGRect(x: body.minX + inset, y: body.minY, width: body.width - 2 * inset, height: height).scaled(by: s)
+            path.addRoundedRect(in: spine, cornerWidth: spine.height / 2, cornerHeight: spine.height / 2)
         case .crease:
             let screen = geometry.screenInCanvas
             let thickness: CGFloat = 1
@@ -242,6 +249,13 @@ final class DeviceFrameLayers {
             let right = CGRect(x: screen.maxX, y: screen.midY - thickness / 2, width: body.maxX - screen.maxX, height: thickness)
             path.addRect(left.scaled(by: s))
             path.addRect(right.scaled(by: s))
+        case .verticalCrease:
+            let screen = geometry.screenInCanvas
+            let thickness: CGFloat = 1
+            let top = CGRect(x: screen.midX - thickness / 2, y: body.minY, width: thickness, height: screen.minY - body.minY)
+            let bottom = CGRect(x: screen.midX - thickness / 2, y: screen.maxY, width: thickness, height: body.maxY - screen.maxY)
+            path.addRect(top.scaled(by: s))
+            path.addRect(bottom.scaled(by: s))
         }
         return path
     }

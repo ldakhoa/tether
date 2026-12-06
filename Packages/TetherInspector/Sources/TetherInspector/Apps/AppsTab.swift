@@ -54,11 +54,18 @@ private struct AppsContent: View {
         var id: String { app.bundleID }
     }
 
-    private static let installTypes: [UTType] = [
+    private static let appleInstallTypes: [UTType] = [
         .applicationBundle,
         Files.type(forExtension: "ipa", conformingTo: .archive),
+    ]
+
+    private static let androidInstallTypes: [UTType] = [
         Files.type(forExtension: "apk", conformingTo: .archive),
     ]
+
+    private var installTypes: [UTType] {
+        model.isAndroid ? Self.androidInstallTypes : Self.appleInstallTypes
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -80,7 +87,7 @@ private struct AppsContent: View {
             }
         }
         .sheet(item: $defaultsModel) { UserDefaultsSheet(model: $0) }
-        .fileImporter(isPresented: $isChoosingInstallFile, allowedContentTypes: Self.installTypes) { result in
+        .fileImporter(isPresented: $isChoosingInstallFile, allowedContentTypes: installTypes) { result in
             if case .success(let url) = result {
                 Task { await model.install(from: url) }
             }
@@ -155,7 +162,7 @@ private struct AppsContent: View {
         HStack(spacing: 6) {
             SearchField("Filter", text: $model.searchText)
             Picker("Show", selection: $model.filter) {
-                ForEach(AppsModel.Filter.allCases) { Text($0.title).tag($0) }
+                ForEach(AppsModel.Filter.allCases) { Text($0.title(for: model.session.device.platform)).tag($0) }
             }
             .pickerStyle(.menu)
             .labelsHidden()
@@ -172,7 +179,7 @@ private struct AppsContent: View {
     private var bottomBar: some View {
         HStack(spacing: 2) {
             Button("Install App…", systemImage: "plus") { isChoosingInstallFile = true }
-                .help("Install an .app, .ipa or .apk")
+                .help(model.isAndroid ? "Install an .apk" : "Install an .app or .ipa")
                 .disabled(isInstalling)
             Spacer()
             if model.isLoading && model.hasLoaded {
@@ -229,7 +236,7 @@ private struct AppsContent: View {
                     model.searchText.isEmpty ? "No Apps" : "No Results",
                     systemImage: model.searchText.isEmpty ? "square.grid.2x2" : "magnifyingglass",
                     description: Text(model.searchText.isEmpty
-                        ? "Drop an .app, .ipa or .apk here to install it."
+                        ? (model.isAndroid ? "Drop an .apk here to install it." : "Drop an .app or .ipa here to install it.")
                         : "No app matches “\(model.searchText)”.")
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -271,7 +278,7 @@ private struct AppsContent: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            let installable = urls.filter(AppsModel.isInstallable)
+            let installable = urls.filter(model.isInstallable)
             guard let url = installable.first else { return false }
             Task {
                 for url in installable {
@@ -285,9 +292,9 @@ private struct AppsContent: View {
     @ViewBuilder
     private func menuItems(for app: AppInfo) -> some View {
         Button("Launch") { Task { await model.launch(app) } }
-        Button("Terminate") { Task { await model.terminate(app) } }
+        Button(model.isAndroid ? "Force Stop" : "Terminate") { Task { await model.terminate(app) } }
         Divider()
-        Button("Copy Bundle Identifier") { Pasteboard.copy(app.bundleID) }
+        Button(model.isAndroid ? "Copy Package Name" : "Copy Bundle Identifier") { Pasteboard.copy(app.bundleID) }
         if model.canEditUserDefaults(app) {
             Button("User Defaults…") { defaultsModel = model.userDefaultsModel(for: app) }
         }

@@ -31,11 +31,16 @@ final class MirrorNSView: NSView {
         /// The grid, rulers, design image and highlights drawn over the screen.
         var designOverlay = DesignOverlayConfiguration()
         /// A foldable's hinge angle in degrees (0 closed, 180 flat), or nil to draw flat. Only an
-        /// open foldable (`.foldableInner`, framed or not) is drawn bent; other shapes ignore it.
+        /// open foldable (`.foldableInner`, `.androidFoldableInner`, `.androidFlipInner`, framed or
+        /// not) is drawn bent; other shapes ignore it.
         var hingeAngle: Double?
         /// Whether a foldable is being folded or unfolded now. Its two screens differ by a
         /// quarter turn, and the change from one to the other is not drawn as the device turning.
         var isFolding = false
+        /// Explicit cover vs inner display flag reported by the session's `ActiveDisplay`, if any.
+        var activeDisplayIsCover: Bool?
+        /// Explicit fold axis reported by the session's `ActiveDisplay`, if any.
+        var activeDisplayFoldAxis: FoldAxis?
     }
 
     var onInput: ((InputEvent) -> Void)?
@@ -145,6 +150,7 @@ final class MirrorNSView: NSView {
     private let designOverlay = DesignOverlayLayers()
     private var trackingArea: NSTrackingArea?
     private var display: (any DeviceDisplay)?
+    private var lastDisplayedInfo: DisplayInfo?
     private var frameTask: Task<Void, Never>?
     private var currentSurface: IOSurface?
     private var alignedCopy: AlignedSurfaceCopy?
@@ -224,7 +230,12 @@ final class MirrorNSView: NSView {
             }
         }
         if !new.capturesKeyboard { escapeHold?.cancel() }
-        if new.device != old.device || new.showsFrame != old.showsFrame { shape = nil }
+        if new.device != old.device || new.showsFrame != old.showsFrame
+            || new.activeDisplayIsCover != old.activeDisplayIsCover
+            || new.activeDisplayFoldAxis != old.activeDisplayFoldAxis
+        {
+            shape = nil
+        }
         if new.isFolding || old.isFolding { lastFoldingAt = .now }
         if new.orientation != old.orientation { orientationAfterOpening = nil }
         updateOpeningPreview(old: old)
@@ -278,6 +289,7 @@ final class MirrorNSView: NSView {
         frameTask?.cancel()
         frameTask = nil
         self.display = display
+        lastDisplayedInfo = display?.info
         currentSurface = nil
         alignedCopy = nil
         shape = nil
@@ -323,6 +335,11 @@ final class MirrorNSView: NSView {
     }
 
     private func present(_ frame: DisplayFrame) {
+        if let info = display?.info, info != lastDisplayedInfo {
+            lastDisplayedInfo = info
+            shape = nil
+            needsLayout = true
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let currentSurface, currentSurface === frame.surface {
@@ -461,8 +478,9 @@ final class MirrorNSView: NSView {
 
     private func currentShape(for size: CGSize) -> DeviceShape {
         if let shape { return shape }
-        let base = configuration.device.map { DeviceShapeCatalog.shape(for: $0, screenSize: size) }
-            ?? DeviceShape.make(.generic, screenSize: size)
+        let base = configuration.device.map {
+            DeviceShapeCatalog.shape(for: $0, screenSize: size, isCover: configuration.activeDisplayIsCover)
+        } ?? DeviceShape.make(.generic, screenSize: size)
         let shape = configuration.showsFrame ? base : base.withoutFrame
         self.shape = shape
         baseFamily = base.family
@@ -480,7 +498,9 @@ final class MirrorNSView: NSView {
         }
         let shape = currentShape(for: size)
         // Only an open foldable bends; with the frame off its bare screen bends too.
-        let bendsAtHinge = baseFamily == .foldableInner
+        let bendsAtHinge = baseFamily?.isOpenFoldable == true
+        let foldAxis: FoldAxis? = configuration.activeDisplayFoldAxis
+            ?? (baseFamily == .androidFoldableInner ? .vertical : nil)
         let viewport = fitViewport
         let fitScale = MirrorGeometry.fitScale(uprightCanvas: windowCanvas(displaySize: size, shape: shape), in: viewport.size)
         let targetScale: CGFloat = switch configuration.isCompact ? .fit : configuration.zoom {
@@ -495,6 +515,7 @@ final class MirrorNSView: NSView {
             bounds: bounds,
             zoom: .scale(drawing.scale),
             hingeAngle: bendsAtHinge ? configuration.hingeAngle : nil,
+            foldAxis: foldAxis,
             pan: drawing.pan,
             viewport: viewport
         )
@@ -700,11 +721,14 @@ final class MirrorNSView: NSView {
     /// Shows the device bent at its hinge when `geometry` has a bend, flat otherwise, easing
     /// between the two. The flat drawing is the only one in play for every other device.
     private func layoutBend(_ geometry: MirrorGeometry, animated: Bool) {
-        let unfolded = drawnFamily == .foldableCover && baseFamily == .foldableInner
+        let unfolded = (drawnFamily?.isFoldableCover == true) && (baseFamily?.isOpenFoldable == true)
         drawnFamily = baseFamily
         let target = geometry.bend
+        let bendAxis = target?.axis ?? geometry.shape.hinge?.foldAxis ?? configuration.activeDisplayFoldAxis
+            ?? (baseFamily == .androidFoldableInner ? .vertical : .horizontal)
+        let hingePos = bendAxis == .vertical ? geometry.screenInCanvas.midX : geometry.screenInCanvas.midY
         let start = unfolded && animated && configuration.hingeAngle != nil
-            ? HingeBend(hingeAngle: Self.unfoldStartAngle, canvasSize: geometry.canvasSize, hingeY: geometry.screenInCanvas.midY)
+            ? HingeBend(hingeAngle: Self.unfoldStartAngle, canvasSize: geometry.canvasSize, hingePosition: hingePos, axis: bendAxis)
             : nil
         guard target != nil || drawsBent || start != nil else { return }
         let rig = bendLayers ?? makeBendLayers()
@@ -723,7 +747,7 @@ final class MirrorNSView: NSView {
                 bendGeneration += 1
                 rig.show(target, animated: animated)
             }
-        } else if animated, baseFamily == .foldableInner, bendTarget != nil || start != nil {
+        } else if animated, baseFamily?.isOpenFoldable == true, bendTarget != nil || start != nil {
             // Opened flat: ease the bend out, then hand over to the flat drawing.
             let from: HingeBendLayers.Start = drawsBent ? .onScreen : .bend(start)
             drawsBent = true
@@ -735,7 +759,7 @@ final class MirrorNSView: NSView {
                 guard let self, self.bendGeneration == generation else { return }
                 self.finishFlattening()
             }
-        } else if !animated || baseFamily != .foldableInner {
+        } else if !animated || baseFamily?.isOpenFoldable != true {
             // Folded to the cover display, another device, or no window to animate in.
             finishFlattening()
         }

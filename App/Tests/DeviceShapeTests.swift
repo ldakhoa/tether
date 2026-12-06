@@ -60,14 +60,31 @@ struct DeviceShapeTests {
         #expect(DeviceShapeCatalog.family(for: ultra, screenSize: CGSize(width: 205, height: 251)) == .watchWithActionButton)
     }
 
+    @Test func androidDevicesGetTheirOwnShapes() {
+        let phone = device("Pixel 9", "tokay", platform: .android)
+        #expect(DeviceShapeCatalog.family(for: phone, screenSize: CGSize(width: 412, height: 915)) == .androidPhone)
+
+        let tablet = device("Pixel Tablet", "tangorpro", platform: .android)
+        #expect(DeviceShapeCatalog.family(for: tablet, screenSize: CGSize(width: 800, height: 1280)) == .androidTablet)
+
+        let book = device("Pixel 9 Pro Fold", "pixel_9_pro_fold", platform: .android)
+        #expect(DeviceShapeCatalog.family(for: book, screenSize: CGSize(width: 411, height: 923)) == .androidFoldableCover)
+        #expect(DeviceShapeCatalog.family(for: book, screenSize: CGSize(width: 791, height: 820)) == .androidFoldableInner)
+
+        let flip = device("Galaxy Z Flip6", "b6q", platform: .android)
+        #expect(DeviceShapeCatalog.family(for: flip, screenSize: CGSize(width: 400, height: 420)) == .androidFlipCover)
+        #expect(DeviceShapeCatalog.family(for: flip, screenSize: CGSize(width: 411, height: 1006)) == .androidFlipInner)
+    }
+
     @Test func otherPlatformsFallBackToTheGenericShape() {
-        let android = device("Pixel 9", nil, platform: .android)
-        #expect(DeviceShapeCatalog.family(for: android, screenSize: CGSize(width: 412, height: 915)) == .generic)
+        let tv = device("Apple TV 4K", nil, platform: .tvOS)
+        #expect(DeviceShapeCatalog.family(for: tv, screenSize: CGSize(width: 960, height: 540)) == .generic)
     }
 
     @Test(arguments: [
         DeviceShape.Family.phoneWithIsland, .phoneWithNotch, .phoneWithHomeButton, .tablet, .tabletWithHomeButton, .generic,
-        .watch, .watchWithActionButton,
+        .watch, .watchWithActionButton, .androidPhone, .androidTablet, .androidFoldableCover, .androidFoldableInner,
+        .androidFlipCover, .androidFlipInner,
     ])
     func everyFramedShapeIsConsistent(family: DeviceShape.Family) {
         let size = CGSize(width: 400, height: 860)

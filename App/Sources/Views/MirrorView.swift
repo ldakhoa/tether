@@ -250,7 +250,9 @@ struct MirrorSurface: NSViewRepresentable {
             shortcutPolicy: KeyboardCapturePolicy(rawValue: shortcutPolicy) ?? .default,
             designOverlay: designOverlay,
             hingeAngle: mirror.hingeAngle,
-            isFolding: mirror.pendingFold != nil
+            isFolding: mirror.pendingFold != nil,
+            activeDisplayIsCover: mirror.activeDisplay?.isCover,
+            activeDisplayFoldAxis: mirror.activeDisplay?.foldAxis
         ))
         view.pointerTool = window.designTools.pointerTool
         // The Web Inspector's element picker takes the mouse while its page is in inspect mode.
@@ -305,7 +307,10 @@ extension DeviceDescriptor {
     var placeholderScreenSize: CGSize {
         // A foldable that is not running is drawn closed, with its cover display's own shape:
         // a typical phone's taller screen does not fit the closed device.
-        if DeviceShapeCatalog.isFoldable(self) { return DeviceShapeCatalog.coverDisplaySize }
+        if DeviceShapeCatalog.isAppleFoldable(self) { return DeviceShapeCatalog.coverDisplaySize }
+        if DeviceShapeCatalog.isAndroidFlip(self) { return CGSize(width: 400, height: 420) }
+        if DeviceShapeCatalog.isAndroidBookFoldable(self) { return CGSize(width: 411, height: 923) }
+        if DeviceShapeCatalog.isAndroidTablet(self, screenSize: .zero) { return CGSize(width: 800, height: 1280) }
         return switch platform {
         case .iPadOS: CGSize(width: 820, height: 1180)
         case .watchOS: CGSize(width: 205, height: 251)

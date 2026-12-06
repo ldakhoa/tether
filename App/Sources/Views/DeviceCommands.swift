@@ -59,7 +59,9 @@ struct DeviceCommands: Commands {
             }
             Divider()
             DeviceActionItems(mirror: mirror, window: mirror == nil ? nil : target?.window, platform: platform, showsShortcuts: true)
-            InspectWebViewsButton(device: device, model: model)
+            if platform != .android {
+                InspectWebViewsButton(device: device, model: model)
+            }
             InspectViewsButton(device: device, capabilities: mirror?.capabilities, model: model)
             Divider()
             Button("Rotate Left") { mirror?.rotateLeft() }
@@ -74,7 +76,7 @@ struct DeviceCommands: Commands {
             DesignToolsMenu(window: target?.window)
             if let settings = target?.window.deviceSettings, settings.deviceID == device?.id {
                 Divider()
-                DeviceSettingsMenus(settings: settings)
+                DeviceSettingsMenus(settings: settings, platform: platform)
             }
             Divider()
             Button("Screenshot") { mirror?.saveScreenshot() }
@@ -137,9 +139,10 @@ struct DeviceCommands: Commands {
         CommandGroup(after: .newItem) {
             let platforms = CreateSimulatorForm.platforms(in: model.devices.catalogs)
             if !platforms.isEmpty {
-                Menu("New Simulator") {
+                Menu(platforms.contains(.android) ? "New Virtual Device" : "New Simulator") {
                     ForEach(platforms, id: \.self) { platform in
-                        Button("\(platform.displayName) Simulator…") {
+                        let kind = platform == .android ? "Emulator" : "Simulator"
+                        Button("\(platform.displayName) \(kind)…") {
                             model.showMainWindow(openWindow)
                             model.devices.createRequest = platform
                         }

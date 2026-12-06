@@ -28,20 +28,100 @@ struct AndroidWiringTests {
         #expect(DevicePlatform.android.symbolName == "smartphone")
     }
 
-    @Test func androidFramesAreGeneric() {
-        let family = DeviceShapeCatalog.family(for: emulator("Pixel"), screenSize: .init(width: 412, height: 915))
-        #expect(family == .generic)
+    @Test func androidDevicesGetNativeAndroidFrames() {
+        let phone = DeviceShapeCatalog.family(for: emulator("Pixel"), screenSize: .init(width: 412, height: 915))
+        #expect(phone == .androidPhone)
+        let fold = DeviceDescriptor(
+            id: "fold", name: "Pixel 9 Pro Fold", kind: .emulator, platform: .android, osVersion: "15",
+            modelName: "Pixel 9 Pro Fold", modelIdentifier: "pixel_9_pro_fold", state: .booted,
+            backendID: AndroidBackend.backendID, formFactor: .foldable
+        )
+        #expect(DeviceShapeCatalog.family(for: fold, screenSize: .init(width: 411, height: 923)) == .androidFoldableCover)
+        #expect(DeviceShapeCatalog.family(for: fold, screenSize: .init(width: 791, height: 820)) == .androidFoldableInner)
     }
 
     @Test func aMissingSDKIsNotShownAsAProblem() {
-        // The registry reports backends by display name; the quiet list must match the backend's.
+        // The registry reports backends by display name; the quiet list must match both Android backends.
         #expect(BackendStatus.quietWhenUnavailable.contains(AndroidBackend().displayName))
+        #expect(BackendStatus.quietWhenUnavailable.contains(AndroidPhysicalBackend().displayName))
         let missing = BackendStatus(
             name: AndroidBackend().displayName,
             availability: .unavailable(reason: "The Android SDK is not installed.", recovery: nil)
         )
         #expect(missing.isQuietWhenUnavailable)
+        let missingPhysical = BackendStatus(
+            name: AndroidPhysicalBackend().displayName,
+            availability: .unavailable(reason: "Android platform-tools (adb) is not installed.", recovery: nil)
+        )
+        #expect(missingPhysical.isQuietWhenUnavailable)
         #expect(!BackendStatus(name: "Simulators", availability: .available).isQuietWhenUnavailable)
+    }
+
+    @Test func androidUnavailableAdviceExplainsUSBDebuggingAndOffline() {
+        let unauth = DeviceDescriptor(
+            id: "USB1", name: "Pixel 9", kind: .physical, platform: .android, osVersion: "15",
+            modelName: "Pixel 9", state: .unavailable, backendID: AndroidPhysicalBackend.backendID,
+            unavailabilityReason: "USB debugging is not authorized: unlock the device and tap Allow."
+        )
+        #expect(UnavailabilityAdvice.advice(for: unauth).contains("Allow USB debugging"))
+
+        let offline = DeviceDescriptor(
+            id: "WIFI1", name: "Pixel 9", kind: .physical, platform: .android, osVersion: "15",
+            modelName: "Pixel 9", state: .unavailable, backendID: AndroidPhysicalBackend.backendID,
+            unavailabilityReason: "The device is offline."
+        )
+        #expect(UnavailabilityAdvice.advice(for: offline).lowercased().contains("usb"))
+    }
+
+    @Test func androidInfoTextUsesDPDensityFormFactorAndNativeIDLabels() {
+        let emu = emulator("Pixel_9_Pro_Fold_API_35", .booted)
+        var fold = emu
+        fold.modelName = "Pixel 9 Pro Fold"
+        fold.formFactor = .foldable
+        var flip = emu
+        flip.modelName = "Galaxy Z Flip 6"
+        flip.formFactor = .flip
+        var tablet = emu
+        tablet.modelName = "Pixel Tablet"
+        tablet.formFactor = .tablet
+        let physical = DeviceDescriptor(
+            id: "R5CT123456A", name: "Pixel 9", kind: .physical, platform: .android, osVersion: "15",
+            modelName: "Pixel 9", state: .booted, backendID: AndroidPhysicalBackend.backendID
+        )
+        let ios = DeviceDescriptor(
+            id: "IOS-UUID", name: "iPhone 17", kind: .simulator, platform: .iOS, osVersion: "26.3",
+            modelName: "iPhone 17", state: .booted, backendID: "simctl"
+        )
+
+        #expect(DeviceInfoText.identifierLabel(for: emu) == "AVD Name")
+        #expect(DeviceInfoText.identifierLabel(for: physical) == "ADB Serial")
+        #expect(DeviceInfoText.identifierLabel(for: ios) == "UDID")
+
+        #expect(DeviceInfoText.formFactor(for: emu) == "Phone")
+        #expect(DeviceInfoText.formFactor(for: fold) == "Foldable")
+        #expect(DeviceInfoText.formFactor(for: flip) == "Flip")
+        #expect(DeviceInfoText.formFactor(for: tablet) == "Tablet")
+        #expect(DeviceInfoText.formFactor(for: ios) == nil)
+
+        #expect(DeviceInfoText.activeDisplay(name: "Inner", hingeAngle: 180) == "Inner · 180°")
+        #expect(DeviceInfoText.activeDisplay(name: "Cover", hingeAngle: nil) == "Cover")
+        #expect(DeviceInfoText.activeDisplay(name: nil, hingeAngle: 90) == nil)
+
+        let info = DisplayInfo(pixelSize: CGSize(width: 1080, height: 2400), scale: 2.625)
+        let androidScreen = DeviceInfoText.screen(info, platform: .android)?.replacingOccurrences(of: "\u{00A0}", with: " ")
+        #expect(androidScreen == "411 × 914 dp, 1080 × 2400 px, 420 dpi")
+        let iosScreen = DeviceInfoText.screen(info, platform: .iOS)?.replacingOccurrences(of: "\u{00A0}", with: " ")
+        #expect(iosScreen == "411 × 914 pt, 1080 × 2400 px, @2.625x")
+    }
+
+    @Test func postureSymbolsAdaptToHorizontalFlipAxis() {
+        #expect(PostureBarState.symbol(.closed, foldAxis: .vertical) == "rectangle.portrait")
+        #expect(PostureBarState.symbol(.halfOpen, foldAxis: .vertical) == "book")
+        #expect(PostureBarState.symbol(.open, foldAxis: .vertical) == "rectangle.split.2x1")
+
+        #expect(PostureBarState.symbol(.closed, foldAxis: .horizontal) == "square")
+        #expect(PostureBarState.symbol(.halfOpen, foldAxis: .horizontal) == "rectangle.split.1x2")
+        #expect(PostureBarState.symbol(.open, foldAxis: .horizontal) == "rectangle.portrait")
     }
 }
 

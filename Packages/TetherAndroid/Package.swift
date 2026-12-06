@@ -23,6 +23,9 @@ let package = Package(
                 .linkedFramework("Security"),
                 .linkedFramework("IOSurface"),
                 .linkedFramework("Accelerate"),
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("CoreVideo"),
+                .linkedFramework("VideoToolbox"),
             ]
         ),
         .executableTarget(

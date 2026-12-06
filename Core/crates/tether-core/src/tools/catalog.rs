@@ -656,10 +656,12 @@ impl Tool {
             Self::ReadLogs => {
                 "Read recent lines of the device's system log, filtered by process, subsystem, text and level; use it to see why an app misbehaves."
             }
-            Self::ListSchemes => "List the schemes of an Xcode project or workspace on this Mac.",
+            Self::ListSchemes => {
+                "List the schemes of an Xcode project or workspace, or the modules of an Android Gradle project on this Mac."
+            }
             Self::BuildHistory => super::build_history::description(),
             Self::BuildAndRun => {
-                "Build an Xcode project or workspace for the device with xcodebuild, then install and launch the app, after the user approves; on failure it returns the compiler errors."
+                "Build an Xcode project (with xcodebuild) or an Android Gradle project (with gradlew) for the device, then install and launch the app, after the user approves; on failure it returns the compiler errors."
             }
             Self::RequestUser => {
                 "Ask the person at this Mac to do something only a person can (Face ID, a passcode, a sign-in, a purchase, a captcha) and wait until they say it is done or decline."
@@ -1626,7 +1628,7 @@ pub fn instructions() -> &'static str {
      To see an app in another language and region for good, use set_device_language (the whole device changes and get_device_settings shows it; set the old language back afterwards); launch_app with language or locale changes one launch of one app only. \
      To see or change the files an app keeps (a saved document, a cached response, a database), use list_app_files, read_app_file and write_app_file on a simulator or an Android emulator; write_app_file asks the user first and keeps a file it replaces on this Mac. \
      To test an app's camera on a simulator, use set_camera_feed with an image, a video or this Mac's camera and the app's bundle_id; only apps launched that way see it. \
-     To turn a simulator or an Android emulator, use rotate; to fold or unfold a foldable (an iPhone Duo simulator), use set_device_setting with posture (closed, half_open or open) or hinge_angle, and look again afterwards, since the screen in use changes; go_back goes back one screen (Android's Back key, the navigation bar's back button or a swipe from the left edge on an iPhone or iPad) and hide_keyboard closes the on-screen keyboard; each says what it did, so check the screen afterwards. launch_app takes an app's name instead of its bundle_id and, on simulators, environment variables for the app; list_apps with running_only shows what is running. create_simulator makes a new simulator (boot_device starts it) and delete_simulator removes one with everything in it. \
+     To turn a simulator or an Android emulator, use rotate; to fold or unfold a foldable (an iPhone Duo simulator, a foldable Android device), use set_device_setting with posture (closed, half_open or open) or hinge_angle, and look again afterwards, since the screen in use changes; go_back goes back one screen (Android's Back key, the navigation bar's back button or a swipe from the left edge on an iPhone or iPad) and hide_keyboard closes the on-screen keyboard; each says what it did, so check the screen afterwards. launch_app takes an app's name instead of its bundle_id and, on simulators, environment variables for the app; list_apps with running_only shows what is running. create_simulator makes a new simulator (boot_device starts it) and delete_simulator removes one with everything in it. \
      Tether's window is for the person watching; no tool needs it. When the user asks, select_device shows a device there, start_mirroring and stop_mirroring start and stop its mirror, reconnect_mirroring fixes a frozen one and remove_device_from_list tidies the list; unpair_device makes this Mac stop trusting a real iPhone or iPad, only when the user asks. \
      get_tether_settings lists the settings of Tether itself an agent may change and set_tether_setting changes one after the user approves; export_diagnostics writes Tether's scrubbed diagnostics to a zip on this Mac for a bug report, and sends nothing anywhere. \
      Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, deleting a simulator, unpairing a device (every time), writing an app's files, showing this Mac's camera, changing one of Tether's settings and running JavaScript in a web page ask the user first; if they decline, do not retry."

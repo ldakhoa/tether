@@ -15,8 +15,10 @@ struct PostureBarState: Equatable {
     /// Why the posture cannot be changed, when it cannot.
     var disabledReason: String?
     var display: String?
+    /// Vertical for book-style foldables, horizontal for clamshell flip phones.
+    var foldAxis: FoldAxis = .vertical
 
-    init(state: PostureState, display: String?, pending: FoldRequest? = nil) {
+    init(state: PostureState, display: String?, pending: FoldRequest? = nil, foldAxis: FoldAxis = .vertical) {
         let pendingAngle = pending?.angle
         posture = pendingAngle.map(DevicePosture.init(hingeAngle:)) ?? state.posture
         angle = pendingAngle ?? state.hingeAngle
@@ -24,6 +26,7 @@ struct PostureBarState: Equatable {
         angleSettable = state.angleSettable
         disabledReason = presets.isEmpty && !angleSettable ? (state.unsupportedReason ?? Self.defaultReason) : nil
         self.display = display
+        self.foldAxis = foldAxis
     }
 
     static let defaultReason = "This device can’t be folded from here."
@@ -36,7 +39,7 @@ struct PostureBarState: Equatable {
         return presets.first { $0.presetAngle == angle }
     }
 
-    var symbol: String { Self.symbol(posture) }
+    var symbol: String { Self.symbol(posture, foldAxis: foldAxis) }
     var title: String { Self.title(posture) }
 
     /// "130°"
@@ -70,7 +73,19 @@ struct PostureBarState: Equatable {
     }
 
     nonisolated static func symbol(_ posture: DevicePosture) -> String {
-        switch posture {
+        symbol(posture, foldAxis: .vertical)
+    }
+
+    nonisolated static func symbol(_ posture: DevicePosture, foldAxis: FoldAxis) -> String {
+        if foldAxis == .horizontal {
+            return switch posture {
+            case .closed: "square"
+            case .halfOpen: "rectangle.split.1x2"
+            case .open: "rectangle.portrait"
+            case .unknown: "questionmark.square.dashed"
+            }
+        }
+        return switch posture {
         case .closed: "rectangle.portrait"
         case .halfOpen: "book"
         case .open: "rectangle.split.2x1"
@@ -104,7 +119,12 @@ struct PostureButtons: View {
     @Environment(\.controlActiveState) private var controlActiveState
 
     var body: some View {
-        let bar = PostureBarState(state: state, display: mirror.activeDisplayName, pending: mirror.pendingFold)
+        let bar = PostureBarState(
+            state: state,
+            display: mirror.activeDisplayName,
+            pending: mirror.pendingFold,
+            foldAxis: mirror.activeDisplay?.foldAxis ?? .vertical
+        )
         let showsHinge = bar.angleSettable && (alwaysShowsHinge || optionIsDown || dragging != nil)
         HStack(spacing: 2) {
             Divider()
@@ -139,7 +159,7 @@ struct PostureButtons: View {
                 Button {
                     mirror.fold(.posture(preset))
                 } label: {
-                    Label(PostureBarState.title(preset), systemImage: PostureBarState.symbol(preset))
+                    Label(PostureBarState.title(preset), systemImage: PostureBarState.symbol(preset, foldAxis: bar.foldAxis))
                 }
                 .buttonStyle(CapsuleIconButtonStyle(isOn: isCurrent))
                 .disabled(!bar.presets.contains(preset))
@@ -194,7 +214,12 @@ struct PostureMenu: View {
     let state: PostureState
 
     var body: some View {
-        let bar = PostureBarState(state: state, display: mirror.activeDisplayName, pending: mirror.pendingFold)
+        let bar = PostureBarState(
+            state: state,
+            display: mirror.activeDisplayName,
+            pending: mirror.pendingFold,
+            foldAxis: mirror.activeDisplay?.foldAxis ?? .vertical
+        )
         Menu("Posture") {
             ForEach(DevicePosture.presets, id: \.self) { posture in
                 Toggle(isOn: Binding(

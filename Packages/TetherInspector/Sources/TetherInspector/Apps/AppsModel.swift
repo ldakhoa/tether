@@ -27,13 +27,30 @@ public final class AppsModel {
             }
         }
 
+        /// The group's label for `platform`. On Android, `.developer` is user-installed apps
+        /// and `.apple` filters pre-installed system apps.
+        public func title(for platform: DevicePlatform) -> String {
+            guard platform == .android else { return title }
+            return switch self {
+            case .all: "All"
+            case .developer: "Installed"
+            case .removable: "Removable"
+            case .apple: "System"
+            }
+        }
+
         /// Whether `app` belongs to this group.
         public func includes(_ app: AppInfo) -> Bool {
+            includes(app, platform: .iOS)
+        }
+
+        /// Whether `app` belongs to this group on `platform`.
+        public func includes(_ app: AppInfo, platform: DevicePlatform) -> Bool {
             switch self {
             case .all: true
             case .developer: app.isDeveloperApp
             case .removable: app.isRemovable
-            case .apple: AppsModel.isApple(app)
+            case .apple: platform == .android ? app.isSystemApp : AppsModel.isApple(app)
             }
         }
     }
@@ -71,8 +88,18 @@ public final class AppsModel {
         self.session = session
     }
 
+    public var isAndroid: Bool { session.device.platform == .android }
     public var isSupported: Bool { session.capabilities.contains(.apps) }
     public var canDownloadAppData: Bool { session.capabilities.contains(.appData) }
+
+    /// File extensions accepted by this device's platform.
+    public var allowedInstallExtensions: Set<String> {
+        isAndroid ? ["apk"] : ["app", "ipa"]
+    }
+
+    public func isInstallable(_ url: URL) -> Bool {
+        allowedInstallExtensions.contains(url.pathExtension.lowercased())
+    }
     /// The last app data package downloaded for each bundle identifier, for Show in Finder.
     public private(set) var lastDownloads: [String: URL] = [:]
 
@@ -123,8 +150,9 @@ public final class AppsModel {
     /// The apps the filter and the search text let through.
     public var visibleApps: [AppInfo] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let platform = session.device.platform
         return apps.filter { app in
-            guard filter.includes(app) else { return false }
+            guard filter.includes(app, platform: platform) else { return false }
             guard !query.isEmpty else { return true }
             return app.name.localizedStandardContains(query) || app.bundleID.localizedStandardContains(query)
                 || (app.version?.localizedStandardContains(query) ?? false)
@@ -210,8 +238,9 @@ public final class AppsModel {
     /// Installs the `.app`, `.ipa` or `.apk` at `url`, then reloads the list. Returns whether it worked.
     @discardableResult
     public func install(from url: URL) async -> Bool {
-        guard Self.isInstallable(url) else {
-            installState = .failed("\(url.lastPathComponent) isn’t an app. Choose an .app, .ipa or .apk file.")
+        guard isInstallable(url) else {
+            let expected = isAndroid ? "an .apk" : "an .app or .ipa"
+            installState = .failed("\(url.lastPathComponent) isn’t an app. Choose \(expected) file.")
             return false
         }
         if case .installing = installState { return false }

@@ -36,6 +36,8 @@ final class MirrorModel {
     private(set) var orientation: DeviceOrientation = .portrait
     /// Which built-in display is shown, on a device with more than one ("Cover", "Inner").
     private(set) var activeDisplayName: String?
+    /// Full metadata for the active display on a foldable (cover vs inner, fold axis).
+    private(set) var activeDisplay: ActiveDisplay?
     /// A foldable's posture; nil for other devices.
     private(set) var posture: PostureState?
     /// The fold asked for and not yet finished, so the bar shows it at once.
@@ -209,6 +211,7 @@ final class MirrorModel {
                 let posture = try? await session.postureState()
                 guard let self, !Task.isCancelled else { return }
                 self.display = session.display
+                self.activeDisplay = active
                 self.activeDisplayName = active.name
                 self.posture = posture
             }
@@ -225,6 +228,7 @@ final class MirrorModel {
         foldTask?.cancel()
         foldTask = nil
         pendingFold = nil
+        activeDisplay = nil
         activeDisplayName = nil
         posture = nil
         input?.stop()
@@ -321,7 +325,7 @@ final class MirrorModel {
             guard canPressButtons else { return }
             // A real iPhone or iPad cannot hold a button for the person, but it can start Siri,
             // which is what holding the side button does there.
-            if button == .lock && device.kind == .physical {
+            if button == .lock && device.kind == .physical && (device.platform == .iOS || device.platform == .iPadOS) {
                 input?.send(.button(.siri))
                 return
             }
@@ -458,7 +462,8 @@ final class MirrorModel {
     private func uprightScreenshot(from session: any DeviceSession, orientation: DeviceOrientation, framed: Bool) async throws -> Screenshot {
         let native = try await session.screenshot()
         guard framed else { return CaptureFiles.upright(native, orientation: orientation) }
-        let shape = DeviceShapeCatalog.shape(for: device, screenSize: displayInfo?.pointSize ?? native.pointSize)
+        let shape = DeviceShapeCatalog.shape(
+            for: device, screenSize: displayInfo?.pointSize ?? native.pointSize, isCover: activeDisplay?.isCover)
         guard let screenshot = DeviceFrameRenderer.framed(native, shape: shape, orientation: orientation,
                                                           dark: DeviceFrameRenderer.prefersDark) else {
             throw DeviceError.operationFailed("Could not draw the device around the screenshot.")

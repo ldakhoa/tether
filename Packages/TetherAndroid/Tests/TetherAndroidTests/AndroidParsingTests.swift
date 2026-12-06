@@ -59,6 +59,31 @@ struct AVDTests {
         #expect(emulator.grpcPort == 8600)
         #expect(emulator.grpcToken == "dGVzdC10b2tlbi1ub3QtYS1yZWFsLW9uZQ==")
         #expect(emulator.serial == "emulator-5600")
+
+        // Modern Android Emulator writes `avd.id` as the filename-safe AVD ID and `avd.name` as
+        // the display name with spaces. `RunningEmulator.avdName` must match `<avd.id>.ini` so
+        // booting an AVD updates its row instead of creating a duplicate entry without metadata.
+        let spaced = """
+        avd.id=Pixel_9_Pro_Fold
+        avd.name=Pixel 9 Pro Fold
+        avd.dir=/Users/tester/.android/avd/Pixel_9_Pro_Fold.avd
+        port.serial=5556
+        port.adb=5557
+        grpc.port=8556
+        """
+        let fold = try #require(RunningEmulator(fileName: "pid_15352.ini", contents: spaced))
+        #expect(fold.avdName == "Pixel_9_Pro_Fold")
+        #expect(fold.consolePort == 5556)
+        #expect(fold.grpcPort == 8556)
+
+        // When `avd.id` is absent, fall back to the `.avd` folder basename before `avd.name`.
+        let dirOnly = """
+        avd.name=Pixel 5 API 29 3
+        avd.dir=/Users/tester/.android/avd/Pixel_5_API_29_3.avd
+        port.serial=5554
+        """
+        let fallback = try #require(RunningEmulator(fileName: "pid_98431.ini", contents: dirOnly))
+        #expect(fallback.avdName == "Pixel_5_API_29_3")
     }
 
     @Test func findsTheSDKInTheDocumentedOrder() {

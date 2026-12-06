@@ -96,17 +96,35 @@ public struct PostureState: Hashable, Sendable, Codable {
     }
 }
 
+/// Which way a foldable's hinge runs in the inner display's native orientation.
+public enum FoldAxis: String, Hashable, Sendable, Codable, CaseIterable {
+    /// Hinge runs left-to-right across the display's middle (a clamshell/flip foldable, or an
+    /// iPhone Duo whose inner framebuffer lies rotated a quarter turn).
+    case horizontal
+    /// Hinge runs top-to-bottom down the display's middle (a book-style foldable such as Pixel
+    /// Fold or Galaxy Z Fold whose inner framebuffer is upright).
+    case vertical
+}
+
 /// Which of a device's displays is shown, for a device with more than one built in.
 public struct ActiveDisplay: Hashable, Sendable, Codable {
-    /// The backend's identifier for the display (a simulator screen ID).
+    /// The backend's identifier for the display (a simulator screen ID or Android display ID).
     public var id: Int
     /// A short name for people, such as "Cover" or "Inner".
     public var name: String
     public var info: DisplayInfo
+    /// Which way the hinge runs when this display is the folding inner screen; nil uses the
+    /// device's default axis.
+    public var foldAxis: FoldAxis?
+    /// True when this display is the outer cover screen of a foldable, false for the folding inner
+    /// screen, nil when unspecified (inferred from screen size or name).
+    public var isCover: Bool?
 
-    public init(id: Int, name: String, info: DisplayInfo) {
+    public init(id: Int, name: String, info: DisplayInfo, foldAxis: FoldAxis? = nil, isCover: Bool? = nil) {
         self.id = id
         self.name = name
         self.info = info
+        self.foldAxis = foldAxis
+        self.isCover = isCover
     }
 }

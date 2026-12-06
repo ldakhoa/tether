@@ -98,7 +98,16 @@ struct MirrorBottomBar: View {
 
     private var captureControls: some View {
         GlassCapsule {
-            iconButton("Home", "square.grid.3x3.fill", enabled: mirror.canPressButtons) { mirror.press(.home) }
+            if mirror.device.platform == .android {
+                iconButton("Back", "chevron.left", enabled: mirror.canGoBack) { mirror.back() }
+                iconButton("Home", "circle", enabled: mirror.canPressButtons) { mirror.press(.home) }
+                iconButton("Recents", "square", enabled: mirror.canPressButtons) { mirror.press(.appSwitcher) }
+                Divider()
+                    .frame(height: 16)
+                    .padding(.horizontal, 2)
+            } else {
+                iconButton("Home", "square.grid.3x3.fill", enabled: mirror.canPressButtons) { mirror.press(.home) }
+            }
             iconButton("Screenshot", "camera.viewfinder", enabled: mirror.canCaptureScreen) { mirror.saveScreenshot() }
                 .contextMenu {
                     Button("Save Screenshot") { mirror.saveScreenshot(withFrame: false) }
@@ -428,20 +437,30 @@ struct DeviceActionItems: View {
 
     var body: some View {
         let platform = platform ?? mirror?.device.platform
+        let isAndroid = platform == .android
         Section("System") {
             if showsAppSwitcher {
+                if isAndroid {
+                    Button("Back") { mirror?.back() }
+                        .disabled(mirror?.canGoBack != true)
+                        .menuShortcut(showsShortcuts ? .back : nil)
+                }
                 // Android's Overview button: the app switcher.
                 button(MenuShortcut.recents.isShown(for: platform) ? "Recents" : "App Switcher", .appSwitcher,
                        shortcut: MenuShortcut.recents.isShown(for: platform) ? .recents : .appSwitcher)
             }
-            action("Control Center", .controlCenter)
-            action("Notification Center", .notificationCenter)
-            action("Spotlight Search", .spotlight)
+            action(isAndroid ? "Quick Settings" : "Control Center", .controlCenter)
+            action(isAndroid ? "Notification Shade" : "Notification Center", .notificationCenter)
+            if !isAndroid {
+                action("Spotlight Search", .spotlight)
+            }
         }
         Section("Buttons") {
             button("Volume Up", .volumeUp, shortcut: .volumeUp)
             button("Volume Down", .volumeDown, shortcut: .volumeDown)
-            action("Mute", .toggleMute)
+            if !isAndroid {
+                action("Mute", .toggleMute)
+            }
             // Android's names for the same buttons, with the same shortcuts.
             if MenuShortcut.assistant.isShown(for: platform) {
                 button("Assistant", .siri, shortcut: .assistant)
@@ -452,7 +471,9 @@ struct DeviceActionItems: View {
             }
         }
         Divider()
-        action("Shake", .shake, shortcut: .shake)
+        if !isAndroid {
+            action("Shake", .shake, shortcut: .shake)
+        }
         Button("Type Text…") { window?.isTypingText = true }
             .disabled(mirror?.canType != true || window == nil)
     }

@@ -80,6 +80,9 @@ private struct NotCapturingView: View {
 
     private var description: String {
         if model.status.routing == .automatic && model.session.device.platform == .android {
+            if model.session.device.kind == .physical {
+                return "Records the HTTP and HTTPS requests apps on \(model.session.device.kindPhrase) make, tunneled over ADB reverse to a proxy on this Mac while capturing. Tether copies its certificate to Downloads so you can trust it as a user CA."
+            }
             return "Records the HTTP and HTTPS requests apps on \(model.session.device.kindPhrase) make, through a proxy on this Mac that Android’s proxy setting points to while capturing. Tether adds its certificate to the emulator’s system certificates when the system image allows it, so HTTPS is read in apps that trust them."
         }
         if model.status.routing == .automatic {
@@ -215,8 +218,11 @@ private struct NetworkToolbar: View {
                     .help(model.isFiltering ? "Save the requests shown as a HAR file" : "Save the requests as a HAR file")
                     .disabled(model.visibleRequests.isEmpty)
                 if model.status.routing == .manual && model.status.isCapturing {
-                    Button("Phone Setup", systemImage: "iphone.gen3") { model.showSetupGuide() }
-                        .help("Show how to set up the phone")
+                    Button(
+                        "Phone Setup",
+                        systemImage: model.session.device.platform == .android ? "smartphone" : "iphone.gen3"
+                    ) { model.showSetupGuide() }
+                        .help("Show how to set up the device")
                 }
                 CaptureButton(model: model)
             }

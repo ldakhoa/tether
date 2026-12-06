@@ -8,13 +8,16 @@ import TetherCore
 let usage = """
     usage: tether-android <command> [arguments]
 
-      list                                     every AVD and whether it runs
+      list                                     every AVD, physical Android device and whether it runs
       images                                   installed system images and device profiles
-      create <name> [profile] [image]          a new AVD (profile: phone, small-phone, tablet;
+      create <name> [profile] [image]          a new AVD (profile: phone, pixel-9, small-phone, tablet,
+                                               foldable-pixel, foldable-book, foldable-flip;
                                                image: a path from `images`, newest native by default)
       delete <avd>                             stops it first; removes exactly that AVD
       boot <avd> [console-port]                start without a window and wait until booted
       shutdown <avd>
+      fold <device> <posture|degrees>          closed, half_open, open, or 0..180 on a foldable
+      posture <device>                         current foldable posture and hinge angle
       display <avd>                            framebuffer size, scale and how frames arrive
       screenshot <avd> <out.png>
       tap <avd> <x> <y>                        display points, origin top-left, native orientation
@@ -76,9 +79,16 @@ func option(_ name: String, _ arguments: [String]) -> String? {
 }
 
 let backend = AndroidBackend()
+let physicalBackend = AndroidPhysicalBackend()
 
 func withSession(_ name: String, _ body: (AndroidSession) async throws -> Void) async throws {
-    let session = try await backend.openAndroidSession(for: DeviceID(name))
+    let id = DeviceID(name)
+    let session: AndroidSession
+    if let avds = try? await backend.devices(), avds.contains(where: { $0.id == id }) {
+        session = try await backend.openAndroidSession(for: id)
+    } else {
+        session = try await physicalBackend.openAndroidSession(for: id)
+    }
     do {
         try await body(session)
     } catch {
@@ -112,14 +122,46 @@ func run(_ arguments: [String]) async throws {
     guard let command = arguments.first else { throw UsageError() }
     switch command {
     case "list":
-        for device in try await backend.devices() {
-            var line = "\(device.id)\t\(device.state.rawValue)\tAndroid \(device.osVersion)\t\(device.modelName)"
+        for device in (try? await backend.devices()) ?? [] {
+            var line = "emulator\t\(device.id)\t\(device.state.rawValue)\tAndroid \(device.osVersion)\t\(device.modelName)"
+            if let form = device.formFactor { line += "\t[\(form.rawValue)]" }
+            if let reason = device.unavailabilityReason { line += "\t(\(reason))" }
+            print(line)
+        }
+        for device in (try? await physicalBackend.devices()) ?? [] {
+            var line = "physical\t\(device.id)\t\(device.state.rawValue)\tAndroid \(device.osVersion)\t\(device.modelName)"
+            if let conn = device.connection { line += "\t\(conn.rawValue)" }
+            if let form = device.formFactor { line += "\t[\(form.rawValue)]" }
             if let reason = device.unavailabilityReason { line += "\t(\(reason))" }
             print(line)
         }
         let running = AndroidSDK.runningEmulators()
         if !running.isEmpty {
             print("running: " + running.map { "\($0.avdName) on \($0.serial)\($0.grpcPort.map { ", gRPC \($0)" } ?? "")" }.joined(separator: "; "))
+        }
+    case "posture":
+        try await withSession(try argument(1, arguments)) { session in
+            let state = try await session.postureState()
+            let angle = state.hingeAngle.map { "\(Int($0.rounded()))°" } ?? "?"
+            let display = session.display.map { "\(Int($0.info.pixelSize.width))×\(Int($0.info.pixelSize.height))" } ?? "none"
+            print("posture \(state.posture.rawValue), angle \(angle), display \(display)")
+        }
+    case "fold":
+        let raw = try argument(2, arguments)
+        let request: FoldRequest
+        if let degrees = Double(raw.trimmingCharacters(in: CharacterSet(charactersIn: "°"))) {
+            request = .hingeAngle(degrees)
+        } else if let posture = DevicePosture(rawValue: raw.replacingOccurrences(of: "-", with: "_")) {
+            request = .posture(posture)
+        } else {
+            throw UsageError()
+        }
+        try await withSession(try argument(1, arguments)) { session in
+            try await session.fold(request)
+            let state = try await session.postureState()
+            let angle = state.hingeAngle.map { "\(Int($0.rounded()))°" } ?? "?"
+            let display = session.display.map { "\(Int($0.info.pixelSize.width))×\(Int($0.info.pixelSize.height))" } ?? "none"
+            print("posture \(state.posture.rawValue), angle \(angle), display \(display)")
         }
     case "images":
         let catalog = try await backend.catalog()

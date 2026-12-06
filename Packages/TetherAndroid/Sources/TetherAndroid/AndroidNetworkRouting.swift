@@ -240,28 +240,46 @@ enum DER {
 // MARK: Session
 
 extension AndroidSession: NetworkRoutingSession {
-    public var networkProxyHost: String { AndroidNetworkRouting.hostAlias }
+    /// Emulators reach this Mac's loopback at 10.0.2.2; real Android devices tunnel `127.0.0.1`
+    /// back over `adb reverse`.
+    public var networkProxyHost: String {
+        isPhysicalDevice ? "127.0.0.1" : AndroidNetworkRouting.hostAlias
+    }
 
     public var networkCertificateStep: String? { certificateStep.withLock { $0 } }
 
-    /// See `AndroidNetworkRouting`: the global HTTP proxy at 10.0.2.2, and Tether's certificate
-    /// in the system store when the image allows it. Nil takes the proxy setting off and leaves
-    /// the certificate trusted until the emulator restarts. Works after the session was
-    /// invalidated too, over a new adb connection, so a capture can always be stopped.
+    /// Emulators route through 10.0.2.2; physical Android devices set up `adb reverse tcp:<port>
+    /// tcp:<port>` so the proxy still listens on loopback only. Nil takes the proxy setting (and
+    /// any reverse tunnel) off. Works after the session was invalidated too, over a fresh adb
+    /// connection, so a capture can always be stopped.
     public func setNetworkRoute(_ route: NetworkRoute?) async throws {
         let routing = networkRouting
         guard let route else {
             try await routing.remove()
+            if let reversedPort = takeReversedProxyPort() {
+                try? await adb.killReverse(remote: "tcp:\(reversedPort)")
+            }
             certificateStep.withLock { $0 = nil }
             return
         }
-        let step = try await routing.apply(route)
-        certificateStep.withLock { $0 = step }
+        if isPhysicalDevice {
+            try await adb.reverse(remote: "tcp:\(route.proxyPort)", local: "tcp:\(route.proxyPort)")
+            setReversedProxyPort(route.proxyPort)
+        }
+        do {
+            let step = try await routing.apply(route)
+            certificateStep.withLock { $0 = step }
+        } catch {
+            if isPhysicalDevice, let reversedPort = takeReversedProxyPort() {
+                try? await adb.killReverse(remote: "tcp:\(reversedPort)")
+            }
+            throw error
+        }
     }
 
     var networkRouting: AndroidNetworkRouting {
         let adb = adb
-        let port = emulator.adbPort
+        let reconnect = reconnectTransport
         return AndroidNetworkRouting(
             shell: { command in
                 if !adb.isClosed {
@@ -271,8 +289,8 @@ extension AndroidSession: NetworkRoutingSession {
                         guard adb.isClosed else { throw error }
                     }
                 }
-                // The session was invalidated or its connection dropped: use a new one.
-                let fresh = try await AdbConnection.connect(port: port, key: try AdbKey.load())
+                // The session was invalidated or its connection dropped: use a fresh transport.
+                let fresh = try await reconnect()
                 defer { fresh.close() }
                 return try await fresh.shell(command, timeout: .seconds(60))
             },

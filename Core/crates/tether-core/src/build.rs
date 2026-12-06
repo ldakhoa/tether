@@ -1,7 +1,7 @@
-//! Build & Run: build an Xcode project for a device with `xcodebuild`, then install and launch
-//! the product through the device session.
+//! Build & Run: build an Xcode project (Apple platforms) or Gradle project (Android) for a device,
+//! then install and launch the product through the device session.
 //!
-//! Dropping a running build kills `xcodebuild` and everything it started (it runs in its own
+//! Dropping a running build kills the build process and everything it started (it runs in its own
 //! process group).
 
 use std::path::{Path, PathBuf};
@@ -140,17 +140,27 @@ impl XcodeBuilder {
     }
 
     pub async fn schemes(&self, project: &Path) -> Result<Vec<String>, BuildFailure> {
-        let project = ProjectFile::find(project)?;
-        self.list(&project).await
+        match ProjectFile::find(project) {
+            Ok(xcode) => self.list(&xcode).await,
+            Err(xcode_err) => {
+                if let Ok(gradle) = GradleProject::find(project) {
+                    return Ok(gradle.modules());
+                }
+                Err(xcode_err)
+            }
+        }
     }
 
-    /// Opens the project, picks the scheme and builds. Does not touch the device.
+    /// Opens the project, picks the scheme/module and builds. Does not touch the device.
     pub async fn build(
         &self,
         request: &BuildRequest,
         device: &DeviceDescriptor,
         observer: &dyn BuildObserver,
     ) -> Result<BuiltProduct, BuildFailure> {
+        if device.platform == DevicePlatform::Android {
+            return self.build_gradle(request, observer).await;
+        }
         observer.event(BuildEvent::Step(BuildStep::OpeningProject));
         let project = ProjectFile::find(&request.project)?;
         let destination =
@@ -267,6 +277,510 @@ impl XcodeBuilder {
             .map_err(|m| BuildFailure::new(BuildStep::OpeningProject, m))?;
         parse_scheme_list(&output).map_err(|m| BuildFailure::new(BuildStep::OpeningProject, m))
     }
+
+    /// Opens a Gradle Android project, picks the module, runs `assemble<Configuration>`, and
+    /// locates the built `.apk` and its `applicationId`.
+    async fn build_gradle(
+        &self,
+        request: &BuildRequest,
+        observer: &dyn BuildObserver,
+    ) -> Result<BuiltProduct, BuildFailure> {
+        observer.event(BuildEvent::Step(BuildStep::OpeningProject));
+        let gradle = GradleProject::find(&request.project)?;
+        let modules = gradle.modules();
+        let module = choose_gradle_module(&modules, request.scheme.as_deref())
+            .map_err(|m| BuildFailure::new(BuildStep::OpeningProject, m))?;
+        let (program, mut args) = gradle.command()?;
+
+        let variant = gradle_variant_name(&request.configuration);
+        let task = if module.is_empty() {
+            format!("assemble{variant}")
+        } else {
+            format!(":{module}:assemble{variant}")
+        };
+        args.extend([task, "--console=plain".into()]);
+
+        observer.event(BuildEvent::Step(BuildStep::Building));
+        let derived = self
+            .derived_data_root
+            .join(derived_data_folder(&gradle.root));
+        tokio::fs::create_dir_all(&derived).await.map_err(|e| {
+            BuildFailure::new(
+                BuildStep::Building,
+                format!("Could not create {}: {e}.", derived.display()),
+            )
+        })?;
+        let log = derived.join("tether-build.log");
+        let env = gradle_environment();
+        let run = run_streaming_in(&program, &args, Some(&gradle.root), &env, &log, observer)
+            .await
+            .map_err(|message| BuildFailure {
+                log: Some(log.clone()),
+                ..BuildFailure::new(BuildStep::Building, message)
+            })?;
+        let display_module = if module.is_empty() {
+            gradle.name.clone()
+        } else {
+            module.clone()
+        };
+        if !run.success {
+            let details = gradle_error_lines(&run.lines);
+            let message = match details.len() {
+                0 => format!(
+                    "The Gradle build of {display_module} failed. Read the build log for the cause."
+                ),
+                1 => format!("The Gradle build of {display_module} failed with 1 error:"),
+                n => format!("The Gradle build of {display_module} failed with {n} errors:"),
+            };
+            return Err(BuildFailure {
+                step: BuildStep::Building,
+                message,
+                details,
+                log: Some(log),
+            });
+        }
+
+        let module_dir = if module.is_empty() {
+            gradle.root.clone()
+        } else {
+            gradle.root.join(module.replace(':', "/"))
+        };
+        let (apk, bundle_id) =
+            find_gradle_apk(&module_dir, &request.configuration).map_err(|m| BuildFailure {
+                log: Some(log.clone()),
+                ..BuildFailure::new(BuildStep::Building, m)
+            })?;
+        Ok(BuiltProduct {
+            app: apk,
+            bundle_id,
+            scheme: display_module,
+            log,
+        })
+    }
+}
+
+/// An Android Gradle project root (`gradlew` or `settings.gradle(.kts)` / `build.gradle(.kts)`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GradleProject {
+    pub root: PathBuf,
+    pub name: String,
+}
+
+impl GradleProject {
+    const MARKERS: [&'static str; 5] = [
+        "settings.gradle.kts",
+        "settings.gradle",
+        "gradlew",
+        "build.gradle.kts",
+        "build.gradle",
+    ];
+
+    pub fn find(path: &Path) -> Result<Self, BuildFailure> {
+        let fail = |message: String| BuildFailure::new(BuildStep::OpeningProject, message);
+        if !path.exists() {
+            return Err(fail(format!(
+                "There is no Android project at {}.",
+                path.display()
+            )));
+        }
+        let dir = if path.is_file() {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !Self::MARKERS.contains(&name) {
+                return Err(fail(format!(
+                    "{} is not a Gradle build file or project folder.",
+                    path.display()
+                )));
+            }
+            let parent = path.parent().unwrap_or(path);
+            // If someone chose `app/build.gradle(.kts)`, walk up to the Gradle root when present.
+            if (name == "build.gradle" || name == "build.gradle.kts")
+                && parent
+                    .parent()
+                    .is_some_and(Self::has_root_settings_or_wrapper)
+            {
+                parent.parent().unwrap_or(parent).to_path_buf()
+            } else {
+                parent.to_path_buf()
+            }
+        } else {
+            path.to_path_buf()
+        };
+
+        let root = if Self::is_gradle_dir(&dir) {
+            dir
+        } else if Self::is_gradle_dir(&dir.join("android")) {
+            // Flutter / React Native / KMP repositories put the Android project under `android/`.
+            dir.join("android")
+        } else {
+            return Err(fail(format!(
+                "There is no Gradle Android project in {} (expected gradlew, settings.gradle, or build.gradle).",
+                path.display()
+            )));
+        };
+
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Android".into());
+        Ok(Self { root, name })
+    }
+
+    fn has_root_settings_or_wrapper(dir: &Path) -> bool {
+        ["settings.gradle.kts", "settings.gradle", "gradlew"]
+            .iter()
+            .any(|m| dir.join(m).is_file())
+    }
+
+    fn is_gradle_dir(dir: &Path) -> bool {
+        Self::MARKERS.iter().any(|m| dir.join(m).is_file())
+    }
+
+    /// Android application modules declared in `settings.gradle(.kts)`, or `["app"]` when present.
+    pub fn modules(&self) -> Vec<String> {
+        let mut included = Vec::new();
+        for name in ["settings.gradle.kts", "settings.gradle"] {
+            let file = self.root.join(name);
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                included = parse_gradle_settings_modules(&text);
+                if !included.is_empty() {
+                    break;
+                }
+            }
+        }
+        if included.is_empty() && self.root.join("app").is_dir() {
+            included.push("app".into());
+        }
+        let app_modules: Vec<String> = included
+            .iter()
+            .filter(|m| self.is_android_app_module(m))
+            .cloned()
+            .collect();
+        if !app_modules.is_empty() {
+            return app_modules;
+        }
+        included
+    }
+
+    fn is_android_app_module(&self, module: &str) -> bool {
+        let dir = self.root.join(module.replace(':', "/"));
+        for file in ["build.gradle.kts", "build.gradle"] {
+            if let Ok(text) = std::fs::read_to_string(dir.join(file))
+                && (text.contains("com.android.application") || text.contains("androidApplication"))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn command(&self) -> Result<(PathBuf, Vec<String>), BuildFailure> {
+        let wrapper = self.root.join("gradlew");
+        if wrapper.is_file() {
+            return Ok((
+                PathBuf::from("/bin/sh"),
+                vec![wrapper.display().to_string()],
+            ));
+        }
+        for candidate in [
+            PathBuf::from("/opt/homebrew/bin/gradle"),
+            PathBuf::from("/usr/local/bin/gradle"),
+        ] {
+            if candidate.is_file() {
+                return Ok((candidate, Vec::new()));
+            }
+        }
+        Ok((PathBuf::from("gradle"), Vec::new()))
+    }
+}
+
+/// Extracts module paths (`app`, `demo:android`) from `include(":app", ":core")` / `include ':app'`
+/// in `settings.gradle` or `settings.gradle.kts`.
+pub fn parse_gradle_settings_modules(text: &str) -> Vec<String> {
+    let mut modules = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.split("//").next().unwrap_or("").trim();
+        if !line.starts_with("include") {
+            continue;
+        }
+        let rest = &line["include".len()..];
+        let is_include_stmt = rest.starts_with('(')
+            || rest.starts_with(char::is_whitespace)
+            || rest.starts_with('"')
+            || rest.starts_with('\'');
+        if !is_include_stmt {
+            continue;
+        }
+        let mut chars = rest.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '"' || ch == '\'' {
+                let mut token = String::new();
+                for c in chars.by_ref() {
+                    if c == ch {
+                        break;
+                    }
+                    token.push(c);
+                }
+                let normalized = token.trim().trim_start_matches(':').to_owned();
+                if !normalized.is_empty() && !modules.contains(&normalized) {
+                    modules.push(normalized);
+                }
+            }
+        }
+    }
+    modules
+}
+
+pub fn choose_gradle_module(modules: &[String], requested: Option<&str>) -> Result<String, String> {
+    if let Some(req) = requested {
+        let trimmed = req.trim().trim_start_matches(':');
+        if trimmed.is_empty() {
+            return Ok(String::new());
+        }
+        if modules.is_empty() {
+            return Ok(trimmed.to_owned());
+        }
+        return modules
+            .iter()
+            .find(|m| m.eq_ignore_ascii_case(trimmed))
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "This Gradle project has no module named \"{trimmed}\". Its modules are: {}.",
+                    modules.join(", ")
+                )
+            });
+    }
+    match modules {
+        [] => Ok(String::new()),
+        [only] => Ok(only.clone()),
+        several => {
+            if let Some(app) = several.iter().find(|m| m.eq_ignore_ascii_case("app")) {
+                return Ok(app.clone());
+            }
+            Err(format!(
+                "This Gradle project has several Android modules: {}. Pass scheme to say which module to build.",
+                several.join(", ")
+            ))
+        }
+    }
+}
+
+fn gradle_variant_name(configuration: &str) -> String {
+    let trimmed = configuration.trim();
+    if trimmed.is_empty() {
+        return "Debug".into();
+    }
+    let mut chars = trimmed.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => "Debug".into(),
+    }
+}
+
+fn gradle_environment() -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if std::env::var_os("ANDROID_HOME").is_none()
+        && std::env::var_os("ANDROID_SDK_ROOT").is_none()
+        && let Some(sdk) = home.as_ref().map(|h| h.join("Library/Android/sdk"))
+        && sdk.is_dir()
+    {
+        let path = sdk.display().to_string();
+        env.push(("ANDROID_HOME".into(), path.clone()));
+        env.push(("ANDROID_SDK_ROOT".into(), path));
+    }
+    let has_working_java = std::env::var_os("JAVA_HOME")
+        .map(PathBuf::from)
+        .is_some_and(|j| java_home_runs(&j));
+    if !has_working_java {
+        let mut candidates = vec![
+            PathBuf::from("/Applications/Android Studio.app/Contents/jbr/Contents/Home"),
+            PathBuf::from("/opt/homebrew/opt/openjdk@21"),
+            PathBuf::from("/opt/homebrew/opt/openjdk@17"),
+            PathBuf::from("/opt/homebrew/opt/openjdk"),
+            PathBuf::from("/opt/homebrew/opt/openjdk@11"),
+        ];
+        if let Ok(entries) = std::fs::read_dir("/Library/Java/JavaVirtualMachines") {
+            for entry in entries.flatten() {
+                candidates.push(entry.path().join("Contents/Home"));
+            }
+        }
+        if let Some(jdk) = candidates.into_iter().find(|p| java_home_runs(p)) {
+            env.push(("JAVA_HOME".into(), jdk.display().to_string()));
+        }
+    }
+    env
+}
+
+fn java_home_runs(home: &Path) -> bool {
+    let java = home.join("bin/java");
+    if !java.is_file() {
+        return false;
+    }
+    std::process::Command::new(java)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Parses AGP's `output-metadata.json` into `(apk_filename, application_id)`.
+pub fn parse_gradle_output_metadata(text: &str) -> Option<(String, String)> {
+    let json: Value = serde_json::from_str(text).ok()?;
+    let app_id = json.get("applicationId")?.as_str()?.to_owned();
+    let file = json
+        .get("elements")?
+        .as_array()?
+        .iter()
+        .find_map(|el| el.get("outputFile").and_then(Value::as_str))?
+        .to_owned();
+    Some((file, app_id))
+}
+
+/// Locates the built `.apk` and its `applicationId` under `<module>/build/outputs/apk`.
+pub fn find_gradle_apk(
+    module_dir: &Path,
+    configuration: &str,
+) -> Result<(PathBuf, String), String> {
+    let apk_root = module_dir.join("build/outputs/apk");
+    if !apk_root.is_dir() {
+        return Err(format!(
+            "Gradle succeeded, but {} does not exist.",
+            apk_root.display()
+        ));
+    }
+    let wanted = configuration.trim().to_lowercase();
+    let mut metadata_files = Vec::new();
+    let mut apks = Vec::new();
+    collect_gradle_outputs(&apk_root, &mut metadata_files, &mut apks);
+
+    // Prefer output-metadata.json in a folder matching the requested configuration.
+    metadata_files.sort_by_key(|p| {
+        let matches_variant = p
+            .parent()
+            .and_then(|d| d.file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(&wanted));
+        let mtime = std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        (!matches_variant, std::cmp::Reverse(mtime))
+    });
+    for meta in &metadata_files {
+        if let Ok(text) = std::fs::read_to_string(meta)
+            && let Some((filename, app_id)) = parse_gradle_output_metadata(&text)
+        {
+            let apk = meta.parent().unwrap_or(&apk_root).join(filename);
+            if apk.is_file() {
+                return Ok((apk, app_id));
+            }
+        }
+    }
+
+    // Fallback: newest non-test APK + applicationId parsed from build.gradle(.kts) / manifest.
+    apks.retain(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| !n.contains("androidTest"))
+    });
+    apks.sort_by_key(|p| {
+        let matches_variant = p.to_string_lossy().to_lowercase().contains(&wanted);
+        let mtime = std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        (!matches_variant, std::cmp::Reverse(mtime))
+    });
+    let apk = apks.into_iter().next().ok_or_else(|| {
+        format!(
+            "Gradle succeeded, but no APK was found under {}.",
+            apk_root.display()
+        )
+    })?;
+    let app_id = read_gradle_application_id(module_dir).ok_or_else(|| {
+        format!(
+            "Built {}, but could not determine its Android applicationId.",
+            apk.display()
+        )
+    })?;
+    Ok((apk, app_id))
+}
+
+fn collect_gradle_outputs(dir: &Path, metadata: &mut Vec<PathBuf>, apks: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_gradle_outputs(&path, metadata, apks);
+        } else if path.file_name().and_then(|n| n.to_str()) == Some("output-metadata.json") {
+            metadata.push(path);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("apk") {
+            apks.push(path);
+        }
+    }
+}
+
+/// Reads `applicationId` (or `namespace` / `AndroidManifest.xml` `package=`) from an Android module.
+pub fn read_gradle_application_id(module_dir: &Path) -> Option<String> {
+    for file in ["build.gradle.kts", "build.gradle"] {
+        if let Ok(text) = std::fs::read_to_string(module_dir.join(file))
+            && let Some(id) = extract_gradle_quoted_value(&text, "applicationId")
+                .or_else(|| extract_gradle_quoted_value(&text, "namespace"))
+        {
+            return Some(id);
+        }
+    }
+    if let Ok(manifest) = std::fs::read_to_string(module_dir.join("src/main/AndroidManifest.xml"))
+        && let Some(id) = extract_gradle_quoted_value(&manifest, "package")
+    {
+        return Some(id);
+    }
+    None
+}
+
+fn extract_gradle_quoted_value(text: &str, key: &str) -> Option<String> {
+    for raw_line in text.lines() {
+        let line = raw_line.split("//").next().unwrap_or("").trim();
+        let Some(pos) = line.find(key) else { continue };
+        let after = &line[pos + key.len()..];
+        let trimmed = after.trim_start();
+        if !trimmed.starts_with('=')
+            && !trimmed.starts_with('"')
+            && !trimmed.starts_with('\'')
+            && !after.starts_with(char::is_whitespace)
+        {
+            continue;
+        }
+        let rest = trimmed.trim_start_matches('=').trim_start();
+        let quote = rest.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            continue;
+        }
+        let value: String = rest[1..].chars().take_while(|&c| c != quote).collect();
+        if !value.is_empty() && !value.contains('$') {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Compiler and Gradle failure lines, without duplicates, at most 20.
+pub fn gradle_error_lines(lines: &[String]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for line in lines {
+        let trimmed = line.trim();
+        let is_error = trimmed.starts_with("e: ")
+            || trimmed.starts_with("> ")
+            || trimmed.starts_with("FAILURE:")
+            || trimmed.contains(": error: ")
+            || trimmed.starts_with("error: ");
+        if is_error && !found.iter().any(|f| f == trimmed) {
+            found.push(trimmed.to_owned());
+            if found.len() == 20 {
+                break;
+            }
+        }
+    }
+    found
 }
 
 /// Installs the product and launches it, quitting a running copy first.
@@ -711,12 +1225,28 @@ async fn run_streaming(
     log: &Path,
     observer: &dyn BuildObserver,
 ) -> Result<StreamedRun, String> {
+    run_streaming_in(program, args, None, &[], log, observer).await
+}
+
+async fn run_streaming_in(
+    program: &Path,
+    args: &[String],
+    cwd: Option<&Path>,
+    env: &[(String, String)],
+    log: &Path,
+    observer: &dyn BuildObserver,
+) -> Result<StreamedRun, String> {
     let mut file = tokio::fs::File::create(log)
         .await
         .map_err(|e| format!("Could not write {}: {e}.", log.display()))?;
-    let mut child = command(program, args)
-        .spawn()
-        .map_err(|e| spawn_failure(program, e))?;
+    let mut cmd = command(program, args);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    let mut child = cmd.spawn().map_err(|e| spawn_failure(program, e))?;
     let mut killer = GroupKiller(child.id().map(|id| id as i32));
     let stdout = child.stdout.take().expect("piped");
     let stderr = child.stderr.take().expect("piped");
@@ -911,5 +1441,91 @@ mod tests {
         assert_eq!(a, derived_data_folder(Path::new("/p/Notes.xcodeproj")));
         assert_ne!(a, derived_data_folder(Path::new("/q/Notes.xcodeproj")));
         assert!(a.starts_with("Notes-"));
+    }
+
+    #[test]
+    fn parses_gradle_settings_and_picks_module() {
+        let settings = r#"
+            rootProject.name = "Sample"
+            include(":app", ":feature:home")
+            // include(":ignored")
+            include ':wear'
+        "#;
+        let modules = parse_gradle_settings_modules(settings);
+        assert_eq!(modules, vec!["app", "feature:home", "wear"]);
+        assert_eq!(choose_gradle_module(&modules, None).unwrap(), "app");
+        assert_eq!(
+            choose_gradle_module(&modules, Some(":wear")).unwrap(),
+            "wear"
+        );
+        assert!(choose_gradle_module(&modules, Some("missing")).is_err());
+    }
+
+    #[test]
+    fn parses_gradle_output_metadata_and_errors() {
+        let meta = r#"{
+            "version": 3,
+            "applicationId": "com.example.folddemo",
+            "variantName": "debug",
+            "elements": [{"type": "SINGLE", "outputFile": "app-debug.apk"}]
+        }"#;
+        assert_eq!(
+            parse_gradle_output_metadata(meta),
+            Some(("app-debug.apk".into(), "com.example.folddemo".into()))
+        );
+        assert_eq!(
+            extract_gradle_quoted_value(
+                "android {\n    defaultConfig {\n        applicationId = \"com.example.demo\"\n    }\n}",
+                "applicationId"
+            ),
+            Some("com.example.demo".into())
+        );
+        let lines: Vec<String> = [
+            "> Task :app:compileDebugKotlin FAILED",
+            "e: file:///src/Main.kt:12:5 Unresolved reference: foo",
+            "FAILURE: Build failed with an exception.",
+            "> Compilation error. See log for more details",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let errors = gradle_error_lines(&lines);
+        assert!(
+            errors
+                .iter()
+                .any(|l| l.contains("Unresolved reference: foo"))
+        );
+        assert!(errors.iter().any(|l| l.starts_with("FAILURE:")));
+    }
+
+    #[test]
+    fn discovers_gradle_project_and_apk() {
+        let dir = std::env::temp_dir().join(format!("tether-gradle-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let apk_dir = dir.join("app/build/outputs/apk/debug");
+        std::fs::create_dir_all(&apk_dir).unwrap();
+        std::fs::write(dir.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        std::fs::write(
+            dir.join("app/build.gradle.kts"),
+            "plugins { id(\"com.android.application\") }\n",
+        )
+        .unwrap();
+        std::fs::write(apk_dir.join("app-debug.apk"), b"fake-apk").unwrap();
+        std::fs::write(
+            apk_dir.join("output-metadata.json"),
+            r#"{"applicationId":"com.example.notes","elements":[{"outputFile":"app-debug.apk"}]}"#,
+        )
+        .unwrap();
+
+        let project = GradleProject::find(&dir).unwrap();
+        assert_eq!(project.modules(), vec!["app"]);
+        let (apk, id) = find_gradle_apk(&dir.join("app"), "Debug").unwrap();
+        assert_eq!(apk, apk_dir.join("app-debug.apk"));
+        assert_eq!(id, "com.example.notes");
+
+        // Selecting app/build.gradle.kts walks up to the Gradle root.
+        let from_file = GradleProject::find(&dir.join("app/build.gradle.kts")).unwrap();
+        assert_eq!(from_file.root, dir);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

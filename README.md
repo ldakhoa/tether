@@ -5,7 +5,7 @@
 <h1 align="center">Tether</h1>
 
 <p align="center">
-  Mirror and control iPhones, iPads, simulators and Android emulators from your Mac,<br>
+  Mirror and control iPhones, iPads, simulators, Android emulators and real Android devices from your Mac,<br>
   and hand the same devices to your coding agent while you watch.
 </p>
 
@@ -107,8 +107,10 @@ declining an approval (4), so a script can stop instead of retrying.
 - Click to tap, drag to swipe, pinch with two fingers, type with the Mac's keyboard (Capture
   Keyboard sends every key, shortcuts included, to the device).
 - Home, lock, volume, Siri and the app switcher; the Digital Crown and side button on Apple Watch
-  simulators; rotation; folding and unfolding an iPhone Duo simulator; zoom, including the
-  device's physical size; a compact window with only the screen.
+  simulators; rotation; folding and unfolding iPhone Duo simulators and foldable Android devices;
+  a compact window with only the screen.
+- Zoom the mirror in place, fit it to the window, or show the device at physical size. Hold
+  Option–Command and drag to pan when the mirror extends beyond the canvas.
 - Screenshots and screen recordings (MPEG-4 or QuickTime), with or without the device drawn
   around them.
 
@@ -131,23 +133,25 @@ declining an approval (4), so a script can stop instead of retrying.
 
 ### One list for every device
 
-- Real iPhones and iPads, iOS, iPadOS and watchOS simulators and Android emulators in one sidebar,
-  with sorting, a filter and sections you can collapse.
-- Create, boot, shut down and delete simulators without opening Xcode.
-- A device that cannot be used says why and how to fix it (not paired, Developer Mode off, locked
-  since it restarted, out of reach).
+- Real iPhones, iPads and Android devices (USB and Wireless Debugging), iOS, iPadOS and watchOS
+  simulators, and Android emulators (phones, tablets, book foldables and flip foldables) in one
+  sidebar, with sorting, a filter and sections you can collapse.
+- Create, boot, shut down and delete simulators and Android emulators without opening Xcode or
+  Android Studio.
+- A device that cannot be used says why and how to fix it (not paired, Developer Mode off, USB
+  debugging unauthorized, locked since it restarted, out of reach).
 
 ### An inspector beside the mirror
 
 | Tab | What it does |
 | --- | --- |
 | Info | Model, OS, connection, identifier, and how the mirror is running (engine, resolution, frame rate). |
-| Device Settings | Appearance, Liquid Glass, text size, accessibility options, simulated location and route playback, language and region. |
+| Device Settings | Appearance, Liquid Glass, text size, accessibility options (reduce motion, slow animations, high contrast, colour filters), volume, simulated location and route playback, language and region. |
 | Apps | Installed apps; install by dropping an `.app`, `.ipa` or `.apk`; launch, terminate, uninstall; download an app's data. |
 | Reports | The system log with process and level filters, pause and follow; crash reports summarised to the exception and the crashed thread. |
 | Network | Records HTTP and HTTPS traffic through Tether's own proxy; status, timing, size, headers and bodies; HAR and cURL export; slow or fail traffic (3G, Offline, your own latency and bandwidth, for some hosts only). |
-| Build & Run | Builds an Xcode project onto the device and runs it, with a history of builds: count, median time, clean against incremental, failures. |
-| App Actions | Send a push notification, grant or revoke a permission, override the status bar, reset the keychain. |
+| Build & Run | Builds an Xcode or Android Gradle project onto the device and runs it, with a history of builds: count, median time, clean against incremental, failures. |
+| App Actions | Send a push notification (iOS simulators), grant or revoke runtime permissions, override the status bar, reset the keychain (iOS simulators). |
 | Accessibility | Audits the screen for missing labels, small touch targets, low text contrast, unlabelled images and repeated labels, at the largest text size too; shows the order VoiceOver reads it in. |
 | Agent | The MCP server's switch, connected agents and what they did on this device. |
 
@@ -201,35 +205,41 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 
 ## What works where
 
-| | iOS simulator | Real iPhone or iPad | Android emulator |
-| --- | --- | --- | --- |
-| Mirror, screenshots | Yes | Yes | Yes |
-| Touch, keys, buttons, the screen as text | Yes | After Set Up Control… (below) | Yes |
-| Apps and crash reports | Yes | Yes | Yes |
-| Logs | Yes | Not yet | Yes |
-| Device settings, simulated location | Yes | Yes | Yes |
-| Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No |
-| Network capture | Routed automatically | You set the proxy and trust the certificate on the device; Tether lists the steps | Routed automatically |
-| Rotate | Yes | No | Yes |
-| Fold and unfold an iPhone Duo | Yes, with Xcode 27 or later | No | No |
-| App actions, camera feed | Yes | No | No |
-| Web view tools and Web Inspector | Yes | No | No |
-| View Inspector | Views and constraints of apps Tether relaunches for inspection, or that include LookinServer; accessibility elements of others | Accessibility elements, after Set Up Control… | Accessibility elements |
-| An app's files | Yes | No | Debuggable apps |
+| | iOS simulator | Real iPhone or iPad | Android emulator | Real Android device |
+| --- | --- | --- | --- | --- |
+| Mirror, screenshots | Yes | Yes | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
+| Touch, keys, buttons, the screen as text | Yes | After Set Up Control… (below) | Yes (multi-touch) | Yes (multi-touch) |
+| Apps and crash reports | Yes | Yes | Yes | Yes |
+| Logs | Yes | Not yet | Yes | Yes |
+| Device settings, simulated location | Yes | Yes | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume, location & routes) | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume) |
+| Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No | No |
+| Network capture | Routed automatically | You set the proxy and trust the certificate on the device; Tether lists the steps | Routed automatically | Routed automatically via `adb reverse` |
+| Rotate | Yes | No | Yes | Yes (via `user_rotation`) |
+| Foldables | iPhone Duo, with Xcode 27 or later | No | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend | Live posture & Cover/Inner display tracking + 3D bend |
+| Build & Run | Xcode projects | Xcode projects | Android Gradle projects | Android Gradle projects |
+| App actions | Push, permissions, status bar, keychain | No | Permissions & status bar (Demo Mode) | Permissions & status bar (Demo Mode) |
+| Camera feed | Yes | No | No | No |
+| Web view tools and Web Inspector | Yes | No | No | No |
+| View Inspector | Views and constraints of apps Tether relaunches for inspection, or that include LookinServer; accessibility elements of others | Accessibility elements, after Set Up Control… | Accessibility elements | Accessibility elements |
+| An app's files | Yes | No | Debuggable apps | Debuggable apps |
 
 A real iPhone or iPad must be paired with the Mac, have Developer Mode on and be unlocked.
 Controlling one (touch, typing, reading its screen as text) uses a small UI-test runner that Tether
 builds with Xcode, signs with your own developer team and installs when you choose Set Up Control….
 Over USB its mirror is the live screen stream macOS offers for connected iPhones and iPads, about
 60 frames a second, which macOS puts behind camera access and asks about once. Over Wi-Fi, or
-without that access, the mirror is a series of screenshots and much slower. Real Android devices
-are not supported yet.
+without that access, the mirror is a series of screenshots and much slower.
+
+A real Android device (phone, tablet, book foldable or flip foldable) works over USB or Wireless
+Debugging once USB debugging is enabled and authorized. Tether connects to the local ADB server and
+streams H.264 video decoded with VideoToolbox alongside binary multi-touch and keyboard injection.
 
 ## Requirements
 
 - macOS 26 or later, on Apple silicon.
-- Xcode, for simulators, Build & Run and real-device control.
-- Android Studio's emulator and at least one virtual device, only if you want Android.
+- Xcode, for simulators, Apple Build & Run and real iPhone/iPad control.
+- Android SDK (`platform-tools` for real Android devices; `emulator` and a system image for Android
+  emulators), only if you want Android.
 - The companion app needs iOS or iPadOS 26.
 
 ## Connecting an agent

@@ -42,6 +42,17 @@ public enum DeviceConnection: String, Sendable, Codable, CaseIterable {
     case wifi
 }
 
+/// The physical shape of a device when the platform alone does not distinguish it (Android runs on
+/// phones, tablets, book-style foldables and clamshell foldables under the same platform).
+public enum DeviceFormFactor: String, Sendable, Codable, CaseIterable {
+    case phone
+    case tablet
+    /// Book-style foldable whose inner screen folds around a vertical hinge (e.g. Pixel Fold).
+    case foldable
+    /// Clamshell foldable whose inner screen folds around a horizontal hinge (e.g. Flip).
+    case flip
+}
+
 public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     public let id: DeviceID
     public var name: String
@@ -69,6 +80,9 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     /// Shown in the Info tab only. It is deliberately not part of what agents or paired devices
     /// receive: those bridges copy fields one by one and leave it out.
     public var serialNumber: String?
+    /// The device's form factor when the backend knows it (Android tablets and foldables).
+    /// Nil lets the UI infer the shape from `platform`, `modelIdentifier` and `modelName`.
+    public var formFactor: DeviceFormFactor?
 
     public init(
         id: DeviceID,
@@ -84,7 +98,8 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         connection: DeviceConnection? = nil,
         isSlim: Bool = false,
         isTemporary: Bool = false,
-        serialNumber: String? = nil
+        serialNumber: String? = nil,
+        formFactor: DeviceFormFactor? = nil
     ) {
         self.id = id
         self.name = name
@@ -100,6 +115,7 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         self.isSlim = isSlim
         self.isTemporary = isTemporary
         self.serialNumber = serialNumber
+        self.formFactor = formFactor
     }
 
     public var isBooted: Bool { state == .booted }

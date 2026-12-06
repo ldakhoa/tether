@@ -11,7 +11,7 @@ struct BackendStatus: Identifiable, Equatable, Sendable {
     /// Backends whose absence is normal: a Mac without the Android SDK is not missing anything,
     /// so the sidebar does not offer to install it. By display name, which is what the registry
     /// reports.
-    static let quietWhenUnavailable: Set<String> = ["Android Emulators"]
+    static let quietWhenUnavailable: Set<String> = ["Android Emulators", "Android Devices"]
 
     var isQuietWhenUnavailable: Bool { Self.quietWhenUnavailable.contains(name) }
 }

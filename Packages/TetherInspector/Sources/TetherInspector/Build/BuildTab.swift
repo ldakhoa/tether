@@ -53,6 +53,18 @@ private struct BuildContent: View {
         Files.type(forExtension: "xcworkspace", conformingTo: .package),
     ]
 
+    private static let androidProjectTypes: [UTType] = [
+        .folder,
+        Files.type(forExtension: "gradle", conformingTo: .sourceCode),
+        Files.type(forExtension: "kts", conformingTo: .sourceCode),
+    ]
+
+    private var dialogMessage: String {
+        model.isAndroid
+            ? "Choose an Android Gradle project folder or settings.gradle."
+            : "Choose a project folder, an .xcodeproj or an .xcworkspace."
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -61,8 +73,12 @@ private struct BuildContent: View {
                     RowDivider()
                     schemeRow
                     RowDivider()
-                    InspectorRow("Configuration", systemImage: "gearshape.2") {
-                        InspectorPopUp("Configuration", selection: $model.configuration, valueTitle: model.configuration.rawValue) {
+                    InspectorRow(model.isAndroid ? "Build Type" : "Configuration", systemImage: "gearshape.2") {
+                        InspectorPopUp(
+                            model.isAndroid ? "Build Type" : "Configuration",
+                            selection: $model.configuration,
+                            valueTitle: model.configuration.rawValue
+                        ) {
                             ForEach(BuildConfiguration.allCases) { Text($0.rawValue).tag($0) }
                         }
                     }
@@ -80,19 +96,22 @@ private struct BuildContent: View {
                 if model.phase != .idle {
                     BuildStatusSection(model: model)
                 }
-                if let history {
+                if let history, !model.isAndroid {
                     BuildHistoryView(model: history, scrolls: false)
                         .padding(.top, 12)
                 }
             }
             .padding(10)
         }
-        .fileImporter(isPresented: $isChoosingProject, allowedContentTypes: Self.projectTypes) { result in
+        .fileImporter(
+            isPresented: $isChoosingProject,
+            allowedContentTypes: model.isAndroid ? Self.androidProjectTypes : Self.projectTypes
+        ) { result in
             if case .success(let url) = result {
                 Task { await model.chooseProject(url) }
             }
         }
-        .fileDialogMessage("Choose a project folder, an .xcodeproj or an .xcworkspace.")
+        .fileDialogMessage(dialogMessage)
         .task { await model.loadSchemes() }
     }
 
@@ -140,12 +159,13 @@ private struct BuildContent: View {
                 .fixedSize()
         }
         .foregroundStyle(url == nil ? .secondary : .primary)
-        .help(url?.path(percentEncoded: false) ?? "Choose a project folder, an .xcodeproj or an .xcworkspace.")
+        .help(url?.path(percentEncoded: false) ?? dialogMessage)
     }
 
     private var schemeRow: some View {
-        InspectorRow("Scheme", systemImage: "list.bullet.rectangle") {
-            InspectorPopUp("Scheme", selection: $model.scheme, valueTitle: model.scheme ?? "Automatic") {
+        let label = model.isAndroid ? "Module" : "Scheme"
+        return InspectorRow(label, systemImage: "list.bullet.rectangle") {
+            InspectorPopUp(label, selection: $model.scheme, valueTitle: model.scheme ?? "Automatic") {
                 Text("Automatic").tag(String?.none)
                 if !model.schemes.isEmpty {
                     Divider()

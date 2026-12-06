@@ -16,11 +16,75 @@ public struct AndroidSDK: Sendable, Hashable {
     public let avdHome: URL
 
     public var emulatorURL: URL { root.appending(path: "emulator/emulator") }
+    public var adbURL: URL { root.appending(path: "platform-tools/adb") }
     public var systemImagesURL: URL { root.appending(path: "system-images", directoryHint: .isDirectory) }
 
     public init(root: URL, avdHome: URL) {
         self.root = root
         self.avdHome = avdHome
+    }
+
+    /// Finds an `adb` binary that can execute on this Mac: SDK `platform-tools/adb` first, then
+    /// Homebrew and `PATH`. Skips incompatible-architecture binaries (e.g. an old x86_64 adb on an
+    /// Apple silicon Mac without Rosetta).
+    public static func locateAdb(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        home: URL = URL.homeDirectory,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        var candidates: [URL] = []
+        for key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+            if let value = environment[key], !value.isEmpty {
+                candidates.append(URL(filePath: value, directoryHint: .isDirectory).appending(path: "platform-tools/adb"))
+            }
+        }
+        candidates.append(home.appending(path: "Library/Android/sdk/platform-tools/adb"))
+        candidates.append(URL(filePath: "/opt/homebrew/bin/adb"))
+        candidates.append(URL(filePath: "/usr/local/bin/adb"))
+        if let path = environment["PATH"] {
+            for folder in path.split(separator: ":") where !folder.isEmpty {
+                candidates.append(URL(filePath: String(folder), directoryHint: .isDirectory).appending(path: "adb"))
+            }
+        }
+        var seen: Set<String> = []
+        for url in candidates {
+            let path = url.path(percentEncoded: false)
+            guard seen.insert(path).inserted, fileManager.isExecutableFile(atPath: path) else { continue }
+            if Self.binaryMatchesHostArchitecture(at: url) {
+                return url
+            }
+        }
+        return nil
+    }
+
+    /// Checks a Mach-O header quickly (without spawning a process) so an x86_64-only binary from an
+    /// old Android SDK is not mistaken for a runnable adb on an arm64 Mac without Rosetta.
+    static func binaryMatchesHostArchitecture(at url: URL) -> Bool {
+        #if arch(arm64)
+            guard let handle = try? FileHandle(forReadingFrom: url),
+                  let header = try? handle.read(upToCount: 4096),
+                  header.count >= 12
+            else { return true }
+            let magic = header.readBE(UInt32.self, at: 0)
+            // Thin Mach-O 64-bit little-endian (CF FA ED FE): cputype at bytes 4..7 LE.
+            if magic == 0xCFFA_EDFE {
+                let cpuType = header.readLE(UInt32.self, at: 4)
+                return cpuType == 0x0100_000C  // CPU_TYPE_ARM64
+            }
+            // Universal Mach-O fat binary (CA FE BA BE): nfat_arch at bytes 4..7 BE, 20-byte entries.
+            if magic == 0xCAFE_BABE {
+                let count = Int(header.readBE(UInt32.self, at: 4))
+                for index in 0..<min(count, 16) {
+                    let offset = 8 + index * 20
+                    guard offset + 4 <= header.count else { break }
+                    if header.readBE(UInt32.self, at: offset) == 0x0100_000C { return true }
+                }
+                return false
+            }
+            return true
+        #else
+            return true
+        #endif
     }
 
     /// Finds the SDK: `ANDROID_HOME`, then `ANDROID_SDK_ROOT`, then `~/Library/Android/sdk`.
@@ -185,6 +249,29 @@ public struct AVD: Sendable, Hashable {
         guard let device = config["hw.device.name"], !device.isEmpty else { return "Android Emulator" }
         return device.split(separator: "_").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
+
+    /// Foldable geometry read from `config.ini`, or nil for non-foldable AVDs.
+    public var foldableSpec: AndroidFoldableSpec? {
+        AndroidFoldableSpec.fromAVDConfig(config)
+    }
+
+    /// Phone, tablet, book foldable or flip foldable, from `config.ini`.
+    public var formFactor: DeviceFormFactor {
+        if let foldable = foldableSpec { return foldable.formFactor }
+        let width = config["hw.lcd.width"].flatMap(Double.init)
+        let height = config["hw.lcd.height"].flatMap(Double.init)
+        let density = config["hw.lcd.density"].flatMap(Int.init)
+        let size = (width != nil && height != nil) ? CGSize(width: width!, height: height!) : nil
+        return AndroidFoldableSpec.inferFormFactor(
+            modelName: modelName,
+            deviceCodeName: config["hw.device.name"],
+            characteristics: nil,
+            screenPixels: size,
+            density: density,
+            supportedDeviceStates: [:],
+            hasHingeSensor: false
+        )
+    }
 }
 
 /// An installed system image an AVD can run.
@@ -226,7 +313,22 @@ public struct RunningEmulator: Sendable, Hashable {
         processID = pid
         consolePort = console
         adbPort = values["port.adb"].flatMap(Int.init) ?? console + 1
-        avdName = values["avd.name"] ?? values["avd.id"] ?? "emulator-\(console)"
+        // Emulator 30+ writes `avd.id` as the filename-safe AVD ID (matching `<id>.ini`) and
+        // `avd.name` as the human-readable display name (which may contain spaces). Always prefer
+        // `avd.id`, then the `.avd` folder name from `avd.dir`, before falling back to `avd.name`.
+        let dirID: String? = values["avd.dir"].flatMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            let url = URL(filePath: trimmed)
+            guard url.pathExtension == "avd" else { return nil }
+            let base = url.deletingPathExtension().lastPathComponent
+            return base.isEmpty ? nil : base
+        }
+        avdName =
+            values["avd.id"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? dirID
+            ?? values["avd.name"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? "emulator-\(console)"
         grpcPort = values["grpc.port"].flatMap(Int.init)
         grpcToken = values["grpc.token"].flatMap { $0.isEmpty ? nil : $0 }
     }

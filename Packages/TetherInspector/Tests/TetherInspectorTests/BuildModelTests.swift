@@ -59,6 +59,29 @@ import TetherInspectorTesting
         #expect(model.schemesError != nil)
     }
 
+    @Test func acceptsAndroidGradleProjectsAndNestedAndroidFolders() async throws {
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let androidDir = folder.appending(path: "android", directoryHint: .isDirectory)
+        let appDir = androidDir.appending(path: "app", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        try Data("include(\":app\")\n".utf8).write(to: androidDir.appending(path: "settings.gradle.kts"))
+        try Data("plugins {}\n".utf8).write(to: appDir.appending(path: "build.gradle.kts"))
+
+        #expect(BuildModel.project(at: folder, platform: .android)?.lastPathComponent == "android")
+        #expect(BuildModel.project(at: appDir.appending(path: "build.gradle.kts"), platform: .android)?.lastPathComponent == "android")
+
+        let androidSession = FakeSession(device: DeviceDescriptor(
+            id: "PFOLD", name: "Pixel 9 Pro Fold", kind: .emulator, platform: .android,
+            osVersion: "15", modelName: "Pixel 9 Pro Fold", state: .booted, backendID: "android-emulator"
+        ))
+        let model = BuildModel(session: androidSession, service: service, store: InMemoryBuildSettingsStore())
+        #expect(model.isAndroid)
+        await model.chooseProject(folder)
+        #expect(model.projectURL?.lastPathComponent == "android")
+        #expect(model.schemesError == nil)
+    }
+
     @Test func showsWhenSchemesCannotBeRead() async {
         service.failSchemes(with: "xcodebuild isn’t installed.")
         let model = makeModel()
