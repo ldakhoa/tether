@@ -212,6 +212,15 @@ async fn go_back_taps_the_navigation_bars_back_button() {
 #[tokio::test]
 async fn go_back_without_a_back_button_swipes_in_from_the_left_edge() {
     let h = Harness::new(vec![]);
+    // With no app in front there is nothing to go back from, and no swipe.
+    let refused = h.call("go_back", json!({})).await.unwrap_err().to_string();
+    assert!(
+        refused.starts_with("No app is in front on Fake iPhone"),
+        "{refused}"
+    );
+    assert!(h.phone().touches().is_empty());
+    h.text("launch_app", json!({"bundle_id": "com.example.Notes"}))
+        .await;
     let text = h.text("go_back", json!({})).await;
     assert!(
         text.starts_with(
@@ -219,12 +228,17 @@ async fn go_back_without_a_back_button_swipes_in_from_the_left_edge() {
         ),
         "{text}"
     );
+    // The fake's screen is the same afterwards, which is what a screen with no way back shows.
+    assert!(text.contains("Nothing on screen changed"), "{text}");
     let touches = h.phone().touches();
     let (first, last) = (touches.first().unwrap().1, touches.last().unwrap().1);
     assert!(first.x <= 5.0, "{first:?} starts at the edge");
     assert!(last.x > 200.0, "{last:?} ends well inside");
     assert_eq!(first.y, last.y);
-    assert_eq!(summaries(&h), ["Go back with a swipe from the left edge"]);
+    assert_eq!(
+        summaries(&h).last().map(String::as_str),
+        Some("Go back with a swipe from the left edge")
+    );
 }
 
 #[tokio::test]

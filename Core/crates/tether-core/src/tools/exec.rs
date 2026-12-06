@@ -311,7 +311,21 @@ impl Executor<'_> {
                     }
                     None => {
                         session.press_button(*button).await?;
-                        Ok(ToolOutput::text(format!("Pressed the {shown} button.")))
+                        let device = session.device();
+                        let no_volume = device.kind == DeviceKind::Simulator
+                            && matches!(
+                                device.platform,
+                                DevicePlatform::Ios | DevicePlatform::IpadOs
+                            )
+                            && name.starts_with("volume");
+                        let note = if no_volume {
+                            " An iOS simulator keeps no volume of its own: sound plays at the Mac's volume, which no tool changes, so to stay quiet do not start audio or video."
+                        } else {
+                            ""
+                        };
+                        Ok(ToolOutput::text(format!(
+                            "Pressed the {shown} button.{note}"
+                        )))
                     }
                 }
             }

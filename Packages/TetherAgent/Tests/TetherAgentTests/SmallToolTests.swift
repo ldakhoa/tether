@@ -41,6 +41,11 @@ struct SmallToolTests {
         defer { client.close() }
         let phone = try await fixture.phone()
 
+        // With no app in front (the Home Screen) there is nothing to go back from.
+        let refused = try await client.call("go_back")
+        #expect(refused.isError && refused.text.hasPrefix("No app is in front"), "\(refused.text)")
+        _ = try await client.call("launch_app", ["bundle_id": "com.example.Notes"])
+
         let result = try await client.call("go_back")
         #expect(!result.isError, "\(result.text)")
         #expect(result.text.contains("swiped in from the left edge"), "\(result.text)")

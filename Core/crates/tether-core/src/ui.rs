@@ -146,10 +146,10 @@ pub fn describe(root: &UiElement, interactive_only: bool) -> String {
         if found.is_empty() {
             lines.push(no_interactive_elements(&all));
         } else {
-            lines.extend(found.into_iter().map(line));
+            lines.extend(found.into_iter().map(|e| line_on(e, root.frame)));
         }
     } else {
-        append(root, 0, &mut lines);
+        append(root, root.frame, 0, &mut lines);
     }
     lines.join("\n")
 }
@@ -217,10 +217,30 @@ fn is_interactive(element: &UiElement) -> bool {
                 .any(|t| INTERACTIVE_ROLES.contains(&role_key(t).as_str())))
 }
 
-fn append(element: &UiElement, depth: usize, lines: &mut Vec<String>) {
-    lines.push(format!("{}{}", "  ".repeat(depth), line(element)));
+fn append(element: &UiElement, screen: Rect, depth: usize, lines: &mut Vec<String>) {
+    lines.push(format!(
+        "{}{}",
+        "  ".repeat(depth),
+        line_on(element, screen)
+    ));
     for child in &element.children {
-        append(child, depth + 1, lines);
+        append(child, screen, depth + 1, lines);
+    }
+}
+
+/// [`line`], marked `off-screen` when no part of the element is on `screen`: a screen sliding
+/// away during a transition, or content scrolled out of view, which a tap cannot reach.
+fn line_on(element: &UiElement, screen: Rect) -> String {
+    let frame = element.frame;
+    let sized = frame.width > 0.0 && frame.height > 0.0;
+    let outside = frame.x + frame.width <= screen.x
+        || frame.x >= screen.x + screen.width
+        || frame.y + frame.height <= screen.y
+        || frame.y >= screen.y + screen.height;
+    if sized && outside {
+        format!("{} off-screen", line(element))
+    } else {
+        line(element)
     }
 }
 
@@ -455,6 +475,34 @@ fn collect<'a>(root: &'a UiElement, predicate: &dyn Fn(&UiElement) -> bool) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_element_with_no_part_on_screen_is_marked() {
+        let at = |label: &str, x: f64| UiElement {
+            role: "Button".into(),
+            label: Some(label.into()),
+            frame: Rect::new(x, 100.0, 80.0, 40.0),
+            is_enabled: true,
+            ..UiElement::default()
+        };
+        let root = UiElement {
+            role: "Application".into(),
+            frame: Rect::new(0.0, 0.0, 402.0, 874.0),
+            children: vec![at("Leaving", -105.0), at("Partly", -40.0), at("Here", 20.0)],
+            ..UiElement::default()
+        };
+        let text = describe(&root, false);
+        assert!(
+            text.contains("Button \"Leaving\" (-105,100 80×40) off-screen"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Button \"Partly\" (-40,100 80×40)\n"),
+            "{text}"
+        );
+        assert!(describe(&root, true).contains("(-105,100 80×40) off-screen"));
+        assert!(text.ends_with("Button \"Here\" (20,100 80×40)"), "{text}");
+    }
 
     fn tree() -> UiElement {
         UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0))

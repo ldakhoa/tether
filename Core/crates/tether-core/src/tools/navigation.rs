@@ -268,6 +268,44 @@ fn back_unsupported(device: &DeviceDescriptor) -> ToolFailure {
     ))
 }
 
+/// What a screen shows, for telling whether a gesture changed it: every element with a part on
+/// screen, in a fixed order. Two reads of one screen can list elements in another order and can
+/// differ in what lies beyond the edges, and the status bar's clock changes by itself.
+fn screen_signature(tree: &UiElement) -> Vec<String> {
+    const STATUS_BAR: f64 = 60.0;
+    let screen = tree.frame;
+    let mut lines: Vec<String> = tree
+        .flattened()
+        .into_iter()
+        .skip(1)
+        .filter(|e| {
+            let f = e.frame;
+            f.x + f.width > screen.x
+                && f.x < screen.x + screen.width
+                && f.y + f.height > screen.y + STATUS_BAR
+                && f.y < screen.y + screen.height
+        })
+        .map(|e| {
+            format!(
+                "{}|{}|{}|{}|{:.0},{:.0},{:.0},{:.0}",
+                e.role,
+                e.label.as_deref().unwrap_or(""),
+                e.value.as_deref().unwrap_or(""),
+                e.identifier.as_deref().unwrap_or(""),
+                e.frame.x,
+                e.frame.y,
+                e.frame.width,
+                e.frame.height
+            )
+        })
+        .collect();
+    lines.sort();
+    lines
+}
+
+/// How long a screen takes to slide away after the swipe that goes back.
+const BACK_SETTLE: Duration = Duration::from_millis(700);
+
 pub async fn go_back(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
@@ -311,14 +349,29 @@ pub async fn go_back(
                 ))
                 .with_summary("Go back with the navigation bar's button"));
             }
+            // The Home Screen and the Lock Screen have nowhere to go back to, and a swipe there
+            // turns a page instead.
+            if matches!(session.foreground_app().await, Ok(None)) {
+                return Err(ToolFailure::Failed(format!(
+                    "No app is in front on {name} (the Home Screen or the Lock Screen is showing), so there is nothing to go back from. Use launch_app to open an app."
+                )));
+            }
             // No button: the swipe in from the left edge that every navigation stack answers to.
             let size = tree.frame.size();
             let y = tree.frame.y + size.height / 2.0;
             let from = Point::new(tree.frame.x + 2.0, y);
             let to = Point::new(tree.frame.x + size.width * 0.6, y);
             session.swipe(from, to, Duration::from_millis(250)).await?;
+            pause(BACK_SETTLE).await?;
+            let outcome = match session.ui_tree().await {
+                Ok(after) if screen_signature(&after) == screen_signature(&tree) => {
+                    "Nothing on screen changed, so this screen has nothing to go back to that way: tap its own way out (a Done, Close or Cancel button), or launch_app with terminate_running to start the app over."
+                }
+                Ok(_) => "The screen changed: check where you are.",
+                Err(_) => "Check the screen: an app with nothing to go back to ignores it.",
+            };
             Ok(ToolOutput::text(format!(
-                "The tree shows no navigation bar back button, so swiped in from the left edge of {name}. Check the screen: an app with nothing to go back to ignores it."
+                "The tree shows no navigation bar back button, so swiped in from the left edge of {name}. {outcome}"
             ))
             .with_summary("Go back with a swipe from the left edge"))
         }
@@ -589,6 +642,36 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_reads_the_same_whatever_the_order_and_whatever_lies_beyond_it() {
+        let at = |label: &str, y: f64| UiElement {
+            role: "Button".into(),
+            label: Some(label.into()),
+            frame: Rect::new(16.0, y, 370.0, 54.0),
+            ..UiElement::default()
+        };
+        let screen = |children: Vec<UiElement>| UiElement {
+            role: "Application".into(),
+            frame: Rect::new(0.0, 0.0, 402.0, 874.0),
+            children,
+            ..UiElement::default()
+        };
+        let first = screen(vec![
+            at("9:41", 0.0),
+            at("General", 300.0),
+            at("Camera", 400.0),
+            at("Below", 909.0),
+        ]);
+        let again = screen(vec![
+            at("9:42", 0.0),
+            at("Camera", 400.0),
+            at("General", 300.0),
+        ]);
+        assert_eq!(screen_signature(&first), screen_signature(&again));
+        let other = screen(vec![at("General", 300.0), at("About", 400.0)]);
+        assert_ne!(screen_signature(&first), screen_signature(&other));
+    }
     use crate::model::Rect;
     use crate::tools::call::{ParsedCall, ToolCall};
     use crate::ui::ElementQuery;

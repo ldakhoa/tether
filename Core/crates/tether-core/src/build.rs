@@ -194,6 +194,9 @@ impl XcodeBuilder {
             if let Some(reason) = destination_reason(&run.lines, &device.id) {
                 details.push(reason);
             }
+            if let Some(hint) = generated_project_hint(&details, &project.path) {
+                details.push(hint);
+            }
             let message = match details.len() {
                 0 => format!(
                     "The build of {scheme} failed. The log has no error: lines; read it for the cause."
@@ -543,6 +546,22 @@ pub fn bundle_id_of(app: &Path) -> Option<String> {
 }
 
 /// A folder name that is stable for a project path and does not clash between projects.
+/// What to say when a build cannot find an input file and the project is one Tuist generates:
+/// files such as the Info.plist are written by `tuist generate`, which a fresh checkout or a
+/// changed manifest has not run yet.
+fn generated_project_hint(errors: &[String], project: &Path) -> Option<String> {
+    let missing_input = errors
+        .iter()
+        .any(|line| line.contains("Build input file cannot be found"));
+    let folder = project.parent()?;
+    (missing_input && folder.join("Project.swift").is_file()).then(|| {
+        format!(
+            "note: {} holds a Project.swift, so Tuist generates this project and the missing file with it: run `tuist generate --no-open` in that folder, then build again.",
+            folder.display()
+        )
+    })
+}
+
 pub fn derived_data_folder(project: &Path) -> String {
     // FNV-1a: tiny, stable across releases (unlike `DefaultHasher`).
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -742,6 +761,23 @@ async fn run_streaming(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_input_in_a_tuist_project_says_to_generate_it() {
+        let folder =
+            std::env::temp_dir().join(format!("tether-tuist-hint-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let project = folder.join("Notes.xcodeproj");
+        let missing =
+            vec!["error: Build input file cannot be found: 'Derived/Info.plist'".to_owned()];
+        assert_eq!(generated_project_hint(&missing, &project), None);
+        std::fs::write(folder.join("Project.swift"), "").unwrap();
+        let hint = generated_project_hint(&missing, &project).unwrap();
+        assert!(hint.contains("run `tuist generate --no-open`"), "{hint}");
+        let other = vec!["error: cannot find 'x' in scope".to_owned()];
+        assert_eq!(generated_project_hint(&other, &project), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
     use crate::model::DeviceState;
 
     #[test]
