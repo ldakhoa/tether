@@ -46,6 +46,7 @@
 
 @interface TSBAXReadContext : NSObject
 @property (nonatomic, strong) id simDevice;
+@property (nonatomic) unsigned int displayID;
 @property (nonatomic) uint64_t deadline;  // dispatch_time_t
 @property (atomic) BOOL timedOut;
 @end
@@ -326,8 +327,8 @@ static BOOL TSBAXSamplerExhausted(TSBAXSampler *sampler) {
 
 /// The element under `point`, as a childless node carrying its process, or nil. `contextOut`
 /// receives the window context the element is drawn in, or 0 when the translator does not say.
-static TSBAXNode *_Nullable TSBAXHit(id translator, NSString *token, NSPoint point, unsigned *_Nullable contextOut) {
-    id hit = [(id<TSBAXPTranslator>)translator objectAtPoint:point displayId:0 bridgeDelegateToken:token];
+static TSBAXNode *_Nullable TSBAXHit(id translator, NSString *token, unsigned int displayID, NSPoint point, unsigned *_Nullable contextOut) {
+    id hit = [(id<TSBAXPTranslator>)translator objectAtPoint:point displayId:displayID bridgeDelegateToken:token];
     if (!hit) return nil;
     [(id<TSBAXPTranslationObject>)hit setBridgeDelegateToken:token];
     id element = [(id<TSBAXPTranslator>)translator macPlatformElementFromTranslation:hit];
@@ -359,10 +360,10 @@ static const NSUInteger TSBAXPlacementAttempts = 3;
 /// read, with the number of failed attempts for a context not placed yet. When the element
 /// stays where it was reported in such a context, `unplacedSpace` names the context, so the
 /// element can be moved once a neighbour has placed it.
-static TSBAXNode *_Nullable TSBAXHitPlaced(id translator, NSString *token, NSPoint point, NSMutableDictionary<NSString *, id> *offsets, NSString *_Nullable *_Nullable unplacedSpace) {
+static TSBAXNode *_Nullable TSBAXHitPlaced(id translator, NSString *token, unsigned int displayID, NSPoint point, NSMutableDictionary<NSString *, id> *offsets, NSString *_Nullable *_Nullable unplacedSpace) {
     if (unplacedSpace) *unplacedSpace = nil;
     unsigned contextID = 0;
-    TSBAXNode *node = TSBAXHit(translator, token, point, &contextID);
+    TSBAXNode *node = TSBAXHit(translator, token, displayID, point, &contextID);
     if (!node || node.frame.size.width <= 0 || node.frame.size.height <= 0) return node;
     NSString *space = [NSString stringWithFormat:@"%d/%u", node.pid, contextID];
     id offset = offsets[space];
@@ -378,7 +379,7 @@ static TSBAXNode *_Nullable TSBAXHitPlaced(id translator, NSString *token, NSPoi
         BOOL placed = [TSBAccessibility placeFrame:node.frame
                                              hitAt:point
                                          elementAt:^BOOL(CGPoint at) {
-                                             TSBAXNode *other = TSBAXHit(translator, token, at, NULL);
+                                             TSBAXNode *other = TSBAXHit(translator, token, displayID, at, NULL);
                                              return other && [TSBAXKey(other.role, other.label, other.frame) isEqualToString:key];
                                          }
                                             offset:&found];
@@ -423,7 +424,7 @@ static TSBAXSample TSBAXSamplePoint(TSBAXSampler *sampler, NSPoint point) {
     }
     sampler->probes += 1;
     NSString *unplacedSpace = nil;
-    TSBAXNode *node = TSBAXHitPlaced(sampler->translator, sampler->token, point, sampler->offsets, &unplacedSpace);
+    TSBAXNode *node = TSBAXHitPlaced(sampler->translator, sampler->token, sampler->context.displayID, point, sampler->offsets, &unplacedSpace);
     if (!node) return TSBAXSampleSilent;
     CGFloat area = node.frame.size.width * node.frame.size.height;
     if (area <= 0) return TSBAXSampleNothingNew;
@@ -460,8 +461,8 @@ static void TSBAXLeaves(TSBAXNode *node, NSMutableArray<TSBAXNode *> *leaves) {
 
 /// What another process draws over the app at `point`, or nil: Notification Center and other
 /// SpringBoard overlays leave the app frontmost as far as accessibility goes.
-static TSBAXNode *_Nullable TSBAXForeignAt(id translator, NSString *token, NSPoint point, int rootPID, NSSet<NSString *> *keys, NSMutableDictionary<NSString *, id> *offsets) {
-    TSBAXNode *hit = TSBAXHitPlaced(translator, token, point, offsets, NULL);
+static TSBAXNode *_Nullable TSBAXForeignAt(id translator, NSString *token, unsigned int displayID, NSPoint point, int rootPID, NSSet<NSString *> *keys, NSMutableDictionary<NSString *, id> *offsets) {
+    TSBAXNode *hit = TSBAXHitPlaced(translator, token, displayID, point, offsets, NULL);
     if (!hit || hit.pid == rootPID || hit.pid == 0) return nil;
     if ([keys containsObject:TSBAXKey(hit.role, hit.label, hit.frame)]) return nil;
     return NSPointInRect(point, NSInsetRect(hit.frame, -2, -2)) ? hit : nil;
@@ -474,7 +475,7 @@ static NSSet<TSBAXNode *> *TSBAXOccludedLeaves(id translator, NSString *token, T
     NSPoint probes[] = { {w / 2, h / 2}, {w / 4, h / 4}, {3 * w / 4, h / 4}, {w / 4, 3 * h / 4}, {3 * w / 4, 3 * h / 4} };
     BOOL foreign = NO;
     for (size_t i = 0; i < sizeof probes / sizeof probes[0] && !foreign; i++) {
-        foreign = TSBAXForeignAt(translator, token, probes[i], root.pid, keys, offsets) != nil;
+        foreign = TSBAXForeignAt(translator, token, context.displayID, probes[i], root.pid, keys, offsets) != nil;
     }
     if (!foreign) return [NSSet set];
     NSMutableArray<TSBAXNode *> *leaves = [NSMutableArray array];
@@ -483,7 +484,7 @@ static NSSet<TSBAXNode *> *TSBAXOccludedLeaves(id translator, NSString *token, T
     for (TSBAXNode *leaf in leaves) {
         if (context.timedOut || CFAbsoluteTimeGetCurrent() > stop) break;
         NSPoint centre = NSMakePoint(NSMidX(leaf.frame), NSMidY(leaf.frame));
-        TSBAXNode *cover = TSBAXForeignAt(translator, token, centre, root.pid, keys, offsets);
+        TSBAXNode *cover = TSBAXForeignAt(translator, token, context.displayID, centre, root.pid, keys, offsets);
         // Content another process draws inside the element (a Home Screen widget's) does not
         // hide it: the element hosts it.
         if (cover && !CGRectContainsRect(NSInsetRect(leaf.frame, -1, -1), cover.frame)) [occluded addObject:leaf];
@@ -570,7 +571,7 @@ static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token
 static id _Nullable TSBAXFrontmost(id translator, TSBAXDispatcher *dispatcher, TSBDevice *device, NSString *token, TSBAXReadContext *context, NSError **error) {
     context.simDevice = device.simDevice;
     [dispatcher setContext:context forToken:token];
-    id application = [(id<TSBAXPTranslator>)translator frontmostApplicationWithDisplayId:0 bridgeDelegateToken:token];
+    id application = [(id<TSBAXPTranslator>)translator frontmostApplicationWithDisplayId:context.displayID bridgeDelegateToken:token];
     // For checking what a read falls back to when the simulator names no frontmost application.
     BOOL withheld = getenv("TETHER_SIM_AX_NO_FRONTMOST") != NULL;
     if (withheld) application = nil;
@@ -580,7 +581,7 @@ static id _Nullable TSBAXFrontmost(id translator, TSBAXDispatcher *dispatcher, T
     for (int attempt = 0; !application && !withheld && !context.timedOut && attempt < 4; attempt++) {
         if (dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)) >= context.deadline) break;
         [NSThread sleepForTimeInterval:0.25];
-        application = [(id<TSBAXPTranslator>)translator frontmostApplicationWithDisplayId:0 bridgeDelegateToken:token];
+        application = [(id<TSBAXPTranslator>)translator frontmostApplicationWithDisplayId:context.displayID bridgeDelegateToken:token];
     }
     if (!application) {
         if (error) {
@@ -593,7 +594,13 @@ static id _Nullable TSBAXFrontmost(id translator, TSBAXDispatcher *dispatcher, T
     return application;
 }
 
-+ (void)readTreeOfDevice:(TSBDevice *)device timeout:(NSTimeInterval)timeout maxElements:(NSUInteger)maxElements maxDepth:(NSUInteger)maxDepth sampleSize:(CGSize)sampleSize completion:(void (^)(TSBAXNode *, NSArray<TSBAXNode *> *, BOOL, NSError *))completion {
+/// A root covering the display when the simulator names no application but may answer hit tests.
+static TSBAXNode *TSBAXSampleRoot(CGSize size) {
+    return [[TSBAXNode alloc] initWithRole:NSAccessibilityApplicationRole subrole:nil label:nil value:nil identifier:nil help:nil
+                                    frame:CGRectMake(0, 0, size.width, size.height) enabled:YES selected:NO focused:NO pid:0 children:@[]];
+}
+
++ (void)readTreeOfDevice:(TSBDevice *)device displayID:(unsigned int)displayID timeout:(NSTimeInterval)timeout maxElements:(NSUInteger)maxElements maxDepth:(NSUInteger)maxDepth sampleSize:(CGSize)sampleSize completion:(void (^)(TSBAXNode *, NSArray<TSBAXNode *> *, BOOL, NSError *))completion {
     // The deadline starts now, so time spent queued behind another read counts against it.
     uint64_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC));
     dispatch_async(TSBAXReadQueue(), ^{
@@ -606,6 +613,7 @@ static id _Nullable TSBAXFrontmost(id translator, TSBAXDispatcher *dispatcher, T
         }
         NSString *token = [NSUUID UUID].UUIDString;
         TSBAXReadContext *context = [[TSBAXReadContext alloc] init];
+        context.displayID = displayID;
         context.deadline = deadline;
         TSBAXNode *root = nil;
         BOOL sampledOnly = NO;
@@ -628,8 +636,7 @@ static id _Nullable TSBAXFrontmost(id translator, TSBAXDispatcher *dispatcher, T
                 // answers hit tests. An empty root the size of the screen lets the sampling below
                 // find what is there, so the screen can still be read and tapped by label.
                 sampledOnly = YES;
-                root = [[TSBAXNode alloc] initWithRole:NSAccessibilityApplicationRole subrole:nil label:nil value:nil identifier:nil help:nil
-                                                 frame:CGRectMake(0, 0, sampleSize.width, sampleSize.height) enabled:YES selected:NO focused:NO pid:0 children:@[]];
+                root = TSBAXSampleRoot(sampleSize);
             }
         } @catch (NSException *exception) {
             root = nil;
@@ -693,28 +700,41 @@ static id _Nullable TSBAXFrontmost(id translator, TSBAXDispatcher *dispatcher, T
     return YES;
 }
 
-+ (void)frontmostApplicationPIDOfDevice:(TSBDevice *)device timeout:(NSTimeInterval)timeout completion:(void (^)(int, NSError *))completion {
++ (void)frontmostApplicationPIDOfDevice:(TSBDevice *)device displayID:(unsigned int)displayID timeout:(NSTimeInterval)timeout sampleSize:(CGSize)sampleSize completion:(void (^)(int, NSArray<NSNumber *> *, NSError *))completion {
     uint64_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC));
     dispatch_async(TSBAXReadQueue(), ^{
         TSBAXDispatcher *dispatcher = nil;
         NSError *error = nil;
         id translator = TSBAXTranslator(&dispatcher, &error);
         if (!translator) {
-            completion(0, error);
+            completion(0, @[], error);
             return;
         }
         NSString *token = [NSUUID UUID].UUIDString;
         TSBAXReadContext *context = [[TSBAXReadContext alloc] init];
+        context.displayID = displayID;
         context.deadline = deadline;
         int pid = 0;
+        NSMutableSet<NSNumber *> *sampledPIDs = [NSMutableSet set];
         @try {
             id application = TSBAXFrontmost(translator, dispatcher, device, token, context, &error);
             pid = application ? [(id<TSBAXPTranslationObject>)application pid] : 0;
+            if (!application && !context.timedOut && sampleSize.width > 0 && sampleSize.height > 0) {
+                TSBAXNode *root = TSBAXSampleRoot(sampleSize);
+                NSArray<TSBAXNode *> *samples = TSBAXSampleUncovered(translator, token, &root, sampleSize, context);
+                if (context.timedOut) {
+                    error = TSBMakeError(TSBErrorTimedOut, @"the simulator's accessibility service", nil);
+                } else {
+                    for (TSBAXNode *node in samples) {
+                        if (node.pid > 0) [sampledPIDs addObject:@(node.pid)];
+                    }
+                }
+            }
         } @catch (NSException *exception) {
             error = TSBErrorFromException(exception, @"Reading the frontmost application");
         }
         [dispatcher setContext:nil forToken:token];
-        completion(pid, pid > 0 ? nil : error);
+        completion(pid, sampledPIDs.allObjects, pid > 0 || sampledPIDs.count > 0 ? nil : error);
     });
 }
 

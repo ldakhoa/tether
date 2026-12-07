@@ -402,7 +402,7 @@ public final class SimulatorBackend: DeviceBackend {
         while ContinuousClock.now < deadline {
             do {
                 let pid: Int32 = try await awaitBridge(timeout: .seconds(4), operation: "the frontmost application") { resume in
-                    TSBAccessibility.frontmostApplicationPID(of: device, timeout: 2) { pid, error in
+                    TSBAccessibility.frontmostApplicationPID(of: device, displayID: 0, timeout: 2, sampleSize: .zero) { pid, _, error in
                         resume(pid > 0 ? .success(pid) : .failure(error ?? DeviceError.operationFailed("No frontmost application.")))
                     }
                 }

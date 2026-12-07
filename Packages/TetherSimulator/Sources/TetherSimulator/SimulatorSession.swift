@@ -665,7 +665,7 @@ public final class SimulatorSession: DeviceSession {
         guard device != .portrait else { return .portrait }
         let bridgeDevice = self.bridgeDevice
         let frame: CGRect? = try? await awaitBridge(timeout: .seconds(4), operation: "the frontmost application") { resume in
-            TSBAccessibility.readTree(of: bridgeDevice, timeout: 2, maxElements: 1, maxDepth: 0, sampleSize: .zero) { root, _, _, error in
+            TSBAccessibility.readTree(of: bridgeDevice, displayID: 0, timeout: 2, maxElements: 1, maxDepth: 0, sampleSize: .zero) { root, _, _, error in
                 if let root { resume(.success(root.frame)) } else { resume(.failure(DeviceError.from(error ?? DeviceError.operationFailed("No application."), operation: "reading the frontmost application"))) }
             }
         }
@@ -726,11 +726,13 @@ public final class SimulatorSession: DeviceSession {
         let bridgeDevice = self.bridgeDevice
         let timeout = Self.uiTreeTimeout
         let seconds = Double(timeout.components.seconds)
+        let display = simulatorDisplay
+        let displayID = display?.accessibilityDisplayID ?? 0
         // TETHER_SIM_AX_SAMPLING=0 turns hit-test sampling off, to compare against the plain walk.
         let sampling = ProcessInfo.processInfo.environment["TETHER_SIM_AX_SAMPLING"] != "0"
-        let sampleSize = sampling ? (simulatorDisplay?.info.pointSize ?? .zero) : .zero
+        let sampleSize = sampling ? (display?.info.pointSize ?? .zero) : .zero
         let tree: AccessibilitySnapshot = try await awaitBridge(timeout: timeout + .seconds(4), operation: "the accessibility tree") { resume in
-            TSBAccessibility.readTree(of: bridgeDevice, timeout: seconds, maxElements: 3000, maxDepth: 60, sampleSize: sampleSize) { root, extras, truncated, error in
+            TSBAccessibility.readTree(of: bridgeDevice, displayID: displayID, timeout: seconds, maxElements: 3000, maxDepth: 60, sampleSize: sampleSize) { root, extras, truncated, error in
                 if let root {
                     let merged = AccessibilityConversion.merge(extras.map(AccessibilityConversion.element(from:)), into: AccessibilityConversion.element(from: root))
                     let empty = root.children.isEmpty && root.label == nil
@@ -741,10 +743,11 @@ public final class SimulatorSession: DeviceSession {
             }
         }
         var snapshot = tree
-        if let info = simulatorDisplay?.info {
+        if let display {
+            let info = display.info
             // Accessibility frames are upright for the app's interface; the contract keeps them in
             // the display's native space, like touches and the framebuffer.
-            let turn = screenTurn
+            let turn = Self.screenTurn(screenName: display.screenName)
             let interface: DeviceOrientation
             if turn == .portrait {
                 let device = (try? await orientationMonitor?.refresh()) ?? .portrait
@@ -797,23 +800,28 @@ public final class SimulatorSession: DeviceSession {
         return SimulatorMapping.runningBundleIDs(fromLaunchctlList: list.standardOutput)
     }
 
-    /// The app in front, or nil when the home screen or lock screen is showing.
+    /// The app in front, or nil when the visible elements cannot identify a single app.
     public func foregroundApp() async throws -> AppInfo? {
         try checkOpen()
         let bridgeDevice = self.bridgeDevice
-        let pid: Int32 = try await awaitBridge(timeout: .seconds(7), operation: "the frontmost application") { resume in
-            TSBAccessibility.frontmostApplicationPID(of: bridgeDevice, timeout: 5) { pid, error in
-                if pid > 0 {
-                    resume(.success(pid))
+        let display = simulatorDisplay
+        let displayID = display?.accessibilityDisplayID ?? 0
+        let sampleSize = display?.info.pointSize ?? .zero
+        let (reportedPID, sampledPIDs): (Int32, [Int32]) = try await awaitBridge(timeout: .seconds(7), operation: "the frontmost application") { resume in
+            TSBAccessibility.frontmostApplicationPID(of: bridgeDevice, displayID: displayID, timeout: 5, sampleSize: sampleSize) { pid, sampledPIDs, error in
+                if pid > 0 || !sampledPIDs.isEmpty {
+                    resume(.success((pid, sampledPIDs.map(\.int32Value))))
                 } else {
                     resume(.failure(DeviceError.from(error ?? DeviceError.operationFailed("No frontmost application."), operation: "reading the foreground app")))
                 }
             }
         }
         let list = try await simctl.check(["spawn", device.id.rawValue, "launchctl", "list"], operation: "listing running apps")
-        guard let bundleID = SimulatorMapping.runningApps(fromLaunchctlList: list.standardOutput)[pid] else {
-            return nil  // SpringBoard and other system processes are not app jobs
-        }
+        let running = SimulatorMapping.runningApps(fromLaunchctlList: list.standardOutput)
+        // A hit may belong to SpringBoard or an overlay. Ignore hits outside app jobs and
+        // leave the app unknown if more than one visible app job answered.
+        let candidates = reportedPID > 0 ? [reportedPID] : sampledPIDs.filter { running[$0] != nil }
+        guard candidates.count == 1, let pid = candidates.first, let bundleID = running[pid] else { return nil }
         var app = try await installedApps().first { $0.bundleID == bundleID }
             ?? AppInfo(bundleID: bundleID, name: bundleID, isSystemApp: bundleID.hasPrefix("com.apple."))
         app.processID = pid

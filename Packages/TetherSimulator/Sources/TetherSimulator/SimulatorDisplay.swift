@@ -57,6 +57,11 @@ public final class SimulatorDisplay: DeviceDisplay {
     public var screenID: Int { bridge.screenID }
     /// "primary" (cover) or "primary-1" (inner) on an iPhone Duo.
     public var screenName: String? { bridge.deviceName }
+    /// The default AX display (0) reaches the cover, even while the inner screen is lit.
+    /// The inner screen must be addressed by its own ID.
+    var accessibilityDisplayID: UInt32 {
+        screenName == SimulatorSession.innerScreenName ? UInt32(clamping: screenID) : 0
+    }
     /// Whether the guest has this screen lit now.
     var isLit: Bool { bridge.isLit }
 

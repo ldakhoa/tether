@@ -270,16 +270,17 @@ NS_SWIFT_SENDABLE
 @interface TSBAccessibility : NSObject
 - (instancetype)init NS_UNAVAILABLE;
 
-/// Reads the frontmost application's tree on the main display. Reads run one at a time on a
-/// private queue; every request to the simulator is bounded by what is left of `timeout`, after
-/// which the read finishes with whatever it has and `truncated` set. `maxElements` bounds the
-/// size. `completion` runs on an arbitrary queue.
+/// Reads the frontmost application's tree on `displayID` (0 for the default display). Reads run
+/// one at a time on a private queue. Every request to the simulator is bounded by what is left of
+/// `timeout`, after which the read finishes with whatever it has and `truncated` set.
+/// `maxElements` bounds the size. `completion` runs on an arbitrary queue.
 ///
 /// With a non-zero `sampleSize` (the screen in the translator's points, upright), parts of the
 /// screen that no element of the tree covers are hit-tested on a grid, and elements found that
 /// way and missing from the tree come back in `extras` without children: web content, remote
 /// views and other processes' elements the tree walk cannot reach.
 + (void)readTreeOfDevice:(TSBDevice *)device
+               displayID:(unsigned int)displayID
                  timeout:(NSTimeInterval)timeout
              maxElements:(NSUInteger)maxElements
                 maxDepth:(NSUInteger)maxDepth
@@ -294,10 +295,14 @@ NS_SWIFT_SENDABLE
 /// element cannot be placed reliably: the region that answers with it is not its frame's size.
 + (BOOL)placeFrame:(CGRect)frame hitAt:(CGPoint)point elementAt:(BOOL (NS_NOESCAPE ^)(CGPoint))elementAt offset:(CGPoint *)offset;
 
-/// Process identifier of the frontmost application, without reading its tree.
+/// Process identifier of the frontmost application, without reading its tree. If the simulator
+/// names no application and `sampleSize` is non-zero, returns the PIDs of processes whose
+/// elements can be found by hit-testing the display. The caller can map those PIDs to app jobs.
 + (void)frontmostApplicationPIDOfDevice:(TSBDevice *)device
+                              displayID:(unsigned int)displayID
                                 timeout:(NSTimeInterval)timeout
-                             completion:(void (NS_SWIFT_SENDABLE ^)(int pid, NSError *_Nullable error))completion;
+                             sampleSize:(CGSize)sampleSize
+                             completion:(void (NS_SWIFT_SENDABLE ^)(int pid, NSArray<NSNumber *> *sampledPIDs, NSError *_Nullable error))completion;
 @end
 
 NS_ASSUME_NONNULL_END
