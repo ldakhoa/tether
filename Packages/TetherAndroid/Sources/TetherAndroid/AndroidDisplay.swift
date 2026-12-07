@@ -305,10 +305,13 @@ final class AndroidDisplay: DeviceDisplay {
             }
             return frame
         }
-        broadcaster.send(frame)
+        // Notify geometry changes BEFORE broadcasting the frame so `AndroidSession.activeDisplay`
+        // swaps to the new DisplayInfo first and `StreamPipeline` never encodes a resized frame
+        // under the previous screen's point dimensions.
         if geometryChanged {
             onGeometryChange?(geometryUpdate)
         }
+        broadcaster.send(frame)
     }
 
     /// Quarter turns clockwise that bring a picture the emulator turned upright for its

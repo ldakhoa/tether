@@ -22,14 +22,17 @@ final class AdbPollingDisplay: DeviceDisplay {
     private let state: Mutex<State>
     private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
     private let onSizeChange: (@Sendable (CGSize) -> Void)?
+    private let currentOrientation: (@Sendable () -> DeviceOrientation)?
 
     init(
         adb: any AdbTransport,
         info: DisplayInfo,
+        currentOrientation: (@Sendable () -> DeviceOrientation)? = nil,
         onSizeChange: (@Sendable (CGSize) -> Void)? = nil
     ) {
         self.adb = adb
         self.scale = info.scale
+        self.currentOrientation = currentOrientation
         self.onSizeChange = onSizeChange
         let width = max(1, Int(info.pixelSize.width))
         let height = max(1, Int(info.pixelSize.height))
@@ -82,9 +85,12 @@ final class AdbPollingDisplay: DeviceDisplay {
             var targetSize = state.info.pixelSize
 
             if matchesNatural {
-                turns = 0
+                let orient = currentOrientation?() ?? .portrait
+                turns = orient == .portraitUpsideDown ? 2 : 0
             } else if matchesSwapped {
-                turns = 1
+                let orient = currentOrientation?() ?? .landscapeLeft
+                let back = (4 - orient.quarterTurnsToUpright) % 4
+                turns = (back % 2 == 1) ? back : 1
             } else {
                 // Resolution changed (fold/unfold or override size): reallocate to match.
                 targetSize = CGSize(width: width, height: height)

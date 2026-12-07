@@ -212,7 +212,7 @@ struct AndroidFoldableTests {
         let parsed35 = AndroidFoldableSpec.fromAVDConfig(props)
         if case .displayRegion(let full, _, let cover) = parsed35?.layout {
             #expect(full == CGSize(width: 2076, height: 2152))
-            #expect(cover == CGRect(x: 0, y: 0, width: 1080, height: 2424))
+            #expect(cover == CGRect(x: 0, y: 0, width: 1038, height: 2152))
         } else {
             Issue.record("Expected displayRegion layout for Pixel 9 Pro Fold AVD")
         }

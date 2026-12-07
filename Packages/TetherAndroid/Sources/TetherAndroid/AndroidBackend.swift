@@ -365,7 +365,7 @@ public final class AndroidBackend: DeviceBackend {
             foldable: FoldableProfile(
                 axis: .vertical,
                 dualDisplayCover: nil,
-                coverRegion: (x: 0, y: 0, width: 1080, height: 2424),
+                coverRegion: (x: 0, y: 0, width: 1038, height: 2152),
                 hingeArea: "1038-0-0-2152"
             )
         ),
@@ -511,7 +511,7 @@ enum AndroidAVDFiles {
         foldable: AndroidBackend.FoldableProfile? = nil
     ) -> String {
         let cpu = image.abi.hasPrefix("arm64") ? "arm64" : image.abi.hasPrefix("x86_64") ? "x86_64" : image.abi
-        let ramSize = image.apiLevel >= 33 ? "3072" : "2048"
+        let ramSize = (foldable != nil && image.apiLevel >= 34) ? "4096" : (image.apiLevel >= 33 ? "3072" : "2048")
         let shownName = displayName.flatMap { $0.isEmpty ? nil : $0 } ?? name
         var lines: [(String, String)] = [
             ("AvdId", name),

@@ -1,5 +1,6 @@
 package dev.tether.agent;
 
+import android.content.ClipData;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -12,6 +13,7 @@ import android.os.Build;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Base64;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyCharacterMap;
@@ -76,6 +78,18 @@ public final class Main {
                 int stream = parseInt(args[1], 3);
                 int index = parseInt(args[2], 0);
                 setStreamVolume(stream, index);
+                System.exit(0);
+            } catch (Throwable t) {
+                t.printStackTrace(System.err);
+                System.exit(1);
+            }
+        }
+        if (args.length >= 2 && "--paste-text".equals(args[0])) {
+            try {
+                byte[] decoded = Base64.decode(args[1], Base64.DEFAULT);
+                String text = new String(decoded, StandardCharsets.UTF_8);
+                InputInjector injector = new InputInjector();
+                injectUnicodeText(injector, text);
                 System.exit(0);
             } catch (Throwable t) {
                 t.printStackTrace(System.err);
@@ -315,24 +329,65 @@ public final class Main {
             w = (int) Math.round(w * ratio);
             h = (int) Math.round(h * ratio);
         }
-        w = Math.max(2, w & ~1);
-        h = Math.max(2, h & ~1);
+        // Align to 8-pixel multiples so hardware AVC encoders (Qualcomm, Tensor, Exynos, MediaTek)
+        // never reject odd-macroblock foldable sizes (e.g. 2076x2152) or emit stride artifacts.
+        w = Math.max(16, (w + 4) & ~7);
+        h = Math.max(16, (h + 4) & ~7);
         return new int[]{w, h};
     }
 
-    private static MediaCodec createEncoder(int width, int height) throws IOException {
+    private static MediaFormat buildEncoderFormat(int width, int height, boolean lowLatencyExtras) {
         MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         format.setInteger(MediaFormat.KEY_BIT_RATE, DEFAULT_BITRATE);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, DEFAULT_FPS);
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10);
         format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L);
         if (Build.VERSION.SDK_INT >= 29) {
             format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, (float) DEFAULT_FPS);
+            if (lowLatencyExtras) {
+                format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+            }
         }
-        MediaCodec codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-        return codec;
+        if (lowLatencyExtras) {
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            if (Build.VERSION.SDK_INT >= 30) {
+                format.setInteger(MediaFormat.KEY_LATENCY, 0);
+            }
+        }
+        return format;
+    }
+
+    private static MediaCodec createEncoder(int width, int height) throws IOException {
+        // 1. Hardware AVC encoder with realtime low-latency hints.
+        try {
+            MediaCodec codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            try {
+                codec.configure(buildEncoderFormat(width, height, true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                return codec;
+            } catch (Throwable ignored) {
+                // Retry without optional vendor low-latency keys (some OEM drivers reject KEY_LATENCY).
+                try {
+                    codec.reset();
+                    codec.configure(buildEncoderFormat(width, height, false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                    return codec;
+                } catch (Throwable retryFailed) {
+                    codec.release();
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fall through to software encoder.
+        }
+        // 2. Fallback to Android's bundled software AVC encoder.
+        for (String name : new String[]{"c2.android.avc.encoder", "OMX.google.h264.encoder"}) {
+            try {
+                MediaCodec sw = MediaCodec.createByCodecName(name);
+                sw.configure(buildEncoderFormat(width, height, false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                return sw;
+            } catch (Throwable ignored) {
+            }
+        }
+        throw new IOException("No H.264 encoder available for " + width + "x" + height);
     }
 
     // MARK: Virtual display mirroring (API 29..36)
@@ -470,10 +525,16 @@ public final class Main {
                         in.readFully(bytes);
                         String text = new String(bytes, StandardCharsets.UTF_8);
                         KeyCharacterMap kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
-                        KeyEvent[] events = kcm.getEvents(text.toCharArray());
+                        KeyEvent[] events = isPrintableAscii(text) ? kcm.getEvents(text.toCharArray()) : null;
                         if (events != null) {
                             for (KeyEvent event : events) {
                                 injector.inject(event);
+                            }
+                        } else {
+                            // Full Unicode (Vietnamese, CJK, emoji, symbols) via IClipboard + KEYCODE_PASTE.
+                            try {
+                                injectUnicodeText(injector, text);
+                            } catch (Throwable ignored) {
                             }
                         }
                         break;
@@ -650,6 +711,63 @@ public final class Main {
                 event.recycle();
             }
         }
+    }
+
+    private static boolean isPrintableAscii(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < 0x20 || c >= 0x7F) return false;
+        }
+        return true;
+    }
+
+    private static void injectUnicodeText(InputInjector injector, String text) throws Exception {
+        setClipboardText(text);
+        long now = SystemClock.uptimeMillis();
+        // KeyEvent.KEYCODE_PASTE (279) is supported since API 24 across Views, Compose, Chrome & WebViews.
+        injector.inject(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PASTE, 0, 0,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD));
+        injector.inject(new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_PASTE, 0, 0,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD));
+    }
+
+    private static void setClipboardText(String text) throws Exception {
+        Class<?> sm = Class.forName("android.os.ServiceManager");
+        Object binder = sm.getMethod("getService", String.class).invoke(null, "clipboard");
+        if (binder == null) {
+            throw new IllegalStateException("clipboard service unavailable");
+        }
+        Class<?> stub = Class.forName("android.content.IClipboard$Stub");
+        Object clipboard = stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+        ClipData clip = ClipData.newPlainText("tether", text);
+        // Match UID 2000 calling package "com.android.shell" across Android 9..16 IClipboard overloads.
+        for (Method m : clipboard.getClass().getMethods()) {
+            if (!"setPrimaryClip".equals(m.getName())) continue;
+            Class<?>[] p = m.getParameterTypes();
+            if (p.length == 2 && p[0] == ClipData.class && p[1] == String.class) {
+                m.invoke(clipboard, clip, "com.android.shell");
+                return;
+            }
+            if (p.length == 3 && p[0] == ClipData.class && p[1] == String.class && p[2] == int.class) {
+                m.invoke(clipboard, clip, "com.android.shell", 0);
+                return;
+            }
+            if (p.length == 4 && p[0] == ClipData.class && p[1] == String.class && p[2] == String.class && p[3] == int.class) {
+                m.invoke(clipboard, clip, "com.android.shell", null, 0);
+                return;
+            }
+            if (p.length == 5 && p[0] == ClipData.class && p[1] == String.class && p[2] == String.class
+                    && p[3] == int.class && p[4] == int.class) {
+                m.invoke(clipboard, clip, "com.android.shell", null, 0, 0);
+                return;
+            }
+            if (p.length == 6 && p[0] == ClipData.class && p[1] == String.class && p[2] == String.class
+                    && p[3] == int.class && p[4] == int.class && p[5] == boolean.class) {
+                m.invoke(clipboard, clip, "com.android.shell", null, 0, 0, true);
+                return;
+            }
+        }
+        throw new IllegalStateException("No matching IClipboard.setPrimaryClip method");
     }
 
     private static void setStreamVolume(int stream, int index) throws Exception {

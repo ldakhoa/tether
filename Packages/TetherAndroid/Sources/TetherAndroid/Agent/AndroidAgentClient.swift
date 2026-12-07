@@ -135,6 +135,21 @@ final class AndroidAgentClient: Sendable {
         )
     }
 
+    /// Pastes arbitrary UTF-8 text (including Vietnamese, CJK and emoji) into the focused Android
+    /// input field via `IClipboard` + `KEYCODE_PASTE`. Used on emulators for non-ASCII text that
+    /// gRPC `sendText` and `adb input text` cannot inject.
+    static func pasteText(_ text: String, dexURL: URL, over adb: any AdbTransport) async throws {
+        let dexData = try Data(contentsOf: dexURL)
+        let digest = SHA256.hash(data: dexData).map { String(format: "%02x", $0) }.joined()
+        try await deployIfNeeded(dexData: dexData, sha256: digest, over: adb)
+        let b64 = Data(text.utf8).base64EncodedString()
+        try await adb.check(
+            "CLASSPATH=\(remoteDexPath) app_process / dev.tether.agent.Main --paste-text \(AndroidParsing.shellQuoted(b64))",
+            timeout: .seconds(10),
+            operation: "typing Unicode text"
+        )
+    }
+
     private static func deployIfNeeded(dexData: Data, sha256: String, over adb: any AdbTransport) async throws {
         let existing = try? await adb.shell("cat \(remoteHashPath) 2>/dev/null", timeout: .seconds(5)).output
             .trimmingCharacters(in: .whitespacesAndNewlines)

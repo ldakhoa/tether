@@ -332,12 +332,10 @@ final class AndroidVideoDisplay: DeviceDisplay {
         let rotation = geometry?.rotation ?? 0
         let turns = AndroidDisplay.clockwiseTurnsToNative(emulatorRotation: rotation)
 
-        let surface: IOSurface
-        if turns == 0, let backing = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() {
-            surface = backing
-        } else if let rotated = copyAndRotate(pixelBuffer: pixelBuffer, clockwiseTurns: turns) {
-            surface = rotated
-        } else {
+        // Always copy into our own 3-surface ring buffer (even when `turns == 0`) so VideoToolbox
+        // can recycle its internal CVPixelBuffer pool immediately without overwriting a frame
+        // while Core Animation or the remote H.264 encoder is still reading it.
+        guard let surface = copyAndRotate(pixelBuffer: pixelBuffer, clockwiseTurns: turns) else {
             return
         }
 

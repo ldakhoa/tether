@@ -56,6 +56,7 @@ public final class AndroidSession: DeviceSession {
         var isShowingCover: Bool = false
         var posture: DevicePosture = .open
         var hingeAngle: Double? = nil
+        var lastAdbPostureCheck: ContinuousClock.Instant? = nil
         var activeDisplay: (any DeviceDisplay)?
         var androidDisplay: AndroidDisplay?
         var simulatedLocation: GeoLocation?
@@ -67,6 +68,8 @@ public final class AndroidSession: DeviceSession {
         /// Touch identifier per finger that is down.
         var fingers: [Int: Int] = [:]
         var nextIdentifier = 1
+        /// Active Android `KeyEvent.META_*` modifier bits tracked across `sendKey` down/up events.
+        var modifierMetaState: Int = 0
         var processNames: [Int32: String] = [:]
         var invalidated = false
     }
@@ -110,7 +113,8 @@ public final class AndroidSession: DeviceSession {
         initialPosture: DevicePosture,
         initialHingeAngle: Double?,
         initialDisplayID: Int,
-        initialIsCover: Bool
+        initialIsCover: Bool,
+        initialFoldedOrigin: CGPoint = .zero
     ) {
         self.device = device
         self.emulator = emulator
@@ -133,6 +137,7 @@ public final class AndroidSession: DeviceSession {
                 orientation: orientation,
                 pixelSize: pixelSize,
                 scale: scale,
+                foldedOrigin: initialFoldedOrigin,
                 activeDisplayID: initialDisplayID,
                 activeDisplayName: initialName,
                 isShowingCover: initialIsCover,
@@ -210,6 +215,7 @@ public final class AndroidSession: DeviceSession {
         var initialPosture: DevicePosture = .open
         var initialDisplayID = 0
         var initialIsCover = false
+        var initialFoldedOrigin = CGPoint.zero
 
         if let spec = effectiveFoldable {
             if let controller, let angle = try? await controller.hingeAngle() {
@@ -226,7 +232,8 @@ public final class AndroidSession: DeviceSession {
                 initialAngle = 180
             }
             initialIsCover = initialPosture == .closed
-            if case .dualDisplay(let innerSize, let innerDensity, let coverSize, let coverDensity) = spec.layout {
+            switch spec.layout {
+            case .dualDisplay(let innerSize, let innerDensity, let coverSize, let coverDensity):
                 if initialIsCover {
                     initialDisplayID = 1
                     pixelSize = coverSize
@@ -236,6 +243,16 @@ public final class AndroidSession: DeviceSession {
                     pixelSize = innerSize
                     scale = AndroidParsing.scale(density: innerDensity)
                 }
+            case .displayRegion(let fullSize, let density, let coverRegion):
+                scale = AndroidParsing.scale(density: density)
+                if initialIsCover {
+                    pixelSize = coverRegion.size
+                    initialFoldedOrigin = coverRegion.origin
+                } else {
+                    pixelSize = fullSize
+                }
+            case .dynamicPhysical:
+                break
             }
         }
 
@@ -270,6 +287,7 @@ public final class AndroidSession: DeviceSession {
             let display = AdbPollingDisplay(
                 adb: adb,
                 info: DisplayInfo(pixelSize: pixelSize, scale: scale),
+                currentOrientation: { sessionBox.withLock { $0 }?.orientation ?? .portrait },
                 onSizeChange: { newSize in
                     sessionBox.withLock { $0 }?.handlePollingSizeChange(newSize)
                 })
@@ -298,7 +316,8 @@ public final class AndroidSession: DeviceSession {
             initialPosture: initialPosture,
             initialHingeAngle: initialAngle,
             initialDisplayID: initialDisplayID,
-            initialIsCover: initialIsCover
+            initialIsCover: initialIsCover,
+            initialFoldedOrigin: initialFoldedOrigin
         )
         sessionBox.withLock { $0 = session }
         session.startWatchingOrientation()
@@ -371,6 +390,7 @@ public final class AndroidSession: DeviceSession {
             let display = AdbPollingDisplay(
                 adb: adb,
                 info: DisplayInfo(pixelSize: pixelSize, scale: scale),
+                currentOrientation: { sessionBox.withLock { $0 }?.orientation ?? .portrait },
                 onSizeChange: { newSize in
                     sessionBox.withLock { $0 }?.handlePollingSizeChange(newSize)
                 })
@@ -510,11 +530,21 @@ public final class AndroidSession: DeviceSession {
             } else if let posture = try? await controller.posture() {
                 currentPosture = posture
             }
-        } else if !spec.deviceStateIDs.isEmpty,
-                  let output = try? await adb.shell("cmd device_state print-state 2>/dev/null", timeout: .seconds(5)).output,
-                  let parsed = AndroidFoldableSpec.parseCurrentDeviceState(output, supported: spec.deviceStateIDs)
-        {
-            currentPosture = parsed
+        } else if !spec.deviceStateIDs.isEmpty {
+            // Throttle ADB posture polling to avoid hammering physical foldables when remote
+            // streams sample posture every 250 ms.
+            let now = ContinuousClock.now
+            let shouldPoll = state.withLock { state -> Bool in
+                if let last = state.lastAdbPostureCheck, now - last < .seconds(2) { return false }
+                state.lastAdbPostureCheck = now
+                return true
+            }
+            if shouldPoll,
+               let output = try? await adb.shell("cmd device_state print-state 2>/dev/null", timeout: .seconds(5)).output,
+               let parsed = AndroidFoldableSpec.parseCurrentDeviceState(output, supported: spec.deviceStateIDs)
+            {
+                currentPosture = parsed
+            }
         }
 
         state.withLock { state in
@@ -920,9 +950,12 @@ public final class AndroidSession: DeviceSession {
 
     public func setOrientation(_ orientation: DeviceOrientation) async throws {
         let rotation = AndroidParsing.rotation(for: orientation)
-        try await adb.check(
-            "settings put system accelerometer_rotation 0 && settings put system user_rotation \(rotation)",
-            operation: "rotating the screen")
+        // Android 11+ (API 30+) `wm user-rotation lock <0..3>` atomically disables auto-rotation
+        // and updates WindowManagerService immediately (critical for tablets & foldables).
+        let command = apiLevel >= 30
+            ? "wm user-rotation lock \(rotation) 2>/dev/null || (settings put system accelerometer_rotation 0 && settings put system user_rotation \(rotation))"
+            : "settings put system accelerometer_rotation 0 && settings put system user_rotation \(rotation)"
+        try await adb.check(command, operation: "rotating the screen")
         let deadline = ContinuousClock.now + .seconds(4)
         while ContinuousClock.now < deadline {
             if try await readOrientation() == orientation { return }
@@ -944,6 +977,10 @@ public final class AndroidSession: DeviceSession {
     }
 
     private func startWatchingOrientation() {
+        // When `TetherAndroidAgent` is running, it monitors `DisplayManagerGlobal.getDisplayInfo`
+        // in-process every 200 ms and pushes rotation changes over the video socket without
+        // spawning `adb shell dumpsys` every second.
+        guard agent == nil else { return }
         let task = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
@@ -1072,7 +1109,8 @@ public final class AndroidSession: DeviceSession {
             return
         }
         if let agent, let keyCode = AndroidHIDKeyMap.androidKeyCode(for: key) {
-            try await agent.sendKey(keyCode: keyCode, phase: phase)
+            let metaState = updateModifierMetaState(for: key, phase: phase)
+            try await agent.sendKey(keyCode: keyCode, phase: phase, metaState: metaState)
             return
         }
         if phase == .down, let keyCode = AndroidHIDKeyMap.androidKeyCode(for: key) {
@@ -1081,6 +1119,38 @@ public final class AndroidSession: DeviceSession {
         }
         if phase == .up { return }
         throw DeviceError.unsupported("sending key usage \(key.rawValue) on Android")
+    }
+
+    /// Maintains Android `KeyEvent.META_*` flags across modifier key down/up pairs so Shift,
+    /// Ctrl, Alt and Meta chords (capitals, symbols, Ctrl+A/C/V/Z) work via `AndroidAgentClient`.
+    private func updateModifierMetaState(for key: HIDKey, phase: KeyPhase) -> Int {
+        let bit: Int
+        switch key.rawValue {
+        case 0xE1: bit = 0x0000_0041  // META_SHIFT_LEFT_ON | META_SHIFT_ON
+        case 0xE5: bit = 0x0000_0081  // META_SHIFT_RIGHT_ON | META_SHIFT_ON
+        case 0xE0: bit = 0x0000_3000  // META_CTRL_LEFT_ON | META_CTRL_ON
+        case 0xE4: bit = 0x0000_5000  // META_CTRL_RIGHT_ON | META_CTRL_ON
+        case 0xE2: bit = 0x0000_0012  // META_ALT_LEFT_ON | META_ALT_ON
+        case 0xE6: bit = 0x0000_0022  // META_ALT_RIGHT_ON | META_ALT_ON
+        case 0xE3: bit = 0x0003_0000  // META_META_LEFT_ON | META_META_ON
+        case 0xE7: bit = 0x0005_0000  // META_META_RIGHT_ON | META_META_ON
+        default: bit = 0
+        }
+        return state.withLock { state in
+            if bit != 0 {
+                if phase == .down {
+                    state.modifierMetaState |= bit
+                } else {
+                    state.modifierMetaState &= ~bit
+                    // Re-synthesize aggregate bits if the opposite side is still held.
+                    if (state.modifierMetaState & 0xC0) != 0 { state.modifierMetaState |= 0x01 }
+                    if (state.modifierMetaState & 0x6000) != 0 { state.modifierMetaState |= 0x1000 }
+                    if (state.modifierMetaState & 0x30) != 0 { state.modifierMetaState |= 0x02 }
+                    if (state.modifierMetaState & 0x60000) != 0 { state.modifierMetaState |= 0x10000 }
+                }
+            }
+            return state.modifierMetaState
+        }
     }
 
     public func typeText(_ text: String) async throws {
@@ -1094,9 +1164,18 @@ public final class AndroidSession: DeviceSession {
             }
             return
         }
-        if let agent, isPrintableASCII {
+        // `TetherAndroidAgent` handles both ASCII (KeyCharacterMap) and full Unicode
+        // (Vietnamese, CJK, emoji via IClipboard + KEYCODE_PASTE).
+        if let agent {
             try await agent.sendText(text)
             return
+        }
+        // On emulators (no persistent agent) or fallback sessions, paste non-ASCII Unicode via
+        // the one-shot agent clipboard helper because `adb shell input text` drops non-ASCII.
+        if !isPrintableASCII, let dexURL = AndroidAgentLibrary.locate() {
+            if (try? await AndroidAgentClient.pasteText(text, dexURL: dexURL, over: adb)) != nil {
+                return
+            }
         }
         for line in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             if line.offset > 0 { try await adb.check("input keyevent 66", operation: "pressing Enter") }
