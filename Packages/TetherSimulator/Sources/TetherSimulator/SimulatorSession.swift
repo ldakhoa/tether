@@ -124,19 +124,19 @@ public final class SimulatorSession: DeviceSession {
         try checkOpen()
         let held = orientation.turnedBack(by: screenTurn)
         let before = orientationMonitor.current
+        let now = try await orientationMonitor.set(held)
+        guard now == held else {
+            throw DeviceError.operationFailed("The simulator stayed \(now.rawValue) instead of turning \(held.rawValue).")
+        }
         if capabilities.contains(.foldable), let hid, hid.supportsHinge {
             // Foldable simulators (iPhone Duo / V68) take orientation from Xcode Device Hub's
-            // vendor-defined `orientation-picker-control` sensor report; dthidd's
-            // `changeOrientation` alone only updates dthidd's reported orientation without
-            // rotating SpringBoard or apps on the inner display.
+            // vendor-defined `orientation-picker-control` sensor report. Send it after dthidd's
+            // `changeOrientation` completes: calling `changeOrientation` afterwards cancels or
+            // overrides the sensor report on the guest.
             let picker = SimulatorOrientation.pickerValue(for: held)
             try await send("setting the orientation") { completion in
                 hid.sendOrientationPicker(picker, completion: completion)
             }
-        }
-        let now = try await orientationMonitor.set(held)
-        guard now == held else {
-            throw DeviceError.operationFailed("The simulator stayed \(now.rawValue) instead of turning \(held.rawValue).")
         }
         // The service answers once the device turned; the interface then animates for a moment.
         if before != held { await simulatorDisplay?.waitForChangeToSettle() }
