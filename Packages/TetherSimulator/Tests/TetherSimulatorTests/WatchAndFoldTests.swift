@@ -241,6 +241,14 @@ struct HingeReportTests {
         #expect(SimulatorSession.touchScreenID(screenName: SimulatorSession.innerScreenName, screenID: 3) == 3)
     }
 
+    @Test func foldingClosedNormalizesUpsideDownToPortrait() {
+        #expect(SimulatorSession.heldOrientationAfterFold(toScreen: SimulatorSession.coverScreenName, from: .portraitUpsideDown) == .portrait)
+        #expect(SimulatorSession.heldOrientationAfterFold(toScreen: SimulatorSession.coverScreenName, from: .portrait) == .portrait)
+        #expect(SimulatorSession.heldOrientationAfterFold(toScreen: SimulatorSession.coverScreenName, from: .landscapeLeft) == .landscapeLeft)
+        #expect(SimulatorSession.heldOrientationAfterFold(toScreen: SimulatorSession.coverScreenName, from: .landscapeRight) == .landscapeRight)
+        #expect(SimulatorSession.heldOrientationAfterFold(toScreen: SimulatorSession.innerScreenName, from: .portraitUpsideDown) == .portraitUpsideDown)
+    }
+
     @Test func aTreeLaidOutForTheTurnedPictureReachesPastThePanel() {
         let panel = CGSize(width: 669, height: 951)
         let upright = UIElement(role: "Application", frame: CGRect(origin: .zero, size: panel), children: [

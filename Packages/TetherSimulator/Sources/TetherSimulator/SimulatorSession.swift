@@ -102,7 +102,21 @@ public final class SimulatorSession: DeviceSession {
 
     /// How the picture of the screen in use is turned: the way the device is held, turned by the
     /// screen's own quarter turn (see `screenTurn`).
-    public var orientation: DeviceOrientation { (orientationMonitor?.current ?? .portrait).turned(by: screenTurn) }
+    public var orientation: DeviceOrientation {
+        let currentScreen = simulatorDisplay?.screenName
+        let override = foldHeldOrientation.withLock { pending in
+            pending?.screen == currentScreen ? pending?.held : nil
+        }
+        return (override ?? orientationMonitor?.current ?? .portrait).turned(by: screenTurn)
+    }
+
+    /// Held orientation after folding to `screenName`. On the inner display, held
+    /// `.portraitUpsideDown` is normal wide landscape (`.landscapeLeft`), whereas Face ID cover
+    /// displays do not support upside-down portrait and leave apps stuck sideways. Folding closed
+    /// therefore normalizes `.portraitUpsideDown` to `.portrait`, matching Xcode's Device Hub.
+    static func heldOrientationAfterFold(toScreen screenName: String, from held: DeviceOrientation) -> DeviceOrientation {
+        screenName == coverScreenName && held == .portraitUpsideDown ? .portrait : held
+    }
 
     /// An iPhone Duo's inner screen is a portrait panel that the guest draws on sideways: its
     /// picture is upright after a quarter turn clockwise, with the hinge running down the middle.
@@ -195,6 +209,10 @@ public final class SimulatorSession: DeviceSession {
     /// The screen the angle asked for shows ("primary" or "primary-1") while a fold is under way;
     /// nil otherwise, when the session follows whichever screen the guest lights.
     private let foldScreen = Mutex<String?>(nil)
+    /// Held orientation requested for the target screen of an in-flight fold, applied once the
+    /// session switches to that screen so `orientation` never flashes the pre-fold orientation on
+    /// the new display (and never spins the old display before folding).
+    private let foldHeldOrientation = Mutex<(screen: String, held: DeviceOrientation)?>(nil)
 
     public func postureState() async throws -> PostureState {
         guard capabilities.contains(.foldable), let display = simulatorDisplay else { throw DeviceError.unsupported("folding") }
@@ -238,14 +256,36 @@ public final class SimulatorSession: DeviceSession {
         try checkOpen()
         let showingInner = simulatorDisplay?.screenName == Self.innerScreenName
         let screen = DevicePosture.showsInnerDisplay(hingeAngle: angle, showingInner: showingInner) ? Self.innerScreenName : Self.coverScreenName
+        let switchingDisplay = (screen == Self.innerScreenName) != showingInner
+        let targetHeld = orientationMonitor.map { Self.heldOrientationAfterFold(toScreen: screen, from: $0.current) }
+        let needsOrientationReset = targetHeld != nil && targetHeld != orientationMonitor?.current
         foldScreen.withLock { $0 = screen }
+        foldHeldOrientation.withLock { $0 = needsOrientationReset ? targetHeld.map { (screen, $0) } : nil }
         defer {
-            // A fold cancelled for the next one leaves the screen to it.
-            if !Task.isCancelled { foldScreen.withLock { $0 = nil } }
+            // A fold cancelled for the next one leaves the screen and pending orientation to it.
+            if !Task.isCancelled {
+                foldScreen.withLock { $0 = nil }
+                foldHeldOrientation.withLock { $0 = nil }
+            }
         }
         await showScreen(named: screen)
+        if needsOrientationReset, let targetHeld, let orientationMonitor {
+            _ = try? await orientationMonitor.set(targetHeld)
+            try? await send("setting the orientation") { completion in
+                hid.sendOrientationPicker(SimulatorOrientation.pickerValue(for: targetHeld), completion: completion)
+            }
+            foldHeldOrientation.withLock { $0 = nil }
+        }
         try await easeHinge(to: angle, with: hid)
         try await waitForLitScreen(named: screen)
+        if switchingDisplay, let orientationMonitor {
+            // Re-send the virtual orientation sensor value after switching displays, as Device Hub does,
+            // so the newly lit display's interface orientation agrees with the held orientation.
+            let picker = SimulatorOrientation.pickerValue(for: orientationMonitor.current)
+            try? await send("setting the orientation") { completion in
+                hid.sendOrientationPicker(picker, completion: completion)
+            }
+        }
     }
 
     /// How quickly the hinge sent follows the angle asked for: Device Hub's hinge control eases
