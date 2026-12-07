@@ -348,6 +348,11 @@ struct SessionCard: View {
     @State private var diagnostics: SessionDiagnostics?
     @State private var framesPerSecond: Int?
 
+    private struct DiagnosticsTaskKey: Equatable {
+        let deviceID: DeviceID
+        let isConnected: Bool
+    }
+
     var body: some View {
         InspectorCard {
             if let engine = diagnostics?.engine { InspectorRow("Engine", engine) }
@@ -363,10 +368,12 @@ struct SessionCard: View {
             }
             InspectorRow("Status", Self.status(of: mirror.phase))
         }
-        .task(id: mirror.isConnected) {
+        .task(id: DiagnosticsTaskKey(deviceID: mirror.deviceID, isConnected: mirror.isConnected)) {
+            diagnostics = nil
             diagnostics = await mirror.diagnostics()
         }
         .task(id: mirror.display.map(ObjectIdentifier.init)) {
+            framesPerSecond = nil
             await measureFrameRate()
         }
     }
