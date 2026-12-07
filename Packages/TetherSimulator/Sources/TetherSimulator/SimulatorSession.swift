@@ -124,6 +124,16 @@ public final class SimulatorSession: DeviceSession {
         try checkOpen()
         let held = orientation.turnedBack(by: screenTurn)
         let before = orientationMonitor.current
+        if capabilities.contains(.foldable), let hid, hid.supportsHinge {
+            // Foldable simulators (iPhone Duo / V68) take orientation from Xcode Device Hub's
+            // vendor-defined `orientation-picker-control` sensor report; dthidd's
+            // `changeOrientation` alone only updates dthidd's reported orientation without
+            // rotating SpringBoard or apps on the inner display.
+            let picker = SimulatorOrientation.pickerValue(for: held)
+            try await send("setting the orientation") { completion in
+                hid.sendOrientationPicker(picker, completion: completion)
+            }
+        }
         let now = try await orientationMonitor.set(held)
         guard now == held else {
             throw DeviceError.operationFailed("The simulator stayed \(now.rawValue) instead of turning \(held.rawValue).")

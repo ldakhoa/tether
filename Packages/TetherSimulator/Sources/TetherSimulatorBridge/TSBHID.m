@@ -190,23 +190,15 @@ static xpc_object_t TSBDTUHIDCrownMessage(double delta) {
     return TSBDTUHIDMessageForFeature("IndigoScrollEvent", TSBDTUHIDScrollFeature, NO, payload);
 }
 
-// A foldable's hinge, as Xcode sets it: a vendor-defined report (usage page 0xFF61, usage 0x5B)
-// whose data is a binary-serialized dictionary naming the control and the angle in degrees.
+// Foldable sensor controls (hinge angle & orientation picker), as Xcode's V68 Device Hub plugin
+// sends them: a vendor-defined report (usage page 0xFF61, usage 0x5B) whose data is a
+// binary-serialized dictionary naming the control and its value.
 static NSString *const TSBDTUHIDVendorDefinedFeature = @"com.apple.coredevice.feature.remote.hid.vendordefined";
 static const uint64_t TSBHingeUsagePage = 0xFF61;
 static const uint64_t TSBHingeUsage = 0x5B;
 
-static NSDictionary *TSBHingeReport(double degrees) {
-    return @{
-        @"provider" : @"com.apple.Virtualization.VirtualMachines",
-        @"source" : @"hinge-slider-control",
-        @"type" : @"range",
-        @"value" : @(degrees),
-    };
-}
-
-static xpc_object_t TSBDTUHIDHingeMessage(double degrees) {
-    CFDataRef data = IOCFSerialize((__bridge CFTypeRef)TSBHingeReport(degrees), kIOCFSerializeToBinary);
+static xpc_object_t TSBDTUHIDVendorReportMessage(NSDictionary *report) {
+    CFDataRef data = IOCFSerialize((__bridge CFTypeRef)report, kIOCFSerializeToBinary);
     if (!data) return nil;
     xpc_object_t payload = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_uint64(payload, "usagePage", TSBHingeUsagePage);
@@ -217,8 +209,7 @@ static xpc_object_t TSBDTUHIDHingeMessage(double degrees) {
     return TSBDTUHIDMessageForFeature("IndigoVendorDefinedEvent", TSBDTUHIDVendorDefinedFeature, NO, payload);
 }
 
-NSDictionary<NSString *, id> *TSBHingeMessageSummary(double degrees) {
-    xpc_object_t message = TSBDTUHIDHingeMessage(MIN(MAX(degrees, 0), 180));
+static NSDictionary *TSBVendorMessageSummary(xpc_object_t message) {
     if (!message) return @{};
     xpc_object_t payload = xpc_dictionary_get_value(message, "payload");
     size_t length = 0;
@@ -232,6 +223,40 @@ NSDictionary<NSString *, id> *TSBHingeMessageSummary(double degrees) {
         @"version" : @(xpc_dictionary_get_uint64(payload, "version")),
         @"report" : report ?: @{},
     };
+}
+
+static NSDictionary *TSBHingeReport(double degrees) {
+    return @{
+        @"provider" : @"com.apple.Virtualization.VirtualMachines",
+        @"source" : @"hinge-slider-control",
+        @"type" : @"range",
+        @"value" : @(degrees),
+    };
+}
+
+static NSDictionary *TSBOrientationPickerReport(NSString *value) {
+    return @{
+        @"provider" : @"com.apple.Virtualization.VirtualMachines",
+        @"source" : @"orientation-picker-control",
+        @"type" : @"enum",
+        @"value" : value ?: @"portrait",
+    };
+}
+
+static xpc_object_t TSBDTUHIDHingeMessage(double degrees) {
+    return TSBDTUHIDVendorReportMessage(TSBHingeReport(degrees));
+}
+
+static xpc_object_t TSBDTUHIDOrientationPickerMessage(NSString *value) {
+    return TSBDTUHIDVendorReportMessage(TSBOrientationPickerReport(value));
+}
+
+NSDictionary<NSString *, id> *TSBHingeMessageSummary(double degrees) {
+    return TSBVendorMessageSummary(TSBDTUHIDHingeMessage(MIN(MAX(degrees, 0), 180)));
+}
+
+NSDictionary<NSString *, id> *TSBOrientationPickerMessageSummary(NSString *value) {
+    return TSBVendorMessageSummary(TSBDTUHIDOrientationPickerMessage(value));
 }
 
 static xpc_object_t TSBDTUHIDPoint(double x, double y) {
@@ -692,6 +717,23 @@ static NSError *TSBInvalidatedError(void) {
     }
              completion:^(NSError *error) {
         completion(error ?: (encoded ? nil : TSBMakeError(TSBErrorOperationFailed, @"Could not encode the hinge report.", nil)));
+    }];
+}
+
+- (void)sendOrientationPicker:(NSString *)value completion:(void (^)(NSError *))completion {
+    if (!_connection) {
+        completion(TSBMakeError(TSBErrorOperationFailed, @"This Xcode's simulator input has no orientation sensor control.", nil));
+        return;
+    }
+    NSString *copied = [value copy];
+    __block BOOL encoded = YES;
+    [self enqueueDTUHID:^xpc_object_t {
+        xpc_object_t message = TSBDTUHIDOrientationPickerMessage(copied);
+        encoded = message != nil;
+        return message;
+    }
+             completion:^(NSError *error) {
+        completion(error ?: (encoded ? nil : TSBMakeError(TSBErrorOperationFailed, @"Could not encode the orientation picker report.", nil)));
     }];
 }
 

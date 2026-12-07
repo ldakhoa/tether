@@ -199,6 +199,28 @@ struct HingeReportTests {
         #expect((low?["value"] as? NSNumber)?.doubleValue == 0)
     }
 
+    @Test(arguments: [
+        (DeviceOrientation.portrait, "portrait"),
+        (DeviceOrientation.portraitUpsideDown, "pud"),
+        (DeviceOrientation.landscapeLeft, "landscape-left"),
+        (DeviceOrientation.landscapeRight, "landscape-right"),
+    ])
+    func orientationPickerReportMatchesDeviceHubV68Format(orientation: DeviceOrientation, expectedValue: String) throws {
+        let value = SimulatorOrientation.pickerValue(for: orientation)
+        #expect(value == expectedValue)
+        let summary = TSBOrientationPickerMessageSummary(value)
+        #expect(summary["messageType"] as? String == "IndigoVendorDefinedEvent")
+        #expect(summary["featureIdentifier"] as? String == "com.apple.coredevice.feature.remote.hid.vendordefined")
+        #expect((summary["usagePage"] as? NSNumber)?.intValue == 0xFF61)
+        #expect((summary["usage"] as? NSNumber)?.intValue == 0x5B)
+        #expect((summary["version"] as? NSNumber)?.intValue == 0)
+        let report = try #require(summary["report"] as? [String: Any])
+        #expect(report["provider"] as? String == "com.apple.Virtualization.VirtualMachines")
+        #expect(report["source"] as? String == "orientation-picker-control")
+        #expect(report["type"] as? String == "enum")
+        #expect(report["value"] as? String == expectedValue)
+    }
+
     @Test func requestsTurnIntoXcodesPresetAngles() {
         #expect(FoldRequest.posture(.closed).angle == 0)
         #expect(FoldRequest.posture(.halfOpen).angle == 130)

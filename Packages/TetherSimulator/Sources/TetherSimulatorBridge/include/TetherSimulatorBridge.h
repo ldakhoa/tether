@@ -195,6 +195,10 @@ NS_SWIFT_SENDABLE
 /// runs once the report is sent (the service never answers one); the display that goes with the
 /// new angle lights shortly after.
 - (void)sendHingeAngle:(double)degrees completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
+/// Sets a foldable simulator's virtual orientation sensor, as Xcode's V68 Device Hub plugin does:
+/// a vendor-defined HID report (`orientation-picker-control`, `type: "enum"`) with `value` in
+/// `"portrait"`, `"pud"`, `"landscape-left"`, `"landscape-right"`.
+- (void)sendOrientationPicker:(NSString *)value completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
 /// Waits briefly for input already sent to be delivered, then releases the connection. Later
 /// sends fail with TSBErrorInvalidated.
 - (void)invalidate;
@@ -204,6 +208,9 @@ NS_SWIFT_SENDABLE
 /// message type, feature identifier, usage page, usage and version, and the report decoded
 /// again under "report".
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *TSBHingeMessageSummary(double degrees);
+
+/// What `-[TSBHIDClient sendOrientationPicker:completion:]` sends for `value`, for tests.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *TSBOrientationPickerMessageSummary(NSString *value);
 
 /// The guest's device-orientation service (`dthidd`, Xcode 27 and later): the orientation the
 /// simulated accelerometer reports, as UIDeviceOrientation names ("portrait", "landscapeLeft",

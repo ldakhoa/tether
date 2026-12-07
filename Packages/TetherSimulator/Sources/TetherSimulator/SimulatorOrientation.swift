@@ -28,6 +28,17 @@ enum SimulatorOrientation {
         }
     }
 
+    /// The enum value Xcode's V68 Device Hub plugin sends in `orientation-picker-control`
+    /// vendor-defined HID reports to drive a foldable simulator's virtual orientation sensor.
+    static func pickerValue(for orientation: DeviceOrientation) -> String {
+        switch orientation {
+        case .portrait: "portrait"
+        case .portraitUpsideDown: "pud"
+        case .landscapeLeft: "landscape-left"
+        case .landscapeRight: "landscape-right"
+        }
+    }
+
     /// The orientation the frontmost app's interface is in, which is what its accessibility
     /// frames are relative to. Apps that do not rotate (the iPhone Home Screen, portrait-only
     /// apps) stay portrait while the device turns; their application frame keeps a portrait
