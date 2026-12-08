@@ -331,6 +331,30 @@ fn headless(p: &Parsed) -> Built {
     .without_launch())
 }
 
+fn serve(p: &Parsed) -> Built {
+    if p.has("no-launch") || p.value("device").is_some() || p.value("timeout").is_some() {
+        return Err(
+            "--no-launch, --device and --timeout cannot be used to start the daemon".into(),
+        );
+    }
+    let android_only = p.has("android-only");
+    if android_only && p.value("device-set").is_some() {
+        return Err(
+            "--device-set applies to iOS simulators and cannot be used with --android-only".into(),
+        );
+    }
+    Ok(Plan::of(Action::Serve(crate::serve::Request {
+        allow: p.value("allow").map(str::to_owned),
+        device_set: p.value("device-set").map(absolute),
+        state_dir: p.value("state-dir").map(absolute),
+        android_only,
+        boot_avds: p.values("boot-avd").to_vec(),
+        demo: p.has("demo"),
+        detached: p.has("detached"),
+    }))
+    .without_launch())
+}
+
 fn tools(p: &Parsed) -> Built {
     Ok(Plan::of(Action::Tools(p.positionals.first().cloned())))
 }
@@ -1470,6 +1494,41 @@ pub static COMMANDS: &[Cmd] = &[
   tether headless --allow install_app,open_url --json
   tether headless --socket /tmp/tether-ci/mcp.sock",
         build: headless,
+    },
+    Cmd {
+        name: "serve",
+        group: Group::Control,
+        summary: "Run Tether's standalone CLI and MCP server.",
+        usage: "[--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tools>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
+        options: &[
+            Opt::flag(
+                "android-only",
+                "Serve Android emulators and connected Android devices.",
+            ),
+            Opt::value("device-set", "path", "Use this CoreSimulator device set."),
+            Opt::value(
+                "boot-avd",
+                "name",
+                "Boot this installed Android emulator on startup (repeatable).",
+            ),
+            Opt::value(
+                "allow",
+                "all|tools",
+                "Preapprove named tools or all ordinary approvals for this run.",
+            ),
+            Opt::value(
+                "state-dir",
+                "path",
+                "Store daemon state and outputs in this directory.",
+            ),
+            Opt::flag("demo", "Serve fake devices."),
+            Opt::flag("detached", "Use the approval policy without reading stdin."),
+        ],
+        max_positionals: 0,
+        notes: "Starts tether-daemon on the local MCP socket. The daemon automatically discovers iOS simulators, Android emulators and authorized Android devices. Run tether commands or tether-mcp against the same socket. Control-C stops the daemon.",
+        example: "tether serve
+  tether serve --android-only --boot-avd Pixel_9_Pro_Fold",
+        build: serve,
     },
     Cmd {
         name: "tools",

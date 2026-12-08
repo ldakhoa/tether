@@ -2536,3 +2536,36 @@ fn the_device_environment_variable_stands_in_for_the_device_argument() {
             .any(|(_, p)| p.x == 50.0 && p.y == 60.0)
     );
 }
+
+#[test]
+fn serve_starts_the_standalone_daemon_with_android_options() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = scratch_socket_path("serve-android");
+    let dir = scratch.parent().unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    let daemon = dir.join("tether-daemon");
+    std::fs::write(&daemon, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+    std::fs::set_permissions(&daemon, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let output = run(
+        &scratch,
+        &[
+            "serve",
+            "--android-only",
+            "--boot-avd",
+            "Pixel_9",
+            "--boot-avd",
+            "Pixel Tablet",
+            "--demo",
+        ],
+        &[("TETHER_DAEMON", daemon.to_str().unwrap())],
+    );
+    assert_eq!(output.code, 0, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        format!(
+            "--socket\n{}\n--demo\n--android-only\n--boot-avd\nPixel_9\n--boot-avd\nPixel Tablet\n",
+            scratch.display()
+        )
+    );
+}

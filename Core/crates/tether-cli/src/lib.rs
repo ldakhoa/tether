@@ -11,6 +11,7 @@ pub mod commands;
 pub mod headless;
 pub mod help;
 pub mod render;
+mod serve;
 pub mod session;
 pub mod simulator_run;
 pub mod skill;
@@ -292,6 +293,9 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
     if let Action::App(verb) = plan.action {
         return app::app(verb, &mut app::Machine::live(&globals.options)).print();
     }
+    if let Action::Serve(request) = &plan.action {
+        return serve::run(request, &globals.options, globals.json);
+    }
     if let Action::Headless(request) = &plan.action {
         let output = headless::Output {
             json: globals.json,
@@ -349,6 +353,7 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
         | Action::App(_)
         | Action::Mcp(_)
         | Action::Headless(_)
+        | Action::Serve(_)
         | Action::SimulatorRun(_) => {
             unreachable!("handled above")
         }

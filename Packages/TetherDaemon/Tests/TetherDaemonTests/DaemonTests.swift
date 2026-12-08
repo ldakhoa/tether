@@ -22,6 +22,24 @@ import Testing
     #expect(!FileManager.default.fileExists(atPath: daemon.socket.path))
 }
 
+@Test func androidOnlyDemoBootsTheRequestedEmulatorOverMCP() async throws {
+    let daemon = try TestDaemon(arguments: [
+        "--android-only", "--boot-avd", "Fake Pixel Tablet", "--boot-avd", "FAKE-PIXEL-TABLET",
+    ])
+    let event = try await daemon.event("avd_booted")
+    #expect(event["device"] == "FAKE-PIXEL-TABLET")
+
+    let client = try TestMCP(socket: daemon.socket)
+    _ = try client.initialize()
+    let devices = try client.call("list_devices")
+    let response = String(decoding: try JSONSerialization.data(withJSONObject: devices), as: UTF8.self)
+    #expect(response.contains("Fake Pixel Tablet"))
+    #expect(!response.contains("Fake iPhone"))
+    let back = try client.call("go_back", arguments: ["device": "FAKE-PIXEL-TABLET"])
+    #expect(back["isError"] as? Bool != true)
+    try await daemon.stop()
+}
+
 private final class BundleMarker: NSObject {}
 
 final class TestDaemon {

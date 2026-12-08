@@ -116,6 +116,7 @@ pub enum Action {
     Mcp(crate::app::McpVerb),
     /// `tether headless`: becomes Tether, headless, in this terminal.
     Headless(crate::headless::Request),
+    Serve(crate::serve::Request),
     /// `tether simulator run`: a temporary simulator for one command.
     SimulatorRun(crate::simulator_run::Request),
     /// `tether tools`: the list, or one tool in full.

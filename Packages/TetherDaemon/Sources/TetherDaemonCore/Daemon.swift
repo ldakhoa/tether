@@ -37,10 +37,7 @@ public enum Daemon {
         try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { if scratch { try? FileManager.default.removeItem(at: state) } }
 
-        let backends: [any DeviceBackend] = options.demo
-            ? [FakeBackend()]
-            : [SimulatorBackend(deviceSetPath: options.deviceSet), AndroidBackend(), AndroidPhysicalBackend()]
-        let registry = DeviceRegistry(backends: backends)
+        let registry = DeviceRegistry(backends: backends(for: options))
         let temporary = TemporarySimulatorRecord(fileURL: state.appending(path: "TemporarySimulators.json"))
         let lookin = LookinClient()
         let recordings = SurfaceRecorder(options: { RecordingOptions(directory: state.appending(path: "Recordings")) })
@@ -60,9 +57,24 @@ public enum Daemon {
 
         await registry.start()
         _ = await registry.refresh()
+        let avds = try await avdsToBoot(options.bootAVDs, in: registry)
         await temporary.deleteLeftovers(using: registry)
         try await server.start()
         output.emit("started", "Tether daemon listening on \(options.socket.path)", fields: ["socket": options.socket.path])
+
+        let boot: Task<Void, Never>? = avds.isEmpty ? nil : Task {
+            for avd in avds {
+                guard !Task.isCancelled else { return }
+                do {
+                    try await registry.boot(avd.id)
+                    output.emit("avd_booted", "\(avd.name) is ready.", fields: ["device": avd.id.rawValue])
+                } catch is CancellationError {
+                    return
+                } catch {
+                    output.emit("error", "Android emulator \(avd.name): \(error.localizedDescription)")
+                }
+            }
+        }
 
         let input: Task<Void, Never>? = interactive ? Task {
             let (lines, writer) = AsyncStream<String>.makeStream()
@@ -86,11 +98,44 @@ public enum Daemon {
 
         for await _ in stops {}
         input?.cancel()
+        boot?.cancel()
+        await boot?.value
         await approvals.close()
         await server.stop()
         await recordings.stopAll()
         await lookin.disconnectAll()
         await temporary.deleteOwn(using: registry)
         output.emit("stopped", "Tether daemon stopped.")
+    }
+
+    private static func backends(for options: DaemonOptions) -> [any DeviceBackend] {
+        if options.demo {
+            if options.androidOnly || !options.bootAVDs.isEmpty {
+                let avds = [
+                    DeviceDescriptor(id: "FAKE-PIXEL", name: "Fake Pixel", kind: .emulator, platform: .android,
+                                     osVersion: "15", modelName: "Pixel 9", state: .booted, backendID: "fake"),
+                    DeviceDescriptor(id: "FAKE-PIXEL-TABLET", name: "Fake Pixel Tablet", kind: .emulator, platform: .android,
+                                     osVersion: "15", modelName: "Pixel Tablet", state: .shutdown, backendID: "fake", formFactor: .tablet),
+                ]
+                return [FakeBackend(devices: options.androidOnly ? avds : FakeBackend.sampleDevices() + avds)]
+            }
+            return [FakeBackend()]
+        }
+        let android: [any DeviceBackend] = [AndroidBackend(), AndroidPhysicalBackend()]
+        return options.androidOnly ? android : [SimulatorBackend(deviceSetPath: options.deviceSet)] + android
+    }
+
+    private static func avdsToBoot(_ names: [String], in registry: DeviceRegistry) async throws -> [DeviceDescriptor] {
+        // Resolve every target before booting any, so a typo does not start half the list.
+        var targets: [DeviceDescriptor] = []
+        var seen: Set<DeviceID> = []
+        for name in names {
+            let device = try await registry.resolve(name)
+            guard device.kind == .emulator, device.platform == .android else {
+                throw DaemonOptionError(message: "\(name) is not an Android emulator.")
+            }
+            if !device.isBooted, seen.insert(device.id).inserted { targets.append(device) }
+        }
+        return targets
     }
 }

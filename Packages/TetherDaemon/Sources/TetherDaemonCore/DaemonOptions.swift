@@ -13,6 +13,8 @@ public struct DaemonOptions: Sendable {
     public private(set) var allowAll = false
     public private(set) var allowed: Set<String> = []
     public private(set) var demo = false
+    public private(set) var androidOnly = false
+    public private(set) var bootAVDs: [String] = []
     public private(set) var detached = false
     public private(set) var json = false
     public private(set) var help = false
@@ -24,6 +26,8 @@ public struct DaemonOptions: Sendable {
           --device-set <path>  CoreSimulator device set (default: TETHER_SIM_DEVICE_SET or the system set)
           --allow <list>       Preapprove named tools or actions, comma-separated, or use all for ordinary prompts
           --demo               Serve fake devices
+          --android-only       Serve Android emulators and connected Android devices
+          --boot-avd <name>    Boot an installed Android emulator on startup (repeatable)
           --detached           Use the approval policy without reading stdin
           --json               Emit JSON Lines events on stdout
           --state-dir <path>   Store daemon state and outputs in this directory
@@ -40,6 +44,7 @@ public struct DaemonOptions: Sendable {
                 ?? Tether.identity.mcpSocketURL(),
             deviceSet: environment["TETHER_SIM_DEVICE_SET"].flatMap { $0.isEmpty ? nil : path($0) }
         )
+        var hasDeviceSetArgument = false
         var remaining = arguments[...]
         while let flag = remaining.popFirst() {
             func value() throws -> String {
@@ -51,7 +56,9 @@ public struct DaemonOptions: Sendable {
 
             switch flag {
             case "--socket": options.socket = path(try value())
-            case "--device-set": options.deviceSet = path(try value())
+            case "--device-set":
+                options.deviceSet = path(try value())
+                hasDeviceSetArgument = true
             case "--state-dir": options.stateDirectory = path(try value())
             case "--allow":
                 let names = try value().components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -61,6 +68,8 @@ public struct DaemonOptions: Sendable {
                 options.allowAll = options.allowAll || names.contains("all")
                 options.allowed.formUnion(names.filter { $0 != "all" })
             case "--demo": options.demo = true
+            case "--android-only": options.androidOnly = true
+            case "--boot-avd": options.bootAVDs.append(try value())
             case "--detached": options.detached = true
             case "--json": options.json = true
             case "--help", "-h": options.help = true
@@ -71,6 +80,9 @@ public struct DaemonOptions: Sendable {
         let socketPath = options.socket.path(percentEncoded: false)
         guard options.help || (socketPath.utf8.count <= 103 && !socketPath.utf8.contains(0)) else {
             throw DaemonOptionError(message: "The Unix socket path must fit in 103 bytes and contain no NUL.")
+        }
+        if options.androidOnly, hasDeviceSetArgument {
+            throw DaemonOptionError(message: "--device-set applies to iOS simulators and cannot be used with --android-only.")
         }
         return options
     }
