@@ -1,0 +1,53 @@
+import Foundation
+import Testing
+import TetherCore
+@testable import TetherDaemonCore
+
+@Test func parsesOptionsAndEnvironment() throws {
+    let environment = ["TETHER_MCP_SOCKET": "/tmp/env.sock", "TETHER_SIM_DEVICE_SET": "/tmp/env-devices"]
+    let defaults = try DaemonOptions.parse([], environment: environment)
+    #expect(defaults.socket.path == "/tmp/env.sock")
+    #expect(defaults.deviceSet?.path == "/tmp/env-devices")
+    #expect(try DaemonOptions.parse([], environment: [:]).socket == Tether.identity.mcpSocketURL())
+
+    let options = try DaemonOptions.parse([
+        "--socket", "/tmp/cli.sock", "--device-set", "/tmp/cli-devices", "--state-dir", "/tmp/state",
+        "--allow", "open_url, write_app_file:source", "--allow", "all", "--demo", "--detached", "--json",
+    ], environment: environment)
+    #expect(options.socket.path == "/tmp/cli.sock")
+    #expect(options.deviceSet?.path == "/tmp/cli-devices")
+    #expect(options.stateDirectory?.path == "/tmp/state")
+    #expect(options.allowed == ["open_url", "write_app_file:source"])
+    #expect(options.allowAll && options.demo && options.detached && options.json)
+    #expect(try DaemonOptions.parse(["-h"], environment: [:]).help)
+}
+
+@Test(arguments: [
+    ["--socket"], ["--device-set", "--demo"], ["--unknown"], ["--allow", "open_url,"],
+    ["--socket", "/tmp/" + String(repeating: "é", count: 60)],
+])
+func rejectsInvalidArguments(arguments: [String]) {
+    #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(arguments, environment: [:]) }
+}
+
+@Test func approvalsRespectPerCallRestrictions() async {
+    let client = AgentClient(name: "test")
+    let open = ApprovalRequest(client: client, tool: "open_url", title: "Open URL?")
+    let erase = ApprovalRequest(client: client, tool: "erase", title: "Erase?", erasesData: true)
+    let guarded = ApprovalRequest(
+        client: client, tool: "write_app_file", title: "Copy?", askedEveryTime: true, actionKey: "write_app_file:source"
+    )
+
+    let broad = DaemonApprovalPolicy(allowAll: true)
+    #expect(broad.automaticDecision(for: open) == .allowedWithoutAsking)
+    #expect(broad.automaticDecision(for: guarded) == nil)
+    let named = DaemonApprovalPolicy(allowed: ["open_url", "erase", "write_app_file"])
+    #expect(named.automaticDecision(for: open) == .allowedEarlier)
+    #expect(named.automaticDecision(for: erase) == nil)
+    #expect(named.automaticDecision(for: guarded) == nil)
+    #expect(DaemonApprovalPolicy(allowed: [guarded.actionKey]).automaticDecision(for: guarded) == .allowedEarlier)
+
+    let detached = DaemonApprovals(policy: named, interactive: false, output: DaemonOutput(json: false))
+    #expect(await detached.decide(open) == .allowedEarlier)
+    #expect(await detached.decide(erase) == .deny)
+}

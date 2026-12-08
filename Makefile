@@ -96,6 +96,10 @@ core: ## Build the Rust core, tether-mcp, the tether command and their Swift bin
 remote-core: ## Build the remote protocol and its Swift bindings
 	$(HEAVY) Scripts/build-remote-core.sh $(BINDINGS_FLAG)
 
+.PHONY: standalone
+standalone: ## Build the standalone daemon and command-line tools
+	JOBS=$(JOBS) $(HEAVY) Scripts/build-standalone.sh $(BINDINGS_FLAG)
+
 .PHONY: clean
 clean: ## Delete what the builds made (keeps Core/target, cargo's cache)
 	rm -rf $(DERIVED) Core/build $(CORE_FRAMEWORK) $(REMOTE_FRAMEWORK) \

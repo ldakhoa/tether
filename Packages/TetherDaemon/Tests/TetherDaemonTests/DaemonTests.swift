@@ -1,0 +1,158 @@
+import Darwin
+import Foundation
+import Testing
+
+@Test func demoServesMCPAndStopsOnSIGTERM() async throws {
+    let daemon = try TestDaemon()
+    let started = try await daemon.event("started")
+    #expect(started["socket"] == daemon.socket.path)
+
+    let client = try TestMCP(socket: daemon.socket)
+    let info = try client.initialize()
+    #expect(info["serverInfo"] != nil)
+    let tools = try client.request("tools/list")
+    let names = try #require(tools["tools"] as? [[String: Any]]).compactMap { $0["name"] as? String }
+    #expect(names.contains("list_devices"))
+    #expect(names.contains("start_recording"))
+    let devices = try client.call("list_devices")
+    #expect(devices["isError"] as? Bool != true)
+    #expect(String(decoding: try JSONSerialization.data(withJSONObject: devices), as: UTF8.self).contains("Fake iPhone"))
+
+    try await daemon.stop()
+    #expect(!FileManager.default.fileExists(atPath: daemon.socket.path))
+}
+
+private final class BundleMarker: NSObject {}
+
+final class TestDaemon {
+    let socket: URL
+    private let directory: URL
+    private let log: URL
+    private let process = Process()
+
+    init(arguments: [String] = []) throws {
+        directory = URL(filePath: "/tmp/td-\(UUID().uuidString)")
+        socket = directory.appending(path: "mcp.sock")
+        log = directory.appending(path: "events")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        do {
+            try Data().write(to: log)
+            let stream = try FileHandle(forWritingTo: log)
+            defer { try? stream.close() }
+            process.standardOutput = stream
+            process.executableURL = Bundle(for: BundleMarker.self).bundleURL.deletingLastPathComponent()
+                .appending(path: "tether-daemon")
+            process.arguments = ["--demo", "--detached", "--json", "--socket", socket.path] + arguments
+            try process.run()
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    deinit {
+        if process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
+            process.waitUntilExit()
+        }
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func event(_ name: String) async throws -> [String: String] {
+        let deadline = ContinuousClock.now + .seconds(15)
+        var content = ""
+        repeat {
+            content = try String(contentsOf: log, encoding: .utf8)
+            for line in content.split(separator: "\n") {
+                guard let event = try? JSONDecoder().decode([String: String].self, from: Data(line.utf8)) else { continue }
+                if event["event"] == name { return event }
+            }
+            if !process.isRunning { break }
+            try await Task.sleep(for: .milliseconds(25))
+        } while .now < deadline
+        throw TestFailure("Missing \(name) event in daemon output: \(content)")
+    }
+
+    func stop() async throws {
+        process.terminate()
+        _ = try await event("stopped")
+        process.waitUntilExit()
+        #expect(process.terminationReason == .exit)
+        #expect(process.terminationStatus == 0)
+    }
+}
+
+struct TestFailure: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+final class TestMCP {
+    private let handle: FileHandle
+    private var buffer = Data()
+    private var id = 0
+
+    init(socket url: URL) throws {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        var noSignal: Int32 = 1
+        guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0,
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size)) == 0
+        else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: url.path.utf8) }
+        let result = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard result == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        self.handle = handle
+    }
+
+    func initialize() throws -> [String: Any] {
+        let info = try request("initialize", [
+            "protocolVersion": "2025-06-18", "capabilities": [:],
+            "clientInfo": ["name": "daemon-tests", "version": "1"],
+        ])
+        try send(["jsonrpc": "2.0", "method": "notifications/initialized"])
+        return info
+    }
+
+    func call(_ name: String, arguments: [String: Any] = [:]) throws -> [String: Any] {
+        try request("tools/call", ["name": name, "arguments": arguments])
+    }
+
+    func request(_ method: String, _ params: [String: Any] = [:]) throws -> [String: Any] {
+        id += 1
+        try send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
+        while true {
+            if let newline = buffer.firstIndex(of: 0x0A) {
+                let line = buffer[..<newline]
+                buffer.removeSubrange(...newline)
+                let response = try JSONSerialization.jsonObject(with: line) as? [String: Any]
+                guard response?["id"] as? Int == id else { continue }
+                guard let result = response?["result"] as? [String: Any] else {
+                    throw TestFailure(String(decoding: line, as: UTF8.self))
+                }
+                return result
+            }
+            var chunk = [UInt8](repeating: 0, count: 8192)
+            let count = Darwin.read(handle.fileDescriptor, &chunk, chunk.count)
+            guard count > 0 else {
+                throw TestFailure("MCP read failed during \(method): \(count == 0 ? "disconnected" : String(cString: strerror(errno)))")
+            }
+            buffer.append(contentsOf: chunk.prefix(count))
+        }
+    }
+
+    private func send(_ message: [String: Any]) throws {
+        var line = try JSONSerialization.data(withJSONObject: message)
+        line.append(0x0A)
+        try handle.write(contentsOf: line)
+    }
+}
