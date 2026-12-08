@@ -1,0 +1,137 @@
+import Foundation
+import Synchronization
+import Testing
+import TetherCore
+import TetherSimulatorBridge
+
+@testable import TetherSimulator
+
+struct SimulatorDeviceSetTests {
+    @Test func simctlAddsTheDeviceSetBeforeTheCommand() async throws {
+        let developer = URL(filePath: "/Applications/Test Xcode.app/Contents/Developer")
+        let path = URL(filePath: "/Users/someone/Device Sets/Testing")
+        let simctl = Simctl(developerDirectory: developer, deviceSetPath: path) { executable, arguments, environment, timeout in
+            #expect(executable.lastPathComponent == "xcrun")
+            #expect(arguments == ["simctl", "--set", path.path, "list", "-j"])
+            #expect(environment == ["DEVELOPER_DIR": developer.path, "TEST": "1"])
+            #expect(timeout == .seconds(6))
+            return ProcessOutput(status: 0, standardOutput: "{}", standardError: "")
+        }
+        let output = try await simctl.run(["list", "-j"], environment: ["TEST": "1", "DEVELOPER_DIR": "/wrong"], timeout: .seconds(6))
+        #expect(output.standardOutput == "{}")
+        #expect(Simctl(developerDirectory: developer).xcrunArguments(["list"]) == ["simctl", "list"])
+    }
+
+    @Test func explicitPathWinsAndEmptyEnvironmentUsesDefault() throws {
+        let directory = FileManager.default.temporaryDirectory
+        let variable = "TETHER_SIM_DEVICE_SET"
+        #expect(try SimulatorBackend.resolveDeviceSetPath(override: nil, environment: [:]) == nil)
+        #expect(try SimulatorBackend.resolveDeviceSetPath(override: nil, environment: [variable: ""]) == nil)
+        #expect(
+            try SimulatorBackend.resolveDeviceSetPath(override: nil, environment: [variable: directory.path])
+                == directory.standardizedFileURL)
+        #expect(
+            try SimulatorBackend.resolveDeviceSetPath(override: directory, environment: [variable: "/missing-device-set"])
+                == directory.standardizedFileURL)
+    }
+
+    @Test func missingAndNonDirectoryPathsFailBeforeOpeningXcode() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        for invalid in [file, file.appendingPathExtension("missing")] {
+            let failure = try #require(throws: SetupFailure.self) {
+                try SimulatorBackend.resolveDeviceSetPath(override: nil, environment: ["TETHER_SIM_DEVICE_SET": invalid.path])
+            }
+            #expect(failure.reason.contains(invalid.path))
+            #expect(failure.recovery?.contains("TETHER_SIM_DEVICE_SET") == true)
+            #expect(await SimulatorBackend(deviceSetPath: invalid).availability() == .unavailable(reason: failure.reason, recovery: failure.recovery))
+        }
+    }
+}
+
+struct SimulatorDebugControlsTests {
+    @Test func debugNamesAreStableAndCodable() throws {
+        let options = SimulatorCADebugOption.allCases
+        #expect(options.map(\.rawValue) == [
+            "debug_color_blended", "debug_color_copies", "debug_color_misaligned", "debug_color_offscreen", "debug_slow_animations",
+        ])
+        #expect(try JSONDecoder().decode([SimulatorCADebugOption].self, from: JSONEncoder().encode(options)) == options)
+    }
+
+    @Test func overlaysPassTheOptionToTheBridgeAndMapMissingSelectors() async {
+        let simctl = Simctl(developerDirectory: FileManager.default.temporaryDirectory) { _, _, _, _ in
+            Issue.record("An overlay should use the bridge.")
+            return ProcessOutput(status: 1, standardOutput: "", standardError: "")
+        }
+        await #expect(throws: DeviceError.unsupported("setting a Core Animation debug overlay with this version of Xcode (missing selector)")) {
+            try await SimulatorDebugControls.set(.colorOffscreen, enabled: false, udid: "test-device", simctl: simctl) { option, enabled in
+                #expect(option == "debug_color_offscreen")
+                #expect(!enabled)
+                throw NSError(domain: TSBErrorDomain, code: TSBError.Code.apiMismatch.rawValue, userInfo: [
+                    NSLocalizedDescriptionKey: "missing selector",
+                ])
+            }
+        }
+    }
+
+    @Test func memoryWarningMapsBridgeFailures() async {
+        await #expect(throws: DeviceError.operationFailed("Guest did not answer.")) {
+            try await SimulatorDebugControls.perform("simulating a memory warning") {
+                throw NSError(domain: TSBErrorDomain, code: TSBError.Code.operationFailed.rawValue, userInfo: [
+                    NSLocalizedDescriptionKey: "Guest did not answer.",
+                ])
+            }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func slowAnimationsSetAndPostTheGuestNotification(enabled: Bool) async throws {
+        let name = "com.apple.UIKit.SimulatorSlowMotionAnimationState"
+        let simctl = Simctl(developerDirectory: FileManager.default.temporaryDirectory) { _, arguments, _, _ in
+            #expect(arguments == ["simctl", "spawn", "test-device", "notifyutil", "-s", name, enabled ? "1" : "0", "-p", name])
+            return ProcessOutput(status: 0, standardOutput: "", standardError: "")
+        }
+        try await SimulatorDebugControls.set(.slowAnimations, enabled: enabled, udid: "test-device", simctl: simctl) { _, _ in
+            Issue.record("Slow animations should use UIKit's guest notification.")
+        }
+    }
+}
+
+struct SimulatorMediaTests {
+    @Test func sendsImageAndVideoPathsTogetherAndReportsSimctlErrors() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = [folder.appending(path: "A photo.PNG"), folder.appending(path: "狮子.mov")]
+        for file in files { try Data().write(to: file) }
+        let results = Mutex([Int32(0), Int32(1)])
+        let simctl = Simctl(developerDirectory: folder, deviceSetPath: folder) { _, arguments, _, _ in
+            #expect(arguments == ["simctl", "--set", folder.path, "addmedia", "test-device"] + files.map(\.path))
+            return ProcessOutput(status: results.withLock { $0.removeFirst() }, standardOutput: "", standardError: "Invalid movie.")
+        }
+        try await SimulatorMedia.add(files, to: "test-device", using: simctl)
+        await #expect(throws: DeviceError.operationFailed("Failed to add media to the simulator: Invalid movie.")) {
+            try await SimulatorMedia.add(files, to: "test-device", using: simctl)
+        }
+    }
+
+    @Test func refusesEmptyMissingRemoteNonMediaAndDirectoryInputsBeforeImporting() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).png", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let vcard = folder.appending(path: "Contact.vcf")
+        let good = folder.appending(path: "Photo.jpg")
+        try Data().write(to: vcard)
+        try Data().write(to: good)
+        let simctl = Simctl(developerDirectory: folder) { _, _, _, _ in
+            Issue.record("All files must pass validation before calling simctl.")
+            return ProcessOutput(status: 0, standardOutput: "", standardError: "")
+        }
+        let remote = try #require(URL(string: "https://example.com/photo.jpg"))
+        let missing = folder.appending(path: "Missing.png")
+        for files in [[], [good, missing], [vcard], [folder], [remote]] {
+            await #expect(throws: DeviceError.self) { try await SimulatorMedia.add(files, to: "test-device", using: simctl) }
+        }
+    }
+}

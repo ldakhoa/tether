@@ -84,10 +84,21 @@ func awaitBridge<Value: Sendable>(
 
 struct ProcessOutput: Sendable {
     var status: Int32
-    var standardOutput: String
+    let standardOutputData: Data
     var standardError: String
 
+    var standardOutput: String { String(decoding: standardOutputData, as: UTF8.self) }
     var succeeded: Bool { status == 0 }
+
+    init(status: Int32, standardOutputData: Data, standardError: String) {
+        self.status = status
+        self.standardOutputData = standardOutputData
+        self.standardError = standardError
+    }
+
+    init(status: Int32, standardOutput: String, standardError: String) {
+        self.init(status: status, standardOutputData: Data(standardOutput.utf8), standardError: standardError)
+    }
 
     /// The most useful line of output to show when the command failed.
     var failureMessage: String {
@@ -107,6 +118,17 @@ enum Subprocess {
         environment: [String: String]? = nil,
         timeout: Duration = .seconds(60)
     ) async throws -> ProcessOutput {
+        try await run(executable, arguments: arguments, environment: environment, standardInput: nil, timeout: timeout)
+    }
+
+    static func run(
+        _ executable: URL,
+        arguments: [String],
+        environment: [String: String]? = nil,
+        standardInput: Data?,
+        timeout: Duration = .seconds(60)
+    ) async throws -> ProcessOutput {
+        try Task.checkCancellation()
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
@@ -117,8 +139,18 @@ enum Subprocess {
         let error = Pipe()
         process.standardOutput = output
         process.standardError = error
-        process.standardInput = FileHandle.nullDevice
+        let input = standardInput.map { _ in Pipe() }
+        if let input {
+            // A child can exit before reading stdin. Report EPIPE to the writer in that case.
+            guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+                throw DeviceError.operationFailed("Could not configure stdin for \(executable.lastPathComponent).")
+            }
+            process.standardInput = input
+        } else {
+            process.standardInput = FileHandle.nullDevice
+        }
         let timedOut = Mutex(false)
+        let cancelled = Mutex(false)
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<ProcessOutput, any Error>) in
@@ -129,6 +161,7 @@ enum Subprocess {
                         continuation.resume(throwing: DeviceError.operationFailed("Could not run \(executable.lastPathComponent): \(error.localizedDescription)"))
                         return
                     }
+                    if cancelled.withLock({ $0 }) { process.terminate() }
                     let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
                     DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
                         if process.isRunning {
@@ -145,6 +178,21 @@ enum Subprocess {
                         errorData.withLock { $0 = data }
                         group.leave()
                     }
+                    let inputError = Mutex<String?>(nil)
+                    if let input, let standardInput {
+                        group.enter()
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            defer {
+                                try? input.fileHandleForWriting.close()
+                                group.leave()
+                            }
+                            do {
+                                try input.fileHandleForWriting.write(contentsOf: standardInput)
+                            } catch {
+                                inputError.withLock { $0 = error.localizedDescription }
+                            }
+                        }
+                    }
                     let outputData = output.fileHandleForReading.readDataToEndOfFile()
                     group.wait()
                     process.waitUntilExit()
@@ -152,16 +200,25 @@ enum Subprocess {
                         continuation.resume(throwing: DeviceError.timedOut("\(executable.lastPathComponent) \(arguments.prefix(2).joined(separator: " "))"))
                         return
                     }
+                    if cancelled.withLock({ $0 }) {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    if process.terminationStatus == 0, let message = inputError.withLock({ $0 }) {
+                        continuation.resume(throwing: DeviceError.operationFailed("Could not write to \(executable.lastPathComponent): \(message)"))
+                        return
+                    }
                     continuation.resume(
                         returning: ProcessOutput(
                             status: process.terminationStatus,
-                            standardOutput: String(decoding: outputData, as: UTF8.self),
+                            standardOutputData: outputData,
                             standardError: String(decoding: errorData.withLock { $0 }, as: UTF8.self)
                         )
                     )
                 }
             }
         } onCancel: {
+            cancelled.withLock { $0 = true }
             if process.isRunning { process.terminate() }
         }
     }
@@ -220,19 +277,43 @@ enum XcodeLocator {
     }
 }
 
-/// Runs `xcrun simctl` against one developer directory.
+/// Runs `xcrun simctl` against one developer directory and device set.
 struct Simctl: Sendable {
+    typealias Runner = @Sendable (URL, [String], [String: String], Duration) async throws -> ProcessOutput
+
     let developerDirectory: URL
+    let deviceSetPath: URL?
+    private let runner: Runner
+    private static let executable = URL(filePath: "/usr/bin/xcrun")
+
+    init(
+        developerDirectory: URL, deviceSetPath: URL? = nil,
+        runner: @escaping Runner = { try await Subprocess.run($0, arguments: $1, environment: $2, timeout: $3) }
+    ) {
+        self.developerDirectory = developerDirectory
+        self.deviceSetPath = deviceSetPath
+        self.runner = runner
+    }
 
     @discardableResult
     func run(_ arguments: [String], environment: [String: String] = [:], timeout: Duration = .seconds(60)) async throws -> ProcessOutput {
-        try await Subprocess.run(
-            URL(filePath: "/usr/bin/xcrun"),
-            arguments: ["simctl"] + arguments,
-            environment: environment.merging(["DEVELOPER_DIR": developerDirectory.path]) { _, new in new },
-            timeout: timeout
+        try await runner(
+            Self.executable, xcrunArguments(arguments),
+            environment.merging(developerEnvironment) { _, new in new }, timeout
         )
     }
+
+    func stream(
+        _ arguments: [String], line: @escaping @Sendable (Substring) -> Void, exit: @escaping @Sendable (Int32, String) -> Void
+    ) throws -> LineProcess {
+        try LineProcess(executable: Self.executable, arguments: xcrunArguments(arguments), environment: developerEnvironment, line: line, exit: exit)
+    }
+
+    func xcrunArguments(_ arguments: [String]) -> [String] {
+        ["simctl"] + (deviceSetPath.map { ["--set", $0.path] } ?? []) + arguments
+    }
+
+    private var developerEnvironment: [String: String] { ["DEVELOPER_DIR": developerDirectory.path] }
 
     /// Runs a command and throws `DeviceError.operationFailed` with its message when it fails.
     @discardableResult

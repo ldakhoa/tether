@@ -143,6 +143,50 @@ static dispatch_queue_t TSBLifecycleQueue(void) {
     }
 }
 
+- (BOOL)setCADebugOption:(NSString *)option enabled:(BOOL)enabled error:(NSError **)error {
+    if (!TSBRequireObjectResponds(_simDevice, @[ @"setCADebugOption:enabled:" ], @"SimDevice", error)) {
+        return NO;
+    }
+    // QuartzCore's CADebugOption indices (opaque layers, copied images, subpixels, offscreen).
+    NSNumber *identifier = @{
+        @"debug_color_blended": @2,
+        @"debug_color_copies": @1,
+        @"debug_color_misaligned": @14,
+        @"debug_color_offscreen": @17,
+    }[option];
+    if (!identifier) {
+        if (error) *error = TSBMakeError(TSBErrorOperationFailed, @"Unknown Core Animation debug overlay.", nil);
+        return NO;
+    }
+    @try {
+        [(id<TSBSimDevice>)_simDevice setCADebugOption:identifier.unsignedIntValue enabled:enabled];
+        return YES;
+    } @catch (NSException *exception) {
+        if (error) *error = TSBErrorFromException(exception, @"Setting a Core Animation debug overlay");
+        return NO;
+    }
+}
+
+- (BOOL)simulateMemoryWarningWithError:(NSError **)error {
+    id<TSBSimDevice> device = _simDevice;
+    @try {
+        if ([device respondsToSelector:@selector(simulateMemoryWarningWithError:)]) {
+            NSError *underlying = nil;
+            if ([device simulateMemoryWarningWithError:&underlying]) return YES;
+            if (error) *error = TSBMakeError(TSBErrorOperationFailed, underlying.localizedDescription ?: @"Could not simulate a memory warning.", underlying);
+            return NO;
+        }
+        if (!TSBRequireObjectResponds(device, @[ @"simulateMemoryWarning" ], @"SimDevice", error)) {
+            return NO;
+        }
+        [device simulateMemoryWarning];
+        return YES;
+    } @catch (NSException *exception) {
+        if (error) *error = TSBErrorFromException(exception, @"Simulating a memory warning");
+        return NO;
+    }
+}
+
 @end
 
 // MARK: - TSBDeviceSet
@@ -158,6 +202,14 @@ static dispatch_queue_t TSBLifecycleQueue(void) {
 }
 
 + (instancetype)defaultSetWithDeveloperDirectory:(NSString *)developerDirectory error:(NSError **)error {
+    return [self openSetAtPath:nil developerDirectory:developerDirectory error:error];
+}
+
++ (instancetype)deviceSetAtPath:(NSString *)path developerDirectory:(NSString *)developerDirectory error:(NSError **)error {
+    return [self openSetAtPath:path developerDirectory:developerDirectory error:error];
+}
+
++ (instancetype)openSetAtPath:(nullable NSString *)path developerDirectory:(NSString *)developerDirectory error:(NSError **)error {
     if (!TSBLoadFrameworks(developerDirectory, error)) {
         return nil;
     }
@@ -166,7 +218,8 @@ static dispatch_queue_t TSBLifecycleQueue(void) {
         if (error) *error = TSBMakeError(TSBErrorAPIMismatch, @"CoreSimulator's SimServiceContext is missing or changed.", nil);
         return nil;
     }
-    if (!TSBRequireInstanceMethods(@"SimServiceContext", @[ @"defaultDeviceSetWithError:" ], error) ||
+    NSString *setSelector = path ? @"deviceSetWithPath:error:" : @"defaultDeviceSetWithError:";
+    if (!TSBRequireInstanceMethods(@"SimServiceContext", @[ setSelector ], error) ||
         !TSBRequireInstanceMethods(@"SimDeviceSet", @[ @"devices", @"registerNotificationHandlerOnQueue:handler:", @"unregisterNotificationHandler:error:" ], error) ||
         !TSBRequireInstanceMethods(@"SimDevice", @[ @"UDID", @"name", @"state", @"deviceType", @"runtime" ], error)) {
         return nil;
@@ -178,9 +231,11 @@ static dispatch_queue_t TSBLifecycleQueue(void) {
             if (error) *error = TSBMakeError(TSBErrorFrameworkUnavailable, underlying.localizedDescription ?: @"CoreSimulator did not start.", underlying);
             return nil;
         }
-        id set = [(id<TSBSimServiceContext>)context defaultDeviceSetWithError:&underlying];
+        id<TSBSimServiceContext> serviceContext = context;
+        id set = path ? [serviceContext deviceSetWithPath:path error:&underlying] : [serviceContext defaultDeviceSetWithError:&underlying];
         if (!set) {
-            if (error) *error = TSBMakeError(TSBErrorFrameworkUnavailable, underlying.localizedDescription ?: @"CoreSimulator has no default device set.", underlying);
+            NSString *description = path ? [NSString stringWithFormat:@"CoreSimulator could not open the device set at %@.", path] : @"CoreSimulator has no default device set.";
+            if (error) *error = TSBMakeError(TSBErrorFrameworkUnavailable, underlying.localizedDescription ?: description, underlying);
             return nil;
         }
         return [[self alloc] initWithSimDeviceSet:set];

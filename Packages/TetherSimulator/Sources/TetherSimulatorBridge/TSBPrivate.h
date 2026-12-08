@@ -16,6 +16,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @protocol TSBSimServiceContext <NSObject>
 - (nullable id)defaultDeviceSetWithError:(NSError **)error;
+- (nullable id)deviceSetWithPath:(NSString *)path error:(NSError **)error;
 @end
 
 @protocol TSBSimDeviceSet <NSObject>
@@ -51,6 +52,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (unsigned long long)registerNotificationHandlerOnQueue:(dispatch_queue_t)queue handler:(void (^)(NSDictionary *notification))handler;
 - (BOOL)unregisterNotificationHandler:(unsigned long long)registration error:(NSError **)error;
 - (nullable NSDictionary *)installedAppsWithError:(NSError **)error;
+- (void)setCADebugOption:(unsigned int)option enabled:(BOOL)enabled;
+- (BOOL)simulateMemoryWarningWithError:(NSError **)error;
+- (void)simulateMemoryWarning;
 /// NSString or NSURL, depending on the CoreSimulator version.
 - (nullable id)dataPath;
 - (void)sendAccessibilityRequestAsync:(id)request completionQueue:(dispatch_queue_t)queue completionHandler:(void (^)(id _Nullable response))handler;

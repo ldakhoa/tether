@@ -1071,11 +1071,7 @@ public final class SimulatorSession: DeviceSession {
 
     /// Runs a command in the guest with `simctl spawn`, line by line.
     private func spawnLines(_ command: [String], line: @escaping @Sendable (Substring) -> Void, exit: @escaping @Sendable (Int32, String) -> Void) throws -> LineProcess {
-        try LineProcess(
-            executable: URL(filePath: "/usr/bin/xcrun"),
-            arguments: ["simctl", "spawn", device.id.rawValue] + command,
-            environment: ["DEVELOPER_DIR": simctl.developerDirectory.path],
-            line: line, exit: exit)
+        try simctl.stream(["spawn", device.id.rawValue] + command, line: line, exit: exit)
     }
 
     /// stderr without the guest's harmless "getpwuid_r did not find a match" noise.

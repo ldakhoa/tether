@@ -37,6 +37,7 @@ public final class SimulatorBackend: DeviceBackend {
     }
 
     private let developerDirectoryOverride: URL?
+    private let deviceSetPathOverride: URL?
     private let state = Mutex(State())
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
     /// Coalesces bursts of CoreSimulator notifications into one snapshot.
@@ -45,8 +46,11 @@ public final class SimulatorBackend: DeviceBackend {
 
     /// - Parameter developerDirectory: The Xcode developer directory to use. By default:
     ///   `DEVELOPER_DIR`, then `xcode-select -p`, then /Applications/Xcode.app.
-    public init(developerDirectory: URL? = nil) {
+    /// - Parameter deviceSetPath: An existing CoreSimulator device set directory. Defaults to
+    ///   `TETHER_SIM_DEVICE_SET` when set, or the default CoreSimulator device set.
+    public init(developerDirectory: URL? = nil, deviceSetPath: URL? = nil) {
         self.developerDirectoryOverride = developerDirectory
+        self.deviceSetPathOverride = deviceSetPath
     }
 
     deinit {
@@ -191,16 +195,21 @@ public final class SimulatorBackend: DeviceBackend {
         }
     }
 
-    /// Loads the frameworks and opens the default device set once; a failure is retried next time,
+    /// Loads the frameworks and opens the selected device set once; a failure is retried next time,
     /// so installing Xcode while the app runs is picked up.
     private func connection() async throws -> Connection {
         let task = state.withLock { state -> Task<Connection, any Error> in
             if let existing = state.connecting { return existing }
             let override = developerDirectoryOverride
+            let setOverride = deviceSetPathOverride
             let task = Task<Connection, any Error> {
+                let deviceSetPath = try Self.resolveDeviceSetPath(override: setOverride, environment: ProcessInfo.processInfo.environment)
                 let developerDirectory = try await XcodeLocator.developerDirectory(override: override).get()
                 let deviceSet = try await runBlocking { () throws -> TSBDeviceSet in
                     do {
+                        if let deviceSetPath {
+                            return try TSBDeviceSet.deviceSet(atPath: deviceSetPath.path, developerDirectory: developerDirectory.path)
+                        }
                         return try TSBDeviceSet.defaultSet(developerDirectory: developerDirectory.path)
                     } catch {
                         let nsError = error as NSError
@@ -212,7 +221,7 @@ public final class SimulatorBackend: DeviceBackend {
                         )
                     }
                 }
-                return Connection(deviceSet: deviceSet, simctl: Simctl(developerDirectory: developerDirectory))
+                return Connection(deviceSet: deviceSet, simctl: Simctl(developerDirectory: developerDirectory, deviceSetPath: deviceSetPath))
             }
             state.connecting = task
             return task
@@ -223,6 +232,19 @@ public final class SimulatorBackend: DeviceBackend {
             state.withLock { if $0.connecting == task { $0.connecting = nil } }
             throw error
         }
+    }
+
+    static func resolveDeviceSetPath(override: URL?, environment: [String: String]) throws -> URL? {
+        let variable = "TETHER_SIM_DEVICE_SET"
+        let configuredPath = environment[variable].flatMap { $0.isEmpty ? nil : URL(filePath: $0, directoryHint: .isDirectory) }
+        guard let path = override ?? configuredPath else { return nil }
+        var isDirectory: ObjCBool = false
+        guard path.isFileURL, FileManager.default.fileExists(atPath: path.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw SetupFailure(
+                reason: "The simulator device set at \(path.path) is not an existing directory.",
+                recovery: "Pass an existing directory as the device set path or set \(variable) to one.")
+        }
+        return path.standardizedFileURL
     }
 
     /// The Xcode developer directory the simulators run from (an Xcode's `Contents/Developer`),

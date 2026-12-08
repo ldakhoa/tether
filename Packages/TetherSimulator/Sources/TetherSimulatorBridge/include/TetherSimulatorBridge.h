@@ -52,10 +52,11 @@ NS_SWIFT_SENDABLE
 
 @class TSBDevice;
 
-/// The default simulator device set of one developer directory.
+/// A simulator device set of one developer directory.
 NS_SWIFT_SENDABLE
 @interface TSBDeviceSet : NSObject
 + (nullable instancetype)defaultSetWithDeveloperDirectory:(NSString *)developerDirectory error:(NSError **)error NS_SWIFT_NAME(defaultSet(developerDirectory:));
++ (nullable instancetype)deviceSetAtPath:(NSString *)path developerDirectory:(NSString *)developerDirectory error:(NSError **)error NS_SWIFT_NAME(deviceSet(atPath:developerDirectory:));
 - (instancetype)init NS_UNAVAILABLE;
 
 - (NSArray<TSBDeviceInfo *> *)deviceInfos;
@@ -81,6 +82,8 @@ NS_SWIFT_SENDABLE
 
 /// Bundle identifier to the installed app's info dictionary. Blocks while CoreSimulator answers.
 - (nullable NSDictionary<NSString *, NSDictionary<NSString *, id> *> *)installedAppsWithError:(NSError **)error;
+- (BOOL)setCADebugOption:(NSString *)option enabled:(BOOL)enabled error:(NSError **)error NS_SWIFT_NAME(setCADebugOption(_:enabled:));
+- (BOOL)simulateMemoryWarningWithError:(NSError **)error NS_SWIFT_NAME(simulateMemoryWarning());
 @end
 
 /// A built-in screen of a booted simulator (not CarPlay or external displays).

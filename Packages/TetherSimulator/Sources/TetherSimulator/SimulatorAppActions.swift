@@ -409,13 +409,54 @@ extension SimulatorSession: AppActionsSession {
             failure: "Could not send the notification to \(bundleID) on \(device.name)")
     }
 
-    /// `simctl privacy`. The app is quit when the change needs it. Granting an app that is not
-    /// installed is accepted and takes effect when it is.
+    /// Changes simulator permissions through TCC or `simctl privacy`.
     public func changePermission(_ change: PermissionChange, of service: PrivacyService, for bundleID: String?) async throws {
         try require(.permissions, "changing permissions")
+        try checkOpen()
         let arguments = try SimulatorAppActions.privacyArguments(
             udid: device.id.rawValue, change: change, service: service, bundleID: bundleID, deviceName: device.name)
+        let bundleID = SimulatorAppActions.trimmed(bundleID)
+        if let store = permissionStore, let simulatorService = SimulatorPermissionService(rawValue: service.rawValue),
+            simulatorService.tccService != nil || (simulatorService == .all && change == .reset && bundleID != nil)
+        {
+            let simulatorChange: SimulatorPermissionChange = switch change {
+            case .grant: .grant()
+            case .revoke: .revoke
+            case .reset: .reset
+            }
+            try await store.change(simulatorChange, of: simulatorService, for: bundleID)
+            return
+        }
         try await perform(arguments, failure: "Could not \(change.rawValue) access to \(service.rawValue) on \(device.name)")
+    }
+
+    /// Changes a simulator permission, including limited access, critical alerts and location levels.
+    public func changePermission(
+        _ change: SimulatorPermissionChange, for service: SimulatorPermissionService, bundleID: String?
+    ) async throws {
+        try require(.permissions, "changing permissions")
+        try checkOpen()
+        try await requirePermissionStore().change(change, of: service, for: bundleID)
+    }
+
+    /// Reads saved permissions for an app, or for every app when `bundleID` is nil.
+    public func listPermissions(for bundleID: String?) async throws -> SimulatorPermissionsSnapshot {
+        try require(.permissions, "listing permissions")
+        try checkOpen()
+        return try await requirePermissionStore().listPermissions(for: bundleID)
+    }
+
+    private var permissionStore: SimulatorPermissionsStore? {
+        guard let path = bridgeDevice.info().dataPath, !path.isEmpty else { return nil }
+        return SimulatorPermissionsStore(
+            dataPath: URL(filePath: path, directoryHint: .isDirectory), simctl: simctl, udid: device.id.rawValue)
+    }
+
+    private func requirePermissionStore() throws -> SimulatorPermissionsStore {
+        guard let permissionStore else {
+            throw DeviceError.operationFailed("CoreSimulator did not report a data directory for \(device.name).")
+        }
+        return permissionStore
     }
 
     /// Reads `simctl status_bar list`. Its output says whether anything is overridden, and the time,
