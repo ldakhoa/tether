@@ -17,6 +17,7 @@ export PATH := $(HOME)/.cargo/bin:$(PATH)
 
 # Parallel jobs given to cargo, swift and xcodebuild.
 JOBS ?= 8
+PREFIX ?= $(HOME)/.local
 # Extra arguments for the commands that take them (release, install-ios, icon, objc-probe).
 ARGS ?=
 
@@ -96,9 +97,14 @@ core: ## Build the Rust core, tether-mcp, the tether command and their Swift bin
 remote-core: ## Build the remote protocol and its Swift bindings
 	$(HEAVY) Scripts/build-remote-core.sh $(BINDINGS_FLAG)
 
-.PHONY: standalone
-standalone: ## Build the standalone daemon and command-line tools
+.PHONY: standalone standalone-cli install-cli
+standalone: standalone-cli ## Build the standalone daemon and command-line tools
+
+standalone-cli: ## Build the standalone daemon and command-line tools
 	JOBS=$(JOBS) $(HEAVY) Scripts/build-standalone.sh $(BINDINGS_FLAG)
+
+install-cli: standalone-cli ## Install the CLI and MCP tools into PREFIX (default ~/.local)
+	$(HEAVY) Scripts/install-standalone.sh --prefix "$(PREFIX)"
 
 .PHONY: clean
 clean: ## Delete what the builds made (keeps Core/target, cargo's cache)

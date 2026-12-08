@@ -271,6 +271,30 @@ streams H.264 video decoded with VideoToolbox alongside binary multi-touch and k
 starts Tether when it is not running. The skill and a reference of every tool's arguments are in
 [`Core/crates/tether-cli/skill/tether`](Core/crates/tether-cli/skill/tether).
 
+## Standalone CLI and MCP
+
+Run these commands from a checkout to install the CLI, daemon, and MCP helper.
+
+```sh
+make install-cli
+export PATH="$HOME/.local/bin:$PATH"
+tether serve
+```
+
+`tether serve` runs on the Mac and discovers iOS simulators, Android emulators, and authorized
+Android devices. Run `tether devices` in another terminal to see the device IDs. Use
+`tether serve --android-only` for an Android host, and pass `--boot-avd <id>` to start an
+installed emulator. You can repeat `--boot-avd` for multiple emulators.
+
+Build the standalone distribution with `make standalone-cli`. Install an existing build with
+`Scripts/install-standalone.sh --from /path/to/standalone`. Pass `--prefix <path>` to that script
+or `PREFIX=<path>` to `make install-cli` to install somewhere other than `~/.local`.
+
+For an MCP client, use `~/.local/bin/tether-mcp` as the stdio command. Use the full path in client
+configuration. When running on a custom socket, set `TETHER_MCP_SOCKET` in the client's
+environment to the same path you passed to `tether serve --socket`. When the socket is idle,
+the installed helper can launch its standalone daemon.
+
 ## Building from source
 
 You need Xcode, [Tuist](https://tuist.dev) and Rust from [rustup](https://rustup.rs) with the
