@@ -281,3 +281,78 @@ fn splits_lines() {
     );
     assert_eq!(buffer.append(b"\n"), vec![b"f".to_vec()]);
 }
+
+#[test]
+fn standalone_daemon_searches_env_sibling_and_path() {
+    let root = std::env::temp_dir().join(format!("tether-mcp-daemon-{}", uuid_like()));
+    let bin = root.join("bin");
+    let path_dir = root.join("path");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&path_dir).unwrap();
+
+    let helper = bin.join("tether-mcp");
+    let sibling = bin.join(DAEMON_NAME);
+    let from_path = path_dir.join(DAEMON_NAME);
+    let explicit = root.join("custom-daemon");
+    std::fs::write(&helper, "").unwrap();
+    std::fs::write(&from_path, "").unwrap();
+    std::fs::write(&explicit, "").unwrap();
+
+    // Explicit env var wins over sibling and PATH.
+    std::fs::write(&sibling, "").unwrap();
+    let found = standalone_daemon(&helper, |key| match key {
+        DAEMON_ENVIRONMENT_KEY => Some(explicit.to_string_lossy().into_owned()),
+        "PATH" => Some(path_dir.to_string_lossy().into_owned()),
+        _ => None,
+    });
+    assert_eq!(found, Some(explicit));
+
+    // Sibling beside helper wins over PATH when outside an app bundle.
+    let found = standalone_daemon(&helper, |key| match key {
+        "PATH" => Some(path_dir.to_string_lossy().into_owned()),
+        _ => None,
+    });
+    assert_eq!(found, Some(sibling.clone()));
+
+    // Without sibling, PATH is used.
+    std::fs::remove_file(&sibling).unwrap();
+    let found = standalone_daemon(&helper, |key| match key {
+        "PATH" => Some(path_dir.to_string_lossy().into_owned()),
+        _ => None,
+    });
+    assert_eq!(found, Some(from_path));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn spawn_standalone_daemon_passes_detached_and_socket() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("tether-mcp-spawn-{}", uuid_like()));
+    std::fs::create_dir_all(&root).unwrap();
+    let script = root.join(DAEMON_NAME);
+    let marker = root.join("args.txt");
+    let socket = root.join("mcp.sock");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    spawn_standalone_daemon(&script, &socket).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !marker.is_file() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let recorded = std::fs::read_to_string(&marker).unwrap();
+    assert_eq!(
+        recorded,
+        format!("{DETACHED_ARGUMENT}\n--socket\n{}\n", socket.display())
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

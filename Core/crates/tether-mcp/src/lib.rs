@@ -20,6 +20,9 @@ pub const SOCKET_ENVIRONMENT_KEY: &str = "TETHER_MCP_SOCKET";
 pub const NO_LAUNCH_KEY: &str = "TETHER_MCP_NO_LAUNCH";
 /// Replaces `/usr/bin/open`, for tests that must not start the real app.
 pub const OPEN_COMMAND_KEY: &str = "TETHER_MCP_OPEN_COMMAND";
+/// Path to the standalone `tether-daemon` executable, used when running without `Tether.app`.
+pub const DAEMON_ENVIRONMENT_KEY: &str = "TETHER_DAEMON";
+pub const DAEMON_NAME: &str = "tether-daemon";
 /// The release app's. A helper inside an app bundle starts and reaches that app instead, and
 /// `TETHER_BUNDLE_ID` names another build (`AppIdentity::for_helper`).
 pub const BUNDLE_IDENTIFIER: &str = tether_core::identity::RELEASE_BUNDLE_IDENTIFIER;
@@ -81,6 +84,64 @@ pub fn app_bundle(executable: &Path) -> Option<PathBuf> {
     let is_app = bundle.extension().is_some_and(|e| e == "app");
     (mac_os.file_name()? == "MacOS" && contents.file_name()? == "Contents" && is_app)
         .then(|| bundle.to_path_buf())
+}
+
+/// Finds the standalone `tether-daemon` executable, when installed outside an app bundle.
+///
+/// Search order: `TETHER_DAEMON`, sibling `tether-daemon` beside `executable`, then `PATH`.
+pub fn standalone_daemon(
+    executable: &Path,
+    environment: impl Fn(&str) -> Option<String>,
+) -> Option<PathBuf> {
+    if let Some(path) = environment(DAEMON_ENVIRONMENT_KEY).filter(|p| !p.is_empty()) {
+        let candidate = PathBuf::from(path);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if app_bundle(executable).is_none() {
+        for base in [
+            Some(executable.to_path_buf()),
+            std::fs::canonicalize(executable).ok(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(dir) = base.parent() {
+                let sibling = dir.join(DAEMON_NAME);
+                if sibling.is_file() {
+                    return Some(sibling);
+                }
+            }
+        }
+    }
+    if let Some(path_var) = environment("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(DAEMON_NAME);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Spawns `tether-daemon` detached in its own process group for `socket_path`.
+pub fn spawn_standalone_daemon(daemon: &Path, socket_path: &Path) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+
+    let mut command = std::process::Command::new(daemon);
+    command
+        .args([DETACHED_ARGUMENT, "--socket"])
+        .arg(socket_path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("could not start {}: {e}", daemon.display()))
 }
 
 /// Arguments for `open`: start the containing app hidden, or the build by bundle id.
@@ -154,15 +215,35 @@ impl Context {
         // The app this helper is inside, or `TETHER_BUNDLE_ID`, or the release.
         let identity = AppIdentity::for_helper(&executable, environment);
         let socket_path = socket_path(&identity, environment);
-        let open = environment(OPEN_COMMAND_KEY)
-            .filter(|c| !c.is_empty())
+        let explicit_open = environment(OPEN_COMMAND_KEY).filter(|c| !c.is_empty());
+        let open = explicit_open
+            .clone()
             .unwrap_or_else(|| "/usr/bin/open".into());
+        let daemon = standalone_daemon(&executable, environment);
+        let prefer_daemon = explicit_open.is_none()
+            && app_bundle(&executable).is_none()
+            && daemon.as_ref().is_some_and(|path| {
+                environment(DAEMON_ENVIRONMENT_KEY)
+                    .filter(|v| !v.is_empty())
+                    .is_some()
+                    || executable
+                        .parent()
+                        .is_some_and(|dir| path.parent() == Some(dir))
+                    || std::fs::canonicalize(&executable)
+                        .ok()
+                        .and_then(|p| p.parent().map(Path::to_path_buf))
+                        .is_some_and(|dir| path.parent() == Some(dir.as_path()))
+            });
         let state_socket = socket_path.clone();
+        let launch_socket = socket_path.clone();
         Self {
             launch_disabled: environment(NO_LAUNCH_KEY).is_some_and(|v| !v.is_empty()),
             headless,
             host_state: Box::new(move || host_state(&state_socket)),
             launch: Box::new(move |executable| {
+                if prefer_daemon && let Some(daemon) = &daemon {
+                    return spawn_standalone_daemon(daemon, &launch_socket);
+                }
                 // `open` must not touch the protocol: no stdin, and its stdout goes nowhere.
                 let status = std::process::Command::new(&open)
                     .args(open_arguments_for(executable, &identity, headless))
@@ -172,6 +253,10 @@ impl Context {
                     .map_err(|e| format!("could not run {open}: {e}"))?;
                 if status.success() {
                     Ok(())
+                } else if explicit_open.is_none()
+                    && let Some(daemon) = &daemon
+                {
+                    spawn_standalone_daemon(daemon, &launch_socket)
                 } else {
                     Err(format!("open exited with {status}"))
                 }
