@@ -109,7 +109,7 @@ func decodeTestImage(_ data: Data) throws -> UprightImage {
     return try UprightImage(image)
 }
 
-private func writeInspectionIndex(for movie: URL, frameLimit: Int = RecordingIndexWriter.frameLimit) throws {
+func writeInspectionIndex(for movie: URL, frameLimit: Int = RecordingIndexWriter.frameLimit) throws {
     let writer = try RecordingIndexWriter(videoURL: movie, frameLimit: frameLimit)
     try writer.begin(indexHeader(for: movie, height: 48))
     for (i, time) in [0.0, 0.25, 0.75, 7.0 / 6].enumerated() {
@@ -124,7 +124,7 @@ private func writeInspectionIndex(for movie: URL, frameLimit: Int = RecordingInd
     try writer.finish(durationSec: 1.25)
 }
 
-private func makeInspectionMovie(in folder: URL) async throws -> URL {
+func makeInspectionMovie(in folder: URL) async throws -> URL {
     let url = folder.appending(path: "Movie.mp4")
     let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
     let input = AVAssetWriterInput(mediaType: .video, outputSettings: [

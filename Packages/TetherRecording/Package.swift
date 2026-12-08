@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v26)],
     products: [
         .library(name: "TetherRecording", targets: ["TetherRecording"]),
+        .executable(name: "tether-recording-inspect", targets: ["TetherRecordingInspect"]),
     ],
     dependencies: [
         .package(path: "../TetherCore"),
@@ -17,10 +18,12 @@ let package = Package(
                 .product(name: "TetherCore", package: "TetherCore"),
             ]
         ),
+        .executableTarget(name: "TetherRecordingInspect", dependencies: ["TetherRecording"]),
         .testTarget(
             name: "TetherRecordingTests",
             dependencies: [
                 "TetherRecording",
+                "TetherRecordingInspect",
                 .product(name: "TetherCore", package: "TetherCore"),
                 .product(name: "TetherCoreTesting", package: "TetherCore"),
             ]
