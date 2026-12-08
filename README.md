@@ -106,6 +106,8 @@ declining an approval (4), so a script can stop instead of retrying.
 - The device's screen in a Mac window, drawn inside its frame, live.
 - Click to tap, drag to swipe, pinch with two fingers, type with the Mac's keyboard (Capture
   Keyboard sends every key, shortcuts included, to the device).
+- Drag up from the bottom edge of an iPhone or iPad simulator's mirror to go Home, including
+  from the bottom of the iPhone Duo's inner display.
 - Home, lock, volume, Siri and the app switcher; the Digital Crown and side button on Apple Watch
   simulators; rotation; folding and unfolding iPhone Duo simulators and foldable Android devices;
   a compact window with only the screen.

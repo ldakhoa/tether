@@ -523,7 +523,14 @@ public final class SimulatorSession: DeviceSession {
                 }
                 let first = SimulatorMapping.ratio(for: frame.first, in: pointSize)
                 let second = frame.second.map { SimulatorMapping.ratio(for: $0, in: pointSize) } ?? .zero
-                hid.sendDigitizerFrame(withFirst: first, second: second, hasSecond: frame.second != nil, event: SimulatorMapping.digitizerEvent(frame.event), completion: completion)
+                let startEdge: TSBDigitizerEdge
+                if frame.event == .start, frame.second == nil, self.device.platform == .iOS || self.device.platform == .iPadOS {
+                    startEdge = SimulatorMapping.digitizerHomeEdge(for: frame.first, in: pointSize, orientation: self.orientation)
+                } else {
+                    startEdge = .none
+                }
+                hid.sendDigitizerFrame(withFirst: first, second: second, hasSecond: frame.second != nil,
+                                       event: SimulatorMapping.digitizerEvent(frame.event), startEdge: startEdge, completion: completion)
             }
         }
     }

@@ -269,12 +269,12 @@ static xpc_object_t TSBDTUHIDPoint(double x, double y) {
 /// `target` is the screen the contacts are on: 0 for the device's main screen, else the screen's
 /// ID. dtuhidd keeps one touchscreen per screen and drops a target it has none for.
 /// dtuhidd tracks at most two contacts: `pointOne` and, while a second finger is down, `pointTwo`.
-static xpc_object_t TSBDTUHIDTwoPointMessage(CGPoint one, CGPoint two, BOOL hasTwo, TSBDTUHIDContactEvent event, uint64_t target) {
+static xpc_object_t TSBDTUHIDTwoPointMessage(CGPoint one, CGPoint two, BOOL hasTwo, TSBDTUHIDContactEvent event, TSBDigitizerEdge edge, uint64_t target) {
     xpc_object_t payload = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_value(payload, "pointOne", TSBDTUHIDPoint(one.x, one.y));
     if (hasTwo) xpc_dictionary_set_value(payload, "pointTwo", TSBDTUHIDPoint(two.x, two.y));
     xpc_dictionary_set_uint64(payload, "eventType", event);
-    xpc_dictionary_set_uint64(payload, "edge", 0);
+    xpc_dictionary_set_uint64(payload, "edge", edge);
     xpc_dictionary_set_uint64(payload, "target", target);
     return TSBDTUHIDMessage("IndigoDigitizerEvent", NO, payload);
 }
@@ -340,6 +340,7 @@ xpc_connection_t TSBConnectToGuestService(id simDevice, NSString *service, NSErr
     xpc_connection_t _connection;
     dispatch_queue_t _xpcQueue;
     BOOL _contactDown;            // on _queue
+    TSBDigitizerEdge _contactEdge; // on _queue
     BOOL _sentSinceDrain;         // on _queue
 
     // Legacy Indigo
@@ -435,6 +436,7 @@ xpc_connection_t TSBConnectToGuestService(id simDevice, NSString *service, NSErr
 - (void)connectionInterrupted {
     dispatch_async(_queue, ^{
         self->_contactDown = NO;
+        self->_contactEdge = TSBDigitizerEdgeNone;
     });
 }
 
@@ -619,7 +621,7 @@ static NSError *TSBInvalidatedError(void) {
     return _connection != nil;
 }
 
-- (void)sendDigitizerFrameWithFirst:(CGPoint)first second:(CGPoint)second hasSecond:(BOOL)hasSecond event:(TSBDigitizerEvent)event completion:(void (^)(NSError *))completion {
+- (void)sendDigitizerFrameWithFirst:(CGPoint)first second:(CGPoint)second hasSecond:(BOOL)hasSecond event:(TSBDigitizerEvent)event startEdge:(TSBDigitizerEdge)startEdge completion:(void (^)(NSError *))completion {
     if (!_connection) {
         completion(TSBMakeError(TSBErrorAPIMismatch, @"Multi-touch needs the dtuhidd input service (Xcode 27 or later).", nil));
         return;
@@ -627,9 +629,12 @@ static NSError *TSBInvalidatedError(void) {
     [self enqueueDTUHID:^xpc_object_t {
         TSBDTUHIDContactEvent wire = event == TSBDigitizerEventStart ? TSBDTUHIDContactStart
                                    : event == TSBDigitizerEventEnd ? TSBDTUHIDContactEnd : TSBDTUHIDContactPosition;
+        if (event == TSBDigitizerEventStart) self->_contactEdge = startEdge;
+        TSBDigitizerEdge edge = self->_contactEdge;
         // Keep the single-touch state in step, so a later sendTouch starts a fresh contact.
         self->_contactDown = event != TSBDigitizerEventEnd;
-        return TSBDTUHIDTwoPointMessage(first, second, hasSecond, wire, self.touchScreenID);
+        if (!self->_contactDown) self->_contactEdge = TSBDigitizerEdgeNone;
+        return TSBDTUHIDTwoPointMessage(first, second, hasSecond, wire, edge, self.touchScreenID);
     }
              completion:completion];
 }

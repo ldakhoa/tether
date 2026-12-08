@@ -96,6 +96,35 @@ struct SimulatorSessionLiveTests {
         }
     }
 
+    // Open Settings on the iPhone Duo's inner screen before running this targeted regression.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TETHER_SIM_HOME_GESTURE_TEST"] == "1"))
+    func bottomEdgeSwipeGoesHomeOnDuoInnerScreen() async throws {
+        try await withSession { session in
+            let display = try #require(session.display as? SimulatorDisplay)
+            try #require(display.screenName == SimulatorSession.innerScreenName)
+            try #require(try await session.foregroundApp()?.bundleID == "com.apple.Preferences")
+
+            let size = display.info.pointSize
+            let orientation = try await session.refreshOrientation()
+            let uprightSize = orientation.uprightSize(for: size)
+            let start = CGPoint(x: uprightSize.width / 2, y: uprightSize.height - 0.5)
+            let end = CGPoint(x: start.x, y: uprightSize.height / 2)
+            try await session.swipe(
+                from: orientation.nativePoint(for: start, in: size),
+                to: orientation.nativePoint(for: end, in: size),
+                duration: .milliseconds(250)
+            )
+
+            // SpringBoard isn't a UIKitApplication job. Look for its Home Screen search button.
+            for _ in 0..<5 {
+                try await Task.sleep(for: .milliseconds(300))
+                let tree = try await session.uiTree()
+                if tree.flattened().contains(where: { $0.identifier == "spotlight-search-button" }) { return }
+            }
+            Issue.record("The swipe did not open the Home Screen.")
+        }
+    }
+
     /// The accessibility tree trails the screen by a second or two after a transition, and a list
     /// that has just appeared can still move its rows: Settings adds a row above "General" a
     /// moment after it opens. So the element is returned once two reads in a row find it in the

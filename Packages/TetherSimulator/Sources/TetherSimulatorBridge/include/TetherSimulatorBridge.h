@@ -156,6 +156,15 @@ typedef NS_ENUM(NSInteger, TSBDigitizerEvent) {
     TSBDigitizerEventEnd,
 };
 
+/// The edge of the native framebuffer where a touch begins, as encoded by dtuhidd.
+typedef NS_ENUM(NSUInteger, TSBDigitizerEdge) {
+    TSBDigitizerEdgeNone = 0,
+    TSBDigitizerEdgeTop = 1,
+    TSBDigitizerEdgeLeft = 2,
+    TSBDigitizerEdgeBottom = 3,
+    TSBDigitizerEdgeRight = 4,
+};
+
 /// Sends touch, keyboard and button input to a booted simulator.
 ///
 /// Uses the guest's `dtuhidd` service when CoreSimulator has it (Xcode 27 and later), because
@@ -179,7 +188,9 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) BOOL supportsMultiTouch;
 /// One digitizer frame with one or two contacts, positions as fractions of the main display.
 /// The caller tracks the gesture: `start` when the first finger lands, `end` when the last lifts.
-- (void)sendDigitizerFrameWithFirst:(CGPoint)first second:(CGPoint)second hasSecond:(BOOL)hasSecond event:(TSBDigitizerEvent)event completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
+/// `startEdge` is read on the first frame and carried through the rest of the gesture.
+- (void)sendDigitizerFrameWithFirst:(CGPoint)first second:(CGPoint)second hasSecond:(BOOL)hasSecond event:(TSBDigitizerEvent)event startEdge:(TSBDigitizerEdge)startEdge completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion
+    NS_SWIFT_NAME(sendDigitizerFrame(withFirst:second:hasSecond:event:startEdge:completion:));
 /// A USB HID keyboard usage (page 0x07).
 - (void)sendKeyUsage:(uint32_t)usage down:(BOOL)down completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;
 - (void)sendButton:(TSBButton)button down:(BOOL)down completion:(void (NS_SWIFT_SENDABLE ^)(NSError *_Nullable error))completion;

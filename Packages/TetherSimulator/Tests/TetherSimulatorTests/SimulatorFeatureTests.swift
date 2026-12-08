@@ -48,6 +48,21 @@ struct SimulatorOrientationTests {
         #expect(SimulatorOrientation.orientation(fromWire: SimulatorOrientation.wireName(for: orientation)) == orientation)
     }
 
+    @Test(arguments: [
+        (DeviceOrientation.portrait, TSBDigitizerEdge.bottom),
+        (.landscapeLeft, .left),
+        (.portraitUpsideDown, .top),
+        (.landscapeRight, .right),
+    ])
+    func homeGestureUsesNativeBottomEdge(orientation: DeviceOrientation, expected: TSBDigitizerEdge) {
+        let size = CGSize(width: 402, height: 874)
+        let upright = orientation.uprightSize(for: size)
+        let edge = orientation.nativePoint(for: CGPoint(x: upright.width / 2, y: upright.height - 0.5), in: size)
+        let content = orientation.nativePoint(for: CGPoint(x: upright.width / 2, y: upright.height - 20), in: size)
+        #expect(SimulatorMapping.digitizerHomeEdge(for: edge, in: size, orientation: orientation) == expected)
+        #expect(SimulatorMapping.digitizerHomeEdge(for: content, in: size, orientation: orientation) == .none)
+    }
+
     @Test func flatAndUnknownHaveNoOrientation() {
         #expect(SimulatorOrientation.orientation(fromWire: "faceUp") == nil)
         #expect(SimulatorOrientation.orientation(fromWire: "unknown") == nil)
