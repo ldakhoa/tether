@@ -26,6 +26,7 @@ actor RecordingEngine {
         var isWideGamut = false
         /// Draws the device around each picture; `width` and `height` are then the frame's.
         var frame: FrameCompositor?
+        var writeIndex = false
 
         /// The codec the file is written with: HEVC with alpha for a transparent frame background.
         var videoCodec: AVVideoCodecType {
@@ -48,6 +49,10 @@ actor RecordingEngine {
     private let writer: AVAssetWriter
     private let input: AVAssetWriterInput
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    private var index: RecordingIndexWriter?
+    private var indexTimebase: RecordingTimebase?
+    private var lastIndexedStamp: SurfaceCopy.Stamp?
+    private var indexFailure: String?
 
     private var phase = Phase.recording
     private var origin: ContinuousClock.Instant
@@ -114,6 +119,16 @@ actor RecordingEngine {
         )
         guard writer.canAdd(input) else {
             throw DeviceError.operationFailed("Could not set up the video track for \(url.lastPathComponent).")
+        }
+        if configuration.writeIndex {
+            // Keep the movie's sample times at the same precision as the index.
+            input.mediaTimeScale = 1_000_000
+            writer.movieTimeScale = 1_000_000
+            do {
+                index = try RecordingIndexWriter(videoURL: url)
+            } catch {
+                throw DeviceError.operationFailed("Could not create the recording index: \(error.localizedDescription)")
+            }
         }
         writer.add(input)
         guard writer.startWriting() else {
@@ -194,6 +209,7 @@ actor RecordingEngine {
         let stream = display.frames()
         if let latest = display.latestFrame {
             origin = clock.now
+            beginIndex()
             lastSequence = latest.sequence
             write(latest.surface, at: .zero)
         } else {
@@ -218,10 +234,41 @@ actor RecordingEngine {
         if isWaitingForFirstPicture {
             isWaitingForFirstPicture = false
             origin = arrival
+            beginIndex()
             write(frame.surface, at: .zero)
             return
         }
         submit(frame.surface, at: max(.zero, arrival - origin))
+    }
+
+    private func beginIndex() {
+        guard let index else { return }
+        let timebase = RecordingTimebase(origin: origin)
+        indexTimebase = timebase
+        let codec = configuration.videoCodec == .hevcWithAlpha ? "hevcWithAlpha" : configuration.codec.rawValue
+        do {
+            try index.begin(RecordingIndex.Header(
+                file: configuration.outputURL.lastPathComponent, fps: max(1, configuration.maximumFramesPerSecond),
+                codec: codec, width: configuration.width, height: configuration.height,
+                rotation: configuration.quarterTurnsToUpright, clock: timebase.clock
+            ))
+        } catch {
+            failIndex(error)
+        }
+    }
+
+    func recordEvent(_ event: RecordingInputEvent) {
+        guard phase == .recording, let index else { return }
+        do {
+            try index.recordEvent(event)
+        } catch {
+            failIndex(error)
+        }
+    }
+
+    private func failIndex(_ error: any Error) {
+        indexFailure = error.localizedDescription
+        index = nil
     }
 
     private func displayEnded() async {
@@ -270,12 +317,15 @@ actor RecordingEngine {
         }
         do {
             let buffer = try makeBuffer()
+            let stamp: SurfaceCopy.Stamp?
             if let frame = configuration.frame {
-                try frame.composite(surface, into: buffer)
+                stamp = try frame.composite(surface, into: buffer, captureStamp: index != nil)
             } else {
-                try SurfaceCopy.copy(surface, into: buffer, width: configuration.width, height: configuration.height)
+                stamp = try SurfaceCopy.copy(
+                    surface, into: buffer, width: configuration.width, height: configuration.height, captureStamp: index != nil
+                )
             }
-            try append(buffer, at: time)
+            try append(buffer, at: time, stamp: stamp)
         } catch {
             fail(error)
         }
@@ -298,14 +348,26 @@ actor RecordingEngine {
     }
 
     /// Appends `buffer` at `time`, which must be later than every earlier picture.
-    private func append(_ buffer: CVPixelBuffer, at time: Duration) throws {
+    private func append(_ buffer: CVPixelBuffer, at time: Duration, stamp: SurfaceCopy.Stamp?) throws {
         if let lastWritten, time <= lastWritten { return }
-        guard adaptor.append(buffer, withPresentationTime: Self.cmTime(time)) else {
+        let pts = Self.cmTime(time)
+        guard adaptor.append(buffer, withPresentationTime: pts) else {
             throw writer.error ?? DeviceError.operationFailed("The video encoder stopped accepting pictures.")
         }
         lastWritten = time
         framesWritten += 1
         pending = nil
+        if let index, let indexTimebase, let stamp {
+            do {
+                try index.appendFrame(
+                    pts: pts.seconds, uptime: indexTimebase.clock.originUptimeSec + pts.seconds,
+                    changed: stamp != lastIndexedStamp
+                )
+                lastIndexedStamp = stamp
+            } catch {
+                failIndex(error)
+            }
+        }
     }
 
     private func fail(_ error: (any Error)?) {
@@ -358,6 +420,7 @@ actor RecordingEngine {
             result = await closeFile()
         }
 
+        index = nil
         phase = .finished
         finalResult = result
         pending = nil
@@ -397,12 +460,28 @@ actor RecordingEngine {
         let url = configuration.outputURL
         if writer.status == .writing {
             input.markAsFinished()
-            writer.endSession(atSourceTime: Self.cmTime(endTime ?? lastWritten ?? .zero))
+            var end = endTime ?? lastWritten ?? .zero
+            if configuration.writeIndex, let lastWritten {
+                // A sample at the session's end is discarded, so leave it one media tick.
+                end = max(end, lastWritten + .microseconds(1))
+            }
+            writer.endSession(atSourceTime: Self.cmTime(end))
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 writer.finishWriting { continuation.resume() }
             }
         }
         if writer.status == .completed {
+            if let index {
+                do {
+                    let duration = try await AVURLAsset(url: url).load(.duration)
+                    try index.finish(durationSec: duration.seconds)
+                } catch {
+                    failIndex(error)
+                }
+            }
+            if let indexFailure {
+                return .failure(.operationFailed("Saved the movie at \(url.path), but could not save its index: \(indexFailure)"))
+            }
             // A problem that cut the recording short (the movie is intact up to there) is not an
             // error for the caller: the file is complete and playable.
             return .success(url)

@@ -57,6 +57,8 @@ public struct RecordingOptions: Sendable, Hashable {
     /// `deviceFrame` source; without one the screen is recorded alone.
     public var includesDeviceFrame: Bool
     public var frameBackground: FrameBackground
+    /// Save the frame and input timeline beside the movie as `.index.jsonl`.
+    public var writeIndex: Bool
 
     public init(
         container: Container = .mp4,
@@ -64,7 +66,8 @@ public struct RecordingOptions: Sendable, Hashable {
         maximumFramesPerSecond: Int = 60,
         directory: URL = RecordingOptions.defaultDirectory,
         includesDeviceFrame: Bool = false,
-        frameBackground: FrameBackground = .white
+        frameBackground: FrameBackground = .white,
+        writeIndex: Bool = false
     ) {
         self.container = container
         self.codec = codec
@@ -72,6 +75,7 @@ public struct RecordingOptions: Sendable, Hashable {
         self.directory = directory
         self.includesDeviceFrame = includesDeviceFrame
         self.frameBackground = frameBackground
+        self.writeIndex = writeIndex
     }
 
     /// `~/Movies/Tether`.

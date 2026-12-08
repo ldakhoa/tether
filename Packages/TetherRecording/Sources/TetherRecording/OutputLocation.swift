@@ -44,15 +44,16 @@ struct OutputLocation {
     }
 
     /// The file to write. `reserved` holds files other recordings under way are using.
-    func resolve(deviceName: String, reserved: Set<String>, date: Date) throws -> URL {
+    func resolve(deviceName: String, reserved: Set<String>, date: Date, writeIndex: Bool) throws -> URL {
         let fileManager = FileManager.default
         func isTaken(_ url: URL) -> Bool {
             reserved.contains(Self.key(for: url)) || fileManager.fileExists(atPath: url.path)
         }
         switch target {
         case .explicit(let url):
-            if isTaken(url) {
-                throw DeviceError.operationFailed("There is already a file at \(url.path). Choose another name or delete it first.")
+            let targets = writeIndex ? [url, RecordingIndex.sidecarURL(for: url)] : [url]
+            if let taken = targets.first(where: isTaken) {
+                throw DeviceError.operationFailed("There is already a file at \(taken.path). Choose another name or delete it first.")
             }
             return url
         case .generated(let directory):
@@ -61,7 +62,7 @@ struct OutputLocation {
             while true {
                 let name = number == 1 ? base : "\(base) \(number)"
                 let candidate = directory.appending(path: "\(name).\(container.fileExtension)", directoryHint: .notDirectory)
-                if !isTaken(candidate) { return candidate }
+                if !isTaken(candidate), !writeIndex || !isTaken(RecordingIndex.sidecarURL(for: candidate)) { return candidate }
                 number += 1
             }
         }

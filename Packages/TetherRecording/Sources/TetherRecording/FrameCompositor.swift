@@ -155,7 +155,10 @@ final class FrameCompositor: Sendable {
     }
 
     /// Writes the frame with `surface`'s picture in its screen into `buffer`.
-    func composite(_ surface: IOSurface, into buffer: CVPixelBuffer) throws {
+    @discardableResult
+    func composite(
+        _ surface: IOSurface, into buffer: CVPixelBuffer, captureStamp: Bool = false
+    ) throws -> SurfaceCopy.Stamp? {
         guard surface.pixelFormat == SurfaceCopy.bgraPixelFormat else {
             throw DeviceError.operationFailed("The screen is delivered in a pixel format that cannot be recorded.")
         }
@@ -216,5 +219,6 @@ final class FrameCompositor: Sendable {
                 pixels[d + 3] = 255
             }
         }
+        return captureStamp ? SurfaceCopy.Stamp(surface) : nil
     }
 }

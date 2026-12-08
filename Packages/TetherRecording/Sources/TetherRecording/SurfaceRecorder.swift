@@ -12,6 +12,7 @@ public final class SurfaceRecorder: RecordingService {
     private struct Slot {
         var token: UUID
         var url: URL
+        var indexURL: URL?
         /// Nil while the recording is being set up.
         var active: (recording: Recording, engine: RecordingEngine)?
     }
@@ -121,6 +122,22 @@ public final class SurfaceRecorder: RecordingService {
         updates.stream()
     }
 
+    /// Adds an input to an opted-in recording. Omit the device ID when there is only one active
+    /// indexed recording.
+    public func recordEvent(_ event: RecordingInputEvent, deviceID: DeviceID? = nil) async {
+        let engine = state.withLock { state -> RecordingEngine? in
+            if let deviceID {
+                guard let slot = state.slots[deviceID], slot.indexURL != nil else { return nil }
+                return slot.active?.engine
+            }
+            let engines = state.slots.values.compactMap { slot in
+                slot.indexURL == nil ? nil : slot.active?.engine
+            }
+            return engines.count == 1 ? engines.first : nil
+        }
+        await engine?.recordEvent(event)
+    }
+
     /// Finishes every recording. Call when the app is about to quit.
     public func stopAll() async {
         let ids = state.withLock { state in
@@ -153,9 +170,14 @@ public final class SurfaceRecorder: RecordingService {
             guard state.slots[deviceID] == nil else {
                 throw DeviceError.operationFailed("\(deviceName) is already being recorded.")
             }
-            let reserved = Set(state.slots.values.map { OutputLocation.key(for: $0.url) })
-            let target = try location.resolve(deviceName: deviceName, reserved: reserved, date: startedAt)
-            state.slots[deviceID] = Slot(token: token, url: target, active: nil)
+            let reserved = Set(state.slots.values.flatMap { slot in
+                [slot.url, slot.indexURL].compactMap { $0.map(OutputLocation.key(for:)) }
+            })
+            let target = try location.resolve(
+                deviceName: deviceName, reserved: reserved, date: startedAt, writeIndex: options.writeIndex
+            )
+            let indexURL = options.writeIndex ? RecordingIndex.sidecarURL(for: target) : nil
+            state.slots[deviceID] = Slot(token: token, url: target, indexURL: indexURL, active: nil)
             state.outcomes[deviceID] = nil
             return target
         }
@@ -182,6 +204,7 @@ public final class SurfaceRecorder: RecordingService {
             isWideGamut: display.info.colorSpaceName == CGColorSpace.displayP3 as String
         )
         configuration.frame = compositor
+        configuration.writeIndex = options.writeIndex
 
         let engine: RecordingEngine
         do {
