@@ -18,6 +18,9 @@ Packages/TetherAgent/Sources/TetherCoreFFI/TetherCoreFFI.swift
 # The simulator camera library (Scripts/build-sim-camera.sh)
 Packages/TetherSimulator/SimCamera/build/
 
+# The simulator hinge watcher (Scripts/build-duo-angle-watcher.sh)
+Packages/TetherSimulator/DuoAngleWatcher/build/
+
 # Local reference screenshots and docs of other products; never commit
 .reference/
 
