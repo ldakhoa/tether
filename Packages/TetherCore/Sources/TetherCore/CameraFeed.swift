@@ -69,8 +69,11 @@ public struct MacCamera: Identifiable, Hashable, Sendable {
 
 /// What a simulator's camera shows now.
 public struct CameraFeedStatus: Hashable, Sendable {
-    /// Nil when the camera is off: apps launched with it see black.
+    /// The image, video or Mac camera selected for the feed.
     public var source: CameraFeedSource?
+    /// Whether the simulator is showing its programmatic test pattern. The camera is off when
+    /// this is false and `source` is nil.
+    public var isPlaceholder: Bool
     /// The size of the frames apps receive, in pixels, portrait.
     public var width: Int
     public var height: Int
@@ -79,8 +82,9 @@ public struct CameraFeedStatus: Hashable, Sendable {
     /// Why the source stopped delivering, e.g. a camera that was unplugged.
     public var problem: String?
 
-    public init(source: CameraFeedSource? = nil, width: Int = 0, height: Int = 0, framesWritten: Int = 0, problem: String? = nil) {
+    public init(source: CameraFeedSource? = nil, width: Int = 0, height: Int = 0, framesWritten: Int = 0, problem: String? = nil, isPlaceholder: Bool = false) {
         self.source = source
+        self.isPlaceholder = isPlaceholder
         self.width = width
         self.height = height
         self.framesWritten = framesWritten

@@ -42,6 +42,7 @@ private final class FeedReader {
         var width: Int
         var height: Int
         var bytesPerRow: Int
+        var mirrorMode: tcf_mirror_mode
         var pixels: [UInt8]
 
         /// The BGRA bytes of the pixel at `x`, `y` (top left is 0, 0).
@@ -58,7 +59,8 @@ private final class FeedReader {
         guard result == TCF_READ_NEW else { return (result, nil) }
         let count = Int(frame.bytes_per_row) * Int(frame.height)
         let bytes = [UInt8](UnsafeRawBufferPointer(start: frame.pixels, count: count))
-        return (result, Frame(width: Int(frame.width), height: Int(frame.height), bytesPerRow: Int(frame.bytes_per_row), pixels: bytes))
+        return (result, Frame(width: Int(frame.width), height: Int(frame.height), bytesPerRow: Int(frame.bytes_per_row),
+                              mirrorMode: frame.mirror_mode, pixels: bytes))
     }
 }
 
@@ -77,9 +79,37 @@ struct CameraFeedFileTests {
             #expect(result == TCF_READ_NEW)
             #expect(frame?.width == 4)
             #expect(frame?.height == 6)
+            #expect(frame?.mirrorMode == TCF_MIRROR_AUTO)
             #expect(frame?.pixels == pixels)
             #expect(reader.read().0 == TCF_READ_UNCHANGED)
             #expect(file.sequence == 2)
+        }
+    }
+
+    @Test func mirroringChangesTheCurrentFrameMetadataWithoutChangingItsPixels() async throws {
+        try await withFolder { folder in
+            let url = folder.appending(path: "frames.tcf")
+            let file = CameraFeedFile(url: url, mirrorMode: .on)
+            let reader = FeedReader(url)
+            let pixels = solid(width: 2, height: 2, blue: 7, green: 3, red: 11)
+            try pixels.withUnsafeBytes { try file.write($0.baseAddress!, width: 2, height: 2, bytesPerRow: 8) }
+            #expect(reader.read().1?.mirrorMode == TCF_MIRROR_ON)
+
+            try file.setMirrorMode(.off)
+            let (result, frame) = reader.read()
+            #expect(result == TCF_READ_NEW)
+            #expect(frame?.mirrorMode == TCF_MIRROR_OFF)
+            #expect(frame?.pixels == pixels)
+
+            try file.stop()
+            try file.setMirrorMode(.on)
+            var metadata = tcf_frame()
+            #expect(tcf_reader_read(reader.reader, &reader.lastSequence, &metadata) == TCF_READ_STOPPED)
+            #expect(metadata.mirror_mode == TCF_MIRROR_ON)
+
+            try FileManager.default.removeItem(at: url)
+            try pixels.withUnsafeBytes { try file.write($0.baseAddress!, width: 2, height: 2, bytesPerRow: 8) }
+            #expect(reader.read().1?.mirrorMode == TCF_MIRROR_ON)
         }
     }
 
@@ -400,6 +430,35 @@ struct SimulatorCameraFeedTests {
             try? await Task.sleep(for: .milliseconds(20))
         }
         return condition()
+    }
+
+    @Test func thePlaceholderAnimatesAndCanBeTurnedOff() async throws {
+        try await withFolder { folder in
+            let url = folder.appending(path: "frames.tcf")
+            let feed = SimulatorCameraFeed(fileURL: url, width: 90, height: 160)
+            let reader = FeedReader(url)
+            #expect(feed.mirrorMode == .auto)
+            try feed.setMirrorMode(.on)
+            try await feed.setPlaceholder()
+            defer { feed.stop() }
+
+            #expect(await eventually { feed.status.framesWritten >= 2 && feed.preview != nil })
+            let first = try #require(reader.read().1)
+            #expect(first.mirrorMode == TCF_MIRROR_ON)
+            #expect(first.pixel(0, 0)[3] == 255)
+            #expect(feed.status.isPlaceholder)
+            #expect(feed.status.problem == nil)
+            try feed.setMirrorMode(.off)
+            #expect(await eventually {
+                guard let next = reader.read().1 else { return false }
+                return next.pixels != first.pixels && next.mirrorMode == TCF_MIRROR_OFF
+            })
+
+            try await feed.setSource(nil)
+            #expect(!feed.status.isPlaceholder)
+            #expect(feed.preview == nil)
+            #expect(reader.read().0 == TCF_READ_STOPPED)
+        }
     }
 
     @Test func framesFromTheSourceReachTheFile() async throws {

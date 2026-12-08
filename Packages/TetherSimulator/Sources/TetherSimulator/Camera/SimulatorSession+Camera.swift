@@ -33,6 +33,22 @@ extension SimulatorSession: CameraFeedSession {
         try await cameraFeed.setSource(source)
     }
 
+    /// Shows an animated test pattern in apps using the simulator camera.
+    public func setCameraFeedPlaceholder() async throws {
+        try checkOpen()
+        if let reason = cameraFeedUnsupportedReason { throw DeviceError.operationFailed(reason) }
+        try await cameraFeed.setPlaceholder()
+    }
+
+    public var cameraFeedMirrorMode: CameraMirrorMode { cameraFeed.mirrorMode }
+
+    /// Changes preview mirroring in running apps that use the simulator camera.
+    public func setCameraFeedMirrorMode(_ mode: CameraMirrorMode) throws {
+        try checkOpen()
+        if let reason = cameraFeedUnsupportedReason { throw DeviceError.operationFailed(reason) }
+        try cameraFeed.setMirrorMode(mode)
+    }
+
     @discardableResult
     public func launchAppWithCamera(bundleID: String, options: AppLaunchOptions) async throws -> Int32? {
         try checkOpen()
@@ -49,5 +65,10 @@ extension SimulatorSession: CameraFeedSession {
 
     public func cameraFeedPreview() -> CGImage? { cameraFeed.preview }
 
-    public func macCameras() async -> [MacCamera] { MacCameraFrameProducer.cameras() }
+    public func macCameras() async -> [MacCamera] {
+        Self.hostCameras().map { MacCamera(id: $0.uniqueID, name: $0.name) }
+    }
+
+    /// Lists connected video cameras with their AVFoundation identifiers and positions.
+    public static func hostCameras() -> [SimulatorHostCamera] { SimulatorCameraFeed.hostCameras() }
 }

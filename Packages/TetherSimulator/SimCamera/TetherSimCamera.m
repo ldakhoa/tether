@@ -11,8 +11,9 @@
 //   - AVCaptureDeviceInput for a camera, added to an AVCaptureSession
 //   - AVCaptureVideoDataOutput: sample buffers at 30 frames a second, in BGRA or 420v/420f
 //   - AVCapturePhotoOutput: a photo of the current frame (JPEG data, CGImage, pixel buffer)
+//   - AVCaptureMovieFileOutput: a video-only H.264 recording
 //   - AVCaptureMetadataOutput: accepted (so setting code types does not throw), never reports
-//   - AVCaptureVideoPreviewLayer: shows the frames
+//   - AVCaptureVideoPreviewLayer: shows the frames with configurable horizontal mirroring
 //
 // The session, outputs and preview layer stay the app's real AVFoundation objects; the library
 // keeps its own list of what was added to a session and does the delivering itself, because a
@@ -36,6 +37,7 @@
 #import <objc/runtime.h>
 #import <os/log.h>
 #import <stdatomic.h>
+#import <sys/stat.h>
 
 #import "TetherCameraFeed.h"
 
@@ -99,6 +101,7 @@ static void TSCUseRootDealloc(Class cls) {
 @property (nonatomic, readonly) uint64_t sequence;
 @property (nonatomic, readonly) uint32_t width;
 @property (nonatomic, readonly) uint32_t height;
+@property (nonatomic, readonly) tcf_mirror_mode mirrorMode;
 /// BGRA, backed by an IOSurface.
 @property (nonatomic, readonly) CVPixelBufferRef bgra;
 - (CVPixelBufferRef)pixelBufferInFormat:(OSType)format;
@@ -137,10 +140,11 @@ static CVPixelBufferRef TSCCreatePixelBuffer(uint32_t width, uint32_t height, OS
     CGImageRef _image;
 }
 
-- (instancetype)initWithBGRA:(CVPixelBufferRef)bgra sequence:(uint64_t)sequence {
+- (instancetype)initWithBGRA:(CVPixelBufferRef)bgra sequence:(uint64_t)sequence mirrorMode:(tcf_mirror_mode)mode {
     if ((self = [super init])) {
         _bgra = CVPixelBufferRetain(bgra);
         _sequence = sequence;
+        _mirrorMode = mode;
         _width = (uint32_t)CVPixelBufferGetWidth(bgra);
         _height = (uint32_t)CVPixelBufferGetHeight(bgra);
         _converted = [NSMutableDictionary dictionary];
@@ -232,7 +236,7 @@ static CVPixelBufferRef TSCCreatePixelBuffer(uint32_t width, uint32_t height, OS
     if ((self = [super init])) {
         _path = [path copy];
         _reader = tcf_reader_create(path.fileSystemRepresentation);
-        _frame = [self blankFrameWithWidth:TSCDefaultWidth height:TSCDefaultHeight];
+        _frame = [self blankFrameWithWidth:TSCDefaultWidth height:TSCDefaultHeight mirrorMode:TCF_MIRROR_AUTO];
         _showingBlank = YES;
     }
     return self;
@@ -242,8 +246,9 @@ static CVPixelBufferRef TSCCreatePixelBuffer(uint32_t width, uint32_t height, OS
     @synchronized (self) { return _frame; }
 }
 
-- (TSCFrame *)blankFrameWithWidth:(uint32_t)width height:(uint32_t)height {
+- (TSCFrame *)blankFrameWithWidth:(uint32_t)width height:(uint32_t)height mirrorMode:(tcf_mirror_mode)mode {
     CVPixelBufferRef buffer = TSCCreatePixelBuffer(width, height, kCVPixelFormatType_32BGRA);
+    if (!buffer) return nil;
     CVPixelBufferLockBaseAddress(buffer, 0);
     uint8_t *base = CVPixelBufferGetBaseAddress(buffer);
     size_t bytesPerRow = CVPixelBufferGetBytesPerRow(buffer);
@@ -252,7 +257,7 @@ static CVPixelBufferRef TSCCreatePixelBuffer(uint32_t width, uint32_t height, OS
         for (uint32_t column = 0; column < width; column++) pixel[column] = 0xFF000000u;  // opaque black
     }
     CVPixelBufferUnlockBaseAddress(buffer, 0);
-    TSCFrame *frame = [[TSCFrame alloc] initWithBGRA:buffer sequence:0];
+    TSCFrame *frame = [[TSCFrame alloc] initWithBGRA:buffer sequence:0 mirrorMode:mode];
     CVPixelBufferRelease(buffer);
     return frame;
 }
@@ -272,7 +277,7 @@ static CVPixelBufferRef TSCCreatePixelBuffer(uint32_t width, uint32_t height, OS
             memcpy(base + row * bytesPerRow, read.pixels + (size_t)row * read.bytes_per_row, rowBytes);
         }
         CVPixelBufferUnlockBaseAddress(buffer, 0);
-        TSCFrame *frame = [[TSCFrame alloc] initWithBGRA:buffer sequence:read.sequence];
+        TSCFrame *frame = [[TSCFrame alloc] initWithBGRA:buffer sequence:read.sequence mirrorMode:read.mirror_mode];
         CVPixelBufferRelease(buffer);
         @synchronized (self) {
             _frame = frame;
@@ -280,9 +285,12 @@ static CVPixelBufferRef TSCCreatePixelBuffer(uint32_t width, uint32_t height, OS
         }
         return YES;
     }
-    if ((result == TCF_READ_NONE || result == TCF_READ_STOPPED || result == TCF_READ_INVALID) && !_showingBlank) {
+    if (result == TCF_READ_NONE || result == TCF_READ_STOPPED || result == TCF_READ_INVALID) {
+        tcf_mirror_mode mode = result == TCF_READ_STOPPED ? read.mirror_mode : TCF_MIRROR_AUTO;
         TSCFrame *current = self.frame;
-        TSCFrame *blank = [self blankFrameWithWidth:current.width height:current.height];
+        if (_showingBlank && current.mirrorMode == mode) return NO;
+        TSCFrame *blank = [self blankFrameWithWidth:current.width height:current.height mirrorMode:mode];
+        if (!blank) return NO;
         @synchronized (self) {
             _frame = blank;
             _showingBlank = YES;
@@ -529,6 +537,8 @@ static const void *TSCInputCameraKey = &TSCInputCameraKey;
 @end
 
 /// The connection between the camera and an output or preview layer.
+static BOOL TSCPreviewIsMirrored(AVCaptureSession *session, tcf_mirror_mode mode);
+
 @interface TSCConnection : AVCaptureConnection
 @property (nonatomic, weak) AVCaptureOutput *tscOutput;
 @property (nonatomic, weak) AVCaptureVideoPreviewLayer *tscLayer;
@@ -565,7 +575,10 @@ static const void *TSCInputCameraKey = &TSCInputCameraKey;
 - (CGFloat)videoRotationAngle { return _rotation; }
 - (void)setVideoRotationAngle:(CGFloat)angle { _rotation = angle; }
 - (BOOL)isVideoMirroringSupported { return YES; }
-- (BOOL)isVideoMirrored { return _mirrored; }
+- (BOOL)isVideoMirrored {
+    AVCaptureVideoPreviewLayer *layer = self.tscLayer;
+    return layer ? TSCPreviewIsMirrored(layer.session, TSCFeed.shared.frame.mirrorMode) : _mirrored;
+}
 - (void)setVideoMirrored:(BOOL)mirrored { _mirrored = mirrored; }
 - (BOOL)automaticallyAdjustsVideoMirroring { return _adjustsMirroring; }
 - (void)setAutomaticallyAdjustsVideoMirroring:(BOOL)adjusts { _adjustsMirroring = adjusts; }
@@ -689,6 +702,9 @@ static const void *TSCInputCameraKey = &TSCInputCameraKey;
 
 // MARK: - What the app added to its sessions
 
+@class TSCMovieRecording;
+static void TSCFinishMovies(NSArray<AVCaptureOutput *> *outputs, AVCaptureSession *session);
+
 /// What a session holds of the camera: its camera inputs and the outputs the library serves.
 @interface TSCSessionState : NSObject
 @property (nonatomic, strong) NSMutableArray<TSCInput *> *inputs;
@@ -705,6 +721,10 @@ static const void *TSCInputCameraKey = &TSCInputCameraKey;
     }
     return self;
 }
+
+- (void)dealloc {
+    TSCFinishMovies(_outputs, nil);
+}
 @end
 
 /// What the library keeps for one output it serves.
@@ -716,6 +736,10 @@ static const void *TSCInputCameraKey = &TSCInputCameraKey;
 /// Set while the app's delegate has a frame it has not returned from.
 @property (atomic) BOOL busy;
 @property (nonatomic) CMVideoDimensions maxPhotoDimensions;
+/// Recording and its final metrics are accessed under TSCLock.
+@property (nonatomic, strong) TSCMovieRecording *recording;
+@property (nonatomic) CMTime recordedDuration;
+@property (nonatomic) int64_t recordedFileSize;
 @end
 
 @implementation TSCOutputState
@@ -769,11 +793,19 @@ static TSCOutputState *TSCStateOfOutput(AVCaptureOutput *output) {
 static BOOL TSCServes(AVCaptureOutput *output) {
     return [output isKindOfClass:[AVCaptureVideoDataOutput class]]
         || [output isKindOfClass:[AVCapturePhotoOutput class]]
+        || [output isKindOfClass:[AVCaptureMovieFileOutput class]]
         || [output isKindOfClass:[AVCaptureMetadataOutput class]];
 }
 
 static BOOL TSCSessionHasCamera(AVCaptureSession *session) {
-    return TSCStateOfSession(session, NO).inputs.count > 0;
+    @synchronized (TSCLock()) { return TSCStateOfSession(session, NO).inputs.count > 0; }
+}
+
+static BOOL TSCPreviewIsMirrored(AVCaptureSession *session, tcf_mirror_mode mode) {
+    if (mode != TCF_MIRROR_AUTO) return mode == TCF_MIRROR_ON;
+    @synchronized (TSCLock()) {
+        return TSCStateOfSession(session, NO).inputs.firstObject.device.position == AVCaptureDevicePositionFront;
+    }
 }
 
 static void TSCStartPump(void);
@@ -800,14 +832,223 @@ static CMSampleBufferRef TSCCreateSampleBuffer(CVPixelBufferRef pixels, CMTime t
     return sample;
 }
 
+// MARK: - Movies
+
+static dispatch_queue_t TSCMovieDelegateQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("dev.tether.simcamera.movie.delegate", DISPATCH_QUEUE_SERIAL); });
+    return queue;
+}
+
+static NSError *TSCMovieError(AVError code, NSString *description) {
+    return [NSError errorWithDomain:AVFoundationErrorDomain code:code userInfo:@{NSLocalizedDescriptionKey: description}];
+}
+
+/// The writer runs off the frame pump. The session lock orders frame submissions and stop
+/// requests. The pump drops frames while the writer is handling a previous frame.
+@interface TSCMovieRecording : NSObject
+@property (nonatomic, readonly, copy) NSURL *url;
+@property (nonatomic, readonly) BOOL acceptingFrames;
+@property (nonatomic, readonly) CMTime duration;
+@property (nonatomic, readonly) int64_t fileSize;
+- (instancetype)initWithOutput:(AVCaptureMovieFileOutput *)output
+                           URL:(NSURL *)url
+                      delegate:(id<AVCaptureFileOutputRecordingDelegate>)delegate
+                    connection:(TSCConnection *)connection;
+- (void)deliver:(TSCFrame *)frame time:(CMTime)time;
+- (void)stop;
+@end
+
+@implementation TSCMovieRecording {
+    AVCaptureMovieFileOutput *_output;
+    id<AVCaptureFileOutputRecordingDelegate> _delegate;
+    NSArray<AVCaptureConnection *> *_connections;
+    dispatch_queue_t _queue;
+    atomic_bool _busy;
+    AVAssetWriter *_writer;
+    AVAssetWriterInput *_input;
+    CMTime _firstTime;
+    CMTime _duration;
+    uint32_t _width;
+    uint32_t _height;
+    BOOL _finishing;
+}
+
+- (instancetype)initWithOutput:(AVCaptureMovieFileOutput *)output
+                           URL:(NSURL *)url
+                      delegate:(id<AVCaptureFileOutputRecordingDelegate>)delegate
+                    connection:(TSCConnection *)connection {
+    if ((self = [super init])) {
+        _output = output;
+        _url = [url copy];
+        _delegate = delegate;
+        _connections = @[connection];
+        _queue = dispatch_queue_create("dev.tether.simcamera.movie.writer", DISPATCH_QUEUE_SERIAL);
+        atomic_init(&_busy, false);
+        _acceptingFrames = YES;
+        _duration = kCMTimeZero;
+    }
+    return self;
+}
+
+- (CMTime)duration {
+    @synchronized (self) { return _duration; }
+}
+
+- (int64_t)fileSize {
+    struct stat info;
+    return CMTimeCompare(self.duration, kCMTimeZero) > 0 && stat(_url.fileSystemRepresentation, &info) == 0 ? info.st_size : 0;
+}
+
+- (void)completeWithError:(NSError *)error {
+    int64_t size = self.fileSize;
+    @synchronized (TSCLock()) {
+        _acceptingFrames = NO;
+        TSCOutputState *state = TSCStateOfOutput(_output);
+        state.recordedFileSize = size;
+        state.recordedDuration = self.duration;
+        state.recording = nil;
+        dispatch_async(TSCMovieDelegateQueue(), ^{
+            if ([self->_delegate respondsToSelector:@selector(captureOutput:didFinishRecordingToOutputFileAtURL:fromConnections:error:)]) {
+                [self->_delegate captureOutput:self->_output didFinishRecordingToOutputFileAtURL:self->_url
+                    fromConnections:self->_connections error:error];
+            }
+        });
+    }
+}
+
+- (void)failWithError:(NSError *)error {
+    _finishing = YES;
+    if (_writer.status == AVAssetWriterStatusWriting) [_writer cancelWriting];
+    [self completeWithError:error];
+}
+
+- (NSError *)openWriterForFrame:(TSCFrame *)frame atTime:(CMTime)time {
+    AVFileType type = [_url.pathExtension.lowercaseString isEqualToString:@"mp4"] ? AVFileTypeMPEG4 : AVFileTypeQuickTimeMovie;
+    NSError *error = nil;
+    _writer = [[AVAssetWriter alloc] initWithURL:_url fileType:type error:&error];
+    if (!_writer) return error ?: TSCMovieError(AVErrorUnknown, @"The movie file could not be opened.");
+    _writer.movieFragmentInterval = CMTimeMake(1, 1);
+    _width = frame.width;
+    _height = frame.height;
+    NSDictionary *settings = @{
+        AVVideoCodecKey: AVVideoCodecTypeH264,
+        AVVideoWidthKey: @(_width),
+        AVVideoHeightKey: @(_height),
+    };
+    if (![_writer canApplyOutputSettings:settings forMediaType:AVMediaTypeVideo]) {
+        return TSCMovieError(AVErrorUnknown, @"The movie encoder does not support the camera frame size.");
+    }
+    _input = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:settings];
+    _input.expectsMediaDataInRealTime = YES;
+    if (![_writer canAddInput:_input]) {
+        return TSCMovieError(AVErrorUnknown, @"The movie file could not accept a video track.");
+    }
+    [_writer addInput:_input];
+    if (![_writer startWriting]) return _writer.error ?: TSCMovieError(AVErrorUnknown, @"The movie encoder could not start.");
+    [_writer startSessionAtSourceTime:time];
+    _firstTime = time;
+    return nil;
+}
+
+/// The first frame sets the movie size. The feed can change size if a session starts on a
+/// blank frame and then starts reading an iPad's feed file.
+- (CMSampleBufferRef)newSampleForFrame:(TSCFrame *)frame time:(CMTime)time CF_RETURNS_RETAINED {
+    if (frame.width == _width && frame.height == _height) return TSCCreateSampleBuffer(frame.bgra, time);
+    CVPixelBufferRef resized = TSCCreatePixelBuffer(_width, _height, kCVPixelFormatType_32BGRA);
+    if (!resized) return NULL;
+    CVPixelBufferLockBaseAddress(frame.bgra, kCVPixelBufferLock_ReadOnly);
+    CVPixelBufferLockBaseAddress(resized, 0);
+    vImage_Buffer source = {CVPixelBufferGetBaseAddress(frame.bgra), frame.height, frame.width, CVPixelBufferGetBytesPerRow(frame.bgra)};
+    vImage_Buffer destination = {CVPixelBufferGetBaseAddress(resized), _height, _width, CVPixelBufferGetBytesPerRow(resized)};
+    vImage_Error status = vImageScale_ARGB8888(&source, &destination, NULL, kvImageNoFlags);
+    CVPixelBufferUnlockBaseAddress(resized, 0);
+    CVPixelBufferUnlockBaseAddress(frame.bgra, kCVPixelBufferLock_ReadOnly);
+    CMSampleBufferRef sample = status == kvImageNoError ? TSCCreateSampleBuffer(resized, time) : NULL;
+    CVPixelBufferRelease(resized);
+    return sample;
+}
+
+- (void)append:(TSCFrame *)frame time:(CMTime)time {
+    if (_finishing) return;
+    NSError *error = _writer ? _writer.error : [self openWriterForFrame:frame atTime:time];
+    if (error) {
+        [self failWithError:error];
+        return;
+    }
+    if (!_input.readyForMoreMediaData) return;
+    CMSampleBufferRef sample = [self newSampleForFrame:frame time:time];
+    if (!sample) return;
+    BOOL appended = [_input appendSampleBuffer:sample];
+    CFRelease(sample);
+    if (!appended) {
+        if (_writer.error) [self failWithError:_writer.error];
+        return;
+    }
+    BOOL first;
+    @synchronized (self) {
+        first = CMTimeCompare(_duration, kCMTimeZero) == 0;
+        _duration = CMTimeAdd(CMTimeSubtract(time, _firstTime), CMTimeMake(1, TSCFramesPerSecond));
+    }
+    if (first) {
+        dispatch_async(TSCMovieDelegateQueue(), ^{
+            if ([self->_delegate respondsToSelector:@selector(captureOutput:didStartRecordingToOutputFileAtURL:fromConnections:)]) {
+                [self->_delegate captureOutput:self->_output didStartRecordingToOutputFileAtURL:self->_url fromConnections:self->_connections];
+            }
+        });
+    }
+}
+
+- (void)deliver:(TSCFrame *)frame time:(CMTime)time {
+    if (!_acceptingFrames || atomic_exchange(&_busy, true)) return;
+    dispatch_async(_queue, ^{
+        [self append:frame time:time];
+        atomic_store(&self->_busy, false);
+    });
+}
+
+- (void)stop {
+    if (!_acceptingFrames) return;
+    _acceptingFrames = NO;
+    dispatch_async(_queue, ^{
+        if (self->_finishing) return;
+        if (CMTimeCompare(self.duration, kCMTimeZero) == 0 || self->_writer.status != AVAssetWriterStatusWriting) {
+            [self failWithError:self->_writer.error ?: TSCMovieError(AVErrorNoDataCaptured, @"The movie captured no camera frames.")];
+            return;
+        }
+        self->_finishing = YES;
+        [self->_input markAsFinished];
+        [self->_writer finishWritingWithCompletionHandler:^{
+            NSError *error = self->_writer.status == AVAssetWriterStatusCompleted ? nil :
+                self->_writer.error ?: TSCMovieError(AVErrorUnknown, @"The movie file could not be finished.");
+            [self completeWithError:error];
+        }];
+    });
+}
+
+@end
+
+static void TSCFinishMovies(NSArray<AVCaptureOutput *> *outputs, AVCaptureSession *session) {
+    @synchronized (TSCLock()) {
+        for (AVCaptureOutput *output in outputs) {
+            TSCOutputState *state = TSCStateOfOutput(output);
+            if (state.session == session) [state.recording stop];
+        }
+    }
+}
+
+// MARK: - Frame pump
+
 static OSType TSCPixelFormatOf(TSCOutputState *state) {
     NSNumber *format = state.videoSettings[(id)kCVPixelBufferPixelFormatTypeKey];
     // A real camera's default is 4:2:0 video range.
     return format ? (OSType)format.unsignedIntValue : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 }
 
-/// Hands the frame to every video data output of every running session with a camera.
+/// Hands the frame to every video data and movie output of each running session with a camera.
 static void TSCDeliver(TSCFrame *frame) {
+    if (!frame) return;
     NSArray<AVCaptureSession *> *sessions;
     @synchronized (TSCLock()) { sessions = TSCRunningSessions().allObjects; }
     CMTime now = CMClockGetTime(CMClockGetHostTimeClock());
@@ -815,9 +1056,15 @@ static void TSCDeliver(TSCFrame *frame) {
         NSArray<AVCaptureOutput *> *outputs;
         @synchronized (TSCLock()) { outputs = [TSCStateOfSession(session, NO).outputs copy]; }
         for (AVCaptureOutput *output in outputs) {
+            TSCOutputState *state = TSCStateOfOutput(output);
+            if ([output isKindOfClass:[AVCaptureMovieFileOutput class]]) {
+                @synchronized (TSCLock()) {
+                    if (state.session == session && state.connection.isEnabled) [state.recording deliver:frame time:now];
+                }
+                continue;
+            }
             if (![output isKindOfClass:[AVCaptureVideoDataOutput class]]) continue;
             AVCaptureVideoDataOutput *videoOutput = (AVCaptureVideoDataOutput *)output;
-            TSCOutputState *state = TSCStateOfOutput(output);
             id<AVCaptureVideoDataOutputSampleBufferDelegate> delegate = videoOutput.sampleBufferDelegate;
             dispatch_queue_t queue = videoOutput.sampleBufferCallbackQueue;
             if (!state || !delegate || !queue || !state.connection.isEnabled) continue;
@@ -895,7 +1142,9 @@ static void TSCLayOut(AVCaptureVideoPreviewLayer *layer) {
     if (!frames) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    frames.frame = layer.bounds;
+    CGRect bounds = layer.bounds;
+    frames.bounds = (CGRect){CGPointZero, bounds.size};
+    frames.position = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
     frames.contentsGravity = TSCGravity(layer.videoGravity);
     [CATransaction commit];
 }
@@ -916,6 +1165,8 @@ static void TSCUpdatePreviews(void) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             frames.contents = showing ? (__bridge id)image : nil;
+            BOOL mirrored = showing && TSCPreviewIsMirrored(session, frame.mirrorMode);
+            frames.affineTransform = mirrored ? CGAffineTransformMakeScale(-1, 1) : CGAffineTransformIdentity;
             [CATransaction commit];
             TSCLayOut(layer);
         }
@@ -1016,10 +1267,13 @@ static void TSCAsAVFoundation(void (^body)(void)) {
 static void TSCChangeRunning(AVCaptureSession *session, TSCSessionState *state, BOOL running) {
     if (state.running == running) return;
     [session willChangeValueForKey:@"running"];
-    state.running = running;
     @synchronized (TSCLock()) {
+        state.running = running;
         if (running) [TSCRunningSessions() addObject:session];
-        else [TSCRunningSessions() removeObject:session];
+        else {
+            [TSCRunningSessions() removeObject:session];
+            TSCFinishMovies(state.outputs, session);
+        }
     }
     [session didChangeValueForKey:@"running"];
     [NSNotificationCenter.defaultCenter postNotificationName:running ? AVCaptureSessionDidStartRunningNotification : AVCaptureSessionDidStopRunningNotification object:session];
@@ -1027,7 +1281,7 @@ static void TSCChangeRunning(AVCaptureSession *session, TSCSessionState *state, 
     TSCUpdatePreviews();
 }
 
-/// Whether the real session holds anything of its own (a microphone, a movie output), so that
+/// Whether the real session holds anything of its own (such as a microphone), so that
 /// starting and stopping it does something.
 static BOOL TSCRealSessionHasContent(AVCaptureSession *session) {
     NSArray *inputs = ((NSArray *(*)(id, SEL))original_sessionInputs)(session, @selector(inputs));
@@ -1061,7 +1315,11 @@ static void TSCHookSession(void) {
             return;
         }
         [session willChangeValueForKey:@"inputs"];
-        @synchronized (TSCLock()) { [TSCStateOfSession(session, NO).inputs removeObject:(TSCInput *)input]; }
+        @synchronized (TSCLock()) {
+            TSCSessionState *state = TSCStateOfSession(session, NO);
+            [state.inputs removeObject:(TSCInput *)input];
+            if (state.inputs.count == 0) TSCFinishMovies(state.outputs, session);
+        }
         [session didChangeValueForKey:@"inputs"];
         TSCUpdatePreviews();
     });
@@ -1085,17 +1343,19 @@ static void TSCHookSession(void) {
             return;
         }
         TSCSessionState *state = TSCStateOfSession(session, YES);
-        TSCOutputState *outputState = TSCStateOfOutput(output);
-        if (!outputState) {
-            outputState = [TSCOutputState new];
-            outputState.connection = [TSCConnection make];
-            outputState.connection.tscOutput = output;
-            objc_setAssociatedObject(output, TSCOutputKey, outputState, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        outputState.session = session;
         [session willChangeValueForKey:@"outputs"];
         @synchronized (TSCLock()) {
-            if (![state.outputs containsObject:output]) [state.outputs addObject:output];
+            TSCOutputState *outputState = TSCStateOfOutput(output);
+            if (!outputState) {
+                outputState = [TSCOutputState new];
+                outputState.connection = [TSCConnection make];
+                outputState.connection.tscOutput = output;
+                objc_setAssociatedObject(output, TSCOutputKey, outputState, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (!outputState.session) {
+                outputState.session = session;
+                [state.outputs addObject:output];
+            }
         }
         [session didChangeValueForKey:@"outputs"];
     });
@@ -1105,8 +1365,14 @@ static void TSCHookSession(void) {
             return;
         }
         [session willChangeValueForKey:@"outputs"];
-        @synchronized (TSCLock()) { [TSCStateOfSession(session, NO).outputs removeObject:output]; }
-        TSCStateOfOutput(output).session = nil;
+        @synchronized (TSCLock()) {
+            TSCOutputState *state = TSCStateOfOutput(output);
+            if (state.session == session) {
+                [state.recording stop];
+                state.session = nil;
+                [TSCStateOfSession(session, NO).outputs removeObject:output];
+            }
+        }
         [session didChangeValueForKey:@"outputs"];
     });
     original_sessionOutputs = TSCHook(cls, @selector(outputs), ^NSArray *(AVCaptureSession *session) {
@@ -1175,6 +1441,75 @@ static void TSCHookSession(void) {
     original_sessionPreset = TSCHook(cls, @selector(sessionPreset), ^AVCaptureSessionPreset(AVCaptureSession *session) {
         AVCaptureSessionPreset preset = TSCStateOfSession(session, NO).preset;
         return preset ?: ((AVCaptureSessionPreset(*)(id, SEL))original_sessionPreset)(session, @selector(sessionPreset));
+    });
+}
+
+static IMP original_movieStart, original_movieStop, original_movieRecording, original_movieURL;
+static IMP original_movieDuration, original_movieSize;
+
+static void TSCHookMovieOutput(void) {
+    Class cls = [AVCaptureMovieFileOutput class];
+    original_movieStart = TSCHook(cls, @selector(startRecordingToOutputFileURL:recordingDelegate:), ^(AVCaptureMovieFileOutput *output, NSURL *url, id<AVCaptureFileOutputRecordingDelegate> delegate) {
+        TSCOutputState *state = TSCStateOfOutput(output);
+        if (!state) {
+            ((void(*)(id, SEL, id, id))original_movieStart)(output, @selector(startRecordingToOutputFileURL:recordingDelegate:), url, delegate);
+            return;
+        }
+        @synchronized (TSCLock()) {
+            if (state.recording) return;
+            AVCaptureSession *session = state.session;
+            NSError *error = nil;
+            if (!url.isFileURL) {
+                error = TSCMovieError(AVErrorUnknown, @"The movie output must be a file URL.");
+            } else if (!TSCStateOfSession(session, NO).running || !TSCSessionHasCamera(session) || !state.connection.isEnabled) {
+                error = TSCMovieError(AVErrorSessionNotRunning, @"The movie output has no running camera connection.");
+            }
+            if (error) {
+                dispatch_async(TSCMovieDelegateQueue(), ^{
+                    if ([delegate respondsToSelector:@selector(captureOutput:didFinishRecordingToOutputFileAtURL:fromConnections:error:)]) {
+                        [delegate captureOutput:output didFinishRecordingToOutputFileAtURL:url fromConnections:@[] error:error];
+                    }
+                });
+                return;
+            }
+            state.recording = [[TSCMovieRecording alloc] initWithOutput:output URL:url delegate:delegate connection:state.connection];
+        }
+    });
+    original_movieStop = TSCHook(cls, @selector(stopRecording), ^(AVCaptureMovieFileOutput *output) {
+        TSCOutputState *state = TSCStateOfOutput(output);
+        if (!state) {
+            ((void(*)(id, SEL))original_movieStop)(output, @selector(stopRecording));
+            return;
+        }
+        @synchronized (TSCLock()) { [state.recording stop]; }
+    });
+    original_movieRecording = TSCHook(cls, @selector(isRecording), ^BOOL(AVCaptureMovieFileOutput *output) {
+        TSCOutputState *state = TSCStateOfOutput(output);
+        if (!state) return ((BOOL(*)(id, SEL))original_movieRecording)(output, @selector(isRecording));
+        @synchronized (TSCLock()) { return state.recording.acceptingFrames; }
+    });
+    original_movieURL = TSCHook(cls, @selector(outputFileURL), ^NSURL *(AVCaptureMovieFileOutput *output) {
+        TSCOutputState *state = TSCStateOfOutput(output);
+        if (!state) return ((NSURL *(*)(id, SEL))original_movieURL)(output, @selector(outputFileURL));
+        @synchronized (TSCLock()) { return state.recording.url; }
+    });
+    original_movieDuration = TSCHook(cls, @selector(recordedDuration), ^CMTime(AVCaptureMovieFileOutput *output) {
+        TSCOutputState *state = TSCStateOfOutput(output);
+        if (!state) return ((CMTime(*)(id, SEL))original_movieDuration)(output, @selector(recordedDuration));
+        @synchronized (TSCLock()) {
+            if (state.recording) return state.recording.duration;
+            return CMTIME_IS_VALID(state.recordedDuration) ? state.recordedDuration : kCMTimeZero;
+        }
+    });
+    original_movieSize = TSCHook(cls, @selector(recordedFileSize), ^int64_t(AVCaptureMovieFileOutput *output) {
+        TSCOutputState *state = TSCStateOfOutput(output);
+        if (!state) return ((int64_t(*)(id, SEL))original_movieSize)(output, @selector(recordedFileSize));
+        TSCMovieRecording *recording;
+        @synchronized (TSCLock()) {
+            recording = state.recording;
+            if (!recording) return state.recordedFileSize;
+        }
+        return recording.fileSize;
     });
 }
 
@@ -1429,6 +1764,7 @@ static void TSCLoad(void) {
     TSCHookInput();
     TSCHookSession();
     TSCHookOutputs();
+    TSCHookMovieOutput();
     TSCHookPreviewLayer();
     os_log(TSCLog(), "Tether camera ready, reading %{public}@", feed);
 }

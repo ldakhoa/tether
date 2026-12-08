@@ -14,6 +14,7 @@ final class SimulatorCameraFeed: Sendable {
     private struct State {
         var source: CameraFeedSource?
         var producer: (any CameraFrameProducer)?
+        var isPlaceholder: Bool { producer is PlaceholderFrameProducer }
         /// Bumped on every change of source, so frames from a source that was replaced are dropped.
         var generation = 0
         var framesWritten = 0
@@ -48,11 +49,11 @@ final class SimulatorCameraFeed: Sendable {
     /// The longer side of the preview picture, in pixels.
     static let previewSide = 240
 
-    init(fileURL: URL, width: Int, height: Int) {
+    init(fileURL: URL, width: Int, height: Int, mirrorMode: CameraMirrorMode = .auto) {
         self.fileURL = fileURL
         self.width = width
         self.height = height
-        output = Output(renderer: CameraFrameRenderer(width: width, height: height), file: CameraFeedFile(url: fileURL))
+        output = Output(renderer: CameraFrameRenderer(width: width, height: height), file: CameraFeedFile(url: fileURL, mirrorMode: mirrorMode))
     }
 
     /// The frame size for a device: portrait, 9:16 for a phone and 3:4 for an iPad, as their
@@ -62,10 +63,26 @@ final class SimulatorCameraFeed: Sendable {
     }
 
     var status: CameraFeedStatus {
-        state.withLock { CameraFeedStatus(source: $0.source, width: width, height: height, framesWritten: $0.framesWritten, problem: $0.problem) }
+        state.withLock {
+            CameraFeedStatus(source: $0.source, width: width, height: height, framesWritten: $0.framesWritten, problem: $0.problem, isPlaceholder: $0.isPlaceholder)
+        }
     }
 
-    var preview: CGImage? { state.withLock { $0.source == nil ? nil : $0.preview } }
+    var preview: CGImage? { state.withLock { $0.source != nil || $0.isPlaceholder ? $0.preview : nil } }
+
+    var mirrorMode: CameraMirrorMode { queue.sync { output.file.mirrorMode } }
+
+    func setMirrorMode(_ mode: CameraMirrorMode) throws {
+        try queue.sync { try output.file.setMirrorMode(mode) }
+    }
+
+    static func hostCameras() -> [SimulatorHostCamera] {
+        MacCameraFrameProducer.cameras()
+    }
+
+    func setPlaceholder() async throws {
+        try await setSource(nil, producer: PlaceholderFrameProducer())
+    }
 
     static func producer(for source: CameraFeedSource) -> any CameraFrameProducer {
         switch source {
@@ -94,7 +111,7 @@ final class SimulatorCameraFeed: Sendable {
         }
         previous?.stop()
         guard let producer else {
-            await stopFile()
+            await stopFile(generation: generation)
             return
         }
         producer.start(
@@ -132,13 +149,14 @@ final class SimulatorCameraFeed: Sendable {
         }
     }
 
-    private func stopFile() async {
+    private func stopFile(generation: Int) async {
         let output = self.output
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            queue.async {
+            queue.async { [weak self] in
+                defer { continuation.resume() }
+                guard self?.state.withLock({ $0.generation == generation }) == true else { return }
                 try? output.file.stop()
                 output.hasFrame = false
-                continuation.resume()
             }
         }
     }

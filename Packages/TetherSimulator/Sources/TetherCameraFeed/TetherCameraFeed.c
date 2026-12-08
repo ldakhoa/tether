@@ -76,7 +76,10 @@ tcf_writer *tcf_writer_open(const char *path, int *error) {
     tcf_header existing;
     if (read_all(fd, &existing, sizeof existing, 0) && existing.magic == TCF_MAGIC && existing.version == TCF_VERSION) {
         writer->header = existing;
-        writer->header.sequence += writer->header.sequence & 1u;
+        if (existing.sequence & 1u) {
+            writer->header.sequence++;
+            writer->header.state = TCF_STATE_STOPPED;
+        }
     } else {
         writer->header.magic = TCF_MAGIC;
         writer->header.version = TCF_VERSION;
@@ -88,6 +91,8 @@ tcf_writer *tcf_writer_open(const char *path, int *error) {
 /// Publishes `header` in two steps around writing the pixels: first with an odd sequence, so
 /// readers keep away, then with the next even one.
 static int publish(tcf_writer *writer, tcf_header header, const void *pixels, size_t pixel_bytes) {
+    // If the write fails, a later mode change must not publish a partially written picture.
+    writer->header.state = TCF_STATE_STOPPED;
     header.sequence = writer->header.sequence + 1;
     int status = write_all(writer->fd, &header, sizeof header, 0);
     if (status) return status;
@@ -125,6 +130,18 @@ int tcf_writer_stop(tcf_writer *writer) {
     if (!writer) return EINVAL;
     tcf_header header = writer->header;
     header.state = TCF_STATE_STOPPED;
+    return publish(writer, header, NULL, 0);
+}
+
+int tcf_writer_set_mirror_mode(tcf_writer *writer, tcf_mirror_mode mode) {
+    if (!writer || (mode != TCF_MIRROR_AUTO && mode != TCF_MIRROR_ON && mode != TCF_MIRROR_OFF)) return EINVAL;
+    if (writer->header.reserved == (uint32_t)mode) return 0;
+    if (writer->header.sequence == 0) {
+        writer->header.reserved = mode;
+        return 0;
+    }
+    tcf_header header = writer->header;
+    header.reserved = mode;
     return publish(writer, header, NULL, 0);
 }
 
@@ -188,6 +205,11 @@ static int reader_open(tcf_reader *reader) {
     return 2;
 }
 
+static tcf_mirror_mode mirror_mode(uint32_t reserved) {
+    if (reserved == TCF_MIRROR_ON || reserved == TCF_MIRROR_OFF) return (tcf_mirror_mode)reserved;
+    return TCF_MIRROR_AUTO;
+}
+
 tcf_read_result tcf_reader_read(tcf_reader *reader, uint64_t *last_sequence, tcf_frame *frame) {
     if (!reader || !last_sequence || !frame) return TCF_READ_INVALID;
     int opened = reader_open(reader);
@@ -203,7 +225,10 @@ tcf_read_result tcf_reader_read(tcf_reader *reader, uint64_t *last_sequence, tcf
             usleep(500);
             continue;
         }
-        if (before.state == TCF_STATE_STOPPED) return TCF_READ_STOPPED;
+        if (before.state == TCF_STATE_STOPPED) {
+            frame->mirror_mode = mirror_mode(before.reserved);
+            return TCF_READ_STOPPED;
+        }
         if (before.sequence == 0) return TCF_READ_NONE;
         if (before.sequence == *last_sequence) return TCF_READ_UNCHANGED;
         if (before.pixel_format != TCF_PIXEL_FORMAT_BGRA || before.width == 0 || before.height == 0
@@ -232,6 +257,7 @@ tcf_read_result tcf_reader_read(tcf_reader *reader, uint64_t *last_sequence, tcf
         frame->pixel_format = before.pixel_format;
         frame->sequence = before.sequence;
         frame->timestamp_ns = before.timestamp_ns;
+        frame->mirror_mode = mirror_mode(before.reserved);
         frame->pixels = reader->buffer;
         *last_sequence = before.sequence;
         return TCF_READ_NEW;

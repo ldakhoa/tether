@@ -4,7 +4,7 @@ import Foundation
 import Synchronization
 import TetherCore
 
-/// Something that produces pictures for a camera feed: an image, a video or a Mac camera.
+/// Something that produces pictures for a camera feed.
 ///
 /// `prepare` checks the source can be used (the file opens, the camera exists and Tether may
 /// use it) and throws a sentence when it cannot, before the feed gives up its current source.
@@ -17,6 +17,59 @@ protocol CameraFrameProducer: AnyObject, Sendable {
 
 /// The most frames a second a source hands on; a 60-frame video or camera gives every other one.
 let cameraFeedFrameRate = 30.0
+
+// MARK: Placeholder
+
+/// An asymmetric test pattern with a moving bar and marker, drawn by the feed's BGRA renderer.
+final class PlaceholderFrameProducer: CameraFrameProducer {
+    private struct Playback {
+        var timer: (any DispatchSourceTimer)?
+        var stopped = false
+    }
+
+    private let playback = Mutex(Playback())
+    private let queue = DispatchQueue(label: "dev.tether.camera.placeholder", qos: .userInitiated)
+
+    func prepare() async throws {}
+
+    func start(deliver: @escaping @Sendable (CameraFrame) -> Void, failed: @escaping @Sendable (String) -> Void) {
+        playback.withLock { state in
+            guard !state.stopped, state.timer == nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            let start = DispatchTime.now().uptimeNanoseconds
+            let interval = Int(1_000_000_000 / cameraFeedFrameRate)
+            timer.schedule(deadline: .now(), repeating: .nanoseconds(interval), leeway: .milliseconds(1))
+            timer.setEventHandler {
+                let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
+                deliver(CameraFrame(image: Self.pattern(at: elapsed)))
+            }
+            state.timer = timer
+            timer.resume()
+        }
+    }
+
+    func stop() {
+        playback.withLock {
+            $0.stopped = true
+            $0.timer?.cancel()
+            $0.timer = nil
+        }
+    }
+
+    private static func pattern(at seconds: Double) -> CIImage {
+        let bounds = CGRect(x: 0, y: 0, width: 360, height: 640)
+        let background = CIImage(color: CIColor(red: 0.04, green: 0.07, blue: 0.14)).cropped(to: bounds)
+        let stripe = CIImage(color: CIColor(red: 0.27, green: 0.30, blue: 0.58))
+            .cropped(to: CGRect(x: 24, y: 112, width: 60, height: 416))
+        let x = 112 + 184 * (1 - cos(seconds * .pi)) / 2
+        let bar = CIImage(color: CIColor(red: 0.20, green: 0.82, blue: 0.74))
+            .cropped(to: CGRect(x: x, y: 188, width: 40, height: 264))
+        let step = Int(seconds * 4) % 8
+        let marker = CIImage(color: CIColor(red: 0.98, green: 0.70, blue: 0.29))
+            .cropped(to: CGRect(x: 112 + step * 28, y: 128, width: 14, height: 14))
+        return marker.composited(over: bar.composited(over: stripe.composited(over: background)))
+    }
+}
 
 // MARK: Image
 
@@ -167,6 +220,15 @@ final class StopFlag: Sendable {
 
 // MARK: Mac camera
 
+/// A connected host camera available for a simulator feed.
+public struct SimulatorHostCamera: Identifiable, Hashable, Sendable {
+    public let uniqueID: String
+    public let name: String
+    public let position: AVCaptureDevice.Position
+
+    public var id: String { uniqueID }
+}
+
 /// One of this Mac's cameras. Asks for camera access the first time, and only then.
 final class MacCameraFrameProducer: NSObject, CameraFrameProducer, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     let cameraID: String?
@@ -189,9 +251,13 @@ final class MacCameraFrameProducer: NSObject, CameraFrameProducer, AVCaptureVide
     /// iPhone's screen, which macOS also offers as a capture device, is not a camera.
     static let deviceTypes: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera, .continuityCamera, .external]
 
-    static func cameras() -> [MacCamera] {
-        AVCaptureDevice.DiscoverySession(deviceTypes: deviceTypes, mediaType: .video, position: .unspecified)
-            .devices.map { MacCamera(id: $0.uniqueID, name: $0.localizedName) }
+    private static func connectedDevices() -> [AVCaptureDevice] {
+        AVCaptureDevice.DiscoverySession(deviceTypes: deviceTypes, mediaType: .video, position: .unspecified).devices
+            .filter(\.isConnected)
+    }
+
+    static func cameras() -> [SimulatorHostCamera] {
+        connectedDevices().map { SimulatorHostCamera(uniqueID: $0.uniqueID, name: $0.localizedName, position: $0.position) }
     }
 
     func prepare() async throws {
@@ -203,7 +269,7 @@ final class MacCameraFrameProducer: NSObject, CameraFrameProducer, AVCaptureVide
         default:
             throw Self.notAllowed
         }
-        let devices = AVCaptureDevice.DiscoverySession(deviceTypes: Self.deviceTypes, mediaType: .video, position: .unspecified).devices
+        let devices = Self.connectedDevices()
         let device: AVCaptureDevice
         if let cameraID {
             guard let match = devices.first(where: { $0.uniqueID == cameraID }) else {

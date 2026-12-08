@@ -43,6 +43,13 @@ typedef enum {
     TCF_STATE_LIVE = 1,
 } tcf_state;
 
+/// Horizontal mirroring for the injected preview layer.
+typedef enum {
+    TCF_MIRROR_AUTO = 0,
+    TCF_MIRROR_ON = 1,
+    TCF_MIRROR_OFF = 2,
+} tcf_mirror_mode;
+
 /// The header as it lies in the file. Every field is in this Mac's byte order.
 typedef struct {
     uint32_t magic;
@@ -54,6 +61,7 @@ typedef struct {
     uint32_t bytes_per_row;
     uint32_t pixel_format;
     uint32_t state;
+    /// A tcf_mirror_mode. Older writers leave this zero (auto).
     uint32_t reserved;
     /// The writer's clock when the frame was finished, in nanoseconds since 1970.
     uint64_t timestamp_ns;
@@ -67,6 +75,7 @@ typedef struct {
     uint32_t pixel_format;
     uint64_t sequence;
     uint64_t timestamp_ns;
+    tcf_mirror_mode mirror_mode;
     /// The pixels, owned by the reader and valid until its next read or until it is freed.
     const uint8_t *pixels;
 } tcf_frame;
@@ -81,6 +90,10 @@ tcf_writer *tcf_writer_open(const char *path, int *error);
 
 /// Writes one frame of BGRA pixels and marks the feed live. Returns 0, or an errno value.
 int tcf_writer_write(tcf_writer *writer, const void *pixels, uint32_t width, uint32_t height, uint32_t bytes_per_row);
+
+/// Changes the preview mode immediately, preserving the last complete frame if there is one.
+/// Before the first frame or stop, saves the mode for that first write. Returns 0 or an errno.
+int tcf_writer_set_mirror_mode(tcf_writer *writer, tcf_mirror_mode mode);
 
 /// Marks the feed stopped, so readers show black. Returns 0, or an errno value.
 int tcf_writer_stop(tcf_writer *writer);
@@ -101,7 +114,7 @@ typedef enum {
     TCF_READ_UNCHANGED = 0,
     /// There is no file yet, or it holds no frame.
     TCF_READ_NONE = -1,
-    /// The writer stopped the feed.
+    /// The writer stopped the feed. Only `frame->mirror_mode` is set.
     TCF_READ_STOPPED = -2,
     /// The writer was in the middle of a frame every time the reader looked; try again later.
     TCF_READ_BUSY = -3,

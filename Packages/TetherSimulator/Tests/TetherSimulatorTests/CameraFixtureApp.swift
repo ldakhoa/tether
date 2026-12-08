@@ -3,15 +3,14 @@ import TetherCore
 
 @testable import TetherSimulator
 
-/// A tiny iOS app for the simulator camera tests. It opens the back camera the way a camera
-/// screen does (a capture session with a video data output, a photo output and a preview layer
-/// filling the screen) and reports what it receives in `Documents/camera-<token>.json`, rewritten
+/// A tiny iOS app for the simulator camera tests. It opens a camera with video data, photo and
+/// movie outputs and a preview layer filling the screen. It writes `Documents/camera-<token>.json`
 /// a few times a second.
 ///
 /// A test asks for a photo by creating `Documents/capture-<n>.request`; the app deletes the
 /// request and writes `photo-<n>.jpg` and `photo-<n>.json`.
 ///
-/// Launch arguments: `--token <string>`, put in the file name so a test can tell launches apart.
+/// Launch arguments: `--token <string>` names the report, and `--front` opens the front camera.
 enum CameraFixtureApp {
     static let bundleID = "dev.tether.camerafixture"
     static let name = "TetherCameraFixture"
@@ -33,6 +32,13 @@ enum CameraFixtureApp {
         var red: Double
         var green: Double
         var blue: Double
+        var leftRed: Int?
+        var rightRed: Int?
+        var previewMirrored: Bool?
+        var recording: Bool?
+        var movieName: String?
+        var recordedDuration: Double?
+        var recordedFileSize: Int64?
         /// What went wrong setting up the session, if anything.
         var problem: String?
     }
@@ -45,6 +51,12 @@ enum CameraFixtureApp {
         var green: Double
         var blue: Double
         var bytes: Int
+    }
+
+    struct Movie: Decodable, Equatable {
+        var started: Bool
+        var connections: Int
+        var error: String?
     }
 
     static func stateFileName(token: String) -> String { "camera-\(token).json" }
@@ -61,6 +73,7 @@ enum CameraFixtureApp {
             URL(filePath: "/usr/bin/xcrun"),
             arguments: [
                 "--sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-module-name", name,
+                "-j", "8", "-swift-version", "6", "-warnings-as-errors",
                 "-target", "arm64-apple-ios26.0-simulator", "-Onone",
                 sourceURL.path, "-o", app.appending(path: name).path,
             ],
@@ -127,21 +140,26 @@ enum CameraFixtureApp {
             return (red / count, green / count, blue / count)
         }
 
-        final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate {
+        final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate,
+            AVCaptureFileOutputRecordingDelegate, @unchecked Sendable {
             let token: String
             let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             let session = AVCaptureSession()
             let videoOutput = AVCaptureVideoDataOutput()
             let photoOutput = AVCapturePhotoOutput()
+            let movieOutput = AVCaptureMovieFileOutput()
             let queue = DispatchQueue(label: "frames")
             let lock = NSLock()
             var state: [String: Any] = [:]
             var pendingPhotos: [Int64: Int] = [:]
+            var startedMovies: Set<URL> = []
+            // Set and read on the main thread.
+            weak var preview: AVCaptureVideoPreviewLayer?
 
-            init(token: String) {
+            init(token: String, front: Bool) {
                 self.token = token
                 super.init()
-                let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+                let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: front ? .front : .back)
                 let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera], mediaType: .video, position: .unspecified)
                 state = [
                     "token": token, "cameraFound": camera != nil, "discovered": discovery.devices.count,
@@ -158,6 +176,7 @@ enum CameraFixtureApp {
                         videoOutput.setSampleBufferDelegate(self, queue: queue)
                         if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) } else { state["problem"] = "canAddOutput(video) said no" }
                         if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) } else { state["problem"] = "canAddOutput(photo) said no" }
+                        if session.canAddOutput(movieOutput) { session.addOutput(movieOutput) } else { state["problem"] = "canAddOutput(movie) said no" }
                         videoOutput.connection(with: .video)?.videoRotationAngle = 90
                         session.commitConfiguration()
                     } catch {
@@ -185,26 +204,69 @@ enum CameraFixtureApp {
                 let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels)
                 guard let base = CVPixelBufferGetBaseAddress(pixels) else { return }
                 let color = averageColor(base: base, width: width, height: height, bytesPerRow: CVPixelBufferGetBytesPerRow(pixels))
+                let middle = base.advanced(by: (height / 2) * CVPixelBufferGetBytesPerRow(pixels)).assumingMemoryBound(to: UInt8.self)
                 update {
                     $0["frameCount"] = ($0["frameCount"] as? Int ?? 0) + 1
                     $0["width"] = width; $0["height"] = height
                     $0["red"] = color.0; $0["green"] = color.1; $0["blue"] = color.2
+                    $0["leftRed"] = Int(middle[width / 4 * 4 + 2])
+                    $0["rightRed"] = Int(middle[width * 3 / 4 * 4 + 2])
                 }
             }
 
-            /// Writes the state and takes the photos a test asked for.
+            /// Writes the state and handles requests from the test.
             func tick() {
-                lock.lock(); let snapshot = state; lock.unlock()
+                lock.lock(); var snapshot = state; lock.unlock()
+                if let frames = preview?.sublayers?.first(where: { $0.name == "Tether camera frames" && $0.contents != nil }) {
+                    snapshot["previewMirrored"] = frames.affineTransform().a < 0
+                }
+                if snapshot["cameraFound"] as? Bool == true {
+                    snapshot["recording"] = movieOutput.isRecording
+                    snapshot["movieName"] = movieOutput.outputFileURL?.lastPathComponent
+                    let duration = movieOutput.recordedDuration.seconds
+                    if duration.isFinite { snapshot["recordedDuration"] = duration }
+                    snapshot["recordedFileSize"] = movieOutput.recordedFileSize
+                }
                 if let data = try? JSONSerialization.data(withJSONObject: snapshot) {
                     try? data.write(to: documents.appendingPathComponent("camera-\(token).json"), options: .atomic)
                 }
                 let names = (try? FileManager.default.contentsOfDirectory(atPath: documents.path)) ?? []
+                for ext in ["mov", "mp4"] where names.contains("record-\(ext).request") {
+                    try? FileManager.default.removeItem(at: documents.appendingPathComponent("record-\(ext).request"))
+                    movieOutput.stopRecording()
+                    movieOutput.startRecording(to: documents.appendingPathComponent("movie.\(ext)"), recordingDelegate: self)
+                    movieOutput.startRecording(to: documents.appendingPathComponent("duplicate.\(ext)"), recordingDelegate: self)
+                }
+                if names.contains("stop-movie.request") {
+                    try? FileManager.default.removeItem(at: documents.appendingPathComponent("stop-movie.request"))
+                    movieOutput.stopRecording()
+                }
+                if names.contains("stop-session.request") {
+                    try? FileManager.default.removeItem(at: documents.appendingPathComponent("stop-session.request"))
+                    queue.async {
+                        self.session.stopRunning()
+                        self.update { $0["running"] = self.session.isRunning }
+                    }
+                }
                 for name in names where name.hasPrefix("capture-") && name.hasSuffix(".request") {
                     try? FileManager.default.removeItem(at: documents.appendingPathComponent(name))
                     guard let number = Int(name.dropFirst("capture-".count).dropLast(".request".count)) else { continue }
                     let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
                     lock.lock(); pendingPhotos[settings.uniqueID] = number; lock.unlock()
                     photoOutput.capturePhoto(with: settings, delegate: self)
+                }
+            }
+
+            func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL, from connections: [AVCaptureConnection]) {
+                lock.withLock { _ = startedMovies.insert(fileURL) }
+            }
+
+            func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo fileURL: URL, from connections: [AVCaptureConnection], error: Error?) {
+                let started = lock.withLock { startedMovies.remove(fileURL) != nil }
+                var report: [String: Any] = ["started": started, "connections": connections.count]
+                report["error"] = error?.localizedDescription
+                if let data = try? JSONSerialization.data(withJSONObject: report) {
+                    try? data.write(to: fileURL.appendingPathExtension("json"), options: .atomic)
                 }
             }
 
@@ -238,6 +300,7 @@ enum CameraFixtureApp {
                 self.camera = camera
                 self.preview = AVCaptureVideoPreviewLayer(session: camera.session)
                 super.init(nibName: nil, bundle: nil)
+                camera.preview = preview
             }
 
             required init?(coder: NSCoder) { fatalError() }
@@ -263,7 +326,7 @@ enum CameraFixtureApp {
                 let arguments = ProcessInfo.processInfo.arguments
                 let token = arguments.firstIndex(of: "--token").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil } ?? "none"
                 let window = UIWindow(windowScene: scene)
-                window.rootViewController = CameraViewController(camera: Camera(token: token))
+                window.rootViewController = CameraViewController(camera: Camera(token: token, front: arguments.contains("--front")))
                 window.makeKeyAndVisible()
                 self.window = window
             }

@@ -1,3 +1,4 @@
+@preconcurrency import AVFoundation
 import CoreImage
 import Foundation
 import Testing
@@ -36,6 +37,14 @@ private func colorImage(_ color: CIColor, named name: String, in folder: URL) th
     let url = folder.appending(path: name)
     let image = CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 640, height: 480))
     try CIContext().writePNGRepresentation(of: image, to: url, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+    return url
+}
+
+private func stripedImage(in folder: URL) throws -> URL {
+    let url = folder.appending(path: "stripes.png")
+    let blue = CIImage(color: CIColor(red: 0, green: 0, blue: 1)).cropped(to: CGRect(x: 0, y: 0, width: 360, height: 640))
+    let red = CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: CGRect(x: 0, y: 0, width: 180, height: 640))
+    try CIContext().writePNGRepresentation(of: red.composited(over: blue), to: url, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
     return url
 }
 
@@ -86,9 +95,9 @@ struct CameraLiveTests {
         throw DeviceError.timedOut("the fixture to take photo \(number)")
     }
 
-    private func launch(_ session: SimulatorSession, camera: Bool, _ label: String) async throws -> String {
+    private func launch(_ session: SimulatorSession, camera: Bool, _ label: String, front: Bool = false) async throws -> String {
         let token = "\(label)-\(UUID().uuidString.prefix(6).lowercased())"
-        let options = AppLaunchOptions(arguments: ["--token", token], terminateRunning: true)
+        let options = AppLaunchOptions(arguments: ["--token", token] + (front ? ["--front"] : []), terminateRunning: true)
         if camera {
             try await session.launchAppWithCamera(bundleID: bundleID, options: options)
         } else {
@@ -97,11 +106,60 @@ struct CameraLiveTests {
         return token
     }
 
+    private func expectMirroring(_ mirrored: Bool, session: SimulatorSession, token: String) async throws {
+        let report = try await state(session, token: token) {
+            $0.previewMirrored == mirrored && ($0.leftRed ?? 0) > 200 && ($0.rightRed ?? 255) < 40
+        }
+        #expect(report.running)
+        #expect(report.problem == nil)
+    }
+
+    private func verifyRecording(_ ext: String, stoppingWith request: String, session: SimulatorSession, token: String) async throws {
+        let documents = try await documents(session)
+        let url = documents.appending(path: "movie.\(ext)")
+        try Data().write(to: documents.appending(path: "record-\(ext).request"))
+        let recording = try await state(session, token: token) {
+            $0.recording == true && $0.movieName == url.lastPathComponent
+                && ($0.recordedDuration ?? 0) > 0.5 && ($0.recordedFileSize ?? 0) > 0
+        }
+        #expect(recording.running)
+        try Data().write(to: documents.appending(path: request))
+        let reportURL = url.appendingPathExtension("json")
+        let deadline = Date().addingTimeInterval(20)
+        while !FileManager.default.fileExists(atPath: reportURL.path) && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let movie = try JSONDecoder().decode(CameraFixtureApp.Movie.self, from: Data(contentsOf: reportURL))
+        try #require(movie.error == nil, "\(movie.error ?? "")")
+        #expect(movie.started)
+        #expect(movie.connections == 1)
+        #expect(!FileManager.default.fileExists(atPath: documents.appending(path: "duplicate.\(ext)").path))
+
+        let finished = try await state(session, token: token) { $0.recording == false && $0.movieName == nil }
+        #expect(finished.recordedDuration ?? 0 > 0.5)
+        #expect(finished.recordedFileSize ?? 0 > 1000)
+        let asset = AVURLAsset(url: url)
+        #expect(try await asset.load(.duration).seconds > 0.5)
+        #expect(try await asset.loadTracks(withMediaType: .audio).isEmpty)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        #expect(tracks.count == 1)
+        let track = try #require(tracks.first)
+        #expect(try await track.load(.formatDescriptions).map(CMFormatDescriptionGetMediaSubType) == [kCMVideoCodecType_H264])
+        let generator = AVAssetImageGenerator(asset: asset)
+        let image = try await generator.image(at: CMTime(seconds: 0.3, preferredTimescale: 30)).image
+        let renderer = CameraFrameRenderer(width: 18, height: 32)
+        renderer.render(CIImage(cgImage: image))
+        let row = renderer.pixels.advanced(by: 16 * renderer.bytesPerRow).assumingMemoryBound(to: UInt8.self)
+        #expect(row[4 * 4 + 2] > 200)
+        #expect(row[13 * 4 + 2] < 40)
+    }
+
     @Test func anAppLaunchedWithTheCameraSeesTheFeedAndOneWithoutSeesNoCamera() async throws {
         let built = try await CameraLiveFixtures.shared.build()
         let session = try await SimulatorBackend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
         func cleanUp() async {
             try? await session.setCameraFeedSource(nil)
+            try? session.setCameraFeedMirrorMode(.auto)
             try? await session.terminateApp(bundleID: bundleID)
             try? await session.uninstallApp(bundleID: bundleID)
         }
@@ -168,6 +226,28 @@ struct CameraLiveTests {
             try await session.setCameraFeedSource(nil)
             let dark = try await state(session, token: token) { $0.red < 10 && $0.green < 10 && $0.blue < 10 }
             #expect(dark.running)
+
+            try await session.setCameraFeedPlaceholder()
+            _ = try await state(session, token: token) { $0.green > 80 }
+            #expect(session.cameraFeedStatus.isPlaceholder)
+
+            // A still frame lets the test distinguish preview mirroring from a flipped buffer.
+            let stripes = try stripedImage(in: built.folder)
+            try await session.setCameraFeedSource(.image(stripes))
+            try await expectMirroring(false, session: session, token: token)
+            try session.setCameraFeedMirrorMode(.on)
+            try await expectMirroring(true, session: session, token: token)
+            try session.setCameraFeedMirrorMode(.off)
+            try await expectMirroring(false, session: session, token: token)
+
+            let front = try await launch(session, camera: true, "front", front: true)
+            try await expectMirroring(false, session: session, token: front)
+            try session.setCameraFeedMirrorMode(.auto)
+            try await expectMirroring(true, session: session, token: front)
+
+            try await verifyRecording("mov", stoppingWith: "stop-movie.request", session: session, token: front)
+            try await verifyRecording("mp4", stoppingWith: "stop-session.request", session: session, token: front)
+            _ = try await state(session, token: front) { !$0.running }
         } catch {
             await cleanUp()
             await session.invalidate()
