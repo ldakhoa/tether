@@ -151,7 +151,7 @@ declining an approval (4), so a script can stop instead of retrying.
 | Device Settings | Appearance, Liquid Glass, text size, accessibility options (reduce motion, slow animations, high contrast, colour filters), volume, simulated location and route playback, language and region. |
 | Apps | Installed apps; install by dropping an `.app`, `.ipa` or `.apk`; launch, terminate, uninstall; download an app's data. |
 | Reports | The system log with process and level filters, pause and follow; crash reports summarised to the exception and the crashed thread. |
-| Network | Records HTTP and HTTPS traffic through Tether's own proxy; status, timing, size, headers and bodies; HAR and cURL export; slow or fail traffic (3G, Offline, your own latency and bandwidth, for some hosts only). |
+| Network | App Metrics shows live URLSession summaries from opted-in Debug apps on iOS simulators. Proxy captures HTTP and HTTPS headers and bodies, exports HAR and cURL, and can slow or fail traffic. |
 | Build & Run | Builds an Xcode or Android Gradle project onto the device and runs it, with a history of builds: count, median time, clean against incremental, failures. |
 | App Actions | Send a push notification (iOS simulators), grant or revoke runtime permissions, override the status bar, reset the keychain (iOS simulators). |
 | Accessibility | Audits the screen for missing labels, small touch targets, low text contrast, unlabelled images and repeated labels, at the largest text size too; shows the order VoiceOver reads it in. |
@@ -215,7 +215,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | Logs | Yes | Not yet | Yes | Yes |
 | Device settings, simulated location | Yes (volume is the simulator's own, on top of the Mac's; 0 mutes it) | Yes | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume, location & routes) | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume) |
 | Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No | No |
-| Network capture | Routed automatically | You set the proxy and trust the certificate on the device; Tether lists the steps | Routed automatically | Routed automatically via `adb reverse` |
+| Network capture | [App Metrics](#urlsession-metrics-on-ios-simulators) or automatically routed Proxy | You set the proxy and trust the certificate on the device; Tether lists the steps | Routed automatically | Routed automatically via `adb reverse` |
 | Rotate | Yes | No | Yes | Yes (via `user_rotation`) |
 | Foldables | iPhone Duo, with Xcode 27 or later | No | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend | Live posture & Cover/Inner display tracking + 3D bend |
 | Build & Run | Xcode projects | Xcode projects | Android Gradle projects | Android Gradle projects |
@@ -235,6 +235,45 @@ without that access, the mirror is a series of screenshots and much slower.
 A real Android device (phone, tablet, book foldable or flip foldable) works over USB or Wireless
 Debugging once USB debugging is enabled and authorized. Tether connects to the local ADB server and
 streams H.264 video decoded with VideoToolbox alongside binary multi-touch and keyboard injection.
+
+## URLSession metrics on iOS simulators
+
+In your app's Xcode project, choose **File → Add Package Dependencies → Add Local** and select
+[`Packages/TetherNetworkMetrics`](Packages/TetherNetworkMetrics) from a Tether checkout. Add the
+`TetherNetworkMetrics` product to your app target. Forward the metrics callback from your
+`URLSessionTaskDelegate` and use that delegate when creating the session.
+
+```swift
+import Foundation
+import TetherNetworkMetrics
+
+final class CatalogDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didFinishCollecting metrics: URLSessionTaskMetrics
+    ) {
+        TetherNetworkMetrics.record(task: task, metrics: metrics, endpoint: "catalog.list")
+    }
+}
+
+let session = URLSession(configuration: .default, delegate: CatalogDelegate(), delegateQueue: nil)
+```
+
+Omit `endpoint` for an unlabeled request. Use a fixed source-code label of up to 64 ASCII
+letters, digits, dots, hyphens or underscores. A delegate that handles multiple endpoints can
+choose among fixed labels for each task.
+
+Run a Debug build of your app on an iOS simulator. In Tether, select that simulator and open
+**Network → App Metrics → Start Capture**. Give the simulator log stream a moment to connect
+before sending a request. Each completed HTTP or HTTPS task logs its method, HTTP status if
+available, duration in milliseconds, and request and response byte totals (headers and bodies
+across its transactions), plus the optional label. The unified log message contains only those
+fields. The package emits them only in Debug builds for the iOS simulator.
+
+Keep the Network tab open while capturing. **Stop Capture** stops adding rows in Tether,
+and **Clear** removes the displayed rows. Use **Proxy** in the same tab when you need traffic
+inspection, exports, or network conditions.
 
 ## Requirements
 

@@ -1,24 +1,63 @@
 import SwiftUI
 import TetherCore
 
-/// The Network tab: the device's captured HTTP and HTTPS requests, with a detail view and, for a
-/// phone, a guide to putting it on the proxy.
+/// The Network tab: app metrics on iOS simulators and HTTP and HTTPS capture through the proxy.
 ///
-/// Give it a model you keep for the session (`init(model:)`), or let it make one
-/// (`init(session:service:)`); with the second form, put `.id(session.device.id)` on the view.
+/// To show only the proxy, pass an existing model with `init(model:)`. When creating the tab
+/// with `init(session:service:)`, put `.id(session.device.id)` on the view.
 public struct NetworkTab: View {
-    @State private var model: NetworkModel
-
-    public init(model: NetworkModel) {
-        _model = State(initialValue: model)
+    private enum Mode: String, CaseIterable {
+        case metrics = "App Metrics"
+        case proxy = "Proxy"
     }
 
-    public init(session: any DeviceSession, service: any NetworkCaptureService) {
-        self.init(model: NetworkModel(session: session, service: service))
+    @State private var proxy: NetworkModel?
+    @State private var metrics: NetworkMetricsModel?
+    @State private var mode: Mode
+
+    public init(model: NetworkModel) {
+        _proxy = State(initialValue: model)
+        _metrics = State(initialValue: nil)
+        _mode = State(initialValue: .proxy)
+    }
+
+    public init(session: any DeviceSession, service: (any NetworkCaptureService)?) {
+        let supportsMetrics = session.device.kind == .simulator && session.device.platform == .iOS
+            && session.capabilities.contains(.logs)
+        _proxy = State(initialValue: service.map { NetworkModel(session: session, service: $0) })
+        _metrics = State(initialValue: supportsMetrics ? NetworkMetricsModel(session: session) : nil)
+        _mode = State(initialValue: supportsMetrics ? .metrics : .proxy)
     }
 
     public var body: some View {
-        NetworkContent(model: model)
+        let captureID = metrics?.captureID
+        VStack(spacing: 0) {
+            if metrics != nil, proxy != nil {
+                Picker("Capture Mode", selection: $mode) {
+                    ForEach(Mode.allCases, id: \.self) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                Divider()
+            }
+            switch mode {
+            case .metrics:
+                if let metrics { NetworkMetricsView(model: metrics) }
+            case .proxy:
+                if let proxy {
+                    NetworkContent(model: proxy)
+                } else {
+                    ContentUnavailableView("Network Capture Unavailable", systemImage: "network")
+                }
+            }
+        }
+        .task(id: captureID) {
+            if let captureID { await metrics?.run(captureID) }
+        }
     }
 }
 

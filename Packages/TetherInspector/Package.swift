@@ -11,11 +11,15 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../TetherCore"),
+        .package(path: "../TetherNetworkMetrics"),
     ],
     targets: [
         .target(
             name: "TetherInspector",
-            dependencies: [.product(name: "TetherCore", package: "TetherCore")]
+            dependencies: [
+                .product(name: "TetherCore", package: "TetherCore"),
+                .product(name: "TetherNetworkMetrics", package: "TetherNetworkMetrics"),
+            ]
         ),
         .target(
             name: "TetherInspectorTesting",

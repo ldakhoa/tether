@@ -736,11 +736,7 @@ struct DeviceSessionTab: View {
         case .reports:
             ReportsTab(session: session, summarizer: environment.reportSummarizer)
         case .network:
-            if let service = environment.networkCapture {
-                NetworkTab(session: session, service: service)
-            } else {
-                ContentUnavailableView("Network Capture Unavailable", systemImage: tab.systemImage)
-            }
+            NetworkTab(session: session, service: environment.networkCapture)
         case .build:
             if let service = environment.buildService {
                 BuildTab(
