@@ -4,7 +4,7 @@ The package runs on Apple silicon with macOS 26 or later. It includes the CLI, d
 and browser assets, so the host can run without `Tether.app`. iOS simulators still use Xcode on
 the host.
 
-Once the release is available in the `ldakhoa/tether` Homebrew tap, run these commands on the host.
+Install it from the `ldakhoa/tether` Homebrew tap and start the host:
 
 ```sh
 brew tap ldakhoa/tether

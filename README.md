@@ -58,6 +58,17 @@ and CI through the `tether` command, with you approving anything risky.
 3. To hand devices to a coding agent, turn the MCP server on and press Connect next to your agent
    in Settings ▸ Agents; see [Connecting an agent](#connecting-an-agent).
 
+Only need the `tether` command, the MCP server and the browser page, without the Mac app? Install
+them with Homebrew and start the host:
+
+```sh
+brew tap ldakhoa/tether
+brew install tether
+tether serve
+```
+
+See [Standalone CLI and browser UI without the Mac app](#standalone-cli-and-browser-ui-without-the-mac-app).
+
 ## Features
 
 ### Built for coding agents
@@ -361,11 +372,23 @@ starts Tether when it is not running. The skill and a reference of every tool's 
 
 ## Standalone CLI and browser UI without the Mac app
 
-You can build and run the `tether` CLI, `tether-mcp`, `tether-daemon` and the paired browser UI
-completely independently without installing or opening `Tether.app`.
+You can run the `tether` CLI, `tether-mcp`, `tether-daemon` and the paired browser UI completely
+independently without installing or opening `Tether.app`. The host needs an Apple silicon Mac with
+macOS 26 or later, and Xcode for iOS simulators.
 
-See the [standalone installation guide](Tools/tether-distribution/README.md) for the Homebrew
-and npm commands and host requirements.
+Install them with Homebrew:
+
+```sh
+brew tap ldakhoa/tether
+brew install tether
+tether serve
+```
+
+`tether serve` prints a pairing link for the browser page; add `--network` to open it from another
+computer or phone on the same network. The
+[standalone installation guide](Tools/tether-distribution/README.md) has the details and how a
+release is packaged. To build the same tools from source instead, follow the steps below; the
+commands after step 1 then run from `build/standalone/bin`.
 
 ### 1. Build the standalone tools
 
@@ -477,7 +500,15 @@ when the Android SDK build tools and a JDK are available at build time.
 
 ### 4. Connect an MCP agent without `Tether.app`
 
-Point your agent directly at the standalone `tether-mcp` binary:
+Point your agent directly at the standalone `tether-mcp` binary. With Homebrew it is
+`$(brew --prefix)/bin/tether-mcp`:
+
+```sh
+claude mcp add --scope user tether -- "$(brew --prefix)/bin/tether-mcp"
+codex mcp add tether -- "$(brew --prefix)/bin/tether-mcp"
+```
+
+From a source build:
 
 ```sh
 claude mcp add --scope user tether -- "$PWD/build/standalone/bin/tether-mcp"

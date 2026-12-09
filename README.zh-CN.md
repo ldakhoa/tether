@@ -52,6 +52,15 @@ CI；凡是有风险的操作，都要先经你批准。
 3. 想把设备交给编程智能体，就打开 MCP 服务器，然后在 Settings ▸ Agents 中点击智能体旁边的 Connect；详见
    [连接智能体](README.md#connecting-an-agent)。
 
+如果不需要 Mac 应用，只想要 `tether` 命令、MCP 服务器和浏览器页面，可以用 Homebrew 安装并启动主机
+（[详见这里](README.md#standalone-cli-and-browser-ui-without-the-mac-app)）：
+
+```sh
+brew tap ldakhoa/tether
+brew install tether
+tether serve
+```
+
 ## 功能
 
 ### 为编程智能体而生

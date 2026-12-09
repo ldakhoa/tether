@@ -54,6 +54,15 @@ Claude Code、Codex、Cursor などの AI コーディングエージェント�
 3. デバイスをコーディングエージェントに渡すには、MCP サーバをオンにし、Settings ▸ Agents で使いたい
    エージェントの横にある Connect を押します（[エージェントの接続](README.md#connecting-an-agent)を参照）。
 
+Mac アプリを使わず、`tether` コマンド、MCP サーバ、ブラウザページだけが必要な場合は、Homebrew で
+インストールしてホストを起動します（[詳しくはこちら](README.md#standalone-cli-and-browser-ui-without-the-mac-app)）。
+
+```sh
+brew tap ldakhoa/tether
+brew install tether
+tether serve
+```
+
 ## 機能
 
 ### コーディングエージェントのために
