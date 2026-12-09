@@ -83,6 +83,7 @@ public final class AppsModel {
     public private(set) var installState: InstallState = .idle
     /// Bundle identifiers of apps with an action in flight.
     public private(set) var busyBundleIDs: Set<String> = []
+    @ObservationIgnored private var refreshID = 0
 
     public init(session: any DeviceSession) {
         self.session = session
@@ -91,6 +92,10 @@ public final class AppsModel {
     public var isAndroid: Bool { session.device.platform == .android }
     public var isSupported: Bool { session.capabilities.contains(.apps) }
     public var canDownloadAppData: Bool { session.capabilities.contains(.appData) }
+    public var isInstalling: Bool {
+        if case .installing = installState { return true }
+        return false
+    }
 
     /// File extensions accepted by this device's platform.
     public var allowedInstallExtensions: Set<String> {
@@ -98,7 +103,7 @@ public final class AppsModel {
     }
 
     public func isInstallable(_ url: URL) -> Bool {
-        allowedInstallExtensions.contains(url.pathExtension.lowercased())
+        url.isFileURL && allowedInstallExtensions.contains(url.pathExtension.lowercased())
     }
     /// The last app data package downloaded for each bundle identifier, for Show in Finder.
     public private(set) var lastDownloads: [String: URL] = [:]
@@ -163,16 +168,21 @@ public final class AppsModel {
 
     public func refresh() async {
         guard isSupported else { return }
+        refreshID += 1
+        let id = refreshID
         isLoading = true
         defer {
-            isLoading = false
-            hasLoaded = true
+            if id == refreshID {
+                isLoading = false
+                hasLoaded = true
+            }
         }
         do {
-            apps = try await session.installedApps().sorted(by: Self.byName)
+            let installed = try await session.installedApps()
+            if id == refreshID { apps = installed.sorted(by: Self.byName) }
         } catch is CancellationError {
         } catch {
-            errorMessage = describe(error)
+            if id == refreshID { errorMessage = describe(error) }
         }
     }
 
@@ -238,24 +248,34 @@ public final class AppsModel {
     /// Installs the `.app`, `.ipa` or `.apk` at `url`, then reloads the list. Returns whether it worked.
     @discardableResult
     public func install(from url: URL) async -> Bool {
-        guard isInstallable(url) else {
+        await install(from: [url])
+    }
+
+    /// Installs the selected files in order and reloads the list, including after a partial
+    /// install. Stops at the first failure and reports it in `installState`.
+    @discardableResult
+    public func install(from urls: [URL]) async -> Bool {
+        guard isSupported, !isInstalling, !urls.isEmpty else { return false }
+        if let url = urls.first(where: { !isInstallable($0) }) {
             let expected = isAndroid ? "an .apk" : "an .app or .ipa"
             installState = .failed("\(url.lastPathComponent) isn’t an app. Choose \(expected) file.")
             return false
         }
-        if case .installing = installState { return false }
-        installState = .installing(url.lastPathComponent)
-        let accessing = url.startAccessingSecurityScopedResource()
-        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        do {
-            try await session.installApp(at: url)
-            installState = .idle
-            await refresh()
-            return true
-        } catch {
-            installState = .failed("Couldn’t install \(url.lastPathComponent): \(describe(error))")
-            return false
+        for (index, url) in urls.enumerated() {
+            installState = .installing(url.lastPathComponent)
+            do {
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                try await session.installApp(at: url)
+            } catch {
+                if index > 0 { await refresh() }
+                installState = .failed("Couldn’t install \(url.lastPathComponent): \(describe(error))")
+                return false
+            }
         }
+        await refresh()
+        installState = .idle
+        return true
     }
 
     public func dismissInstallError() {

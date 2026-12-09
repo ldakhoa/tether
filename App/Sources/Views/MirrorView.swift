@@ -35,6 +35,18 @@ struct MirrorView: View {
                                 takesKeys: !window.capturesKeyboard
                             )
                             AgentDrivingBanner(deviceID: mirror.device.id, window: window)
+                            if case .installing(let name)? = mirror.currentApps?.installState {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Installing \(name)…")
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                .font(.callout)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .glassEffect(.regular, in: .capsule)
+                            }
                             if let notice = mirror.notice {
                                 NoticeBanner(notice: notice) { mirror.notice = nil }
                                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -221,6 +233,8 @@ struct MirrorSurface: NSViewRepresentable {
         view.claimInitialDeviceSizing = { [weak window] in window?.claimInitialDeviceSizing() == true }
         view.onReleaseKeyboard = { [weak window] in window?.capturesKeyboard = false }
         view.onDropDesignImage = { [weak window] url in window?.designTools.loadComparison(from: url) }
+        view.acceptsAppDrop = { [weak mirror] urls in mirror?.acceptsAppDrop(urls) == true }
+        view.onDropApps = { [weak mirror] urls in mirror?.installDroppedApps(urls) }
         view.onScriptCommand = { [weak mirror] command in
             switch command {
             case .screenshot: mirror?.saveScreenshot(withFrame: false)

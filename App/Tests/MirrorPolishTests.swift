@@ -147,6 +147,36 @@ struct AndroidMenuDeliveryTests {
     }
 }
 
+@MainActor
+struct MirrorAppInstallTests {
+    @Test(arguments: [DevicePlatform.iOS, .android])
+    func appDropsInstallOnTheSelectedDevice(platform: DevicePlatform) async throws {
+        let android = platform == .android
+        let device = DeviceDescriptor(
+            id: "QA", name: "App Install", kind: android ? .emulator : .simulator,
+            platform: platform, osVersion: "1", modelName: "Phone", state: .booted, backendID: "fake"
+        )
+        let (mirror, session) = try await connectedMirror(device)
+        let apps = mirror.apps(for: session)
+        let first = URL(filePath: android ? "/tmp/Recipes.apk" : "/tmp/Recipes.app")
+        let second = URL(filePath: android ? "/tmp/Timers.apk" : "/tmp/Timers.ipa")
+        let wrongPlatform = URL(filePath: android ? "/tmp/Notes.ipa" : "/tmp/Notes.apk")
+        #expect(mirror.acceptsAppDrop([first, second]))
+        #expect(!mirror.acceptsAppDrop([first, wrongPlatform]))
+        let remote = try #require(URL(string: "https://example.test/\(first.lastPathComponent)"))
+        #expect(!mirror.acceptsAppDrop([remote]))
+        mirror.installDroppedApps([first, second])
+
+        for _ in 0..<200 where mirror.notice == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(mirror.notice?.title == "2 Apps Installed")
+        #expect(session.events == [.install(first), .install(second)])
+        #expect(apps.apps.contains { $0.bundleID == "com.example.Recipes" })
+        #expect(apps.apps.contains { $0.bundleID == "com.example.Timers" })
+    }
+}
+
 // MARK: Watch frame
 
 @MainActor

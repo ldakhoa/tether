@@ -57,6 +57,8 @@ final class MirrorNSView: NSView {
     var onReleaseKeyboard: (() -> Void)?
     /// An image or PDF was dropped on the mirror: a design to compare the screen with.
     var onDropDesignImage: ((URL) -> Void)?
+    var acceptsAppDrop: (([URL]) -> Bool)?
+    var onDropApps: (([URL]) -> Void)?
     /// A launch-argument script asks for a capture (see `PointerScript`).
     var onScriptCommand: ((PointerScript.Command) -> Void)?
 
@@ -1229,26 +1231,36 @@ final class MirrorNSView: NSView {
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        designImageURL(in: sender) == nil ? [] : .copy
+        droppedFiles(in: sender) == nil ? [] : .copy
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        designImageURL(in: sender) == nil ? [] : .copy
+        droppedFiles(in: sender) == nil ? [] : .copy
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        guard let url = designImageURL(in: sender) else { return false }
-        onDropDesignImage?(url)
+        guard let files = droppedFiles(in: sender) else { return false }
+        switch files {
+        case .apps(let urls): onDropApps?(urls)
+        case .design(let url): onDropDesignImage?(url)
+        }
         return true
     }
 
-    /// The image or PDF being dragged, when it is one and there is a screen to put it on.
-    private func designImageURL(in info: any NSDraggingInfo) -> URL? {
+    private enum DroppedFiles {
+        case apps([URL])
+        case design(URL)
+    }
+
+    private func droppedFiles(in info: any NSDraggingInfo) -> DroppedFiles? {
+        guard let urls = info.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] else { return nil }
+        if onDropApps != nil, acceptsAppDrop?(urls) == true { return .apps(urls) }
         guard onDropDesignImage != nil, geometry?.isEmpty == false,
-              let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
               urls.count == 1, let url = urls.first, DesignToolsState.isDesignImage(url)
         else { return nil }
-        return url
+        return .design(url)
     }
 
     // MARK: Scrolling

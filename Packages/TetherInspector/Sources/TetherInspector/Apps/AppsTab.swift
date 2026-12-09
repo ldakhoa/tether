@@ -87,10 +87,12 @@ private struct AppsContent: View {
             }
         }
         .sheet(item: $defaultsModel) { UserDefaultsSheet(model: $0) }
-        .fileImporter(isPresented: $isChoosingInstallFile, allowedContentTypes: installTypes) { result in
-            if case .success(let url) = result {
-                Task { await model.install(from: url) }
-            }
+        .fileImporter(
+            isPresented: $isChoosingInstallFile,
+            allowedContentTypes: installTypes,
+            allowsMultipleSelection: true
+        ) { result in
+            if case .success(let urls) = result { Task { await model.install(from: urls) } }
         }
         .fileImporter(
             isPresented: Binding(
@@ -106,7 +108,7 @@ private struct AppsContent: View {
                 downloadedData = await model.downloadAppData(app, to: folder)
             }
         }
-        .fileDialogMessage("Choose where to save the app’s data.")
+        .fileDialogMessage(appForDataDownload != nil ? "Choose where to save the app’s data." : "")
         .fileImporter(
             isPresented: Binding(
                 get: { appForDataReplace != nil },
@@ -175,12 +177,11 @@ private struct AppsContent: View {
         .padding(.bottom, 6)
     }
 
-    /// The + button under the list, as in the system's list editors.
     private var bottomBar: some View {
         HStack(spacing: 2) {
-            Button("Install App…", systemImage: "plus") { isChoosingInstallFile = true }
+            Button("Add Apps…", systemImage: "plus") { isChoosingInstallFile = true }
                 .help(model.isAndroid ? "Install an .apk" : "Install an .app or .ipa")
-                .disabled(isInstalling)
+                .disabled(model.isInstalling)
             Spacer()
             if model.isLoading && model.hasLoaded {
                 ProgressView().controlSize(.mini)
@@ -188,18 +189,13 @@ private struct AppsContent: View {
             Button("Refresh", systemImage: "arrow.clockwise") {
                 Task { await model.refresh() }
             }
+            .labelStyle(.iconOnly)
             .help("Reload the list of apps")
             .disabled(model.isLoading)
         }
-        .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
         .padding(.horizontal, 10)
         .frame(height: 28)
-    }
-
-    private var isInstalling: Bool {
-        if case .installing = model.installState { return true }
-        return false
     }
 
     @ViewBuilder
@@ -279,13 +275,9 @@ private struct AppsContent: View {
         }
         .dropDestination(for: URL.self) { urls, _ in
             let installable = urls.filter(model.isInstallable)
-            guard let url = installable.first else { return false }
-            Task {
-                for url in installable {
-                    guard await model.install(from: url) else { break }
-                }
-            }
-            return url.isFileURL
+            guard !model.isInstalling, !installable.isEmpty else { return false }
+            Task { await model.install(from: installable) }
+            return true
         } isTargeted: { isDropTargeted = $0 }
     }
 

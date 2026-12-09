@@ -149,7 +149,7 @@ declining an approval (4), so a script can stop instead of retrying.
 | --- | --- |
 | Info | Model, OS, connection, identifier, and how the mirror is running (engine, resolution, frame rate). |
 | Device Settings | Appearance, Liquid Glass, text size, accessibility options (reduce motion, slow animations, high contrast, colour filters), volume, simulated location and route playback, language and region. |
-| Apps | Installed apps; install by dropping an `.app`, `.ipa` or `.apk`; launch, terminate, uninstall; download an app's data. |
+| Apps | Choose **Add Apps…** or drop builds onto the device mirror or Apps tab to install. Use an `.app` or `.ipa` built for the selected Apple device, or an `.apk` for Android. Launch, terminate, uninstall, or download an app's data. |
 | Reports | The system log with process and level filters, pause and follow; crash reports summarised to the exception and the crashed thread. |
 | Network | App Metrics shows live URLSession summaries from opted-in Debug apps on iOS simulators. Proxy captures HTTP and HTTPS headers and bodies, exports HAR and cURL, and can slow or fail traffic. |
 | Build & Run | Builds an Xcode or Android Gradle project onto the device and runs it, with a history of builds: count, median time, clean against incremental, failures. |

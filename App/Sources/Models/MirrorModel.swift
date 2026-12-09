@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import OSLog
 import TetherCore
+import TetherInspector
 
 /// One booted device's live connection: display, input, buttons, rotation, screenshots,
 /// and recording. Shared by every window that shows the device.
@@ -60,6 +61,7 @@ final class MirrorModel {
     @ObservationIgnored private var foldTask: Task<Void, Never>?
     @ObservationIgnored private var input: InputPipeline?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
+    @ObservationIgnored private var appsModel: AppsModel?
     private nonisolated static let logger = Logger(subsystem: Tether.identity.loggerSubsystem, category: "Mirror")
 
     /// Read each time a screenshot is saved.
@@ -478,6 +480,38 @@ final class MirrorModel {
             try? await Task.sleep(for: .seconds(notice.fileURL == nil ? 3 : 6))
             guard !Task.isCancelled else { return }
             self?.notice = nil
+        }
+    }
+
+    // MARK: Apps
+
+    /// The mirror and Apps inspector share the install status and refreshed list for a session.
+    func apps(for session: any DeviceSession) -> AppsModel {
+        if let appsModel, appsModel.session === session { return appsModel }
+        let model = AppsModel(session: session)
+        appsModel = model
+        return model
+    }
+
+    var currentApps: AppsModel? {
+        guard let session, capabilities.contains(.apps) else { return nil }
+        return apps(for: session)
+    }
+
+    func acceptsAppDrop(_ urls: [URL]) -> Bool {
+        guard let apps = currentApps else { return false }
+        return !apps.isInstalling && !urls.isEmpty && urls.allSatisfy(apps.isInstallable)
+    }
+
+    func installDroppedApps(_ urls: [URL]) {
+        guard acceptsAppDrop(urls), let apps = currentApps else { return }
+        Task { [weak self] in
+            if await apps.install(from: urls) {
+                let title = urls.count == 1 ? "App Installed" : "\(urls.count) Apps Installed"
+                self?.show(Notice(title: title, message: urls.count == 1 ? urls.first?.lastPathComponent : nil))
+            } else if case .failed(let message) = apps.installState {
+                self?.show(Notice(title: "Couldn’t Add Apps", message: message, isError: true))
+            }
         }
     }
 

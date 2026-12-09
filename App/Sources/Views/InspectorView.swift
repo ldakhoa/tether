@@ -732,7 +732,10 @@ struct DeviceSessionTab: View {
         case .settings:
             DeviceSettingsTab(session: session)
         case .apps:
-            AppsTab(session: session, userDefaultsApp: DemoLaunchState.userDefaultsApp())
+            let mirror = model.mirror(for: device)
+            let apps = mirror.currentApps ?? mirror.apps(for: session)
+            AppsTab(model: apps, userDefaultsApp: DemoLaunchState.userDefaultsApp())
+                .id(ObjectIdentifier(apps))
         case .reports:
             ReportsTab(session: session, summarizer: environment.reportSummarizer)
         case .network:
