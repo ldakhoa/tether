@@ -45,7 +45,9 @@ if [[ ! "$version_output" =~ $version_pattern ]]; then
     exit 1
 fi
 version="${BASH_REMATCH[1]}"
-archive="ldakhoa-tether-$version.tgz"
+# npm names a scoped package's archive after the scope and name: @scope/name -> scope-name-<version>.tgz.
+package_name="$(node -p "require('$root/Tools/tether-distribution/package.json').name")"
+archive="$(printf '%s' "${package_name#@}" | tr '/' '-')-$version.tgz"
 
 mkdir -p "$out/Formula"
 stage="$(mktemp -d "$out/.package.XXXXXX")"

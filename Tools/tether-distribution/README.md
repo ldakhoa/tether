@@ -14,16 +14,16 @@ tether serve
 
 If Homebrew asks for tap trust, run `brew trust --formula ldakhoa/tether/tether` after tapping.
 
-Once the npm package is available, `npx @ldakhoa/tether` starts the same server. Pass a command
+Once the npm package is available, `npx @ldakhoa1/tether` starts the same server. Pass a command
 to use the CLI or customize the server.
 
 ```sh
-npx @ldakhoa/tether
-npx @ldakhoa/tether serve --demo
+npx @ldakhoa1/tether
+npx @ldakhoa1/tether serve --demo
 ```
 
 Open the pairing link printed by the server. To connect from another computer or phone on the
-same network, start the host with `tether serve --network` or `npx @ldakhoa/tether serve --network`
+same network, start the host with `tether serve --network` or `npx @ldakhoa1/tether serve --network`
 and open the printed HTTPS link there. See the
 [standalone browser setup](../../Packages/TetherDaemon/README.md#browser-ui) for details.
 
@@ -42,17 +42,17 @@ Tools/tether-distribution/package.sh https://downloads.example.com/tether
 The script uses the version reported by `tether --version` and writes two files under
 `build/release/browser-cli/`.
 
-- `ldakhoa-tether-<version>.tgz` is the npm package and the archive referenced by Homebrew.
+- `ldakhoa1-tether-<version>.tgz` is the npm package and the archive referenced by Homebrew.
 - `Formula/tether.rb` pins the download URL and SHA-256 checksum for the tap.
 
 The script creates local files. A release needs the archive at the generated formula's URL,
-the formula in the tap, and the archive published under `@ldakhoa/tether` in the npm registry.
+the formula in the tap, and the archive published under `@ldakhoa1/tether` in the npm registry.
 
 Attach the archive to the Mac app release alongside the signed `appcast.xml`, or host it separately.
 For a CLI-only GitHub release, use a separate tag such as `cli-v0.1.0` and set `--latest=false` when
 creating the release. Keep the app release as GitHub's latest release so Sparkle can still fetch
 its appcast.
 
-Verify the downloaded package with `brew test tether` and `npx @ldakhoa/tether serve --demo` on a
+Verify the downloaded package with `brew test tether` and `npx @ldakhoa1/tether serve --demo` on a
 clean Apple silicon Mac. Check that the pairing link opens and that a second device can connect
 with `--network`.
