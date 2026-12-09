@@ -67,7 +67,8 @@ brew install tether
 tether serve
 ```
 
-See [Standalone CLI and browser UI without the Mac app](#standalone-cli-and-browser-ui-without-the-mac-app).
+With Node.js, `npx @ldakhoa1/tether` starts the same host without installing anything. See
+[Standalone CLI and browser UI without the Mac app](#standalone-cli-and-browser-ui-without-the-mac-app).
 
 ## Features
 
@@ -383,6 +384,9 @@ brew tap ldakhoa/tether
 brew install tether
 tether serve
 ```
+
+Or run the same package with Node.js, without installing it: `npx @ldakhoa1/tether` starts the
+host, and `npx @ldakhoa1/tether <command>` runs any other `tether` command.
 
 `tether serve` prints a pairing link for the browser page; add `--network` to open it from another
 computer or phone on the same network. The

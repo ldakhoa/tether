@@ -14,8 +14,8 @@ tether serve
 
 If Homebrew asks for tap trust, run `brew trust --formula ldakhoa/tether/tether` after tapping.
 
-Once the npm package is available, `npx @ldakhoa1/tether` starts the same server. Pass a command
-to use the CLI or customize the server.
+With Node.js, `npx @ldakhoa1/tether` starts the same server. Pass a command to use the CLI or
+customize the server.
 
 ```sh
 npx @ldakhoa1/tether

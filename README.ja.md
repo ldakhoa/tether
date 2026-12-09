@@ -63,6 +63,8 @@ brew install tether
 tether serve
 ```
 
+Node.js があれば、`npx @ldakhoa1/tether` でインストールせずに同じホストを起動できます。
+
 ## 機能
 
 ### コーディングエージェントのために

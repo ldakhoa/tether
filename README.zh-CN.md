@@ -61,6 +61,8 @@ brew install tether
 tether serve
 ```
 
+如果装有 Node.js，也可以不安装，直接用 `npx @ldakhoa1/tether` 启动同样的主机。
+
 ## 功能
 
 ### 为编程智能体而生
