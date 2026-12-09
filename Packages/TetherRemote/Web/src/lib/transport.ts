@@ -1,0 +1,74 @@
+// How the page reaches the host: everything it assumes about the server that serves it, in one
+// place. The server side is `WebClientServer` and `RemoteControlServer` in TetherRemoteHost.
+
+export interface HostConfig {
+  hostId: string;
+  hostName: string;
+  versions: { min: number; max: number };
+}
+
+/** The largest WebSocket message the host accepts. */
+export const MAX_MESSAGE_BYTES = 1024 * 1024;
+
+/** How long a connection may take from opening the socket to an established session. */
+export const HANDSHAKE_TIMEOUT_MS = 15_000;
+
+/** What the page says when it is not in a secure context. */
+export const INSECURE_CONTEXT_MESSAGE = 'Open this page through localhost or https. Browsers show '
+  + 'the device’s screen only on secure pages: on this Mac use the address Tether opens; from '
+  + 'another device on the same network turn on Allow on This Network in Tether’s Settings ▸ '
+  + 'Remote and open the https address it shows; from farther away use an SSH forward (then '
+  + 'http://localhost:<port>/) or an HTTPS proxy whose name is listed there.';
+
+/** Reads /config.json. */
+export async function loadConfig(): Promise<HostConfig> {
+  const response = await fetch('/config.json', { cache: 'no-store' });
+  if (!response.ok) {
+    throw new Error(`The page could not read its settings (HTTP ${response.status}).`);
+  }
+  const config = (await response.json()) as Partial<HostConfig>;
+  if (typeof config.hostId !== 'string' || config.hostId === '') {
+    throw new Error('Tether is not ready for browsers yet.');
+  }
+  return {
+    hostId: config.hostId,
+    hostName: typeof config.hostName === 'string' ? config.hostName : 'Tether',
+    versions: config.versions ?? { min: 1, max: 1 },
+  };
+}
+
+/**
+ * The protocol's WebSocket address: the page's own host and port at /ws, `wss:` when the page
+ * came over https (Tether's own on the local network, or a proxy in front of it) and `ws:`
+ * otherwise.
+ */
+export function webSocketURL(pageLocation: Pick<Location, 'protocol' | 'host'> = location): string {
+  const scheme = pageLocation.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${scheme}//${pageLocation.host}/ws`;
+}
+
+/** Opens the protocol's WebSocket. */
+export function openSocket(): WebSocket {
+  const socket = new WebSocket(webSocketURL());
+  socket.binaryType = 'arraybuffer';
+  return socket;
+}
+
+/** Writes bytes to the socket, in messages the host accepts. */
+export function writeBytes(socket: Pick<WebSocket, 'send'>, bytes: Uint8Array): void {
+  for (let offset = 0; offset < bytes.length; offset += MAX_MESSAGE_BYTES) {
+    socket.send(bytes.subarray(offset, offset + MAX_MESSAGE_BYTES));
+  }
+}
+
+/**
+ * The pairing code in the address, `#pair=123456`, which Tether's "Open in Browser" adds.
+ * Removes it from the address bar at once, so it is not kept in the history or bookmarked.
+ */
+export function takePairingCode(): string | null {
+  const match = /(?:^#|&)pair=([0-9 ]{6,9})(?:&|$)/.exec(location.hash);
+  if (location.hash) {
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+  return match ? match[1].replace(/\D/g, '') : null;
+}

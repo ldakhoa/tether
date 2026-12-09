@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use tether_mcp::Context;
 
 use crate::client::{Client, RpcError};
+use crate::remote_connect::{self, RemoteUrl};
 
 pub mod exit {
     pub const OK: i32 = 0;
@@ -52,6 +53,7 @@ pub const ASKS_FIRST: &[&str] = &[
     "lookin_modify_view",
     "network_start",
     "request_user",
+    "start_browser_pairing",
 ];
 
 pub struct Session {
@@ -64,6 +66,8 @@ pub struct Session {
 pub struct Options {
     /// `--socket`: the socket to use instead of `TETHER_MCP_SOCKET` or Tether's own.
     pub socket: Option<std::path::PathBuf>,
+    pub url: Option<String>,
+    pub auth_token: Option<String>,
     pub no_launch: bool,
     pub timeout: Duration,
     pub verbose: bool,
@@ -126,6 +130,26 @@ fn failure_of(error: RpcError, what: &str, timeout: Duration) -> Failure {
 
 impl Session {
     pub fn open(options: &Options) -> Result<Self, Failure> {
+        if let Some(url) = remote_connect::target(options)? {
+            return Self::open_remote(url, options);
+        }
+        Self::open_local(options)
+    }
+
+    pub fn open_remote(url: RemoteUrl, options: &Options) -> Result<Self, Failure> {
+        let token = remote_connect::token(options.auth_token.as_deref()).ok_or_else(|| {
+            Failure::new(
+                exit::USAGE,
+                "Set TETHER_AUTH_TOKEN or pass --auth-token for the remote connection.",
+            )
+        })?;
+        let authorization = remote_connect::authorization(&token)?;
+        let client = Client::remote(url, authorization, options.verbose)
+            .map_err(|error| failure_of(error, "the handshake", options.timeout))?;
+        Self::start_client(client, options.timeout)
+    }
+
+    pub fn open_local(options: &Options) -> Result<Self, Failure> {
         let context = context(options);
         let stream = tether_mcp::connect(&context)
             .map_err(|message| Failure::new(exit::UNREACHABLE, message))?;
@@ -136,8 +160,10 @@ impl Session {
         stream: std::os::unix::net::UnixStream,
         options: &Options,
     ) -> Result<Self, Failure> {
-        let mut client = Client::new(stream, options.verbose);
-        let timeout = options.timeout;
+        Self::start_client(Client::new(stream, options.verbose), options.timeout)
+    }
+
+    fn start_client(mut client: Client, timeout: Duration) -> Result<Self, Failure> {
         let server_info = client
             .request(
                 "initialize",
@@ -149,8 +175,11 @@ impl Session {
                 timeout,
             )
             .map_err(|e| failure_of(e, "the handshake", timeout))?;
+        if let Some(version) = server_info.get("protocolVersion").and_then(Value::as_str) {
+            client.set_protocol(version);
+        }
         client
-            .notify("notifications/initialized", json!({}))
+            .notify("notifications/initialized", json!({}), timeout)
             .map_err(|e| failure_of(e, "the handshake", timeout))?;
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
@@ -176,6 +205,10 @@ impl Session {
             tools,
             timeout,
         })
+    }
+
+    pub fn is_remote(&self) -> bool {
+        self.client.is_remote()
     }
 
     pub fn tool(&self, name: &str) -> Option<&Value> {

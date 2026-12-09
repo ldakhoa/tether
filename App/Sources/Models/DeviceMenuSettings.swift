@@ -15,6 +15,7 @@ final class DeviceMenuSettings {
     /// Whether the device can be told where it is.
     private(set) var supportsLocation = false
     private(set) var deviceID: DeviceID?
+    private var enabledOverlays: [DeviceID: Set<CADebugOption>] = [:]
     @ObservationIgnored private var registry: DeviceRegistry?
     @ObservationIgnored private var menuObserver: (any NSObjectProtocol)?
 
@@ -68,6 +69,22 @@ final class DeviceMenuSettings {
         guard let id = deviceID, let registry else { return }
         try? await registry.session(for: id).setSimulatedLocation(location)
         await refresh()
+    }
+
+    func isCADebugEnabled(_ option: CADebugOption) -> Bool {
+        if option == .slowAnimations, let slow = state?.slowAnimations { return slow }
+        return deviceID.flatMap { enabledOverlays[$0]?.contains(option) } ?? false
+    }
+
+    func setCADebug(_ option: CADebugOption, enabled: Bool) async throws {
+        guard let id = deviceID, let registry else { return }
+        try await registry.session(for: id).setCADebugOption(option, enabled: enabled)
+        if enabled {
+            enabledOverlays[id, default: []].insert(option)
+        } else {
+            enabledOverlays[id]?.remove(option)
+        }
+        if option == .slowAnimations { await refresh() }
     }
 
     /// The offered level closest to the device's volume.

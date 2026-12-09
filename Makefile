@@ -13,7 +13,7 @@ SHELL := /bin/bash
 # The steps of a command run in the order written; parallelism belongs to the tools, through JOBS.
 .NOTPARALLEL:
 
-export PATH := $(HOME)/.cargo/bin:$(PATH)
+export PATH := /opt/homebrew/bin:$(HOME)/.cargo/bin:$(PATH)
 
 # Parallel jobs given to cargo, swift and xcodebuild.
 JOBS ?= 8
@@ -57,7 +57,7 @@ doctor: ## Check that Xcode, Tuist and Rust are installed
 	need cargo "install Rust from https://rustup.rs"; \
 	if command -v rustup >/dev/null; then \
 		installed="$$(rustup target list --installed)"; \
-		for target in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim; do \
+		for target in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim wasm32-unknown-unknown; do \
 			if grep -qx "$$target" <<<"$$installed"; then printf '  ok       %s\n' "$$target"; \
 			elif [[ $$target == aarch64-apple-darwin ]]; then \
 				printf '  missing  %s: rustup target add %s\n' "$$target" "$$target"; ok=0; \
@@ -75,7 +75,7 @@ setup: doctor bindings generate ## Prepare a fresh checkout: Rust bindings, then
 ##@ Build and run
 
 .PHONY: build
-build: $(WORKSPACE) ## Build the Mac app (Debug, "Tether Debug")
+build: remote-core $(WORKSPACE) ## Build the Mac app (Debug, "Tether Debug")
 	$(XCODEBUILD) build
 
 .PHONY: run
@@ -94,14 +94,18 @@ core: ## Build the Rust core, tether-mcp, the tether command and their Swift bin
 	$(HEAVY) Scripts/build-core.sh $(BINDINGS_FLAG)
 
 .PHONY: remote-core
-remote-core: ## Build the remote protocol and its Swift bindings
+remote-core: ## Build the remote protocol, Swift bindings and browser client
 	$(HEAVY) Scripts/build-remote-core.sh $(BINDINGS_FLAG)
 
-.PHONY: standalone standalone-cli install-cli
-standalone: standalone-cli ## Build the standalone daemon and command-line tools
-
-standalone-cli: ## Build the standalone daemon and command-line tools
+.PHONY: standalone standalone-cli standalone-web install-cli
+standalone: ## Build the standalone CLI and browser assets
 	JOBS=$(JOBS) $(HEAVY) Scripts/build-standalone.sh $(BINDINGS_FLAG)
+
+standalone-cli: ## Build only the standalone daemon and command-line tools
+	JOBS=$(JOBS) $(HEAVY) Scripts/build-standalone.sh --cli-only $(BINDINGS_FLAG)
+
+standalone-web: ## Build only the standalone browser assets
+	$(HEAVY) Scripts/build-standalone.sh --web-only
 
 install-cli: standalone-cli ## Install the CLI and MCP tools into PREFIX (default ~/.local)
 	$(HEAVY) Scripts/install-standalone.sh --prefix "$(PREFIX)"
@@ -116,10 +120,10 @@ clean: ## Delete what the builds made (keeps Core/target, cargo's cache)
 ##@ Check
 
 .PHONY: check
-check: bindings test-core lint test-packages generate test-app ## Everything a commit must pass
+check: bindings test-core lint test-packages test-web generate test-app ## Everything a commit must pass
 
 .PHONY: test
-test: test-core test-packages test-app ## All tests: Rust, Swift packages, the app
+test: test-core test-packages test-web test-app ## All tests: Rust, Swift packages, browser and Mac apps
 
 .PHONY: test-core
 test-core: ## Rust tests
@@ -136,6 +140,15 @@ test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore,
 			$(if $(FILTER),--filter '$(FILTER)',)) || failed+=("$$(basename "$$package")"); \
 	done; \
 	if (( $${#failed[@]} )); then echo "error: tests failed in: $${failed[*]}" >&2; exit 1; fi
+
+.PHONY: test-web
+test-web: remote-core ## Build and test the browser client
+	$(HEAVY) node --test Packages/TetherRemote/Tests/Web/
+	$(HEAVY) node --test Tools/tether-middleware/test/
+
+.PHONY: bench-web
+bench-web: ## Measure how smoothly the browser page shows video (headless; ARGS="--help" lists options)
+	Scripts/bench-web.sh $(ARGS)
 
 .PHONY: test-app
 test-app: $(WORKSPACE) ## The Mac app's unit and snapshot tests

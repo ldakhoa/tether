@@ -1,0 +1,187 @@
+import Foundation
+import Network
+import TetherAgent
+import TetherCore
+import TetherRemoteHost
+
+@MainActor
+final class DaemonBrowser: AgentBrowserControl {
+    struct Access: Sendable {
+        let page: URL
+        let networkPages: [URL]
+        let fingerprint: String?
+        let networkProblem: String?
+    }
+
+    private let options: DaemonOptions
+    private let registry: DeviceRegistry
+    private let store: any RemoteSecureStore
+    private weak var agent: TetherAgentServer?
+    private var remote: RemoteControlServer?
+    private var starting: Task<Void, any Error>?
+    private var closed = false
+    private var pairingExpiry: (code: String, date: Date)?
+
+    init(options: DaemonOptions, registry: DeviceRegistry, state: URL) {
+        self.options = options
+        self.registry = registry
+        if options.keychain {
+            store = KeychainSecureStore(service: RemoteControlServer.keychainService)
+        } else {
+            let directory = options.stateDirectory != nil || options.demo
+                ? state.appending(path: "Remote", directoryHint: .isDirectory)
+                : URL.applicationSupportDirectory.appending(path: "Tether/standalone-remote")
+            store = FileSecureStore(directory: directory)
+        }
+    }
+
+    func attach(_ server: TetherAgentServer) {
+        agent = server
+    }
+
+    func stop() {
+        closed = true
+        starting?.cancel()
+        remote?.stop()
+        remote = nil
+    }
+
+    func start() async throws -> Access {
+        try await access(using: host())
+    }
+
+    func startBrowserPairing(_ request: AgentBrowserPairingRequest) async throws -> AgentBrowserPairing {
+        let added = BrowserHostList(parsing: request.allowHosts)
+        if let bad = added.invalid.first {
+            throw DaemonOptionError(message: "\(bad) is not a host name. Use the proxy host without a scheme or path.")
+        }
+        let host = try host()
+        if !added.names.isEmpty {
+            host.setBrowserAllowedHosts((host.browserAllowedHosts + added.names).map(\.description))
+        }
+        if request.network, !host.allowsBrowserNetwork { host.setAllowsBrowserNetwork(true) }
+        let access = try await access(using: host)
+        try Task.checkCancellation()
+        let pairing = try openPairing(on: host)
+        return AgentBrowserPairing(
+            code: pairing.code, expiresAt: pairing.expires, attemptsLeft: pairing.attempts,
+            localLink: Self.link(access.page, code: pairing.code),
+            port: try browserPort(access.page),
+            networkLinks: access.networkPages.map { Self.link($0, code: pairing.code) },
+            certificateFingerprint: access.fingerprint, networkProblem: access.networkProblem,
+            allowedHosts: host.browserAllowedHosts.map(\.description), turnedOnRemote: true
+        )
+    }
+
+    private func host() throws -> RemoteControlServer {
+        guard !closed, let agent else { throw CancellationError() }
+        if let remote { return remote }
+        let host = try RemoteControlServer(
+            registry: registry, store: store, advertises: false,
+            browserPort: NWEndpoint.Port(rawValue: options.webPort),
+            webRoot: options.webRoot ?? options.standaloneWebRoot,
+            webAPIOnly: options.webAPIOnly,
+            browserAllowedHosts: options.allowedHosts, allowsBrowserNetwork: options.network,
+            toolRunner: AgentToolRunner(server: agent)
+        )
+        remote = host
+        return host
+    }
+
+    private func access(using host: RemoteControlServer) async throws -> Access {
+        // Startup can suspend while Network.framework binds. Concurrent callers share the same
+        // startup, including calls that add a proxy host while the page is coming up.
+        if let starting {
+            try await starting.value
+        } else {
+            let task = Task { try await host.start() }
+            starting = task
+            defer { starting = nil }
+            try await task.value
+        }
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
+        let page: URL
+        switch host.browserStatus {
+        case .running(let url): page = url
+        case .failed(let message): throw RemoteServerError.listenerFailed(message)
+        case .off, .starting: throw RemoteServerError.browserAccessOff
+        }
+
+        if host.allowsBrowserNetwork {
+            let deadline = ContinuousClock.now + .seconds(15)
+            while true {
+                guard !closed else { throw CancellationError() }
+                switch host.browserNetworkStatus {
+                case .running(let endpoints):
+                    return Access(page: page, networkPages: endpoints.pageURLs, fingerprint: endpoints.certificateFingerprint, networkProblem: nil)
+                case .failed(let message):
+                    return Access(page: page, networkPages: [], fingerprint: nil, networkProblem: message)
+                case .off, .starting:
+                    if .now >= deadline {
+                        return Access(page: page, networkPages: [], fingerprint: nil, networkProblem: "HTTPS did not start in time.")
+                    }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
+        }
+        return Access(page: page, networkPages: [], fingerprint: nil, networkProblem: nil)
+    }
+
+    private func openPairing(on host: RemoteControlServer) throws -> (code: String, expires: Date, attempts: Int) {
+        if let previous = pairingExpiry, previous.date > .now {
+            switch host.pairingState {
+            case .open(let code, _, _, let attempts), .coolingDown(let code, _, _, let attempts):
+                if code == previous.code { return (code, previous.date, attempts) }
+            default: break
+            }
+        }
+        _ = try host.beginBrowserPairing()
+        guard case .open(let code, _, let expires, let attempts) = host.pairingState else {
+            throw RemoteServerError.notRunning
+        }
+        pairingExpiry = (code, expires)
+        return (code, expires, attempts)
+    }
+
+    private func browserPort(_ url: URL) throws -> UInt16 {
+        guard let port = url.port, let value = UInt16(exactly: port), value != 0 else {
+            throw RemoteServerError.browserAccessOff
+        }
+        return value
+    }
+
+    private static func link(_ page: URL, code: String) -> URL {
+        var components = URLComponents(url: page, resolvingAgainstBaseURL: false)
+        components?.fragment = "pair=\(code)"
+        return components?.url ?? page
+    }
+
+    nonisolated static func reportPairing(_ pairing: AgentBrowserPairing, apiOnly: Bool, output: DaemonOutput) {
+        let expiry = pairing.expiresAt.ISO8601Format()
+        let message = apiOnly
+            ? "Browser endpoints at \(pairing.localLink). Use code \(pairing.code) on the separately hosted page before \(expiry)."
+            : "Open \(pairing.localLink) to pair. Code \(pairing.code) expires at \(expiry)."
+        output.emit("pairing", message, fields: [
+            "url": pairing.localLink.absoluteString, "code": pairing.code, "expires_at": expiry,
+            "port": String(pairing.port),
+        ])
+        reportNetwork(pairing.networkLinks, fingerprint: pairing.certificateFingerprint, problem: pairing.networkProblem, output: output)
+    }
+
+    nonisolated static func reportAccess(_ access: Access, apiOnly: Bool, output: DaemonOutput) {
+        let service = apiOnly ? "Browser endpoints" : "Browser UI"
+        output.emit("web", "\(service) listening at \(access.page).", fields: ["url": access.page.absoluteString])
+        reportNetwork(access.networkPages, fingerprint: access.fingerprint, problem: access.networkProblem, output: output)
+    }
+
+    private nonisolated static func reportNetwork(_ pages: [URL], fingerprint: String?, problem: String?, output: DaemonOutput) {
+        if let problem { output.emit("error", "Browser HTTPS: \(problem)") }
+        for page in pages {
+            let suffix = fingerprint.map { " Certificate SHA-256 fingerprint \($0)." } ?? ""
+            var fields = ["url": page.absoluteString]
+            fields["certificate_fingerprint"] = fingerprint
+            output.emit("network", "Browser HTTPS at \(page).\(suffix)", fields: fields)
+        }
+    }
+}

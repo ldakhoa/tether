@@ -12,7 +12,7 @@ import TetherCore
 public final class CameraFeedModel {
     /// What the Source pop-up shows.
     public enum Choice: Hashable, Sendable, CaseIterable {
-        case off, image, video, macCamera
+        case off, placeholder, image, video, macCamera
     }
 
     public let session: any DeviceSession
@@ -46,7 +46,8 @@ public final class CameraFeedModel {
     public private(set) var isChanging = false
 
     public var choice: Choice {
-        switch status.source {
+        if status.isPlaceholder { return .placeholder }
+        return switch status.source {
         case nil: .off
         case .image: .image
         case .video: .video
@@ -62,7 +63,8 @@ public final class CameraFeedModel {
 
     /// The source in a few words: "Off", the file's name, or the camera's name.
     public var sourceTitle: String {
-        switch status.source {
+        if status.isPlaceholder { return "Placeholder" }
+        return switch status.source {
         case nil: "Off"
         case .image(let url), .video(let url): url.lastPathComponent
         case .macCamera:
@@ -77,7 +79,7 @@ public final class CameraFeedModel {
     public func refresh() {
         guard let cameraSession else { return }
         status = cameraSession.cameraFeedStatus
-        preview = status.source == nil ? nil : cameraSession.cameraFeedPreview()
+        preview = choice == .off ? nil : cameraSession.cameraFeedPreview()
     }
 
     public func loadCameras() async {
@@ -121,7 +123,19 @@ public final class CameraFeedModel {
         await change(to: .macCamera(id: camera.id))
     }
 
+    public func usePlaceholder() async {
+        await change { try await $0.setCameraFeedPlaceholder() }
+    }
+
+    public func setMirrorMode(_ mode: CameraMirrorMode) async {
+        await change { try await $0.setCameraFeedMirrorMode(mode) }
+    }
+
     private func change(to source: CameraFeedSource?) async {
+        await change { try await $0.setCameraFeedSource(source) }
+    }
+
+    private func change(_ action: (any CameraFeedSession) async throws -> Void) async {
         guard let cameraSession, !isChanging else { return }
         isChanging = true
         problem = nil
@@ -130,7 +144,7 @@ public final class CameraFeedModel {
             refresh()
         }
         do {
-            try await cameraSession.setCameraFeedSource(source)
+            try await action(cameraSession)
         } catch {
             problem = describe(error)
         }

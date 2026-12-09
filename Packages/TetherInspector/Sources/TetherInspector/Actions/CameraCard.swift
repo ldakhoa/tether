@@ -22,6 +22,7 @@ struct CameraCard: View {
                 InspectorPopUp("Camera Source", selection: choice, valueTitle: camera.isChanging ? "Changing…" : camera.choice.title) {
                     Text("Off").tag(CameraFeedModel.Choice.off)
                     Divider()
+                    Text("Placeholder").tag(CameraFeedModel.Choice.placeholder)
                     Text("Image…").tag(CameraFeedModel.Choice.image)
                     Text("Video…").tag(CameraFeedModel.Choice.video)
                     Text("Mac Camera").tag(CameraFeedModel.Choice.macCamera)
@@ -29,7 +30,15 @@ struct CameraCard: View {
                 }
             }
             sourceDetailRow
-            if camera.status.source != nil {
+            RowDivider()
+            InspectorRow("Preview Mirroring", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+                InspectorPopUp("Preview Mirroring", selection: mirrorMode, valueTitle: camera.status.mirrorMode.rawValue.capitalized) {
+                    ForEach(CameraMirrorMode.allCases, id: \.self) { mode in
+                        Text(mode.rawValue.capitalized).tag(mode)
+                    }
+                }
+            }
+            if camera.choice != .off {
                 RowDivider()
                 previewRow
             }
@@ -153,11 +162,19 @@ struct CameraCard: View {
             set: { choice in
                 switch choice {
                 case .off: Task { await camera.turnOff() }
+                case .placeholder: Task { await camera.usePlaceholder() }
                 case .image: chooseFile(.image)
                 case .video: chooseFile(.video)
                 case .macCamera: Task { await camera.useMacCamera(id: camera.macCameraID) }
                 }
             }
+        )
+    }
+
+    private var mirrorMode: Binding<CameraMirrorMode> {
+        Binding(
+            get: { camera.status.mirrorMode },
+            set: { mode in Task { await camera.setMirrorMode(mode) } }
         )
     }
 
@@ -190,6 +207,7 @@ extension CameraFeedModel.Choice {
     var title: String {
         switch self {
         case .off: "Off"
+        case .placeholder: "Placeholder"
         case .image: "Image"
         case .video: "Video"
         case .macCamera: "Mac Camera"

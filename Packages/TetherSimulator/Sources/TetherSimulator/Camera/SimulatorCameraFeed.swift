@@ -63,8 +63,9 @@ final class SimulatorCameraFeed: Sendable {
     }
 
     var status: CameraFeedStatus {
-        state.withLock {
-            CameraFeedStatus(source: $0.source, width: width, height: height, framesWritten: $0.framesWritten, problem: $0.problem, isPlaceholder: $0.isPlaceholder)
+        let mirrorMode = mirrorMode
+        return state.withLock {
+            CameraFeedStatus(source: $0.source, width: width, height: height, framesWritten: $0.framesWritten, problem: $0.problem, isPlaceholder: $0.isPlaceholder, mirrorMode: mirrorMode)
         }
     }
 

@@ -12,6 +12,10 @@ struct ApprovalCenterTests {
         while center.pendingCount < count { await Task.yield() }
     }
 
+    @Test func pasteTextHasAHumanReadableActionName() {
+        #expect(ApprovalPolicy.actionName(for: "paste_text") == "Paste text to simulator")
+    }
+
     @Test func eachCallerGetsItsOwnDecision() async {
         let center = ApprovalCenter()
         let first = request("first")

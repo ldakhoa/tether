@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import TetherCore
+import UniformTypeIdentifiers
 
 /// The View menu's inspector shortcuts, as in Xcode: ⌥⌘0 shows and hides the inspector, ⌥⌘1 to
 /// ⌥⌘9 open its tabs.
@@ -33,6 +34,31 @@ struct DeviceCommands: Commands {
     private var mirror: MirrorModel? {
         guard let device, device.isBooted else { return nil }
         return model.existingMirror(for: device.id)
+    }
+
+    private func runSimulatorAction(
+        on id: DeviceID, _ action: @escaping @Sendable (any DeviceSession) async throws -> Void
+    ) {
+        Task {
+            do {
+                let session = try await model.environment.registry.session(for: id)
+                try await action(session)
+            } catch {
+                model.devices.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func importMedia(on id: DeviceID) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image, .movie]
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Import"
+        panel.begin { response in
+            guard response == .OK else { return }
+            let files = panel.urls
+            runSimulatorAction(on: id) { try await $0.addMedia(files) }
+        }
     }
 
     var body: some Commands {
@@ -76,7 +102,29 @@ struct DeviceCommands: Commands {
             DesignToolsMenu(window: target?.window)
             if let settings = target?.window.deviceSettings, settings.deviceID == device?.id {
                 Divider()
-                DeviceSettingsMenus(settings: settings, platform: platform)
+                DeviceSettingsMenus(
+                    settings: settings, platform: platform,
+                    showsSimulatorDebug: device?.kind == .simulator && platform != .android
+                )
+                if let device, device.kind == .simulator, device.isBooted, device.platform != .android {
+                    Menu("Core Animation") {
+                        ForEach(CADebugOption.allCases, id: \.self) { option in
+                            Toggle(option.menuTitle, isOn: Binding(
+                                get: { settings.isCADebugEnabled(option) },
+                                set: { enabled in
+                                    Task {
+                                        do { try await settings.setCADebug(option, enabled: enabled) }
+                                        catch { model.devices.errorMessage = error.localizedDescription }
+                                    }
+                                }
+                            ))
+                        }
+                    }
+                    Button("Simulate Memory Warning") {
+                        runSimulatorAction(on: device.id) { try await $0.simulateMemoryWarning() }
+                    }
+                    Button("Import Media…") { importMedia(on: device.id) }
+                }
             }
             Divider()
             Button("Screenshot") { mirror?.saveScreenshot() }
@@ -220,6 +268,18 @@ struct DeviceCommands: Commands {
             }
             .disabled(window == nil || window?.isCompact == true)
             Divider()
+        }
+    }
+}
+
+private extension CADebugOption {
+    var menuTitle: String {
+        switch self {
+        case .colorBlended: "Color Blended Layers"
+        case .colorCopies: "Color Copied Images"
+        case .colorMisaligned: "Color Misaligned Images"
+        case .colorOffscreen: "Color Offscreen-Rendered"
+        case .slowAnimations: "Slow Animations"
         }
     }
 }

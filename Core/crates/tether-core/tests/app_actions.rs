@@ -245,7 +245,7 @@ async fn granting_without_an_app_is_refused_before_the_device_is_asked() {
         invalid(
             h.call(
                 "set_app_permission",
-                json!({"action": "grant", "service": "camera", "bundle_id": NOTES})
+                json!({"action": "grant", "service": "unknown", "bundle_id": NOTES})
             )
             .await
         )

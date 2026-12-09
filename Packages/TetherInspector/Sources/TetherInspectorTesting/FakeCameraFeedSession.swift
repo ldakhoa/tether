@@ -11,6 +11,8 @@ public final class FakeCameraFeedSession: CameraFeedSession {
     /// A call the Camera card made, with its arguments.
     public enum Call: Hashable, Sendable {
         case setSource(CameraFeedSource?)
+        case setPlaceholder
+        case setMirrorMode(CameraMirrorMode)
         case launch(bundleID: String, options: AppLaunchOptions)
     }
 
@@ -69,7 +71,27 @@ public final class FakeCameraFeedSession: CameraFeedSession {
         try state.withLock { state in
             state.calls.append(.setSource(source))
             if let failure = state.sourceFailure { throw DeviceError.operationFailed(failure) }
-            state.status = CameraFeedStatus(source: source, width: 1080, height: 1920, framesWritten: source == nil ? 0 : 1)
+            state.status = CameraFeedStatus(
+                source: source, width: 1080, height: 1920, framesWritten: source == nil ? 0 : 1,
+                mirrorMode: state.status.mirrorMode
+            )
+        }
+    }
+
+    public func setCameraFeedPlaceholder() async throws {
+        try state.withLock { state in
+            state.calls.append(.setPlaceholder)
+            if let failure = state.sourceFailure { throw DeviceError.operationFailed(failure) }
+            state.status = CameraFeedStatus(
+                width: 1080, height: 1920, framesWritten: 1, isPlaceholder: true, mirrorMode: state.status.mirrorMode
+            )
+        }
+    }
+
+    public func setCameraFeedMirrorMode(_ mode: CameraMirrorMode) async throws {
+        state.withLock { state in
+            state.calls.append(.setMirrorMode(mode))
+            state.status.mirrorMode = mode
         }
     }
 
@@ -83,7 +105,8 @@ public final class FakeCameraFeedSession: CameraFeedSession {
     }
 
     public func cameraFeedPreview() -> CGImage? {
-        guard cameraFeedStatus.source != nil else { return nil }
+        let status = cameraFeedStatus
+        guard status.source != nil || status.isPlaceholder else { return nil }
         let context = CGContext(
             data: nil, width: 9, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)

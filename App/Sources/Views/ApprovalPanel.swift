@@ -170,6 +170,11 @@ struct ApprovalCard: View {
                 .font(.caption)
                 .foregroundStyle(.theme.secondaryText)
                 .help("Tether always asks before an agent erases data. Allowing it once does not allow the next time.")
+        } else if request.askedEveryTime, !request.canStopAsking {
+            Text("Asked every time")
+                .font(.caption)
+                .foregroundStyle(.theme.secondaryText)
+                .help("Tether asks every time for this and never saves the answer. Only tether headless --allow naming \(request.tool) skips the question, for that run.")
         } else if request.askedEveryTime {
             Text("Asked every time")
                 .font(.caption)

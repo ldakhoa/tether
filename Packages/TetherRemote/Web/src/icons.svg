@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <!-- Custom Tether-specific device and foldable glyphs (24×24 optical grid, round strokes).
+       Referenced via <use href="icons.svg#name"> to satisfy Tether's strict CSP and bundled SVG check. -->
+  <symbol id="fold-closed" viewBox="0 0 24 24">
+    <rect x="7" y="3.25" width="10" height="17.5" rx="2.25"/>
+    <path d="M10.5 6h3"/>
+  </symbol>
+  <symbol id="fold-half-open" viewBox="0 0 24 24">
+    <path d="M12 5.75 4.25 4v14.75l7.75 1.5 7.75-1.5V4L12 5.75Zm0 0v14.5"/>
+  </symbol>
+  <symbol id="fold-open" viewBox="0 0 24 24">
+    <rect x="3.25" y="5" width="17.5" height="14" rx="2.25"/>
+    <path d="M12 5v14"/>
+  </symbol>
+  <symbol id="flip-closed" viewBox="0 0 24 24">
+    <rect x="6" y="6" width="12" height="12" rx="2.5"/>
+    <path d="M6 9.5h12"/>
+  </symbol>
+  <symbol id="flip-half-open" viewBox="0 0 24 24">
+    <rect x="6.5" y="3.5" width="11" height="17" rx="2.25"/>
+    <path d="M6.5 12h11"/>
+  </symbol>
+  <symbol id="flip-open" viewBox="0 0 24 24">
+    <rect x="7" y="3" width="10" height="18" rx="2.25"/>
+  </symbol>
+  <symbol id="zoom-fit" viewBox="0 0 24 24">
+    <circle cx="10.5" cy="10.5" r="6.25"/>
+    <path d="m15.25 15.25 4.75 4.75"/>
+    <path d="M8 9.25V8h1.25M13 8h-1.25M13 9.25V8M8 11.75V13h1.25M13 11.75V13h-1.25"/>
+  </symbol>
+  <symbol id="zoom-actual" viewBox="0 0 24 24">
+    <circle cx="10.5" cy="10.5" r="6.25"/>
+    <path d="m15.25 15.25 4.75 4.75"/>
+    <path d="M10.75 7.75v5.5M9.25 9.25l1.5-1.5"/>
+  </symbol>
+  <symbol id="home-grid" viewBox="0 0 24 24">
+    <rect x="4.5" y="4.5" width="3.5" height="3.5" rx="0.9" fill="currentColor" stroke="none"/>
+    <rect x="10.25" y="4.5" width="3.5" height="3.5" rx="0.9" fill="currentColor" stroke="none"/>
+    <rect x="16" y="4.5" width="3.5" height="3.5" rx="0.9" fill="currentColor" stroke="none"/>
+    <rect x="4.5" y="10.25" width="3.5" height="3.5" rx="0.9" fill="currentColor" stroke="none"/>
+    <rect x="10.25" y="10.25" width="3.5" height="3.5" rx="0.9" fill="currentColor" stroke="none"/>
+    <rect x="16" y="10.25" width="3.5" height="3.5" rx="0.9" fill="currentColor" stroke="none"/>
+    <rect x="4.5" y="16" width="3.5" height="3.5" rx="0.9" fill="currentColor" stroke="none"/>
+    <rect x="10.25" y="16" width="3.5" height="3.5" rx="0.9" fill="currentColor" stroke="none"/>
+    <rect x="16" y="16" width="3.5" height="3.5" rx="0.9" fill="currentColor" stroke="none"/>
+  </symbol>
+  <symbol id="viewfinder" viewBox="0 0 24 24">
+    <path d="M4.5 8.5V6.5a2 2 0 0 1 2-2h2M15.5 4.5h2a2 2 0 0 1 2 2v2M19.5 15.5v2a2 2 0 0 1-2 2h-2M8.5 19.5h-2a2 2 0 0 1-2-2v-2"/>
+    <circle cx="12" cy="12" r="2.75"/>
+  </symbol>
+  <symbol id="rotate" viewBox="0 0 24 24">
+    <rect x="7.25" y="5.25" width="9.5" height="13.5" rx="2"/>
+    <path d="M4.25 10A8 8 0 0 1 12 4M19.75 14A8 8 0 0 1 12 20"/>
+    <path d="M4.25 7.25V10H7M19.75 16.75V14H17"/>
+  </symbol>
+  <symbol id="device-frame" viewBox="0 0 24 24">
+    <rect x="6.5" y="3" width="11" height="18" rx="2.5"/>
+    <path d="M10.5 6h3"/>
+  </symbol>
+  <symbol id="record" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="7.5"/>
+    <circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/>
+  </symbol>
+  <symbol id="stop" viewBox="0 0 24 24">
+    <rect x="6.5" y="6.5" width="11" height="11" rx="2.25" fill="currentColor" stroke="none"/>
+  </symbol>
+  <symbol id="liquid-glass" viewBox="0 0 24 24">
+    <rect x="4.5" y="4.5" width="10.5" height="10.5" rx="2.75"/>
+    <rect x="9" y="9" width="10.5" height="10.5" rx="2.75"/>
+  </symbol>
+</svg>

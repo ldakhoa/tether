@@ -54,6 +54,15 @@ struct SimulatorPermissionsStoreTests {
         var snapshot = try await store.listPermissions(for: "com.example.Alerts")
         #expect(snapshot.notifications == [.init(bundleID: "com.example.Alerts", allowed: true, critical: true)])
 
+        try await store.changeCriticalNotifications(.revoke, for: "com.example.Alerts")
+        snapshot = try await store.listPermissions(for: "com.example.Alerts")
+        #expect(snapshot.notifications == [.init(bundleID: "com.example.Alerts", allowed: true, critical: false)])
+
+        try await store.changeCriticalNotifications(.grant, for: "com.example.Alerts")
+        try await store.changeCriticalNotifications(.reset, for: nil)
+        snapshot = try await store.listPermissions(for: "com.example.Alerts")
+        #expect(snapshot.notifications == [.init(bundleID: "com.example.Alerts", allowed: true, critical: false)])
+
         try await store.change(.revoke, of: .notifications, for: "com.example.Alerts")
         snapshot = try await store.listPermissions(for: "com.example.Alerts")
         #expect(snapshot.notifications == [.init(bundleID: "com.example.Alerts", allowed: false, critical: false)])

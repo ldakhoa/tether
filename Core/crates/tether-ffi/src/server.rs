@@ -12,6 +12,7 @@ use tether_core::server::socket::SocketError;
 use tether_core::tools::{HostPaths, ToolHost};
 
 use crate::app_host::{AppHostAdapter, FfiAppHost};
+use crate::browser_host::{BrowserHostAdapter, FfiBrowserHost};
 use crate::hosts::*;
 use crate::lookin::{FfiLookinHost, LookinHostAdapter};
 use crate::network::{FfiNetworkHost, NetworkHostAdapter};
@@ -100,6 +101,7 @@ impl FfiAgentServer {
         approvals: Arc<dyn FfiApprovalHost>,
         handoff: Option<Arc<dyn FfiHandoffHost>>,
         recording: Option<Arc<dyn FfiRecordingHost>>,
+        rolling_buffer: Option<Arc<dyn FfiRollingBufferHost>>,
         observer: Arc<dyn FfiServerObserver>,
         lookin: Option<Arc<dyn FfiLookinHost>>,
         network: Option<Arc<dyn FfiNetworkHost>>,
@@ -107,6 +109,7 @@ impl FfiAgentServer {
         web_inspector: Option<Arc<dyn FfiWebInspectorHost>>,
         window: Option<Arc<dyn FfiWindowHost>>,
         app: Option<Arc<dyn FfiAppHost>>,
+        browser: Option<Arc<dyn FfiBrowserHost>>,
     ) -> Arc<Self> {
         let _runtime = runtime().enter();
         let registry = DeviceRegistry::new(vec![Arc::new(DeviceHostBackend(devices))]);
@@ -116,6 +119,8 @@ impl FfiAgentServer {
             Arc::new(ObserverAdapter(observer)),
         );
         host.handoff = handoff.map(|h| Arc::new(HandoffAdapter(h)) as _);
+        host.rolling_buffer =
+            rolling_buffer.map(|buffer| Arc::new(RollingBufferAdapter(buffer)) as _);
         host.recording = recording.map(|r| Arc::new(RecordingAdapter(r)) as _);
         host.lookin = lookin.map(|l| Arc::new(LookinHostAdapter(l)) as _);
         host.network = network.map(|n| Arc::new(NetworkHostAdapter(n)) as _);
@@ -123,6 +128,7 @@ impl FfiAgentServer {
         host.webinspector = web_inspector.map(|w| Arc::new(WebInspectorHostAdapter(w)) as _);
         host.window = window.map(|w| Arc::new(WindowHostAdapter(w)) as _);
         host.app = app.map(|a| Arc::new(AppHostAdapter(a)) as _);
+        host.browser = browser.map(|b| Arc::new(BrowserHostAdapter(b)) as _);
         host.headless = config.headless;
         if let Some(timeout) = config.approval_timeout {
             host.approval_timeout = timeout;
@@ -183,6 +189,13 @@ impl FfiAgentServer {
 
     pub fn socket_path(&self) -> String {
         self.server.socket_path().to_string_lossy().into_owned()
+    }
+}
+
+impl FfiAgentServer {
+    /// The tool host every connection of this server shares.
+    pub(crate) fn tool_host(&self) -> std::sync::Arc<ToolHost> {
+        std::sync::Arc::clone(self.server.host())
     }
 }
 

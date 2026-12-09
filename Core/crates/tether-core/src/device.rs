@@ -132,6 +132,11 @@ pub trait DeviceSession: Send + Sync {
         None
     }
 
+    /// A cheap token that changes when the display draws new content, when available.
+    fn display_change_token(&self) -> Option<u64> {
+        None
+    }
+
     /// How the device is held. Coordinates stay in the native orientation regardless.
     fn orientation(&self) -> DeviceOrientation {
         DeviceOrientation::Portrait
@@ -563,6 +568,47 @@ pub trait DeviceSession: Send + Sync {
 
     /// Makes the camera of apps launched with it show `source`, also in apps already running;
     /// `None` turns it off, so they see black.
+    async fn list_app_permissions(
+        &self,
+        _bundle_id: Option<&str>,
+    ) -> DeviceResult<serde_json::Value> {
+        Err(DeviceError::Unsupported("listing permissions".into()))
+    }
+
+    async fn set_ca_debug(&self, _option: &str, _enabled: bool) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported(
+            "setting a Core Animation debug option".into(),
+        ))
+    }
+
+    async fn simulate_memory_warning(&self) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported(
+            "simulating a memory warning".into(),
+        ))
+    }
+
+    async fn add_media(&self, _paths: &[String]) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("importing media".into()))
+    }
+
+    async fn paste_text(&self, _text: &str, _insert: bool) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("pasting text".into()))
+    }
+
+    async fn get_camera_feed(&self) -> DeviceResult<CameraFeedReport> {
+        Err(DeviceError::Unsupported(
+            "reading the simulator camera".into(),
+        ))
+    }
+
+    async fn set_camera_mirror(&self, _mirror: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("setting camera mirroring".into()))
+    }
+
+    async fn list_cameras(&self) -> DeviceResult<Vec<crate::camera::MacCamera>> {
+        Err(DeviceError::Unsupported("listing Mac cameras".into()))
+    }
+
     async fn set_camera_feed(
         &self,
         _source: Option<&CameraSource>,

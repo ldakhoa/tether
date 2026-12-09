@@ -61,6 +61,16 @@ pub const COMMON: &[Opt] = &[
         "Use this socket instead of Tether's own (or TETHER_MCP_SOCKET), e.g. for a second, headless copy.",
     ),
     Opt::value(
+        "url",
+        "http(s)://host",
+        "Use a remote MCP endpoint. Overrides TETHER_URL and the saved connection.",
+    ),
+    Opt::value(
+        "auth-token",
+        "token",
+        "Bearer token for remote MCP. Overrides TETHER_AUTH_TOKEN.",
+    ),
+    Opt::value(
         "timeout",
         "seconds",
         "Give up waiting for Tether's answer after this long. Default 300.",
@@ -108,6 +118,9 @@ impl Group {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Status,
+    Connect(Option<String>),
+    Disconnect,
+    Tunnel(crate::tunnel::Request),
     /// `tether skill`: works on local files and never connects to Tether.
     Skill(crate::skill::Request),
     /// `tether app`: opens or quits Tether without its socket.
@@ -116,7 +129,10 @@ pub enum Action {
     Mcp(crate::app::McpVerb),
     /// `tether headless`: becomes Tether, headless, in this terminal.
     Headless(crate::headless::Request),
+    /// `tether serve`: runs the standalone daemon without Tether.app.
     Serve(crate::serve::Request),
+    /// `tether remote browser`: opens browser pairing and prints the links for people.
+    RemoteBrowser(crate::remote_browser::Request),
     /// `tether simulator run`: a temporary simulator for one command.
     SimulatorRun(crate::simulator_run::Request),
     /// `tether tools`: the list, or one tool in full.
@@ -178,6 +194,7 @@ pub struct Cmd {
 #[derive(Default, Debug)]
 pub struct Parsed {
     pub positionals: Vec<String>,
+    pub connection_url: Option<String>,
     /// Everything after a bare `--`.
     pub rest: Vec<String>,
     values: HashMap<&'static str, Vec<String>>,

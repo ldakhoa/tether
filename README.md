@@ -27,6 +27,7 @@
   <a href="#screenshots">Screenshots</a> ·
   <a href="#what-works-where">What works where</a> ·
   <a href="#connecting-an-agent">Connect an agent</a> ·
+  <a href="#standalone-cli-and-browser-ui-without-the-mac-app">Standalone CLI &amp; browser</a> ·
   <a href="#building-from-source">Build from source</a>
 </p>
 
@@ -85,21 +86,36 @@ The same tools from a shell, a script or CI:
 
 ```sh
 tether devices
-tether elements                               # the screen as text
-tether tap "Sign In"
+tether elements --refs                        # the screen as text with @eN element refs
+tether tap @e2 --settle                       # tap and wait for the UI to settle with a diff
 tether wait-for "Welcome" --within 20
 tether screenshot -o shot.png
+tether record start --index                   # record with a frame/input timeline sidecar
+tether record changes movie.mp4               # inspect recordings offline (frame, diff, changes)
+tether buffer start --seconds 15              # opt-in rolling frame history
+tether permissions grant notifications com.example.app
+tether camera placeholder                     # animated test pattern, mirror mode, or movie capture
+tether ca-debug color-blended on              # Core Animation debug overlays & memory warnings
+tether add-media photo.png                    # import photos/videos into simulator Photos
 tether fold half-open                         # an iPhone Duo simulator
 tether logs --level error --last 60
-tether network requests --status error     # recorded HTTP and HTTPS traffic
+tether network requests --status error        # recorded HTTP and HTTPS traffic
 tether build-run MyApp.xcodeproj --scheme MyApp
 tether simulator run -- ./ui-tests.sh         # a temporary simulator for one job
-tether headless                               # no window; approvals in the terminal
+tether headless --device-set /tmp/sims        # no window; approvals in the terminal
+tether serve --demo                           # standalone daemon without Tether.app
+tether remote browser                         # a link and a code for remote control in a browser
 ```
 
 `tether call <tool> key=value …` reaches any tool without its own command, `tether tools` lists
 them and `tether tools <tool>` shows one with its arguments. Exit statuses tell a failed tool (1) from Tether not running (3) and from a person
 declining an approval (4), so a script can stop instead of retrying.
+
+Run `tether tunnel` on the Mac to use those tools from another machine. The tunnel prints an HTTPS
+URL and a bearer token. On the client, set `TETHER_AUTH_TOKEN` and run `tether connect <url>` to save
+the address. `tether disconnect` clears it. The tunnel runs in the foreground and requires Tether's
+MCP server to be on. It uses `cloudflared` by default, or accepts `--public-origin` for an existing
+reverse proxy.
 
 ### Mirror and control
 
@@ -178,7 +194,28 @@ declining an approval (4), so a script can stop instead of retrying.
 ### And more
 
 - **Remote**: a companion iPhone and iPad app (in [`iOS/`](iOS)) mirrors and controls the Mac's
-  devices over the network. Pair with a code, a QR code or a link.
+  devices over the network. Pair with a code, a QR code or a link. A browser can do it too:
+  Settings ▸ Remote ▸ Open in Browser opens a page that mirrors and controls the devices (single
+  device or a live multi-device grid, with trackpad/mouse scroll forwarding, bottom-edge scroll-up
+  to Home and drag-and-drop media import into simulator Photos), with nothing to install. Allow on
+  This Network lets other machines on the same network open the page over HTTPS too, and an SSH
+  forward, `tether remote browser --tunnel`, `tether serve --tunnel` (standalone without
+  Tether.app), an HTTPS reverse proxy or development-server middleware (`Tools/tether-middleware`)
+  reaches it from further away (see Requirements). On a Mac nobody sits at, `tether headless
+  --remote-browser` or `tether serve` turns the page on for that run, and
+  `tether remote browser` (or an agent's `start_browser_pairing`) prints the link, an SSH forward
+  and a pairing code to hand to someone elsewhere. The person at the Mac approves each pairing
+  unless the run was started with `--allow start_browser_pairing`, and nothing of it is saved in
+  Settings. Beside the mirror, the page has a panel of debugging tools: the screen's element tree
+  (pick an element on the mirror to see its label, identifier, type and frame), read-only WebKit
+  inspection (page list, console, DOM HTML and CSS selector highlighting), installed apps with
+  launch and quit controls, simulator permissions, camera placeholder/mirroring and Core Animation
+  debug overlays, and Reports. Reports shows recent logs and lets you filter crash, hang and
+  diagnostic reports and read their summaries or originals. Settings shows the device's appearance,
+  accessibility options, sound and simulated location, including GPX routes, with controls for the
+  options that device supports. The panel uses the browser's paired access, and each call shows in
+  the activity list under the browser's name. Settings ▸ Remote ▸ Allow Debugging Tools in the
+  Browser controls access to the panel.
 - **Themes**: 27 built-in colour themes and your own, imported and exported as JSON files.
 - **Diagnostics export** for bug reports, with names, paths and device identifiers scrubbed.
 - No analytics and no account. The only server Tether calls on its own is GitHub, to check for
@@ -211,6 +248,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | --- | --- | --- | --- | --- |
 | Mirror, screenshots | Yes | Yes | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
 | Touch, keys, buttons, the screen as text | Yes | After Set Up Control… (below) | Yes (multi-touch) | Yes (multi-touch) |
+| CLI from another machine | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` |
 | Apps and crash reports | Yes | Yes | Yes | Yes |
 | Logs | Yes | Not yet | Yes | Yes |
 | Device settings, simulated location | Yes (volume is the simulator's own, on top of the Mac's; 0 mutes it) | Yes | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume, location & routes) | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume) |
@@ -219,8 +257,8 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | Rotate | Yes | No | Yes | Yes (via `user_rotation`) |
 | Foldables | iPhone Duo, with Xcode 27 or later | No | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend | Live posture & Cover/Inner display tracking + 3D bend |
 | Build & Run | Xcode projects | Xcode projects | Android Gradle projects | Android Gradle projects |
-| App actions | Push, permissions, status bar, keychain | No | Permissions & status bar (Demo Mode) | Permissions & status bar (Demo Mode) |
-| Camera feed | Yes | No | No | No |
+| App actions | Push, rich permissions (TCC, notifications, location) & listing, status bar, keychain, CA debug overlays, memory warning, media import, Unicode paste | No | Permissions & status bar (Demo Mode) | Permissions & status bar (Demo Mode) |
+| Camera feed | Yes (image, video, Mac camera, animated placeholder, preview mirroring, movie recording) | No | No | No |
 | Web view tools and Web Inspector | Yes | No | No | No |
 | View Inspector | Views and constraints of apps Tether relaunches for inspection, or that include LookinServer; accessibility elements of others | Accessibility elements, after Set Up Control… | Accessibility elements | Accessibility elements |
 | An app's files | Yes | No | Debuggable apps | Debuggable apps |
@@ -282,6 +320,17 @@ inspection, exports, or network conditions.
 - Android SDK (`platform-tools` for real Android devices; `emulator` and a system image for Android
   emulators), only if you want Android.
 - The companion app needs iOS or iPadOS 26.
+- Open in Browser prefers H.264 with WebCodecs and falls back automatically to encrypted MJPEG on
+  browsers or VMs without WebCodecs (More Actions ▸ Stream Codec switches between Auto, H.264 and
+  MJPEG). Tether serves the page on this Mac's `localhost`. With Settings ▸ Remote ▸ Allow on This
+  Network on, it also serves it over HTTPS at `https://<name>.local:<port>/` to machines on the
+  same local network, with a certificate Tether makes for itself and keeps. The browser warns
+  about that certificate the first time: compare the SHA-256 fingerprint it shows with the one in
+  Settings ▸ Remote before going on. Another machine can also open the page through a tunnel you
+  run: an SSH forward (`ssh -L 9000:localhost:<port> your-mac`, then `http://localhost:9000/`
+  there), or a proxy on the Mac that serves HTTPS and forwards to `localhost:<port>`, such as
+  Tailscale Serve, with its name added under Settings ▸ Remote ▸ Also Allow These Addresses. Every
+  way, the browser still pairs with a code.
 
 ## Connecting an agent
 
@@ -310,38 +359,166 @@ inspection, exports, or network conditions.
 starts Tether when it is not running. The skill and a reference of every tool's arguments are in
 [`Core/crates/tether-cli/skill/tether`](Core/crates/tether-cli/skill/tether).
 
-## Standalone CLI and MCP
+## Standalone CLI and browser UI without the Mac app
 
-Run these commands from a checkout to install the CLI, daemon, and MCP helper.
+You can build and run the `tether` CLI, `tether-mcp`, `tether-daemon` and the paired browser UI
+completely independently without installing or opening `Tether.app`.
+
+See the [standalone installation guide](Tools/tether-distribution/README.md) for the Homebrew
+and npm commands and host requirements.
+
+### 1. Build the standalone tools
 
 ```sh
-make install-cli
-export PATH="$HOME/.local/bin:$PATH"
-tether serve
+make standalone          # binaries and browser assets
+make standalone-cli      # binaries only
+make standalone-web      # browser assets only
+export PATH="$PWD/build/standalone/bin:$PATH"
 ```
 
-`tether serve` runs on the Mac and discovers iOS simulators, Android emulators, and authorized
-Android devices. Run `tether devices` in another terminal to see the device IDs. Use
-`tether serve --android-only` for an Android host, and pass `--boot-avd <id>` to start an
-installed emulator. You can repeat `--boot-avd` for multiple emulators.
+Use `make install-cli` to install `tether` and `tether-mcp` in `~/.local/bin` and the daemon
+and helpers under `~/.local/share/tether/bin`. For an existing build, run
+`Scripts/install-standalone.sh --from /path/to/standalone`. Add `~/.local/bin` to your PATH.
 
-Build the standalone distribution with `make standalone-cli`. Install an existing build with
-`Scripts/install-standalone.sh --from /path/to/standalone`. Pass `--prefix <path>` to that script
-or `PREFIX=<path>` to `make install-cli` to install somewhere other than `~/.local`.
+`build/standalone/bin/` contains the daemon, CLI tools and device helpers. The static browser
+assets are in `build/standalone/web/`. Keep those directories next to each other for automatic
+discovery, or point `tether serve --web-root <path>` at the assets after moving them.
+[Daemon guide](Packages/TetherDaemon/README.md)
 
-For an MCP client, use `~/.local/bin/tether-mcp` as the stdio command. Use the full path in client
-configuration. When running on a custom socket, set `TETHER_MCP_SOCKET` in the client's
-environment to the same path you passed to `tether serve --socket`. When the socket is idle,
-the installed helper can launch its standalone daemon.
+### 2. Run the browser UI and CLI together (one command)
+
+`tether serve` starts `tether-daemon` on the MCP Unix socket. When `web/` is alongside the
+daemon's `bin/` directory, it also starts the browser page on `http://localhost:48632/` and
+prints a pairing link. For a user-local install, put the assets in `~/.local/share/tether/web/`.
+
+```sh
+tether serve                                          # browser page on :48632 + CLI/MCP socket
+tether serve --demo                                   # try it with synthetic devices, no simulator needed
+tether serve --port 48635                             # custom browser port (0 picks a free port)
+tether serve --network                                # also serve over LAN HTTPS + print cert fingerprint
+tether serve --tunnel                                 # expose browser page via cloudflared quick tunnel
+tether serve --public-origin https://sim.example.com  # use an existing HTTPS reverse proxy (e.g. Tailscale Serve)
+tether serve --http-port 48630                        # browser page + remote HTTP MCP bridge together
+```
+
+Open the printed `http://localhost:48632/#pair=<code>` (or `Public: https://…/#pair=<code>` with
+`--tunnel`) in your browser to mirror and control devices while running `tether` commands in another
+terminal. To pair additional browsers later without restarting, start with
+`--allow start_browser_pairing` and run `tether remote browser` (or `tether remote browser --tunnel`):
+
+```sh
+tether-daemon --web --pair --allow start_browser_pairing
+# In another terminal whenever you want a fresh pairing link:
+tether remote browser
+tether remote browser --tunnel
+```
+
+To serve the static files from a separate web server, run `tether serve --web-api-only` and proxy
+`/config.json` and the `/ws` WebSocket upgrade from the web server to Tether. Pass
+`--public-origin https://sim.example.com` to print a pairing link for that deployment.
+[Separate web server setup](Packages/TetherRemote/Web/README.md#serving-the-browser-assets-from-a-separate-web-server)
+
+You can also mount the standalone browser UI inside an existing Vite, Express, Expo or Metro dev
+server at `/.tether/` using [`Tools/tether-middleware`](Tools/tether-middleware/README.md) while
+`tether serve` is running.
+
+### 3. Run the CLI and daemon only (without the browser page)
+
+Pass `--no-web` when you only want the CLI and MCP server (approvals are answered in the terminal,
+or pass `--detached --allow all` for CI):
+
+```sh
+tether serve --no-web                          # foreground daemon on the default socket
+tether serve --no-web --demo                   # synthetic devices, no simulator needed
+tether serve --no-web --device-set /tmp/sims   # isolated CoreSimulator device set
+```
+
+Use `tether` from any other terminal:
+
+```sh
+tether devices
+tether elements --refs
+tether tap @e1 --settle
+tether record start --index
+tether buffer start --seconds 15
+tether simulator run -- ./ui-tests.sh
+```
+
+When `tether` or `tether-mcp` runs outside `Tether.app`, it automatically finds and launches the
+sibling `tether-daemon` (or `$TETHER_DAEMON`, or `tether-daemon` on `PATH`) whenever no daemon is
+listening yet. To isolate a run on its own socket and disable auto-launch:
+
+```sh
+export TETHER_MCP_SOCKET=/tmp/tether-standalone/mcp.sock
+export TETHER_MCP_NO_LAUNCH=1
+tether-daemon --detached --allow all
+```
+
+### Host Android emulators and connected devices
+
+`tether serve` discovers both Apple and Android devices by default. Use `--android-only` for a
+host that serves Android emulators and authorized USB or wireless debugging devices.
+
+```sh
+tether serve --android-only --boot-avd Pixel_9_Pro_Fold
+tether serve --android-only --no-web
+tether serve --android-only --web-api-only
+```
+
+Use an installed AVD's ID from `tether devices`. Repeat `--boot-avd` to queue several emulators
+at startup, or boot them after startup from the browser's device list or with
+`tether boot <avd-id>` in another terminal. For the separate web server, use the same
+`/config.json` and `/ws` proxy setup as above.
+
+Tether finds the Android SDK through `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or
+`~/Library/Android/sdk`. Use the emulator package and a system image for AVDs and platform-tools
+for connected devices. The standalone binaries include the Android mirroring and input helper
+when the Android SDK build tools and a JDK are available at build time.
+
+### 4. Connect an MCP agent without `Tether.app`
+
+Point your agent directly at the standalone `tether-mcp` binary:
+
+```sh
+claude mcp add --scope user tether -- "$PWD/build/standalone/bin/tether-mcp"
+codex mcp add tether -- "$PWD/build/standalone/bin/tether-mcp"
+```
+
+Or pass `TETHER_MCP_SOCKET` (and optionally `TETHER_DAEMON`) in the MCP client environment to talk
+to a pre-started daemon.
+
+### 5. Use the CLI from another machine
+
+Run an authenticated HTTP MCP bridge beside the standalone daemon on the Mac (with or without the
+browser UI):
+
+```sh
+tether serve --no-web --http-port 48630        # CLI/MCP bridge only; prints local URL and bearer token
+tether serve --http-port 48630 --tunnel        # browser UI tunnel + loopback HTTP MCP bridge
+# Or expose any running daemon over HTTPS with cloudflared:
+tether tunnel
+```
+
+On the remote machine (macOS or Linux):
+
+```sh
+export TETHER_AUTH_TOKEN="<printed token>"
+tether connect <url>
+tether devices
+```
 
 ## Building from source
 
-You need Xcode, [Tuist](https://tuist.dev) and Rust from [rustup](https://rustup.rs) with the
-`aarch64-apple-darwin` target.
+You need Xcode, [Tuist](https://tuist.dev), and Rust from [rustup](https://rustup.rs) with
+the `aarch64-apple-darwin`, `aarch64-apple-ios`, `aarch64-apple-ios-sim`, and
+`wasm32-unknown-unknown` targets. The browser build also needs Node.js 22.18 or later, npm,
+and the matching `wasm-bindgen-cli`. The build script prints the exact
+`wasm-bindgen-cli` install command if you need it.
 
 ```sh
-make setup    # checks the tools, builds the Rust core and its Swift bindings, writes the workspace
+make setup    # builds the Rust libraries, Swift bindings and browser client, then writes the workspace
 make run      # builds the app and opens it
+make standalone  # builds tether, tether-mcp, tether-daemon and helpers without Tether.app
 ```
 
 `make` on its own lists every command: building, the tests and lints (`make check` runs them

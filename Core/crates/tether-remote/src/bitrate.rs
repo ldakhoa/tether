@@ -1,8 +1,8 @@
 //! Chooses the encoder's target bitrate from how the link keeps up.
 //!
-//! Additive increase, multiplicative decrease: back off by a quarter when data piles up in the
-//! host's send queue or the client reports a backlog or drops, creep up by 8% per second while
-//! everything flows. The starting point scales with the picture size and frame rate.
+//! Back off by a quarter when data piles up in the host's send queue or the client reports a
+//! backlog or drops. Probe for a quarter more bandwidth per clear second. The starting point
+//! scales with the picture size and frame rate.
 
 #[derive(Debug, Clone)]
 pub struct BitrateController {
@@ -31,7 +31,7 @@ impl BitrateController {
         // About 0.06 bits per pixel suits screen content with H.264 at low latency.
         let start = (pixels_per_second as f64 * 0.06) as u64;
         let min_bps = 500_000;
-        let max_bps = 40_000_000;
+        let max_bps = 80_000_000;
         BitrateController {
             min_bps,
             max_bps,
@@ -44,6 +44,12 @@ impl BitrateController {
         self.current_bps
     }
 
+    /// Starts from `bps` instead of the guess from the picture size: what another stream over
+    /// the same link has found it carries, when a stream is started again at another size.
+    pub fn start_at(&mut self, bps: u32) {
+        self.current_bps = bps.clamp(self.min_bps, self.max_bps);
+    }
+
     /// Returns the new target when it changed.
     pub fn observe(&mut self, now_us: u64, observation: LinkObservation) -> Option<u32> {
         let bytes_per_frame_budget = u64::from(self.current_bps / 8 / 30).max(1);
@@ -54,7 +60,7 @@ impl BitrateController {
         let next = if congested && since >= DECREASE_INTERVAL_US {
             (self.current_bps as f64 * 0.75) as u32
         } else if !congested && since >= INCREASE_INTERVAL_US {
-            (self.current_bps as f64 * 1.08) as u32
+            self.current_bps + self.current_bps / 4
         } else {
             return None;
         };
@@ -88,15 +94,43 @@ mod tests {
             ..Default::default()
         };
         let lower = controller.observe(1_000_000, congested).unwrap();
-        assert!(lower < start);
-        // Not again within the decrease interval.
-        assert_eq!(controller.observe(1_100_000, congested), None);
-        let mut now = 1_000_000;
-        for _ in 0..10 {
-            now += 1_000_000;
-            controller.observe(now, LinkObservation::default());
+        assert_eq!(lower, start * 3 / 4);
+        assert_eq!(controller.observe(1_249_999, congested), None);
+        let lower = controller.observe(1_250_000, congested).unwrap();
+        let clear = LinkObservation::default();
+        assert_eq!(controller.observe(2_249_999, clear), None);
+        assert_eq!(
+            controller.observe(2_250_000, clear),
+            Some(lower + lower / 4)
+        );
+    }
+
+    #[test]
+    fn reaches_the_ceiling_after_eight_clear_seconds_from_sixteen_megabits() {
+        let mut controller = BitrateController::new(2008, 2852, 60);
+        assert_eq!(controller.bitrate_bps(), 16_000_000);
+        for second in 1..=8 {
+            controller.observe(second * INCREASE_INTERVAL_US, LinkObservation::default());
         }
-        assert!(controller.bitrate_bps() > lower);
+        assert_eq!(controller.bitrate_bps(), 80_000_000);
+    }
+
+    #[test]
+    fn starts_where_another_stream_over_the_link_got_to() {
+        let mut controller = BitrateController::new(552, 1202, 60);
+        controller.start_at(40_000_000);
+        assert_eq!(controller.bitrate_bps(), 40_000_000);
+        // Within the bounds, and adapting from there as from any start.
+        controller.start_at(u32::MAX);
+        assert_eq!(controller.bitrate_bps(), controller.max_bps);
+        controller.start_at(1);
+        assert_eq!(controller.bitrate_bps(), 500_000);
+        controller.start_at(20_000_000);
+        let congested = LinkObservation {
+            client_backlog_bytes: 10_000_000,
+            ..Default::default()
+        };
+        assert_eq!(controller.observe(1_000_000, congested), Some(15_000_000));
     }
 
     #[test]

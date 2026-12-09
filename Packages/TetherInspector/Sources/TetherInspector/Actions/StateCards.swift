@@ -43,7 +43,24 @@ struct PermissionsCard: View {
             }
             .padding(.vertical, 10)
             ActionStatusView(model: model, action: .permission, runningText: "Changing…")
+            if let entries = model.permissionEntries {
+                RowDivider()
+                if entries.isEmpty {
+                    CardNote("No recorded permission decisions.")
+                        .padding(.vertical, 8)
+                } else {
+                    ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                        InspectorRow(entry.service.title(for: platform), systemImage: "hand.raised") {
+                            Text(entry.authorization.localizedCapitalized).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } else if let error = model.permissionReadError {
+                CardNote(error, style: .problem)
+                    .padding(.vertical, 8)
+            }
         }
+        .task(id: model.targetBundleID) { await model.loadPermissions() }
     }
 
     private func help(for change: PermissionChange) -> String {

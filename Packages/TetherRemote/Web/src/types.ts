@@ -1,0 +1,277 @@
+export interface Device {
+  id: string;
+  name: string;
+  kind: 'physical' | 'simulator' | 'emulator';
+  platform: 'ios' | 'ipadOs' | 'watchOs' | 'tvOs' | 'visionOs' | 'android';
+  osVersion?: string;
+  modelName?: string;
+  state: 'shutdown' | 'booting' | 'booted' | 'shuttingDown' | 'unavailable';
+  unavailabilityReason?: string;
+  canBoot: boolean;
+}
+
+export interface ConnectionState {
+  name: 'connecting' | 'pairing' | 'connected' | 'waiting' | 'needsPairing' | 'failed';
+  message: string;
+  hostName?: string;
+  retryAt?: number;
+  retryAfterMs?: number;
+}
+
+export type Orientation = 'portrait' | 'landscapeLeft' | 'portraitUpsideDown' | 'landscapeRight';
+
+export interface StreamStatistics {
+  fps: number;
+  latencyMedianMs?: number;
+  latencyP95Ms?: number;
+  bitrateBps: number;
+}
+
+export interface WasmClient {
+  readonly isClosed: boolean;
+  readonly isEstablished: boolean;
+  free(): void;
+  takeOutgoing(): Uint8Array;
+  receive(bytes: Uint8Array, nowUs: number): unknown[];
+  send(message: unknown): void;
+  ping(nowUs: number): void;
+  sendFeedback(): void;
+  frameDisplayed(streamId: number, captureTimeUs: number, sizeBytes: number, nowUs: number): void;
+  frameDropped(streamId: number, sizeBytes: number): boolean;
+  framesDiscarded(streamId: number, count: number, sizeBytes: number): void;
+  frameSkipped(streamId: number, sizeBytes: number): void;
+  statistics(streamId: number, nowUs: number): StreamStatistics | undefined;
+  roundTripMs(): number | undefined;
+  hostToClientUs(hostUs: number): number | undefined;
+}
+
+export interface WasmClientConstructor {
+  pair(
+    clientId: string,
+    clientName: string,
+    privateKey: Uint8Array,
+    publicKey: Uint8Array,
+    code: string,
+  ): WasmClient;
+  connect(
+    clientId: string,
+    clientName: string,
+    privateKey: Uint8Array,
+    publicKey: Uint8Array,
+    hostId: string,
+    hostName: string,
+    hostPublicKey: Uint8Array,
+  ): WasmClient;
+}
+
+export interface Protocol {
+  Client: WasmClientConstructor;
+  protocolVersion: () => number;
+  generateIdentity: () => { clientId: string; privateKey: Uint8Array; publicKey: Uint8Array };
+  fingerprint: (publicKey: Uint8Array) => string;
+  normalizeCode: (code: string) => string | undefined;
+  quarterTurns: (orientation: Orientation) => number;
+  rotatedLeft: (orientation: Orientation) => Orientation;
+  rotatedRight: (orientation: Orientation) => Orientation;
+  uprightSize: (width: number, height: number, orientation: Orientation) => Size;
+  viewToNative: (
+    x: number,
+    y: number,
+    viewWidth: number,
+    viewHeight: number,
+    pointWidth: number,
+    pointHeight: number,
+    orientation: Orientation,
+    clamped: boolean,
+  ) => Point | undefined;
+  decoderConfig: (parameterSets: Uint8Array[]) => { codec: string; description: Uint8Array } | undefined;
+}
+
+export interface Point {
+  x: number;
+  y: number;
+}
+export type MirrorStatus = 'idle' | 'starting' | 'live' | 'ended';
+export type Posture = 'closed' | 'halfOpen' | 'open';
+export type FoldTarget = { type: 'posture'; posture: Posture } | { type: 'hingeAngle'; degrees: number };
+export type HardwareButton = 'home' | 'lock' | 'volumeUp' | 'volumeDown' | 'siri' | 'appSwitcher';
+
+export interface FoldableState {
+  posture: Posture | 'unknown';
+  hingeAngle?: number;
+  settable: Posture[];
+  angleSettable: boolean;
+  unsupportedReason?: string;
+  streamId: number;
+  displayRevision: number;
+}
+
+export interface DeviceCapabilities {
+  touch: boolean;
+  multiTouch: boolean;
+  keyboard: boolean;
+  buttons: boolean;
+  rotation: boolean;
+}
+
+export type VideoCodec = 'h264' | 'hevc' | 'mjpeg';
+
+export interface StreamInfo extends Size {
+  streamId: number;
+  deviceId: string;
+  codec: VideoCodec;
+  pointWidth: number;
+  pointHeight: number;
+  orientation: Orientation;
+  capabilities: DeviceCapabilities;
+}
+
+export interface MirrorView {
+  deviceId: string | null;
+  status: MirrorStatus;
+  reason: string;
+  orientation: Orientation;
+  posture: FoldableState | null;
+  capabilities: DeviceCapabilities | undefined;
+  info: StreamInfo | null;
+  isModel3D: boolean;
+}
+
+export interface MirrorStatisticsView {
+  text: string;
+  details: string;
+  fps: number;
+  latencyMedianMs?: number;
+  latencyP95Ms?: number;
+  bitrateMbps: number;
+  roundTripMs?: number;
+}
+
+export interface RemoteTool {
+  name: string;
+  title: string;
+}
+
+export type RemoteResult =
+  | { type: 'done' }
+  | { type: 'streamStarted'; info: StreamInfo }
+  | { type: 'screenshot'; png: Uint8Array<ArrayBuffer>; orientation: Orientation }
+  | { type: 'failed'; code: string; message: string }
+  | { type: 'tools'; tools: RemoteTool[] }
+  | { type: 'tool'; text: string; isError: boolean; truncated: boolean };
+
+export type CallTool = (tool: string, args?: Record<string, unknown>) => Promise<RemoteResult>;
+
+export interface Size {
+  width: number;
+  height: number;
+}
+
+export interface Rect extends Size {
+  x: number;
+  y: number;
+}
+
+export interface TreeElement {
+  path: string;
+  children: TreeElement[];
+  frame?: Rect;
+  role?: string;
+  label?: string;
+  identifier?: string;
+  value?: string;
+  hint?: string;
+  traits?: string[];
+  enabled?: boolean;
+}
+
+export interface ElementTree {
+  screen: Size;
+  root: TreeElement;
+  omitted: number;
+}
+
+export interface ElementHighlight {
+  frame: Rect;
+  treeScreen: Size;
+  isHover: boolean;
+  severity?: AccessibilitySeverity;
+  extraFrames?: Rect[];
+}
+
+export type AccessibilitySeverity = 'error' | 'warning' | 'notice';
+
+export interface AccessibilityAuditElement {
+  role: string;
+  label: string | null;
+  identifier: string | null;
+  frame: Rect;
+}
+
+export interface AccessibilityAuditIssue {
+  id: string;
+  check: string;
+  severity: AccessibilitySeverity;
+  title: string;
+  why: string;
+  fix: string;
+  detail: string | null;
+  estimated: boolean;
+  elements: AccessibilityAuditElement[];
+}
+
+export interface AccessibilityAuditReport {
+  screen: Size | null;
+  elementsChecked: number;
+  contrastChecked: number;
+  issues: AccessibilityAuditIssue[];
+  notes: string[];
+  text: string;
+}
+
+export type DesignBlendMode = 'normal' | 'difference' | 'multiply';
+
+export interface DesignToolsState {
+  showGrid: boolean;
+  gridSpacing: number;
+  gridColor: string;
+  gridOpacity: number;
+  showRulers: boolean;
+  measuring: boolean;
+  comparisonUrl: string | null;
+  comparisonName: string;
+  comparisonOpacity: number;
+  comparisonBlend: DesignBlendMode;
+  comparisonVisible: boolean;
+}
+
+export interface TouchIndicator {
+  id: number;
+  x: number;
+  y: number;
+}
+
+export interface InspectAPI {
+  getTree: () => ElementTree | null;
+  refreshTree: () => Promise<ElementTree | null>;
+  hover: (path: string | null) => void;
+  select: (path: string) => void;
+}
+
+export interface Screenshot {
+  url: string;
+  blob: Blob;
+  deviceName: string;
+  filename: string;
+}
+
+export interface StageMessage {
+  visible: boolean;
+  title: string;
+  text: string;
+  button: { label: string; action: () => void } | null;
+}
+
+export function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}

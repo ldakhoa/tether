@@ -1,5 +1,7 @@
 import Foundation
+import AppKit
 import Observation
+import TetherCore
 import TetherRemoteHost
 
 /// The remote control switch, its status, pairing and the paired devices, for Settings ▸ Remote
@@ -15,17 +17,50 @@ final class RemoteModel {
 
     private(set) var isEnabled: Bool
     private(set) var status: RemoteServerStatus
+    /// Whether a browser can reach remote control; follows the service like `status`.
+    private(set) var browser: BrowserAccessStatus = .off
+    /// The extra host names for the browser page as the person typed them, separated by commas or
+    /// spaces. Remembered in the live app and given to the service at once.
+    private(set) var browserAllowedHostsText: String
+    /// How `browserAllowedHostsText` reads: the names allowed and the entries that are not names.
+    private(set) var browserAllowedHosts = BrowserHostList()
+    /// Whether the page is also served over HTTPS to other machines on the local network. Off
+    /// until the person turns it on; remembered in the live app and given to the service at once.
+    private(set) var allowsBrowserNetwork: Bool
+    /// How serving the page on the local network stands; follows the service like `browser`.
+    private(set) var browserNetwork: BrowserNetworkStatus = .off
+    /// Whether a paired browser may call the debugging tools from its side panel. On until the
+    /// person turns it off; remembered in the live app and given to the service at once.
+    private(set) var allowsBrowserTools: Bool
     private(set) var pairing: RemotePairingState
     private(set) var clients: [PairedClient]
     /// Why loading, starting or revoking failed, when the service threw.
     private(set) var failure: String?
+    /// Why opening the browser failed, when the service threw.
+    private(set) var browserFailure: String?
     /// Whether the pairing sheet is up. Closes by itself when a device pairs or the server stops.
     private(set) var isPairing = false
     /// The device that paired last while Settings was open, to say so in the pane.
     private(set) var lastPaired: PairedClient?
 
+    // Turned on for this run only, by `tether headless --remote-browser`, `tether remote browser`
+    // or an agent's `start_browser_pairing` (`startBrowserAccessForThisRun`). Never saved: the
+    // next launch is back to the person's settings.
+
+    /// Remote control is on because of this run, not the person's switch.
+    private(set) var isOnForThisRun = false
+    /// The page is served on the local network because of this run, not the person's switch.
+    private(set) var browserNetworkForThisRun = false
+    /// Host names added for this run, after the person's.
+    private(set) var browserHostsForThisRun: [String] = []
+    /// The code `startBrowserPairing` opened last and when it expires, so a second call returns
+    /// it instead of replacing it.
+    @ObservationIgnored private var browserPairingCode: (code: String, expiresAt: Date)?
+
     let service: any RemoteControlService
     private let store: UserDefaults?
+    /// Opens a URL in the default browser; replaced under tests.
+    private let openURL: (URL) -> Void
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var lastTransition: Task<Void, Never>?
     @ObservationIgnored private var isLoaded = false
@@ -33,13 +68,27 @@ final class RemoteModel {
     /// - Parameters:
     ///   - store: where the switch is remembered; nil (the demo, the tests) remembers nothing.
     ///   - enabled: the switch's state when the store holds none.
-    init(service: any RemoteControlService, store: UserDefaults?, enabled: Bool = false) {
+    ///   - openURL: opens the address "Open in Browser" produces.
+    init(
+        service: any RemoteControlService,
+        store: UserDefaults?,
+        enabled: Bool = false,
+        openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }
+    ) {
         self.service = service
         self.store = store
+        self.openURL = openURL
         isEnabled = store?.object(forKey: Preferences.remoteControlEnabled) as? Bool ?? enabled
+        browserAllowedHostsText = store?.string(forKey: Preferences.remoteBrowserAllowedHosts) ?? ""
+        allowsBrowserNetwork = store?.bool(forKey: Preferences.remoteBrowserNetworkEnabled) ?? false
+        allowsBrowserTools = store?.object(forKey: Preferences.remoteBrowserToolsEnabled) as? Bool ?? true
         status = .stopped
         pairing = .closed
         clients = []
+        // Before the server starts, so it starts with them.
+        browserAllowedHosts = service.setBrowserAllowedHosts(BrowserHostList.entries(in: browserAllowedHostsText))
+        service.setAllowsBrowserNetwork(allowsBrowserNetwork)
+        service.setAllowsBrowserTools(allowsBrowserTools)
     }
 
     isolated deinit {
@@ -66,11 +115,21 @@ final class RemoteModel {
         status = service.status
         pairing = service.pairingState
         clients = service.pairedClients
+        browser = service.browserStatus
+        browserNetwork = service.browserNetworkStatus
+        let browserUpdates = service.browserStatusUpdates()
+        let networkUpdates = service.browserNetworkStatusUpdates()
         let statusUpdates = service.statusUpdates()
         let pairingUpdates = service.pairingUpdates()
         let clientUpdates = service.pairedClientUpdates()
         tasks.append(Task { [weak self] in
             for await status in statusUpdates { self?.apply(status) }
+        })
+        tasks.append(Task { [weak self] in
+            for await browser in browserUpdates { self?.apply(browser) }
+        })
+        tasks.append(Task { [weak self] in
+            for await network in networkUpdates { self?.browserNetwork = network }
         })
         tasks.append(Task { [weak self] in
             for await pairing in pairingUpdates { self?.apply(pairing) }
@@ -84,6 +143,8 @@ final class RemoteModel {
     func setEnabled(_ enabled: Bool) {
         guard enabled != isEnabled else { return }
         isEnabled = enabled
+        // The person's choice replaces this run's.
+        isOnForThisRun = false
         store?.set(enabled, forKey: Preferences.remoteControlEnabled)
         transition(to: enabled)
     }
@@ -113,6 +174,246 @@ final class RemoteModel {
         switch pairing {
         case .open, .coolingDown, .expired: service.cancelPairing()
         case .closed, .paired: break
+        }
+    }
+
+    /// Replaces the extra host names with those in `text` (separated by commas or spaces),
+    /// remembers the text and applies it to the server at once. Entries that are not names are
+    /// kept in the text, so the person can fix them, and listed in `browserAllowedHosts.invalid`.
+    func setBrowserAllowedHosts(text: String) {
+        browserAllowedHostsText = text
+        if text.isEmpty {
+            store?.removeObject(forKey: Preferences.remoteBrowserAllowedHosts)
+        } else {
+            store?.set(text, forKey: Preferences.remoteBrowserAllowedHosts)
+        }
+        applyBrowserHosts()
+    }
+
+    /// Gives the service the person's host names and this run's.
+    private func applyBrowserHosts() {
+        let applied = service.setBrowserAllowedHosts(BrowserHostList.entries(in: browserAllowedHostsText) + browserHostsForThisRun)
+        // The pane lists the person's own entries; this run's names were checked when added.
+        let own = BrowserHostList(parsing: BrowserHostList.entries(in: browserAllowedHostsText))
+        browserAllowedHosts = BrowserHostList(names: own.names, invalid: applied.invalid)
+    }
+
+    /// Whether the page is served on the local network: the person's switch, or this run.
+    var servesBrowserNetwork: Bool { allowsBrowserNetwork || browserNetworkForThisRun }
+
+    /// Allows or stops serving the page on the local network, remembers the choice and applies it
+    /// at once. The person's choice replaces this run's.
+    func setAllowsBrowserNetwork(_ allowed: Bool) {
+        let wasServing = servesBrowserNetwork
+        browserNetworkForThisRun = false
+        if allowed != allowsBrowserNetwork {
+            allowsBrowserNetwork = allowed
+            if allowed {
+                store?.set(true, forKey: Preferences.remoteBrowserNetworkEnabled)
+            } else {
+                store?.removeObject(forKey: Preferences.remoteBrowserNetworkEnabled)
+            }
+        }
+        if servesBrowserNetwork != wasServing { service.setAllowsBrowserNetwork(allowed) }
+    }
+
+    /// Allows or stops a paired browser calling the debugging tools, remembers the choice and
+    /// applies it at once. Only the change from the default (on) is kept.
+    func setAllowsBrowserTools(_ allowed: Bool) {
+        guard allowed != allowsBrowserTools else { return }
+        allowsBrowserTools = allowed
+        if allowed {
+            store?.removeObject(forKey: Preferences.remoteBrowserToolsEnabled)
+        } else {
+            store?.set(false, forKey: Preferences.remoteBrowserToolsEnabled)
+        }
+        service.setAllowsBrowserTools(allowed)
+    }
+
+    /// Opens this Mac's remote control page in the default browser. A browser that is not paired
+    /// yet pairs by itself with the code in the address, so the pairing sheet stays closed.
+    func openInBrowser() {
+        guard browser.isRunning else { return }
+        browserFailure = nil
+        do {
+            openURL(try service.beginBrowserPairing())
+        } catch {
+            browserFailure = "Could not open the browser: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: For this run
+
+    /// Turns remote control and browser access on until Tether quits, without saving it in the
+    /// person's settings, for `tether headless --remote-browser` and `startBrowserPairing`.
+    /// `network` also serves the page over HTTPS on the local network; `extraHosts` are added to
+    /// the person's host names. Waits for the page (and the network page) to start. Throws a
+    /// sentence when the page cannot run, for example when its port is taken; a network page that
+    /// cannot run is `networkProblem` instead, since the page on this Mac still works.
+    func startBrowserAccessForThisRun(network: Bool = false, extraHosts: [String] = []) async throws -> BrowserAccessForRun {
+        let added = BrowserHostList(parsing: extraHosts)
+        if let bad = added.invalid.first {
+            throw RemoteRefusal("\u{201C}\(bad)\u{201D} is not a host name: give the proxy's name, such as mac.example.ts.net, without a scheme or path.")
+        }
+        load()
+        guard isLoaded else {
+            throw RemoteRefusal("Remote control could not start: \(failure ?? "this Mac's remote identity could not be read").")
+        }
+        let newHosts = added.names.map(\.description).filter { name in
+            !browserHostsForThisRun.contains(name) && !browserAllowedHosts.names.map(\.description).contains(name)
+        }
+        if !newHosts.isEmpty {
+            browserHostsForThisRun += newHosts
+            applyBrowserHosts()
+        }
+        if network, !servesBrowserNetwork {
+            browserNetworkForThisRun = true
+            service.setAllowsBrowserNetwork(true)
+        }
+        var turnedOn = false
+        if !isEnabled {
+            isEnabled = true
+            isOnForThisRun = true
+            turnedOn = true
+            transition(to: true)
+        } else if !service.browserStatus.isRunning {
+            // On, but the page stopped or failed earlier (its port was taken): starting again
+            // retries it.
+            transition(to: true)
+        }
+        await lastTransition?.value
+        let service = service
+        await waitFor(seconds: 10) {
+            if case .failed = service.status { return true }
+            return service.browserStatus != .starting && service.browserStatus != .off
+        }
+
+        // Leaves remote control as the person had it when this call turned it on and it failed.
+        func undo(_ message: String) -> RemoteRefusal {
+            if turnedOn, isOnForThisRun {
+                isEnabled = false
+                isOnForThisRun = false
+                transition(to: false)
+            }
+            return RemoteRefusal(message)
+        }
+        if case .failed(let message) = service.status {
+            throw undo("Remote control could not start: \(message)")
+        }
+        let page: URL
+        switch service.browserStatus {
+        case .running(let pageURL):
+            page = pageURL
+        case .failed(let message):
+            throw undo("The browser page could not start on port \(Tether.identity.remoteBrowserPort): \(message)")
+        case .off, .starting:
+            throw undo("The browser page did not start in time; try again.")
+        }
+
+        var networkPages: [URL] = []
+        var fingerprint: String?
+        var networkProblem: String?
+        if servesBrowserNetwork {
+            // Making the certificate the first time can take a few seconds.
+            await waitFor(seconds: 15) { switch service.browserNetworkStatus {
+                case .running, .failed: true
+                case .off, .starting: false
+                }
+            }
+            switch service.browserNetworkStatus {
+            case .running(let access):
+                networkPages = access.pageURLs
+                fingerprint = access.certificateFingerprint
+            case .failed(let message): networkProblem = message
+            case .starting: networkProblem = "it is still starting; ask again in a moment"
+            case .off: networkProblem = "it did not start"
+            }
+        }
+        var hosts: [String] = []
+        for name in browserAllowedHosts.names.map(\.description) + browserHostsForThisRun where !hosts.contains(name) {
+            hosts.append(name)
+        }
+        return BrowserAccessForRun(
+            page: page,
+            port: page.port.flatMap { UInt16(exactly: $0) } ?? Tether.identity.remoteBrowserPort,
+            networkPages: networkPages,
+            certificateFingerprint: fingerprint,
+            networkProblem: networkProblem,
+            allowedHosts: hosts,
+            isOnForThisRun: isOnForThisRun
+        )
+    }
+
+    /// Turns browser access on as `startBrowserAccessForThisRun` does, then opens a pairing code
+    /// for a browser elsewhere and returns it with the page's links. A code lasts five minutes.
+    /// It never replaces a code that is already open: while the code an earlier call opened has
+    /// time left, that one comes back again, and while another code is open (the pairing sheet's
+    /// for the iPhone app, or one from Settings ▸ Remote) the call is refused with a sentence and
+    /// turns nothing on.
+    func startBrowserPairing(network: Bool = false, extraHosts: [String] = []) async throws -> BrowserPairingForRun {
+        // Before turning anything on, and again after: the sheet may have opened while the page
+        // started.
+        _ = try openBrowserPairing()
+        let access = try await startBrowserAccessForThisRun(network: network, extraHosts: extraHosts)
+        if let open = try openBrowserPairing() {
+            var components = URLComponents(url: access.page, resolvingAgainstBaseURL: false)
+            components?.fragment = "pair=\(open.code)"
+            let link = components?.url ?? access.page
+            return BrowserPairingForRun(access: access, code: open.code, expiresAt: open.expiresAt, attemptsLeft: open.attemptsLeft, link: link)
+        }
+        let link: URL
+        do {
+            link = try service.beginBrowserPairing()
+        } catch {
+            throw RemoteRefusal("Pairing could not open: \(error.localizedDescription)")
+        }
+        guard case .open(let code, _, let expiresAt, let attemptsLeft) = service.pairingState else {
+            throw RemoteRefusal("Pairing did not open; try again.")
+        }
+        browserPairingCode = (code, expiresAt)
+        return BrowserPairingForRun(access: access, code: code, expiresAt: expiresAt, attemptsLeft: attemptsLeft, link: link)
+    }
+
+    /// The browser pairing code an earlier `startBrowserPairing` opened, while it is open with
+    /// time left; nil when no code is open. Throws a sentence while another code is open.
+    private func openBrowserPairing() throws -> (code: String, expiresAt: Date, attemptsLeft: Int)? {
+        if isPairing {
+            throw RemoteRefusal(
+                "The pairing sheet in Settings \u{25B8} Remote is open for the iPhone app, so no browser code was opened; ask again once it is closed."
+            )
+        }
+        let code: String
+        let attemptsLeft: Int
+        switch service.pairingState {
+        case .closed, .expired, .paired:
+            return nil
+        case .open(let open, _, _, let attempts), .coolingDown(let open, _, _, let attempts):
+            code = open
+            attemptsLeft = attempts
+        }
+        if let opened = browserPairingCode, opened.code == code {
+            // Ours, but run out a moment before the server noticed: a new one replaces it.
+            return opened.expiresAt > Date() ? (code, opened.expiresAt, attemptsLeft) : nil
+        }
+        throw RemoteRefusal(
+            "Another pairing code is open on this Mac, from Settings \u{25B8} Remote, and was left as it is; ask again once it is used, cancelled or expired (within five minutes)."
+        )
+    }
+
+    /// What this run turned on, for a line in Settings ▸ Remote; nil when it turned on nothing.
+    var forThisRunText: String? {
+        var parts: [String] = []
+        if isOnForThisRun { parts.append("remote control") }
+        if browserNetworkForThisRun { parts.append("the page on this network") }
+        if !browserHostsForThisRun.isEmpty { parts.append(browserHostsForThisRun.joined(separator: ", ")) }
+        guard !parts.isEmpty else { return nil }
+        return "On until Tether quits, for browser pairing from an agent or the tether command: \(parts.formatted(.list(type: .and)))."
+    }
+
+    private func waitFor(seconds: Double, until done: () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while !done(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
         }
     }
 
@@ -159,6 +460,47 @@ final class RemoteModel {
         }
     }
 
+    /// One line on browser access for the pane: the page's address while it runs, else why not.
+    var browserText: String {
+        if let browserFailure { return browserFailure }
+        switch browser {
+        case .off: return isEnabled ? "Starting…" : "Off"
+        case .starting: return "Starting…"
+        case .running(let pageURL):
+            let host = pageURL.host() ?? "localhost"
+            return pageURL.port.map { "\(host):\($0)" } ?? host
+        case .failed(let message): return "Not available: \(message)"
+        }
+    }
+
+    /// The second line of the Allow on This Network switch: what it does while off, the address
+    /// to open while it runs, else what it waits for or why it failed.
+    var browserNetworkText: String {
+        guard servesBrowserNetwork else { return "Other devices on this network open the page over HTTPS" }
+        switch browserNetwork {
+        case .off:
+            if !isEnabled { return "Starts when remote control is on" }
+            if case .failed = browser { return "Not available: the browser page is not running" }
+            return "Starting…"
+        case .starting: return "Starting…"
+        case .running(let access): return access.pageURL?.absoluteString ?? "Running on port \(access.port)"
+        case .failed(let message): return "Not available: \(message)"
+        }
+    }
+
+    /// While the page is served on the local network: the addresses after the first, for devices
+    /// that do not resolve `.local` names.
+    var browserNetworkOtherAddresses: [String] {
+        guard case .running(let access) = browserNetwork else { return [] }
+        return access.pageURLs.dropFirst().map(\.absoluteString)
+    }
+
+    /// While the page is served on the local network: its certificate's SHA-256 fingerprint.
+    var browserNetworkFingerprint: String? {
+        guard case .running(let access) = browserNetwork else { return nil }
+        return access.certificateFingerprint
+    }
+
     /// The names of the devices connected now.
     var connectedNames: [String] {
         if case .running(_, let connected) = status { return connected }
@@ -173,6 +515,12 @@ final class RemoteModel {
         let stopped = status == .stopped && self.status != .stopped
         self.status = status
         if stopped { isPairing = false }
+    }
+
+    private func apply(_ browser: BrowserAccessStatus) {
+        // A new status supersedes an earlier failure to open the page.
+        self.browser = browser
+        browserFailure = nil
     }
 
     private func apply(_ pairing: RemotePairingState) {
@@ -204,4 +552,50 @@ final class RemoteModel {
             }
         }
     }
+}
+
+/// How a browser reaches remote control once `RemoteModel.startBrowserAccessForThisRun` has
+/// turned it on.
+struct BrowserAccessForRun: Equatable, Sendable {
+    /// `http://localhost:<port>/`.
+    var page: URL
+    var port: UInt16
+    /// The page over HTTPS on each local network address, while that runs.
+    var networkPages: [URL] = []
+    var certificateFingerprint: String?
+    /// Why the network page is not running when it was asked for.
+    var networkProblem: String?
+    /// Every host name a proxy may use for the page: the person's and this run's.
+    var allowedHosts: [String] = []
+    /// Remote control is on for this run only, not by the person's switch.
+    var isOnForThisRun: Bool
+
+    /// The SSH command that brings the page to another machine's `localhost`.
+    var sshForward: String { "ssh -L \(port):localhost:\(port) <this Mac>" }
+}
+
+/// An open pairing code with the page's links, from `RemoteModel.startBrowserPairing`.
+struct BrowserPairingForRun: Equatable, Sendable {
+    var access: BrowserAccessForRun
+    var code: String
+    var expiresAt: Date
+    var attemptsLeft: Int
+    /// The page on this Mac with the code in it: `http://localhost:<port>/#pair=<code>`.
+    var link: URL
+
+    /// The network pages with the code in them.
+    var networkLinks: [URL] {
+        access.networkPages.compactMap { page in
+            var components = URLComponents(url: page, resolvingAgainstBaseURL: false)
+            components?.fragment = "pair=\(code)"
+            return components?.url
+        }
+    }
+}
+
+/// Why remote control or pairing could not be turned on for this run, as a sentence.
+struct RemoteRefusal: LocalizedError, Equatable {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
 }

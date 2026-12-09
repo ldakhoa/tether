@@ -15,27 +15,52 @@ let usage = """
 
     Serves devices to paired iPhones and iPads on the local network until interrupted.
 
-      --demo                 serve fake devices instead of the Mac's simulators
+      --demo                 serve fake devices instead of the Mac's simulators, and canned
+                             debugging tools to a paired browser
+      --animate [fps]        with --demo, make the fake devices' pictures move at this many
+                             frames a second (default 60): a bar advances a fixed number of
+                             pixels a frame and rows scroll, for measuring the stream
+      --jitter <ms>          with --animate, deliver each frame up to this many milliseconds
+                             late (from a seeded generator; the picture still advances one
+                             step a frame), as a real device delivers unevenly
       --only <device>        serve only this simulator (UDID or name); repeatable
       --pair                 open pairing at once and print the code
       --code-file <path>     also write each pairing code to this file
       --port <n>             listen on this port (default: any free port)
       --name <name>          the name clients see (default: the Mac's name)
       --no-bonjour           do not advertise; clients connect by address
+      --browser [port]       also serve the web client to a browser on this Mac, at
+                             http://localhost:<port>/ (default: the build's browser port),
+                             open pairing and print a link that pairs the browser
+      --browser-host <name>  also accept the page under this host name, optionally with
+                             :port: the name of an HTTPS reverse proxy that forwards to
+                             localhost:<port>; repeatable
+      --browser-network [port]
+                             also serve the page over HTTPS to other machines on the local
+                             network, at https://<name>.local:<port>/ (default: the build's
+                             HTTPS port), with a certificate the host makes and keeps with
+                             its key; prints the address and the certificate's fingerprint.
+                             Implies --browser
       --state-dir <dir>      where the host key and paired devices are kept
                              (default: ~/Library/Application Support/Tether/remote-host)
       --keychain             keep them in the login Keychain instead, as a release does
-      --verbose              print each input clients send and any the device refused
+      --verbose              print each input clients send and any the device refused, and
+                             each stream's statistics once a second
     """
 
 struct Options {
     var demo = false
+    var animateFPS: Double?
+    var jitterMilliseconds: Double = 0
     var only: [String] = []
     var pair = false
     var codeFile: String?
     var port: NWEndpoint.Port = .any
     var name: String?
     var bonjour = true
+    var browserPort: NWEndpoint.Port?
+    var browserHosts: [String] = []
+    var browserNetworkPort: NWEndpoint.Port?
     var stateDir: URL?
     var keychain = false
     var verbose = false
@@ -55,14 +80,28 @@ func say(_ message: String) {
 
 func parse(_ arguments: [String]) -> Options {
     var options = Options()
-    var iterator = arguments.makeIterator()
+    var remaining = arguments[...]
     func value(_ flag: String) -> String {
-        guard let value = iterator.next() else { fail("\(flag) needs a value\n\n\(usage)") }
+        guard let value = remaining.popFirst() else { fail("\(flag) needs a value\n\n\(usage)") }
         return value
     }
-    while let argument = iterator.next() {
+    while let argument = remaining.popFirst() {
         switch argument {
         case "--demo": options.demo = true
+        case "--animate":
+            // The rate is optional: take the next argument only if it is a number.
+            if let next = remaining.first, let rate = Double(next) {
+                remaining.removeFirst()
+                guard rate.isFinite, (1...1000).contains(rate) else { fail("--animate takes 1 to 1000 frames a second") }
+                options.animateFPS = rate
+            } else {
+                options.animateFPS = 60
+            }
+        case "--jitter":
+            guard let jitter = Double(value(argument)), jitter.isFinite, jitter >= 0 else {
+                fail("--jitter takes a number of milliseconds")
+            }
+            options.jitterMilliseconds = jitter
         case "--only": options.only.append(value(argument))
         case "--pair": options.pair = true
         case "--code-file": options.codeFile = value(argument)
@@ -71,6 +110,27 @@ func parse(_ arguments: [String]) -> Options {
             options.port = port
         case "--name": options.name = value(argument)
         case "--no-bonjour": options.bonjour = false
+        case "--browser":
+            // The port is optional: take the next argument only if it is a number.
+            if let next = remaining.first, let number = UInt16(next) {
+                remaining.removeFirst()
+                guard let port = NWEndpoint.Port(rawValue: number) else { fail("bad port") }
+                options.browserPort = port
+            } else {
+                options.browserPort = RemoteControlServer.defaultBrowserPort
+            }
+        case "--browser-network":
+            if let next = remaining.first, let number = UInt16(next) {
+                remaining.removeFirst()
+                guard let port = NWEndpoint.Port(rawValue: number) else { fail("bad port") }
+                options.browserNetworkPort = port
+            } else {
+                options.browserNetworkPort = RemoteControlServer.defaultBrowserNetworkPort
+            }
+        case "--browser-host":
+            let entry = value(argument)
+            guard BrowserHostName(parsing: entry) != nil else { fail("not a host name: \(entry)") }
+            options.browserHosts.append(entry)
         case "--state-dir": options.stateDir = URL(filePath: (value(argument) as NSString).expandingTildeInPath)
         case "--keychain": options.keychain = true
         case "--verbose": options.verbose = true
@@ -81,6 +141,11 @@ func parse(_ arguments: [String]) -> Options {
         default: fail("unknown argument \(argument)\n\n\(usage)")
         }
     }
+    if options.browserNetworkPort != nil, options.browserPort == nil {
+        options.browserPort = RemoteControlServer.defaultBrowserPort
+    }
+    if options.animateFPS != nil, !options.demo { fail("--animate needs --demo") }
+    if options.jitterMilliseconds > 0, options.animateFPS == nil { fail("--jitter needs --animate") }
     return options
 }
 
@@ -169,6 +234,43 @@ func describe(_ status: RemoteServerStatus) -> String {
     }
 }
 
+func describe(_ status: BrowserAccessStatus) -> String {
+    switch status {
+    case .off: "browser: off"
+    case .starting: "browser: starting"
+    case .running(let pageURL):
+        "browser: running page=\(pageURL.absoluteString) websocket=ws://\(pageURL.host() ?? "localhost"):\(pageURL.port ?? 80)/ws"
+    case .failed(let message): "browser: failed \(message)"
+    }
+}
+
+func describe(_ status: BrowserNetworkStatus) -> String {
+    switch status {
+    case .off: "network: off"
+    case .starting: "network: starting"
+    case .running(let access):
+        "network: running page=\(access.pageURLs.map(\.absoluteString).joined(separator: " "))\n"
+            + "network: certificate SHA-256 fingerprint \(access.certificateFingerprint)"
+    case .failed(let message): "network: failed \(message)"
+    }
+}
+
+func demoBackend(animateFPS: Double?, jitterMilliseconds: Double) -> FakeBackend {
+    let duo = DeviceDescriptor(
+        id: "FAKE-DUO", name: "Demo iPhone Duo", kind: .simulator, platform: .iOS, osVersion: "27.1",
+        modelName: "iPhone Duo", modelIdentifier: "iPhone19,4", state: .booted, backendID: "fake"
+    )
+    let backend = FakeBackend(devices: FakeBackend.sampleDevices() + [duo]) { device in
+        guard device.id == duo.id else { return nil }
+        let session = FakeSession(device: device, pixelSize: CGSize(width: 1398, height: 2034), scale: 3)
+        let inner = FakeDisplay(pixelSize: CGSize(width: 2007, height: 2853), scale: 3, picture: .twoPanesSideways)
+        session.makeTwoScreenFoldable(inner: inner, foldDuration: .zero)
+        return session
+    }
+    backend.setAnimation(framesPerSecond: animateFPS, jitterMilliseconds: jitterMilliseconds)
+    return backend
+}
+
 func run(_ options: Options) async {
     let secureStore = store(options)
 
@@ -191,7 +293,7 @@ func run(_ options: Options) async {
         exit(0)
     }
 
-    var backend: any DeviceBackend = options.demo ? FakeBackend() : SimulatorBackend()
+    var backend: any DeviceBackend = options.demo ? demoBackend(animateFPS: options.animateFPS, jitterMilliseconds: options.jitterMilliseconds) : SimulatorBackend()
     if !options.only.isEmpty { backend = OnlyBackend(backend, allowed: options.only) }
     let registry = DeviceRegistry(backends: [backend])
     await registry.start()
@@ -204,13 +306,20 @@ func run(_ options: Options) async {
     do {
         server = try RemoteControlServer(
             registry: registry, store: secureStore, hostName: options.name, port: options.port, advertises: options.bonjour,
-            log: log
+            browserPort: options.browserPort, browserAllowedHosts: options.browserHosts,
+            allowsBrowserNetwork: options.browserNetworkPort != nil,
+            browserNetworkPort: options.browserNetworkPort ?? RemoteControlServer.defaultBrowserNetworkPort,
+            toolRunner: options.demo ? DemoToolRunner(registry: registry) : nil, log: log,
+            logsStreamStatistics: verbose
         )
         try await server.start()
     } catch {
         fail(error.localizedDescription)
     }
     say("host: \(server.hostName) id=\(server.hostID)")
+    if !server.browserAllowedHosts.isEmpty {
+        say("browser: also allowed under \(server.browserAllowedHosts.map(\.description).joined(separator: ", "))")
+    }
 
     Task {
         for await status in server.statusUpdates() { say(describe(status)) }
@@ -224,7 +333,32 @@ func run(_ options: Options) async {
             }
         }
     }
-    if options.pair {
+    if options.browserPort != nil {
+        say(describe(server.browserStatus))
+        Task {
+            for await status in server.browserStatusUpdates().dropFirst() { say(describe(status)) }
+        }
+        if server.browserStatus.isRunning {
+            do {
+                let url = try server.beginBrowserPairing()
+                say("browser: open \(url.absoluteString) in a browser on this Mac to pair")
+            } catch {
+                fail(error.localizedDescription)
+            }
+        }
+    }
+    if options.browserNetworkPort != nil {
+        // Every change, from the status now on: starting, then running or failed.
+        Task {
+            for await status in server.browserNetworkStatusUpdates() {
+                say(describe(status))
+                if case .running = status {
+                    say("network: another machine opens that address, checks the fingerprint on the browser's warning page and enters the pairing code")
+                }
+            }
+        }
+    }
+    if options.pair, options.browserPort == nil || !server.browserStatus.isRunning {
         do { try server.beginPairing() } catch { fail(error.localizedDescription) }
     }
 

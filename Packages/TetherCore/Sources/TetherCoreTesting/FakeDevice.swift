@@ -17,6 +17,10 @@ public final class FakeBackend: DeviceBackend {
         var createdCount = 0
         var unpairings: [Unpairing] = []
         var unpairFailure: DeviceError?
+        /// Frames a second the displays of new sessions animate at (see `animateDisplays`); nil for still ones.
+        var animationFramesPerSecond: Double?
+        /// How late, at most, those frames are delivered (see `FakeDisplay.startAnimating`).
+        var animationJitterMilliseconds: Double = 0
     }
 
     /// One call to `unpairDevice`, with whether the device's session had been closed by then.
@@ -34,17 +38,20 @@ public final class FakeBackend: DeviceBackend {
     private let state: Mutex<State>
     private let changes: Broadcaster<[DeviceDescriptor]>
     private let simulatorAppActions: AppActionKinds
+    private let makeSession: (@Sendable (DeviceDescriptor) -> FakeSession?)?
 
     /// `simulatorAppActions` is what the sessions of its simulators offer as app actions (see
     /// `FakeSession.setAppActions`); phones and emulators offer none, as real ones do.
     public init(
         id: String = "fake", displayName: String = "Fake Devices", devices: [DeviceDescriptor]? = nil,
-        simulatorAppActions: AppActionKinds = []
+        simulatorAppActions: AppActionKinds = [],
+        makeSession: (@Sendable (DeviceDescriptor) -> FakeSession?)? = nil
     ) {
         let devices = devices ?? Self.sampleDevices(backendID: id)
         self.id = id
         self.displayName = displayName
         self.simulatorAppActions = simulatorAppActions
+        self.makeSession = makeSession
         self.state = Mutex(State(devices: devices))
         self.changes = Broadcaster(delivery: .latestOnly, replaysLatest: true, initial: devices)
     }
@@ -202,7 +209,9 @@ public final class FakeBackend: DeviceBackend {
             if let existing = state.sessions[id] { return existing }
             // Tablets get a tablet-shaped screen, and an iPhone Duo its two screens.
             let session =
-                if device.platform == .iPadOS {
+                if let custom = makeSession?(device) {
+                    custom
+                } else if device.platform == .iPadOS {
                     FakeSession(device: device, pixelSize: CGSize(width: 1640, height: 2360), scale: 2)
                 } else if device.modelIdentifier == Self.duoModelIdentifier {
                     FakeSession.iPhoneDuo(device: device)
@@ -210,8 +219,22 @@ public final class FakeBackend: DeviceBackend {
                     FakeSession(device: device)
                 }
             if device.kind == .simulator { session.setAppActions(simulatorAppActions) }
+            if let fps = state.animationFramesPerSecond {
+                session.animateDisplays(framesPerSecond: fps, jitterMilliseconds: state.animationJitterMilliseconds)
+            }
             state.sessions[id] = session
             return session
+        }
+    }
+
+    /// Makes the displays of every session this backend opens from now on animate at
+    /// `framesPerSecond`, each frame delivered up to `jitterMilliseconds` late (see
+    /// `FakeDisplay.startAnimating`); nil keeps them still, as they are by default. Sessions
+    /// already open are not changed.
+    public func setAnimation(framesPerSecond: Double?, jitterMilliseconds: Double = 0) {
+        state.withLock { state in
+            state.animationFramesPerSecond = framesPerSecond
+            state.animationJitterMilliseconds = jitterMilliseconds
         }
     }
 
@@ -295,7 +318,7 @@ public final class FakeSession: DeviceSession {
         var running: [String]? = []
         /// Set by `makeFoldable`: what the device reports about its posture and display.
         var fold: (state: PostureState, display: ActiveDisplay)?
-        /// Set by `makeTwoScreenFoldable`: the second screen, and whether it is the one shown.
+        /// Set by `makeTwoScreenFoldable` or `makeFoldable(..., inner:)`: the second screen, and whether it is the one shown.
         var innerScreen: InnerScreen?
         var unsupportedSettings: [DeviceSettingKey: String] = [:]
         var settings = DeviceSettingsState(
@@ -366,12 +389,29 @@ public final class FakeSession: DeviceSession {
 
     public var events: [Event] { state.withLock { $0.events } }
 
-    /// Makes the device a foldable that reports `posture` and shows `display`, one screen that a
-    /// fold does not change (any second screen from `makeTwoScreenFoldable` is dropped).
-    public func makeFoldable(_ posture: PostureState, display: ActiveDisplay) {
-        state.withLock { state in
+    /// Makes the device a foldable that reports `posture` and shows `display`. When `inner` is
+    /// given, it also becomes a two-screen foldable with that inner display (folding immediately).
+    public func makeFoldable(_ posture: PostureState, display: ActiveDisplay, inner: FakeDisplay? = nil) {
+        let update = state.withLock { state -> (ActiveDisplay, DeviceOrientation)? in
+            if let inner {
+                let showsInner = DevicePosture.showsInnerDisplay(
+                    hingeAngle: posture.hingeAngle ?? posture.posture.presetAngle ?? 0, showingInner: false
+                )
+                let innerDisplay = ActiveDisplay(id: display.id + 1, name: "Inner", info: inner.info)
+                let active = showsInner ? innerDisplay : display
+                state.fold = (posture, active)
+                state.innerScreen = InnerScreen(
+                    display: inner, cover: display, inner: innerDisplay, isShown: showsInner, foldDuration: .zero
+                )
+                return (active, Self.pictureOrientation(state))
+            }
             state.fold = (posture, display)
             state.innerScreen = nil
+            return nil
+        }
+        if let (active, orientation) = update {
+            activeDisplays.send(active)
+            orientations.send(orientation)
         }
     }
 
@@ -391,6 +431,13 @@ public final class FakeSession: DeviceSession {
         }
         activeDisplays.send(cover)
     }
+    /// Animates the cover and, on a two-screen foldable, the inner screen (see `FakeDisplay.startAnimating`).
+    public func animateDisplays(framesPerSecond: Double = 60, jitterMilliseconds: Double = 0) {
+        fakeDisplay.startAnimating(framesPerSecond: framesPerSecond, jitterMilliseconds: jitterMilliseconds, seed: 1)
+        state.withLock { $0.innerScreen?.display }?
+            .startAnimating(framesPerSecond: framesPerSecond, jitterMilliseconds: jitterMilliseconds, seed: 2)
+    }
+
     public var isInvalidated: Bool { state.withLock { $0.isInvalidated } }
 
     public func setUITree(_ tree: UIElement) { state.withLock { $0.uiTree = tree } }
@@ -631,15 +678,17 @@ public final class FakeSession: DeviceSession {
         guard let change else { return }
         activeDisplays.send(change.display)
         orientations.send(change.orientation)
-        try await Task.sleep(for: change.duration)
+        if change.duration > .zero {
+            try await Task.sleep(for: change.duration)
+        }
     }
 
     public func activeDisplayUpdates() -> AsyncStream<ActiveDisplay> {
         let (fold, twoScreens) = state.withLock { ($0.fold, $0.innerScreen != nil) }
         if twoScreens { return activeDisplays.stream() }
-        let info = fakeDisplay.info
+        let display = fold?.display ?? ActiveDisplay(id: 0, name: "Display", info: fakeDisplay.info)
         return AsyncStream { continuation in
-            continuation.yield(fold?.display ?? ActiveDisplay(id: 0, name: "Display", info: info))
+            continuation.yield(display)
             continuation.finish()
         }
     }
@@ -843,14 +892,24 @@ public final class FakeDisplay: DeviceDisplay {
     public let info: DisplayInfo
     public let picture: Picture
     private let surface: IOSurface
-    private let sequence = Mutex<UInt64>(0)
-    private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
+    let sequence = Mutex<UInt64>(0)
+    private let pictureOrientation: DeviceOrientation
+    let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
+    /// Set while the picture animates (see `startAnimating`).
+    let animator = Mutex<FakeDisplayAnimator?>(nil)
 
-    public init(pixelSize: CGSize, scale: Double, picture: Picture = .standard) {
+    public init(pixelSize: CGSize, scale: Double, picture: Picture = .standard, pictureOrientation: DeviceOrientation = .portrait) {
+        self.pictureOrientation = pictureOrientation
         self.info = DisplayInfo(pixelSize: pixelSize, scale: scale)
         self.picture = picture
-        let width = Int(pixelSize.width)
-        let height = Int(pixelSize.height)
+        self.surface = Self.makeSurface(width: Int(pixelSize.width), height: Int(pixelSize.height))
+        render(touch: nil)
+    }
+
+    deinit { animator.withLock { $0?.stop() } }
+
+    /// A BGRA surface that Core Animation and the video encoder accept.
+    static func makeSurface(width: Int, height: Int) -> IOSurface {
         guard
             let surface = IOSurface(properties: [
                 .width: width,
@@ -863,8 +922,7 @@ public final class FakeDisplay: DeviceDisplay {
         else {
             preconditionFailure("Could not allocate a \(width)x\(height) IOSurface")
         }
-        self.surface = surface
-        render(touch: nil)
+        return surface
     }
 
     public var latestFrame: DisplayFrame? { broadcaster.latest }
@@ -874,7 +932,14 @@ public final class FakeDisplay: DeviceDisplay {
     }
 
     /// Redraws the test pattern, with a touch indicator at `touch` (display points) when set.
+    ///
+    /// While the display animates, this only moves the touch indicator: the next animated frame
+    /// shows it, and no still picture replaces the moving one.
     public func render(touch: CGPoint?) {
+        if let animator = animator.withLock({ $0 }) {
+            animator.setTouch(touch)
+            return
+        }
         surface.lock(options: [], seed: nil)
         let width = surface.width
         let height = surface.height
@@ -890,7 +955,12 @@ public final class FakeDisplay: DeviceDisplay {
             // Draw in display points with a top-left origin, like the device does.
             context.translateBy(x: 0, y: CGFloat(height))
             context.scaleBy(x: info.scale, y: -info.scale)
-            let size = info.pointSize
+            context.saveGState()
+            let nativeSize = info.pointSize
+            let size = pictureOrientation.uprightSize(for: nativeSize)
+            context.translateBy(x: nativeSize.width / 2, y: nativeSize.height / 2)
+            context.rotate(by: -CGFloat(pictureOrientation.quarterTurnsToUpright) * .pi / 2)
+            context.translateBy(x: -size.width / 2, y: -size.height / 2)
 
             switch picture {
             case .standard:
@@ -903,6 +973,7 @@ public final class FakeDisplay: DeviceDisplay {
                 context.restoreGState()
             }
 
+            context.restoreGState()
             if let touch {
                 context.setFillColor(CGColor(red: 1, green: 0.62, blue: 0.04, alpha: 0.9))
                 context.fillEllipse(in: CGRect(x: touch.x - 18, y: touch.y - 18, width: 36, height: 36))

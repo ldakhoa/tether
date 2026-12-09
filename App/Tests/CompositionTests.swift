@@ -3,6 +3,7 @@ import Testing
 import TetherCore
 import TetherCoreTesting
 import TetherPhysical
+import TetherRecording
 @testable import Tether
 
 private func scratchDefaults() -> UserDefaults {
@@ -157,6 +158,10 @@ struct LiveCompositionTests {
         defaults.set("/tmp/TetherRecordings", forKey: Preferences.recordingFolder)
         let options = LiveServices.recordingOptions(defaults: defaults)
         #expect(options.container == .mov)
+        #expect(!options.writeIndex)
+        IndexedRecordingService.$writesIndex.withValue(true) {
+            #expect(LiveServices.recordingOptions(defaults: defaults).writeIndex)
+        }
         #expect(options.directory.path(percentEncoded: false).hasPrefix("/tmp/TetherRecordings"))
     }
 

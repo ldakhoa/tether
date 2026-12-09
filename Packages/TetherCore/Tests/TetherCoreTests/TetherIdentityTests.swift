@@ -25,6 +25,8 @@ struct TetherIdentityTests {
         #expect(release.remoteKeychainService == "dev.tether.Tether.remote")
         #expect(release.remoteCredentialsDirectory(base: support).path(percentEncoded: false)
             == "/Users/a/Library/Application Support/Tether/Remote Control/")
+        #expect(release.remoteBrowserPort == 48631)
+        #expect(release.remoteBrowserSecurePort == 48633)
     }
 
     @Test func aDebugBuildHasItsOwn() {
@@ -46,6 +48,14 @@ struct TetherIdentityTests {
         #expect(debug.remoteKeychainService == "dev.tether.Tether.debug.remote")
         #expect(debug.remoteCredentialsDirectory(base: support).path(percentEncoded: false)
             == "/Users/a/Library/Application Support/Tether Debug/Remote Control/")
+        #expect(debug.remoteBrowserPort == 48632)
+        #expect(debug.remoteBrowserPort != TetherIdentity.release.remoteBrowserPort)
+        #expect(debug.remoteBrowserSecurePort == 48634)
+        let ports: Set = [
+            debug.remoteBrowserPort, debug.remoteBrowserSecurePort,
+            TetherIdentity.release.remoteBrowserPort, TetherIdentity.release.remoteBrowserSecurePort,
+        ]
+        #expect(ports.count == 4)
     }
 
     @Test func otherBundlesAreTheRelease() {

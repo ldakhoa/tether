@@ -11,7 +11,9 @@ use serde_json::{Map, Value, json};
 
 use super::args::{Args, expand_tilde};
 use super::{ToolFailure, ToolOutput};
-use crate::camera::{CameraFileKind, CameraSource, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, file_kind};
+use crate::camera::{
+    CameraFeedReport, CameraFileKind, CameraSource, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, file_kind,
+};
 use crate::device::DeviceSession;
 use crate::model::{AppLaunchOptions, DeviceDescriptor, DeviceError};
 
@@ -19,15 +21,17 @@ use crate::model::{AppLaunchOptions, DeviceDescriptor, DeviceError};
 pub struct CameraCall {
     /// `None` turns the camera off.
     pub source: Option<CameraSource>,
+    pub changes_source: bool,
+    pub mirror: Option<String>,
     /// Launch (or relaunch) this app with the camera afterwards.
     pub bundle_id: Option<String>,
 }
 
 pub const NAME: &str = "set_camera_feed";
 pub const TITLE: &str = "Set camera feed";
-pub const DESCRIPTION: &str = "Give apps on an iPhone or iPad simulator a camera, fed from this Mac: a still image, a video played in a loop, or one of this Mac's cameras (which asks the user first). The simulator has no camera of its own, and only apps launched with the camera see this one: pass bundle_id to launch the app with it, quitting a running copy; system apps such as Camera never see it. Changing the source afterwards reaches the running app at once; \"off\" makes it see black. The app gets a back and a front camera that both show the source, filled and centred in portrait frames (1080×1920 on iPhone, 1440×1920 on iPad); photos it takes are of the same frame.";
+pub const DESCRIPTION: &str = "Give apps on an iPhone or iPad simulator a camera, fed from this Mac: a still image, a video played in a loop, an animated placeholder, or one of this Mac's cameras (which asks the user first). The simulator has no camera of its own, and only apps launched with the camera see this one: pass bundle_id to launch the app with it, quitting a running copy; system apps such as Camera never see it. Changing the source afterwards reaches the running app at once; \"off\" makes it see black. The app gets a back and a front camera that both show the source, filled and centred in portrait frames (1080×1920 on iPhone, 1440×1920 on iPad); photos it takes are of the same frame.";
 
-const SOURCES: [&str; 4] = ["image", "video", "mac_camera", "off"];
+const SOURCES: [&str; 5] = ["image", "video", "mac_camera", "placeholder", "off"];
 
 pub fn input_schema() -> Map<String, Value> {
     let mut properties = Map::new();
@@ -54,7 +58,7 @@ pub fn input_schema() -> Map<String, Value> {
     let mut schema = Map::new();
     schema.insert("type".into(), "object".into());
     schema.insert("properties".into(), Value::Object(properties));
-    schema.insert("required".into(), json!(["source"]));
+    schema.get_mut("properties").unwrap()["mirror"] = json!({"type": "string", "enum": ["auto", "on", "off"], "description": "Preview mirroring. Can be changed without supplying a source."});
     schema
 }
 
@@ -62,9 +66,15 @@ pub fn input_schema() -> Map<String, Value> {
 
 impl CameraCall {
     pub fn parse(args: &Args, home: &Path) -> Result<Self, ToolFailure> {
-        let source = args
-            .choice("source", &SOURCES)?
-            .ok_or_else(|| args.required_error("source"))?;
+        let mirror = args
+            .choice("mirror", &["auto", "on", "off"])?
+            .map(str::to_owned);
+        let source = args.choice("source", &SOURCES)?;
+        if source.is_none() && mirror.is_none() {
+            return Err(args.required_error("source"));
+        }
+        let changes_source = source.is_some();
+        let source = source.unwrap_or("off");
         let path = match args.non_empty("path")? {
             None => None,
             Some(text) => {
@@ -123,15 +133,23 @@ impl CameraCall {
                 })
             }
             "mac_camera" => Some(CameraSource::MacCamera(mac_camera)),
+            "placeholder" => Some(CameraSource::Placeholder),
             _ => None,
         };
-        Ok(Self { source, bundle_id })
+        Ok(Self {
+            source,
+            changes_source,
+            mirror,
+            bundle_id,
+        })
     }
 
     /// The line shown in the activity feed while the call runs.
     pub fn summary(&self) -> String {
         let what = match &self.source {
+            None if !self.changes_source => "Change simulator camera mirroring".to_owned(),
             None => "Turn the simulator camera off".to_owned(),
+            Some(CameraSource::Placeholder) => "Show the simulator camera test pattern".to_owned(),
             Some(CameraSource::Image(path)) | Some(CameraSource::Video(path)) => {
                 format!("Show {} on the simulator camera", display_name(path))
             }
@@ -196,11 +214,25 @@ pub async fn run(
             path.display()
         )));
     }
-    let report = session
-        .set_camera_feed(call.source.as_ref())
-        .await
-        .map_err(fail)?;
+    let report = if call.changes_source {
+        session
+            .set_camera_feed(call.source.as_ref())
+            .await
+            .map_err(fail)?
+    } else {
+        CameraFeedReport::default()
+    };
+    if let Some(mirror) = &call.mirror {
+        session.set_camera_mirror(mirror).await.map_err(fail)?;
+    }
     let shown = match &call.source {
+        None if !call.changes_source => format!(
+            "Set camera mirroring on {name} to {}.",
+            call.mirror.as_deref().unwrap_or("auto")
+        ),
+        Some(CameraSource::Placeholder) => {
+            format!("The camera of {name} shows the animated test pattern.")
+        }
         None => format!("Turned the camera of {name} off; apps launched with it see black."),
         Some(CameraSource::Image(path)) => format!(
             "The camera of {name} shows {}, {}×{} portrait.",
@@ -265,6 +297,8 @@ mod tests {
                     "/Users/someone/Pictures/red.PNG"
                 ))),
                 bundle_id: None,
+                changes_source: true,
+                mirror: None,
             }
         );
         for (values, needle) in [

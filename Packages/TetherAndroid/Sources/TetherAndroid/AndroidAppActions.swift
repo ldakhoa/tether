@@ -54,7 +54,7 @@ enum AndroidAppActions {
         case .all:
             let common: [PrivacyService] = [.location, .contacts, .calendar, .photos, .microphone, .mediaLibrary]
             return Array(Set(common.flatMap { androidPermissions(for: $0, apiLevel: apiLevel) ?? [] })).sorted()
-        case .reminders, .siri:
+        case .reminders, .siri, .camera, .notifications, .notificationsCritical, .photosLimited, .speech, .faceID, .userTracking, .homeKit:
             return nil
         }
     }

@@ -1,0 +1,100 @@
+import Foundation
+internal import TetherCoreFFI
+
+/// The tools a paired remote client (the browser page) may call, as the core lists them: a
+/// short list that reads the screen, apps, logs and diagnostic reports, starts and quits apps,
+/// and changes the device's reversible settings. Pairing authorizes the listed calls. The list and
+/// the arguments each tool takes live in the core (`tether_core::tools::remote`).
+public struct AgentRemoteTool: Hashable, Sendable {
+    /// The name to call it by, e.g. `describe_ui`.
+    public var name: String
+    /// A short title for people, e.g. "Describe UI".
+    public var title: String
+
+    public init(name: String, title: String) {
+        self.name = name
+        self.title = title
+    }
+}
+
+/// What a remote call produced. `isError`: the tool ran and reports a failure in `text`.
+public struct AgentRemoteToolOutput: Hashable, Sendable {
+    /// A picture a tool returned.
+    public struct Image: Hashable, Sendable {
+        public var mimeType: String
+        public var data: Data
+
+        public init(mimeType: String, data: Data) {
+            self.mimeType = mimeType
+            self.data = data
+        }
+    }
+
+    public var text: String
+    public var images: [Image]
+    public var isError: Bool
+
+    public init(text: String, images: [Image] = [], isError: Bool = false) {
+        self.text = text
+        self.images = images
+        self.isError = isError
+    }
+}
+
+/// Why a remote call did not run or did not finish.
+public enum AgentRemoteToolError: LocalizedError, Hashable, Sendable {
+    /// Not a tool, an argument or a device a remote client may use.
+    case refused(String)
+    /// The tool ran and failed, or took too long.
+    case failed(String)
+    case cancelled
+
+    public var errorDescription: String? {
+        switch self {
+        case .refused(let message), .failed(let message): message
+        case .cancelled: "Cancelled."
+        }
+    }
+}
+
+extension TetherAgentServer {
+    /// Every tool name the core knows, whether or not a remote client may call it. For tests
+    /// that check a list of names against the real catalog.
+    public static var allToolNames: [String] { ffiToolNames() }
+
+    /// The tools a remote client may call on this server's devices.
+    public func remoteTools() -> [AgentRemoteTool] {
+        core.remoteTools().map { AgentRemoteTool(name: $0.name, title: $0.title) }
+    }
+
+    /// Runs one remote call on a device, recorded in the activity list under `clientName`. Runs
+    /// whether or not the agent socket is listening. Cancelling the task cancels the call.
+    public func callRemoteTool(
+        clientID: String,
+        clientName: String,
+        deviceID: String,
+        tool: String,
+        argumentsJSON: String,
+        timeout: Duration
+    ) async throws(AgentRemoteToolError) -> AgentRemoteToolOutput {
+        do {
+            let output = try await core.callRemoteTool(
+                clientId: clientID, clientName: clientName, deviceId: deviceID, tool: tool,
+                argumentsJson: argumentsJSON, timeout: timeout.timeInterval
+            )
+            return AgentRemoteToolOutput(
+                text: output.text,
+                images: output.images.map { AgentRemoteToolOutput.Image(mimeType: $0.mimeType, data: $0.data) },
+                isError: output.isError
+            )
+        } catch let error as FfiRemoteToolError {
+            switch error {
+            case .Refused(let message): throw .refused(message)
+            case .Failed(let message): throw .failed(message)
+            case .Cancelled: throw .cancelled
+            }
+        } catch {
+            throw .failed(error.localizedDescription)
+        }
+    }
+}

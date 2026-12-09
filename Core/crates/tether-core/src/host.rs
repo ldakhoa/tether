@@ -72,6 +72,11 @@ pub struct ApprovalRequest {
     /// What an agent and action are remembered by: the tool's name, except that
     /// `write_app_file` with `source` has a key of its own ([`crate::tools::Tool::action_key`]).
     pub action_key: String,
+    /// The person may save "Don't ask again" for this agent and `action_key`
+    /// ([`crate::tools::Asking::can_stop_asking`]): only for `evaluate_webview_js` and
+    /// `write_app_file` with `source`. False for a call that erases data and for opening browser
+    /// pairing, which a provider must never save or answer from a saved choice.
+    pub can_stop_asking: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -160,6 +165,28 @@ pub trait RecordingService: Send + Sync {
         device_id: &str,
         path: Option<PathBuf>,
     ) -> Result<Recording, String>;
+    async fn start_recording_with_index(
+        &self,
+        device_id: &str,
+        path: Option<PathBuf>,
+        write_index: bool,
+    ) -> Result<Recording, String> {
+        if write_index {
+            return Err("Recording indexes are unavailable.".into());
+        }
+        self.start_recording(device_id, path).await
+    }
+    async fn stop_recording_with_index(
+        &self,
+        device_id: &str,
+    ) -> Result<(PathBuf, Option<PathBuf>), String> {
+        self.stop_recording(device_id)
+            .await
+            .map(|path| (path, None))
+    }
+    async fn recording_status(&self, _device_id: &str) -> Result<bool, String> {
+        Err("Recording status is unavailable.".into())
+    }
     /// Finishes the movie and returns where it is.
     async fn stop_recording(&self, device_id: &str) -> Result<PathBuf, String>;
 }

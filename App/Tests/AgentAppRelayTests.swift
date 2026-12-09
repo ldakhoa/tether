@@ -256,3 +256,42 @@ private struct PlantedSource: DiagnosticSource {
         ])
     }
 }
+
+/// `start_browser_pairing` through the app's relay, over the fake remote control.
+@MainActor
+struct AgentBrowserRelayTests {
+    @Test func pairingReachesTheRemoteModelAndComesBackForTheAgent() async throws {
+        let relay = AgentAppRelay(defaults: UserDefaults(suiteName: "AgentBrowserRelayTests-\(UUID().uuidString)")!, headless: true)
+        let model = AppModel(environment: AppEnvironment(
+            registry: DeviceRegistry(backends: [FakeBackend()]),
+            agentServer: FakeAgentServer(),
+            approvals: ApprovalCenter(),
+            remoteControl: FakeRemoteControl(),
+            appControl: relay
+        ))
+        relay.model = model
+        let pairing = try await relay.startBrowserPairing(AgentBrowserPairingRequest(network: true, allowHosts: ["mac.example.ts.net"]))
+        #expect(pairing.code == FakeRemoteControl.demoCode)
+        #expect(pairing.localLink.absoluteString.hasSuffix("#pair=\(FakeRemoteControl.demoCode)"))
+        #expect(pairing.port == Tether.identity.remoteBrowserPort)
+        #expect(pairing.networkLinks.count == FakeRemoteControl.networkAccess.pageURLs.count)
+        #expect(pairing.certificateFingerprint == FakeRemoteControl.networkAccess.certificateFingerprint)
+        #expect(pairing.allowedHosts == ["mac.example.ts.net"])
+        #expect(pairing.turnedOnRemote)
+        #expect(model.remote.isOnForThisRun)
+    }
+
+    @Test func beforeTheModelExistsItRefuses() async {
+        let relay = AgentAppRelay(defaults: UserDefaults(suiteName: "AgentBrowserRelayTests-\(UUID().uuidString)")!, headless: true)
+        do {
+            _ = try await relay.startBrowserPairing(AgentBrowserPairingRequest())
+            Issue.record("expected a refusal")
+        } catch {
+            #expect(error.localizedDescription == "Tether is still starting; try again in a moment.")
+        }
+    }
+
+    @Test func theActionHasANameInSafety() {
+        #expect(ApprovalPolicy.actionName(for: "start_browser_pairing") == "Open browser pairing")
+    }
+}

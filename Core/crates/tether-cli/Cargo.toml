@@ -1,6 +1,6 @@
 [package]
 name = "tether-cli"
-description = "The `tether` command: drives Tether's simulators and devices from a shell, a script or CI through the app's MCP socket."
+description = "The `tether` command: drives Tether's simulators and devices from a shell, a script or CI over MCP."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,16 +13,27 @@ path = "src/main.rs"
 
 [dependencies]
 base64.workspace = true
+bytes = "=1.12.2"
 chrono.workspace = true
+http = "=1.6.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.0", features = ["client", "server", "http1"] }
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
 libc.workspace = true
+ring = "=0.17.14"
+rustls = { version = "=0.23.47", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-platform-verifier = "=0.7.1"
+serde.workspace = true
 serde_json.workspace = true
 tether-core = { workspace = true }
 tether-mcp = { path = "../tether-mcp" }
+tokio = { workspace = true, features = ["signal"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "logging", "tls12"] }
+tokio-util.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
 tether-core = { workspace = true, features = ["testing"] }
-tokio.workspace = true
 
 [lints]
 workspace = true

@@ -16,6 +16,7 @@ pub enum CameraSource {
     Video(PathBuf),
     /// One of this Mac's cameras, by name or unique id; `None` is the first one macOS lists.
     MacCamera(Option<String>),
+    Placeholder,
 }
 
 /// The file extensions an image source may have, as the Swift side reads them.
@@ -43,14 +44,36 @@ pub enum CameraFileKind {
     Video,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MacCamera {
+    pub id: String,
+    pub name: String,
+}
+
 /// What the camera shows after a change.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CameraFeedReport {
     /// The size of the frames apps receive, in pixels, portrait.
     pub width: u32,
     pub height: u32,
     /// The Mac camera's name, for a Mac camera source.
     pub mac_camera_name: Option<String>,
+    pub source: String,
+    pub is_placeholder: bool,
+    pub mirror: String,
+}
+
+impl Default for CameraFeedReport {
+    fn default() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            mac_camera_name: None,
+            source: "off".into(),
+            is_placeholder: false,
+            mirror: "auto".into(),
+        }
+    }
 }
 
 #[cfg(test)]

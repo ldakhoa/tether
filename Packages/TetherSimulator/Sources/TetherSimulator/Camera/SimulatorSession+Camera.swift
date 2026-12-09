@@ -43,7 +43,7 @@ extension SimulatorSession: CameraFeedSession {
     public var cameraFeedMirrorMode: CameraMirrorMode { cameraFeed.mirrorMode }
 
     /// Changes preview mirroring in running apps that use the simulator camera.
-    public func setCameraFeedMirrorMode(_ mode: CameraMirrorMode) throws {
+    public func setCameraFeedMirrorMode(_ mode: CameraMirrorMode) async throws {
         try checkOpen()
         if let reason = cameraFeedUnsupportedReason { throw DeviceError.operationFailed(reason) }
         try cameraFeed.setMirrorMode(mode)

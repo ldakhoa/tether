@@ -115,6 +115,39 @@ extension RemoteCapabilities {
     }
 }
 
+extension RemotePosture {
+    init(_ posture: DevicePosture) {
+        switch posture {
+        case .closed: self = .closed
+        case .halfOpen: self = .halfOpen
+        case .open: self = .open
+        case .unknown: self = .unknown
+        }
+    }
+
+    var devicePosture: DevicePosture {
+        switch self {
+        case .closed: .closed
+        case .halfOpen: .halfOpen
+        case .open: .open
+        case .unknown: .unknown
+        }
+    }
+}
+
+extension RemoteFoldableState {
+    init(_ state: PostureState, displayRevision: UInt32) {
+        self.init(
+            posture: RemotePosture(state.posture),
+            hingeAngle: state.hingeAngle,
+            settable: DevicePosture.presets.filter(state.settable.contains).map(RemotePosture.init),
+            angleSettable: state.angleSettable,
+            unsupportedReason: state.unsupportedReason,
+            displayRevision: displayRevision
+        )
+    }
+}
+
 extension RemoteError {
     init(_ error: any Error) {
         let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription

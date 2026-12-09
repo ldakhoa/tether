@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Synchronization
 import TetherCore
 internal import TetherCoreFFI
 
@@ -13,15 +14,57 @@ final class SessionAdapter: FfiSessionHost {
     let session: any DeviceSession
     let gate: (any ScreenGate)?
 
-    init(_ session: any DeviceSession, gate: (any ScreenGate)? = nil) {
+    private let inputObserver: AgentInputObserver?
+    private let touches = Mutex<[UInt32: (Date, CGPoint)]>([:])
+
+    init(_ session: any DeviceSession, gate: (any ScreenGate)? = nil, inputObserver: AgentInputObserver? = nil) {
         self.session = session
         self.gate = gate
+        self.inputObserver = inputObserver
     }
 
     /// Lets the gate unlock the device before the agent's input reaches its screen.
     private func prepareScreen() async throws {
         guard let gate else { return }
         try await bridging { try await gate.prepare(session) }
+    }
+
+    private func observe(
+        _ kind: AgentInputEvent.Kind, action: String, at start: Date,
+        point: CGPoint? = nil, end: Date? = nil, endPoint: CGPoint? = nil
+    ) async {
+        guard let inputObserver else { return }
+        let size = session.display?.info.pointSize
+        func normalize(_ point: CGPoint?) -> CGPoint? {
+            guard let point, let size, size.width > 0, size.height > 0 else { return nil }
+            return CGPoint(x: point.x / size.width, y: point.y / size.height)
+        }
+        await inputObserver(session.device.id, AgentInputEvent(
+            timestamp: start, kind: kind, action: action, point: normalize(point),
+            endTimestamp: end, endPoint: normalize(endPoint)
+        ))
+    }
+
+    private func observeTouch(_ phase: FfiTouchPhase, point: CGPoint, finger: UInt32, at timestamp: Date) async {
+        guard inputObserver != nil else { return }
+        let start = touches.withLock { touches -> (Date, CGPoint)? in
+            switch phase {
+            case .began:
+                touches[finger] = (timestamp, point)
+                return nil
+            case .ended:
+                return touches.removeValue(forKey: finger)
+            case .cancelled:
+                touches[finger] = nil
+                return nil
+            case .moved:
+                return nil
+            }
+        }
+        guard let (date, origin) = start else { return }
+        let isTap = origin == point
+        await observe(isTap ? .tap : .drag, action: isTap ? "Tap" : "Drag", at: date,
+                      point: origin, end: isTap ? nil : timestamp, endPoint: isTap ? nil : point)
     }
 
     func device() -> FfiDevice { FfiDevice(session.device) }
@@ -31,6 +74,13 @@ final class SessionAdapter: FfiSessionHost {
     func displayInfo() -> FfiDisplayInfo? {
         guard let info = session.display?.info else { return nil }
         return FfiDisplayInfo(pixelWidth: info.pixelSize.width, pixelHeight: info.pixelSize.height, scale: info.scale)
+    }
+
+    func displayChangeToken() -> UInt64? { session.display?.latestFrame?.sequence }
+
+    func pasteText(text: String, insert: Bool) async throws {
+        if insert { try await prepareScreen() }
+        try await bridging { try await session.pasteText(text, insert: insert) }
     }
 
     func orientation() -> FfiOrientation { FfiOrientation(session.orientation) }
@@ -70,7 +120,9 @@ final class SessionAdapter: FfiSessionHost {
 
     func sendTouch(phase: FfiTouchPhase, at: FfiPoint) async throws {
         if phase == .began { try await prepareScreen() }
+        let start = Date()
         try await bridging { try await session.sendTouch(TouchPhase(phase), at: CGPoint(at)) }
+        await observeTouch(phase, point: CGPoint(at), finger: 0, at: start)
     }
 
     func sendTouches(touches: [FfiTouch]) async throws {
@@ -78,40 +130,56 @@ final class SessionAdapter: FfiSessionHost {
         let points = touches.map {
             TouchPoint(finger: Int($0.finger), phase: TouchPhase($0.phase), location: CGPoint($0.location))
         }
+        let start = Date()
         try await bridging { try await session.sendTouches(points) }
+        for touch in touches {
+            await observeTouch(touch.phase, point: CGPoint(touch.location), finger: UInt32(touch.finger), at: start)
+        }
     }
 
     func tap(at: FfiPoint) async throws {
         try await prepareScreen()
+        let start = Date()
         try await bridging { try await session.tap(at: CGPoint(at)) }
+        await observe(.tap, action: "Tap", at: start, point: CGPoint(at))
     }
 
     func longPress(at: FfiPoint, duration: TimeInterval) async throws {
         try await prepareScreen()
+        let start = Date()
         try await bridging { try await session.longPress(at: CGPoint(at), duration: .seconds(duration)) }
+        await observe(.tap, action: "Long press", at: start, point: CGPoint(at), end: Date())
     }
 
     func swipe(from: FfiPoint, to: FfiPoint, duration: TimeInterval) async throws {
         try await prepareScreen()
+        let start = Date()
         try await bridging { try await session.swipe(from: CGPoint(from), to: CGPoint(to), duration: .seconds(duration)) }
+        await observe(.drag, action: "Swipe", at: start, point: CGPoint(from), end: Date(), endPoint: CGPoint(to))
     }
 
     // MARK: Keyboard and buttons
 
     func sendKey(key: UInt16, phase: FfiKeyPhase) async throws {
         if phase == .down { try await prepareScreen() }
+        let start = Date()
         try await bridging { try await session.sendKey(HIDKey(key), phase: phase == .down ? .down : .up) }
+        if phase == .down { await observe(.key, action: "Key press", at: start) }
     }
 
     func press(keystroke: FfiKeystroke) async throws {
         try await prepareScreen()
         let stroke = Keystroke(key: HIDKey(keystroke.key), modifiers: KeyModifiers(rawValue: keystroke.modifiers))
+        let start = Date()
         try await bridging { try await session.press(stroke) }
+        await observe(.key, action: "Key press", at: start)
     }
 
     func typeText(text: String) async throws {
         try await prepareScreen()
+        let start = Date()
         try await bridging { try await session.typeText(text) }
+        await observe(.key, action: "Type text", at: start, end: Date())
     }
 
     func systemBack() async throws {
@@ -123,11 +191,15 @@ final class SessionAdapter: FfiSessionHost {
     }
 
     func pressButton(button: FfiHardwareButton) async throws {
+        let start = Date()
         try await bridging { try await session.pressButton(HardwareButton(button)) }
+        await observe(.button, action: "Press \(button)", at: start)
     }
 
     func holdButton(button: FfiHardwareButton, duration: TimeInterval) async throws {
+        let start = Date()
         try await bridging { try await session.holdButton(HardwareButton(button), duration: .seconds(duration)) }
+        await observe(.button, action: "Hold \(button)", at: start, end: Date())
     }
 
     func rotateCrown(amount: Double, duration: TimeInterval) async throws {

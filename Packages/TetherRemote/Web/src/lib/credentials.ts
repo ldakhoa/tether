@@ -1,0 +1,183 @@
+// This browser's identity and the Macs it paired with.
+//
+// They live in localStorage, under the page's origin: http://localhost:<port> on the Mac, the
+// Mac's own https://<name>.local:<port> on the local network, or the address of the SSH forward
+// or HTTPS proxy another machine opens it through.
+
+const STORAGE_KEY = 'tether.remote.v1';
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export interface GeneratedIdentity {
+  clientId: string;
+  privateKey: Uint8Array;
+  publicKey: Uint8Array;
+}
+
+export interface PairedHost {
+  hostId: string;
+  hostName: string;
+  hostPublicKey: Uint8Array;
+}
+
+interface StoredHost {
+  name: string;
+  publicKey: string;
+  pairedAt: string;
+}
+
+interface StoredCredentials {
+  clientId: string;
+  clientName: string;
+  privateKey: string;
+  publicKey: string;
+  hosts: Record<string, StoredHost>;
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let text = '';
+  for (const byte of bytes) text += String.fromCharCode(byte);
+  return btoa(text);
+}
+
+function fromBase64(text: string): Uint8Array {
+  return Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
+}
+
+/**
+ * "Chrome on macOS", the name Tether lists this browser under: the browser and the system it runs
+ * on. (Not "on this Mac": through an SSH forward the page is on localhost of another machine.)
+ * iPadOS Safari presents itself as a Mac; a touch screen tells them apart.
+ */
+export function browserName(
+  userAgent = globalThis.navigator?.userAgent ?? '',
+  maxTouchPoints = globalThis.navigator?.maxTouchPoints ?? 0,
+): string {
+  const browsers: ReadonlyArray<[RegExp, string]> = [
+    [/\b(Edg|EdgiOS|EdgA)\//, 'Edge'],
+    [/\b(OPR|OPT)\//, 'Opera'],
+    [/\b(Firefox|FxiOS)\//, 'Firefox'],
+    [/\b(Chrome|CriOS)\//, 'Chrome'],
+    [/\bSafari\//, 'Safari'],
+  ];
+  const systems: ReadonlyArray<[RegExp, string]> = [
+    [/\biPad\b/, 'iPadOS'],
+    [/\b(iPhone|iPod)\b/, 'iOS'],
+    [/\bAndroid\b/, 'Android'],
+    [/\bCrOS\b/, 'ChromeOS'],
+    [/\bMacintosh\b/, maxTouchPoints > 1 ? 'iPadOS' : 'macOS'],
+    [/\bWindows\b/, 'Windows'],
+    [/\bLinux\b/, 'Linux'],
+  ];
+  const browser = browsers.find(([pattern]) => pattern.test(userAgent))?.[1] ?? 'A web browser';
+  const system = systems.find(([pattern]) => pattern.test(userAgent))?.[1];
+  return system ? `${browser} on ${system}` : browser;
+}
+
+/** The wording earlier versions stored; replaced with `browserName()` when read. */
+const OLD_NAME_SUFFIX = ' on this Mac';
+
+class MemoryStorage implements StorageLike {
+  #items = new Map<string, string>();
+  getItem(key: string): string | null { return this.#items.get(key) ?? null; }
+  setItem(key: string, value: string): void { this.#items.set(key, String(value)); }
+}
+
+function availableStorage(): StorageLike {
+  try {
+    const storage = window.localStorage;
+    storage.getItem(STORAGE_KEY);
+    return storage;
+  } catch {
+    // Storage is off (some private modes): pairing lasts until the page is closed.
+    return new MemoryStorage();
+  }
+}
+
+export class Credentials {
+  #storage: StorageLike;
+  #data: StoredCredentials;
+
+  /** Loads the identity, making one with `generateIdentity` the first time. */
+  constructor(generateIdentity: () => GeneratedIdentity, storage: StorageLike = availableStorage()) {
+    this.#storage = storage;
+    let data: Partial<StoredCredentials> | null = null;
+    try {
+      data = JSON.parse(storage.getItem(STORAGE_KEY) ?? 'null') as Partial<StoredCredentials> | null;
+    } catch {
+      data = null;
+    }
+    let stored: StoredCredentials;
+    if (!data || typeof data.clientId !== 'string' || !data.privateKey || !data.publicKey) {
+      const identity = generateIdentity();
+      stored = {
+        clientId: identity.clientId,
+        clientName: browserName(),
+        privateKey: toBase64(identity.privateKey),
+        publicKey: toBase64(identity.publicKey),
+        hosts: {},
+      };
+    } else {
+      const clientName = typeof data.clientName !== 'string' || data.clientName.endsWith(OLD_NAME_SUFFIX)
+        ? browserName()
+        : data.clientName;
+      stored = {
+        clientId: data.clientId,
+        clientName,
+        privateKey: data.privateKey,
+        publicKey: data.publicKey,
+        hosts: data.hosts ?? {},
+      };
+    }
+    this.#data = stored;
+    this.#save();
+  }
+
+  #save(): void {
+    try {
+      this.#storage.setItem(STORAGE_KEY, JSON.stringify(this.#data));
+    } catch {
+      // Full or refused: the credentials still work for this visit.
+    }
+  }
+
+  get clientId(): string { return this.#data.clientId; }
+  get clientName(): string { return this.#data.clientName; }
+  get privateKey(): Uint8Array { return fromBase64(this.#data.privateKey); }
+  get publicKey(): Uint8Array { return fromBase64(this.#data.publicKey); }
+
+  /** The paired Mac with this id, or null. */
+  host(hostId: string): PairedHost | null {
+    const host = this.#data.hosts[hostId];
+    if (!host) return null;
+    return { hostId, hostName: host.name, hostPublicKey: fromBase64(host.publicKey) };
+  }
+
+  /** Remembers a Mac after pairing. */
+  rememberHost({ hostId, hostName, hostPublicKey }: PairedHost): void {
+    this.#data.hosts[hostId] = {
+      name: hostName,
+      publicKey: toBase64(hostPublicKey),
+      pairedAt: new Date().toISOString(),
+    };
+    this.#save();
+  }
+
+  /** Follows a Mac's new name. */
+  renameHost(hostId: string, hostName: string): void {
+    const host = this.#data.hosts[hostId];
+    if (host && host.name !== hostName) {
+      host.name = hostName;
+      this.#save();
+    }
+  }
+
+  /** Forgets a Mac that revoked this browser; connecting again needs a new code. */
+  forgetHost(hostId: string): void {
+    delete this.#data.hosts[hostId];
+    this.#save();
+  }
+}

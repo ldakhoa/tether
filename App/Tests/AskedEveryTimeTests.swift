@@ -349,3 +349,71 @@ struct AskedEveryTimeNotificationTests {
         #expect(ApprovalNotificationAction.dontAskAgain.title == "Don\u{2019}t Ask Again")
     }
 }
+
+// MARK: Opening browser pairing: asked every time, never saved
+
+/// `start_browser_pairing`: the core marks it asked every time and not stoppable, so nothing is
+/// ever saved for it and only `tether headless --allow start_browser_pairing` skips the question.
+private func pairing(client: String = "Codex") -> ApprovalRequest {
+    ApprovalRequest(
+        client: AgentClient(name: client), tool: "start_browser_pairing", title: "Let a web browser control this Mac's devices?",
+        askedEveryTime: true, actionKey: "start_browser_pairing", canStopAsking: false
+    )
+}
+
+@MainActor
+struct NeverSavedTests {
+    @Test func theRequestOffersNoBoxAndNoAlways() {
+        let policy = ApprovalPolicy()
+        #expect(pairing().askedEveryTime)
+        #expect(!pairing().canStopAsking)
+        #expect(!policy.canDontAskAgain(pairing()))
+        #expect(!policy.canAlwaysAllow(pairing()))
+        #expect(!policy.alwaysAllow(pairing()))
+        #expect(policy.alwaysAllowed.isEmpty)
+        // The other requests asked every time keep their box.
+        #expect(script().canStopAsking)
+        #expect(policy.canDontAskAgain(script()))
+    }
+
+    @Test func onlyTheNameInAllowCoversIt() throws {
+        let scratch = ScratchDefaults()
+        // An entry saved somehow (by hand, or before this rule) is ignored.
+        let stored = [AlwaysAllowed(client: "Codex", tool: "start_browser_pairing")]
+        scratch.defaults.set(try JSONEncoder().encode(stored), forKey: Preferences.alwaysAllowedActions)
+        let policy = ApprovalPolicy(store: scratch.defaults)
+        #expect(policy.automaticAnswer(for: pairing()) == nil)
+        policy.setAsksBeforeRiskyActions(false)
+        #expect(policy.automaticAnswer(for: pairing()) == nil)
+        #expect(!policy.allowForThisRun(pairing()))
+        #expect(policy.automaticAnswer(for: pairing()) == nil)
+        policy.allowForThisRun(tools: ["start_browser_pairing"])
+        #expect(policy.automaticAnswer(for: pairing()) == .allowedEarlier)
+    }
+
+    @Test func theTickedBoxAThisRunAndDontAskAgainSaveNothing() async {
+        let center = ApprovalCenter(policy: ApprovalPolicy())
+        let first = Task { await center.decide(pairing()) }
+        await waitForPending(center, count: 1)
+        // A stale tick from the panel is ignored.
+        center.resolveCurrent(with: .allowOnce, dontAskAgain: true)
+        #expect(await first.value == .allowOnce)
+        #expect(center.policy.alwaysAllowed.isEmpty)
+
+        let second = Task { await center.decide(pairing()) }
+        await waitForPending(center, count: 1)
+        let id = center.requests[0].id
+        #expect(center.dontAskAgain(id) == nil)
+        #expect(center.allowForThisRun(id) == nil)
+        #expect(center.pendingCount == 1)
+        center.resolve(id, with: .deny)
+        #expect(await second.value == .deny)
+        #expect(center.policy.alwaysAllowed.isEmpty)
+    }
+
+    @Test func theNotificationOffersNoDontAskAgain() {
+        let notification = ApprovalNotification.of(pairing(), deviceName: nil, offersDontAskAgain: true)
+        #expect(!notification.offersDontAskAgain)
+        #expect(notification.askedEveryTime)
+    }
+}

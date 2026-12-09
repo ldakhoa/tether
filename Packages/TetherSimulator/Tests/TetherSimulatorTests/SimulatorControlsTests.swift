@@ -135,3 +135,20 @@ struct SimulatorMediaTests {
         }
     }
 }
+
+@Test func externalHingeReadingsRespectLocalEasing() {
+    var reading = SimulatorSession.HingeReading()
+    reading.acceptExternalAngle(61.5)
+    #expect(reading.angle == 61.5)
+    reading.activeEases = 1
+    reading.acceptExternalAngle(90)
+    #expect(reading.angle == 61.5)
+    reading.activeEases = 0
+    reading.velocity = 10
+    reading.acceptExternalAngle(123)
+    #expect(reading.angle == 123)
+    #expect(reading.velocity == 0)
+    let posture = SimulatorSession.postureState(screenName: "primary", hingeAngle: reading.angle,
+                                                canSetHinge: true, angleIsExternal: reading.isExternal)
+    #expect(posture.hingeAngle == 123)
+}

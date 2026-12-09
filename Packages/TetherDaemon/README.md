@@ -1,0 +1,145 @@
+# TetherDaemon (`tether-daemon`)
+
+`tether-daemon` runs Tether's MCP server, device controllers (iOS simulators, Android emulators and connected devices), rolling frame buffer and indexed screen recording directly from the terminal without `Tether.app`.
+
+See [standalone distribution](../../Tools/tether-distribution/README.md) for the Homebrew and npm
+packages with the browser assets included.
+
+## Building
+
+From the repository root:
+
+```sh
+make standalone           # binaries in build/standalone/bin/ and assets in build/standalone/web/
+make standalone-cli       # binaries only
+make standalone-web       # browser assets only
+make standalone DEBUG=1   # faster debug build
+```
+
+`build/standalone/bin/` contains everything needed to run Tether without the Mac app:
+
+| Binary / Helper | Role |
+| --- | --- |
+| `tether` | CLI client (`tether devices`, `tether elements --refs`, `tether tap`, `tether serve`, …) |
+| `tether-mcp` | Stdio MCP relay for Claude Code, Codex, Cursor and other agents |
+| `tether-daemon` | Standalone host daemon (Unix MCP socket + device controllers) |
+| `tether-recording-inspect` | Offline recording frame/diff/change analyzer (`tether record frame\|diff\|changes`) |
+| `TetherSimCamera.dylib` | Simulator camera injection helper |
+| `TetherDuoAngleWatcher` | iPhone Duo hinge-angle watcher helper |
+| `TetherAndroidAgent.dex` | Android H.264 mirroring, multi-touch and keyboard helper when built with the Android SDK and a JDK |
+
+## Quick start
+
+```sh
+export PATH="$PWD/build/standalone/bin:$PATH"
+
+# Foreground daemon with interactive terminal approvals:
+tether serve --no-web
+
+# Or run tether-daemon directly with an isolated socket / device set:
+tether-daemon --socket /tmp/tether/mcp.sock --device-set /tmp/tether-sims
+```
+
+In another terminal:
+
+```sh
+tether devices
+tether elements --refs
+tether tap @e1 --settle
+```
+
+For unattended runs or CI:
+
+```sh
+tether serve --no-web --detached --allow all --socket /tmp/tether/mcp.sock
+export TETHER_MCP_SOCKET=/tmp/tether/mcp.sock
+export TETHER_MCP_NO_LAUNCH=1
+tether devices
+```
+
+## Android hosting
+
+```sh
+tether serve --android-only --boot-avd Pixel_9_Pro_Fold
+tether serve --android-only --no-web
+tether serve --android-only --demo --boot-avd FAKE-PIXEL-TABLET
+```
+
+Use `tether devices` to find the installed AVD IDs. Repeat `--boot-avd` to start several AVDs.
+They boot in the background while the CLI and browser connect. Authorized Android devices
+connected through ADB appear automatically. The daemon finds `TetherAndroidAgent.dex` beside the
+binaries, or at the path specified by `TETHER_ANDROID_AGENT_DEX`.
+
+## Auto-launch with `tether` and `tether-mcp`
+
+When `tether` or `tether-mcp` is run outside a `.app` bundle (for example from `build/standalone/bin`), it looks for `tether-daemon` in this order if the socket is not yet listening:
+
+1. `$TETHER_DAEMON`
+2. A sibling `tether-daemon` next to the `tether` / `tether-mcp` binary
+3. `tether-daemon` on `PATH`
+
+Set `TETHER_MCP_NO_LAUNCH=1` to disable auto-launch and require a daemon you started yourself.
+
+## Options
+
+| Option | Description |
+| --- | --- |
+| `--socket <path>` | MCP Unix socket path (default: `$TETHER_MCP_SOCKET` or Tether's default socket; max 103 UTF-8 bytes) |
+| `--device-set <path>` | CoreSimulator device set path (default: `$TETHER_SIM_DEVICE_SET` or the system set) |
+| `--state-dir <path>` | Directory for daemon state and outputs |
+| `--allow <list>` | Pre-approve comma-separated tools/actions, or `all` for ordinary prompts |
+| `--demo` | Serve synthetic demo devices without simulators |
+| `--detached` | Apply approval policy without reading stdin |
+| `--json` | Emit newline-delimited JSON events on stdout |
+| `--web`, `--remote-browser` | Serve the paired browser UI on loopback |
+| `--web-port <port>` | Browser UI port (default `48632`, `0` picks a free port; implies `--web`) |
+| `--network` | Also serve the browser page over HTTPS on the local network (implies `--web`) |
+| `--allow-host <list>` | Accept additional reverse-proxy hostnames, comma-separated or repeated (implies `--web`) |
+| `--pair` | Open a browser pairing code at startup and print its link (implies `--web`) |
+| `--keychain` | Store remote keys and pairings in Keychain instead of the daemon state directory |
+
+Interactive terminal commands while attached: `y` (allow once), `a` (allow for this run), `n` (deny), `quit`.
+
+## Browser UI
+
+When the browser assets are installed, `tether serve` starts automatic pairing and prints a
+browser pairing URL.
+
+```sh
+tether serve                                          # http://localhost:48632/#pair=<code>
+tether serve --port 48635                             # custom port
+tether serve --web-root /path/to/tether/web            # static assets installed elsewhere
+tether serve --network                                # LAN HTTPS + self-signed cert fingerprint
+tether serve --tunnel                                 # cloudflared quick tunnel
+tether serve --public-origin https://sim.example.com  # existing HTTPS reverse proxy
+tether serve --http-port 48630                        # browser UI + loopback HTTP MCP bridge
+```
+
+The daemon automatically finds `web/` next to its `bin/` directory. With a separate web server,
+run `tether serve --web-api-only` and proxy `/config.json` and `/ws` from the static page's origin.
+[Separate web server setup](../TetherRemote/Web/README.md#serving-the-browser-assets-from-a-separate-web-server)
+
+When launching `tether-daemon` directly, pass `--web --pair` (and `--allow start_browser_pairing` to issue additional pairing links later via `tether remote browser` without terminal confirmation):
+
+```sh
+tether-daemon --web --pair --allow start_browser_pairing
+# In another terminal:
+tether remote browser
+tether remote browser --tunnel
+```
+
+## Remote CLI over HTTP
+
+Pass `--http-port <port>` to `tether serve` (or run `tether tunnel` against a running daemon) to expose an authenticated loopback HTTP MCP bridge:
+
+```sh
+tether serve --no-web --http-port 48630
+```
+
+On another machine (macOS or Linux), set `TETHER_AUTH_TOKEN` to the printed token and connect:
+
+```sh
+export TETHER_AUTH_TOKEN="<token>"
+tether connect <url>
+tether devices
+```

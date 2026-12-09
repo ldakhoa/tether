@@ -1,0 +1,282 @@
+import CoreGraphics
+import Darwin
+import Dispatch
+import Foundation
+import IOSurface
+import Synchronization
+import TetherCore
+
+/// What an animated `FakeDisplay` has done since `startAnimating`.
+public struct FakeDisplayAnimationStatistics: Sendable, Equatable {
+    /// Frames published, the first one (drawn when the animation starts) included.
+    public var frames = 0
+    /// Timer ticks that were not served on their own: the timer was late and merged two or more
+    /// into one, so the picture skipped that many frames. Zero while the source holds its rate.
+    public var missedTicks = 0
+    /// The longest time drawing one frame took, in microseconds.
+    public var slowestDrawMicros = 0
+    /// The longest a frame was held back on purpose before it was published (see `jitterMilliseconds`
+    /// in `startAnimating`), in microseconds.
+    public var longestDelayMicros = 0
+}
+
+extension FakeDisplay {
+    /// Pixels the bar moves right every frame (and wraps at the right edge).
+    public static let animationBarStep = 8
+    /// Pixels the rows scroll up every frame (and wrap after `animationRowPeriod` points).
+    public static let animationScrollStep = 6
+    /// Points between the starts of two rows of the scrolling pattern.
+    public static let animationRowPeriod = 70
+    /// The bar's width in points.
+    public static let animationBarWidth = 24
+    /// The bar's colour, as a BGRA pixel that nothing else on the animated picture uses.
+    public static let animationBarPixel: UInt32 = 0xFFFF_9F0A
+
+    /// Whether the picture is moving (see `startAnimating`).
+    public var isAnimating: Bool { animator.withLock { $0 != nil } }
+
+    /// Makes the picture move at `framesPerSecond`, publishing every frame as a real display
+    /// does: an orange bar advances `animationBarStep` pixels a frame across the screen and
+    /// rows scroll up `animationScrollStep` pixels a frame, so each frame differs from the last
+    /// by the same amount whatever the rate. Frame `n` (counting from 0 at this call) has the bar
+    /// at `n * animationBarStep` pixels from the left, wrapped at the display's width, and the
+    /// rows scrolled `n * animationScrollStep` pixels, wrapped at their period.
+    ///
+    /// Drawing is a copy of a prepared picture and a few filled spans, not a CoreGraphics
+    /// redraw, and frames go to a ring of surfaces so a consumer reading one is never drawn over
+    /// by the next. A strict timer paces them, anchored at the start so that it does not drift.
+    /// `render(touch:)` then only moves the touch indicator. Calling this again restarts the
+    /// animation at the new rate.
+    ///
+    /// `jitterMilliseconds` makes delivery uneven, as a real device's is: each frame is drawn on
+    /// time and then published up to that many milliseconds late, by an amount drawn from a
+    /// generator seeded with `seed`, so a run can be repeated. The picture still advances one step
+    /// a frame. The delay is kept below the frame interval, so frames stay in order and none is
+    /// skipped.
+    public func startAnimating(framesPerSecond: Double = 60, jitterMilliseconds: Double = 0, seed: UInt64 = 1) {
+        let rate = min(max(framesPerSecond.isFinite ? framesPerSecond : 60, 1), 1000)
+        let jitter = min(max(jitterMilliseconds.isFinite ? jitterMilliseconds : 0, 0), 0.8 * 1000 / rate)
+        let animator = FakeDisplayAnimator(
+            width: Int(info.pixelSize.width), height: Int(info.pixelSize.height), scale: info.scale,
+            framesPerSecond: rate, jitterMicroseconds: Int(jitter * 1000), seed: seed
+        ) { [weak self] surface in
+            guard let self else { return }
+            let next = sequence.withLock { value -> UInt64 in
+                value += 1
+                return value
+            }
+            broadcaster.send(DisplayFrame(surface: surface, sequence: next))
+        }
+        let previous = self.animator.withLock { current -> FakeDisplayAnimator? in
+            defer { current = animator }
+            return current
+        }
+        previous?.stop()
+        animator.start()
+    }
+
+    /// Stops the animation; the last frame stays the latest.
+    public func stopAnimating() {
+        animator.withLock { current -> FakeDisplayAnimator? in
+            defer { current = nil }
+            return current
+        }?.stop()
+    }
+
+    /// What the animation has done so far; nil when the display is not animating.
+    public var animationStatistics: FakeDisplayAnimationStatistics? {
+        animator.withLock { $0 }?.statistics
+    }
+}
+
+/// Draws and publishes the frames of an animated `FakeDisplay` (see `startAnimating`).
+final class FakeDisplayAnimator: @unchecked Sendable {
+    private static let ringSize = 6
+
+    private let width: Int
+    private let height: Int
+    private let scale: Double
+    private let intervalNanoseconds: Int
+    private let jitterMicroseconds: Int
+    private var random: SplitMix64
+    private let publish: @Sendable (IOSurface) -> Void
+    private let queue = DispatchQueue(label: "dev.tether.fake-display-animation", qos: .userInteractive)
+    private var timer: DispatchSourceTimer?
+    private let ring: [IOSurface]
+    /// The prepared picture: the rows pattern, `height + period` rows tall, with the surfaces' row stride.
+    private let pattern: UnsafeMutableRawPointer
+    private let stride: Int
+    private let periodRows: Int
+    private let barWidth: Int
+    private let bandRows: Int
+    private var frameNumber = 0
+    private let touch = Mutex<CGPoint?>(nil)
+    private let counts = Mutex(FakeDisplayAnimationStatistics())
+
+    init(
+        width: Int, height: Int, scale: Double, framesPerSecond: Double, jitterMicroseconds: Int = 0, seed: UInt64 = 1,
+        publish: @escaping @Sendable (IOSurface) -> Void
+    ) {
+        self.width = width
+        self.height = height
+        self.scale = scale
+        self.intervalNanoseconds = max(Int((1e9 / framesPerSecond).rounded()), 1)
+        self.jitterMicroseconds = max(jitterMicroseconds, 0)
+        self.random = SplitMix64(seed: seed)
+        self.publish = publish
+        self.ring = (0..<Self.ringSize).map { _ in FakeDisplay.makeSurface(width: width, height: height) }
+        self.stride = ring[0].bytesPerRow
+        self.periodRows = max(Int((Double(FakeDisplay.animationRowPeriod) * scale).rounded()), 4)
+        self.barWidth = max(Int((Double(FakeDisplay.animationBarWidth) * scale).rounded()), 1)
+        self.bandRows = min(Int((54 * scale).rounded()), height)
+        let rows = height + periodRows
+        pattern = UnsafeMutableRawPointer.allocate(byteCount: stride * rows, alignment: 16384)
+        pattern.initializeMemory(as: UInt8.self, repeating: 0, count: stride * rows)
+        drawPattern(rows: rows)
+    }
+
+    deinit {
+        timer?.cancel()
+        pattern.deallocate()
+    }
+
+    /// Draws frame 0 now, then one frame every interval.
+    func start() {
+        queue.sync { drawNextFrame() }
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+        // A repeating timer's fire times are `start + n * interval`: it does not accumulate the
+        // handler's own delay, and with no leeway the system does not coalesce it.
+        timer.schedule(deadline: .now() + .nanoseconds(intervalNanoseconds), repeating: .nanoseconds(intervalNanoseconds), leeway: .nanoseconds(0))
+        timer.setEventHandler { [weak self, weak timer] in
+            guard let self, let timer else { return }
+            let ticks = Int(timer.data)
+            if ticks > 1 { counts.withLock { $0.missedTicks += ticks - 1 } }
+            drawNextFrame()
+        }
+        self.timer = timer
+        timer.resume()
+    }
+
+    func stop() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    func setTouch(_ point: CGPoint?) {
+        touch.withLock { $0 = point }
+    }
+
+    var statistics: FakeDisplayAnimationStatistics { counts.withLock { $0 } }
+
+    private func drawNextFrame() {
+        let started = DispatchTime.now().uptimeNanoseconds
+        let number = frameNumber
+        frameNumber += 1
+        let surface = ring[number % ring.count]
+        surface.lock(options: [], seed: nil)
+        let base = surface.baseAddress
+
+        // The rows: a window onto the prepared pattern, scrolled.
+        let scroll = (number * FakeDisplay.animationScrollStep) % periodRows
+        memcpy(base, pattern + scroll * stride, height * stride)
+
+        // The light band at the top, which makes an upside-down picture obvious.
+        var band: UInt32 = 0xFFF2_F2F2
+        for row in 0..<bandRows { memset_pattern4(base + row * stride, &band, width * 4) }
+
+        // The bar, wrapping at the right edge.
+        var bar = FakeDisplay.animationBarPixel
+        let left = (number * FakeDisplay.animationBarStep) % width
+        let spans = [(left, min(left + barWidth, width)), (0, max(left + barWidth - width, 0))]
+        for row in 0..<height {
+            let line = base + row * stride
+            for (from, to) in spans where to > from { memset_pattern4(line + from * 4, &bar, (to - from) * 4) }
+        }
+
+        // The touch indicator, a disc where the last touch is.
+        if let point = touch.withLock({ $0 }) {
+            var pixel: UInt32 = 0xFFFF_9E0A
+            let radius = 18 * scale
+            let centerX = Double(point.x) * scale
+            let centerY = Double(point.y) * scale
+            let top = max(Int((centerY - radius).rounded(.up)), 0)
+            let bottom = min(Int((centerY + radius).rounded(.down)), height - 1)
+            if top <= bottom {
+                for row in top...bottom {
+                    let dy = Double(row) - centerY
+                    let half = (radius * radius - dy * dy).squareRoot()
+                    let from = max(Int((centerX - half).rounded(.up)), 0)
+                    let to = min(Int((centerX + half).rounded(.down)) + 1, width)
+                    if to > from { memset_pattern4(base + row * stride + from * 4, &pixel, (to - from) * 4) }
+                }
+            }
+        }
+
+        surface.unlock(options: [], seed: nil)
+        let spent = Int((DispatchTime.now().uptimeNanoseconds - started) / 1000)
+        // Uneven delivery: hold the finished frame back on this queue. The next tick waits for
+        // it, which keeps the frames in order; the delay stays below the interval, so the strict
+        // timer does not merge ticks.
+        var delay = 0
+        if jitterMicroseconds > 0, number > 0 {
+            delay = Int(random.next() % UInt64(jitterMicroseconds + 1))
+            if delay > 0 { usleep(useconds_t(delay)) }
+        }
+        publish(surface)
+        counts.withLock { counts in
+            counts.frames += 1
+            counts.slowestDrawMicros = max(counts.slowestDrawMicros, spent)
+            counts.longestDelayMicros = max(counts.longestDelayMicros, delay)
+        }
+    }
+
+    /// The rows pattern once: a gradient that repeats every period, with a light rounded row in
+    /// each repeat, so that scrolling by a whole period shows the same picture again.
+    private func drawPattern(rows: Int) {
+        guard
+            let context = CGContext(
+                data: pattern, width: width, height: rows, bitsPerComponent: 8, bytesPerRow: stride,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            )
+        else { return }
+        // Pixels, with a top-left origin, as the display's own picture is drawn in points.
+        context.translateBy(x: 0, y: CGFloat(rows))
+        context.scaleBy(x: 1, y: -1)
+        let colors = [CGColor(red: 0.11, green: 0.13, blue: 0.22, alpha: 1), CGColor(red: 0.20, green: 0.33, blue: 0.55, alpha: 1)] as CFArray
+        guard let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) else { return }
+        let period = CGFloat(periodRows)
+        var top: CGFloat = 0
+        while top < CGFloat(rows) {
+            context.saveGState()
+            context.translateBy(x: 0, y: top)
+            context.clip(to: CGRect(x: 0, y: 0, width: CGFloat(width), height: period))
+            context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: period), options: [])
+            let inset = 24 * CGFloat(scale)
+            let row = CGRect(x: inset, y: 10 * CGFloat(scale), width: CGFloat(width) - 2 * inset, height: 50 * CGFloat(scale))
+            context.addPath(CGPath(roundedRect: row, cornerWidth: 12 * CGFloat(scale), cornerHeight: 12 * CGFloat(scale), transform: nil))
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.16))
+            context.fillPath()
+            context.restoreGState()
+            top += period
+        }
+    }
+}
+
+/// A small seeded random number generator (SplitMix64), so that an uneven animation can be
+/// repeated exactly.
+struct SplitMix64 {
+    private var state: UInt64
+
+    init(seed: UInt64) {
+        state = seed
+    }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var value = state
+        value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
+        return value ^ (value >> 31)
+    }
+}

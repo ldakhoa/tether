@@ -52,6 +52,14 @@ extension PrivacyService {
         case .motion: "Motion & Fitness"
         case .reminders: "Reminders"
         case .siri: "Siri"
+        case .camera: "Camera"
+        case .notifications: "Notifications"
+        case .notificationsCritical: "Critical Alerts"
+        case .photosLimited: "Photos (Limited)"
+        case .speech: "Speech Recognition"
+        case .faceID: "Face ID"
+        case .userTracking: "User Tracking"
+        case .homeKit: "HomeKit"
         }
     }
 

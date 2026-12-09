@@ -33,17 +33,64 @@ protocol RemoteControlService: AnyObject, Sendable {
     func pairedClientUpdates() -> AsyncStream<[PairedClient]>
     /// Forgets a paired device and disconnects it.
     func revoke(_ clientID: String) throws
+
+    /// Whether a web browser can reach remote control (`.off` while stopped).
+    var browserStatus: BrowserAccessStatus { get }
+    /// The browser access status now, then every change.
+    func browserStatusUpdates() -> AsyncStream<BrowserAccessStatus>
+    /// Opens pairing for a browser on this Mac and returns the page's address with the code in it.
+    /// The page uses the code only when that browser is not paired yet. Throws while browser access
+    /// is not running.
+    func beginBrowserPairing() throws -> URL
+    /// Sets the host names the browser page may also be reached under besides `localhost`, as
+    /// typed (see `BrowserHostName(parsing:)`). Applies at once, running or not, and is kept for a
+    /// server made later. Returns how the entries were read.
+    @discardableResult
+    func setBrowserAllowedHosts(_ entries: [String]) -> BrowserHostList
+
+    /// Whether other machines on the local network can open the page over HTTPS (`.off` while
+    /// it is not allowed or browser access is not running).
+    var browserNetworkStatus: BrowserNetworkStatus { get }
+    /// The local network status now, then every change.
+    func browserNetworkStatusUpdates() -> AsyncStream<BrowserNetworkStatus>
+    /// Allows or stops serving the page on the local network. Applies at once, running or not,
+    /// and is kept for a server made later.
+    func setAllowsBrowserNetwork(_ allowed: Bool)
+
+    /// Allows or stops a paired browser calling the debugging tools. Applies at once, running or
+    /// not, and is kept for a server made later; a call already running finishes.
+    func setAllowsBrowserTools(_ allowed: Bool)
 }
 
 /// The app's one `RemoteControlServer`, made on first use so a Mac that never turns remote
 /// control on never reads its keys.
 final class LiveRemoteControl: RemoteControlService {
-    private let make: @Sendable () throws -> RemoteControlServer
+    private let make: @Sendable ([String], Bool) throws -> RemoteControlServer
     private let server = Mutex<RemoteControlServer?>(nil)
+    /// The extra host names, for the server once it is made.
+    private let allowedHosts = Mutex<[String]>([])
+    /// Whether the page is served on the local network too, for the server once it is made.
+    private let allowsNetwork = Mutex(false)
+    /// Whether a paired browser may call the debugging tools, for the server once it is made.
+    private let allowsTools = Mutex(true)
 
-    /// - Parameter store: where the Mac's identity and the paired devices are kept.
-    init(registry: DeviceRegistry, store: any RemoteSecureStore) {
-        make = { try RemoteControlServer(registry: registry, store: store) }
+    /// - Parameters:
+    ///   - store: where the Mac's identity and the paired devices are kept.
+    ///   - toolRunner: runs the debugging tools a paired browser calls; nil offers none.
+    convenience init(registry: DeviceRegistry, store: any RemoteSecureStore, toolRunner: (any RemoteToolRunner)? = nil) {
+        self.init { allowedHosts, allowsNetwork in
+            try RemoteControlServer(
+                registry: registry, store: store, browserPort: RemoteControlServer.defaultBrowserPort, browserAllowedHosts: allowedHosts,
+                allowsBrowserNetwork: allowsNetwork, toolRunner: toolRunner
+            )
+        }
+    }
+
+    /// - Parameter make: makes the server on first use, given the extra host names and whether
+    ///   the page is served on the local network. Tests pass one that runs a real server on
+    ///   ports of their own, with a store in memory and no Bonjour.
+    init(make: @escaping @Sendable (_ allowedHosts: [String], _ allowsNetwork: Bool) throws -> RemoteControlServer) {
+        self.make = make
     }
 
     private var current: RemoteControlServer? { server.withLock { $0 } }
@@ -51,7 +98,8 @@ final class LiveRemoteControl: RemoteControlService {
     private func loaded() throws -> RemoteControlServer {
         try server.withLock { server in
             if let server { return server }
-            let made = try make()
+            let made = try make(allowedHosts.withLock { $0 }, allowsNetwork.withLock { $0 })
+            made.setAllowsBrowserTools(allowsTools.withLock { $0 })
             server = made
             return made
         }
@@ -88,6 +136,45 @@ final class LiveRemoteControl: RemoteControlService {
 
     func revoke(_ clientID: String) throws { try loaded().revoke(clientID) }
 
+    var browserStatus: BrowserAccessStatus { current?.browserStatus ?? .off }
+
+    func browserStatusUpdates() -> AsyncStream<BrowserAccessStatus> {
+        current?.browserStatusUpdates() ?? Self.just(.off)
+    }
+
+    func beginBrowserPairing() throws -> URL { try loaded().beginBrowserPairing() }
+
+    @discardableResult
+    func setBrowserAllowedHosts(_ entries: [String]) -> BrowserHostList {
+        // Under the server's lock, so a server being made now cannot miss the change.
+        server.withLock { server in
+            allowedHosts.withLock { $0 = entries }
+            return server?.setBrowserAllowedHosts(entries) ?? BrowserHostList(parsing: entries)
+        }
+    }
+
+    var browserNetworkStatus: BrowserNetworkStatus { current?.browserNetworkStatus ?? .off }
+
+    func browserNetworkStatusUpdates() -> AsyncStream<BrowserNetworkStatus> {
+        current?.browserNetworkStatusUpdates() ?? Self.just(.off)
+    }
+
+    func setAllowsBrowserNetwork(_ allowed: Bool) {
+        // Under the server's lock, as for the host names.
+        server.withLock { server in
+            allowsNetwork.withLock { $0 = allowed }
+            server?.setAllowsBrowserNetwork(allowed)
+        }
+    }
+
+    func setAllowsBrowserTools(_ allowed: Bool) {
+        // Under the server's lock, as for the host names.
+        server.withLock { server in
+            allowsTools.withLock { $0 = allowed }
+            server?.setAllowsBrowserTools(allowed)
+        }
+    }
+
     private static func just<Value: Sendable>(_ value: Value) -> AsyncStream<Value> {
         AsyncStream { continuation in
             continuation.yield(value)
@@ -101,38 +188,66 @@ final class LiveRemoteControl: RemoteControlService {
 final class FakeRemoteControl: RemoteControlService {
     static let demoPort: UInt16 = 52_731
     static let demoCode = "428913"
+    /// The page browser access serves, on this build's port.
+    static var browserPage: URL { URL(string: "http://localhost:\(Tether.identity.remoteBrowserPort)/")! }
+    /// How the local network reaches the page in the demo: an invented Mac name and address, and
+    /// a made-up certificate fingerprint.
+    static var networkAccess: BrowserNetworkAccess {
+        let port = Tether.identity.remoteBrowserSecurePort
+        return BrowserNetworkAccess(
+            port: port,
+            pageURLs: [URL(string: "https://demo-mac.local:\(port)/")!, URL(string: "https://192.0.2.4:\(port)/")!],
+            certificateFingerprint: (0..<32).map { String(format: "%02X", ($0 * 37 + 11) % 256) }.joined(separator: " ")
+        )
+    }
 
     private struct State {
         var loaded = false
         var listening = false
         var connected: [String]
+        var allowedHosts: [String] = []
+        var allowsNetwork = false
+        var allowsTools = true
+        var pairingsOpened = 0
     }
 
     private let state: Mutex<State>
     private let loadError: String?
     private let startError: String?
+    private let browserError: String?
+    private let networkError: String?
     private let hostName: String
     private let statusBroadcaster = Broadcaster<RemoteServerStatus>(delivery: .everyValue, replaysLatest: true, initial: .stopped)
     private let pairingBroadcaster = Broadcaster<RemotePairingState>(delivery: .everyValue, replaysLatest: true, initial: .closed)
     private let clientsBroadcaster: Broadcaster<[PairedClient]>
+    private let browserBroadcaster = Broadcaster<BrowserAccessStatus>(delivery: .everyValue, replaysLatest: true, initial: .off)
+    private let networkBroadcaster = Broadcaster<BrowserNetworkStatus>(delivery: .everyValue, replaysLatest: true, initial: .off)
 
     /// - Parameters:
     ///   - clients: the devices already paired.
     ///   - connected: the names of the paired devices that connect while the server runs.
     ///   - loadError: makes `load()` fail with this message.
     ///   - startError: makes `start()` fail with this message.
+    ///   - browserError: makes browser access fail with this message when `start()` runs, leaving
+    ///     the server itself running, as the real one does.
+    ///   - networkError: makes serving the page on the local network fail with this message,
+    ///     leaving browser access on this Mac running.
     init(
         clients: [PairedClient] = [],
         connected: [String] = [],
         hostName: String = "Demo Mac",
         loadError: String? = nil,
-        startError: String? = nil
+        startError: String? = nil,
+        browserError: String? = nil,
+        networkError: String? = nil
     ) {
         state = Mutex(State(connected: connected))
         clientsBroadcaster = Broadcaster(delivery: .latestOnly, replaysLatest: true, initial: clients)
         self.hostName = hostName
         self.loadError = loadError
         self.startError = startError
+        self.browserError = browserError
+        self.networkError = networkError
     }
 
     /// Two paired devices with invented names, one of them connected while the server runs.
@@ -174,6 +289,21 @@ final class FakeRemoteControl: RemoteControlService {
             return state.connected.sorted()
         }
         statusBroadcaster.send(.running(port: Self.demoPort, connected: connected))
+        browserBroadcaster.send(browserError.map { .failed($0) } ?? .running(pageURL: Self.browserPage))
+        updateNetwork()
+    }
+
+    /// The local network status for the switch and browser access now.
+    private func updateNetwork() {
+        let allowed = state.withLock { $0.allowsNetwork }
+        let status: BrowserNetworkStatus = if !allowed || !browserStatus.isRunning {
+            .off
+        } else if let networkError {
+            .failed(networkError)
+        } else {
+            .running(Self.networkAccess)
+        }
+        if networkBroadcaster.latest != status { networkBroadcaster.send(status) }
     }
 
     func stop() {
@@ -184,14 +314,20 @@ final class FakeRemoteControl: RemoteControlService {
         guard wasListening else { return }
         pairingBroadcaster.send(.closed)
         statusBroadcaster.send(.stopped)
+        browserBroadcaster.send(.off)
+        updateNetwork()
     }
 
     var pairingState: RemotePairingState { pairingBroadcaster.latest ?? .closed }
     func pairingUpdates() -> AsyncStream<RemotePairingState> { pairingBroadcaster.stream() }
 
+    /// How many codes `beginPairing` and `beginBrowserPairing` opened.
+    var pairingsOpened: Int { state.withLock { $0.pairingsOpened } }
+
     @discardableResult
     func beginPairing() throws -> RemotePairingState {
         guard state.withLock({ $0.listening }) else { throw RemoteServerError.notRunning }
+        state.withLock { $0.pairingsOpened += 1 }
         let name = hostName.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         let pairing = RemotePairingState.open(
             code: Self.demoCode,
@@ -205,6 +341,42 @@ final class FakeRemoteControl: RemoteControlService {
 
     func cancelPairing() {
         pairingBroadcaster.send(.closed)
+    }
+
+    var browserStatus: BrowserAccessStatus { browserBroadcaster.latest ?? .off }
+    func browserStatusUpdates() -> AsyncStream<BrowserAccessStatus> { browserBroadcaster.stream() }
+
+    func beginBrowserPairing() throws -> URL {
+        guard browserStatus.isRunning else { throw RemoteServerError.browserAccessOff }
+        try beginPairing()
+        return URL(string: "\(Self.browserPage.absoluteString)#pair=\(Self.demoCode)")!
+    }
+
+    /// The entries last given to `setBrowserAllowedHosts`.
+    var browserAllowedHosts: [String] { state.withLock { $0.allowedHosts } }
+
+    @discardableResult
+    func setBrowserAllowedHosts(_ entries: [String]) -> BrowserHostList {
+        state.withLock { $0.allowedHosts = entries }
+        return BrowserHostList(parsing: entries)
+    }
+
+    var browserNetworkStatus: BrowserNetworkStatus { networkBroadcaster.latest ?? .off }
+    func browserNetworkStatusUpdates() -> AsyncStream<BrowserNetworkStatus> { networkBroadcaster.stream() }
+
+    /// The value last given to `setAllowsBrowserNetwork`.
+    var allowsBrowserNetwork: Bool { state.withLock { $0.allowsNetwork } }
+
+    func setAllowsBrowserNetwork(_ allowed: Bool) {
+        state.withLock { $0.allowsNetwork = allowed }
+        updateNetwork()
+    }
+
+    /// The value last given to `setAllowsBrowserTools`.
+    var allowsBrowserTools: Bool { state.withLock { $0.allowsTools } }
+
+    func setAllowsBrowserTools(_ allowed: Bool) {
+        state.withLock { $0.allowsTools = allowed }
     }
 
     var pairedClients: [PairedClient] { clientsBroadcaster.latest ?? [] }

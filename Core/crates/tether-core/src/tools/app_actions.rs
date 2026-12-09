@@ -76,10 +76,10 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::SendPushNotification => {
-            "Deliver a push notification to an app on a simulator, as if a push server had sent it, to test how the app handles it: a banner, a badge, a silent update, a deep link in the payload. Give the payload as a JSON object with an \"aps\" object (at most 4096 bytes) and the app's bundle_id, or name the app in the payload under \"Simulator Target Bundle\". The app must be installed, and a banner shows only when the app has permission to notify; that permission cannot be set with set_app_permission, so tap Allow when the app asks."
+            "Deliver a push notification to an app on a simulator, as if a push server had sent it, to test how the app handles it: a banner, a badge, a silent update, a deep link in the payload. Give the payload as a JSON object with an \"aps\" object (at most 4096 bytes) and the app's bundle_id, or name the app in the payload under \"Simulator Target Bundle\". The app must be installed, and a banner shows only when the app has permission to notify. On a simulator, set_app_permission can grant notification permission."
         }
         Tool::SetAppPermission => {
-            "Grant, revoke or reset one permission of an app on a simulator or Android device (calendar, contacts, location, photos, microphone, motion, reminders, Siri, or all of them), to test the app when it is allowed, refused or about to ask. reset forgets the answer so the app asks again, for one app or, without bundle_id, for every app. The device may quit the app when it is running, so launch it again afterwards. Camera and notification permissions cannot be set this way; answer their prompts with tap."
+            "Grant, revoke or reset one permission of an app on a simulator or Android device (calendar, contacts, location, photos, microphone, motion, reminders, Siri, or all of them), to test the app when it is allowed, refused or about to ask. reset forgets the answer so the app asks again, for one app or, without bundle_id, for every app. The device may quit the app when it is running, so launch it again afterwards. Simulators also support camera, notifications, critical alerts, limited photos, speech, Face ID, tracking and HomeKit."
         }
         Tool::SetStatusBar => {
             "Override what the status bar shows on a simulator or Android device (time, data network, Wi-Fi and cellular signal, carrier name, battery), for screenshots and recordings. It sets exactly the fields given, and fields left out show the real value; clean: true starts from the preset (9:41, full signal, full battery), and any field given as well replaces the preset's. The override stays until clear_status_bar."
@@ -846,7 +846,7 @@ mod tests {
             "set_app_permission: \"action\" must be one of \"grant\", \"revoke\", \"reset\"."
         );
         assert!(
-            action("set_app_permission", json!({"action": "grant", "service": "camera", "bundle_id": "a.b"}))
+            action("set_app_permission", json!({"action": "grant", "service": "unknown", "bundle_id": "a.b"}))
                 .unwrap_err()
                 .starts_with("set_app_permission: \"service\" must be one of \"all\", \"calendar\", \"contacts-limited\"")
         );

@@ -95,6 +95,10 @@ impl DeviceSession for UprightSession {
         })
     }
 
+    fn display_change_token(&self) -> Option<u64> {
+        self.inner.display_change_token()
+    }
+
     /// Already upright.
     fn orientation(&self) -> DeviceOrientation {
         DeviceOrientation::Portrait
@@ -308,6 +312,41 @@ impl DeviceSession for UprightSession {
 
     async fn running_apps(&self) -> DeviceResult<Vec<String>> {
         self.inner.running_apps().await
+    }
+
+    async fn list_app_permissions(
+        &self,
+        bundle_id: Option<&str>,
+    ) -> DeviceResult<serde_json::Value> {
+        self.inner.list_app_permissions(bundle_id).await
+    }
+
+    async fn set_ca_debug(&self, option: &str, enabled: bool) -> DeviceResult<()> {
+        self.inner.set_ca_debug(option, enabled).await
+    }
+
+    async fn simulate_memory_warning(&self) -> DeviceResult<()> {
+        self.inner.simulate_memory_warning().await
+    }
+
+    async fn add_media(&self, paths: &[String]) -> DeviceResult<()> {
+        self.inner.add_media(paths).await
+    }
+
+    async fn paste_text(&self, text: &str, insert: bool) -> DeviceResult<()> {
+        self.inner.paste_text(text, insert).await
+    }
+
+    async fn get_camera_feed(&self) -> DeviceResult<CameraFeedReport> {
+        self.inner.get_camera_feed().await
+    }
+
+    async fn set_camera_mirror(&self, mirror: &str) -> DeviceResult<()> {
+        self.inner.set_camera_mirror(mirror).await
+    }
+
+    async fn list_cameras(&self) -> DeviceResult<Vec<crate::camera::MacCamera>> {
+        self.inner.list_cameras().await
     }
 
     async fn set_camera_feed(

@@ -10,11 +10,13 @@ import VideoToolbox
 /// One encoded picture, ready for a `VideoFrame` message.
 struct EncodedFrame: Sendable {
     var keyframe: Bool
-    /// SPS and PPS on keyframes.
+    /// SPS and PPS on H.264 keyframes.
     var parameterSets: [Data]
-    /// AVCC: NAL units with 4-byte big-endian lengths.
+    /// A JPEG image or AVCC NAL units with 4-byte big-endian lengths.
     var data: Data
     var captureMicros: UInt64
+    /// When the picture reached the stream, before any pacing wait.
+    var arrivedMicros: UInt64
 }
 
 /// Hardware H.264 in low-latency mode: no frame reordering, real-time rate control, keyframes
@@ -28,13 +30,20 @@ final class VideoEncoder: @unchecked Sendable {
     private let session: VTCompressionSession
     private let transfer: VTPixelTransferSession
     private let output: @Sendable (EncodedFrame) -> Void
+    /// Called for a picture the encoder dropped instead of encoding (its rate control does that
+    /// when the target bitrate cannot hold the picture).
+    private let dropped: (@Sendable () -> Void)?
     /// The session is used from the pipeline actor only; this guards against invalidation races.
     private let lock = Mutex(false)
 
-    init(width: Int32, height: Int32, fps: Int, bitrate: Int, output: @escaping @Sendable (EncodedFrame) -> Void) throws {
+    init(
+        width: Int32, height: Int32, fps: Int, bitrate: Int, dropped: (@Sendable () -> Void)? = nil,
+        output: @escaping @Sendable (EncodedFrame) -> Void
+    ) throws {
         self.width = width
         self.height = height
         self.output = output
+        self.dropped = dropped
 
         let specification: [CFString: Any] = [
             kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true,
@@ -73,7 +82,11 @@ final class VideoEncoder: @unchecked Sendable {
             // Some keys are not supported by every encoder; the defaults are fine then.
             _ = VTSessionSetProperty(session, key: key, value: value as CFTypeRef)
         }
-        VTCompressionSessionPrepareToEncodeFrames(session)
+        let prepared = VTCompressionSessionPrepareToEncodeFrames(session)
+        guard prepared == noErr else {
+            VTCompressionSessionInvalidate(session)
+            throw DeviceError.operationFailed("The video encoder could not prepare its buffers (\(prepared)).")
+        }
 
         var transferSession: VTPixelTransferSession?
         guard VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &transferSession) == noErr, let transferSession else {
@@ -103,7 +116,7 @@ final class VideoEncoder: @unchecked Sendable {
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
     }
 
-    func encode(_ surface: IOSurface, captureMicros: UInt64, forceKeyframe: Bool) throws {
+    func encode(_ surface: IOSurface, captureMicros: UInt64, arrivedMicros: UInt64, forceKeyframe: Bool) throws {
         guard !lock.withLock({ $0 }) else { return }
         var source: Unmanaged<CVPixelBuffer>?
         let surfaceRef = unsafeBitCast(surface, to: IOSurfaceRef.self)
@@ -123,6 +136,7 @@ final class VideoEncoder: @unchecked Sendable {
         }
         let options: CFDictionary? = forceKeyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
         let output = self.output
+        let dropped = self.dropped
         let status = VTCompressionSessionEncodeFrame(
             session,
             imageBuffer: destination,
@@ -131,7 +145,10 @@ final class VideoEncoder: @unchecked Sendable {
             frameProperties: options,
             infoFlagsOut: nil
         ) { status, _, sample in
-            guard status == noErr, let sample, let frame = Self.extract(sample, captureMicros: captureMicros) else { return }
+            guard status == noErr, let sample, let frame = Self.extract(sample, captureMicros: captureMicros, arrivedMicros: arrivedMicros) else {
+                dropped?()
+                return
+            }
             output(frame)
         }
         guard status == noErr else {
@@ -139,7 +156,7 @@ final class VideoEncoder: @unchecked Sendable {
         }
     }
 
-    private static func extract(_ sample: CMSampleBuffer, captureMicros: UInt64) -> EncodedFrame? {
+    private static func extract(_ sample: CMSampleBuffer, captureMicros: UInt64, arrivedMicros: UInt64) -> EncodedFrame? {
         guard let block = CMSampleBufferGetDataBuffer(sample) else { return nil }
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]]
         let notSync = attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false
@@ -170,7 +187,7 @@ final class VideoEncoder: @unchecked Sendable {
             CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: buffer.baseAddress!)
         }
         guard copied == kCMBlockBufferNoErr else { return nil }
-        return EncodedFrame(keyframe: keyframe, parameterSets: parameterSets, data: data, captureMicros: captureMicros)
+        return EncodedFrame(keyframe: keyframe, parameterSets: parameterSets, data: data, captureMicros: captureMicros, arrivedMicros: arrivedMicros)
     }
 
     /// The encoded size for a source of `pixelSize` whose longer side may not exceed `maxLongSide`

@@ -1,0 +1,1019 @@
+//! Accessibility refs belong to one device and are never recycled by the host.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, MutexGuard};
+
+use serde::Serialize;
+use serde_json::json;
+
+use crate::model::{Point, Rect, UiElement};
+use crate::ui::{format, is_interactive, role_key};
+
+pub(crate) type RefStore = Mutex<HashMap<String, RefState>>;
+
+pub(crate) fn lock(store: &RefStore) -> MutexGuard<'_, HashMap<String, RefState>> {
+    store
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub fn is_element_ref(text: &str) -> bool {
+    text.strip_prefix("@e")
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn ref_name(id: u64) -> String {
+    format!("@e{id}")
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SnapshotFilter {
+    pub include_offscreen: bool,
+    pub interactive_only: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Snapshot {
+    screen: ScreenSize,
+    elements: Vec<RefElement>,
+}
+
+#[derive(Serialize)]
+struct ScreenSize {
+    width: f64,
+    height: f64,
+}
+
+impl Snapshot {
+    pub fn text(&self) -> String {
+        let mut lines = vec![format!(
+            "Screen {}×{} points, origin top-left.",
+            format::number(self.screen.width),
+            format::number(self.screen.height)
+        )];
+        lines.extend(self.elements.iter().map(RefElement::text));
+        lines.join("\n")
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct RefElement {
+    #[serde(skip)]
+    id: u64,
+    #[serde(rename = "ref")]
+    reference: String,
+    role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identifier: Option<String>,
+    enabled: bool,
+    #[serde(serialize_with = "serialize_frame")]
+    frame: Rect,
+    #[serde(serialize_with = "serialize_point")]
+    center: Point,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    offscreen: bool,
+}
+
+impl RefElement {
+    fn new(id: u64, node: &Node<'_>) -> Self {
+        let element = node.element;
+        Self {
+            id,
+            reference: ref_name(id),
+            role: element.role.clone(),
+            label: element.label.clone(),
+            value: element.value.clone(),
+            identifier: element.identifier.clone(),
+            enabled: element.is_enabled,
+            frame: element.frame,
+            center: element.center(),
+            offscreen: node.offscreen,
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut parts = vec![self.reference.clone(), self.role.clone()];
+        if let Some(label) = &self.label {
+            parts.push(format::q(label));
+        }
+        if let Some(value) = &self.value {
+            parts.push(format!("value={}", format::q(value)));
+        }
+        if let Some(identifier) = &self.identifier {
+            parts.push(format!("id={}", format::q(identifier)));
+        }
+        parts.push(format::frame(self.frame));
+        if !self.enabled {
+            parts.push("disabled".into());
+        }
+        if self.offscreen {
+            parts.push("offscreen".into());
+        }
+        parts.join(" ")
+    }
+}
+
+fn serialize_frame<S: serde::Serializer>(frame: &Rect, serializer: S) -> Result<S::Ok, S::Error> {
+    json!({"x": frame.x, "y": frame.y, "width": frame.width, "height": frame.height})
+        .serialize(serializer)
+}
+
+fn serialize_point<S: serde::Serializer>(point: &Point, serializer: S) -> Result<S::Ok, S::Error> {
+    json!({"x": point.x, "y": point.y}).serialize(serializer)
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct UiDiff {
+    added: Vec<RefElement>,
+    removed: Vec<RefElement>,
+    changed: Vec<ChangedElement>,
+}
+
+#[derive(Serialize)]
+struct ChangedElement {
+    #[serde(rename = "ref")]
+    reference: String,
+    before: RefElement,
+    after: RefElement,
+}
+
+impl UiDiff {
+    fn between(before: &[RefElement], after: &[RefElement]) -> Self {
+        let earlier: HashMap<_, _> = before.iter().map(|element| (element.id, element)).collect();
+        let present: HashSet<_> = after.iter().map(|element| element.id).collect();
+        let mut diff = Self::default();
+        for now in after {
+            match earlier.get(&now.id) {
+                None => diff.added.push(now.clone()),
+                Some(was)
+                    if was.label != now.label
+                        || was.value != now.value
+                        || was.enabled != now.enabled =>
+                {
+                    diff.changed.push(ChangedElement {
+                        reference: now.reference.clone(),
+                        before: (*was).clone(),
+                        after: now.clone(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        diff.removed
+            .extend(before.iter().filter(|e| !present.contains(&e.id)).cloned());
+        diff
+    }
+
+    pub fn text(&self) -> String {
+        let mut lines = vec![format!(
+            "+{} added, -{} removed, ~{} changed.",
+            self.added.len(),
+            self.removed.len(),
+            self.changed.len()
+        )];
+        lines.extend(self.added.iter().map(|e| format!("+ {}", e.text())));
+        lines.extend(self.removed.iter().map(|e| format!("- {}", e.text())));
+        lines.extend(self.changed.iter().map(|e| format!("~ {}", e.after.text())));
+        lines.join("\n")
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RefState {
+    // Resolution advances the live view and retires refs, even when it refuses the tap.
+    // Only a returned snapshot or diff advances the diff baseline.
+    live: Option<UiElement>,
+    ids: Vec<Option<u64>>,
+    last: Option<Vec<RefElement>>,
+    filter: SnapshotFilter,
+    issued: u64,
+}
+
+impl RefState {
+    pub fn retire(&mut self) {
+        self.live = None;
+        self.ids.clear();
+    }
+
+    pub fn snapshot(&mut self, tree: UiElement, filter: SnapshotFilter) -> Snapshot {
+        self.filter = filter;
+        let snapshot = self.publish(tree);
+        self.last = Some(snapshot.elements.clone());
+        snapshot
+    }
+
+    pub fn track(&mut self, tree: &UiElement) {
+        if self.last.is_some() && self.live.as_ref() != Some(tree) {
+            self.observe(tree, &Nodes::new(tree));
+            self.live = Some(tree.clone());
+        }
+    }
+
+    pub fn diff(&mut self, tree: UiElement) -> UiDiff {
+        let snapshot = self.publish(tree);
+        let diff = UiDiff::between(self.last.as_deref().unwrap_or_default(), &snapshot.elements);
+        self.last = Some(snapshot.elements);
+        diff
+    }
+
+    fn publish(&mut self, tree: UiElement) -> Snapshot {
+        let nodes = Nodes::new(&tree);
+        self.observe(&tree, &nodes);
+        let mut elements = Vec::new();
+        for (node, id) in nodes.items.iter().zip(&mut self.ids) {
+            if (node.offscreen && !self.filter.include_offscreen)
+                || (self.filter.interactive_only && !is_interactive(node.element))
+            {
+                continue;
+            }
+            let id = *id.get_or_insert_with(|| {
+                self.issued += 1;
+                self.issued
+            });
+            elements.push(RefElement::new(id, node));
+        }
+        let screen = nodes.screen;
+        self.live = Some(tree);
+        Snapshot {
+            screen: ScreenSize {
+                width: screen.width,
+                height: screen.height,
+            },
+            elements,
+        }
+    }
+
+    pub fn check(&self, reference: &str) -> Result<u64, RefError> {
+        if self.last.is_none() {
+            return Err(RefError::NoSnapshot);
+        }
+        let id = reference
+            .strip_prefix("@e")
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .filter(|&id| id > 0 && id <= self.issued && ref_name(id) == reference)
+            .ok_or(RefError::Unknown)?;
+        if !self.ids.contains(&Some(id)) {
+            return Err(RefError::Stale);
+        }
+        Ok(id)
+    }
+
+    pub fn resolve(&mut self, id: u64, tree: UiElement) -> Result<LiveTarget, RefError> {
+        let nodes = Nodes::new(&tree);
+        self.observe(&tree, &nodes);
+        let target = self
+            .ids
+            .iter()
+            .position(|current| *current == Some(id))
+            .map(|index| {
+                let node = &nodes.items[index];
+                if !nodes.has_unique_identity(index) {
+                    self.ids[index] = None;
+                    return Err(RefError::Stale);
+                }
+                if node.offscreen {
+                    return Err(RefError::Offscreen);
+                }
+                Ok(LiveTarget {
+                    point: node.element.center(),
+                    frame: node.element.frame,
+                    name: crate::ui::display_name(node.element),
+                    enabled: node.element.is_enabled,
+                })
+            });
+        self.live = Some(tree);
+        target.unwrap_or(Err(RefError::Stale))
+    }
+
+    fn observe(&mut self, tree: &UiElement, after: &Nodes<'_>) {
+        let before = self.live.as_ref();
+        if before == Some(tree) {
+            return;
+        }
+        let mut ids = vec![None; after.items.len()];
+        if let Some(before) = before {
+            let earlier = Nodes::new(before);
+            let pairs = earlier.pair_with(after);
+            if !earlier.replaced_by(after, &pairs) {
+                for (old, new) in pairs.into_iter().enumerate() {
+                    if let Some(new) = new {
+                        ids[new] = self.ids[old];
+                    }
+                }
+            }
+        }
+        self.ids = ids;
+    }
+}
+
+pub(crate) struct LiveTarget {
+    pub point: Point,
+    pub frame: Rect,
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RefError {
+    NoSnapshot,
+    Unknown,
+    Stale,
+    Offscreen,
+}
+
+impl RefError {
+    pub fn message(&self, reference: &str) -> String {
+        match self {
+            Self::NoSnapshot => "no_snapshot: Call describe_ui with refs enabled first.".into(),
+            Self::Unknown => format!("unknown_ref: {reference} was never issued on this device."),
+            Self::Stale => format!(
+                "stale_ref: {reference} no longer identifies the same element. Call describe_ui with refs enabled for the current screen."
+            ),
+            Self::Offscreen => format!(
+                "offscreen: {reference} is outside the visible area. Scroll it into view first."
+            ),
+        }
+    }
+}
+
+type Name<'a> = (&'a str, Option<&'a str>, Option<&'a str>);
+
+struct Node<'a> {
+    element: &'a UiElement,
+    role: String,
+    label: Option<&'a str>,
+    value: Option<&'a str>,
+    identifier: Option<&'a str>,
+    mutable_value: bool,
+    heading: bool,
+    scope: usize,
+    enclosing_heading: Option<usize>,
+    named_parent: Option<usize>,
+    offscreen: bool,
+}
+
+impl Node<'_> {
+    fn name(&self) -> Option<Name<'_>> {
+        let value = self.value.filter(|_| !self.mutable_value);
+        (self.label.is_some() || value.is_some() || self.mutable_value)
+            .then_some((&self.role, self.label, value))
+    }
+
+    fn is_content(&self) -> bool {
+        self.heading
+            || (!self.mutable_value
+                && matches!(
+                    self.role.as_str(),
+                    "statictext"
+                        | "text"
+                        | "cell"
+                        | "row"
+                        | "tablerow"
+                        | "outlinerow"
+                        | "card"
+                        | "group"
+                        | "other"
+                        | "genericelement"
+                        | "image"
+                ))
+    }
+}
+
+/// The node order is the tree's preorder. Scope 0 is the display. Each scroll container gives
+/// its descendants a separate scope and clips their tappable centers to its own viewport.
+struct Nodes<'a> {
+    items: Vec<Node<'a>>,
+    screen: Rect,
+    app: (Option<&'a str>, Option<&'a str>),
+}
+
+#[derive(Clone, Copy)]
+struct Context {
+    scope: usize,
+    clip: Rect,
+    parent: Option<usize>,
+    in_navigation: bool,
+}
+
+fn nonempty(text: &Option<String>) -> Option<&str> {
+    text.as_deref().filter(|text| !text.is_empty())
+}
+
+impl<'a> Nodes<'a> {
+    fn new(root: &'a UiElement) -> Self {
+        let mut nodes = Self {
+            items: Vec::new(),
+            screen: root.frame,
+            app: (nonempty(&root.identifier), nonempty(&root.label)),
+        };
+        let mut headings = vec![None];
+        let context = Context {
+            scope: 0,
+            clip: root.frame,
+            parent: None,
+            in_navigation: false,
+        };
+        for child in &root.children {
+            nodes.visit(child, context, &mut headings);
+        }
+        nodes
+    }
+
+    fn visit(
+        &mut self,
+        element: &'a UiElement,
+        context: Context,
+        headings: &mut Vec<Option<usize>>,
+    ) {
+        let role = role_key(&element.role);
+        let traits: Vec<_> = element.traits.iter().map(|t| role_key(t)).collect();
+        let has_role = |roles: &[&str]| {
+            roles.contains(&role.as_str()) || traits.iter().any(|t| roles.contains(&t.as_str()))
+        };
+        let mutable_value = has_role(&[
+            "textfield",
+            "securetextfield",
+            "searchfield",
+            "searchtextfield",
+            "textview",
+            "textarea",
+            "edittext",
+            "switch",
+            "toggle",
+            "checkbox",
+            "radiobutton",
+            "slider",
+            "stepper",
+            "picker",
+            "pickerwheel",
+            "adjustable",
+        ]);
+        let navigation = role == "navigationbar";
+        let heading = navigation
+            || has_role(&["heading", "header"])
+            || (context.in_navigation && matches!(role.as_str(), "statictext" | "text"));
+        let scroll = has_role(&[
+            "scrollarea",
+            "scrollable",
+            "scrollview",
+            "horizontalscrollview",
+            "list",
+            "listview",
+            "table",
+            "collectionview",
+            "recyclerview",
+            "webarea",
+            "webview",
+        ]);
+        let frame = element.frame;
+        let label = nonempty(&element.label);
+        let identifier = nonempty(&element.identifier);
+        let index = self.items.len();
+        self.items.push(Node {
+            element,
+            role,
+            label,
+            value: nonempty(&element.value),
+            identifier,
+            mutable_value,
+            heading,
+            scope: context.scope,
+            enclosing_heading: headings[context.scope],
+            named_parent: context.parent,
+            offscreen: !has_area(frame) || !context.clip.contains(element.center()),
+        });
+        if heading && self.items[index].name().is_some() {
+            headings[context.scope] = Some(index);
+        }
+        let mut next = Context {
+            parent: if self.items[index].name().is_some() || identifier.is_some() {
+                Some(index)
+            } else {
+                context.parent
+            },
+            in_navigation: context.in_navigation || navigation,
+            ..context
+        };
+        if scroll {
+            next.scope = headings.len();
+            headings.push(headings[context.scope]);
+            if has_area(frame) {
+                next.clip = intersection(context.clip, frame);
+            }
+        }
+        for child in &element.children {
+            self.visit(child, next, headings);
+        }
+    }
+
+    fn has_unique_identity(&self, index: usize) -> bool {
+        let node = &self.items[index];
+        node.identifier.is_some_and(|id| {
+            self.items
+                .iter()
+                .filter(|n| n.identifier == Some(id))
+                .count()
+                == 1
+        }) || node
+            .name()
+            .is_some_and(|name| self.items.iter().filter(|n| n.name() == Some(name)).count() == 1)
+    }
+
+    fn pair_with(&self, after: &Self) -> Vec<Option<usize>> {
+        let ids = unique_indices(after.items.iter().map(|node| node.identifier));
+        let names = unique_indices(after.items.iter().map(Node::name));
+        let earlier_ids = unique_indices(self.items.iter().map(|node| node.identifier));
+        let earlier_names = unique_indices(self.items.iter().map(Node::name));
+        let mut by_id = vec![false; self.items.len()];
+        let mut pairs: Vec<_> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(old, node)| {
+                if let Some(id) = node.identifier
+                    && earlier_ids.get(id) == Some(&Some(old))
+                    && let Some(Some(new)) = ids.get(id)
+                {
+                    let candidate = &after.items[*new];
+                    if candidate.role == node.role
+                        && (!node.is_content() || node.name() == candidate.name())
+                    {
+                        by_id[old] = true;
+                        return Some(*new);
+                    }
+                }
+                let name = node.name()?;
+                let &Some(new) = names.get(&name)? else {
+                    return None;
+                };
+                (earlier_names.get(&name) == Some(&Some(old))
+                    && node.identifier == after.items[new].identifier)
+                    .then_some(new)
+            })
+            .collect();
+
+        // A unique name needs a surviving heading, parent or neighbor. For a neighbor, the
+        // pair must still be in the same order and move by the same amount as the element.
+        let candidates = pairs.clone();
+        let mut previous = HashMap::new();
+        let before_neighbors: Vec<_> = self
+            .items
+            .iter()
+            .zip(&candidates)
+            .enumerate()
+            .map(|(index, (node, pair))| {
+                let neighbor = previous.get(&node.scope).copied();
+                if pair.is_some() {
+                    previous.insert(node.scope, index);
+                }
+                neighbor
+            })
+            .collect();
+        let mut following = HashMap::new();
+        for old in (0..pairs.len()).rev() {
+            let Some(new) = candidates[old] else { continue };
+            let a = &self.items[old];
+            let b = &after.items[new];
+            let next = following.insert(a.scope, old);
+            if by_id[old] {
+                continue;
+            }
+            let named_parent = self.context(a.named_parent);
+            let heading = self.context(a.enclosing_heading);
+            let next_heading = after.context(b.enclosing_heading);
+            let surviving_neighbor =
+                [before_neighbors[old], next]
+                    .into_iter()
+                    .flatten()
+                    .any(|neighbor| {
+                        let other_new = candidates[neighbor].expect("paired neighbor");
+                        let other = &after.items[other_new];
+                        other.scope == b.scope
+                            && old.cmp(&neighbor) == new.cmp(&other_new)
+                            && near(delta(a, b), delta(&self.items[neighbor], other))
+                    });
+            if a.scope != b.scope
+                || named_parent != after.context(b.named_parent)
+                || (heading.is_some() && next_heading.is_some() && heading != next_heading)
+                || !(named_parent.is_some()
+                    || (heading.is_some() && heading == next_heading)
+                    || surviving_neighbor
+                    || (self.items.len() == 1 && after.items.len() == 1))
+            {
+                pairs[old] = None;
+            }
+        }
+        pairs
+    }
+
+    fn context(&self, index: Option<usize>) -> Option<(Option<&str>, Option<Name<'_>>)> {
+        let node = &self.items[index?];
+        Some((node.identifier, node.name()))
+    }
+
+    fn replaced_by(&self, after: &Self, pairs: &[Option<usize>]) -> bool {
+        if self.app != after.app {
+            return true;
+        }
+        let titles = self.titles();
+        let new_titles = after.titles();
+        if titles.difference(&new_titles).next().is_some()
+            && new_titles.difference(&titles).next().is_some()
+        {
+            return true;
+        }
+
+        let shifts = self.scroll_offsets(after, pairs);
+        let survived: HashSet<_> = pairs.iter().flatten().copied().collect();
+        self.items.iter().zip(pairs).any(|(old, pair)| {
+            if old.offscreen || !old.is_content() || old.name().is_none() || pair.is_some() {
+                return false;
+            }
+            let frame = old.element.frame;
+            let shift = shifts.get(&old.scope).copied().unwrap_or_default();
+            let position = Point::new(frame.x + shift.x, frame.y + shift.y);
+            after.items.iter().enumerate().any(|(i, new)| {
+                !survived.contains(&i)
+                    && !new.offscreen
+                    && new.is_content()
+                    && new.name().is_some()
+                    && new.name() != old.name()
+                    && new.scope == old.scope
+                    && new.role == old.role
+                    && (near(
+                        position,
+                        Point::new(new.element.frame.x, new.element.frame.y),
+                    ) || near(shift, center_delta(old, new)))
+            })
+        })
+    }
+
+    fn titles(&self) -> HashSet<Name<'_>> {
+        self.items
+            .iter()
+            .filter(|node| node.heading && node.scope == 0 && !node.offscreen)
+            .filter_map(Node::name)
+            .collect()
+    }
+
+    fn scroll_offsets(&self, after: &Self, pairs: &[Option<usize>]) -> HashMap<usize, Point> {
+        let mut votes = HashMap::<_, HashSet<_>>::new();
+        for (old, new) in self.items.iter().zip(pairs) {
+            let Some(new) = new.map(|index| &after.items[index]) else {
+                continue;
+            };
+            let offset = delta(old, new);
+            if old.scope != new.scope
+                || old.heading
+                || old.name().is_none()
+                || old.name() != new.name()
+                || near(offset, Point::default())
+            {
+                continue;
+            }
+            let frame = old.element.frame;
+            votes
+                .entry((old.scope, rounded(offset)))
+                .or_default()
+                .insert(rounded(Point::new(frame.x, frame.y)));
+        }
+        let mut best = HashMap::<_, (usize, Option<Point>)>::new();
+        for ((scope, (x, y)), positions) in votes {
+            let count = positions.len();
+            if count < 2 {
+                continue;
+            }
+            let (highest, shift) = best.entry(scope).or_default();
+            if count > *highest {
+                *highest = count;
+                *shift = Some(Point::new(x as f64, y as f64));
+            } else if count == *highest {
+                *shift = None;
+            }
+        }
+        best.into_iter()
+            .filter_map(|(scope, (_, shift))| Some((scope, shift?)))
+            .collect()
+    }
+}
+
+fn unique_indices<K: std::hash::Hash + Eq>(
+    keys: impl Iterator<Item = Option<K>>,
+) -> HashMap<K, Option<usize>> {
+    let mut indices = HashMap::new();
+    for (i, key) in keys.enumerate() {
+        if let Some(key) = key {
+            indices
+                .entry(key)
+                .and_modify(|index| *index = None)
+                .or_insert(Some(i));
+        }
+    }
+    indices
+}
+
+fn has_area(frame: Rect) -> bool {
+    frame.width > 0.0 && frame.height > 0.0
+}
+
+fn intersection(a: Rect, b: Rect) -> Rect {
+    let x = a.x.max(b.x);
+    let y = a.y.max(b.y);
+    let right = (a.x + a.width).min(b.x + b.width);
+    let bottom = (a.y + a.height).min(b.y + b.height);
+    Rect::new(x, y, (right - x).max(0.0), (bottom - y).max(0.0))
+}
+
+fn delta(old: &Node<'_>, new: &Node<'_>) -> Point {
+    Point::new(
+        new.element.frame.x - old.element.frame.x,
+        new.element.frame.y - old.element.frame.y,
+    )
+}
+
+fn center_delta(old: &Node<'_>, new: &Node<'_>) -> Point {
+    let from = old.element.center();
+    let to = new.element.center();
+    Point::new(to.x - from.x, to.y - from.y)
+}
+
+fn near(a: Point, b: Point) -> bool {
+    (a.x - b.x).abs() <= 3.0 && (a.y - b.y).abs() <= 3.0
+}
+
+fn rounded(point: Point) -> (i64, i64) {
+    (point.x.round() as i64, point.y.round() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(elements: Vec<UiElement>) -> UiElement {
+        UiElement::new("Application", Rect::new(0.0, 0.0, 300.0, 500.0)).children(elements)
+    }
+
+    fn element(role: &str, label: &str, y: f64) -> UiElement {
+        UiElement::new(role, Rect::new(20.0, y, 120.0, 20.0)).label(label)
+    }
+
+    fn snapshot(state: &mut RefState, tree: UiElement) -> Snapshot {
+        state.snapshot(tree, SnapshotFilter::default())
+    }
+
+    fn refs(output: &Snapshot) -> Vec<&str> {
+        output
+            .elements
+            .iter()
+            .map(|e| e.reference.as_str())
+            .collect()
+    }
+
+    fn resolve(state: &mut RefState, name: &str, tree: UiElement) -> Result<Point, RefError> {
+        state
+            .resolve(state.check(name)?, tree)
+            .map(|target| target.point)
+    }
+
+    #[test]
+    fn refs_follow_tree_order_and_default_to_visible_centers() {
+        let tree = screen(vec![
+            element("Heading", "Settings", 40.0),
+            element("Button", "Change", 100.0)
+                .disabled()
+                .identifier("change"),
+            element("Button", "Details", 490.0),
+        ]);
+        let mut state = RefState::default();
+        let first = snapshot(&mut state, tree.clone());
+        assert_eq!(refs(&first), ["@e1", "@e2"]);
+        let all = state.snapshot(
+            tree.clone(),
+            SnapshotFilter {
+                include_offscreen: true,
+                ..SnapshotFilter::default()
+            },
+        );
+        assert_eq!(refs(&all), ["@e1", "@e2", "@e3"]);
+        let json = json!(all);
+        let change = &json["elements"][1];
+        assert_eq!(change["enabled"], false);
+        assert_eq!(change["identifier"], "change");
+        assert_eq!(
+            change["frame"],
+            json!({"x":20.0, "y":100.0, "width":120.0, "height":20.0})
+        );
+        assert_eq!(change["center"], json!({"x":80.0, "y":110.0}));
+        assert_eq!(json["elements"][2]["offscreen"], true);
+        assert_eq!(resolve(&mut state, "@e3", tree), Err(RefError::Offscreen));
+    }
+
+    #[test]
+    fn uniform_scroll_retains_matching_rows_and_uses_the_live_center() {
+        let list = |rows: &[(&str, f64)]| {
+            screen(vec![
+                element("Heading", "Places", 10.0),
+                UiElement::new("ScrollArea", Rect::new(0.0, 60.0, 300.0, 360.0)).children(
+                    rows.iter()
+                        .map(|(label, y)| element("Cell", label, *y))
+                        .collect(),
+                ),
+            ])
+        };
+        let mut state = RefState::default();
+        let before = list(&[("Dock", 80.0), ("Park", 140.0), ("Museum", 200.0)]);
+        let initial = snapshot(&mut state, before);
+        assert_eq!(refs(&initial), ["@e1", "@e2", "@e3", "@e4", "@e5"]);
+        let after = list(&[
+            ("Dock", 20.0),
+            ("Park", 80.0),
+            ("Museum", 140.0),
+            ("Library", 200.0),
+        ]);
+        assert_eq!(
+            resolve(&mut state, "@e4", after.clone()),
+            Ok(Point::new(80.0, 90.0))
+        );
+        assert_eq!(
+            resolve(&mut state, "@e3", after.clone()),
+            Err(RefError::Offscreen)
+        );
+        let diff = state.diff(after.clone());
+        assert_eq!(diff.added.last().unwrap().label.as_deref(), Some("Library"));
+        assert_eq!(diff.removed.last().unwrap().reference, "@e3");
+        assert!(diff.changed.is_empty());
+        let library = &diff.added.last().unwrap().reference;
+        assert_eq!(
+            resolve(&mut state, library, after),
+            Ok(Point::new(80.0, 210.0))
+        );
+    }
+
+    #[test]
+    fn virtualized_rows_in_the_same_viewport_are_not_a_new_screen() {
+        let list = |rows: &[(&str, f64)]| {
+            screen(
+                rows.iter()
+                    .map(|(label, y)| element("Cell", label, *y))
+                    .collect(),
+            )
+        };
+        let mut state = RefState::default();
+        snapshot(
+            &mut state,
+            list(&[("First", 100.0), ("Second", 150.0), ("Third", 200.0)]),
+        );
+        let diff = state.diff(list(&[
+            ("Second", 100.0),
+            ("Third", 150.0),
+            ("Fourth", 200.0),
+        ]));
+        assert_eq!(diff.added.len(), 1);
+        assert_eq!(diff.removed.len(), 1);
+        assert_eq!(diff.added[0].reference, "@e4");
+        assert_eq!(diff.removed[0].reference, "@e1");
+        assert_eq!(state.check("@e2"), Ok(2));
+        assert_eq!(state.check("@e3"), Ok(3));
+    }
+
+    #[test]
+    fn swapping_a_record_retires_even_unchanged_unique_controls() {
+        for role in ["Heading", "StaticText", "Cell", "Card"] {
+            let record = |name| {
+                screen(vec![
+                    element(role, name, 45.0).identifier("name"),
+                    element("Button", "Edit", 100.0).identifier("edit"),
+                    element("Button", "Back", 15.0),
+                ])
+            };
+            let mut state = RefState::default();
+            snapshot(&mut state, record("Record A"));
+            let after = record("Record B");
+            assert_eq!(
+                resolve(&mut state, "@e2", after.clone()),
+                Err(RefError::Stale)
+            );
+            assert_eq!(state.check("@e3"), Err(RefError::Stale));
+            let diff = state.diff(after);
+            assert_eq!(diff.removed.len(), 3);
+            assert_eq!(diff.added.len(), 3);
+            assert!(diff.changed.is_empty());
+            assert_eq!(diff.added[1].reference, "@e5");
+            // Returning to an earlier record does not restore its old refs.
+            snapshot(&mut state, record("Record A"));
+            assert_eq!(state.check("@e2"), Err(RefError::Stale));
+        }
+    }
+
+    #[test]
+    fn a_reused_navigation_bar_with_a_new_title_retires_the_whole_screen() {
+        let page = |title, y| {
+            screen(vec![
+                UiElement::new("NavigationBar", Rect::new(0.0, 0.0, 300.0, 75.0))
+                    .children(vec![element("StaticText", title, y)]),
+                element("Button", "Share", 100.0).identifier("share"),
+            ])
+        };
+        let mut state = RefState::default();
+        snapshot(&mut state, page("List", 30.0));
+        assert_eq!(
+            resolve(&mut state, "@e3", page("Detail", 45.0)),
+            Err(RefError::Stale)
+        );
+    }
+
+    #[test]
+    fn a_read_only_record_header_value_change_retires_all_refs() {
+        let record = |value| {
+            screen(vec![
+                element("StaticText", "Name", 45.0)
+                    .identifier("name")
+                    .value(value),
+                element("Button", "Edit", 100.0).identifier("edit"),
+            ])
+        };
+        let mut state = RefState::default();
+        snapshot(&mut state, record("Record A"));
+        assert_eq!(
+            resolve(&mut state, "@e2", record("Record B")),
+            Err(RefError::Stale)
+        );
+    }
+
+    #[test]
+    fn value_label_and_enabled_changes_are_reported_without_moving_the_baseline_on_resolve() {
+        let settings = |field, toggle, button, enabled| {
+            let mut action = element("Button", button, 150.0).identifier("action");
+            action.is_enabled = enabled;
+            screen(vec![
+                element("Heading", "Settings", 20.0),
+                UiElement::new("TextField", Rect::new(20.0, 50.0, 120.0, 20.0)).value(field),
+                element("Switch", "Sharing", 100.0).value(toggle),
+                action,
+            ])
+        };
+        let mut state = RefState::default();
+        snapshot(&mut state, settings("Old field", "0", "Save", true));
+        let updated = settings("New field", "1", "Saved", false);
+        assert_eq!(
+            resolve(&mut state, "@e2", updated.clone()),
+            Ok(Point::new(80.0, 60.0))
+        );
+        assert_eq!(
+            resolve(&mut state, "@e3", updated.clone()),
+            Ok(Point::new(80.0, 110.0))
+        );
+        let changes = json!(state.diff(updated.clone()));
+        assert_eq!(changes["added"], json!([]));
+        assert_eq!(changes["removed"], json!([]));
+        assert_eq!(changes["changed"][0]["ref"], "@e2");
+        assert_eq!(changes["changed"][0]["before"]["value"], "Old field");
+        assert_eq!(changes["changed"][0]["after"]["value"], "New field");
+        assert_eq!(changes["changed"][1]["after"]["value"], "1");
+        assert_eq!(changes["changed"][2]["after"]["label"], "Saved");
+        assert_eq!(changes["changed"][2]["after"]["enabled"], false);
+        assert!(state.diff(updated).changed.is_empty());
+    }
+
+    #[test]
+    fn missing_unknown_and_ambiguous_refs_fail_without_guessing() {
+        let lone = screen(vec![element("Button", "Open", 40.0).identifier("open")]);
+        let mut state = RefState::default();
+        assert_eq!(state.check("@e1"), Err(RefError::NoSnapshot));
+        snapshot(&mut state, lone);
+        assert_eq!(state.check("@e99"), Err(RefError::Unknown));
+        assert_eq!(state.check("@e01"), Err(RefError::Unknown));
+        assert_eq!(
+            resolve(&mut state, "@e1", screen(vec![])),
+            Err(RefError::Stale)
+        );
+
+        let ambiguous = screen(vec![
+            element("Button", "Open", 40.0).identifier("open"),
+            element("Button", "Open", 80.0).identifier("open"),
+        ]);
+        let fresh = snapshot(&mut state, ambiguous.clone());
+        assert_eq!(refs(&fresh), ["@e2", "@e3"]);
+        assert_eq!(resolve(&mut state, "@e2", ambiguous), Err(RefError::Stale));
+    }
+
+    #[test]
+    fn a_unique_label_must_keep_its_named_context() {
+        let page = |group| {
+            screen(vec![element("Group", group, 60.0).children(vec![
+                element("Button", "Edit", 100.0),
+                element("Button", "Remove", 130.0),
+            ])])
+        };
+        let mut state = RefState::default();
+        snapshot(&mut state, page("Record A"));
+        assert_eq!(
+            resolve(&mut state, "@e2", page("Record B")),
+            Err(RefError::Stale)
+        );
+    }
+}

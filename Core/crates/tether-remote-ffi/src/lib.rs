@@ -106,6 +106,92 @@ pub struct DeviceCapabilities {
     pub rotation: bool,
 }
 
+#[uniffi::remote(Enum)]
+pub enum Posture {
+    Closed,
+    HalfOpen,
+    Open,
+    Unknown,
+}
+
+#[uniffi::remote(Enum)]
+pub enum FoldTarget {
+    Posture(Posture),
+    /// Degrees from 0 (closed) to 180 (flat).
+    HingeAngle(f64),
+}
+
+#[uniffi::remote(Record)]
+pub struct FoldableState {
+    pub posture: Posture,
+    pub hinge_angle: Option<f64>,
+    /// The presets the host accepts, in toolbar order.
+    pub settable: Vec<Posture>,
+    pub angle_settable: bool,
+    pub unsupported_reason: Option<String>,
+    /// Changes when the stream switches to a different display.
+    pub display_revision: u32,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Appearance {
+    Dark,
+    Light,
+}
+
+#[uniffi::remote(Enum)]
+pub enum FoldableDisplayKind {
+    Cover,
+    Inner,
+}
+
+#[uniffi::remote(Record)]
+pub struct FoldableScreenMesh {
+    pub xs: Vec<f32>,
+    pub ys: Vec<f32>,
+    pub screen_col_start: u16,
+    pub screen_col_end: u16,
+    pub screen_row_start: u16,
+    pub screen_row_end: u16,
+    pub screen_x: f32,
+    pub screen_y: f32,
+    pub screen_width: f32,
+    pub screen_height: f32,
+    pub points: Vec<f32>,
+    pub depths: Vec<f32>,
+    pub outline: Vec<f32>,
+    pub display_width: f32,
+    pub display_height: f32,
+}
+
+#[uniffi::remote(Record)]
+pub struct FoldableButtonRegion {
+    pub button: HardwareButton,
+    pub outline: Vec<f32>,
+    pub centre_x: f32,
+    pub centre_y: f32,
+    pub depth: f32,
+}
+
+#[uniffi::remote(Record)]
+pub struct FoldableModelFrame {
+    pub stream_id: u32,
+    pub sequence: u64,
+    pub active_display: FoldableDisplayKind,
+    pub previewing_opening: bool,
+    pub hinge_angle: f32,
+    pub settled: bool,
+    pub view_width: f32,
+    pub view_height: f32,
+    pub shell_png: Vec<u8>,
+    pub shell_x: f32,
+    pub shell_y: f32,
+    pub shell_width: f32,
+    pub shell_height: f32,
+    pub meshes: Vec<FoldableScreenMesh>,
+    pub buttons: Vec<FoldableButtonRegion>,
+}
+
 #[uniffi::remote(Record)]
 pub struct RemoteDevice {
     pub id: String,
@@ -123,6 +209,7 @@ pub struct RemoteDevice {
 pub enum VideoCodec {
     H264,
     Hevc,
+    Mjpeg,
 }
 
 #[uniffi::remote(Record)]
@@ -189,6 +276,30 @@ pub enum ReplyResult {
         orientation: Orientation,
     },
     Failed(RemoteError),
+    Tools {
+        tools: Vec<RemoteTool>,
+    },
+    Tool(ToolResult),
+}
+
+#[uniffi::remote(Record)]
+pub struct RemoteTool {
+    pub name: String,
+    pub title: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ToolImage {
+    pub mime_type: String,
+    pub data: Vec<u8>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ToolResult {
+    pub text: String,
+    pub images: Vec<ToolImage>,
+    pub is_error: bool,
+    pub truncated: bool,
 }
 
 #[uniffi::remote(Enum)]
@@ -252,6 +363,51 @@ pub enum ClientMessage {
     Goodbye {
         reason: GoodbyeReason,
     },
+    ListTools {
+        request_id: u32,
+    },
+    CallTool {
+        request_id: u32,
+        device_id: String,
+        tool: String,
+        arguments_json: String,
+    },
+    /// Folds a device. Replied to with Done or Failed (version 3).
+    SetPosture {
+        request_id: u32,
+        device_id: String,
+        target: FoldTarget,
+    },
+    /// Touches for a foldable's displayed screen (version 3). Stale revisions are dropped.
+    FoldableTouches {
+        stream_id: u32,
+        display_revision: u32,
+        touches: Vec<TouchPoint>,
+    },
+    /// Configures host-rendered 3D foldable model frames for `stream_id` (version 4).
+    ConfigureFoldableModel {
+        stream_id: u32,
+        enabled: bool,
+        view_width: f32,
+        view_height: f32,
+        pixels_per_point: f32,
+        appearance: Appearance,
+    },
+    /// Acknowledges a rendered 3D model frame so the host can pace animation frames (version 4).
+    FoldableModelAck {
+        stream_id: u32,
+        sequence: u64,
+    },
+    /// One chunk of a browser media import (version 5). Offset zero starts a new file.
+    /// Each chunk gets Done or Failed. The last chunk gets its reply after import.
+    MediaUploadChunk {
+        request_id: u32,
+        device_id: String,
+        file_extension: String,
+        offset: u32,
+        total_bytes: u32,
+        data: Vec<u8>,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -280,6 +436,18 @@ pub enum HostMessage {
     },
     Goodbye {
         reason: GoodbyeReason,
+    },
+    /// Advertises a foldable stream, then reports changes to its state (version 3).
+    /// On a display switch it follows StreamFormat and precedes video of the new screen.
+    PostureChanged {
+        stream_id: u32,
+        state: FoldableState,
+    },
+    /// A host-rendered 3D foldable shell frame and its projected screen meshes (version 4).
+    FoldableModelFrame(FoldableModelFrame),
+    /// Tells the client that Xcode's 3D foldable model is unavailable on this host (version 4).
+    FoldableModelUnavailable {
+        stream_id: u32,
     },
 }
 
@@ -636,6 +804,12 @@ impl RemoteBitrateController {
 
     pub fn bitrate_bps(&self) -> u32 {
         locked(&self.inner).bitrate_bps()
+    }
+
+    /// Starts from `bitrate_bps` instead of the guess from the picture size: what another
+    /// stream over the same link got to.
+    pub fn start_at(&self, bitrate_bps: u32) {
+        locked(&self.inner).start_at(bitrate_bps);
     }
 
     /// The new target when it changed.

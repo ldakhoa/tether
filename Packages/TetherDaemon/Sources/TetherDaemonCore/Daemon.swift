@@ -40,9 +40,26 @@ public enum Daemon {
         let registry = DeviceRegistry(backends: backends(for: options))
         let temporary = TemporarySimulatorRecord(fileURL: state.appending(path: "TemporarySimulators.json"))
         let lookin = LookinClient()
-        let recordings = SurfaceRecorder(options: { RecordingOptions(directory: state.appending(path: "Recordings")) })
+        let recorder = SurfaceRecorder(options: {
+            RecordingOptions(directory: state.appending(path: "Recordings"), writeIndex: IndexedRecordingService.writesIndex)
+        })
+        let recordings = IndexedRecordingService(recorder)
+        let rollingBuffer = RollingBufferStore(registry: registry)
+        let browser = await DaemonBrowser(options: options, registry: registry, state: state)
         let server = TetherAgentServer(
             registry: registry, approvals: approvals, recording: recordings,
+            rollingBuffer: rollingBuffer,
+            inputObserver: { deviceID, input in
+                let kind = RecordingInputEvent.Kind(rawValue: input.kind.rawValue) ?? .other
+                let event = RecordingInputEvent(
+                    timestamp: input.timestamp, kind: kind, action: input.action, summary: input.action,
+                    x: input.point.map { Double($0.x) }, y: input.point.map { Double($0.y) },
+                    endTimestamp: input.endTimestamp,
+                    endX: input.endPoint.map { Double($0.x) }, endY: input.endPoint.map { Double($0.y) }
+                )
+                await recorder.recordEvent(event, deviceID: deviceID)
+                await rollingBuffer.recordEvent(event, deviceID: deviceID)
+            },
             socketURL: options.socket, serverVersion: "standalone",
             options: .init(
                 screenshotsFolder: state.appending(path: "Screenshots"),
@@ -50,7 +67,7 @@ public enum Daemon {
                 derivedDataFolder: state.appending(path: "Builds"),
                 cachesFolder: state.appending(path: "Caches"),
                 lookin: lookin, prompts: PromptRecognizer(), webInspector: WebInspectorClient(),
-                headless: true, temporarySimulators: temporary,
+                browser: browser, headless: true, temporarySimulators: temporary,
                 buildHistoryStore: state.appending(path: "BuildHistory.json")
             )
         )
@@ -59,8 +76,24 @@ public enum Daemon {
         _ = await registry.refresh()
         let avds = try await avdsToBoot(options.bootAVDs, in: registry)
         await temporary.deleteLeftovers(using: registry)
-        try await server.start()
+        await browser.attach(server)
+        var access: DaemonBrowser.Access?
+        var pairing: AgentBrowserPairing?
+        do {
+            if options.pair {
+                pairing = try await browser.startBrowserPairing(.init())
+            } else if options.web {
+                access = try await browser.start()
+            }
+            try await server.start()
+        } catch {
+            await browser.stop()
+            await server.stop()
+            throw error
+        }
         output.emit("started", "Tether daemon listening on \(options.socket.path)", fields: ["socket": options.socket.path])
+        if let pairing { DaemonBrowser.reportPairing(pairing, apiOnly: options.webAPIOnly, output: output) }
+        if let access { DaemonBrowser.reportAccess(access, apiOnly: options.webAPIOnly, output: output) }
 
         let boot: Task<Void, Never>? = avds.isEmpty ? nil : Task {
             for avd in avds {
@@ -102,7 +135,9 @@ public enum Daemon {
         await boot?.value
         await approvals.close()
         await server.stop()
-        await recordings.stopAll()
+        await browser.stop()
+        await rollingBuffer.stopAll()
+        await recorder.stopAll()
         await lookin.disconnectAll()
         await temporary.deleteOwn(using: registry)
         output.emit("stopped", "Tether daemon stopped.")

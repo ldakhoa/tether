@@ -1,15 +1,8 @@
 import Foundation
 import TetherCameraFeed
+import TetherCore
 
-/// Controls horizontal mirroring of the simulator app's camera preview.
-public enum CameraMirrorMode: String, Sendable {
-    /// Mirrors the front camera preview.
-    case auto
-    /// Mirrors both camera previews.
-    case on
-    /// Keeps both camera previews unmirrored.
-    case off
-
+extension CameraMirrorMode {
     fileprivate var fileValue: tcf_mirror_mode {
         switch self {
         case .auto: TCF_MIRROR_AUTO

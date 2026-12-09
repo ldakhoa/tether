@@ -109,6 +109,28 @@ struct FoldableDisplayTests {
         #expect(TSBSurfaceShowsContent(surface))
     }
 
+    @Test func aScreenOpenedDuringAFoldPublishesItsFirstLitPictureWithoutANewSeed() throws {
+        let surface = try #require(IOSurface(properties: [
+            .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
+        ]))
+        let info = DisplayInfo(pixelSize: CGSize(width: 120, height: 200), scale: 1)
+        var state = SimulatorDisplay.State(surface: surface, seed: surface.seed, info: info)
+        #expect(state.frameIfReady(surfaceChanged: false) == nil)
+
+        surface.lock(options: [], seed: nil)
+        memset(surface.baseAddress, 0xC0, surface.bytesPerRow * surface.height)
+        surface.unlock(options: [], seed: nil)
+        // Registration can sample the seed after the draw, before any callback is installed.
+        state.seed = surface.seed
+        #expect(state.frameIfReady(surfaceChanged: false)?.sequence == 0)
+        #expect(state.frameIfReady(surfaceChanged: false) == nil)
+
+        surface.lock(options: [], seed: nil)
+        memset(surface.baseAddress, 0x80, surface.bytesPerRow)
+        surface.unlock(options: [], seed: nil)
+        #expect(state.frameIfReady(surfaceChanged: false)?.sequence == 1)
+    }
+
     @Test func withTheHingeServiceEveryPresetAndAngleCanBeSet() {
         let state = SimulatorSession.postureState(screenName: "primary", hingeAngle: nil, canSetHinge: true)
         #expect(state.posture == .closed)

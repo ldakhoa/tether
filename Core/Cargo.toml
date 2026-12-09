@@ -8,6 +8,7 @@ members = [
     "crates/tether-net",
     "crates/tether-remote",
     "crates/tether-remote-ffi",
+    "crates/tether-remote-wasm",
     "crates/uniffi-bindgen-swift",
 ]
 
@@ -51,3 +52,15 @@ dbg_macro = "deny"
 lto = "thin"
 codegen-units = 4
 debug = "line-tables-only"
+
+# The browser client's WebAssembly (tether-remote-wasm, built by Scripts/build-remote-core.sh
+# with `--profile wasm-release`). It ships inside the app and every page load downloads it, so
+# it is built for size; no other crate uses this profile. Symbols stay in (no `strip`) because
+# wasm-bindgen reads the module's feature section; it removes the names itself.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+debug = false
+panic = "abort"

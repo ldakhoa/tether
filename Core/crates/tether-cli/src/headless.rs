@@ -24,14 +24,23 @@ pub const JSON_ARGUMENT: &str = "--headless-json";
 pub const VERBOSE_ARGUMENT: &str = "--headless-verbose";
 pub const ALLOW_ARGUMENT: &str = "--headless-allow";
 pub const NO_NOTIFICATIONS_ARGUMENT: &str = "--headless-no-notifications";
+/// Browser access to remote control for the run (`--remote-browser`), and its options.
+pub const REMOTE_BROWSER_ARGUMENT: &str = "--headless-remote-browser";
+pub const REMOTE_NETWORK_ARGUMENT: &str = "--headless-remote-network";
+/// Followed by the host names, separated by commas.
+pub const REMOTE_HOSTS_ARGUMENT: &str = "--headless-remote-hosts";
 
 /// What `tether headless` was asked, besides the common options.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Request {
     /// `--allow`, as typed.
     pub allow: Option<String>,
+    pub device_set: Option<String>,
     /// `--no-notifications`: answers come only from this terminal.
     pub notifications: bool,
+    /// `--remote-browser` with its `--network` and `--allow-host`: browser access to remote
+    /// control for this run.
+    pub remote_browser: Option<crate::remote_browser::Request>,
 }
 
 /// The common options that matter here.
@@ -80,6 +89,19 @@ pub fn app_executable(tether: &Path) -> Option<PathBuf> {
 /// Works out the launch, or the outcome that ends the command instead. Reads only the state
 /// file: a running Tether is never contacted.
 pub fn plan(request: &Request, output: Output, machine: &Machine) -> Result<Launch, Outcome> {
+    let daemon = app_bundle(&machine.executable)
+        .is_none()
+        .then(|| crate::serve::find_daemon(&machine.executable, |key| std::env::var(key).ok()))
+        .flatten();
+    plan_with_daemon(request, output, machine, daemon)
+}
+
+fn plan_with_daemon(
+    request: &Request,
+    output: Output,
+    machine: &Machine,
+    daemon: Option<PathBuf>,
+) -> Result<Launch, Outcome> {
     if let Some(state) = (machine.state)() {
         return Err(failed(exit::ALREADY_RUNNING, already_running(state.pid)));
     }
@@ -87,31 +109,77 @@ pub fn plan(request: &Request, output: Output, machine: &Machine) -> Result<Laun
         Some(text) => parse_allow(text).map_err(|message| failed(exit::USAGE, message))?,
         None => AllowList::default(),
     };
-    let Some(program) = app_executable(&machine.executable) else {
+    let (program, is_daemon) = if let Some(program) = app_executable(&machine.executable) {
+        (program, false)
+    } else if let Some(program) = daemon {
+        (program, true)
+    } else {
         return Err(failed(
             exit::FAILED,
-            "could not find Tether's app around this command; run the tether command inside Tether.app (Settings ▸ Agents ▸ Command-Line Tool installs it).",
+            "could not find Tether's app or tether-daemon; run the tether command inside Tether.app or build standalone with `make standalone` (or set TETHER_DAEMON).",
         ));
     };
-    let mut arguments = vec![HEADLESS_ARGUMENT.to_owned()];
-    if output.json {
-        arguments.push(JSON_ARGUMENT.to_owned());
-    }
-    if output.verbose {
-        arguments.push(VERBOSE_ARGUMENT.to_owned());
-    }
-    if !request.notifications {
-        arguments.push(NO_NOTIFICATIONS_ARGUMENT.to_owned());
-    }
-    if !allowed.tools.is_empty() {
-        arguments.extend([ALLOW_ARGUMENT.to_owned(), allowed.names()]);
-    }
+    let mut arguments = if is_daemon {
+        let mut args = vec![
+            "--socket".to_owned(),
+            machine.socket.to_string_lossy().into_owned(),
+        ];
+        if output.json {
+            args.push("--json".to_owned());
+        }
+        if !allowed.tools.is_empty() {
+            args.extend(["--allow".to_owned(), allowed.names()]);
+        }
+        if let Some(path) = &request.device_set {
+            args.extend(["--device-set".to_owned(), path.clone()]);
+        }
+        if let Some(remote) = &request.remote_browser {
+            args.push("--remote-browser".to_owned());
+            if remote.network {
+                args.push("--network".to_owned());
+            }
+            if !remote.allow_hosts.is_empty() {
+                args.extend(["--allow-host".to_owned(), remote.allow_hosts.join(",")]);
+            }
+        }
+        args
+    } else {
+        let mut args = vec![HEADLESS_ARGUMENT.to_owned()];
+        if output.json {
+            args.push(JSON_ARGUMENT.to_owned());
+        }
+        if output.verbose {
+            args.push(VERBOSE_ARGUMENT.to_owned());
+        }
+        if !request.notifications {
+            args.push(NO_NOTIFICATIONS_ARGUMENT.to_owned());
+        }
+        if !allowed.tools.is_empty() {
+            args.extend([ALLOW_ARGUMENT.to_owned(), allowed.names()]);
+        }
+        if let Some(remote) = &request.remote_browser {
+            args.push(REMOTE_BROWSER_ARGUMENT.to_owned());
+            if remote.network {
+                args.push(REMOTE_NETWORK_ARGUMENT.to_owned());
+            }
+            if !remote.allow_hosts.is_empty() {
+                args.extend([
+                    REMOTE_HOSTS_ARGUMENT.to_owned(),
+                    remote.allow_hosts.join(","),
+                ]);
+            }
+        }
+        args
+    };
+    let _ = &mut arguments;
     let mut notes: Vec<String> = allowed
         .still_ask
         .iter()
         .map(|tool| {
             let why = if *tool == Tool::UnpairDevice {
                 "cannot be undone from this Mac"
+            } else if *tool == Tool::PasteText {
+                "writes to the simulator pasteboard"
             } else {
                 "erases data"
             };
@@ -135,19 +203,39 @@ pub fn plan(request: &Request, output: Output, machine: &Machine) -> Result<Laun
             })
             .collect();
         notes.push(format!(
-            "--allow all leaves out {}: asked every time unless you name the tool in --allow or choose Don't ask again.",
-            left_out.join(" and ")
+            "--allow all leaves out {}: asked every time unless you name the tool in --allow.",
+            spoken_list(&left_out)
         ));
+    }
+    // Browser access alone opens nothing: pairing still goes through the tool, which asks.
+    if request.remote_browser.is_some() && !allowed.tools.contains(&Tool::StartBrowserPairing) {
+        notes.push(
+            "start_browser_pairing still asks before each pairing; add it to --allow if nobody is at this Mac to approve it."
+                .into(),
+        );
+    }
+    let mut environment = vec![(
+        SOCKET_ENVIRONMENT_KEY.to_owned(),
+        machine.socket.to_string_lossy().into_owned(),
+    )];
+    if let Some(path) = &request.device_set {
+        environment.push(("TETHER_SIM_DEVICE_SET".into(), path.clone()));
     }
     Ok(Launch {
         program,
         arguments,
-        environment: vec![(
-            SOCKET_ENVIRONMENT_KEY.to_owned(),
-            machine.socket.to_string_lossy().into_owned(),
-        )],
+        environment,
         notes,
     })
+}
+
+/// "a", "a and b", "a, b and c".
+fn spoken_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 fn failed(code: i32, message: impl Into<String>) -> Outcome {
@@ -310,6 +398,8 @@ mod tests {
             &Request {
                 allow: Some("open_url,install_app".into()),
                 notifications: true,
+                device_set: Some("/scratch/devices".into()),
+                remote_browser: None,
             },
             Output {
                 json: true,
@@ -331,10 +421,10 @@ mod tests {
         );
         assert_eq!(
             launch.environment,
-            [(
-                "TETHER_MCP_SOCKET".to_owned(),
-                "/scratch/headless.sock".to_owned()
-            )]
+            [
+                ("TETHER_MCP_SOCKET".into(), "/scratch/headless.sock".into()),
+                ("TETHER_SIM_DEVICE_SET".into(), "/scratch/devices".into()),
+            ]
         );
         assert!(launch.notes.is_empty());
 
@@ -342,6 +432,8 @@ mod tests {
             &Request {
                 allow: None,
                 notifications: false,
+                device_set: None,
+                remote_browser: None,
             },
             Output::default(),
             &machine(&cli, None),
@@ -360,6 +452,8 @@ mod tests {
             &Request {
                 allow: Some("open_url,teleport".into()),
                 notifications: true,
+                device_set: None,
+                remote_browser: None,
             },
             Output::default(),
             &machine(&cli, None),
@@ -376,6 +470,8 @@ mod tests {
             &Request {
                 allow: Some("delete_simulator,open_url".into()),
                 notifications: true,
+                device_set: None,
+                remote_browser: None,
             },
             Output::default(),
             &machine(&cli, None),
@@ -395,6 +491,8 @@ mod tests {
             &Request {
                 allow: Some("unpair_device,open_url".into()),
                 notifications: true,
+                device_set: None,
+                remote_browser: None,
             },
             Output::default(),
             &machine(&cli, None),
@@ -413,6 +511,8 @@ mod tests {
             &Request {
                 allow: Some("all".into()),
                 notifications: true,
+                device_set: None,
+                remote_browser: None,
             },
             Output::default(),
             &machine(&cli, None),
@@ -441,7 +541,7 @@ mod tests {
         assert_eq!(
             all.notes,
             [
-                "--allow all leaves out evaluate_webview_js and write_app_file with source: asked every time unless you name the tool in --allow or choose Don't ask again."
+                "--allow all leaves out evaluate_webview_js, write_app_file with source and start_browser_pairing: asked every time unless you name the tool in --allow."
             ]
         );
     }
@@ -453,6 +553,8 @@ mod tests {
             &Request {
                 allow: Some("evaluate_webview_js,write_app_file,uninstall_app".into()),
                 notifications: true,
+                device_set: None,
+                remote_browser: None,
             },
             Output::default(),
             &machine(&cli, None),
@@ -475,6 +577,81 @@ mod tests {
     }
 
     #[test]
+    fn remote_browser_passes_its_options_and_says_pairing_still_asks() {
+        let (_bundle, cli, _) = with_app();
+        let remote = plan(
+            &Request {
+                allow: None,
+                notifications: true,
+                device_set: None,
+                remote_browser: Some(crate::remote_browser::Request {
+                    network: true,
+                    allow_hosts: vec!["mac.example.ts.net".into(), "proxy.example.com".into()],
+                    tunnel: false,
+                    public_origin: None,
+                }),
+            },
+            Output::default(),
+            &machine(&cli, None),
+        )
+        .unwrap();
+        assert_eq!(
+            remote.arguments,
+            [
+                "--headless",
+                "--headless-remote-browser",
+                "--headless-remote-network",
+                "--headless-remote-hosts",
+                "mac.example.ts.net,proxy.example.com"
+            ]
+        );
+        assert_eq!(
+            remote.notes,
+            [
+                "start_browser_pairing still asks before each pairing; add it to --allow if nobody is at this Mac to approve it."
+            ]
+        );
+
+        // Allowed by name: nothing to say, and only this Mac without --network.
+        let allowed = plan(
+            &Request {
+                allow: Some("start_browser_pairing".into()),
+                notifications: true,
+                device_set: None,
+                remote_browser: Some(crate::remote_browser::Request::default()),
+            },
+            Output::default(),
+            &machine(&cli, None),
+        )
+        .unwrap();
+        assert_eq!(
+            allowed.arguments,
+            [
+                "--headless",
+                "--headless-allow",
+                "start_browser_pairing",
+                "--headless-remote-browser"
+            ]
+        );
+        assert!(allowed.notes.is_empty(), "{:?}", allowed.notes);
+
+        // `all` leaves it out, so both notes appear.
+        let all = plan(
+            &Request {
+                allow: Some("all".into()),
+                notifications: true,
+                device_set: None,
+                remote_browser: Some(crate::remote_browser::Request::default()),
+            },
+            Output::default(),
+            &machine(&cli, None),
+        )
+        .unwrap();
+        assert_eq!(all.notes.len(), 2, "{:?}", all.notes);
+        assert!(all.notes[1].starts_with("start_browser_pairing still asks"));
+    }
+
+    #[test]
     fn finds_the_app_executable_by_bundle_name_or_as_the_only_other_one() {
         let (_bundle, cli, app) = with_app();
         assert_eq!(app_executable(&cli), Some(app));
@@ -494,5 +671,36 @@ mod tests {
         .unwrap_err();
         assert_eq!(outcome.code, exit::FAILED);
         assert_eq!(app_executable(Path::new("/usr/local/bin/tether")), None);
+
+        // Outside an app bundle, headless falls back to standalone tether-daemon.
+        let daemon = PathBuf::from("/opt/tether/tether-daemon");
+        let standalone = plan_with_daemon(
+            &Request {
+                allow: Some("open_url".into()),
+                device_set: Some("/tmp/sims".into()),
+                notifications: true,
+                remote_browser: None,
+            },
+            Output {
+                json: true,
+                verbose: false,
+            },
+            &machine(Path::new("/usr/local/bin/tether"), None),
+            Some(daemon.clone()),
+        )
+        .unwrap();
+        assert_eq!(standalone.program, daemon);
+        assert_eq!(
+            standalone.arguments,
+            [
+                "--socket",
+                "/scratch/headless.sock",
+                "--json",
+                "--allow",
+                "open_url",
+                "--device-set",
+                "/tmp/sims"
+            ]
+        );
     }
 }

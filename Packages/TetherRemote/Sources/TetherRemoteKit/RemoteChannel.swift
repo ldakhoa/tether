@@ -16,10 +16,28 @@ public enum ChannelError: Error, LocalizedError, Equatable {
     }
 }
 
-/// One TCP connection: ordered writes with a count of bytes not yet taken by the network stack,
-/// and reads as an async sequence of chunks.
+/// One connection carrying the remote protocol's byte stream: ordered writes with a count of bytes
+/// not yet taken by the network stack, and reads as an async sequence of chunks.
+///
+/// The bytes travel either straight over TCP or, for a web browser, inside binary WebSocket
+/// messages. Over WebSocket each message is simply the next piece of the stream: message
+/// boundaries mean nothing to the protocol, which has its own framing.
 public final class RemoteChannel: Sendable {
+    /// How the byte stream is carried.
+    public enum Framing: Sendable, Equatable {
+        /// Raw bytes over a TCP connection.
+        case stream
+        /// Binary WebSocket messages over a connection whose protocol stack includes
+        /// `NWProtocolWebSocket`. A text message is a protocol error and ends `incoming()`.
+        case webSocket
+    }
+
+    /// The largest WebSocket message `send` writes; longer writes are split. Readers must not
+    /// rely on message boundaries in any case.
+    public static let maxWebSocketMessage = 1024 * 1024
+
     public let connection: NWConnection
+    public let framing: Framing
     private let queue: DispatchQueue
 
     private struct State {
@@ -32,8 +50,9 @@ public final class RemoteChannel: Sendable {
 
     private let state = Mutex(State())
 
-    public init(connection: NWConnection, label: String = "dev.tether.remote.channel") {
+    public init(connection: NWConnection, label: String = "dev.tether.remote.channel", framing: Framing = .stream) {
         self.connection = connection
+        self.framing = framing
         self.queue = DispatchQueue(label: label, qos: .userInteractive)
     }
 
@@ -131,8 +150,16 @@ public final class RemoteChannel: Sendable {
 
     public var isClosed: Bool { state.withLock { $0.closed } }
 
-    /// Chunks as they arrive; ends when the peer closes, throws when the connection fails.
+    /// Chunks as they arrive; ends when the peer closes, throws when the connection fails (or,
+    /// over WebSocket, when the peer sends a text message).
     public func incoming() -> AsyncThrowingStream<Data, any Error> {
+        switch framing {
+        case .stream: streamIncoming()
+        case .webSocket: webSocketIncoming()
+        }
+    }
+
+    private func streamIncoming() -> AsyncThrowingStream<Data, any Error> {
         AsyncThrowingStream { continuation in
             @Sendable func next() {
                 connection.receive(minimumIncompleteLength: 1, maximumLength: 512 * 1024) { data, _, isComplete, error in
@@ -153,12 +180,62 @@ public final class RemoteChannel: Sendable {
         }
     }
 
+    /// Each binary message's payload, in order. Pings are answered by the WebSocket protocol
+    /// itself (`autoReplyPing`); the message size limit is the listener's.
+    private func webSocketIncoming() -> AsyncThrowingStream<Data, any Error> {
+        AsyncThrowingStream { continuation in
+            @Sendable func next() {
+                connection.receiveMessage { data, context, _, error in
+                    if let error {
+                        continuation.finish(throwing: ChannelError.failed(error.localizedDescription))
+                        return
+                    }
+                    let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+                    switch metadata?.opcode {
+                    case .binary, .cont:
+                        if let data, !data.isEmpty { continuation.yield(data) }
+                        next()
+                    case .text:
+                        continuation.finish(throwing: ChannelError.failed("The peer sent a text message; the protocol is binary."))
+                    case .close:
+                        continuation.finish()
+                    case .ping, .pong:
+                        next()
+                    case nil:
+                        // Not a WebSocket message: the connection ended underneath.
+                        continuation.finish()
+                    @unknown default:
+                        continuation.finish(throwing: ChannelError.failed("The peer sent an unknown WebSocket message."))
+                    }
+                }
+            }
+            next()
+            continuation.onTermination = { _ in }
+        }
+    }
+
     /// Queues bytes to send. Writes go out in the order of calls.
     public func send(_ data: Data) {
         guard !data.isEmpty else { return }
+        switch framing {
+        case .stream:
+            write(data, context: .defaultMessage)
+        case .webSocket:
+            var start = data.startIndex
+            while start < data.endIndex {
+                let end = data.index(start, offsetBy: Self.maxWebSocketMessage, limitedBy: data.endIndex) ?? data.endIndex
+                let metadata = NWProtocolWebSocket.Metadata(opcode: .binary)
+                let context = NWConnection.ContentContext(identifier: "binary", metadata: [metadata])
+                write(data[start..<end], context: context)
+                start = end
+            }
+        }
+    }
+
+    private func write(_ data: Data, context: NWConnection.ContentContext) {
         let count = data.count
         state.withLock { $0.queuedBytes += count }
-        connection.send(content: data, completion: .contentProcessed { [weak self] error in
+        connection.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { [weak self] error in
             guard let self else { return }
             self.state.withLock { $0.queuedBytes -= count }
             if let error {
@@ -172,7 +249,17 @@ public final class RemoteChannel: Sendable {
 
     /// Sends what is queued, then closes.
     public func closeAfterFlush(timeout: Duration = .seconds(2)) {
-        connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { [weak self] _ in
+        let final: NWConnection.ContentContext
+        switch framing {
+        case .stream:
+            final = .finalMessage
+        case .webSocket:
+            // A close frame after the queued messages, so the browser sees a clean close.
+            let metadata = NWProtocolWebSocket.Metadata(opcode: .close)
+            metadata.closeCode = .protocolCode(.normalClosure)
+            final = NWConnection.ContentContext(identifier: "close", metadata: [metadata])
+        }
+        connection.send(content: nil, contentContext: final, isComplete: true, completion: .contentProcessed { [weak self] _ in
             self?.close()
         })
         // A peer that stops reading does not keep the connection open.

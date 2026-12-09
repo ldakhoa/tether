@@ -29,6 +29,11 @@ impl From<&CameraSource> for FfiCameraSource {
                 path: path(file),
                 mac_camera: None,
             },
+            CameraSource::Placeholder => Self {
+                kind: "placeholder".into(),
+                path: None,
+                mac_camera: None,
+            },
             CameraSource::MacCamera(camera) => Self {
                 kind: "mac_camera".into(),
                 path: None,
@@ -44,6 +49,9 @@ pub struct FfiCameraFeedReport {
     pub width: u32,
     pub height: u32,
     pub mac_camera_name: Option<String>,
+    pub source: String,
+    pub is_placeholder: bool,
+    pub mirror: String,
 }
 
 impl From<FfiCameraFeedReport> for CameraFeedReport {
@@ -52,8 +60,17 @@ impl From<FfiCameraFeedReport> for CameraFeedReport {
             width: report.width,
             height: report.height,
             mac_camera_name: report.mac_camera_name,
+            source: report.source,
+            is_placeholder: report.is_placeholder,
+            mirror: report.mirror,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiMacCamera {
+    pub id: String,
+    pub name: String,
 }
 
 #[cfg(test)]

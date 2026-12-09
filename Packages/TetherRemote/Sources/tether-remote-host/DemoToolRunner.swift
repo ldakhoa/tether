@@ -1,0 +1,176 @@
+import Foundation
+import Synchronization
+import TetherCore
+import TetherRemoteHost
+import TetherRemoteKit
+
+/// The demo host answers browser tools with the fake devices' data and a sample log. It uses the
+/// same JSON shapes as the Mac app so the page can be tried on its own.
+final class DemoToolRunner: RemoteToolRunner {
+    private let registry: DeviceRegistry
+    private let logs: Mutex<[String]>
+    /// The apps launched here and not quit since: the fake devices do not track what runs.
+    private let launched = Mutex<Set<String>>([])
+
+    init(registry: DeviceRegistry) {
+        self.registry = registry
+        let start = Date()
+        logs = Mutex([
+            Self.line(start.addingTimeInterval(-30), "notice", "NotesDemo", 4120, "com.example.Notes/app", "Launched"),
+            Self.line(start.addingTimeInterval(-20), "info", "NotesDemo", 4120, "com.example.Notes/sync", "Fetched 3 notes from example.com"),
+            Self.line(start.addingTimeInterval(-10), "error", "NotesDemo", 4120, "com.example.Notes/sync", "Request timed out; retrying in 5 s"),
+            Self.line(start.addingTimeInterval(-5), "notice", "SpringBoard", 61, nil, "Foreground app is now com.example.Notes"),
+        ])
+    }
+
+    func tools() async -> [RemoteTool] {
+        [
+            RemoteTool(name: "describe_ui", title: "Describe the screen"),
+            RemoteTool(name: "list_apps", title: "List apps"),
+            RemoteTool(name: "launch_app", title: "Launch an app"),
+            RemoteTool(name: "terminate_app", title: "Quit an app"),
+            RemoteTool(name: "read_logs", title: "Read the log"),
+            RemoteTool(name: "list_crash_reports", title: "List crash reports"),
+            RemoteTool(name: "read_crash_report", title: "Read crash report"),
+        ]
+    }
+
+    func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
+        let arguments = (try? JSONSerialization.jsonObject(with: Data(call.argumentsJSON.utf8))) as? [String: Any] ?? [:]
+        let session = try await registry.session(for: DeviceID(call.deviceID))
+        switch call.tool {
+        case "describe_ui":
+            let root = try await session.uiTree()
+            return RemoteToolOutput(text: Self.json(DemoTree(screen: .init(root.frame.size), root: DemoElement(root))))
+        case "list_apps":
+            let running = Set((try? await session.runningApps()) ?? []).union(launched.withLock { $0 })
+            let includeSystem = arguments["include_system"] as? Bool ?? false
+            let apps = try await session.installedApps()
+                .filter { includeSystem || !$0.isSystemApp }
+                .map { DemoApp(name: $0.name, bundleId: $0.bundleID, version: $0.version, system: $0.isSystemApp, running: running.contains($0.bundleID)) }
+            return RemoteToolOutput(text: Self.json(["apps": apps]))
+        case "launch_app", "terminate_app":
+            guard let bundleID = arguments["bundle_id"] as? String, !bundleID.isEmpty else {
+                return RemoteToolOutput(text: "\(call.tool): bundle_id is required.", isError: true)
+            }
+            if call.tool == "launch_app" {
+                try await session.launchApp(bundleID: bundleID, options: AppLaunchOptions())
+                launched.withLock { _ = $0.insert(bundleID) }
+                append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Launched \(bundleID) for \(call.clientName)"))
+                return RemoteToolOutput(text: "Launched \(bundleID).")
+            }
+            try await session.terminateApp(bundleID: bundleID)
+            launched.withLock { _ = $0.remove(bundleID) }
+            append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Terminated \(bundleID) for \(call.clientName)"))
+            return RemoteToolOutput(text: "Terminated \(bundleID).")
+        case "read_logs":
+            let text = (arguments["text"] as? String)?.lowercased()
+            let lines = logs.withLock { $0 }.filter { text == nil || $0.lowercased().contains(text!) }
+            return RemoteToolOutput(text: lines.isEmpty ? "No log lines match in the last 60 seconds." : lines.joined(separator: "\n"))
+        case "list_crash_reports":
+            let kind = arguments["kind"] as? String ?? "all"
+            let app = arguments["app"] as? String
+            let limit = min(max(arguments["limit"] as? Int ?? 20, 1), 200)
+            let reports = try await session.diagnosticReports()
+                .filter { kind == "all" || $0.kind.rawValue == kind }
+                .filter { report in
+                    guard let app else { return true }
+                    return report.processName.caseInsensitiveCompare(app) == .orderedSame
+                        || report.bundleID?.caseInsensitiveCompare(app) == .orderedSame
+                }
+                .prefix(limit)
+                .map(DemoDiagnosticReport.init)
+            return RemoteToolOutput(text: Self.json(["reports": reports]))
+        case "read_crash_report":
+            guard let id = arguments["id"] as? String, !id.isEmpty else {
+                return RemoteToolOutput(text: "read_crash_report requires a report ID.", isError: true)
+            }
+            let data = try await session.readDiagnosticReport(id)
+            let report = DemoReportContent(
+                summary: "Process: NotesDemo (com.example.Notes) 1.2\nException: EXC_BREAKPOINT (SIGTRAP)\n\nCrashed thread 0:\n  NoteStore.load(id:) (NoteStore.swift:42)",
+                original: arguments["raw"] as? Bool == true ? String(decoding: data, as: UTF8.self) : nil
+            )
+            return RemoteToolOutput(text: Self.json(report))
+        default:
+            throw RemoteToolRefusal("\"\(call.tool)\" is not one of the tools a browser may call.")
+        }
+    }
+
+    private func append(_ line: String) {
+        logs.withLock { $0.append(line) }
+    }
+
+    /// A line as the core's `read_logs` writes it.
+    private static func line(_ date: Date, _ level: String, _ process: String, _ pid: Int32, _ subsystem: String?, _ message: String) -> String {
+        let time = date.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: true))
+        return "\(time) \(level) \(process)[\(pid)]" + (subsystem.map { " (\($0))" } ?? "") + " \(message)"
+    }
+
+    private static func json(_ value: some Encodable) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? String(decoding: encoder.encode(value), as: UTF8.self)) ?? "{}"
+    }
+}
+
+private struct DemoTree: Encodable {
+    struct Size: Encodable {
+        var width: Double
+        var height: Double
+        init(_ size: CGSize) { width = size.width; height = size.height }
+    }
+    var screen: Size
+    var root: DemoElement
+    var omitted = 0
+}
+
+private struct DemoElement: Encodable {
+    struct Frame: Encodable { var x, y, width, height: Double }
+    var role: String
+    var label, value, identifier, hint: String?
+    var frame: Frame
+    var enabled: Bool
+    var traits: [String]
+    var children: [DemoElement]
+
+    init(_ element: UIElement) {
+        func nonEmpty(_ text: String?) -> String? { text?.isEmpty == false ? text : nil }
+        role = element.role
+        label = nonEmpty(element.label)
+        value = nonEmpty(element.value)
+        identifier = nonEmpty(element.identifier)
+        hint = nonEmpty(element.hint)
+        frame = Frame(x: element.frame.minX, y: element.frame.minY, width: element.frame.width, height: element.frame.height)
+        enabled = element.isEnabled
+        traits = element.traits
+        children = element.children.map(DemoElement.init)
+    }
+}
+
+private struct DemoApp: Encodable {
+    var name: String
+    var bundleId: String
+    var version: String?
+    var system: Bool
+    var running: Bool
+}
+
+private struct DemoDiagnosticReport: Encodable {
+    var id, kind, name, process, date: String
+    var bundleId: String?
+
+    init(_ report: DiagnosticReport) {
+        id = report.id
+        kind = report.kind.rawValue
+        name = report.name
+        process = report.processName
+        date = report.date.formatted(.iso8601)
+        bundleId = report.bundleID
+    }
+}
+
+private struct DemoReportContent: Encodable {
+    var summary: String
+    var original: String?
+    var originalTruncated = false
+}

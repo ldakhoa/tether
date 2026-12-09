@@ -163,6 +163,7 @@ extension FfiSettingsState {
             slowAnimations: state.slowAnimations,
             colorFilter: state.colorFilter.map(FfiColorFilter.init),
             liquidGlass: state.liquidGlass,
+            liquidGlassTintOnly: state.liquidGlassControl == .clearOrTinted,
             volume: state.volume,
             simulatedLocation: state.simulatedLocation.map(FfiGeoLocation.init)
         )

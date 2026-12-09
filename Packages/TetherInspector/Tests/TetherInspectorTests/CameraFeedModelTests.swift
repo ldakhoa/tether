@@ -44,6 +44,21 @@ struct CameraFeedModelTests {
         #expect(session.calls == [.setSource(.image(red)), .setSource(.video(clip)), .setSource(nil)])
     }
 
+    @Test func placeholderFramesAndPreviewMirroringFollowTheSession() async {
+        let (model, session) = make()
+        await model.usePlaceholder()
+        #expect(model.choice == .placeholder)
+        #expect(model.preview != nil)
+        for mode in CameraMirrorMode.allCases {
+            await model.setMirrorMode(mode)
+            #expect(model.status.mirrorMode == mode)
+        }
+        await model.turnOff()
+        #expect(model.choice == .off)
+        #expect(model.preview == nil)
+        #expect(session.calls == [.setPlaceholder, .setMirrorMode(.auto), .setMirrorMode(.on), .setMirrorMode(.off), .setSource(nil)])
+    }
+
     @Test func aFileThatIsNeitherIsRefusedWithoutTouchingTheDevice() async {
         let (model, session) = make()
         await model.useFile(URL(filePath: "/tmp/notes.txt"))

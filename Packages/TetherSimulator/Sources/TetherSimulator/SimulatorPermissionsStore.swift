@@ -112,7 +112,7 @@ struct SimulatorPermissionsStore: Sendable {
 
     func change(_ change: SimulatorPermissionChange, of service: SimulatorPermissionService, for bundleID: String?) async throws {
         let bundleID = SimulatorAppActions.trimmed(bundleID)
-        if bundleID == nil, change != .reset || service == .all || service == .notifications {
+        if bundleID == nil, change != .reset {
             throw DeviceError.operationFailed("Specify the app's bundle identifier to change \(service.rawValue) permissions.")
         }
         switch (service, change) {
@@ -146,6 +146,20 @@ struct SimulatorPermissionsStore: Sendable {
         }
     }
 
+    func changeCriticalNotifications(_ change: PermissionChange, for bundleID: String?) async throws {
+        let bundleID = SimulatorAppActions.trimmed(bundleID)
+        if change == .grant {
+            try await self.change(.grant(critical: true), of: .notifications, for: bundleID)
+            return
+        }
+        if bundleID == nil, change != .reset {
+            throw DeviceError.operationFailed("Specify the app’s bundle identifier to change critical alert permissions.")
+        }
+        try await runBlocking {
+            try SimulatorNotificationPermissions.clearCriticalAlerts(at: notificationFile, bundleID: bundleID, reset: change == .reset)
+        }
+    }
+
     func listPermissions(for bundleID: String?) async throws -> SimulatorPermissionsSnapshot {
         let bundleID = SimulatorAppActions.trimmed(bundleID)
         async let tcc = listTCC(for: bundleID)
@@ -165,9 +179,12 @@ struct SimulatorPermissionsStore: Sendable {
     }
 
     private func updateNotifications(_ change: SimulatorPermissionChange, for bundleID: String?) async throws {
-        guard let bundleID else { return }
         try await runBlocking {
-            try SimulatorNotificationPermissions.change(change, at: notificationFile, bundleID: bundleID)
+            if let bundleID {
+                try SimulatorNotificationPermissions.change(change, at: notificationFile, bundleID: bundleID)
+            } else {
+                try SimulatorNotificationPermissions.resetAll(at: notificationFile)
+            }
         }
     }
 

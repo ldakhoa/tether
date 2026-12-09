@@ -36,6 +36,17 @@ enum SimulatorDebugControls {
 }
 
 extension SimulatorSession {
+    public func setCADebugOption(_ option: CADebugOption, enabled: Bool) async throws {
+        let simulatorOption: SimulatorCADebugOption = switch option {
+        case .colorBlended: .colorBlended
+        case .colorCopies: .colorCopies
+        case .colorMisaligned: .colorMisaligned
+        case .colorOffscreen: .colorOffscreen
+        case .slowAnimations: .slowAnimations
+        }
+        try await setCADebugOption(simulatorOption, enabled: enabled)
+    }
+
     /// Changes a Core Animation debug overlay or UIKit's slow animations setting.
     public func setCADebugOption(_ option: SimulatorCADebugOption, enabled: Bool) async throws {
         try checkOpen()

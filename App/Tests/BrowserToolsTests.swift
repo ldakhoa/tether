@@ -1,0 +1,176 @@
+import Foundation
+import Network
+import Testing
+import TetherAgent
+import TetherCore
+import TetherCoreTesting
+import TetherRemoteHost
+import TetherRemoteKit
+@testable import Tether
+@testable import TetherRemoteClient
+
+/// The debugging tools a paired browser calls, run by the real core through `AgentToolRunner`:
+/// the list holds real tools, nothing outside it runs, and a call never asks the person.
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(1)))
+struct BrowserToolsTests {
+    /// The tools the browser panel uses. Each must stay a tool of the core's catalog.
+    static let listed = [
+        "describe_ui", "accessibility_audit", "shutdown_device", "go_back", "hide_keyboard",
+        "list_apps", "launch_app", "terminate_app", "read_logs", "list_crash_reports", "read_crash_report",
+        "get_device_settings", "set_device_setting", "set_location", "clear_location", "play_route",
+        "set_device_language", "send_push_notification", "set_app_permission", "set_status_bar", "clear_status_bar",
+        "start_recording", "stop_recording",
+        "list_app_permissions", "set_ca_debug", "simulate_memory_warning", "get_camera_feed", "set_camera_feed",
+    ]
+
+    /// An agent server over fake devices, never started (the browser's calls do not need its
+    /// socket), with its folders and socket in a scratch folder.
+    @MainActor
+    private struct Fixture {
+        let folder: URL
+        let backend = FakeBackend()
+        let registry: DeviceRegistry
+        let approvals: ApprovalCenter
+        let server: TetherAgentServer
+        let runner: AgentToolRunner
+
+        init() async {
+            approvals = ApprovalCenter()
+            folder = FileManager.default.temporaryDirectory.appending(path: "tether-remote-tools-\(UUID().uuidString)")
+            registry = DeviceRegistry(backends: [backend])
+            await registry.start()
+            await registry.refresh()
+            server = TetherAgentServer(
+                registry: registry, approvals: approvals, socketURL: folder.appending(path: "mcp.sock"), serverVersion: "test",
+                options: TetherAgentServer.Options(
+                    screenshotsFolder: folder.appending(path: "Screenshots"), downloadsFolder: folder.appending(path: "Downloads"),
+                    derivedDataFolder: folder.appending(path: "Derived"), cachesFolder: folder.appending(path: "Caches")
+                )
+            )
+            runner = AgentToolRunner(server: server)
+        }
+
+        func call(_ tool: String, _ arguments: String = "{}") async throws -> RemoteToolOutput {
+            try await runner.call(RemoteToolCall(
+                clientID: "browser-1", clientName: "Test Browser", deviceID: "FAKE-IPHONE", tool: tool, argumentsJSON: arguments
+            ))
+        }
+
+        func phoneEvents() async throws -> [FakeSession.Event] {
+            _ = try await registry.session(for: "FAKE-IPHONE")
+            return try #require(backend.fakeSession(for: "FAKE-IPHONE")).events
+        }
+
+        func cleanUp() {
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    @Test func everyListedNameIsARealToolTheCoreOffers() async {
+        let fixture = await Fixture()
+        defer { fixture.cleanUp() }
+        let catalog = Set(TetherAgentServer.allToolNames)
+        for name in Self.listed {
+            #expect(catalog.contains(name), "\(name) is no longer a tool")
+        }
+        #expect(await fixture.runner.tools().map(\.name) == Self.listed)
+    }
+
+    @Test func aListedToolRunsWithoutAsking() async throws {
+        let fixture = await Fixture()
+        defer { fixture.cleanUp() }
+        let apps = try await fixture.call("list_apps", #"{"format":"json","include_system":true}"#)
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(apps.text.utf8)) as? [String: Any])
+        let ids = (object["apps"] as? [[String: Any]])?.compactMap { $0["bundleId"] as? String } ?? []
+        #expect(ids.contains("com.example.Notes"))
+
+        _ = try await fixture.call("launch_app", #"{"bundle_id":"com.example.Notes"}"#)
+        #expect(try await fixture.phoneEvents().contains(.launch("com.example.Notes")))
+        #expect(fixture.approvals.requests.isEmpty)
+    }
+
+    @Test func anUnlistedToolAndBatchAreRefusedBeforeTheDevice() async throws {
+        let fixture = await Fixture()
+        defer { fixture.cleanUp() }
+        for (tool, arguments) in [
+            ("batch", #"{"steps":[{"tool":"uninstall_app","arguments":{"bundle_id":"com.example.Notes"}}]}"#),
+            ("uninstall_app", #"{"bundle_id":"com.example.Notes"}"#),
+            ("erase_device", "{}"),
+            ("evaluate_webview_js", #"{"script":"1"}"#),
+            ("write_app_file", #"{"bundle_id":"com.example.Notes","path":"a","content":"b"}"#),
+        ] {
+            do {
+                _ = try await fixture.call(tool, arguments)
+                Issue.record("\(tool) ran")
+            } catch let refusal as RemoteToolRefusal {
+                #expect(refusal.message.contains("not one of the tools"), "\(tool): \(refusal.message)")
+            }
+        }
+        // A listed tool cannot be stretched with an argument outside its list.
+        await #expect(throws: RemoteToolRefusal.self) {
+            try await fixture.call("launch_app", #"{"bundle_id":"com.example.Notes","environment":{"DYLD_INSERT_LIBRARIES":"/x"}}"#)
+        }
+        #expect(try await fixture.phoneEvents().isEmpty)
+        #expect(fixture.approvals.requests.isEmpty)
+    }
+
+    @Test func aPairedBrowserCallsTheCoreThroughTheRealServer() async throws {
+        let fixture = await Fixture()
+        defer { fixture.cleanUp() }
+        let service = RemoteBrowserLiveServerTests.liveService(registry: fixture.registry, toolRunner: fixture.runner)
+        let model = RemoteModel(service: service, store: nil)
+        defer { model.stop() }
+        let pairing = try await model.startBrowserPairing()
+        let port = try #require(pairing.link.port.flatMap { UInt16(exactly: $0) })
+        let credentials = try ClientCredentials(store: MemorySecureStore(), deviceName: "Test Browser")
+        let session = try await RemoteSession.open(
+            endpoint: .hostPort(host: "127.0.0.1", port: try #require(NWEndpoint.Port(rawValue: port))),
+            connection: try RemoteClientConnection.pair(config: credentials.config, code: pairing.code),
+            credentials: credentials, timeout: .seconds(10), channel: RemoteBrowserLiveServerTests.webSocketChannel(port: port)
+        )
+        defer { session.close() }
+
+        #expect(try await session.tools().map(\.name) == Self.listed)
+        let tree = try await session.callTool("describe_ui", on: "FAKE-IPHONE", argumentsJSON: #"{"format":"json"}"#)
+        let object = try JSONSerialization.jsonObject(with: Data(tree.text.utf8)) as? [String: Any]
+        #expect(object?["root"] != nil)
+        let reportList = try await session.callTool(
+            "list_crash_reports", on: "FAKE-IPHONE", argumentsJSON: #"{"format":"json","kind":"crash"}"#
+        )
+        let encodedList = try JSONSerialization.jsonObject(with: Data(reportList.text.utf8)) as? [String: [[String: Any]]]
+        let id = try #require(encodedList?["reports"]?.first?["id"] as? String)
+        let readArguments = try JSONSerialization.data(withJSONObject: ["format": "json", "id": id])
+        let report = try await session.callTool(
+            "read_crash_report", on: "FAKE-IPHONE", argumentsJSON: String(decoding: readArguments, as: UTF8.self)
+        )
+        let encodedReport = try JSONSerialization.jsonObject(with: Data(report.text.utf8)) as? [String: Any]
+        #expect((encodedReport?["summary"] as? String)?.contains("EXC_BREAKPOINT") == true)
+
+        _ = try await session.callTool(
+            "set_device_setting", on: "FAKE-IPHONE", argumentsJSON: #"{"setting":"appearance","value":"dark"}"#
+        )
+        let updatedSettings = try await session.callTool(
+            "get_device_settings", on: "FAKE-IPHONE", argumentsJSON: #"{"format":"json"}"#
+        )
+        let snapshot = try JSONSerialization.jsonObject(with: Data(updatedSettings.text.utf8)) as? [String: Any]
+        let settings = snapshot?["settings"] as? [String: [String: Any]]
+        #expect(settings?["appearance"]?["value"] as? String == "dark")
+        #expect(fixture.approvals.requests.isEmpty)
+        do {
+            _ = try await session.callTool("batch", on: "FAKE-IPHONE", argumentsJSON: #"{"steps":[]}"#)
+            Issue.record("batch ran")
+        } catch RemoteSessionError.failed(let error) {
+            #expect(error.message.contains("not one of the tools"))
+        }
+
+        // Settings ▸ Remote turns the panel off: the list empties and calls are refused.
+        model.setAllowsBrowserTools(false)
+        #expect(try await session.tools().isEmpty)
+        await #expect(throws: RemoteSessionError.self) {
+            try await session.callTool(
+                "set_device_setting", on: "FAKE-IPHONE", argumentsJSON: #"{"setting":"appearance","value":"light"}"#
+            )
+        }
+    }
+}

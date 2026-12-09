@@ -160,6 +160,11 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// Installs the `.app` bundle, `.ipa` or `.apk` at `url`.
     func installApp(at url: URL) async throws
     func uninstallApp(bundleID: String) async throws
+    func setCADebugOption(_ option: CADebugOption, enabled: Bool) async throws
+    func simulateMemoryWarning() async throws
+    func addMedia(_ fileURLs: [URL]) async throws
+    func pasteText(_ text: String, insert: Bool) async throws
+
     func openURL(_ url: URL) async throws
     /// Copies the app's data container into `directory` as an `.xcappdata` package (the form
     /// Xcode opens) and returns where it is.
@@ -202,7 +207,31 @@ public protocol DeviceSession: AnyObject, Sendable {
     func invalidate() async
 }
 
+public enum CADebugOption: String, CaseIterable, Sendable, Codable {
+    case colorBlended = "color_blended"
+    case colorCopies = "color_copies"
+    case colorMisaligned = "color_misaligned"
+    case colorOffscreen = "color_offscreen"
+    case slowAnimations = "slow_animations"
+}
+
 extension DeviceSession {
+    public func setCADebugOption(_ option: CADebugOption, enabled: Bool) async throws {
+        throw DeviceError.unsupported("setting a Core Animation debug option")
+    }
+
+    public func simulateMemoryWarning() async throws {
+        throw DeviceError.unsupported("simulating a memory warning")
+    }
+
+    public func addMedia(_ fileURLs: [URL]) async throws {
+        throw DeviceError.unsupported("importing media")
+    }
+
+    public func pasteText(_ text: String, insert: Bool) async throws {
+        throw DeviceError.unsupported("pasting text")
+    }
+
     public var display: (any DeviceDisplay)? { nil }
 
     public func screenshot() async throws -> Screenshot {

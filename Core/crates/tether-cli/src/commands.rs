@@ -13,14 +13,43 @@ use crate::spec::{Action, Cmd, Group, Opt, Parsed, Plan};
 type Built = Result<Plan, String>;
 
 pub fn find(name: &str) -> Option<&'static Cmd> {
+    let name = if name == "permission" {
+        "permissions"
+    } else {
+        name
+    };
     COMMANDS.iter().find(|c| c.name == name)
 }
 
 // MARK: Tools and their commands
 
+const SETTLE_FLAG: Opt = Opt::flag(
+    "settle",
+    "Wait for a quiet UI after the gesture and show what changed.",
+);
+const SETTLE_TIMEOUT: Opt = Opt::value(
+    "timeout",
+    "ms",
+    "Maximum wait for a quiet UI in milliseconds. Default 3000, maximum 30000.",
+);
+const GESTURE_TIMEOUT: Opt = Opt::value(
+    "timeout",
+    "ms",
+    "With --settle, maximum wait for a quiet UI in milliseconds. Default 3000, maximum 30000. Otherwise, connection deadline in seconds.",
+);
+
 /// The command that calls each tool, for the tools that have one of their own; the words are
 /// what to type after `tether`. A tool left out is reached with `tether call <tool>`.
 const TOOL_COMMANDS: &[(&str, &str)] = &[
+    ("set_app_permission", "permissions grant|revoke|reset"),
+    ("list_app_permissions", "permissions list"),
+    ("set_camera_feed", "camera"),
+    ("get_camera_feed", "camera status"),
+    ("list_cameras", "camera list"),
+    ("set_ca_debug", "ca-debug"),
+    ("simulate_memory_warning", "memory-warning"),
+    ("add_media", "add-media"),
+    ("paste_text", "paste"),
     ("list_devices", "devices"),
     ("select_device", "devices select"),
     ("remove_device_from_list", "devices remove"),
@@ -36,8 +65,16 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("stop_mirroring", "mirror stop"),
     ("reconnect_mirroring", "mirror reconnect"),
     ("describe_ui", "elements"),
+    ("settle", "settle"),
     ("start_recording", "record start"),
     ("stop_recording", "record stop"),
+    ("recording_status", "record status"),
+    ("buffer_start", "buffer start"),
+    ("buffer_stop", "buffer stop"),
+    ("buffer_status", "buffer status"),
+    ("buffer_list", "buffer list"),
+    ("buffer_frame", "buffer frame"),
+    ("buffer_dump", "buffer dump"),
     ("list_webviews", "webviews"),
     ("open_web_inspector", "webviews open"),
     ("inspect_webview_element", "web-element"),
@@ -182,7 +219,7 @@ fn path_points(text: &str) -> Result<Value, String> {
     Ok(Value::Array(points?))
 }
 
-/// What to touch: a label, an identifier, or a point.
+/// What to touch: a label, identifier, ref, or point.
 fn target(p: &Parsed) -> Result<Map<String, Value>, String> {
     let label = p.positionals.first();
     let identifier = p.value("id");
@@ -191,16 +228,23 @@ fn target(p: &Parsed) -> Result<Map<String, Value>, String> {
         + usize::from(identifier.is_some())
         + usize::from(x.is_some() || y.is_some());
     if kinds == 0 {
-        return Err("say what to touch: a label, --id <identifier>, or --x and --y".into());
+        return Err("say what to touch: a label, @eN, --id <identifier>, or --x and --y".into());
     }
     if kinds > 1 {
-        return Err("give only one of a label, --id <identifier>, or --x and --y".into());
+        return Err("give only one of a label, @eN, --id <identifier>, or --x and --y".into());
     }
     if x.is_some() != y.is_some() {
         return Err("--x and --y go together".into());
     }
     let mut args = Map::new();
-    set_text(&mut args, "label", label.map(String::as_str));
+    if let Some(label) = label {
+        let key = if tether_core::ax_refs::is_element_ref(label) {
+            "ref"
+        } else {
+            "label"
+        };
+        args.insert(key.into(), json!(label));
+    }
     set_text(&mut args, "identifier", identifier);
     set(&mut args, "x", opt_number(p, "x")?);
     set(&mut args, "y", opt_number(p, "y")?);
@@ -311,6 +355,178 @@ fn mcp(p: &Parsed) -> Built {
     Ok(Plan::of(Action::Mcp(verb)).without_launch())
 }
 
+fn device_set_path(path: &str) -> Result<String, String> {
+    if path.trim().is_empty() {
+        return Err("--device-set needs a directory path".into());
+    }
+    let expanded = if path == "~" || path.starts_with("~/") {
+        let home =
+            std::env::var("HOME").map_err(|_| "could not expand --device-set without HOME")?;
+        format!("{home}{}", &path[1..])
+    } else {
+        path.into()
+    };
+    std::path::absolute(expanded)
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|error| format!("could not resolve --device-set: {error}"))
+}
+
+fn permissions(p: &Parsed) -> Built {
+    use tether_core::app_actions::{PermissionChange, PrivacyService};
+
+    let action = positional(p, 0, "permission action (grant, revoke, reset or list)")?;
+    let mut args = Map::new();
+    if action == "list" {
+        if p.value("service").is_some() || p.positionals.len() > 2 {
+            return Err("permissions list accepts only a bundle identifier".into());
+        }
+        let bundle = p.positionals.get(1).map(String::as_str);
+        if bundle.is_some() && p.value("bundle-id").is_some() {
+            return Err("give the bundle identifier once".into());
+        }
+        set_text(&mut args, "bundle_id", p.value("bundle-id").or(bundle));
+        return plan("list_app_permissions", args);
+    }
+    let change = PermissionChange::from_name(action).ok_or("use grant, revoke, reset or list")?;
+    let mut values = p.positionals[1..].iter().map(String::as_str);
+    let service = p
+        .value("service")
+        .or_else(|| values.next())
+        .ok_or("missing permission service")?;
+    let service = PrivacyService::from_name(service)
+        .ok_or_else(|| format!("unknown permission service {service}"))?;
+    let bundle = p.value("bundle-id").or_else(|| values.next());
+    if values.next().is_some() {
+        return Err("unexpected extra permission argument".into());
+    }
+    if bundle.is_none() && change != PermissionChange::Reset {
+        return Err("grant and revoke require an app bundle identifier".into());
+    }
+    set_text(&mut args, "action", Some(change.as_str()));
+    set_text(&mut args, "service", Some(service.as_str()));
+    set_text(&mut args, "bundle_id", bundle);
+    plan("set_app_permission", args)
+}
+
+fn camera(p: &Parsed) -> Built {
+    let verb = p.positionals.first().map_or("status", String::as_str);
+    let value = p.positionals.get(1).map(String::as_str);
+    let mut args = Map::new();
+    let mirror = p.value("mirror");
+    let bundle = p.value("bundle-id");
+    if matches!(verb, "list" | "status") {
+        if value.is_some() || mirror.is_some() || bundle.is_some() {
+            return Err(format!("camera {verb} takes no camera options"));
+        }
+        return plan(
+            if verb == "list" {
+                "list_cameras"
+            } else {
+                "get_camera_feed"
+            },
+            args,
+        );
+    }
+
+    set_text(&mut args, "bundle_id", bundle);
+    set_text(&mut args, "mirror", mirror);
+    match verb {
+        "mirror" => {
+            if mirror.is_some() {
+                return Err("give the mirror mode once".into());
+            }
+            set_text(&mut args, "mirror", Some(positional(p, 1, "mirror mode")?));
+        }
+        "image" | "video" => {
+            args.insert(
+                "path".into(),
+                json!(absolute(positional(p, 1, "file path")?)),
+            );
+            set_text(&mut args, "source", Some(verb));
+        }
+        "mac-camera" | "mac_camera" => {
+            set_text(&mut args, "source", Some("mac_camera"));
+            set_text(&mut args, "mac_camera", value);
+        }
+        "placeholder" | "off" if value.is_none() => set_text(&mut args, "source", Some(verb)),
+        _ => {
+            return Err(
+                "use camera image, video, mac-camera, placeholder, off, mirror, list or status"
+                    .into(),
+            );
+        }
+    }
+    if let Some(mode) = args.get("mirror").and_then(Value::as_str)
+        && !matches!(mode, "auto" | "on" | "off")
+    {
+        return Err("camera mirroring must be auto, on or off".into());
+    }
+    plan("set_camera_feed", args)
+}
+
+fn ca_debug(p: &Parsed) -> Built {
+    let option = positional(p, 0, "debug option")?.replace('-', "_");
+    if !matches!(
+        option.as_str(),
+        "color_blended"
+            | "color_copies"
+            | "color_misaligned"
+            | "color_offscreen"
+            | "slow_animations"
+    ) {
+        return Err(format!("unknown Core Animation debug option {option}"));
+    }
+    let enabled = match positional(p, 1, "on or off")? {
+        "on" => true,
+        "off" => false,
+        _ => return Err("use on or off".into()),
+    };
+    plan(
+        "set_ca_debug",
+        Map::from_iter([
+            ("option".into(), json!(option)),
+            ("enabled".into(), json!(enabled)),
+        ]),
+    )
+}
+
+fn memory_warning(_: &Parsed) -> Built {
+    plan("simulate_memory_warning", Map::new())
+}
+
+fn add_media(p: &Parsed) -> Built {
+    if p.positionals.is_empty() || p.positionals.iter().any(|path| path.trim().is_empty()) {
+        return Err("give at least one image or video path".into());
+    }
+    let paths: Vec<_> = p.positionals.iter().map(|path| absolute(path)).collect();
+    plan(
+        "add_media",
+        Map::from_iter([("paths".into(), json!(paths))]),
+    )
+}
+
+fn paste(p: &Parsed) -> Built {
+    let text = match (p.positionals.first(), p.has("stdin"), p.value("file")) {
+        (Some(text), false, None) => text.clone(),
+        (None, true, None) => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                .map_err(|e| format!("could not read UTF-8 text from stdin: {e}"))?;
+            text
+        }
+        (None, false, Some(path)) => std::fs::read_to_string(path)
+            .map_err(|e| format!("could not read UTF-8 text from {path}: {e}"))?,
+        _ => return Err("give exactly one of text, --stdin or --file".into()),
+    };
+    plan(
+        "paste_text",
+        Map::from_iter([
+            ("text".into(), json!(text)),
+            ("insert".into(), json!(!p.has("no-insert"))),
+        ]),
+    )
+}
+
 fn headless(p: &Parsed) -> Built {
     if let Some(word) = p.positionals.first() {
         return Err(format!("unexpected argument \"{word}\""));
@@ -324,17 +540,113 @@ fn headless(p: &Parsed) -> Built {
     if p.value("timeout").is_some() {
         return Err("--timeout makes no sense here: headless runs until you quit it".into());
     }
+    let remote_browser = if p.has("remote-browser") {
+        Some(crate::remote_browser::Request::new(
+            p.has("network"),
+            p.values("allow-host"),
+        )?)
+    } else if p.has("network") || !p.values("allow-host").is_empty() {
+        return Err("--network and --allow-host only apply with --remote-browser".into());
+    } else {
+        None
+    };
     Ok(Plan::of(Action::Headless(crate::headless::Request {
         allow: p.value("allow").map(str::to_owned),
         notifications: !p.has("no-notifications"),
+        device_set: p.value("device-set").map(device_set_path).transpose()?,
+        remote_browser,
+    }))
+    .without_launch())
+}
+
+fn remote(p: &Parsed) -> Built {
+    let verb = positional(p, 0, "action: browser")?;
+    if verb != "browser" {
+        return Err(format!("unknown action \"{verb}\"; use browser"));
+    }
+    if p.value("device").is_some() {
+        return Err("--device makes no sense here: the page shows every device".into());
+    }
+    let request = crate::remote_browser::Request::for_command(
+        p.has("network"),
+        p.values("allow-host"),
+        p.has("tunnel"),
+        p.value("public-origin"),
+    )?;
+    Ok(Plan::of(Action::RemoteBrowser(request)).without_launch())
+}
+
+fn connect(p: &Parsed) -> Built {
+    Ok(Plan::of(Action::Connect(p.positionals.first().cloned())).without_launch())
+}
+
+fn disconnect(_: &Parsed) -> Built {
+    Ok(Plan::of(Action::Disconnect).without_launch())
+}
+
+fn tunnel(p: &Parsed) -> Built {
+    let port = p.value("port").map_or(Ok(0), |raw| {
+        raw.parse()
+            .map_err(|_| "--port must be an integer from 0 through 65535")
+    })?;
+    let public_origin = p
+        .value("public-origin")
+        .map(crate::remote_connect::RemoteUrl::public_origin)
+        .transpose()?;
+    Ok(Plan::of(Action::Tunnel(crate::tunnel::Request {
+        port,
+        public_origin,
     }))
     .without_launch())
 }
 
 fn serve(p: &Parsed) -> Built {
-    if p.has("no-launch") || p.value("device").is_some() || p.value("timeout").is_some() {
+    if p.has("no-launch") {
+        return Err("--no-launch makes no sense here: serve starts tether-daemon itself".into());
+    }
+    if p.value("device").is_some() {
+        return Err("--device makes no sense here: serve serves every device".into());
+    }
+    if p.value("timeout").is_some() {
+        return Err("--timeout makes no sense here: serve runs until you stop it".into());
+    }
+    let http_port = p
+        .value("http-port")
+        .map(|raw| {
+            raw.parse::<u16>()
+                .map_err(|_| "--http-port must be an integer from 0 through 65535")
+        })
+        .transpose()?;
+    let web = !p.has("no-web");
+    let web_root = p.value("web-root").map(absolute);
+    let web_api_only = p.has("web-api-only");
+    let web_port = p
+        .value("port")
+        .map(|raw| {
+            raw.parse::<u16>()
+                .map_err(|_| "--port must be an integer from 0 through 65535")
+        })
+        .transpose()?;
+    let has_web_flags = web_port.is_some()
+        || web_root.is_some()
+        || web_api_only
+        || p.has("network")
+        || !p.values("allow-host").is_empty()
+        || p.has("tunnel")
+        || p.value("public-origin").is_some();
+    if !web && has_web_flags {
         return Err(
-            "--no-launch, --device and --timeout cannot be used to start the daemon".into(),
+            "browser options (--port, --web-root, --web-api-only, --network, --allow-host, --tunnel and --public-origin) cannot be used with --no-web"
+                .into(),
+        );
+    }
+    if web_api_only && web_root.is_some() {
+        return Err("--web-root and --web-api-only cannot be used together".into());
+    }
+    if web_api_only && p.has("tunnel") {
+        return Err(
+            "--web-api-only needs a separate web server; use --public-origin for its HTTPS proxy"
+                .into(),
         );
     }
     let android_only = p.has("android-only");
@@ -343,12 +655,31 @@ fn serve(p: &Parsed) -> Built {
             "--device-set applies to iOS simulators and cannot be used with --android-only".into(),
         );
     }
+    let browser = if web {
+        crate::remote_browser::Request::for_command(
+            p.has("network"),
+            p.values("allow-host"),
+            p.has("tunnel"),
+            p.value("public-origin"),
+        )?
+    } else {
+        crate::remote_browser::Request::default()
+    };
     Ok(Plan::of(Action::Serve(crate::serve::Request {
         allow: p.value("allow").map(str::to_owned),
         device_set: p.value("device-set").map(absolute),
         state_dir: p.value("state-dir").map(absolute),
+        http_port,
+        web,
+        web_port,
+        web_root,
+        web_api_only,
         android_only,
         boot_avds: p.values("boot-avd").to_vec(),
+        network: browser.network,
+        allow_hosts: browser.allow_hosts,
+        tunnel: browser.tunnel,
+        public_origin: browser.public_origin,
         demo: p.has("demo"),
         detached: p.has("detached"),
     }))
@@ -605,33 +936,151 @@ fn screenshot(p: &Parsed) -> Built {
 fn elements(p: &Parsed) -> Built {
     let mut args = Map::new();
     set_flag(&mut args, "interactive_only", p.has("interactive"));
+    if p.has("all") && !p.has("refs") {
+        return Err("--all needs --refs".into());
+    }
+    if p.has("refs") {
+        args.insert("refs".into(), json!(true));
+        set_flag(&mut args, "include_offscreen", p.has("all"));
+        if p.has("json") {
+            args.insert("format".into(), json!("json"));
+        }
+    }
     plan("describe_ui", args)
 }
 
+fn settle(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    settle_args(p, &mut args)?;
+    plan("settle", args)
+}
+
 fn record(p: &Parsed) -> Built {
-    match positional(p, 0, "action: start or stop")? {
+    match positional(p, 0, "action: start, stop, status, frame, diff or changes")? {
         "start" => {
             let mut args = Map::new();
             set_text(&mut args, "path", p.value("path").map(absolute).as_deref());
+            set_flag(&mut args, "write_index", p.has("index"));
             plan("start_recording", args)
         }
         "stop" => plan("stop_recording", Map::new()),
-        other => Err(format!("record takes start or stop, not \"{other}\"")),
+        "status" => plan("recording_status", Map::new()),
+        other => Err(format!(
+            "record takes start, stop, status, frame, diff or changes, not \"{other}\""
+        )),
     }
+}
+
+fn buffer(p: &Parsed) -> Built {
+    let action = positional(p, 0, "action: start, stop, status, list, frame or dump")?;
+    let (tool, allowed): (&'static str, &[&str]) = match action {
+        "start" => (
+            "buffer_start",
+            &["seconds", "fps", "max-long-edge", "quality", "max-bytes"],
+        ),
+        "stop" => ("buffer_stop", &[]),
+        "status" => ("buffer_status", &[]),
+        "list" => ("buffer_list", &["from", "to", "changed-only"]),
+        "frame" => ("buffer_frame", &["index", "at", "output"]),
+        "dump" => ("buffer_dump", &["dir", "from", "to"]),
+        _ => return Err(format!("Unknown buffer action \"{action}\".")),
+    };
+    for flag in [
+        "seconds",
+        "fps",
+        "max-long-edge",
+        "quality",
+        "max-bytes",
+        "from",
+        "to",
+        "changed-only",
+        "index",
+        "at",
+        "output",
+        "dir",
+    ] {
+        if p.has(flag) && !allowed.contains(&flag) {
+            return Err(format!("--{flag} is unavailable for buffer {action}."));
+        }
+    }
+    let mut args = Map::new();
+    for (flag, key) in [
+        ("seconds", "seconds"),
+        ("quality", "jpeg_quality"),
+        ("at", "at_ms"),
+        ("from", "from_ms"),
+        ("to", "to_ms"),
+    ] {
+        if let Some(value) = p.value(flag) {
+            args.insert(key.into(), number_value(number(value, flag)?));
+        }
+    }
+    for (flag, key) in [
+        ("fps", "fps"),
+        ("max-long-edge", "max_long_edge"),
+        ("max-bytes", "max_bytes"),
+        ("index", "index"),
+    ] {
+        if let Some(value) = p.value(flag) {
+            args.insert(key.into(), json!(whole(value, flag)?));
+        }
+    }
+    set_flag(&mut args, "changed_only", p.has("changed-only"));
+    set_text(
+        &mut args,
+        "output",
+        p.value("output").map(absolute).as_deref(),
+    );
+    set_text(
+        &mut args,
+        "directory",
+        p.value("dir").map(absolute).as_deref(),
+    );
+    plan(tool, args)
 }
 
 // MARK: Touch and keys
 
+/// Whether this invocation uses the tool's quiet-UI deadline instead of the connection deadline.
+pub fn uses_settle_timeout(command: &Cmd, p: &Parsed) -> bool {
+    command.name == "settle"
+        || (matches!(command.name, "tap" | "double-tap" | "long-press") && p.has("settle"))
+}
+
+fn settle_args(p: &Parsed, args: &mut Map<String, Value>) -> Result<(), String> {
+    if let Some(timeout) = p.value("timeout") {
+        let ms = whole(timeout, "--timeout")?;
+        if !(1..=30_000).contains(&ms) {
+            return Err("--timeout for settle must be between 1 and 30000 milliseconds".into());
+        }
+        args.insert("timeout_ms".into(), json!(ms));
+    }
+    args.insert(
+        "format".into(),
+        json!(if p.has("json") { "json" } else { "text" }),
+    );
+    Ok(())
+}
+
+fn gesture_args(p: &Parsed) -> Result<Map<String, Value>, String> {
+    let mut args = target(p)?;
+    if p.has("settle") {
+        args.insert("settle".into(), json!(true));
+        settle_args(p, &mut args)?;
+    }
+    Ok(args)
+}
+
 fn tap(p: &Parsed) -> Built {
-    plan("tap", target(p)?)
+    plan("tap", gesture_args(p)?)
 }
 
 fn double_tap(p: &Parsed) -> Built {
-    plan("double_tap", target(p)?)
+    plan("double_tap", gesture_args(p)?)
 }
 
 fn long_press(p: &Parsed) -> Built {
-    let mut args = target(p)?;
+    let mut args = gesture_args(p)?;
     set(&mut args, "duration_ms", opt_whole(p, "duration")?);
     plan("long_press", args)
 }
@@ -1422,6 +1871,50 @@ const OUTPUT: Opt = Opt::value(
 pub static COMMANDS: &[Cmd] = &[
     // Control
     Cmd {
+        name: "connect",
+        group: Group::Control,
+        summary: "Check and save a remote MCP URL, or show the saved URL.",
+        usage: "[<url>] [--auth-token <token>] [--json]",
+        options: &[],
+        max_positionals: 1,
+        notes: "With a URL, checks the remote server using --auth-token or TETHER_AUTH_TOKEN, then saves only the URL. Without a URL, shows the saved profile. --json prints an object with the URL (null when none is saved).",
+        example: "tether connect https://example.com",
+        build: connect,
+    },
+    Cmd {
+        name: "disconnect",
+        group: Group::Control,
+        summary: "Clear the saved remote MCP URL.",
+        usage: "[--json]",
+        options: &[],
+        max_positionals: 0,
+        notes: "Clears the saved profile. Commands still honor --url and TETHER_URL.",
+        example: "tether disconnect",
+        build: disconnect,
+    },
+    Cmd {
+        name: "tunnel",
+        group: Group::Control,
+        summary: "Serve the local MCP socket through an authenticated HTTP tunnel.",
+        usage: "[--port <port>] [--auth-token <token>] [--public-origin <url>] [--json]",
+        options: &[
+            Opt::value(
+                "port",
+                "port",
+                "Loopback HTTP port. Omit it or use 0 to pick a free port.",
+            ),
+            Opt::value(
+                "public-origin",
+                "url",
+                "Use an existing reverse proxy at this origin.",
+            ),
+        ],
+        max_positionals: 0,
+        notes: "Requires Tether's local MCP server to be running. Starts cloudflared unless --public-origin is supplied. With a reverse proxy, forward /mcp and /health to the printed loopback URL and preserve Authorization and MCP headers. Generates a token unless --auth-token or TETHER_AUTH_TOKEN supplies one. --json prints local_url, public_url and token. Control-C stops the tunnel.",
+        example: "tether tunnel",
+        build: tunnel,
+    },
+    Cmd {
         name: "status",
         group: Group::Control,
         summary: "Is Tether running, is its MCP server on, how many devices.",
@@ -1473,62 +1966,242 @@ pub static COMMANDS: &[Cmd] = &[
         build: mcp,
     },
     Cmd {
+        name: "permissions",
+        group: Group::Control,
+        summary: "Manage simulator app permissions.",
+        usage: "grant|revoke|reset <service> [<bundle-id>] | list [<bundle-id>]",
+        options: &[
+            Opt::value("service", "service", "The permission service."),
+            Opt::value("bundle-id", "id", "The app bundle identifier."),
+        ],
+        max_positionals: 3,
+        notes: "Set or list recorded permissions. Reset can omit the app.",
+        example: "tether permissions list",
+        build: permissions,
+    },
+    Cmd {
+        name: "camera",
+        group: Group::Control,
+        summary: "Manage the simulator camera feed.",
+        usage: "image|video <path> | mac-camera [<name>] | placeholder | off | mirror auto|on|off | list | status",
+        options: &[
+            Opt::value("mirror", "mode", "Preview mirroring: auto, on or off."),
+            Opt::value("bundle-id", "id", "Launch this app with the camera feed."),
+        ],
+        max_positionals: 2,
+        notes: "Selecting a Mac camera asks for approval.",
+        example: "tether camera placeholder",
+        build: camera,
+    },
+    Cmd {
+        name: "ca-debug",
+        group: Group::Control,
+        summary: "Toggle a simulator Core Animation debug option.",
+        usage: "<option> on|off",
+        options: &[],
+        max_positionals: 2,
+        notes: "Options are color-blended, color-copies, color-misaligned, color-offscreen and slow-animations. Underscores also work.",
+        example: "tether ca-debug color-blended on",
+        build: ca_debug,
+    },
+    Cmd {
+        name: "memory-warning",
+        group: Group::Control,
+        summary: "Send a memory warning to simulator apps.",
+        usage: "",
+        options: &[],
+        max_positionals: 0,
+        notes: "",
+        example: "tether memory-warning",
+        build: memory_warning,
+    },
+    Cmd {
+        name: "add-media",
+        group: Group::Control,
+        summary: "Import images and videos into the simulator photo library.",
+        usage: "<path>...",
+        options: &[],
+        max_positionals: 10000,
+        notes: "",
+        example: "tether add-media photo.png",
+        build: add_media,
+    },
+    Cmd {
+        name: "paste",
+        group: Group::Control,
+        summary: "Write Unicode text to the simulator pasteboard with approval.",
+        usage: "[<text>] [--stdin | --file <path>] [--no-insert]",
+        options: &[
+            Opt::flag("stdin", "Read UTF-8 text from stdin."),
+            Opt::value("file", "path", "Read UTF-8 text from a file."),
+            Opt::flag("no-insert", "Copy without pressing Cmd+V."),
+        ],
+        max_positionals: 1,
+        notes: "Xcode pasteboard sync may copy the text to the Mac clipboard.",
+        example: "tether paste --file message.txt",
+        build: paste,
+    },
+    Cmd {
         name: "headless",
         group: Group::Control,
         summary: "Run Tether in this terminal, with no window, Dock icon or menu bar item.",
-        usage: "[--allow all|<tool,tool…>] [--no-notifications] [--json] [--verbose] [--socket <path>]",
+        usage: "[--allow all|<tool,tool…>] [--no-notifications] [--remote-browser [--network] [--allow-host <name>]…] [--json] [--verbose] [--socket <path>] [--device-set <path>]",
         options: &[
+            Opt::value(
+                "device-set",
+                "path",
+                "Use this CoreSimulator device set for the run.",
+            ),
             Opt::value(
                 "allow",
                 "all|tools",
-                "Let these tools run without asking, for this run only (all: every tool that asks, except evaluate_webview_js and write_app_file with source: name those to allow them). Tools that erase data still ask.",
+                "Let these tools run without asking, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source and start_browser_pairing: name those to allow them). Tools that erase data still ask.",
             ),
             Opt::flag(
                 "no-notifications",
                 "Answer only here: post no Mac notifications for approvals and requests.",
             ),
+            Opt::flag(
+                "remote-browser",
+                "Turn on remote control in a web browser for this run (Settings do not change), and print the page's address when it starts.",
+            ),
+            Opt::flag(
+                "network",
+                "With --remote-browser: also serve the page over HTTPS on this Mac's local network.",
+            ),
+            Opt::value(
+                "allow-host",
+                "name",
+                "With --remote-browser: let a proxy on this Mac reach the page under this name (repeat or separate with commas).",
+            ),
         ],
         max_positionals: 0,
-        notes: "Prints one line per event: devices as they come and go, each agent tool call, approvals, requests for you, start and stop (--json: one JSON object per line; --verbose adds the app's log). The MCP server is on for the whole run, whatever Settings ▸ MCP says, and that setting does not change. Type an answer when asked: y allows once, a allows that tool for the rest of the run, n denies (or declines a request); evaluate_webview_js and write_app_file with source are asked every time, so they take y, d (don't ask again for that agent, saved) and n, with no a; done says you finished on the device, status shows the server and devices, quit quits. With several open requests, add the number shown: y 2. Approvals and requests also come as Mac notifications; whichever you answer first wins. Control-C quits as Quit Tether does. It refuses (exit 6) while another Tether serves the socket: quit that one with `tether app quit`, or pass --socket to run beside it. Tether listens on a Unix socket, so there is no port. `tether app open --headless` runs it in the background instead, with its events in a log file.",
+        notes: "Prints one line per event: devices as they come and go, each agent tool call, approvals, requests for you, start and stop (--json: one JSON object per line; --verbose adds the app's log). The MCP server is on for the whole run, whatever Settings ▸ MCP says, and that setting does not change. Type an answer when asked: y allows once, a allows that tool for the rest of the run, n denies (or declines a request); evaluate_webview_js and write_app_file with source are asked every time, so they take y, d (don't ask again for that agent, saved) and n, with no a; start_browser_pairing takes only y and n, since nothing is ever saved for it; done says you finished on the device, status shows the server and devices, quit quits. With several open requests, add the number shown: y 2. Approvals and requests also come as Mac notifications; whichever you answer first wins. Control-C quits as Quit Tether does. It refuses (exit 6) while another Tether serves the socket: quit that one with `tether app quit`, or pass --socket to run beside it. Tether listens on a Unix socket, so there is no port. `tether app open --headless` runs it in the background instead, with its events in a log file. --remote-browser turns on remote control in a web browser until the run ends and prints the page's address and an SSH forward when it is up (a remote event); it prints no pairing code, since a code lasts five minutes: run `tether remote browser` (with the same --socket, which the remote event includes) when someone needs to pair, and add start_browser_pairing to --allow when nobody is at this Mac to approve it.",
         example: "tether headless
   tether headless --allow install_app,open_url --json
+  tether headless --remote-browser --allow start_browser_pairing
   tether headless --socket /tmp/tether-ci/mcp.sock",
         build: headless,
     },
     Cmd {
         name: "serve",
         group: Group::Control,
-        summary: "Run Tether's standalone CLI and MCP server.",
-        usage: "[--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tools>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
+        summary: "Run Tether's standalone CLI and browser web daemon without Tether.app.",
+        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
         options: &[
+            Opt::value(
+                "port",
+                "port",
+                "Port for the browser page (default 48632; 0 picks a free port).",
+            ),
+            Opt::flag(
+                "no-web",
+                "Serve the MCP socket only, without starting the browser page.",
+            ),
+            Opt::value(
+                "web-root",
+                "path",
+                "Serve browser assets from this directory (the standalone build finds its adjacent web/ by default).",
+            ),
+            Opt::flag(
+                "web-api-only",
+                "Serve /config.json and /ws for a separately hosted browser page.",
+            ),
+            Opt::flag(
+                "network",
+                "Also serve the browser page over HTTPS on this Mac's local network.",
+            ),
+            Opt::value(
+                "allow-host",
+                "name",
+                "Let a reverse proxy reach the browser page under this host name (repeat or separate with commas).",
+            ),
+            Opt::flag(
+                "tunnel",
+                "Expose the browser page through a cloudflared quick tunnel until Control-C.",
+            ),
+            Opt::value(
+                "public-origin",
+                "url",
+                "Use an existing HTTPS reverse proxy at this origin (adds its host to --allow-host and prints its pairing link).",
+            ),
+            Opt::value(
+                "device-set",
+                "path",
+                "Use this CoreSimulator device set for the run.",
+            ),
             Opt::flag(
                 "android-only",
                 "Serve Android emulators and connected Android devices.",
             ),
-            Opt::value("device-set", "path", "Use this CoreSimulator device set."),
             Opt::value(
                 "boot-avd",
                 "name",
-                "Boot this installed Android emulator on startup (repeatable).",
+                "Boot an installed Android emulator on startup (repeat for multiple emulators).",
             ),
             Opt::value(
                 "allow",
                 "all|tools",
-                "Preapprove named tools or all ordinary approvals for this run.",
+                "Pre-approve named tools (or all) for this run.",
+            ),
+            Opt::value(
+                "http-port",
+                "port",
+                "Also serve the authenticated loopback HTTP MCP bridge on this port (0 picks a free port).",
             ),
             Opt::value(
                 "state-dir",
                 "path",
-                "Store daemon state and outputs in this directory.",
+                "Store daemon state and recordings in this directory.",
             ),
-            Opt::flag("demo", "Serve fake devices."),
-            Opt::flag("detached", "Use the approval policy without reading stdin."),
+            Opt::flag("demo", "Serve fake demo devices instead of real devices."),
+            Opt::flag(
+                "detached",
+                "Use the approval policy without reading interactive answers from stdin.",
+            ),
         ],
         max_positionals: 0,
-        notes: "Starts tether-daemon on the local MCP socket. The daemon automatically discovers iOS simulators, Android emulators and authorized Android devices. Run tether commands or tether-mcp against the same socket. Control-C stops the daemon.",
+        notes: "Starts standalone tether-daemon directly without requiring Tether.app (install it with `make install-cli` or set TETHER_DAEMON). Listens on the MCP Unix socket. When the browser assets are installed, it also starts pairing by default. For a separately hosted page, use --web-api-only and forward /config.json and /ws from the page's origin. Pass --tunnel to expose a page served by Tether via cloudflared, --public-origin for an existing HTTPS reverse proxy, or --http-port to run the authenticated loopback HTTP MCP bridge beside the daemon. Control-C stops the daemon and any tunnel cleanly.",
         example: "tether serve
-  tether serve --android-only --boot-avd Pixel_9_Pro_Fold",
+  tether serve --android-only --boot-avd Pixel_9_Pro_Fold
+  tether serve --tunnel
+  tether serve --no-web --allow all --demo
+  tether serve --port 48635 --http-port 48630",
         build: serve,
+    },
+    Cmd {
+        name: "remote",
+        group: Group::Control,
+        summary: "Open browser pairing and print the links for a person elsewhere.",
+        usage: "browser [--network] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--json]",
+        options: &[
+            Opt::flag(
+                "network",
+                "Also serve the page over HTTPS on this Mac's local network, until Tether quits.",
+            ),
+            Opt::value(
+                "allow-host",
+                "name",
+                "Let a proxy on this Mac (a tailnet name, a reverse proxy) reach the page under this name until Tether quits (repeat or separate with commas).",
+            ),
+            Opt::flag(
+                "tunnel",
+                "Expose the browser page through a cloudflared quick tunnel until Control-C.",
+            ),
+            Opt::value(
+                "public-origin",
+                "url",
+                "Use an existing HTTPS reverse proxy at this origin (adds its host to --allow-host and prints its pairing link).",
+            ),
+        ],
+        max_positionals: 1,
+        notes: "Turns remote control and browser access on until Tether quits when they are off (Settings ▸ Remote does not change), opens a pairing code and prints the link on this Mac with the code in it, an SSH forward to open it from another machine, the HTTPS links and certificate fingerprint with --network, the code and when it expires. --tunnel starts cloudflared on this Mac, allows its temporary trycloudflare.com host for this run, prints the public pairing link and holds the tunnel open until Control-C. --public-origin allows an existing HTTPS reverse proxy's host and prints its pairing link without starting cloudflared. A code lasts five minutes and a few tries, and pairs one browser; running the command again while it has time left prints the same code, and it is refused (exit 1) while another pairing code, such as one for the iPhone app, is open. The person at the Mac approves every time, unless `tether headless` runs with --allow start_browser_pairing; the command waits and exits 4 if they decline. --json prints the same data as one object (code, expires_at, expires_in_seconds, attempts_left, links.local, links.network, public_url, port, ssh_forward, certificate_fingerprint, allowed_hosts). Never starts Tether: it exits 3 when Tether is not running, and 1 when the page cannot be served, for example when another program has its port.",
+        example: "tether remote browser
+  tether remote browser --network --json
+  tether remote browser --tunnel
+  tether remote browser --public-origin https://sim.example.com
+  tether remote browser --allow-host mac.example.ts.net",
+        build: remote,
     },
     Cmd {
         name: "tools",
@@ -1733,31 +2406,84 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "elements",
         group: Group::Screen,
-        summary: "Describe the UI on screen: role, label, value, frame.",
-        usage: "[--interactive]",
-        options: &[Opt::flag(
-            "interactive",
-            "Only elements you can act on, as a flat list.",
-        )],
+        summary: "Describe the UI on screen, with optional element refs.",
+        usage: "[--interactive] [--refs [--all]]",
+        options: &[
+            Opt::flag(
+                "interactive",
+                "Only elements you can act on, as a flat list.",
+            ),
+            Opt::flag("refs", "Give elements short refs such as @e2 for gestures."),
+            Opt::flag(
+                "all",
+                "With --refs, include elements outside the visible area.",
+            ),
+        ],
         max_positionals: 0,
-        notes: "",
-        example: "tether elements --interactive",
+        notes: "Refs belong to the device. Use them before the screen changes.",
+        example: "tether elements --refs",
         build: elements,
+    },
+    Cmd {
+        name: "settle",
+        group: Group::Screen,
+        summary: "Wait for a quiet UI and show changes since the last ref snapshot or settle.",
+        usage: "[--timeout <ms>] [--json]",
+        options: &[SETTLE_TIMEOUT],
+        max_positionals: 0,
+        notes: "Added elements carry refs for gestures. If the wait times out, the result shows changes through the last read.",
+        example: "tether settle --timeout 1500",
+        build: settle,
     },
     Cmd {
         name: "record",
         group: Group::Screen,
         summary: "Start or stop recording the screen to a movie.",
-        usage: "start [--path movie.mov] | stop",
-        options: &[Opt::value(
-            "path",
-            "file",
-            "Where to write the movie (.mov or .mp4). Default: Tether's recordings folder.",
-        )],
+        usage: "start [--path movie.mov] [--index] | stop | status | frame | diff | changes",
+        options: &[
+            Opt::value(
+                "path",
+                "file",
+                "Where to write the movie (.mov or .mp4). Default: Tether's recordings folder.",
+            ),
+            Opt::flag("index", "Save a frame and input index beside the movie."),
+        ],
         max_positionals: 1,
-        notes: "stop prints where the movie is.",
+        notes: "stop prints where the movie is. frame, diff and changes inspect saved movies offline. Run tether record <action> --help for their flags.",
         example: "tether record start && tether tap \"Play\" && tether record stop",
         build: record,
+    },
+    Cmd {
+        name: "buffer",
+        group: Group::Screen,
+        summary: "Capture and inspect recent device frames on demand.",
+        usage: "start | stop | status | list | frame | dump",
+        options: &[
+            Opt::value("seconds", "seconds", "Retention window (start)."),
+            Opt::value("fps", "frames", "Samples per second (start)."),
+            Opt::value("max-long-edge", "pixels", "Maximum JPEG edge (start)."),
+            Opt::value("quality", "quality", "JPEG quality, 0.1 to 0.95 (start)."),
+            Opt::value("max-bytes", "bytes", "JPEG byte budget (start)."),
+            Opt::value(
+                "from",
+                "ms",
+                "Older boundary in milliseconds ago (list, dump).",
+            ),
+            Opt::value(
+                "to",
+                "ms",
+                "Newer boundary in milliseconds ago (list, dump).",
+            ),
+            Opt::flag("changed-only", "Only include changed samples (list)."),
+            Opt::value("index", "id", "JPEG frame ID from list (frame)."),
+            Opt::value("at", "ms", "Milliseconds ago, defaults to 0 (frame)."),
+            Opt::value("output", "path", "Write the JPEG to this file (frame)."),
+            Opt::value("dir", "path", "Write the export in this directory (dump)."),
+        ],
+        max_positionals: 1,
+        notes: "Sampling begins with start and stop releases the retained history.",
+        example: "tether buffer start --seconds 15\n  tether buffer list --changed-only\n  tether buffer frame --at 500 --output frame.jpg",
+        build: buffer,
     },
     Cmd {
         name: "webviews",
@@ -1832,20 +2558,20 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "tap",
         group: Group::Touch,
-        summary: "Tap an element by label, or a point.",
-        usage: "<label> | --x <x> --y <y>",
-        options: &[ID, X, Y],
+        summary: "Tap an element or a point.",
+        usage: "(@eN | <label> | --id <id> | --x <x> --y <y>) [--settle [--timeout <ms>]]",
+        options: &[ID, X, Y, SETTLE_FLAG, GESTURE_TIMEOUT],
         max_positionals: 1,
         notes: "Prefer a label or identifier to coordinates. A label matches ignoring case, then as a part of the name.",
-        example: "tether tap \"Sign In\"\n  tether tap --x 201 --y 295",
+        example: "tether tap @e2 --settle\n  tether tap \"Sign In\"",
         build: tap,
     },
     Cmd {
         name: "double-tap",
         group: Group::Touch,
         summary: "Double-tap an element or a point.",
-        usage: "<label> | --x <x> --y <y>",
-        options: &[ID, X, Y],
+        usage: "(@eN | <label> | --id <id> | --x <x> --y <y>) [--settle [--timeout <ms>]]",
+        options: &[ID, X, Y, SETTLE_FLAG, GESTURE_TIMEOUT],
         max_positionals: 1,
         notes: "",
         example: "tether double-tap --x 200 --y 400",
@@ -1855,12 +2581,14 @@ pub static COMMANDS: &[Cmd] = &[
         name: "long-press",
         group: Group::Touch,
         summary: "Press and hold an element or a point.",
-        usage: "<label> | --x <x> --y <y> [--duration <ms>]",
+        usage: "(@eN | <label> | --id <id> | --x <x> --y <y>) [--duration <ms>] [--settle [--timeout <ms>]]",
         options: &[
             ID,
             X,
             Y,
             Opt::value("duration", "ms", "How long to hold. Default 800."),
+            SETTLE_FLAG,
+            GESTURE_TIMEOUT,
         ],
         max_positionals: 1,
         notes: "",
@@ -2726,7 +3454,13 @@ mod tests {
         let command = COMMANDS.iter().find(|c| c.name == "headless").unwrap();
         let help = crate::help::command(command);
         assert!(
-            help.contains("evaluate_webview_js and write_app_file with source"),
+            help.contains(
+                "evaluate_webview_js and write_app_file with source are asked every time"
+            ),
+            "{help}"
+        );
+        assert!(
+            help.contains("start_browser_pairing takes only y and n"),
             "{help}"
         );
         assert!(
@@ -2738,12 +3472,106 @@ mod tests {
     }
 
     #[test]
+    fn remote_browser_reads_its_options_and_never_starts_tether() {
+        let plan = built("remote", &["browser"]).unwrap();
+        assert_eq!(
+            plan.action,
+            Action::RemoteBrowser(crate::remote_browser::Request::default())
+        );
+        assert!(plan.never_launches);
+        assert_eq!(
+            built(
+                "remote",
+                &[
+                    "browser",
+                    "--network",
+                    "--allow-host",
+                    "mac.example.ts.net",
+                    "--allow-host=proxy.example.com:8443",
+                    "--json"
+                ]
+            )
+            .unwrap()
+            .action,
+            Action::RemoteBrowser(crate::remote_browser::Request {
+                network: true,
+                allow_hosts: vec!["mac.example.ts.net".into(), "proxy.example.com:8443".into()],
+                tunnel: false,
+                public_origin: None,
+            })
+        );
+        assert_eq!(
+            built("remote", &["browser", "--tunnel"]).unwrap().action,
+            Action::RemoteBrowser(crate::remote_browser::Request {
+                network: false,
+                allow_hosts: Vec::new(),
+                tunnel: true,
+                public_origin: None,
+            })
+        );
+        assert_eq!(
+            built(
+                "remote",
+                &["browser", "--public-origin", "https://sim.example.com"]
+            )
+            .unwrap()
+            .action,
+            Action::RemoteBrowser(crate::remote_browser::Request {
+                network: false,
+                allow_hosts: vec!["sim.example.com".into()],
+                tunnel: false,
+                public_origin: Some(
+                    crate::remote_connect::RemoteUrl::public_origin("https://sim.example.com")
+                        .unwrap()
+                ),
+            })
+        );
+        assert!(
+            built(
+                "remote",
+                &[
+                    "browser",
+                    "--tunnel",
+                    "--public-origin",
+                    "https://sim.example.com"
+                ]
+            )
+            .unwrap_err()
+            .contains("not both")
+        );
+        assert!(built("remote", &[]).unwrap_err().contains("missing action"));
+        assert!(
+            built("remote", &["iphone"])
+                .unwrap_err()
+                .contains("unknown action \"iphone\"")
+        );
+        assert!(
+            built("remote", &["browser", "-d", "iPhone"])
+                .unwrap_err()
+                .contains("--device makes no sense")
+        );
+        assert!(
+            built("remote", &["browser", "--allow-host", "a b"])
+                .unwrap_err()
+                .contains("is not a host name")
+        );
+        let help = crate::help::command(find("remote").unwrap());
+        assert!(
+            help.contains("ssh") || help.contains("SSH forward"),
+            "{help}"
+        );
+        assert!(help.contains("--allow start_browser_pairing"), "{help}");
+    }
+
+    #[test]
     fn headless_reads_its_options_and_refuses_the_ones_that_make_no_sense() {
         assert_eq!(
             built("headless", &[]).unwrap().action,
             Action::Headless(crate::headless::Request {
                 allow: None,
-                notifications: true
+                notifications: true,
+                device_set: None,
+                remote_browser: None
             })
         );
         let plan = built(
@@ -2763,7 +3591,9 @@ mod tests {
             plan.action,
             Action::Headless(crate::headless::Request {
                 allow: Some("open_url,install_app".into()),
-                notifications: false
+                notifications: false,
+                device_set: None,
+                remote_browser: None
             })
         );
         assert!(plan.never_launches);
@@ -2771,7 +3601,9 @@ mod tests {
             built("headless", &["--allow=all"]).unwrap().action,
             Action::Headless(crate::headless::Request {
                 allow: Some("all".into()),
-                notifications: true
+                notifications: true,
+                device_set: None,
+                remote_browser: None
             })
         );
         assert!(
@@ -2779,6 +3611,110 @@ mod tests {
                 .unwrap_err()
                 .contains("needs a value")
         );
+    }
+
+    #[test]
+    fn serve_reads_its_options_and_validates_ports() {
+        let plan = built(
+            "serve",
+            &[
+                "--allow",
+                "open_url",
+                "--http-port",
+                "48630",
+                "--demo",
+                "--detached",
+                "--device-set",
+                "/tmp/sims",
+                "--state-dir",
+                "/tmp/state",
+            ],
+        )
+        .unwrap();
+        assert!(plan.never_launches);
+        assert_eq!(
+            plan.action,
+            Action::Serve(crate::serve::Request {
+                allow: Some("open_url".into()),
+                device_set: Some("/tmp/sims".into()),
+                state_dir: Some("/tmp/state".into()),
+                http_port: Some(48630),
+                web: true,
+                web_port: None,
+                web_root: None,
+                web_api_only: false,
+                android_only: false,
+                boot_avds: Vec::new(),
+                network: false,
+                allow_hosts: Vec::new(),
+                tunnel: false,
+                public_origin: None,
+                demo: true,
+                detached: true,
+            })
+        );
+        assert_eq!(
+            built(
+                "serve",
+                &[
+                    "--port",
+                    "48635",
+                    "--network",
+                    "--public-origin",
+                    "https://sim.example.com"
+                ]
+            )
+            .unwrap()
+            .action,
+            Action::Serve(crate::serve::Request {
+                allow: None,
+                device_set: None,
+                state_dir: None,
+                http_port: None,
+                web: true,
+                web_port: Some(48635),
+                web_root: None,
+                web_api_only: false,
+                android_only: false,
+                boot_avds: Vec::new(),
+                network: true,
+                allow_hosts: vec!["sim.example.com".into()],
+                tunnel: false,
+                public_origin: Some(
+                    crate::remote_connect::RemoteUrl::public_origin("https://sim.example.com")
+                        .unwrap()
+                ),
+                demo: false,
+                detached: false,
+            })
+        );
+        assert!(
+            built("serve", &["--no-web", "--tunnel"])
+                .unwrap_err()
+                .contains("--no-web")
+        );
+        assert!(
+            built(
+                "serve",
+                &["--tunnel", "--public-origin", "https://sim.example.com"]
+            )
+            .unwrap_err()
+            .contains("not both")
+        );
+        assert!(
+            built("serve", &["--http-port", "bad"])
+                .unwrap_err()
+                .contains("--http-port")
+        );
+        assert!(
+            built("serve", &["-d", "iPhone"])
+                .unwrap_err()
+                .contains("--device makes no sense")
+        );
+    }
+
+    #[test]
+    fn headless_error_cases_and_help() {
         assert!(
             built("headless", &["--port", "8080"])
                 .unwrap_err()
@@ -2791,6 +3727,52 @@ mod tests {
         );
         assert!(built("headless", &["-d", "iPhone"]).is_err());
         assert!(built("headless", &["--timeout", "5"]).is_err());
+        // Browser access for the run, with its own options only beside it.
+        assert_eq!(
+            built(
+                "headless",
+                &[
+                    "--remote-browser",
+                    "--network",
+                    "--allow-host",
+                    "mac.example.ts.net",
+                    "--allow",
+                    "start_browser_pairing"
+                ]
+            )
+            .unwrap()
+            .action,
+            Action::Headless(crate::headless::Request {
+                allow: Some("start_browser_pairing".into()),
+                notifications: true,
+                device_set: None,
+                remote_browser: Some(crate::remote_browser::Request {
+                    network: true,
+                    allow_hosts: vec!["mac.example.ts.net".into()],
+                    tunnel: false,
+                    public_origin: None,
+                }),
+            })
+        );
+        for alone in [
+            ["--network"].as_slice(),
+            ["--allow-host", "mac.example.ts.net"].as_slice(),
+        ] {
+            assert!(
+                built("headless", alone)
+                    .unwrap_err()
+                    .contains("only apply with --remote-browser"),
+                "{alone:?}"
+            );
+        }
+        assert!(
+            built(
+                "headless",
+                &["--remote-browser", "--allow-host", "http://x/"]
+            )
+            .unwrap_err()
+            .contains("is not a host name")
+        );
         assert!(built("headless", &["now"]).is_err());
     }
 

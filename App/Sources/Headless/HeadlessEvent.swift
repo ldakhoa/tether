@@ -18,6 +18,8 @@ struct HeadlessEvent: Equatable, Sendable {
         case answer
         /// The answer to `status`.
         case status
+        /// Remote control in a web browser is on for this run (`--remote-browser`), or failed.
+        case remote
         /// What the terminal says back to a typed line it could not use.
         case reply
         case error

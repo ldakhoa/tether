@@ -312,20 +312,22 @@ struct SimulatorAppActionsTests {
 
     // MARK: Permissions
 
-    @Test func everyChangeAndServiceHasItsSimctlName() throws {
+    @Test func everySimctlServiceHasItsExpectedName() throws {
+        let helpNames: Set = [
+            "all", "calendar", "contacts-limited", "contacts", "location", "location-always", "photos-add", "photos",
+            "media-library", "microphone", "motion", "reminders", "siri",
+        ]
+        let storeNames: Set = [
+            "camera", "notifications", "notifications-critical", "photos-limited", "speech", "face-id", "user-tracking", "home-kit",
+        ]
+        #expect(Set(PrivacyService.allCases.map(\.rawValue)) == helpNames.union(storeNames))
         for change in PermissionChange.allCases {
-            for service in PrivacyService.allCases {
+            for service in PrivacyService.allCases where helpNames.contains(service.rawValue) {
                 let arguments = try SimulatorAppActions.privacyArguments(udid: udid, change: change, service: service, bundleID: "com.example.app", deviceName: "iPhone")
                 #expect(arguments == ["privacy", udid, change.rawValue, service.rawValue, "com.example.app"])
             }
         }
         #expect(PermissionChange.allCases.map(\.rawValue) == ["grant", "revoke", "reset"])
-        // The service names `simctl privacy` lists in its help.
-        let helpNames: Set = [
-            "all", "calendar", "contacts-limited", "contacts", "location", "location-always", "photos-add", "photos",
-            "media-library", "microphone", "motion", "reminders", "siri",
-        ]
-        #expect(Set(PrivacyService.allCases.map(\.rawValue)) == helpNames)
     }
 
     @Test func resetWithoutAnAppResetsEveryApp() throws {

@@ -29,7 +29,9 @@ the current state, open work and the rules for this machine.
   build time). `Core/README.md` says how the pieces fit.
 - `iOS/`: the iOS companion app (`TetherMobile`), with its own Tuist project and UI tests.
 - `Tools/`: `make-icon.swift` draws the app icon (the iOS variant goes to `Design/AppIcon/`);
-  `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update.
+  `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update;
+  `tether-distribution` packages the standalone CLI and browser page for Homebrew and npm;
+  `tether-middleware` mounts the browser page on a development server.
 - `Project.swift`, `Tuist.swift`: the Tuist project. Generated `.xcodeproj`/`.xcworkspace` files are
   not committed.
 - `Makefile`: the commands for building, running and checking (`make` lists them), over the

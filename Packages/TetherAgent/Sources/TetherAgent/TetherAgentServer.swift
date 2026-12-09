@@ -59,6 +59,9 @@ public final class TetherAgentServer: AgentServer {
         /// own settings and its diagnostics zip. Offered headless too. Nil: the tools are not
         /// offered.
         public var app: (any AgentAppControl)?
+        /// Serves `start_browser_pairing`: remote control in a web browser, turned on for the run
+        /// and paired with a fresh code. Offered headless too. Nil: the tool is not offered.
+        public var browser: (any AgentBrowserControl)?
         /// Tether runs headless (`tether headless`): the server's instructions tell agents that
         /// nobody sees a mirror and ask them to show the person screenshots of the steps that
         /// matter. The window tools are not offered then, whatever `window` is.
@@ -85,6 +88,7 @@ public final class TetherAgentServer: AgentServer {
             webInspector: (any WebInspectorService)? = nil,
             window: (any AgentWindowControl)? = nil,
             app: (any AgentAppControl)? = nil,
+            browser: (any AgentBrowserControl)? = nil,
             headless: Bool = false,
             screenGate: (any ScreenGate)? = nil,
             temporarySimulators: TemporarySimulatorRecord = .standard,
@@ -102,6 +106,7 @@ public final class TetherAgentServer: AgentServer {
             self.webInspector = webInspector
             self.window = window
             self.app = app
+            self.browser = browser
             self.headless = headless
             self.screenGate = screenGate
             self.temporarySimulators = temporarySimulators
@@ -110,7 +115,7 @@ public final class TetherAgentServer: AgentServer {
     }
 
     public let socketURL: URL
-    private let core: FfiAgentServer
+    let core: FfiAgentServer
     private let observer: ObserverAdapter
 
     /// - Parameters:
@@ -121,6 +126,8 @@ public final class TetherAgentServer: AgentServer {
     ///     is watching.
     ///   - recording: Serves `start_recording` and `stop_recording`. Nil: they report that
     ///     recording is unavailable.
+    ///   - rollingBuffer: Serves the opt-in rolling frame buffer tools.
+    ///   - inputObserver: Receives agent input timing and coordinates for capture timelines.
     ///   - socketURL: The Unix socket to listen on, at most 103 bytes long.
     ///   - serverVersion: Reported to agents in the MCP `initialize` result.
     public init(
@@ -128,6 +135,8 @@ public final class TetherAgentServer: AgentServer {
         approvals: any ApprovalProvider,
         handoff: (any HandoffProvider)? = nil,
         recording: (any RecordingService)? = nil,
+        rollingBuffer: (any RollingBufferService)? = nil,
+        inputObserver: AgentInputObserver? = nil,
         socketURL: URL = Tether.mcpSocketURL,
         serverVersion: String,
         options: Options = Options()
@@ -149,10 +158,13 @@ public final class TetherAgentServer: AgentServer {
         self.observer = observer
         self.core = FfiAgentServer(
             config: config,
-            devices: RegistryDeviceHost(registry: registry, gate: options.screenGate, temporary: options.temporarySimulators),
+            devices: RegistryDeviceHost(
+                registry: registry, gate: options.screenGate, temporary: options.temporarySimulators, inputObserver: inputObserver
+            ),
             approvals: ApprovalAdapter(approvals),
             handoff: handoff.map(HandoffAdapter.init),
             recording: recording.map { RecordingAdapter($0, registry: registry) },
+            rollingBuffer: rollingBuffer.map(RollingBufferAdapter.init),
             observer: observer,
             lookin: options.lookin.map(LookinAdapter.init),
             network: options.network.map { NetworkAdapter($0, registry: registry) },
@@ -161,7 +173,9 @@ public final class TetherAgentServer: AgentServer {
             // Headless, there is no window for these tools to change.
             window: options.headless ? nil : options.window.map(WindowAdapter.init),
             // Settings and diagnostics exist headless too.
-            app: options.app.map(AppAdapter.init)
+            app: options.app.map(AppAdapter.init),
+            // Remote control in a browser is for a Mac nobody sits at, so headless too.
+            browser: options.browser.map(BrowserAdapter.init)
         )
     }
 

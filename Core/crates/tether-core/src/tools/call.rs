@@ -9,6 +9,7 @@ use super::alert::AlertCall;
 use super::app_actions::{AppActionsCall, parse_launch_overrides};
 use super::app_files::AppFilesCall;
 use super::args::{Args, expand_tilde};
+use super::browser::BrowserCall;
 use super::camera::CameraCall;
 use super::catalog::Tool;
 use super::language::LanguageCall;
@@ -16,6 +17,8 @@ use super::lookin::LookinCall;
 use super::navigation::NavigationCall;
 use super::network::NetworkCall;
 use super::settings::SettingsCall;
+pub use super::settle::SettleOptions;
+use super::settle::{DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
 use super::simulators::SimulatorsCall;
 use super::tether_app::TetherCall;
 use super::user_defaults::UserDefaultsCall;
@@ -49,6 +52,7 @@ impl ScrollDirection {
 pub enum TapTarget {
     Point(Point),
     Element(ElementQuery),
+    Ref(String),
 }
 
 impl TapTarget {
@@ -56,6 +60,7 @@ impl TapTarget {
         match self {
             Self::Point(point) => format::point(*point),
             Self::Element(query) => query.short(),
+            Self::Ref(reference) => reference.clone(),
         }
     }
 }
@@ -120,16 +125,24 @@ pub enum ToolCall {
     },
     DescribeUi {
         interactive_only: bool,
+        refs: bool,
+        include_offscreen: bool,
+        /// `format: "json"`: structured output instead of lines.
+        json: bool,
     },
+    Settle(SettleOptions),
     Tap {
         target: TapTarget,
+        settle: Option<SettleOptions>,
     },
     DoubleTap {
         target: TapTarget,
+        settle: Option<SettleOptions>,
     },
     LongPress {
         target: TapTarget,
         duration_ms: u64,
+        settle: Option<SettleOptions>,
     },
     Swipe {
         motion: Motion,
@@ -186,6 +199,8 @@ pub enum ToolCall {
     ListApps {
         include_system: bool,
         running_only: bool,
+        /// `format: "json"`: structured output instead of lines.
+        json: bool,
     },
     LaunchApp {
         /// Exactly one of `bundle_id` and `name` is given.
@@ -218,18 +233,22 @@ pub enum ToolCall {
     },
     StartRecording {
         path: Option<PathBuf>,
+        write_index: bool,
     },
     StopRecording,
+    RecordingStatus,
     ListCrashReports {
         kind: Option<ReportKind>,
         app: Option<String>,
         limit: usize,
+        json: bool,
         /// How long to keep looking for a report written after the call started; 0 looks once.
         wait_seconds: u64,
     },
     ReadCrashReport {
         report: ReportChoice,
         raw: bool,
+        json: bool,
     },
     ReadLogs {
         filter: LogFilter,
@@ -255,12 +274,14 @@ pub enum ToolCall {
     Lookin(LookinCall),
     /// The `network_*` tools.
     Network(NetworkCall),
+    Buffer(super::buffer::BufferCall),
     /// `get_device_settings`, `set_device_setting` and the location tools.
     Settings(SettingsCall),
     /// The push, permission, status bar and keychain tools.
     AppActions(AppActionsCall),
     /// `set_camera_feed`.
     Camera(CameraCall),
+    SimulatorControls(super::simulator_controls::Call),
     /// `get_user_defaults`, `set_user_default` and `delete_user_default`.
     UserDefaults(UserDefaultsCall),
     /// `set_device_language`.
@@ -283,6 +304,8 @@ pub enum ToolCall {
     /// Tether's own settings and diagnostics: `get_tether_settings`, `set_tether_setting` and
     /// `export_diagnostics`.
     Tether(TetherCall),
+    /// `start_browser_pairing`: remote control in a web browser.
+    Browser(BrowserCall),
     /// `list_webviews`, `inspect_webview_element`, `get_webview_html`, `get_webview_console` and
     /// `evaluate_webview_js`.
     Web(super::webview::WebCall),
@@ -392,6 +415,7 @@ impl ParsedCall {
             | ToolCall::ListSchemes { .. }
             | ToolCall::BuildHistory(_)
             | ToolCall::Tether(_)
+            | ToolCall::Browser(_)
             | ToolCall::Simulators(SimulatorsCall::Create { .. }) => false,
             ToolCall::RequestUser { .. } => self.device.is_some(),
             _ => true,
@@ -451,17 +475,19 @@ impl ToolCall {
             let y = args.number("y")?;
             let label = args.non_empty("label")?;
             let identifier = args.non_empty("identifier")?;
+            let reference = args.non_empty("ref")?;
             let given = [
                 x.is_some() || y.is_some(),
                 label.is_some(),
                 identifier.is_some(),
+                reference.is_some(),
             ]
             .iter()
             .filter(|g| **g)
             .count();
             if given != 1 {
                 return Err(invalid(format!(
-                    "{name}: give exactly one of x and y together, label, or identifier."
+                    "{name}: give exactly one of x and y together, label, identifier, or ref."
                 )));
             }
             if let Some(label) = label {
@@ -470,10 +496,27 @@ impl ToolCall {
             if let Some(identifier) = identifier {
                 return Ok(TapTarget::Element(ElementQuery::Identifier(identifier)));
             }
+            if let Some(reference) = reference {
+                return Ok(TapTarget::Ref(reference));
+            }
             match (x, y) {
                 (Some(x), Some(y)) => Ok(TapTarget::Point(Point::new(x, y))),
                 _ => Err(invalid(format!("{name}: x and y must be given together."))),
             }
+        };
+        let settle_options = |default_json| -> Result<SettleOptions, ToolFailure> {
+            Ok(SettleOptions {
+                timeout_ms: args
+                    .int("timeout_ms", 1, MAX_TIMEOUT_MS)?
+                    .map_or(DEFAULT_TIMEOUT_MS, |ms| ms as u64),
+                json: args
+                    .choice("format", &["text", "json"])?
+                    .map_or(default_json, |format| format == "json"),
+            })
+        };
+        let after_gesture = || -> Result<Option<SettleOptions>, ToolFailure> {
+            let options = settle_options(true)?;
+            Ok(args.bool("settle")?.unwrap_or(false).then_some(options))
         };
         let motion = || -> Result<Motion, ToolFailure> {
             let endpoints = ["from_x", "from_y", "to_x", "to_y"];
@@ -534,12 +577,23 @@ impl ToolCall {
             }
             Tool::DescribeUi => Self::DescribeUi {
                 interactive_only: args.bool("interactive_only")?.unwrap_or(false),
+                refs: args.bool("refs")?.unwrap_or(false),
+                include_offscreen: args.bool("include_offscreen")?.unwrap_or(false),
+                json: args.choice("format", &["text", "json"])? == Some("json"),
             },
-            Tool::Tap => Self::Tap { target: target()? },
-            Tool::DoubleTap => Self::DoubleTap { target: target()? },
+            Tool::Settle => Self::Settle(settle_options(false)?),
+            Tool::Tap => Self::Tap {
+                target: target()?,
+                settle: after_gesture()?,
+            },
+            Tool::DoubleTap => Self::DoubleTap {
+                target: target()?,
+                settle: after_gesture()?,
+            },
             Tool::LongPress => Self::LongPress {
                 target: target()?,
                 duration_ms: ms("duration_ms", 800)?,
+                settle: after_gesture()?,
             },
             Tool::Swipe => Self::Swipe {
                 motion: motion()?,
@@ -739,6 +793,7 @@ impl ToolCall {
             Tool::ListApps => Self::ListApps {
                 include_system: args.bool("include_system")?.unwrap_or(false),
                 running_only: args.bool("running_only")?.unwrap_or(false),
+                json: args.choice("format", &["text", "json"])? == Some("json"),
             },
             Tool::LaunchApp => {
                 let bundle_id = args.non_empty("bundle_id")?;
@@ -814,6 +869,15 @@ impl ToolCall {
             | Tool::SetStatusBar
             | Tool::ClearStatusBar
             | Tool::ResetKeychain => Self::AppActions(AppActionsCall::parse(tool, args)?),
+            Tool::ListAppPermissions
+            | Tool::SetCaDebug
+            | Tool::SimulateMemoryWarning
+            | Tool::AddMedia
+            | Tool::PasteText
+            | Tool::GetCameraFeed
+            | Tool::ListCameras => {
+                Self::SimulatorControls(super::simulator_controls::Call::parse(tool, args, home)?)
+            }
             Tool::SetCameraFeed => Self::Camera(CameraCall::parse(args, home)?),
             Tool::GetUserDefaults | Tool::SetUserDefault | Tool::DeleteUserDefault => {
                 Self::UserDefaults(UserDefaultsCall::parse(tool, args)?)
@@ -842,6 +906,7 @@ impl ToolCall {
             Tool::GetTetherSettings | Tool::SetTetherSetting | Tool::ExportDiagnostics => {
                 Self::Tether(TetherCall::parse(tool, args, home)?)
             }
+            Tool::StartBrowserPairing => Self::Browser(BrowserCall::parse(args)?),
             Tool::ListWebviews
             | Tool::InspectWebviewElement
             | Tool::GetWebviewHtml
@@ -852,10 +917,18 @@ impl ToolCall {
                 bundle_id: args.required_string("bundle_id")?,
                 destination: path_arg("destination")?,
             },
+            Tool::BufferStart
+            | Tool::BufferStop
+            | Tool::BufferStatus
+            | Tool::BufferList
+            | Tool::BufferFrame
+            | Tool::BufferDump => Self::Buffer(super::buffer::BufferCall::parse(tool, args, home)?),
             Tool::StartRecording => Self::StartRecording {
                 path: path_arg("path")?,
+                write_index: args.bool("write_index")?.unwrap_or(false),
             },
             Tool::StopRecording => Self::StopRecording,
+            Tool::RecordingStatus => Self::RecordingStatus,
             Tool::ListCrashReports => Self::ListCrashReports {
                 kind: match args.choice("kind", &["crash", "hang", "diagnostic", "all"])? {
                     Some("crash") => Some(ReportKind::Crash),
@@ -865,6 +938,7 @@ impl ToolCall {
                 },
                 app: args.non_empty("app")?,
                 limit: args.int("limit", 1, 200)?.unwrap_or(20) as usize,
+                json: args.choice("format", &["text", "json"])? == Some("json"),
                 wait_seconds: args
                     .int("wait_seconds", 0, MAX_REPORT_WAIT_SECONDS as i64)?
                     .unwrap_or(0) as u64,
@@ -872,6 +946,7 @@ impl ToolCall {
             Tool::ReadCrashReport => Self::ReadCrashReport {
                 report: ReportChoice::parse(args)?,
                 raw: args.bool("raw")?.unwrap_or(false),
+                json: args.choice("format", &["text", "json"])? == Some("json"),
             },
             Tool::ReadLogs => {
                 let names: Vec<&'static str> = LogLevel::ALL.iter().map(|l| l.as_str()).collect();
@@ -938,6 +1013,7 @@ impl ToolCall {
                             | Tool::GetTetherSettings
                             | Tool::SetTetherSetting
                             | Tool::ExportDiagnostics
+                            | Tool::StartBrowserPairing
                     ) {
                         return Err(step_error(format!(
                             "{tool_name} cannot run inside a batch."
@@ -999,8 +1075,9 @@ impl ToolCall {
             Self::Screenshot { .. } => "Take screenshot".into(),
             Self::SaveScreenshot { .. } => "Save screenshot".into(),
             Self::DescribeUi { .. } => "Read UI tree".into(),
-            Self::Tap { target } => format!("Tap {}", target.describe()),
-            Self::DoubleTap { target } => format!("Double tap {}", target.describe()),
+            Self::Settle(_) => "Wait for the screen to settle".into(),
+            Self::Tap { target, .. } => format!("Tap {}", target.describe()),
+            Self::DoubleTap { target, .. } => format!("Double tap {}", target.describe()),
             Self::LongPress { target, .. } => format!("Long press {}", target.describe()),
             Self::Swipe { motion, .. } => format!("Swipe {}", motion.describe()),
             Self::Drag { motion, .. } => format!("Drag {}", motion.describe()),
@@ -1078,6 +1155,7 @@ impl ToolCall {
             Self::DownloadAppData { bundle_id, .. } => format!("Download data of {bundle_id}"),
             Self::StartRecording { .. } => "Start recording".into(),
             Self::StopRecording => "Stop recording".into(),
+            Self::RecordingStatus => "Recording status".into(),
             Self::ListCrashReports { .. } => "List crash reports".into(),
             Self::ReadCrashReport {
                 report: ReportChoice::Id(id),
@@ -1087,9 +1165,11 @@ impl ToolCall {
             Self::ReadLogs { .. } => "Read logs".into(),
             Self::Lookin(call) => call.summary(),
             Self::Network(call) => call.summary(),
+            Self::Buffer(call) => call.tool.title().into(),
             Self::Settings(call) => call.summary(),
             Self::AppActions(call) => call.summary(),
             Self::Camera(call) => call.summary(),
+            Self::SimulatorControls(call) => call.summary().into(),
             Self::UserDefaults(call) => call.summary(),
             Self::Language(call) => call.summary(),
             Self::AppFiles(call) => call.summary(),
@@ -1100,6 +1180,7 @@ impl ToolCall {
             Self::Simulators(call) => call.summary(),
             Self::Window(call) => call.summary(),
             Self::Tether(call) => call.summary(),
+            Self::Browser(call) => call.summary(),
             Self::Web(call) => super::webview::summary(call),
             Self::ListSchemes { project } => format!(
                 "List schemes of {}",
@@ -1170,12 +1251,13 @@ mod tests {
         assert_eq!(
             parse("tap", json!({"x": 1, "y": 2})).unwrap().call,
             ToolCall::Tap {
-                target: TapTarget::Point(Point::new(1.0, 2.0))
+                target: TapTarget::Point(Point::new(1.0, 2.0)),
+                settle: None,
             }
         );
         assert_eq!(
             parse("tap", json!({"x": 1, "label": "a"})).unwrap_err(),
-            "tap: give exactly one of x and y together, label, or identifier."
+            "tap: give exactly one of x and y together, label, identifier, or ref."
         );
         assert_eq!(
             parse("tap", json!({"x": 1})).unwrap_err(),

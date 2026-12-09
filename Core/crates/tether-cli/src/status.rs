@@ -4,6 +4,7 @@
 use serde_json::{Map, Value, json};
 use tether_core::statefile::{HostState, read_state};
 
+use crate::remote_connect;
 use crate::render::{print_json, texts};
 use crate::session::{self, Options, Session, exit};
 
@@ -24,7 +25,63 @@ pub fn count_devices(table: &str) -> (usize, usize) {
     (rows.len(), booted)
 }
 
+fn ready(
+    session: &mut Session,
+    report: &mut Map<String, Value>,
+    lines: &mut Vec<String>,
+    line: String,
+) {
+    report.insert("state".into(), json!("ready"));
+    report.insert("running".into(), json!(true));
+    report.insert("server_on".into(), json!(true));
+    let info = session
+        .server_info
+        .get("serverInfo")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let name = info
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let version = info.get("version").and_then(Value::as_str).unwrap_or("?");
+    report.insert("server".into(), json!({"name": name, "version": version}));
+    report.insert("tools".into(), json!(session.tools.len()));
+    lines.push(line);
+    lines.push(format!("Server: {name} {version}"));
+    lines.push(format!("Tools: {}", session.tools.len()));
+    if session.tool("list_devices").is_some()
+        && let Ok(result) = session.call("list_devices", Map::new())
+    {
+        let (total, booted) = count_devices(&texts(&result).join("\n"));
+        report.insert("devices".into(), json!({"total": total, "booted": booted}));
+        lines.push(format!("Devices: {total} ({booted} booted)"));
+    }
+}
+
 pub fn run(options: &Options, json_output: bool) -> i32 {
+    match remote_connect::target(options) {
+        Ok(Some(url)) => {
+            let address = url.url();
+            let mut session = match Session::open_remote(url, options) {
+                Ok(session) => session,
+                Err(failure) => return crate::fail(&failure),
+            };
+            let mut report = Map::new();
+            let mut lines = Vec::new();
+            ready(
+                &mut session,
+                &mut report,
+                &mut lines,
+                format!("Tether's remote MCP server is on at {address}."),
+            );
+            report.insert("url".into(), json!(address));
+            show(report, lines, json_output);
+            return exit::OK;
+        }
+        Ok(None) => {}
+        Err(failure) => return crate::fail(&failure),
+    }
+
     let context = session::context(options);
     let socket = context.socket_path.clone();
     let state = read_state(&socket).filter(|s| s.process_is_alive());
@@ -40,34 +97,11 @@ pub fn run(options: &Options, json_output: bool) -> i32 {
     let code = match tether_mcp::try_connect(&socket) {
         Some(stream) => match Session::start(stream, options) {
             Ok(mut session) => {
-                report.insert("state".into(), json!("ready"));
-                report.insert("running".into(), json!(true));
-                report.insert("server_on".into(), json!(true));
-                let info = session
-                    .server_info
-                    .get("serverInfo")
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                let name = info
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                let version = info.get("version").and_then(Value::as_str).unwrap_or("?");
-                report.insert("server".into(), json!({"name": name, "version": version}));
-                report.insert("tools".into(), json!(session.tools.len()));
-                lines.push(match pid {
+                let line = match pid {
                     Some(pid) => format!("Tether is running (pid {pid}); its MCP server is on."),
                     None => "Tether is running; its MCP server is on.".into(),
-                });
-                lines.push(format!("Server: {name} {version}"));
-                lines.push(format!("Tools: {}", session.tools.len()));
-                if session.tool("list_devices").is_some()
-                    && let Ok(result) = session.call("list_devices", Map::new())
-                {
-                    let (total, booted) = count_devices(&texts(&result).join("\n"));
-                    report.insert("devices".into(), json!({"total": total, "booted": booted}));
-                    lines.push(format!("Devices: {total} ({booted} booted)"));
-                }
+                };
+                ready(&mut session, &mut report, &mut lines, line);
                 exit::OK
             }
             Err(failure) => {
@@ -103,15 +137,19 @@ pub fn run(options: &Options, json_output: bool) -> i32 {
         }
     };
 
+    lines.push(format!("Socket: {}", socket.display()));
+    show(report, lines, json_output);
+    code
+}
+
+fn show(report: Map<String, Value>, lines: Vec<String>, json_output: bool) {
     if json_output {
         print_json(&Value::Object(report));
     } else {
-        for line in &lines {
+        for line in lines {
             println!("{line}");
         }
-        println!("Socket: {}", socket.display());
     }
-    code
 }
 
 #[cfg(test)]

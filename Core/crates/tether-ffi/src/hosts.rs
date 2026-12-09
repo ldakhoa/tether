@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use tether_core::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use tether_core::app_files::{AppContainer, AppFileEntry};
-use tether_core::camera::{CameraFeedReport, CameraSource};
+use tether_core::camera::{CameraFeedReport, CameraSource, MacCamera};
 use tether_core::device::{DeviceBackend, DeviceSession};
 use tether_core::host::{
     self, ActivityOutcome, AgentActivity, AgentClient, ApprovalDecision, ApprovalProvider,
@@ -28,10 +28,11 @@ use tether_core::orientation::DeviceOrientation;
 use tether_core::settings::{
     DeviceSetting, DeviceSettingsState, DeviceSettingsSupport, GeoLocation,
 };
+use tether_core::tools::buffer::{BufferCall, BufferResult, RollingBufferHost};
 use tether_core::user_defaults::DomainContents;
 
 use crate::app_actions::FfiStatusBarOverride;
-use crate::camera::{FfiCameraFeedReport, FfiCameraSource};
+use crate::camera::{FfiCameraFeedReport, FfiCameraSource, FfiMacCamera};
 use crate::locale_files::*;
 use crate::settings::*;
 use crate::types::*;
@@ -78,6 +79,7 @@ pub trait FfiSessionHost: Send + Sync {
     /// `DeviceCapabilities` raw value.
     fn capabilities(&self) -> u32;
     fn display_info(&self) -> Option<FfiDisplayInfo>;
+    fn display_change_token(&self) -> Option<u64>;
     fn orientation(&self) -> FfiOrientation;
     /// The orientation read from the device now, which can differ from `orientation` when
     /// nobody is watching it.
@@ -194,6 +196,18 @@ pub trait FfiSessionHost: Send + Sync {
     ) -> Result<(), FfiDeviceError>;
     async fn reset_keychain(&self) -> Result<(), FfiDeviceError>;
     /// The simulator camera's source; `None` turns it off.
+    async fn list_app_permissions(
+        &self,
+        bundle_id: Option<String>,
+    ) -> Result<String, FfiDeviceError>;
+    async fn set_ca_debug(&self, option: String, enabled: bool) -> Result<(), FfiDeviceError>;
+    async fn simulate_memory_warning(&self) -> Result<(), FfiDeviceError>;
+    async fn add_media(&self, paths: Vec<String>) -> Result<(), FfiDeviceError>;
+    async fn paste_text(&self, text: String, insert: bool) -> Result<(), FfiDeviceError>;
+    async fn get_camera_feed(&self) -> Result<FfiCameraFeedReport, FfiDeviceError>;
+    async fn set_camera_mirror(&self, mirror: String) -> Result<(), FfiDeviceError>;
+    async fn list_cameras(&self) -> Result<Vec<FfiMacCamera>, FfiDeviceError>;
+
     async fn set_camera_feed(
         &self,
         source: Option<FfiCameraSource>,
@@ -337,6 +351,10 @@ impl DeviceSession for SessionAdapter {
 
     fn display_info(&self) -> Option<DisplayInfo> {
         self.0.display_info().map(Into::into)
+    }
+
+    fn display_change_token(&self) -> Option<u64> {
+        self.0.display_change_token()
     }
 
     fn orientation(&self) -> DeviceOrientation {
@@ -579,6 +597,55 @@ impl DeviceSession for SessionAdapter {
         Ok(self.0.reset_keychain().await?)
     }
 
+    async fn list_app_permissions(
+        &self,
+        bundle_id: Option<&str>,
+    ) -> DeviceResult<serde_json::Value> {
+        let encoded = self
+            .0
+            .list_app_permissions(bundle_id.map(str::to_owned))
+            .await?;
+        serde_json::from_str(&encoded)
+            .map_err(|error| DeviceError::OperationFailed(error.to_string()))
+    }
+
+    async fn set_ca_debug(&self, option: &str, enabled: bool) -> DeviceResult<()> {
+        Ok(self.0.set_ca_debug(option.into(), enabled).await?)
+    }
+
+    async fn simulate_memory_warning(&self) -> DeviceResult<()> {
+        Ok(self.0.simulate_memory_warning().await?)
+    }
+
+    async fn add_media(&self, paths: &[String]) -> DeviceResult<()> {
+        Ok(self.0.add_media(paths.to_vec()).await?)
+    }
+
+    async fn paste_text(&self, text: &str, insert: bool) -> DeviceResult<()> {
+        Ok(self.0.paste_text(text.into(), insert).await?)
+    }
+
+    async fn get_camera_feed(&self) -> DeviceResult<CameraFeedReport> {
+        Ok(self.0.get_camera_feed().await?.into())
+    }
+
+    async fn set_camera_mirror(&self, mirror: &str) -> DeviceResult<()> {
+        Ok(self.0.set_camera_mirror(mirror.into()).await?)
+    }
+
+    async fn list_cameras(&self) -> DeviceResult<Vec<MacCamera>> {
+        Ok(self
+            .0
+            .list_cameras()
+            .await?
+            .into_iter()
+            .map(|camera| MacCamera {
+                id: camera.id,
+                name: camera.name,
+            })
+            .collect())
+    }
+
     async fn set_camera_feed(
         &self,
         source: Option<&CameraSource>,
@@ -752,6 +819,7 @@ pub struct FfiApprovalRequest {
     pub erases_data: bool,
     pub asked_every_time: bool,
     pub action_key: String,
+    pub can_stop_asking: bool,
 }
 
 impl From<ApprovalRequest> for FfiApprovalRequest {
@@ -766,6 +834,7 @@ impl From<ApprovalRequest> for FfiApprovalRequest {
             erases_data: r.erases_data,
             asked_every_time: r.asked_every_time,
             action_key: r.action_key,
+            can_stop_asking: r.can_stop_asking,
         }
     }
 }
@@ -864,7 +933,52 @@ impl HandoffProvider for HandoffAdapter {
     }
 }
 
+// MARK: Rolling frame buffer
+
+#[derive(uniffi::Record)]
+pub struct FfiBufferResult {
+    pub json: String,
+    pub jpeg: Option<Vec<u8>>,
+}
+
+#[uniffi::export(with_foreign)]
+#[async_trait]
+pub trait FfiRollingBufferHost: Send + Sync {
+    async fn buffer(
+        &self,
+        device_id: String,
+        action: String,
+        arguments: String,
+    ) -> Result<FfiBufferResult, FfiHostError>;
+}
+
+pub struct RollingBufferAdapter(pub Arc<dyn FfiRollingBufferHost>);
+
+#[async_trait]
+impl RollingBufferHost for RollingBufferAdapter {
+    async fn buffer(&self, device_id: &str, call: &BufferCall) -> Result<BufferResult, String> {
+        self.0
+            .buffer(
+                device_id.into(),
+                call.tool.name().into(),
+                serde_json::to_string(&call.arguments).map_err(|e| e.to_string())?,
+            )
+            .await
+            .map(|result| BufferResult {
+                json: result.json,
+                jpeg: result.jpeg,
+            })
+            .map_err(|e| e.to_string())
+    }
+}
+
 // MARK: Recording
+
+#[derive(uniffi::Record)]
+pub struct FfiRecordingResult {
+    pub path: String,
+    pub index_path: Option<String>,
+}
 
 /// The app's recording service, addressed by device id.
 #[uniffi::export(with_foreign)]
@@ -875,9 +989,11 @@ pub trait FfiRecordingHost: Send + Sync {
         &self,
         device_id: String,
         path: Option<String>,
+        write_index: bool,
     ) -> Result<FfiRecording, FfiHostError>;
     /// Finishes the movie and returns its path.
-    async fn stop_recording(&self, device_id: String) -> Result<String, FfiHostError>;
+    async fn stop_recording(&self, device_id: String) -> Result<FfiRecordingResult, FfiHostError>;
+    async fn recording_status(&self, device_id: String) -> bool;
 }
 
 pub struct RecordingAdapter(pub Arc<dyn FfiRecordingHost>);
@@ -889,19 +1005,46 @@ impl RecordingService for RecordingAdapter {
         device_id: &str,
         path: Option<PathBuf>,
     ) -> Result<Recording, String> {
+        self.start_recording_with_index(device_id, path, false)
+            .await
+    }
+
+    async fn start_recording_with_index(
+        &self,
+        device_id: &str,
+        path: Option<PathBuf>,
+        write_index: bool,
+    ) -> Result<Recording, String> {
         self.0
-            .start_recording(device_id.to_owned(), path.as_deref().map(path_string))
+            .start_recording(
+                device_id.to_owned(),
+                path.as_deref().map(path_string),
+                write_index,
+            )
             .await
             .map(Into::into)
             .map_err(|e| e.to_string())
     }
 
     async fn stop_recording(&self, device_id: &str) -> Result<PathBuf, String> {
+        self.stop_recording_with_index(device_id)
+            .await
+            .map(|(path, _)| path)
+    }
+
+    async fn stop_recording_with_index(
+        &self,
+        device_id: &str,
+    ) -> Result<(PathBuf, Option<PathBuf>), String> {
         self.0
             .stop_recording(device_id.to_owned())
             .await
-            .map(PathBuf::from)
+            .map(|result| (result.path.into(), result.index_path.map(PathBuf::from)))
             .map_err(|e| e.to_string())
+    }
+
+    async fn recording_status(&self, device_id: &str) -> Result<bool, String> {
+        Ok(self.0.recording_status(device_id.to_owned()).await)
     }
 }
 

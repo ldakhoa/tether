@@ -1,0 +1,131 @@
+// macOS frosted-glass popover menu built on Base UI Menu.
+
+import { Menu } from '@base-ui/react/menu';
+import { Check } from 'lucide-react';
+import type { ReactElement, ReactNode } from 'react';
+
+export function MacMenu({
+  trigger,
+  align = 'end',
+  side = 'bottom',
+  children,
+}: {
+  trigger: ReactElement;
+  align?: 'start' | 'center' | 'end';
+  side?: 'top' | 'bottom';
+  children: ReactNode;
+}) {
+  return (
+    <Menu.Root modal={false}>
+      <Menu.Trigger render={trigger} />
+      <Menu.Portal>
+        <Menu.Positioner align={align} side={side} sideOffset={6} className="z-50 outline-none">
+          <Menu.Popup className="mac-popover min-w-[180px] p-1 outline-none">
+            {children}
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}
+
+export function MacMenuItem({
+  icon,
+  label,
+  shortcut,
+  disabled,
+  onClick,
+}: {
+  icon?: ReactNode;
+  label: string;
+  shortcut?: string;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Menu.Item
+      disabled={disabled}
+      onClick={onClick}
+      className="flex items-center gap-2 min-h-[26px] px-2.5 rounded-[7px] text-[12px] text-primary select-none outline-none data-[highlighted]:bg-accent data-[highlighted]:text-on-accent data-[disabled]:opacity-40"
+    >
+      {icon && <span className="flex-none opacity-80">{icon}</span>}
+      <span className="flex-1 truncate">{label}</span>
+      {shortcut && <span className="text-[11px] opacity-60 tabular-nums">{shortcut}</span>}
+    </Menu.Item>
+  );
+}
+
+export function MacMenuSeparator() {
+  return <Menu.Separator className="h-px my-1 mx-2 bg-separator" />;
+}
+
+export function MacMenuCheckboxItem({
+  label,
+  checked,
+  disabled,
+  onCheckedChange,
+}: {
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  onCheckedChange: (checked: boolean) => void;
+}) {
+  return (
+    <Menu.CheckboxItem
+      checked={checked}
+      disabled={disabled}
+      onCheckedChange={onCheckedChange}
+      className="flex items-center gap-2 min-h-[26px] px-2 rounded-[7px] text-[12px] text-primary select-none outline-none data-[highlighted]:bg-accent data-[highlighted]:text-on-accent data-[disabled]:opacity-40"
+    >
+      <span className="flex items-center justify-center w-3.5 h-3.5 flex-none">
+        <Menu.CheckboxItemIndicator>
+          <Check className="w-3.5 h-3.5" strokeWidth={2.2} aria-hidden />
+        </Menu.CheckboxItemIndicator>
+      </span>
+      <span className="flex-1 truncate">{label}</span>
+    </Menu.CheckboxItem>
+  );
+}
+
+export function MacMenuGroupLabel({ children }: { children: ReactNode }) {
+  return (
+    <Menu.GroupLabel className="px-2.5 pt-1 pb-0.5 text-[10.5px] font-semibold text-secondary select-none">
+      {children}
+    </Menu.GroupLabel>
+  );
+}
+
+export function MacMenuRadioGroup<T extends string>({
+  label,
+  value,
+  options,
+  onValueChange,
+}: {
+  label: string;
+  value: T;
+  options: readonly { value: T; label: string; icon?: ReactNode }[];
+  onValueChange: (value: T) => void;
+}) {
+  return (
+    <Menu.Group>
+      <MacMenuGroupLabel>{label}</MacMenuGroupLabel>
+      <Menu.RadioGroup value={value} onValueChange={(next) => onValueChange(next as T)}>
+        {options.map((option) => (
+          <Menu.RadioItem
+            key={option.value}
+            value={option.value}
+            className="flex items-center gap-2 min-h-[26px] px-2 rounded-[7px] text-[12px] text-primary select-none outline-none data-[highlighted]:bg-accent data-[highlighted]:text-on-accent"
+          >
+            <span className="flex items-center justify-center w-3.5 h-3.5 flex-none">
+              <Menu.RadioItemIndicator>
+                <Check className="w-3.5 h-3.5" strokeWidth={2.2} aria-hidden />
+              </Menu.RadioItemIndicator>
+            </span>
+            {option.icon && <span className="flex-none opacity-80">{option.icon}</span>}
+            <span className="flex-1 truncate">{option.label}</span>
+          </Menu.RadioItem>
+        ))}
+      </Menu.RadioGroup>
+    </Menu.Group>
+  );
+}

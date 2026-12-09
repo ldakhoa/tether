@@ -1,0 +1,591 @@
+// Checks the arithmetic of the page's frame timeline (Web/src/lib/bench.ts) under Node: how it
+// counts presented, repeated and overwritten frames, the presentation and cadence figures, drops,
+// long tasks and the Duo model's frames, on timelines whose answers are known. Run from the
+// repository root:
+//
+//   node Packages/TetherRemote/Tests/Web/web-bench.test.ts
+//
+// Prints one line per check and exits non-zero on a failure.
+
+import assert from 'node:assert/strict';
+import * as benchModule from '../../Web/src/lib/bench.ts';
+import {
+  UsageError, findSimulator, hostArguments, parseOptions, parseStatisticsLine, simulatorRefusal, summariseContent,
+  summariseHost, SIMULATOR_SCENARIOS,
+} from '../../Web/scripts/bench.ts';
+
+const { Bench, buildReport, quantile, stddev } = benchModule;
+
+const checks: Array<{ name: string; body: () => void | Promise<void> }> = [];
+const check = (name: string, body: () => void | Promise<void>) => checks.push({ name, body });
+
+const near = (actual: number, expected: number, tolerance = 1e-6) =>
+  assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} is not within ${tolerance} of ${expected}`);
+
+/** A recorder on a clock the test sets. */
+function recorder() {
+  let time = 0;
+  const bench = new Bench({ now: () => time });
+  return {
+    bench,
+    at(ms: number) {
+      time = ms;
+      return bench;
+    },
+  };
+}
+
+/** Events collected in any order and replayed in time order, as a page's callbacks would run. */
+function timeline() {
+  const r = recorder();
+  const events: Array<{ t: number; run: () => void }> = [];
+  return {
+    add(t: number, run: (bench: InstanceType<typeof Bench>) => void) {
+      events.push({ t, run: () => run(r.at(t)) });
+    },
+    /** One video frame: bytes arrive, the decoder returns it, it is drawn. */
+    frame(captureUs: number, arrivedMs: number, decodedMs: number, drawnMs: number, bytes = 1000) {
+      this.add(arrivedMs, (b) => b.frameReceived(captureUs, bytes, false));
+      this.add(decodedMs, (b) => b.frameDecoded(captureUs));
+      this.add(drawnMs, (b) => b.frameDrawn(captureUs));
+    },
+    refresh(t: number) {
+      this.add(t, (b) => b.recordRefresh(t));
+    },
+    run() {
+      events.sort((x, y) => x.t - y.t).forEach((e) => e.run());
+      return r.bench;
+    },
+  };
+}
+
+/** Sets the clock for each time in turn and records a refresh there. */
+function refreshes(r: ReturnType<typeof recorder>, times: number[]) {
+  for (const t of times) r.at(t).recordRefresh(t);
+}
+
+check('quantiles interpolate between ranks, and the standard deviation is the population one', () => {
+  near(quantile([1, 2, 3, 4], 0.5), 2.5);
+  near(quantile([4, 1, 3, 2], 0), 1);
+  near(quantile([4, 1, 3, 2], 1), 4);
+  near(quantile([10, 20], 0.95), 19.5);
+  assert.ok(Number.isNaN(quantile([], 0.5)));
+  near(stddev([2, 4, 4, 4, 5, 5, 7, 9]), 2);
+});
+
+check('a steady 60 frames a second on 60 refreshes a second has no repeats, overwrites or cadence error', () => {
+  // Frame i is captured at i * 1000/60 ms, arrives 4 ms later, is decoded by +7 and drawn by +8;
+  // refresh k runs at 10 + k * 1000/60 ms and shows the newest frame drawn so far.
+  const interval = 1000 / 60;
+  const t = timeline();
+  for (let i = 0; i < 130; i += 1) {
+    const captureMs = i * interval;
+    t.frame(Math.round(captureMs * 1000) + 1_000_000, captureMs + 4, captureMs + 7, captureMs + 8);
+  }
+  for (let k = 0; k < 125; k += 1) t.refresh(10 + k * interval);
+  const report = t.run().report(300, 1800);
+  near(report.rates.received, 60, 1);
+  near(report.rates.drawn, 60, 1);
+  near(report.rates.presented, 60, 1);
+  assert.equal(report.repeated.count, 0);
+  assert.equal(report.overwritten, 0);
+  assert.equal(report.dropped.total, 0);
+  near(report.presentationInterval!.median, interval, 1e-6);
+  near(report.presentationInterval!.stddev, 0, 1e-6);
+  near(report.cadenceError!.max, 0, 1e-3);
+  near(report.stageMs.arrivalToDecoded!.median, 3, 1e-9);
+  near(report.stageMs.decodedToDrawn!.median, 1, 1e-9);
+  near(report.bitrateMbps, (1000 * 8 * 60) / 1e6, 0.1);
+});
+
+check('a stall repeats refreshes, overwrites the frames it held back, and stretches one gap', () => {
+  // Refreshes every 16 ms from 10 to 90. Frames are captured every 16 ms (f0 at 0 ... f4 at 64)
+  // and arrive 4 ms later. f0 and f1 are drawn in time for refreshes 10 and 26. f2 is held until
+  // 60, f3 until 72 and f4 is on time for refresh 90. So refreshes 42 and 58 repeat f1, refresh 74
+  // shows f3 (f2 was overwritten) and refresh 90 shows f4.
+  const t = timeline();
+  const drawn = [9, 25, 60, 72, 88];
+  drawn.forEach((at, i) => t.frame((1000 + i * 16) * 1000, i * 16 + 4, at - 0.5, at));
+  for (let ms = 10; ms <= 90; ms += 16) t.refresh(ms);
+  const report = t.run().report(0, 100);
+  assert.equal(report.repeated.count, 2);
+  assert.equal(report.overwritten, 1);
+  // Presented: f0 at 10, f1 at 26, f3 at 74, f4 at 90: gaps 16, 48, 16 against capture gaps 16, 32, 16.
+  near(report.presentationInterval!.median, 16);
+  near(report.presentationInterval!.max, 48);
+  near(report.cadenceError!.max, 16);
+  near(report.cadenceError!.mean, 16 / 3);
+  assert.equal(report.cadenceError!.samples, 3);
+  assert.equal(report.mainThread.animationFrameIntervalMaxMs, 16);
+});
+
+check('a freeze and a jump is seen as missed refreshes and judder per refresh, though the presented frames are evenly timed', () => {
+  // Refreshes every 16 ms, except that those at 42, 58 and 74 never ran (the main thread was
+  // busy). Frames are captured every 16 ms and arrive in time, and the decoder's outputs wait
+  // for the thread: frames 3, 4 and 5 are drawn together at 88, and the refresh at 90 shows 5.
+  const t = timeline();
+  for (let i = 0; i < 8; i += 1) {
+    const drawn = i >= 3 && i <= 5 ? 88 + (i - 3) * 0.1 : i * 16 + 9;
+    t.frame((1000 + i * 16) * 1000, i * 16 + 4, drawn - 0.5, drawn);
+  }
+  for (const ms of [10, 26, 90, 106, 122]) t.refresh(ms);
+  const report = t.run().report(0, 130);
+  // 10, 26 shown; slots 42, 58, 74 missed; callbacks at 90, 106, 122.
+  assert.equal(report.repeated.missed, 3);
+  near(report.rates.refreshes * report.window.seconds, 8);
+  near(report.rates.animationFrames * report.window.seconds, 5);
+  assert.equal(report.repeated.count, 3);
+  // Presented: f0, f1, f5 (at 90), f6, f7: the gap 26 -> 90 is 64 ms against a capture gap of 64 ms.
+  near(report.presentationInterval!.max, 64);
+  near(report.cadenceError!.max, 0, 1e-6);
+  // Per refresh slot the freeze shows: three repeats move the picture by nothing in 16 ms, and the jump
+  // moves it by four intervals in one.
+  near(report.slotCadenceError!.max, 48, 1e-6);
+  near(report.slotCadenceError!.mean, (16 * 3 + 48) / 7, 1e-6);
+});
+
+check('a frame replaced before any refresh showed it is overwritten, not presented', () => {
+  const r = recorder();
+  // Three frames drawn at 1, 2 and 3 ms, then one refresh at 10: only the last is shown.
+  for (const [i, us] of [1_000_000, 1_001_000, 1_002_000].entries()) {
+    r.at(i).frameReceived(us, 100, false);
+    r.at(i + 0.5).frameDecoded(us);
+    r.at(i + 0.9).frameDrawn(us);
+  }
+  refreshes(r, [10, 26.7]);
+  const report = r.bench.report(0, 100);
+  assert.equal(report.overwritten, 2);
+  assert.equal(report.dropped.total, 0);
+  near(report.rates.presented * report.window.seconds, 1);
+});
+
+check('refreshes between frames count as repeats only while the stream is live', () => {
+  const r = recorder();
+  r.at(1).frameReceived(1_000_000, 100, true);
+  r.at(2).frameDecoded(1_000_000);
+  r.at(3).frameDrawn(1_000_000);
+  // Refreshes 10 to 1000 ms: the first presents, the next ones within 250 ms of the frame's
+  // arrival repeat, later ones are an idle screen.
+  const times: number[] = [];
+  for (let t = 10; t < 1000; t += 100) times.push(t);
+  refreshes(r, times);
+  const report = r.bench.report(0, 1000);
+  // Live refreshes are those at 10, 110 and 210 (within 250 ms of arrival at 1): 3, one new.
+  assert.equal(report.repeated.count, 2);
+  near(report.repeated.share, 2 / times.length);
+  // One drawn frame cannot fill three live refreshes: two repeats are forced, none are excess.
+  assert.equal(report.repeated.forced, 2);
+  assert.equal(report.repeated.excess, 0);
+});
+
+check('drops are counted by cause, with keyframe requests, decoder resets and frames that vanished', () => {
+  const r = recorder();
+  r.at(100).frameReceived(1, 10, false);
+  r.at(100).frameDropped(1, 'waiting');
+  r.at(110).frameReceived(2, 10, false);
+  r.at(110).frameDropped(2, 'queue');
+  r.at(111).frameDropped(2, 'error'); // the first cause stays
+  r.at(120).frameReceived(3, 10, false);
+  r.at(121).frameReceived(4, 10, false);
+  r.at(125).decoderReset();
+  r.at(125).framesDiscarded([3, 4]);
+  r.at(126).keyframeRequested();
+  r.at(130).frameReceived(5, 10, true); // never decoded, never dropped
+  r.at(5000).frameReceived(6, 10, false);
+  const report = r.bench.report(0, 5000);
+  assert.equal(report.dropped.waiting, 1);
+  assert.equal(report.dropped.queue, 1);
+  assert.equal(report.dropped.error, 0);
+  assert.equal(report.dropped.reset, 2);
+  assert.equal(report.dropped.total, 4);
+  assert.equal(report.dropped.keyframeRequests, 1);
+  assert.equal(report.dropped.decoderResets, 1);
+  assert.equal(report.dropped.vanished, 1);
+  // A window that ends before the events sees none of them.
+  const early = r.bench.report(0, 50);
+  assert.equal(early.dropped.total, 0);
+  assert.equal(early.dropped.keyframeRequests, 0);
+});
+
+check('latency runs from the host capture, through the clock the connection gives, to the drawing and the refresh', () => {
+  const r = recorder();
+  const origin = performance.timeOrigin;
+  // The host's clock is 5 s ahead of the page's.
+  // Page time p ms is `origin * 1000 + p * 1000` µs on the page's clock.
+  r.bench.setClock((hostUs) => hostUs - 5_000_000 + origin * 1000);
+  // Captured at page time 100 ms (host time 5_100_000 µs), drawn at 130 ms, shown by the refresh at 140.
+  r.at(110).frameReceived(5_100_000, 100, true);
+  r.at(125).frameDecoded(5_100_000);
+  r.at(130).frameDrawn(5_100_000);
+  refreshes(r, [140]);
+  const report = r.bench.report(0, 200);
+  near(report.latencyMs.toDraw!.median, 30, 1e-3);
+  near(report.latencyMs.toPresent!.median, 40, 1e-3);
+  near(report.stageMs.arrivalToDecoded!.median, 15, 1e-9);
+  near(report.stageMs.decodedToDrawn!.median, 5, 1e-9);
+});
+
+check('long tasks and animation-frame intervals fill the main-thread figures for the window', () => {
+  const r = recorder();
+  r.bench.recordLongTask(100, 60);
+  r.bench.recordLongTask(300, 110);
+  r.bench.recordLongTask(900, 80); // outside the window
+  refreshes(r, [100, 116, 133, 233, 250]);
+  const report = r.bench.report(0, 500);
+  assert.equal(report.mainThread.longTasks, 2);
+  near(report.mainThread.longTaskTotalMs, 170);
+  near(report.mainThread.longTaskMaxMs, 110);
+  near(report.mainThread.animationFrameIntervalMaxMs!, 100);
+  near(report.mainThread.animationFrameIntervalP95Ms!, quantile([16, 17, 100, 17], 0.95));
+});
+
+check('the Duo model reports motion, socket bytes, decode times and paints', () => {
+  const r = recorder();
+  // A burst of 5 frames 16 ms apart, a pause, then a burst of 3 frames 20 ms apart.
+  const arrivals = [0, 16, 32, 48, 64, 750, 1000, 1020, 1040];
+  arrivals.forEach((t, i) => {
+    r.at(t).modelFrameReceived(i + 1, 20_000 + i, 1, i === 5, 21_000 + i, t, 'inner', 90);
+    r.at(t + 2).modelFrameDecoded(1, i + 1, 2 + i);
+    r.at(t + 3).modelFrameAcknowledged(1, i + 1);
+    if (i !== 2) r.at(t + 6).modelFramePainted(1, i + 1, t + 5); // frame 3 is replaced before it paints
+  });
+  const report = r.bench.report(0, 2000);
+  const model = report.model!;
+  assert.equal(model.frames, 9);
+  // Motion: bursts of 5 and 3 frames: 4 + 2 gaps over 64 + 40 ms.
+  near(model.fpsDuringMotion!, 6 / 0.104, 1e-6);
+  assert.equal(model.painted, 8);
+  assert.equal(model.movingFrames, 8);
+  assert.equal(model.paintedDuringMotion, 7);
+  near(model.wireBytesPerSecondDuringMotion!, (6 * 21_000 + 25) / 0.104);
+  near(model.pngDecodeMs!.max, 10);
+  near(model.pngDecodeMs!.median, 6);
+  near(model.bytesPerSecond, (9 * 20_000 + 36) / 2);
+  near(model.arrivalToDecodeMs!.median, 2);
+  near(model.decodeToAckMs!.median, 1);
+  near(model.ackToPaintMs!.median, 3);
+  near(model.arrivalToPaintMs!.median, 6);
+  assert.equal(r.bench.report(1500, 2000).model, null);
+});
+
+check('the buffers are bounded and keep the newest frames', () => {
+  const r = recorder();
+  for (let i = 0; i < 20_000; i += 1) r.at(i).frameReceived(1_000_000 + i, 1, false);
+  const frames = r.bench.snapshot().frames;
+  assert.ok(frames.length < 20_000 && frames.length >= 8192, `${frames.length} frames kept`);
+  assert.equal(frames[frames.length - 1].captureUs, 1_000_000 + 19_999);
+  // Events for a frame pushed out are ignored rather than throwing.
+  r.at(30_000).frameDrawn(1_000_000);
+  r.bench.reset();
+  assert.equal(r.bench.snapshot().frames.length, 0);
+});
+
+check('an empty timeline reports zeros and no distributions', () => {
+  const report = buildReport(
+    { frames: [], refreshes: [], longTasks: [], modelFrames: [], keyframeRequests: [], decoderResets: [] },
+    0,
+    1000,
+  );
+  assert.equal(report.rates.presented, 0);
+  assert.equal(report.presentationInterval, null);
+  assert.equal(report.cadenceError, null);
+  assert.equal(report.model, null);
+  assert.equal(report.repeated.share, 0);
+});
+
+check('a frame drawn in an animation frame belongs to that refresh whichever callback runs first', () => {
+  // Two refreshes at 16 and 32. At 16 the recorder's callback runs before the presenter draws f0;
+  // at 32 the presenter draws f1 first. Both refreshes show the frame drawn in them.
+  const r = recorder();
+  r.at(1).frameReceived(1000, 100, true);
+  r.at(2).frameDecoded(1000);
+  r.at(10).frameReceived(17_000, 100, false);
+  r.at(12).frameDecoded(17_000);
+  r.at(16.2).recordRefresh(16);
+  r.at(16.3).frameDrawn(1000, 16);
+  r.at(32.2).frameDrawn(17_000, 32);
+  r.at(32.3).recordRefresh(32);
+  const refreshesSeen = r.bench.snapshot().refreshes;
+  assert.deepEqual(refreshesSeen.map((refresh) => refresh.shown), [1000, 17_000]);
+  const report = r.bench.report(0, 40);
+  assert.equal(report.overwritten, 0);
+  assert.equal(report.repeated.count, 0);
+  // Without the refresh's timestamp a frame drawn after the recorder's callback waits a refresh.
+  const late = recorder();
+  late.at(1).frameReceived(1000, 100, true);
+  late.at(16.2).recordRefresh(16);
+  late.at(16.3).frameDrawn(1000);
+  assert.equal(late.bench.snapshot().refreshes[0].shown, null);
+});
+
+check('frames passed over at a refresh count as skipped, not dropped, and do not hide a repeat', () => {
+  // Frames every 16 ms, decoded 8 ms after capture; refreshes at 10, 26, 42 and 58. f0 is shown
+  // at 10, nothing new at 26, f1 is passed over and f2 shown at 42, f3 is shown at 58: one
+  // repeat that the stream did not force.
+  const r = recorder();
+  for (let i = 0; i < 4; i += 1) {
+    r.at(i * 16 + 4).frameReceived(i * 16_000 + 1000, 100, i === 0);
+  }
+  for (let i = 0; i < 4; i += 1) r.at(i * 16 + 8).frameDecoded(i * 16_000 + 1000);
+  r.at(10).frameDrawn(1000, 10);
+  r.at(10.1).recordRefresh(10);
+  r.at(26.1).recordRefresh(26);
+  r.at(42).frameSkipped(17_000);
+  r.at(42).frameDrawn(33_000, 42);
+  r.at(42.1).recordRefresh(42);
+  r.at(58).frameDrawn(49_000, 58);
+  r.at(58.1).recordRefresh(58);
+  const report = r.bench.report(0, 64);
+  assert.equal(report.skipped, 1);
+  assert.equal(report.dropped.total, 0);
+  assert.equal(report.overwritten, 0);
+  assert.equal(report.repeated.count, 1);
+  // Four frames decoded for four live refreshes: the repeat was not forced.
+  assert.equal(report.repeated.forced, 0);
+  assert.equal(report.repeated.excess, 1);
+});
+
+check('drawing on arrival would repeat the refresh with no decode and overwrite a frame in the one with two', () => {
+  // Refreshes every 16 ms from 0 to 144 (slots 0 to 9). Frame i is decoded at 16 i + 8, in the
+  // interval that slot i + 1 ends, except frame 3, held up by 18 ms: it lands in slot 5 with
+  // frame 4. Slot 4 has no decode (a repeat on arrival), slot 5 has two (one overwritten unseen).
+  const t = timeline();
+  for (let i = 0; i < 9; i += 1) {
+    const decoded = 16 * i + 8 + (i === 3 ? 18 : 0);
+    t.frame(1_000_000 + i * 16_000, decoded - 1, decoded, 16 * (i + 1));
+  }
+  for (let k = 0; k < 10; k += 1) t.refresh(16 * k);
+  const { onArrival } = t.run().report(0, 200);
+  assert.equal(onArrival.slots, 9);
+  assert.equal(onArrival.deliveringSlots, 9);
+  assert.equal(onArrival.forced, 0);
+  assert.equal(onArrival.repeated, 1);
+  assert.equal(onArrival.overwritten, 1);
+});
+
+check('on arrival, a steady stream that decodes inside each refresh interval has no repeats or overwrites', () => {
+  const t = timeline();
+  for (let i = 0; i < 60; i += 1) t.frame(1_000_000 + i * 16_000, 16 * i + 7, 16 * i + 8, 16 * (i + 1));
+  for (let k = 0; k < 61; k += 1) t.refresh(16 * k);
+  const { onArrival } = t.run().report(0, 1000);
+  assert.deepEqual(onArrival, { slots: 60, deliveringSlots: 60, forced: 0, repeated: 0, overwritten: 0, pageRepeated: 0 });
+});
+
+check('on arrival, a 30 a second stream repeats half the refreshes and a stream faster than the display overwrites', () => {
+  // Frames every 32 ms on refreshes every 16 ms: every other interval is empty.
+  const slow = timeline();
+  for (let i = 0; i < 20; i += 1) slow.frame(1_000_000 + i * 32_000, 32 * i + 7, 32 * i + 8, 32 * i + 16);
+  for (let k = 0; k < 41; k += 1) slow.refresh(16 * k);
+  const slowReport = slow.run().report(0, 640);
+  assert.equal(slowReport.onArrival.overwritten, 0);
+  assert.ok(Math.abs(slowReport.onArrival.repeated - slowReport.onArrival.deliveringSlots / 2) <= 1, `${slowReport.onArrival.repeated} of ${slowReport.onArrival.deliveringSlots}`);
+  // Frames every 8 ms: two decodes in every interval, one overwritten each.
+  const fast = timeline();
+  for (let i = 0; i < 40; i += 1) fast.frame(1_000_000 + i * 8_000, 8 * i + 1, 8 * i + 2, 8 * i + 3);
+  for (let k = 0; k < 21; k += 1) fast.refresh(16 * k);
+  const fastReport = fast.run().report(0, 320);
+  assert.equal(fastReport.onArrival.repeated, 0);
+  assert.ok(Math.abs(fastReport.onArrival.overwritten - 20) <= 1, `${fastReport.onArrival.overwritten} overwritten`);
+});
+
+check('on arrival, still seconds between frames are not repeats, and a late frame inside a delivery is', () => {
+  // Frames every 16 ms for 80 ms, nothing for a second, then frames again for 80 ms: the refreshes
+  // in the still second are idle, not repeats, though the page's own live window reaches 250 ms
+  // past the last frame. A frame 48 ms late in the first burst leaves two empty slots between.
+  const t = timeline();
+  const decodedAt = (i: number) => (i < 5 ? 16 * i + 8 + (i === 4 ? 32 : 0) : 1100 + 16 * (i - 5) + 8);
+  for (let i = 0; i < 10; i += 1) t.frame(1_000_000 + i * 16_000, decodedAt(i) - 1, decodedAt(i), decodedAt(i) + 1);
+  for (let k = 0; k < 80; k += 1) t.refresh(16 * k);
+  const bench = t.run();
+  const all = bench.report(0, 1280).onArrival;
+  // Delivering: the slots with a decode (9, frame 4's lateness shares none) and the two empty ones
+  // around the late frame (between 40 and 104 ms); the still second's slots are not.
+  assert.equal(all.repeated, 2);
+  assert.ok(all.deliveringSlots <= 12, `${all.deliveringSlots} delivering slots`);
+  // A window with only idle refreshes counts nothing.
+  const idle = bench.report(300, 1000).onArrival;
+  assert.equal(idle.deliveringSlots, 0);
+  assert.equal(idle.repeated, 0);
+  assert.equal(idle.pageRepeated, 0);
+});
+
+check('the gaps between received frames come from their capture times', () => {
+  const r = recorder();
+  // Captured 16, 16, 40 and 16 ms apart, arriving in a different order from their capture.
+  [1_000_000, 1_016_000, 1_032_000, 1_072_000, 1_088_000].forEach((us, i) => r.at(10 + i).frameReceived(us, 10, i === 0));
+  const gaps = r.bench.report(0, 100).sourceGapMs!;
+  near(gaps.median, 16);
+  near(gaps.max, 40);
+  near(gaps.p95, quantile([16, 16, 40, 16], 0.95));
+  assert.equal(r.bench.report(50, 100).sourceGapMs, null);
+});
+
+check('the presenter\'s added delay and the capture-to-refresh latency are reported over thirds of the window', () => {
+  const r = recorder();
+  const origin = performance.timeOrigin;
+  r.bench.setClock((hostUs) => hostUs + origin * 1000);
+  // One frame a second for six seconds; captured at the second, drawn and shown 20, 20, 30, 30,
+  // 40 and 40 ms later, with the delay the presenter held at the time growing 1, 1, 2, 2, 3, 3.
+  const lateness = [20, 20, 30, 30, 40, 40];
+  lateness.forEach((late, i) => {
+    const captureMs = i * 1000;
+    r.at(captureMs + 1).frameReceived(captureMs * 1000, 100, i === 0);
+    r.at(captureMs + 2).frameDecoded(captureMs * 1000);
+    r.at(captureMs + late).frameDrawn(captureMs * 1000, captureMs + late, Math.floor(i / 2) + 1);
+    r.at(captureMs + late).recordRefresh(captureMs + late);
+  });
+  const report = r.bench.report(0, 6000);
+  assert.deepEqual(report.addedDelayMs!.thirds, [1, 2, 3]);
+  assert.equal(report.addedDelayMs!.bySecond.length, 6);
+  near(report.addedDelayMs!.median, 2);
+  near(report.addedDelayMs!.max, 3);
+  const [first, , last] = report.latencyMs.toPresentThirds;
+  near(first!, 20, 1e-3);
+  near(last!, 40, 1e-3);
+});
+
+check('without a delay from the caller the added delay is not reported', () => {
+  const r = recorder();
+  r.at(1).frameReceived(1000, 10, true);
+  r.at(2).frameDecoded(1000);
+  r.at(3).frameDrawn(1000);
+  assert.equal(r.bench.report(0, 100).addedDelayMs, null);
+});
+
+const UDID = '00000000-0000-0000-0000-00000000A001';
+
+check('--simulator takes a UDID, implies no build and no 30 a second run, and selects the simulator scenarios', () => {
+  const options = parseOptions(['--simulator', UDID.toLowerCase(), '--seconds', '5']);
+  assert.equal(options.simulator, UDID);
+  assert.equal(options.build, false);
+  assert.equal(options.check30, false);
+  assert.deepEqual(options.scenarios, [...SIMULATOR_SCENARIOS]);
+  assert.deepEqual(parseOptions(['--simulator', UDID, '--scenarios', 'sim-pause,sim-detail']).scenarios, ['sim-pause', 'sim-detail']);
+  // Without it the demo host's scenarios run, and nothing about a simulator is set.
+  const demo = parseOptions([]);
+  assert.equal(demo.simulator, undefined);
+  assert.equal(demo.build, true);
+  assert.equal(demo.check30, true);
+  assert.deepEqual(demo.scenarios, ['idle', 'drag', 'ui-churn', 'duo-fold', 'stall', 'jitter']);
+  assert.equal(parseOptions(['--build-only']).buildOnly, true);
+});
+
+check('the runner refuses scenarios for the wrong host, empty or repeated selections, and a bad UDID', () => {
+  assert.throws(() => parseOptions(['--simulator', UDID, '--scenarios', 'idle,sim-pause']), (error) => error instanceof UsageError && /idle/.test(error.message));
+  assert.throws(() => parseOptions(['--scenarios', 'sim-animation']), (error) => error instanceof UsageError && /--simulator/.test(error.message));
+  assert.throws(() => parseOptions(['--simulator', 'iPhone 17 Pro']), (error) => error instanceof UsageError);
+  assert.throws(() => parseOptions(['--simulator']), (error) => error instanceof UsageError);
+  assert.throws(() => parseOptions(['--scenarios', 'sim-teleport']), (error) => error instanceof UsageError);
+  assert.throws(() => parseOptions(['--scenarios', ' , ']), /needs at least one scenario/);
+  assert.throws(() => parseOptions(['--scenarios', 'idle,idle']), /at most once/);
+});
+
+check('the host starts with --only for a simulator, never with --demo, and as before for the demo devices', () => {
+  const simulator = hostArguments({ simulator: UDID }, 8123, 'code.txt', 'state');
+  assert.deepEqual(simulator.slice(0, 2), ['--only', UDID]);
+  assert.ok(!simulator.includes('--demo'));
+  for (const flag of ['--no-bonjour', '--pair', '--verbose']) assert.ok(simulator.includes(flag), flag);
+  assert.equal(simulator[simulator.indexOf('--browser') + 1], '8123');
+  assert.equal(simulator[simulator.indexOf('--state-dir') + 1], 'state');
+  const demo = hostArguments({ animate: 60, jitter: 8 }, 8123, 'code.txt', 'state');
+  assert.deepEqual(demo.slice(0, 5), ['--demo', '--animate', '60', '--jitter', '8']);
+  assert.ok(!demo.includes('--only'));
+  assert.ok(!hostArguments({ animate: 60 }, 1, 'c', 's').includes('--jitter'));
+  assert.ok(!hostArguments({ animate: 0 }, 1, 'c', 's').includes('--animate'));
+});
+
+check('only a booted TetherTest- simulator, with the simulator slot held, may be driven', () => {
+  const listing = {
+    devices: {
+      'com.apple.CoreSimulator.SimRuntime.iOS-27-0': [
+        { udid: UDID, name: 'TetherTest-Phone', state: 'Booted', deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro' },
+        { udid: '00000000-0000-0000-0000-00000000A002', name: 'Someone\'s iPhone', state: 'Booted', deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro' },
+      ],
+      'com.apple.CoreSimulator.SimRuntime.iOS-27-1': [
+        { udid: '00000000-0000-0000-0000-00000000A003', name: 'TetherTest-Fold', state: 'Shutdown', deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo' },
+      ],
+    },
+  };
+  const phone = findSimulator(listing, UDID.toLowerCase())!;
+  assert.equal(phone.name, 'TetherTest-Phone');
+  assert.equal(phone.runtime, 'iOS-27-0');
+  assert.equal(phone.deviceType, 'iPhone-18-Pro');
+  assert.equal(phone.isDuo, false);
+  assert.equal(findSimulator(listing, '00000000-0000-0000-0000-00000000A003')!.isDuo, true);
+  assert.equal(findSimulator(listing, '00000000-0000-0000-0000-00000000FFFF'), null);
+  const held = { TETHER_SIM_UDIDS: UDID };
+  assert.equal(simulatorRefusal(phone, UDID, held), null);
+  assert.equal(simulatorRefusal(phone, UDID, { TETHER_SIM_UDIDS: `00000000-0000-0000-0000-00000000A009,${UDID.toLowerCase()}` }), null);
+  assert.match(simulatorRefusal(phone, UDID, {})!, /simulator slot/);
+  assert.match(simulatorRefusal(phone, UDID, { TETHER_SIM_UDIDS: '00000000-0000-0000-0000-00000000A009' })!, /simulator slot/);
+  const others = findSimulator(listing, '00000000-0000-0000-0000-00000000A002')!;
+  assert.match(simulatorRefusal(others, others.udid, { TETHER_SIM_UDIDS: others.udid })!, /not a test device/);
+  const fold = findSimulator(listing, '00000000-0000-0000-0000-00000000A003')!;
+  assert.match(simulatorRefusal(fold, fold.udid, { TETHER_SIM_UDIDS: fold.udid })!, /Shutdown/);
+  assert.match(simulatorRefusal(null, UDID, held)!, /no simulator/);
+});
+
+check('the host\'s statistics line gives the display gaps, encode time and target bitrate, and shorter lines still parse', () => {
+  const line = 'stream 3: source 59/s encoded 58/s (paced 2, replaced 1, congested 0) encoder dropped 0 sent 58/s 4.20 Mb/s '
+    + '(largest 41 KB, 1 key) arrival→encoded 4.0/9.5 ms gaps 14.2/16.7/48.0 ms queued ≤12 KB; 1206×2622 at 12.0 Mb/s; client received 58 dropped 0 backlog 0 KB latency 20 ms';
+  const second = parseStatisticsLine(line, 5000)!;
+  assert.equal(second.source, 59);
+  assert.deepEqual(second.gapMs, { min: 14.2, median: 16.7, max: 48 });
+  assert.deepEqual(second.encodeMs, { median: 4, worst: 9.5 });
+  assert.equal(second.targetMbps, 12);
+  const empty = parseStatisticsLine(line.replace('14.2/16.7/48.0', '-/-/-'), 6000)!;
+  assert.equal(empty.gapMs, null);
+  const short = parseStatisticsLine('stream 1: source 60/s encoded 60/s (paced 0, replaced 0, congested 0) encoder dropped 0 sent 60/s 1.20 Mb/s (largest 41 KB, 1 key)', 1)!;
+  assert.equal(short.gapMs, undefined);
+  assert.equal(parseStatisticsLine('server: running', 1), null);
+});
+
+check('the host\'s window takes the median of the gap medians, the longest gap and the bitrate target at both ends', () => {
+  const make = (arrivedMs: number, median: number, max: number, target: number) => parseStatisticsLine(
+    `stream 2: source 60/s encoded 60/s (paced 0, replaced 0, congested 0) encoder dropped 0 sent 60/s 1.00 Mb/s (largest 1 KB, 0 key) arrival→encoded 3.0/${max} ms gaps 10.0/${median}/${max} ms queued ≤0 KB; 1×1 at ${target} Mb/s`,
+    arrivedMs,
+  )!;
+  const lines = [make(1000, 16, 20, 12), make(2000, 17, 30, 12), make(3000, 18, 25, 9), make(4000, 40, 90, 6)];
+  const window = summariseHost(lines, 1000, 4000)!;
+  // The second that ended at 1000 began before the window's start: three seconds count.
+  assert.equal(window.seconds, 3);
+  near(window.gapMedianMs!, 18);
+  near(window.gapMaxMs!, 90);
+  near(window.encodeWorstMs!, 90);
+  assert.equal(window.targetMbpsFirst, 12);
+  assert.equal(window.targetMbpsLast, 6);
+  assert.equal(window.targetMbpsMin, 6);
+});
+
+check('the content page\'s own animation frames are summarised for the scenario\'s mode and window', () => {
+  const ticks = [
+    { arrivedMs: 1000, mode: 'animation', fps: 60, worstGapMs: 17 },
+    { arrivedMs: 2000, mode: 'animation', fps: 58, worstGapMs: 40 },
+    { arrivedMs: 3000, mode: 'scroll', fps: 30, worstGapMs: 90 },
+    { arrivedMs: 9000, mode: 'animation', fps: 10, worstGapMs: 200 },
+  ];
+  const summary = summariseContent(ticks, 'animation', 500, 3000)!;
+  assert.equal(summary.seconds, 2);
+  near(summary.fps, 59);
+  assert.equal(summary.minFps, 58);
+  assert.equal(summary.worstGapMs, 40);
+  assert.equal(summariseContent(ticks, 'pause', 0, 10_000), null);
+});
+
+check('outside a browser with ?bench the recorder is off: no object, no global', () => {
+  assert.equal(benchModule.bench, null);
+  assert.equal(globalThis.tetherBench, undefined);
+});
+
+let failures = 0;
+for (const { name, body } of checks) {
+  try {
+    await body();
+    console.log(`ok   ${name}`);
+  } catch (error) {
+    failures += 1;
+    console.log(`FAIL ${name}\n     ${error.stack?.split('\n').join('\n     ')}`);
+  }
+}
+console.log(`${checks.length - failures} of ${checks.length} checks passed`);
+process.exit(failures ? 1 : 0);

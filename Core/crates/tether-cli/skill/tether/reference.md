@@ -37,19 +37,38 @@ Tether may offer more tools than this file lists.
 - `export_diagnostics`: `folder` (an absolute path; default ~/Downloads). Writes the scrubbed
   diagnostics zip of Help ▸ Export Diagnostics… and returns its path and sections. No approval, no
   window, nothing sent.
+- `start_browser_pairing` (asks the person every time, unless named in --allow): `network`
+  (also serve the page over HTTPS on the local network), `allow_hosts` (names of a proxy on this
+  Mac that forwards to the page, such as a tailnet name). Turns remote control and browser access
+  on until Tether quits, without changing the saved settings, opens a pairing code and returns
+  JSON: the link on this Mac with the code in its fragment, the HTTPS links and certificate
+  fingerprint with `network`, an SSH forward command, the code, when it expires and how many tries
+  it takes. A code pairs one browser and lasts five minutes; calling again while it has time left
+  returns the same code, and the call is refused while another pairing code (such as one for the
+  iPhone app) is open. Only when the person asks for someone elsewhere to watch or drive a device.
 
 ## Looking
 
 - `screenshot`: `resolution` (`points` | `native`), `format` (`png` | `jpeg`).
 - `save_screenshot`: `path` (a file ending .png/.jpg/.jpeg, or a folder).
-- `describe_ui`: `interactive_only`.
+- `describe_ui`: `interactive_only`, `format` (`text` | `json`), `refs` (default false),
+  `include_offscreen` (default false, applies with refs). Ref mode lists elements in tree order
+  with their refs, roles, frames and centers, and sets the baseline for the device's next diff.
+- `settle`: `timeout_ms` (default 3000, max 30000), `format` (`text` | `json`).
+  Returns settled, waited_ms, reason (ax-quiet, frames-quiet or timeout), and a diff from the
+  last ref snapshot or diff. The added and removed lists contain elements with refs. The
+  changed list contains before and after elements for label, value or enabled changes.
+  A timeout returns the diff through the last completed UI read.
 - `wait_for`: `label`, `identifier`, `value`, `role`, `timeout_ms`, `gone`.
 - `get_foreground_app`.
 
 ## Touch and keys
 
-- `tap`, `double_tap`: `label`, `identifier`, or `x` with `y`. A label that matches no element
-  matches a text field (text field, secure text field, text area, search field) whose value is
+- `tap`, `double_tap`, `long_press`: one of `ref` (e.g. `@e2`), `label`, `identifier`, or
+  `x` with `y`. A ref is resolved against the live tree and can fail with no_snapshot,
+  unknown_ref, stale_ref or offscreen. `settle=true` adds the settle status and diff
+  after the gesture. It accepts `timeout_ms` and `format` (default `json` with settle).
+  A label that matches no element matches a text field (text field, secure text field, text area, search field) whose value is
   exactly that text (on a simulator a field with no label is named by its placeholder instead,
   and its value is what was typed). `tap`, `double_tap`, `long_press` and `fill` look again for
   up to about 3 seconds before failing. With the on-screen keyboard up they refuse an element
@@ -109,7 +128,7 @@ page's URL or title; leave it out when the simulator has one web view.
 
 ## Apps
 
-- `list_apps`: `include_system`, `running_only`.
+- `list_apps`: `include_system`, `running_only`, `format` (`text` | `json`).
 - `launch_app`: `bundle_id` or `name`, `arguments`, `environment`, `terminate_running`. It and
   `build_and_run` wait up to 5 seconds for the app's first screen; the result says when it was
   not drawn yet (then use `wait_for`).
@@ -117,8 +136,44 @@ page's URL or title; leave it out when the simulator has one web view.
 - `install_app`: `path`* (absolute: a `.app` or `.ipa` for Apple devices, an `.apk` for Android).
 - `open_url`: `url`*.
 - `download_app_data`: `bundle_id`*, `destination` (an absolute folder).
-- `start_recording`: `path` (.mov or .mp4).
-- `stop_recording`.
+- `start_recording`: `path` (.mov or .mp4), `write_index` (default false).
+- `stop_recording`, `recording_status`.
+
+An indexed recording saves a frame and input timeline in an adjacent .index.jsonl file.
+The stop result includes the index path when the file was written.
+
+Inspect saved recordings without connecting to Tether:
+
+```sh
+tether record frame clip.mov --at 1.5 --output frame.png
+tether record diff clip.mov --from 1 --to 2 --output diff.png --threshold 40
+tether record changes clip.mov --from 1 --to 10 --json
+```
+
+The frame and changes commands accept an explicit index file with --index.
+All three commands accept --json.
+
+## Rolling frame buffer
+
+The buffer is off until started for a device. Defaults are 20 seconds, 4 fps, 640 pixels,
+JPEG quality 0.6 and a 24 MiB JPEG budget. The list includes sampled frames and correlated
+input events. Time filters are milliseconds ago. Give the older boundary as from and the newer
+boundary as to.
+
+- `buffer_start`: `seconds`, `fps`, `max_long_edge`, `jpeg_quality`, `max_bytes`.
+- `buffer_stop`, `buffer_status`.
+- `buffer_list`: `from_ms`, `to_ms`, `changed_only`.
+- `buffer_frame`: `index` (JPEG frame ID) or `at_ms` (default 0), `output` (absolute JPEG path).
+- `buffer_dump`: `directory` (absolute path or a temporary folder), `from_ms`, `to_ms`.
+
+```sh
+tether buffer start --seconds 20 --fps 4
+tether buffer status
+tether buffer list --from 4000 --to 500 --changed-only
+tether buffer frame --at 500 --output frame.jpg
+tether buffer dump --dir ./capture
+tether buffer stop
+```
 
 ## Diagnostics
 
@@ -126,9 +181,9 @@ page's URL or title; leave it out when the simulator has one web view.
   `fault`), `last_seconds`, `limit`.
 - `list_crash_reports`: `kind` (`crash` | `hang` | `diagnostic` | `all`), `app`, `limit`,
   `wait_seconds` (0 to 120: keep looking until a report newer than the call appears; a report can
-  take up to a minute to be written after a crash).
+  take up to a minute to be written after a crash), `format` (`text` | `json`).
 - `read_crash_report`: `id`, or `latest` (the newest crash report) with `app` and
-  `wait_seconds` (as above); `raw`.
+  `wait_seconds` (as above); `raw`, `format` (`text` | `json`).
 
 ## Build
 
@@ -164,7 +219,7 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 
 ## Settings and location
 
-- `get_device_settings`. On a foldable (iPhone Duo or foldable Android) it adds the posture, the
+- `get_device_settings`: `format` (`text` | `json`). On a foldable (iPhone Duo or foldable Android) it adds the posture, the
   hinge angle and the display in use (Cover when closed, Inner when open), whose points touches use.
 - `set_device_setting`: `setting`* (`appearance`, `text_size`, `increase_contrast`,
   `reduce_motion`, `reduce_transparency`, `show_borders`, `voice_over`, `slow_animations`,
@@ -184,6 +239,25 @@ step, after which only apps that trust user certificates (such as Chrome) are re
   Changes the whole device; `get_device_settings` lists the current language and region. For
   one launch of one app use `launch_app` with `language` or `locale`.
 
+## Simulator controls
+
+- `set_app_permission`: `action`* (grant, revoke or reset), `service`*, `bundle_id` (required for grant and revoke).
+  Simulator services include camera, notifications, notifications-critical, photos-limited, speech,
+  face-id, user-tracking and home-kit. Existing simulator and Android services remain available.
+- `list_app_permissions`: `bundle_id` (omit for all apps). Returns recorded authorization decisions.
+- `set_camera_feed`: `source` (image, video, mac_camera, placeholder or off), `path` (required for
+  image or video), `mac_camera` (name or id), `bundle_id` (launch this app with the feed), `mirror`
+  (auto, on or off). Supply a source or a mirror mode. Selecting a Mac camera asks for approval.
+- `get_camera_feed`: no extra arguments. Returns the source, frame size, placeholder state and mirror mode.
+- `list_cameras`: no extra arguments. Returns the Mac cameras by id and name.
+- `set_ca_debug`: `option`* (color_blended, color_copies, color_misaligned, color_offscreen or
+  slow_animations), `enabled`* (boolean).
+- `simulate_memory_warning`: no extra arguments.
+- `add_media`: `paths`* (a nonempty array of absolute image or video paths on the Mac).
+- `paste_text`: `text`*, `insert` (defaults to true). Requests approval every time before writing
+  UTF-8 to the simulator pasteboard. Xcode pasteboard sync may copy it to the Mac clipboard.
+  With insertion enabled, the simulator also receives Cmd+V.
+
 ## App files (simulators and Android emulators)
 
 - `list_app_files`: `bundle_id`*, `path`, `group`, `limit` (1 to 1000, default 200), `sort`
@@ -202,8 +276,10 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 | `tether devices [--booted]`, `tether boot <device>`, `tether shutdown <device>`, `tether sim-create <name> --model <type> [--os v]`, `tether sim-delete <device>` | `list_devices`, `boot_device`, `shutdown_device`, `create_simulator`, `delete_simulator` |
 | `tether simulator run [--model <type>] [--os v] [--name n] [--keep] -- <command…>` | `create_simulator` (temporary), `boot_device`, then the command with `TETHER_DEVICE=<id>`, then `delete_simulator` |
 | `tether devices select [<device>]`, `tether devices remove <device>`, `tether devices unpair <device>`, `tether mirror start\|stop\|reconnect [<device>]` | `select_device`, `remove_device_from_list`, `unpair_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` |
-| `tether screenshot [-o file]`, `tether elements [--interactive]` | `screenshot`, `describe_ui` |
-| `tether tap`, `tether double-tap`, `tether long-press`, `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `scroll`, `pinch` |
+| `tether screenshot [-o file]`, `tether elements [--interactive] [--refs [--all]]` | `screenshot`, `describe_ui` |
+| `tether settle [--timeout <ms>] [--json]` | `settle` |
+| `tether tap @eN`, `tether double-tap @eN`, `tether long-press @eN` (each accepts `--settle [--timeout <ms>]`) | `tap`, `double_tap`, `long_press` |
+| `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `swipe`, `drag`, `scroll`, `pinch` |
 | `tether type [--clear]`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether fold <closed\|half-open\|open\|degrees>`, `tether back`, `tether hide-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `set_device_setting`, `go_back`, `hide_keyboard` |
 | `tether alert [<action>]` | `get_alert`, `handle_alert` |
 | `tether webviews`, `tether webviews open [id]`, `tether web-element <selector> [--page]`, `tether web-html [selector] [--page] [--max]`, `tether web-console [--page] [--limit]`, `tether web-eval <expression> [--page]` | `list_webviews`, `open_web_inspector`, `inspect_webview_element`, `get_webview_html`, `get_webview_console`, `evaluate_webview_js` |
@@ -213,12 +289,31 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 | `tether app-files <bundle id> [folder]`, `tether app-file-read <bundle id> <path> [--to path]`, `tether app-file-write <bundle id> <path> (--text t \| --from file)` | `list_app_files`, `read_app_file`, `write_app_file` |
 | `tether language <language \| locale> [--region code]` | `set_device_language` |
 | `tether settings`, `tether settings set <key> <value>`, `tether diagnostics [--output folder]` | `get_tether_settings`, `set_tether_setting`, `export_diagnostics` |
-| `tether record start`, `tether record stop` | `start_recording`, `stop_recording` |
+| `tether remote browser [--network] [--allow-host name] [--tunnel \| --public-origin <url>]` | `start_browser_pairing` |
+| `tether record start --index`, `tether record stop`, `tether record status` | `start_recording`, `stop_recording`, `recording_status` |
 | `tether network start\|stop\|status\|clear`, `tether network requests [--url t] [--method m] [--status s] [--after id] [--limit n]`, `tether network request <id> [--body b] [--max-bytes n] [--curl]`, `tether network har [--path file]`, `tether network conditions [<preset>] [--latency ms] [--down kbps] [--up kbps] [--failure pct] [--offline] [--hosts a,b]` | `network_start`, `network_stop`, `network_status`, `network_clear`, `network_requests`, `network_request`, `network_export_har`, `network_set_conditions` |
 | `tether schemes <project>`, `tether build-run <project>` | `list_schemes`, `build_and_run` |
+| `tether permissions grant\|revoke\|reset <service> [<bundle-id>]`, `tether permissions list [<bundle-id>]` | `set_app_permission`, `list_app_permissions` |
+| `tether camera placeholder`, `tether camera mirror auto\|on\|off`, `tether camera list`, `tether camera status` | `set_camera_feed`, `list_cameras`, `get_camera_feed` |
+| `tether ca-debug <option> on\|off`, `tether memory-warning`, `tether add-media <path>...`, `tether paste [<text>] [--stdin \| --file <path>] [--no-insert]` | `set_ca_debug`, `simulate_memory_warning`, `add_media`, `paste_text` |
 | `tether tools [<tool>]` | none: the list, or one tool's full description and arguments |
 | `tether call <tool> key=value …` | any tool, including the view inspection and settings tools |
-| `tether app open [--hidden \| --headless]`, `tether app quit`, `tether headless`, `tether mcp [status]`, `tether mcp on\|off`, `tether mcp setup claude\|codex [--print] [--headless]`, `tether mcp config` | no tool: they act on Tether itself, without its MCP server |
+| `tether app open [--hidden \| --headless]`, `tether app quit`, `tether headless`, `tether serve`, `tether mcp [status]`, `tether mcp on\|off`, `tether mcp setup claude\|codex [--print] [--headless]`, `tether mcp config` | no tool: they act on Tether itself, without its MCP server |
+
+## Running the CLI from another machine
+
+Run `tether tunnel` on the Mac with the MCP server on. The command starts a loopback HTTP bridge
+and uses cloudflared to print a public HTTPS URL. To use an existing HTTPS reverse proxy, specify
+`--public-origin <url>` and use `--port <port>` to set the proxy's loopback upstream. Preserve the
+Authorization and Mcp-Session-Id headers. Control-C stops the bridge and any quick tunnel.
+`--json` prints the local URL, public URL and bearer token as JSON fields.
+
+Set `TETHER_AUTH_TOKEN` on the client, then run `tether connect <url>`. It checks the connection and
+saves the URL in `${XDG_CONFIG_HOME:-~/.config}/tether/remote.json` with permissions 0600. The token
+comes from `--auth-token` or `TETHER_AUTH_TOKEN`. Use `tether connect` to show the saved address and
+`tether disconnect` to clear it. Tool commands pick `--url`, then `TETHER_URL`, then the saved URL,
+then the local Unix socket. For `tether network requests`, put the connection's `--url` before the
+command name so the request filter can use its own `--url` afterward.
 
 ## Running Tether headless
 
@@ -243,16 +338,18 @@ refuses with exit status 6 and leaves that copy alone; `tether app quit` stops t
 and `--socket <path>` runs a second one beside it.
 
 The person answers in the terminal: **y** allows once, **a** allows the tool for the rest of the
-run (not for `evaluate_webview_js` or `write_app_file` with `source`, which take **d**, don't ask
-again for that agent, instead), **n** denies an approval or declines a request, **done** says a request for the person is
+run (not for `evaluate_webview_js` or `write_app_file` with `source`, which take **d**, don't
+ask again for that agent, instead, nor for `start_browser_pairing`, which is answered each time
+and never saved), **n** denies an approval or declines a request, **done** says a request for the person is
 finished, **status** shows the server and the devices, **quit** quits. Open requests are numbered;
 with several open, add the number (`y 2`). Approvals and requests also come as Mac notifications
 with buttons; whichever answer comes first wins and the other goes away.
 
 Options: `--allow all` or `--allow open_url,install_app` runs those tools without asking for this
-run (an action that erases data still asks; `--allow all` leaves out `evaluate_webview_js` and
-`write_app_file` with `source`, so name them to allow them; an unknown name is refused with the
-valid ones listed); `--json` prints one JSON object per line; `--verbose` adds the app's log;
+run (an action that erases data still asks; `--allow all` leaves out `evaluate_webview_js`,
+`write_app_file` with `source` and `start_browser_pairing`, so name them to allow them; an
+unknown name is refused with the valid ones listed); `--json` prints one JSON object per line; `--verbose` adds the app's log;
+`--device-set <path>` selects the CoreSimulator device set for the run.
 `--no-notifications` answers only in the terminal; `--socket <path>` sets where the MCP server
 listens. It is a Unix socket, not a port: only processes on this Mac that can open the file
 reach it, and the file's permissions guard it.
@@ -263,6 +360,98 @@ reach it, and the file's permissions guard it.
 helper start Tether headless instead of hidden. While Tether is headless the server's
 instructions say so, and the window tools are not offered: show the person screenshots of the
 steps that matter.
+
+## Running standalone without Tether.app
+
+You can run the CLI, MCP server and daemon without installing or opening Tether.app. Build the
+standalone CLI from the repository root and put it on PATH:
+
+```sh
+make standalone-cli
+export PATH="$PWD/build/standalone/bin:$PATH"
+```
+
+Start the standalone daemon with `tether serve --no-web` (or invoke tether-daemon directly):
+
+```sh
+tether serve --no-web
+tether serve --no-web --detached --allow all --socket /tmp/tether/mcp.sock
+tether serve --no-web --device-set /tmp/sims --http-port 48630
+```
+
+Options for `tether serve` include `--no-web` (MCP socket only), `--http-port <port>` (authenticated
+loopback HTTP MCP bridge), `--device-set <path>`, `--state-dir <path>`, `--allow all|<tools>`,
+`--demo`, `--detached`, `--json` and `--socket <path>`.
+
+For an Android host, use `tether serve --android-only --boot-avd <avd-id>`. You can repeat
+`--boot-avd` or boot an emulator from another terminal with `tether boot <avd-id>`. Use
+`--no-web` for CLI and MCP only, or `--web-api-only` for a separately hosted browser page.
+
+When `tether` or tether-mcp runs outside a .app bundle, it automatically looks for tether-daemon via
+`TETHER_DAEMON`, next to its own executable, or on PATH, and starts it when no socket is listening.
+Set `TETHER_MCP_NO_LAUNCH=1` to require a pre-started daemon. Point Claude Code or Codex directly at
+build/standalone/bin/tether-mcp to use MCP without Tether.app.
+
+## Remote control in a web browser
+
+Tether can serve a page that mirrors and controls this Mac's devices in a web browser elsewhere,
+once that browser pairs with a six-digit code.
+
+### Standalone browser UI without Tether.app
+
+With `make standalone` built, `tether serve` finds the browser assets in `build/standalone/web/`,
+starts the MCP socket and the browser page on port 48632, and prints a pairing link:
+
+```sh
+tether serve
+tether serve --port 48635
+tether serve --web-root /path/to/tether/web
+tether serve --network
+tether serve --tunnel
+tether serve --public-origin https://sim.example.com
+tether serve --http-port 48630
+```
+
+Run `make standalone-web` to build the browser assets separately. Pass `--web-api-only` to serve
+`/config.json` and `/ws` for an external web server that proxies those same-origin endpoints.
+Use `--no-web` for CLI and MCP only. To launch the daemon
+directly and allow unattended pairing later, run:
+
+```sh
+tether-daemon --web --pair --allow start_browser_pairing
+tether remote browser
+tether remote browser --tunnel
+```
+
+### With Tether.app headless
+
+On a Mac nobody sits at (a build machine, a CI runner) running Tether.app, a workflow starts it like this:
+
+1. `tether headless --remote-browser --allow start_browser_pairing` (add `--network` to serve the
+   page over HTTPS on the local network, `--allow-host mac.example.ts.net` for a proxy on this
+   Mac). Browser access is on for the run only; Settings ▸ Remote does not change. When the page is
+   up, it prints a remote event with the page's address and an SSH forward, and no code (with
+   `--json`, an object whose event is "remote", with the page, port, SSH forward, network links,
+   certificate fingerprint and proxy names as fields). A page that cannot start, most often
+   because another program has its port, is an error event, and the run goes on without it.
+   With `--socket`, the pairing command the event gives carries the same `--socket`.
+2. When someone is ready, `tether remote browser` (or the agent calls `start_browser_pairing`)
+   opens a code and prints the link with the code in it, for example
+   `http://localhost:48632/#pair=428913`, the SSH forward
+   (`ssh -L 48632:localhost:48632 <this Mac>`) and when the code expires. Add `--tunnel` to expose
+   the page through a quick cloudflared tunnel until Control-C, or `--public-origin <url>` to allow
+   an existing HTTPS reverse proxy and print its pairing link. `--json` prints the same
+   data as one object. Post the link and the code where the person will see them.
+3. The person forwards the port and opens the link, or opens a network link (checking the
+   certificate fingerprint on the browser's warning page against the printed one), and the
+   browser pairs. A code lasts five minutes and a few tries and pairs one browser; running the
+   command again before then prints the same code, and afterwards opens a new one. While another
+   pairing code is open (the iPhone app's pairing sheet), it is refused and that code stays.
+
+Without `--allow start_browser_pairing`, the person at the Mac is asked every time (a notification
+or the headless terminal). `tether remote browser` never starts Tether: it exits 3 when Tether is
+not running, 4 when the person declines and 1 when the page cannot be served (most often another
+program has its port).
 
 ## A Debug build of Tether (contributors)
 

@@ -28,9 +28,32 @@ public protocol RecordingService: AnyObject, Sendable {
     /// Finishes the movie and returns where it is.
     @discardableResult
     func stopRecording(deviceID: DeviceID) async throws -> URL
+    func startRecording(of session: any DeviceSession, to url: URL?, writeIndex: Bool) async throws -> Recording
+    func finishRecording(deviceID: DeviceID) async throws -> RecordingResult
     func activeRecordings() async -> [Recording]
     /// The recordings in progress, now and after every change.
     func recordingUpdates() -> AsyncStream<[Recording]>
+}
+
+public struct RecordingResult: Sendable {
+    public let url: URL
+    public let indexURL: URL?
+
+    public init(url: URL, indexURL: URL? = nil) {
+        self.url = url
+        self.indexURL = indexURL
+    }
+}
+
+extension RecordingService {
+    public func startRecording(of session: any DeviceSession, to url: URL?, writeIndex: Bool) async throws -> Recording {
+        guard !writeIndex else { throw DeviceError.unsupported("recording with a frame index") }
+        return try await startRecording(of: session, to: url)
+    }
+
+    public func finishRecording(deviceID: DeviceID) async throws -> RecordingResult {
+        RecordingResult(url: try await stopRecording(deviceID: deviceID))
+    }
 }
 
 // MARK: Build and run

@@ -50,6 +50,8 @@ pub enum ProtocolError {
     Rejected(Rejection),
     #[error("invalid key")]
     InvalidKey,
+    #[error("the message needs protocol version {needed}; this session speaks {session}")]
+    NeedsVersion { needed: u16, session: u16 },
 }
 
 impl From<snow::Error> for ProtocolError {

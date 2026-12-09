@@ -2,16 +2,20 @@
 //! socket. Nothing here touches the person's Tether: every run sets `TETHER_MCP_SOCKET`, and the
 //! command that may launch the app launches a stub.
 
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use tether_cli::http_bridge::Bridge;
 use tether_core::device::DeviceRegistry;
 use tether_core::host::{ApprovalDecision, FixedApprovals, NoObserver, RecordingService};
-use tether_core::model::{HardwareButton, HidKey, KeyPhase, Recording};
+use tether_core::model::{HardwareButton, HidKey, KeyPhase, Recording, Rect, UiElement};
 use tether_core::server::AgentServer;
 use tether_core::server::socket::scratch_socket_path;
 use tether_core::statefile::{ServerState, ServerSwitch, write_state};
@@ -39,6 +43,24 @@ impl RecordingService for FakeRecorder {
 
     async fn stop_recording(&self, _device_id: &str) -> Result<PathBuf, String> {
         Ok(PathBuf::from("/recordings/take.mov"))
+    }
+}
+
+struct FakeBuffer;
+
+#[async_trait]
+impl tether_core::tools::buffer::RollingBufferHost for FakeBuffer {
+    async fn buffer(
+        &self,
+        device_id: &str,
+        call: &tether_core::tools::buffer::BufferCall,
+    ) -> Result<tether_core::tools::buffer::BufferResult, String> {
+        Ok(tether_core::tools::buffer::BufferResult {
+            json:
+                json!({"device": device_id, "tool": call.tool.name(), "arguments": call.arguments})
+                    .to_string(),
+            jpeg: None,
+        })
     }
 }
 
@@ -79,6 +101,7 @@ impl World {
             Arc::new(NoObserver),
         );
         host.recording = Some(Arc::new(FakeRecorder));
+        host.rolling_buffer = Some(Arc::new(FakeBuffer));
         // Anything a tool writes without being told where goes into the scratch folder.
         host.paths = HostPaths::for_home(socket.parent().unwrap().to_path_buf());
         adjust(&mut host);
@@ -104,6 +127,16 @@ impl World {
     fn tether(&self, args: &[&str]) -> Ran {
         run(&self.socket, args, &[])
     }
+
+    fn bridge(&self) -> SocketAddr {
+        let bridge = self
+            .runtime
+            .block_on(Bridge::bind(self.socket.clone(), 0, TOKEN))
+            .unwrap();
+        let addr = bridge.local_addr().unwrap();
+        self.runtime.spawn(bridge.serve());
+        addr
+    }
 }
 
 impl Drop for World {
@@ -113,7 +146,7 @@ impl Drop for World {
     }
 }
 
-fn run(socket: &Path, args: &[&str], extra: &[(&str, &str)]) -> Ran {
+fn cli(socket: &Path, args: &[&str]) -> Command {
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_tether"));
     command
@@ -122,7 +155,15 @@ fn run(socket: &Path, args: &[&str], extra: &[(&str, &str)]) -> Ran {
         .env("TETHER_MCP_SOCKET", socket)
         .env("TETHER_MCP_NO_LAUNCH", "1")
         .env("TETHER_MCP_OPEN_COMMAND", "/usr/bin/false")
-        .stdin(Stdio::null());
+        .stdin(Stdio::null())
+        .env("XDG_CONFIG_HOME", socket.parent().unwrap().join("config"))
+        .env_remove("TETHER_URL")
+        .env_remove("TETHER_AUTH_TOKEN");
+    command
+}
+
+fn run(socket: &Path, args: &[&str], extra: &[(&str, &str)]) -> Ran {
+    let mut command = cli(socket, args);
     for (key, value) in extra {
         command.env(key, value);
     }
@@ -674,6 +715,99 @@ fn screenshot_without_a_name_uses_a_dated_one_in_the_current_folder() {
     let result = world.tether(&["screenshot", "--json"]).json();
     assert_eq!(result["content"][0]["type"], "image");
     assert_eq!(std::fs::read_dir(world.folder()).unwrap().count(), before);
+}
+
+#[test]
+fn ref_snapshots_and_settle_work_across_cli_invocations() {
+    let world = allow();
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    let page = |title: &str, button: &str| {
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("Heading", Rect::new(20.0, 50.0, 150.0, 30.0)).label(title),
+            UiElement::new("Button", Rect::new(20.0, 100.0, 150.0, 30.0))
+                .label(button)
+                .identifier("action"),
+            UiElement::new("Button", Rect::new(20.0, 900.0, 150.0, 30.0))
+                .label("Below")
+                .identifier("below"),
+        ])
+    };
+    phone.set_ui_tree(page("List", "Open"));
+
+    let visible = world.tether(&["elements", "--refs"]);
+    assert_eq!(visible.code, 0, "{}", visible.stderr);
+    assert!(visible.stdout.contains("@e2 Button \"Open\""));
+    assert!(!visible.stdout.contains("Below"));
+
+    let all = world
+        .tether(&["elements", "--refs", "--all", "--json"])
+        .json();
+    let snapshot: Value =
+        serde_json::from_str(all["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(snapshot["elements"][2]["ref"], "@e3");
+    assert_eq!(snapshot["elements"][2]["offscreen"], true);
+
+    let offscreen = world.tether(&["tap", "@e3"]);
+    assert_eq!(offscreen.code, 1);
+    assert!(offscreen.stderr.contains("offscreen:"));
+    assert!(phone.touches().is_empty());
+
+    phone.set_tree_after_tap(page("Details", "Close"));
+    let tapped = world.tether(&["tap", "@e2", "--settle", "--timeout", "1500"]);
+    assert_eq!(tapped.code, 0, "{}", tapped.stderr);
+    assert!(tapped.stdout.contains("Tapped @e2 \"Open\""));
+    assert!(tapped.stdout.contains("Settled (ax-quiet)"));
+    assert!(tapped.stdout.contains("+ @e5 Button \"Close\""));
+
+    let stale = world.tether(&["tap", "@e2"]);
+    assert_eq!(stale.code, 1);
+    assert!(stale.stderr.contains("stale_ref:"));
+
+    let double = world.tether(&["double-tap", "@e5", "--settle", "--timeout", "10"]);
+    assert_eq!(double.code, 0, "{}", double.stderr);
+    assert!(double.stdout.starts_with("Double-tapped @e5"));
+    assert!(double.stdout.contains("Timed out"));
+    let long = world.tether(&[
+        "long-press",
+        "@e5",
+        "--duration",
+        "10",
+        "--settle",
+        "--timeout",
+        "10",
+    ]);
+    assert_eq!(long.code, 0, "{}", long.stderr);
+    assert!(long.stdout.starts_with("Long-pressed @e5"));
+
+    let settled = world.tether(&["settle", "--timeout", "10", "--json"]);
+    assert_eq!(settled.code, 0, "{}", settled.stderr);
+    let report: Value =
+        serde_json::from_str(settled.json()["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(report["settled"], false);
+    assert_eq!(report["reason"], "timeout");
+    assert_eq!(
+        report["diff"],
+        json!({"added": [], "removed": [], "changed": []})
+    );
+}
+
+#[test]
+fn ref_and_settle_arguments_are_validated() {
+    let world = allow();
+    for args in [
+        vec!["elements", "--all"],
+        vec!["tap", "@e1", "--id", "open"],
+        vec!["double-tap", "@e1", "--x", "10", "--y", "20"],
+        vec!["long-press", "@e1", "--settle", "--timeout", "1.5"],
+        vec!["settle", "--timeout", "0"],
+        vec!["settle", "--timeout", "30001"],
+    ] {
+        let ran = world.tether(&args);
+        assert_eq!(ran.code, 2, "{args:?}: {}", ran.stderr);
+    }
+    let help = world.tether(&["settle", "--help"]);
+    assert!(help.stdout.contains("--timeout <ms>"));
+    assert!(!help.stdout.contains("--timeout <seconds>"));
 }
 
 #[test]
@@ -1407,6 +1541,9 @@ mod skill {
                 tether_core::window::fake::FakeWindowHost::default(),
             ));
             host.app = Some(Arc::new(tether_core::app_host::fake::FakeAppHost::default()));
+            host.browser = Some(Arc::new(
+                tether_core::browser_host::fake::FakeBrowserHost::default(),
+            ));
         });
         // A watch makes `rotate_crown` listed, so the skill may name it.
         let mut devices = tether_core::testing::sample_devices("fake");
@@ -2313,6 +2450,112 @@ fn settings_change_goes_through_when_approved() {
     );
 }
 
+// MARK: Remote control in a browser
+
+#[test]
+fn remote_browser_prints_the_links_and_the_forward() {
+    use tether_core::browser_host::fake::FakeBrowserHost;
+
+    let browser = Arc::new(FakeBrowserHost::default());
+    let host = browser.clone();
+    let world = World::start_with(ApprovalDecision::AllowOnce, move |h| {
+        h.browser = Some(host);
+    });
+    let ran = world.tether(&["remote", "browser"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        ran.stdout
+            .starts_with("Link:      http://localhost:48632/#pair=428913\n"),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        ran.stdout
+            .contains("ssh -L 48632:localhost:48632 <this Mac>"),
+        "{}",
+        ran.stdout
+    );
+    assert!(ran.stdout.contains("Code:      428913"), "{}", ran.stdout);
+    assert!(
+        ran.stderr.contains("Waiting for approval in Tether"),
+        "{}",
+        ran.stderr
+    );
+
+    // --json: the same data as one object, not the MCP result around it.
+    let value = world
+        .tether(&[
+            "remote",
+            "browser",
+            "--network",
+            "--allow-host",
+            "mac.example.ts.net",
+            "--json",
+        ])
+        .json();
+    assert_eq!(value["code"], "428913");
+    assert_eq!(
+        value["links"]["network"][0],
+        "https://test-mac.local:48634/#pair=428913"
+    );
+    assert_eq!(value["certificate_fingerprint"], "AB CD EF 01");
+    assert_eq!(value["allowed_hosts"], json!(["mac.example.ts.net"]));
+    assert!(value.get("content").is_none());
+    assert_eq!(browser.requests().len(), 2);
+    assert!(browser.requests()[1].network);
+}
+
+#[test]
+fn remote_browser_declined_failed_missing_or_unreachable_says_why() {
+    use tether_core::browser_host::fake::FakeBrowserHost;
+
+    let browser = Arc::new(FakeBrowserHost::default());
+    let host = browser.clone();
+    let declining = World::start_with(ApprovalDecision::Deny, move |h| h.browser = Some(host));
+    let ran = declining.tether(&["remote", "browser"]);
+    assert_eq!(ran.code, 4, "{}{}", ran.stdout, ran.stderr);
+    assert!(browser.requests().is_empty());
+
+    let refusing = Arc::new(FakeBrowserHost::default());
+    refusing.refuse("The page's port 48632 is in use by another program.");
+    let host = refusing.clone();
+    let failing = World::start_with(ApprovalDecision::AllowOnce, move |h| {
+        h.browser = Some(host);
+    });
+    let ran = failing.tether(&["remote", "browser"]);
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.stderr.contains("in use by another program"),
+        "{}",
+        ran.stderr
+    );
+
+    // A Tether without browser access does not offer the tool.
+    let without = allow();
+    let ran = without.tether(&["remote", "browser"]);
+    assert_eq!(ran.code, 5, "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("start_browser_pairing"),
+        "{}",
+        ran.stderr
+    );
+
+    // No Tether at all: exit 3 and what to start, even with launching allowed.
+    let socket = scratch_socket_path("cli");
+    let ran = run(
+        &socket,
+        &["remote", "browser"],
+        &[("TETHER_MCP_NO_LAUNCH", "")],
+    );
+    assert_eq!(ran.code, 3, "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("tether headless --remote-browser"),
+        "{}",
+        ran.stderr
+    );
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
 // MARK: Temporary simulators
 
 /// Waits a moment for `check`: the server deletes a closed connection's simulators in the
@@ -2537,17 +2780,673 @@ fn the_device_environment_variable_stands_in_for_the_device_argument() {
     );
 }
 
+const TOKEN: &str = "test-token";
+
+fn http(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (String, String) {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    )
+    .unwrap();
+    for (key, value) in headers {
+        write!(stream, "{key}: {value}\r\n").unwrap();
+    }
+    write!(stream, "\r\n{body}").unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    (head.to_owned(), body.to_owned())
+}
+
 #[test]
-fn serve_starts_the_standalone_daemon_with_android_options() {
+fn the_bridge_checks_every_route_and_forwards_json_rpc_to_the_socket() {
+    let world = allow();
+    let addr = world.bridge();
+    assert!(addr.ip().is_loopback());
+    for path in ["/health", "/health?token=test-token", "/mcp", "/other"] {
+        let method = if path == "/mcp" { "POST" } else { "GET" };
+        let (head, _) = http(addr, method, path, &[], "");
+        assert!(head.starts_with("HTTP/1.1 401"), "{head}");
+        assert!(head.to_lowercase().contains("www-authenticate: bearer"));
+    }
+    let auth = [("Authorization", "Bearer test-token")];
+    let (head, body) = http(addr, "GET", "/health", &auth, "");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap(),
+        json!({"status": "ok"})
+    );
+
+    let initialize = json!({"jsonrpc": "2.0", "id": "init", "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "HTTP test", "version": "1"}
+    }});
+    let (head, body) = http(addr, "POST", "/mcp", &auth, &initialize.to_string());
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let response: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(response["id"], "init");
+    assert_eq!(response["result"]["serverInfo"]["name"], "tether");
+    let session = head
+        .lines()
+        .find_map(|line| line.strip_prefix("mcp-session-id: "))
+        .unwrap();
+    let headers = [auth[0], ("Mcp-Session-Id", session)];
+    let (head, _) = http(
+        addr,
+        "POST",
+        "/mcp",
+        &headers,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+    );
+    assert!(head.starts_with("HTTP/1.1 202"), "{head}");
+    let (head, body) = http(
+        addr,
+        "POST",
+        "/mcp",
+        &headers,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+    );
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let response: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        response["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "list_devices")
+    );
+    let (head, _) = http(addr, "DELETE", "/mcp", &headers, "");
+    assert!(head.starts_with("HTTP/1.1 204"), "{head}");
+    let (head, _) = http(
+        addr,
+        "POST",
+        "/mcp",
+        &headers,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
+    );
+    assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+}
+
+#[test]
+fn ten_wrong_http_tokens_lock_out_the_loopback_bucket() {
+    let world = allow();
+    let addr = world.bridge();
+    for _ in 0..10 {
+        let (head, _) = http(
+            addr,
+            "GET",
+            "/health",
+            &[("Authorization", "Bearer wrong")],
+            "",
+        );
+        assert!(head.starts_with("HTTP/1.1 401"), "{head}");
+    }
+    for token in ["Bearer wrong", "Bearer test-token"] {
+        let (head, _) = http(addr, "GET", "/health", &[("Authorization", token)], "");
+        assert!(head.starts_with("HTTP/1.1 429"), "{head}");
+        assert!(head.contains("retry-after: 60"), "{head}");
+    }
+}
+
+#[test]
+fn connect_saves_only_the_validated_url_and_selects_targets_in_order() {
+    let world = allow();
+    let url = format!("http://{}", world.bridge());
+    let profile = world.folder().join("config/tether/remote.json");
+    let token_env = [("TETHER_AUTH_TOKEN", TOKEN)];
+    assert_eq!(
+        world.tether(&["connect", "--json"]).json(),
+        json!({"url": null})
+    );
+
+    let missing = world.tether(&["connect", &url]);
+    assert_eq!(missing.code, 2, "{}", missing.stderr);
+    let wrong = world.tether(&["connect", &url, "--auth-token", "wrong"]);
+    assert_eq!(wrong.code, 3, "{}", wrong.stderr);
+    assert!(wrong.stderr.contains("401"));
+    assert!(!profile.exists());
+
+    let saved = world.tether(&[
+        "connect",
+        &format!("{url}/"),
+        "--auth-token",
+        TOKEN,
+        "--json",
+    ]);
+    assert_eq!(saved.code, 0, "{}", saved.stderr);
+    assert_eq!(saved.json(), json!({"url": url}));
+    assert_eq!(
+        std::fs::metadata(&profile).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let contents = std::fs::read_to_string(&profile).unwrap();
+    assert!(!contents.contains(TOKEN));
+    assert_eq!(
+        serde_json::from_str::<Value>(&contents).unwrap(),
+        json!({"url": url})
+    );
+    assert_eq!(world.tether(&["connect"]).stdout.trim(), url);
+    assert_eq!(
+        world.tether(&["devices"]).code,
+        2,
+        "the token must be supplied again"
+    );
+
+    let from_profile = run(&world.socket, &["status", "--json"], &token_env);
+    assert_eq!(from_profile.json()["url"], url);
+    let other_url = format!("http://{}", world.bridge());
+    let from_env = run(
+        &world.socket,
+        &["status", "--json"],
+        &[token_env[0], ("TETHER_URL", &other_url)],
+    );
+    assert_eq!(from_env.json()["url"], other_url);
+    let from_flag = run(
+        &world.socket,
+        &["--url", &url, "status", "--json", "--auth-token", TOKEN],
+        &[("TETHER_URL", &other_url), ("TETHER_AUTH_TOKEN", "wrong")],
+    );
+    assert_eq!(from_flag.json()["url"], url);
+
+    let invalid = world.tether(&[
+        "connect",
+        "https://example.com/?token=secret",
+        "--auth-token",
+        TOKEN,
+    ]);
+    assert_eq!(invalid.code, 2, "{}", invalid.stderr);
+    assert_eq!(std::fs::read_to_string(&profile).unwrap(), contents);
+    assert_eq!(
+        world.tether(&["disconnect", "--json"]).json(),
+        json!({"url": null})
+    );
+    assert_eq!(world.tether(&["disconnect"]).code, 0);
+    assert!(!profile.exists());
+    assert_eq!(
+        world.tether(&["status", "--json"]).json()["socket"],
+        world.socket.to_str().unwrap()
+    );
+}
+
+#[test]
+fn ordinary_commands_work_remotely_without_a_local_socket() {
+    let world = allow();
+    let url = format!("http://{}", world.bridge());
+    let socket = world.folder().join("missing.sock");
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    phone.set_ui_tree(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("Button", Rect::new(20.0, 100.0, 150.0, 30.0))
+                .label("Open")
+                .identifier("action"),
+        ]),
+    );
+    let remote = |args: &[&str]| {
+        run(
+            &socket,
+            args,
+            &[("TETHER_URL", &url), ("TETHER_AUTH_TOKEN", TOKEN)],
+        )
+    };
+    let devices = remote(&["devices"]);
+    assert_eq!(devices.code, 0, "{}", devices.stderr);
+    assert!(devices.stdout.contains("Fake iPhone"), "{}", devices.stdout);
+    let elements = remote(&["elements", "--refs"]);
+    assert_eq!(elements.code, 0, "{}", elements.stderr);
+    assert!(
+        elements.stdout.contains("@e1 Button \"Open\""),
+        "{}",
+        elements.stdout
+    );
+    let tap = remote(&["tap", "@e1"]);
+    assert_eq!(tap.code, 0, "{}", tap.stderr);
+    assert!(tap.stdout.contains("Tapped @e1 \"Open\""));
+    assert!(!phone.touches().is_empty());
+    let shot = remote(&["screenshot", "-o", "remote.png"]);
+    assert_eq!(shot.code, 0, "{}", shot.stderr);
+    assert_eq!(
+        std::fs::read(world.folder().join("remote.png")).unwrap(),
+        TINY_PNG
+    );
+}
+
+/// A foreground command that is stopped even when an assertion fails.
+struct Foreground(Child);
+
+impl Foreground {
+    fn start(mut command: Command) -> (Self, std::sync::mpsc::Receiver<String>) {
+        let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        (Self(child), rx)
+    }
+
+    fn interrupt(&mut self) {
+        // SAFETY: the PID belongs to the child we started above.
+        assert_eq!(
+            unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGINT) },
+            0
+        );
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                assert!(status.success(), "{status}");
+                return;
+            }
+            assert!(Instant::now() < until, "tunnel did not stop after SIGINT");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Foreground {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn fake_cloudflared(folder: &Path) {
+    let script = folder.join("cloudflared");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > tunnel-args\nprintf '%s\\n' \"$$\" > tunnel-pid\necho 'INF | https://test-quick.trycloudflare.com |' >&2\nexec /bin/sleep 60\n",
+    ).unwrap();
+    std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn fake_tunnel_stopped(folder: &Path) {
+    let pid: libc::pid_t = std::fs::read_to_string(folder.join("tunnel-pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: signal 0 only checks whether the fake command is alive.
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+}
+
+#[test]
+fn tunnel_validates_its_origin_and_requires_the_local_mcp_server() {
+    let world = allow();
+    let missing = world.folder().join("missing.sock");
+    assert_eq!(
+        run(
+            &missing,
+            &["tunnel", "--public-origin", "https://example.com"],
+            &[]
+        )
+        .code,
+        3
+    );
+    let invalid = world.tether(&["tunnel", "--public-origin", "https://example.com/path"]);
+    assert_eq!(invalid.code, 2);
+    assert!(invalid.stderr.contains("--public-origin"));
+    let missing_binary = run(
+        &world.socket,
+        &["tunnel"],
+        &[("PATH", world.folder().to_str().unwrap())],
+    );
+    assert_eq!(missing_binary.code, 1);
+    assert!(missing_binary.stderr.contains("brew install cloudflared"));
+}
+
+#[test]
+fn tunnel_public_origin_skips_cloudflared_and_serves_until_interrupted() {
+    let world = allow();
+    let mut cmd = cli(
+        &world.socket,
+        &[
+            "tunnel",
+            "--public-origin",
+            "https://EXAMPLE.COM:8443/",
+            "--json",
+        ],
+    );
+    cmd.env("PATH", world.folder());
+    let (mut child, lines) = Foreground::start(cmd);
+    let report: Value =
+        serde_json::from_str(&lines.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
+    assert_eq!(report["public_url"], "https://example.com:8443");
+    let url = report["local_url"].as_str().unwrap();
+    let token = report["token"].as_str().unwrap();
+    let generated =
+        base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, token).unwrap();
+    assert_eq!(generated.len(), 32);
+    let addr = url.strip_prefix("http://").unwrap().parse().unwrap();
+    let (head, _) = http(
+        addr,
+        "GET",
+        "/health",
+        &[("Authorization", &format!("Bearer {token}"))],
+        "",
+    );
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    child.interrupt();
+    assert!(TcpStream::connect(addr).is_err());
+}
+
+#[test]
+fn tunnel_starts_cloudflared_and_reaps_it_on_interrupt() {
+    let world = allow();
+    fake_cloudflared(world.folder());
+    let mut cmd = cli(&world.socket, &["tunnel", "--auth-token", TOKEN]);
+    cmd.env("PATH", world.folder());
+    let (mut child, lines) = Foreground::start(cmd);
+    let next = || lines.recv_timeout(Duration::from_secs(5)).unwrap();
+    let local = next().strip_prefix("Local URL:  ").unwrap().to_owned();
+    assert_eq!(next(), "Public URL: https://test-quick.trycloudflare.com");
+    assert_eq!(next(), "Token:      test-token");
+    assert_eq!(next(), "");
+    assert_eq!(next(), "On the client machine:");
+    assert_eq!(next(), "  export TETHER_AUTH_TOKEN='test-token'");
+    assert_eq!(
+        next(),
+        "  tether connect 'https://test-quick.trycloudflare.com'"
+    );
+    assert_eq!(
+        std::fs::read_to_string(world.folder().join("tunnel-args")).unwrap(),
+        format!("tunnel\n--url\n{local}\n--no-autoupdate\n")
+    );
+    child.interrupt();
+    fake_tunnel_stopped(world.folder());
+}
+
+#[test]
+fn remote_browser_public_origin_allows_host_and_prints_public_link() {
+    use tether_core::browser_host::fake::FakeBrowserHost;
+
+    let browser = Arc::new(FakeBrowserHost::default());
+    let host = browser.clone();
+    let world = World::start_with(ApprovalDecision::AllowOnce, move |h| {
+        h.browser = Some(host);
+    });
+    let ran = world.tether(&[
+        "remote",
+        "browser",
+        "--public-origin",
+        "https://SIM.EXAMPLE.COM:8443/",
+    ]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        ran.stdout
+            .contains("Public:    https://sim.example.com:8443/#pair=428913\n"),
+        "{}",
+        ran.stdout
+    );
+    assert_eq!(browser.requests()[0].allow_hosts, ["sim.example.com:8443"]);
+
+    let json = world
+        .tether(&[
+            "remote",
+            "browser",
+            "--public-origin",
+            "https://sim.example.com",
+            "--json",
+        ])
+        .json();
+    assert_eq!(json["public_url"], "https://sim.example.com/#pair=428913");
+    assert_eq!(json["allowed_hosts"], json!(["sim.example.com"]));
+}
+
+#[test]
+fn remote_browser_tunnel_allows_quick_host_and_reaps_cloudflared_on_interrupt() {
+    use tether_core::browser_host::fake::FakeBrowserHost;
+
+    let browser = Arc::new(FakeBrowserHost::default());
+    let host = browser.clone();
+    let world = World::start_with(ApprovalDecision::AllowOnce, move |h| {
+        h.browser = Some(host);
+    });
+    fake_cloudflared(world.folder());
+
+    let mut cmd = cli(&world.socket, &["remote", "browser", "--tunnel", "--json"]);
+    cmd.env("PATH", world.folder());
+    let (mut child, lines) = Foreground::start(cmd);
+    let report: Value =
+        serde_json::from_str(&lines.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
+    assert_eq!(
+        report["public_url"],
+        "https://test-quick.trycloudflare.com/#pair=428913"
+    );
+    assert_eq!(
+        report["allowed_hosts"],
+        json!(["test-quick.trycloudflare.com"])
+    );
+    assert_eq!(
+        browser.requests()[0].allow_hosts,
+        ["test-quick.trycloudflare.com"]
+    );
+    let args = std::fs::read_to_string(world.folder().join("tunnel-args")).unwrap();
+    assert!(
+        args.starts_with("tunnel\n--url\nhttp://127.0.0.1:"),
+        "{args}"
+    );
+    child.interrupt();
+    fake_tunnel_stopped(world.folder());
+}
+
+#[test]
+fn remote_browser_tunnel_reaps_cloudflared_when_declined() {
+    use tether_core::browser_host::fake::FakeBrowserHost;
+
+    let browser = Arc::new(FakeBrowserHost::default());
+    let host = browser.clone();
+    let world = World::start_with(ApprovalDecision::Deny, move |h| {
+        h.browser = Some(host);
+    });
+    fake_cloudflared(world.folder());
+
+    let ran = run(
+        &world.socket,
+        &["remote", "browser", "--tunnel"],
+        &[("PATH", world.folder().to_str().unwrap())],
+    );
+    assert_eq!(ran.code, 4, "{}{}", ran.stdout, ran.stderr);
+    fake_tunnel_stopped(world.folder());
+}
+
+#[test]
+fn offline_recording_inspection_forwards_args_and_exit_without_a_server() {
     use std::os::unix::fs::PermissionsExt;
 
-    let scratch = scratch_socket_path("serve-android");
+    let socket = scratch_socket_path("inspect-test");
+    let scratch = socket.parent().unwrap();
+    std::fs::create_dir(scratch).unwrap();
+    let helper = scratch.join("mock inspect");
+    std::fs::write(
+        &helper,
+        "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\nprintf 'helper error\\n' >&2\nexit 37\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for args in [
+        vec![
+            "frame",
+            "my movie.mov",
+            "--at",
+            "1.25",
+            "--output",
+            "my frame.png",
+            "--index",
+            "my index.jsonl",
+            "--json",
+        ],
+        vec![
+            "diff",
+            "my movie.mov",
+            "--from",
+            "1",
+            "--to",
+            "2",
+            "--threshold",
+            "7",
+        ],
+        vec!["changes", "my movie.mov", "--from", "-0.2", "--json"],
+    ] {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_tether"))
+            .current_dir(scratch)
+            .env("TETHER_RECORDING_INSPECT", &helper)
+            .arg("record")
+            .args(&args)
+            .output()
+            .unwrap();
+        let expected: String = args.iter().map(|arg| format!("<{arg}>\n")).collect();
+        assert_eq!(result.status.code(), Some(37));
+        assert_eq!(result.stdout, expected.as_bytes());
+        assert_eq!(result.stderr, b"helper error\n");
+    }
+    std::fs::remove_dir_all(scratch).unwrap();
+}
+
+#[test]
+fn rolling_buffer_cli_forwards_options_and_uses_no_approval() {
+    let world = World::start(ApprovalDecision::Deny);
+    let ran = world.tether(&[
+        "buffer",
+        "start",
+        "--seconds",
+        "15.5",
+        "--fps",
+        "3",
+        "--quality",
+        "0.7",
+        "--json",
+    ]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let response: Value =
+        serde_json::from_str(ran.json()["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(response["tool"], "buffer_start");
+    assert_eq!(
+        response["arguments"],
+        json!({"seconds": 15.5, "fps": 3, "jpeg_quality": 0.7})
+    );
+    let ran = world.tether(&[
+        "buffer",
+        "list",
+        "--from",
+        "500",
+        "--to",
+        "10",
+        "--changed-only",
+        "--json",
+    ]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let response: Value =
+        serde_json::from_str(ran.json()["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        response["arguments"],
+        json!({"from_ms": 500.0, "to_ms": 10.0, "changed_only": true})
+    );
+}
+
+#[test]
+fn serve_launches_standalone_daemon_without_mac_app() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = scratch_socket_path("serve");
     let dir = scratch.parent().unwrap();
     std::fs::create_dir_all(dir).unwrap();
-    let daemon = dir.join("tether-daemon");
-    std::fs::write(&daemon, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
-    std::fs::set_permissions(&daemon, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let output = run(
+    let fake_daemon = dir.join("tether-daemon");
+    let args_file = dir.join("daemon-args");
+    std::fs::write(
+        &fake_daemon,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n",
+            args_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_daemon, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let ran = run(
+        &scratch,
+        &[
+            "serve",
+            "--no-web",
+            "--demo",
+            "--detached",
+            "--allow",
+            "open_url",
+        ],
+        &[("TETHER_DAEMON", fake_daemon.to_str().unwrap())],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let recorded = std::fs::read_to_string(&args_file).unwrap();
+    assert_eq!(
+        recorded,
+        format!(
+            "--socket\n{}\n--allow\nopen_url\n--demo\n--detached\n",
+            scratch.display()
+        )
+    );
+
+    let ran = run(
+        &scratch,
+        &["serve", "--demo"],
+        &[("TETHER_DAEMON", fake_daemon.to_str().unwrap())],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        std::fs::read_to_string(&args_file)
+            .unwrap()
+            .ends_with("--demo\n--web-if-available\n")
+    );
+
+    // Default `tether serve` starts the paired browser UI too.
+    let ran = run(
+        &scratch,
+        &["serve", "--demo", "--port", "48639"],
+        &[("TETHER_DAEMON", fake_daemon.to_str().unwrap())],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let recorded = std::fs::read_to_string(&args_file).unwrap();
+    assert_eq!(
+        recorded,
+        format!(
+            "--socket\n{}\n--demo\n--web\n--pair\n--web-port\n48639\n",
+            scratch.display()
+        )
+    );
+
+    for web_args in [
+        vec!["--web-root", dir.to_str().unwrap()],
+        vec!["--web-api-only"],
+    ] {
+        let mut args = vec!["serve", "--demo"];
+        args.extend(web_args.iter().copied());
+        let ran = run(
+            &scratch,
+            &args,
+            &[("TETHER_DAEMON", fake_daemon.to_str().unwrap())],
+        );
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        let recorded = std::fs::read_to_string(&args_file).unwrap();
+        assert!(recorded.ends_with(&format!("--web\n--pair\n{}\n", web_args.join("\n"))));
+    }
+
+    let ran = run(
         &scratch,
         &[
             "serve",
@@ -2556,16 +3455,45 @@ fn serve_starts_the_standalone_daemon_with_android_options() {
             "Pixel_9",
             "--boot-avd",
             "Pixel Tablet",
-            "--demo",
+            "--no-web",
         ],
-        &[("TETHER_DAEMON", daemon.to_str().unwrap())],
+        &[("TETHER_DAEMON", fake_daemon.to_str().unwrap())],
     );
-    assert_eq!(output.code, 0, "{}", output.stderr);
-    assert_eq!(
-        output.stdout,
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let recorded = std::fs::read_to_string(&args_file).unwrap();
+    assert!(recorded.ends_with("--android-only\n--boot-avd\nPixel_9\n--boot-avd\nPixel Tablet\n"));
+
+    // `tether serve --tunnel` launches cloudflared, passes its host, prints Public link, and reaps both on Ctrl+C.
+    let tunnel_daemon = dir.join("tether-daemon-tunnel");
+    let tunnel_args_file = dir.join("daemon-tunnel-args");
+    std::fs::write(
+        &tunnel_daemon,
         format!(
-            "--socket\n{}\n--demo\n--android-only\n--boot-avd\nPixel_9\n--boot-avd\nPixel Tablet\n",
-            scratch.display()
-        )
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\necho 'Open http://localhost:48639/#pair=428913 to pair. Code 428913 expires at 2026-12-08T05:00:00Z.'\nwhile :; do /bin/sleep 60; done\n",
+            tunnel_args_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&tunnel_daemon, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake_cloudflared(dir);
+
+    let mut cmd = cli(&scratch, &["serve", "--tunnel", "--port", "48639"]);
+    cmd.env("TETHER_DAEMON", &tunnel_daemon);
+    cmd.env("PATH", dir);
+    let (mut child, lines) = Foreground::start(cmd);
+    let first = lines.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(first.contains("#pair=428913"), "{first}");
+    let second = lines.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        second,
+        "Public:    https://test-quick.trycloudflare.com/#pair=428913"
     );
+    let daemon_args = std::fs::read_to_string(&tunnel_args_file).unwrap();
+    assert!(
+        daemon_args.contains("--allow-host\ntest-quick.trycloudflare.com\n"),
+        "{daemon_args}"
+    );
+    child.interrupt();
+    fake_tunnel_stopped(dir);
+    let _ = std::fs::remove_dir_all(dir);
 }

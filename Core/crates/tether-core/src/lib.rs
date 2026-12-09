@@ -22,6 +22,7 @@
 //! - [`app_files`]: files in an app's containers, for the `*_app_file*` tools.
 //! - [`app_host`]: Tether's own settings and diagnostics, for `get_tether_settings`,
 //!   `set_tether_setting` and `export_diagnostics`.
+//! - [`browser_host`]: remote control in a web browser, for `start_browser_pairing`.
 //! - [`accessibility`]: the accessibility audit and the VoiceOver navigator, for the
 //!   Accessibility tab and `accessibility_audit`.
 
@@ -30,6 +31,8 @@ pub mod activity;
 pub mod app_actions;
 pub mod app_files;
 pub mod app_host;
+pub mod ax_refs;
+pub mod browser_host;
 pub mod build;
 pub mod build_history;
 pub mod camera;

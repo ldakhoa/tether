@@ -35,6 +35,8 @@ let package = Package(
                 "TetherRemoteFFI",
                 .product(name: "TetherCore", package: "TetherCore", condition: .when(platforms: [.macOS])),
             ],
+            // The web client the Mac serves to a browser on the same Mac (see BrowserAccess.swift).
+            resources: [.copy("Web")],
             swiftSettings: strict
         ),
         .target(name: "TetherRemoteClient", dependencies: ["TetherRemoteKit", "TetherRemoteFFI"], swiftSettings: strict),

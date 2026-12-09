@@ -31,6 +31,7 @@ public final class FakeAppActionsSession: AppActionsSession {
         var failures: [Operation: String] = [:]
         var delays: [Operation: Duration] = [:]
         var statusBar: StatusBarOverride?
+        var permissions: [AppPermissionEntry] = []
         var defaults: [String: [DefaultsDomainContents]] = [:]
     }
 
@@ -145,6 +146,22 @@ public final class FakeAppActionsSession: AppActionsSession {
     public func changePermission(_ change: PermissionChange, of service: PrivacyService, for bundleID: String?) async throws {
         try require(.permissions, "changing permissions")
         try await check(.changePermission, record: .changePermission(change, service, bundleID: bundleID))
+        state.withLock { state in
+            state.permissions.removeAll {
+                (bundleID == nil || $0.bundleID == bundleID) && (service == .all || $0.service == service)
+            }
+            guard let bundleID, change != .reset else { return }
+            state.permissions.append(AppPermissionEntry(
+                bundleID: bundleID, service: service, authorization: change == .grant ? "granted" : "denied"
+            ))
+        }
+    }
+
+    public func listPermissions(for bundleID: String?) async throws -> AppPermissionsSnapshot {
+        try require(.permissions, "listing permissions")
+        return state.withLock { state in
+            AppPermissionsSnapshot(entries: state.permissions.filter { bundleID == nil || $0.bundleID == bundleID })
+        }
     }
 
     public func statusBarOverride() async throws -> StatusBarOverride? {

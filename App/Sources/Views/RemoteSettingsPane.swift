@@ -1,6 +1,7 @@
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import SwiftUI
+import TetherCore
 import TetherRemoteHost
 import TetherTheme
 
@@ -19,6 +20,10 @@ struct RemoteSettingsPane: View {
                     Text(SettingsItem.remoteControl.detail)
                 }
                 .tint(ThemeStyle(.accent))
+                if let forThisRun = remote.forThisRunText {
+                    Label(forThisRun, systemImage: "clock")
+                        .foregroundStyle(.theme.secondaryText)
+                }
                 LabeledContent("Status") {
                     StatusLine(text: remote.statusText, color: color(remote.health), healthy: remote.health != .failed)
                 }
@@ -29,11 +34,29 @@ struct RemoteSettingsPane: View {
                     Text("New Device")
                     Text(remote.isEnabled ? SettingsItem.pairDevice.detail : "Turn on remote control to pair a device.")
                 }
+                LabeledContent {
+                    Button("Open in Browser") { remote.openInBrowser() }
+                        .disabled(!remote.browser.isRunning)
+                } label: {
+                    Text("Browser")
+                    Text(remote.browserText)
+                }
+                NetworkAccessRows(remote: remote)
+                AllowedHostsRow(remote: remote)
+                Toggle(isOn: Binding(get: { remote.allowsBrowserTools }, set: { remote.setAllowsBrowserTools($0) })) {
+                    Text("Allow Debugging Tools in the Browser")
+                    Text("A paired browser can inspect elements, manage running apps, read reports and logs, and change supported device settings.")
+                }
+                .tint(ThemeStyle(.accent))
                 if let paired = remote.lastPaired {
                     Label("\(paired.name) is paired. Its fingerprint is \(paired.fingerprint).", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.theme.secondaryText)
                         .textSelection(.enabled)
                 }
+            } footer: {
+                Text("Open in Browser mirrors and controls this Mac’s devices in a browser. A browser pairs itself the first time it is opened from here; elsewhere it asks for a code. With Allow on This Network, other devices on this network open the address shown over HTTPS, with a certificate Tether made for itself: their browser warns about it the first time, so check that the fingerprint on its warning page matches the one here before you continue. Without it, Tether serves the page to this Mac only, and other machines can open it through an SSH forward, or through a proxy such as Tailscale Serve that forwards to localhost:\(String(Tether.identity.remoteBrowserPort)). List the proxy’s name under Also Allow These Addresses. Browser debugging calls appear in the activity list under the browser’s name. The browser can also change supported settings on the selected device.")
+                    .font(.caption)
+                    .foregroundStyle(.theme.secondaryText)
             }
             Section {
                 if remote.clients.isEmpty {
@@ -82,6 +105,74 @@ struct RemoteSettingsPane: View {
         case .ok: .green
         case .failed: .red
         }
+    }
+}
+
+/// The Allow on This Network switch and, while the page is served on the local network, the
+/// certificate's fingerprint to compare with the browser's warning page.
+private struct NetworkAccessRows: View {
+    let remote: RemoteModel
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { remote.servesBrowserNetwork }, set: { remote.setAllowsBrowserNetwork($0) })) {
+            Text("Allow on This Network")
+            Text(remote.browserNetworkText)
+                .textSelection(.enabled)
+            let others = remote.browserNetworkOtherAddresses
+            if !others.isEmpty {
+                Text("Also \(others.formatted(.list(type: .or)))")
+                    .textSelection(.enabled)
+            }
+        }
+        .tint(ThemeStyle(.accent))
+        if let fingerprint = remote.browserNetworkFingerprint {
+            LabeledContent {
+                Text(fingerprint)
+                    .font(.caption.monospaced())
+                    .multilineTextAlignment(.trailing)
+                    .textSelection(.enabled)
+                    .accessibilityLabel("Certificate fingerprint \(fingerprint)")
+            } label: {
+                Text("Certificate Fingerprint")
+                Text("SHA-256")
+            }
+        }
+    }
+}
+
+/// The extra host names for the browser page, typed as text. Applied when the field is submitted
+/// or loses focus, so a name half typed is not reported as wrong.
+private struct AllowedHostsRow: View {
+    let remote: RemoteModel
+    @State private var draft = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        TextField(text: $draft, prompt: Text(verbatim: "mac-name.example.ts.net")) {
+            Text("Also Allow These Addresses")
+            Text("Names of proxies on this Mac, separated by commas or spaces")
+        }
+        .focused($isFocused)
+        .onSubmit(commit)
+        .onChange(of: isFocused) { _, focused in
+            if !focused { commit() }
+        }
+        .onAppear { draft = remote.browserAllowedHostsText }
+        let invalid = remote.browserAllowedHosts.invalid
+        if !invalid.isEmpty {
+            Label {
+                Text("Not valid names, ignored: \(invalid.formatted(.list(type: .and)))")
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+            }
+            .font(.callout)
+            .foregroundStyle(.theme.error)
+        }
+    }
+
+    private func commit() {
+        guard draft != remote.browserAllowedHostsText else { return }
+        remote.setBrowserAllowedHosts(text: draft)
     }
 }
 

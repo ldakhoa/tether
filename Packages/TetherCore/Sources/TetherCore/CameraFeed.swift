@@ -67,6 +67,16 @@ public struct MacCamera: Identifiable, Hashable, Sendable {
     }
 }
 
+/// Controls horizontal mirroring of the camera preview.
+public enum CameraMirrorMode: String, CaseIterable, Sendable, Codable {
+    /// Mirrors the front camera preview.
+    case auto
+    /// Mirrors both camera previews.
+    case on
+    /// Keeps both camera previews unmirrored.
+    case off
+}
+
 /// What a simulator's camera shows now.
 public struct CameraFeedStatus: Hashable, Sendable {
     /// The image, video or Mac camera selected for the feed.
@@ -74,6 +84,7 @@ public struct CameraFeedStatus: Hashable, Sendable {
     /// Whether the simulator is showing its programmatic test pattern. The camera is off when
     /// this is false and `source` is nil.
     public var isPlaceholder: Bool
+    public var mirrorMode: CameraMirrorMode
     /// The size of the frames apps receive, in pixels, portrait.
     public var width: Int
     public var height: Int
@@ -82,9 +93,10 @@ public struct CameraFeedStatus: Hashable, Sendable {
     /// Why the source stopped delivering, e.g. a camera that was unplugged.
     public var problem: String?
 
-    public init(source: CameraFeedSource? = nil, width: Int = 0, height: Int = 0, framesWritten: Int = 0, problem: String? = nil, isPlaceholder: Bool = false) {
+    public init(source: CameraFeedSource? = nil, width: Int = 0, height: Int = 0, framesWritten: Int = 0, problem: String? = nil, isPlaceholder: Bool = false, mirrorMode: CameraMirrorMode = .auto) {
         self.source = source
         self.isPlaceholder = isPlaceholder
+        self.mirrorMode = mirrorMode
         self.width = width
         self.height = height
         self.framesWritten = framesWritten
@@ -105,6 +117,10 @@ public protocol CameraFeedSession: DeviceSession {
     /// no picture or a Mac camera Tether is not allowed to use.
     func setCameraFeedSource(_ source: CameraFeedSource?) async throws
 
+    func setCameraFeedPlaceholder() async throws
+    var cameraFeedMirrorMode: CameraMirrorMode { get }
+    func setCameraFeedMirrorMode(_ mode: CameraMirrorMode) async throws
+
     /// Launches the app with the camera, quitting a copy that is running. The app sees whatever
     /// the source is, and black while it is off.
     @discardableResult
@@ -115,4 +131,16 @@ public protocol CameraFeedSession: DeviceSession {
 
     /// This Mac's cameras, in the order macOS lists them.
     func macCameras() async -> [MacCamera]
+}
+
+extension CameraFeedSession {
+    public func setCameraFeedPlaceholder() async throws {
+        throw DeviceError.unsupported("setting a camera placeholder")
+    }
+
+    public var cameraFeedMirrorMode: CameraMirrorMode { cameraFeedStatus.mirrorMode }
+
+    public func setCameraFeedMirrorMode(_ mode: CameraMirrorMode) async throws {
+        throw DeviceError.unsupported("setting camera mirroring")
+    }
 }

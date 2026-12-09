@@ -1,0 +1,22 @@
+{
+  "name": "tether-middleware",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Mount Tether's browser preview on a development server",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.mjs"
+    }
+  },
+  "types": "./src/index.d.ts",
+  "files": ["src"],
+  "scripts": {
+    "test": "node --test"
+  }
+}

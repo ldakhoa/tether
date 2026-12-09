@@ -7,13 +7,16 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 
 use super::call::{
-    FillField, Motion, ReportChoice, ScrollDirection, TapTarget, ToolCall, last_component,
+    FillField, Motion, ReportChoice, ScrollDirection, SettleOptions, TapTarget, ToolCall,
+    last_component,
 };
 use super::navigation::{self, NavigationCall};
-use super::{Content, ToolFailure, ToolHost, ToolOutput};
+use super::session::unless_cancelled;
+use super::{Content, ToolFailure, ToolHost, ToolOutput, settle};
+use crate::ax_refs::{self, RefError, SnapshotFilter};
 use crate::build::{BuildEvent, BuildRequest, install_and_launch};
 use crate::crash;
-use crate::device::{DeviceSession, pause};
+use crate::device::{DeviceSession, current_cancellation, pause};
 use crate::model::*;
 use crate::ui::{self, ElementQuery, format};
 use crate::upright::UprightSession;
@@ -67,12 +70,14 @@ impl Executor<'_> {
             ToolCall::BootDevice => {
                 let device = require(device)?;
                 self.host.registry.boot(&device.id).await?;
+                self.retire_refs(&device.id);
                 return Ok(ToolOutput::text(format!("Booted {}.", device.name))
                     .with_summary(format!("Boot {}", device.name)));
             }
             ToolCall::ShutdownDevice => {
                 let device = require(device)?;
                 self.host.registry.shutdown(&device.id).await?;
+                self.retire_refs(&device.id);
                 return Ok(ToolOutput::text(format!("Shut down {}.", device.name))
                     .with_summary(format!("Shut down {}", device.name)));
             }
@@ -99,6 +104,9 @@ impl Executor<'_> {
                 // Tether itself, not a device: no session is opened.
                 return super::tether_app::run(self.host, call).await;
             }
+            ToolCall::Browser(call) => {
+                return super::browser::run(self.host, call).await;
+            }
             ToolCall::Lookin(call) => {
                 return super::lookin::run(self.host, require(device)?, call).await;
             }
@@ -110,6 +118,9 @@ impl Executor<'_> {
             }
             ToolCall::Web(call) => {
                 return super::webview::run(self.host, require(device)?, call).await;
+            }
+            ToolCall::Buffer(call) => {
+                return super::buffer::run(self.host, require(device)?, call).await;
             }
             ToolCall::Network(call) => {
                 return super::network::run(self.host, require(device)?, call).await;
@@ -128,6 +139,7 @@ impl Executor<'_> {
             ToolCall::Settings(call) => super::settings::run(session, device, call).await,
             ToolCall::AppActions(call) => super::app_actions::run(session, device, call).await,
             ToolCall::Navigation(call) => super::navigation::run(session, device, call).await,
+            ToolCall::SimulatorControls(call) => call.run(session).await,
             ToolCall::Camera(call) => super::camera::run(session, device, call).await,
             ToolCall::UserDefaults(call) => super::user_defaults::run(session, device, call).await,
             ToolCall::Language(call) => super::language::run(session, device, call).await,
@@ -142,34 +154,82 @@ impl Executor<'_> {
             ToolCall::SaveScreenshot { path } => {
                 self.save_screenshot(session, device, path.as_deref()).await
             }
-            ToolCall::DescribeUi { interactive_only } => Ok(ToolOutput::text(ui::describe(
-                &session.ui_tree().await?,
-                *interactive_only,
-            ))),
-            ToolCall::Tap { target } => {
-                let (point, at, note) = resolve(session, target).await?;
-                session.tap(point).await?;
-                Ok(ToolOutput::text(format!("Tapped {at}.{note}"))
-                    .with_summary(format!("Tap {at}")))
+            ToolCall::DescribeUi {
+                interactive_only,
+                refs,
+                include_offscreen,
+                json,
+            } => {
+                let tree = session.ui_tree().await?;
+                let text = if *refs {
+                    let snapshot = ax_refs::lock(&self.host.ax_refs)
+                        .entry(device.id.clone())
+                        .or_default()
+                        .snapshot(
+                            tree,
+                            SnapshotFilter {
+                                include_offscreen: *include_offscreen,
+                                interactive_only: *interactive_only,
+                            },
+                        );
+                    if *json {
+                        serde_json::json!(snapshot).to_string()
+                    } else {
+                        snapshot.text()
+                    }
+                } else if *json {
+                    ui::describe_json(&tree, *interactive_only)
+                } else {
+                    ui::describe(&tree, *interactive_only)
+                };
+                Ok(ToolOutput::text(text))
             }
-            ToolCall::DoubleTap { target } => {
-                let (point, at, note) = resolve(session, target).await?;
+            ToolCall::Settle(options) => {
+                let result =
+                    settle::run(self.host, &device.id, session, options.timeout_ms).await?;
+                Ok(ToolOutput::text(result.render(options.json, None)))
+            }
+            ToolCall::Tap { target, settle } => {
+                let (point, at, note) = self.resolve(session, &device.id, target).await?;
+                session.tap(point).await?;
+                self.gesture_result(
+                    session,
+                    &device.id,
+                    *settle,
+                    format!("Tapped {at}.{note}"),
+                    format!("Tap {at}"),
+                )
+                .await
+            }
+            ToolCall::DoubleTap { target, settle } => {
+                let (point, at, note) = self.resolve(session, &device.id, target).await?;
                 session.double_tap(point).await?;
-                Ok(ToolOutput::text(format!("Double-tapped {at}.{note}"))
-                    .with_summary(format!("Double tap {at}")))
+                self.gesture_result(
+                    session,
+                    &device.id,
+                    *settle,
+                    format!("Double-tapped {at}.{note}"),
+                    format!("Double tap {at}"),
+                )
+                .await
             }
             ToolCall::LongPress {
                 target,
                 duration_ms,
+                settle,
             } => {
-                let (point, at, note) = resolve(session, target).await?;
+                let (point, at, note) = self.resolve(session, &device.id, target).await?;
                 session
                     .long_press(point, Duration::from_millis(*duration_ms))
                     .await?;
-                Ok(
-                    ToolOutput::text(format!("Long-pressed {at} for {duration_ms} ms.{note}"))
-                        .with_summary(format!("Long press {at}")),
+                self.gesture_result(
+                    session,
+                    &device.id,
+                    *settle,
+                    format!("Long-pressed {at} for {duration_ms} ms.{note}"),
+                    format!("Long press {at}"),
                 )
+                .await
             }
             ToolCall::Swipe {
                 motion,
@@ -356,7 +416,8 @@ impl Executor<'_> {
             ToolCall::ListApps {
                 include_system,
                 running_only,
-            } => list_apps(session, device, *include_system, *running_only).await,
+                json,
+            } => list_apps(session, device, *include_system, *running_only, *json).await,
             ToolCall::LaunchApp {
                 bundle_id,
                 name,
@@ -450,10 +511,10 @@ impl Executor<'_> {
                     package.display()
                 )))
             }
-            ToolCall::StartRecording { path } => {
+            ToolCall::StartRecording { path, write_index } => {
                 let service = self.recording()?;
                 let recording = service
-                    .start_recording(&device.id, path.clone())
+                    .start_recording_with_index(&device.id, path.clone(), *write_index)
                     .await
                     .map_err(ToolFailure::Failed)?;
                 Ok(ToolOutput::text(format!(
@@ -463,20 +524,36 @@ impl Executor<'_> {
             }
             ToolCall::StopRecording => {
                 let service = self.recording()?;
-                let path = service
-                    .stop_recording(&device.id)
+                let (path, index_path) = service
+                    .stop_recording_with_index(&device.id)
                     .await
                     .map_err(ToolFailure::Failed)?;
+                if let Some(index_path) = index_path {
+                    return Ok(ToolOutput::text(
+                        serde_json::json!({"path": path, "index_path": index_path}).to_string(),
+                    ));
+                }
                 Ok(ToolOutput::text(format!(
                     "Saved the recording of {} to {}.",
                     device.name,
                     path.display()
                 )))
             }
+            ToolCall::RecordingStatus => {
+                let active = self
+                    .recording()?
+                    .recording_status(&device.id)
+                    .await
+                    .map_err(ToolFailure::Failed)?;
+                Ok(ToolOutput::text(
+                    serde_json::json!({"active": active}).to_string(),
+                ))
+            }
             ToolCall::ListCrashReports {
                 kind,
                 app,
                 limit,
+                json,
                 wait_seconds,
             } => {
                 list_reports(
@@ -487,17 +564,19 @@ impl Executor<'_> {
                         limit: *limit,
                     },
                     Duration::from_secs(*wait_seconds),
+                    *json,
                 )
                 .await
             }
-            ToolCall::ReadCrashReport { report, raw } => match report {
-                ReportChoice::Id(id) => read_report(session, id, *raw).await,
+            ToolCall::ReadCrashReport { report, raw, json } => match report {
+                ReportChoice::Id(id) => read_report(session, id, *raw, *json).await,
                 ReportChoice::Latest { app, wait_seconds } => {
                     read_latest_report(
                         session,
                         app.as_deref(),
                         Duration::from_secs(*wait_seconds),
                         *raw,
+                        *json,
                     )
                     .await
                 }
@@ -568,6 +647,7 @@ impl Executor<'_> {
             | ToolCall::RequestUser { .. }
             | ToolCall::Batch { .. }
             | ToolCall::Lookin(_)
+            | ToolCall::Buffer(_)
             | ToolCall::Network(_)
             | ToolCall::Accessibility(_)
             | ToolCall::Alert(_)
@@ -576,6 +656,7 @@ impl Executor<'_> {
             | ToolCall::AppFiles(_)
             | ToolCall::Window(_)
             | ToolCall::Tether(_)
+            | ToolCall::Browser(_)
             | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
         }
     }
@@ -586,6 +667,104 @@ impl Executor<'_> {
                 "Screen recording is not available: this host has no recording service.".into(),
             )
         })
+    }
+
+    fn retire_refs(&self, device_id: &str) {
+        if let Some(state) = ax_refs::lock(&self.host.ax_refs).get_mut(device_id) {
+            state.retire();
+        }
+    }
+
+    async fn gesture_result(
+        &self,
+        session: &dyn DeviceSession,
+        device_id: &str,
+        options: Option<SettleOptions>,
+        text: String,
+        summary: String,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let text = if let Some(options) = options {
+            let result = settle::run(self.host, device_id, session, options.timeout_ms)
+                .await
+                .map_err(|error| match error {
+                    ToolFailure::Cancelled => error,
+                    other => ToolFailure::Failed(format!("{text} Could not settle: {other}")),
+                })?;
+            result.render(options.json, Some(&text))
+        } else {
+            text
+        };
+        Ok(ToolOutput::text(text).with_summary(summary))
+    }
+
+    /// The point to touch, how to name it ("\"Sign In\" at (201, 295)"), and a note to append.
+    async fn resolve(
+        &self,
+        session: &dyn DeviceSession,
+        device_id: &str,
+        target: &TapTarget,
+    ) -> Result<(Point, String, String), ToolFailure> {
+        match target {
+            TapTarget::Point(point) => Ok((*point, format::point(*point), String::new())),
+            TapTarget::Ref(reference) => {
+                let failure = |error: RefError| ToolFailure::Failed(error.message(reference));
+                let id = ax_refs::lock(&self.host.ax_refs)
+                    .get(device_id)
+                    .ok_or_else(|| failure(RefError::NoSnapshot))?
+                    .check(reference)
+                    .map_err(failure)?;
+                let tree = unless_cancelled(session.ui_tree()).await??;
+                let keyboard = navigation::keyboard_top(&tree);
+                let target = ax_refs::lock(&self.host.ax_refs)
+                    .get_mut(device_id)
+                    .ok_or_else(|| failure(RefError::NoSnapshot))?
+                    .resolve(id, tree)
+                    .map_err(failure)?;
+                if keyboard.is_some_and(|top| target.frame.y < top && target.point.y >= top) {
+                    return Err(ToolFailure::Failed(format!(
+                        "offscreen: {reference} is covered by the keyboard. Call hide_keyboard or scroll it into view."
+                    )));
+                }
+                let note = if target.enabled {
+                    String::new()
+                } else {
+                    " Note: the element is disabled.".into()
+                };
+                let at = format!(
+                    "{reference} {} at {}",
+                    target.name,
+                    format::point(target.point)
+                );
+                if current_cancellation().is_some_and(|token| token.is_cancelled()) {
+                    return Err(ToolFailure::Cancelled);
+                }
+                Ok((target.point, at, note))
+            }
+            TapTarget::Element(query) => {
+                let (tree, at_rest) = tree_with_element_at_rest(session, query).await?;
+                let element =
+                    resolve_clear_of_keyboard(query, &tree).map_err(ToolFailure::Failed)?;
+                let mut note = String::new();
+                if !element.is_enabled {
+                    note.push_str(" Note: the element is disabled.");
+                }
+                if !at_rest {
+                    note.push_str(
+                        " Note: the element was still moving; check the screen before the next step.",
+                    );
+                }
+                let center = element.tap_point();
+                Ok((
+                    center,
+                    format!(
+                        "{} at {}",
+                        element_name(element, query),
+                        format::point(center)
+                    ),
+                    note,
+                ))
+            }
+        }
     }
 
     async fn list_devices(&self, booted_only: bool) -> ToolOutput {
@@ -751,39 +930,6 @@ async fn screenshot(
         summary: None,
         is_error: false,
     })
-}
-
-/// The point to touch, how to name it ("\"Sign In\" at (201, 295)"), and a note to append.
-async fn resolve(
-    session: &dyn DeviceSession,
-    target: &TapTarget,
-) -> Result<(Point, String, String), ToolFailure> {
-    match target {
-        TapTarget::Point(point) => Ok((*point, format::point(*point), String::new())),
-        TapTarget::Element(query) => {
-            let (tree, at_rest) = tree_with_element_at_rest(session, query).await?;
-            let element = resolve_clear_of_keyboard(query, &tree).map_err(ToolFailure::Failed)?;
-            let mut note = String::new();
-            if !element.is_enabled {
-                note.push_str(" Note: the element is disabled.");
-            }
-            if !at_rest {
-                note.push_str(
-                    " Note: the element was still moving; check the screen before the next step.",
-                );
-            }
-            let center = element.tap_point();
-            Ok((
-                center,
-                format!(
-                    "{} at {}",
-                    element_name(element, query),
-                    format::point(center)
-                ),
-                note,
-            ))
-        }
-    }
 }
 
 /// [`ui::resolve`], refusing what the on-screen keyboard covers.
@@ -1177,6 +1323,7 @@ async fn list_apps(
     device: &DeviceDescriptor,
     include_system: bool,
     running_only: bool,
+    json: bool,
 ) -> Result<ToolOutput, ToolFailure> {
     let running: Option<Vec<String>> = if running_only {
         Some(session.running_apps().await.map_err(|error| match error {
@@ -1200,6 +1347,24 @@ async fn list_apps(
         })
         .collect();
     apps.sort_by_key(|a| a.name.to_lowercase());
+    if json {
+        let apps: Vec<serde_json::Value> = apps
+            .iter()
+            .map(|app| {
+                serde_json::json!({
+                    "name": app.name,
+                    "bundleId": app.bundle_id,
+                    "version": app.version,
+                    "system": app.is_system_app,
+                    "running": app.process_id.is_some() || running.is_some(),
+                    "pid": app.process_id,
+                })
+            })
+            .collect();
+        return Ok(ToolOutput::text(
+            serde_json::json!({ "apps": apps }).to_string(),
+        ));
+    }
     if apps.is_empty() {
         return Ok(ToolOutput::text(if running_only {
             "No app is running."
@@ -1350,6 +1515,7 @@ async fn list_reports(
     session: &dyn DeviceSession,
     filter: ReportFilter<'_>,
     wait: Duration,
+    json: bool,
 ) -> Result<ToolOutput, ToolFailure> {
     let (reports, waited_for_a_new_one) = reports_after_waiting(session, filter, wait).await?;
     let matching: Vec<&DiagnosticReport> = filter
@@ -1357,6 +1523,24 @@ async fn list_reports(
         .into_iter()
         .take(filter.limit)
         .collect();
+    if json {
+        let reports: Vec<_> = matching
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "id": r.id,
+                    "kind": r.kind.as_str(),
+                    "name": r.name,
+                    "process": r.process_name,
+                    "bundleId": r.bundle_id,
+                    "date": utc(r.date),
+                })
+            })
+            .collect();
+        return Ok(ToolOutput::text(
+            serde_json::json!({ "reports": reports }).to_string(),
+        ));
+    }
     let waited_note = format!("No new report appeared in {} s.", wait.as_secs());
     if matching.is_empty() {
         let what = filter
@@ -1405,6 +1589,7 @@ async fn read_latest_report(
     app: Option<&str>,
     wait: Duration,
     raw: bool,
+    json: bool,
 ) -> Result<ToolOutput, ToolFailure> {
     let filter = ReportFilter {
         kind: Some(ReportKind::Crash),
@@ -1434,8 +1619,8 @@ async fn read_latest_report(
             wait.as_secs()
         );
     }
-    let mut output = read_report(session, &newest.id, raw).await?;
-    if let Some(Content::Text(text)) = output.content.first_mut() {
+    let mut output = read_report(session, &newest.id, raw, json).await?;
+    if !json && let Some(Content::Text(text)) = output.content.first_mut() {
         *text = format!("{heading}\n{text}");
     }
     Ok(output)
@@ -1445,28 +1630,55 @@ async fn read_report(
     session: &dyn DeviceSession,
     id: &str,
     raw: bool,
+    json: bool,
 ) -> Result<ToolOutput, ToolFailure> {
+    // Report IDs come from the device's list. Some backends use paths or diagnostic tags as IDs.
+    if !session
+        .diagnostic_reports()
+        .await?
+        .iter()
+        .any(|report| report.id == id)
+    {
+        return Err(ToolFailure::Failed(
+            "This report is no longer on the device.".to_owned(),
+        ));
+    }
     let data = session.read_diagnostic_report(id).await?;
-    let mut text = match crash::summarize(&data) {
-        Some(summary) => summary.text(),
-        None if raw => "Tether cannot summarise this report; here it is as written.".to_owned(),
-        None => {
-            "Tether cannot summarise this report. Pass raw: true to read it as written.".to_owned()
-        }
-    };
-    if raw {
+    let summary = crash::summarize(&data).map(|summary| summary.text());
+    let original = raw.then(|| {
         let full = String::from_utf8_lossy(&data);
         let mut cut = full.len().min(RAW_REPORT_LIMIT);
         while !full.is_char_boundary(cut) {
             cut -= 1;
         }
+        let total = full.len();
+        (full[..cut].to_owned(), total)
+    });
+    if json {
+        let truncated = original
+            .as_ref()
+            .is_some_and(|(text, total)| text.len() < *total);
+        return Ok(ToolOutput::text(
+            serde_json::json!({
+                "summary": summary,
+                "original": original.map(|(text, _)| text),
+                "originalTruncated": truncated,
+            })
+            .to_string(),
+        ));
+    }
+    let mut text = summary.unwrap_or_else(|| {
+        if raw {
+            "Tether cannot summarise this report; here it is as written.".to_owned()
+        } else {
+            "Tether cannot summarise this report. Pass raw: true to read it as written.".to_owned()
+        }
+    });
+    if let Some((original, total)) = original {
         text.push_str("\n\nRaw report:\n");
-        text.push_str(&full[..cut]);
-        if cut < full.len() {
-            text.push_str(&format!(
-                "\n… cut at 64 KB of {} KB.",
-                full.len().div_ceil(1024)
-            ));
+        text.push_str(&original);
+        if original.len() < total {
+            text.push_str(&format!("\n… cut at 64 KB of {} KB.", total.div_ceil(1024)));
         }
     }
     Ok(ToolOutput::text(text))

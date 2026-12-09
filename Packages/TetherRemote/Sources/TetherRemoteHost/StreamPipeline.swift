@@ -7,9 +7,11 @@ import TetherRemoteKit
 
 /// Turns one device display into a video stream for one client.
 ///
-/// Pacing: at most `maxFPS` encodes a second. A frame that arrives too early is held and encoded
-/// when its slot comes, so the last picture after a burst of changes is always sent. An idle
-/// screen produces no frames at all.
+/// Pacing: `FramePacer` limits the sustained rate to `maxFPS` and allows for callback jitter.
+/// A frame that arrives too early is held until it may go, so the last picture after a burst
+/// of changes is always sent. An idle screen
+/// produces no frames at all. The capture time usually records delivery. If the display rewrites
+/// a held surface before it is encoded, the capture time records when the new pixels are sampled.
 ///
 /// Congestion: while the socket has more than a few frames' worth of bytes queued, new pictures
 /// wait instead of being encoded, and the bitrate controller lowers the target.
@@ -17,101 +19,413 @@ actor StreamPipeline {
     let streamID: UInt32
     let deviceID: String
     private let session: any DeviceSession
-    private let display: any DeviceDisplay
+    private var display: any DeviceDisplay
+    private let foldable: Bool
+    private let appleFoldable: Bool
+    private let reportsPosture: Bool
+    private let reportsFoldableModel: Bool
+    private var lastPosture: RemoteFoldableState?
+    private var postureRead: UInt64 = 0
+    private var publishedPostureRead: UInt64 = 0
+    private var lastOrientation: RemoteOrientation?
+    private var displayRevision: UInt32 = 1
+    private var foldable3D: Foldable3DAnimator?
+    // The replacement stream's reply and the old model's last frame must reach the socket in order.
+    private let modelRetired = Mutex(false)
+    private var pendingViewport: Foldable3DAnimator.Viewport?
+    private var loadingFoldable3D = false
+    private var foldable3DUnavailable = false
+    private var frameTask: Task<Void, Never>?
     private let link: HostLink
     private let maxFPS: Int
     private let maxLongSide: Int
     private let bitrate: RemoteBitrateController
+    private let allowsMjpeg: Bool
+    private var codec: VideoCodec
 
     private var encoder: VideoEncoder?
+    private var mjpegEncoder: MjpegEncoder?
     private var sourceSize: CGSize = .zero
-    private var lastEncode: ContinuousClock.Instant?
-    private var pending: DisplayFrame?
+    private var pacer: FramePacer
+    /// The frame waiting for its turn, its arrival time, and its surface seed when first held.
+    private var pending: (frame: DisplayFrame, arrivedMicros: UInt64, seed: UInt32)?
+    /// The capture time of the last frame encoded, so that every frame's is later.
+    private var lastCaptureMicros: UInt64 = 0
+    /// When the display delivered its last picture (`RemoteClock`), for the statistics.
+    private var lastArrivalMicros: UInt64?
     private var trailing: Task<Void, Never>?
     private var forceKeyframe = true
     private var clientBacklog: UInt64 = 0
     private var clientDropped: UInt32 = 0
     private var tasks: [Task<Void, Never>] = []
     private var stopped = false
+    private var allowsQueuedTouches = false
+    // VideoToolbox can finish pending callbacks while its session is being invalidated.
+    private let videoStopped = Mutex(false)
     private let sequence = SequenceCounter()
+    private let statistics = StreamStatistics()
+    /// Receives a line of statistics once a second while the stream runs; nil for none.
+    private let statisticsLog: (@Sendable (String) -> Void)?
 
-    init(streamID: UInt32, deviceID: String, session: any DeviceSession, display: any DeviceDisplay, link: HostLink, maxFPS: Int, maxLongSide: Int) {
+    init(
+        streamID: UInt32, deviceID: String, session: any DeviceSession, display: any DeviceDisplay, link: HostLink, maxFPS: Int, maxLongSide: Int,
+        preferredCodec: VideoCodec, allowsMjpeg: Bool,
+        reportsPosture: Bool = false, reportsFoldableModel: Bool = false, startBitrate: UInt32? = nil,
+        statisticsLog: (@Sendable (String) -> Void)? = nil
+    ) {
+        self.statisticsLog = statisticsLog
         self.streamID = streamID
         self.deviceID = deviceID
         self.session = session
         self.display = display
+        self.foldable = session.capabilities.contains(.foldable)
+        let isApple = Self.isAppleFoldable(session.device)
+        self.appleFoldable = isApple
+        self.reportsPosture = reportsPosture
+        self.reportsFoldableModel = reportsFoldableModel && isApple
         self.link = link
-        self.maxFPS = min(max(maxFPS, 1), 60)
+        let clampedFPS = min(max(maxFPS, 1), 60)
+        self.maxFPS = clampedFPS
+        self.pacer = FramePacer(fps: clampedFPS)
         self.maxLongSide = maxLongSide
+        self.codec = preferredCodec
+        self.allowsMjpeg = allowsMjpeg
         let size = display.latestFrame?.pixelSize ?? display.info.pixelSize
         let encoded = VideoEncoder.encodedSize(for: size, maxLongSide: maxLongSide)
         self.bitrate = RemoteBitrateController(width: UInt32(encoded.width), height: UInt32(encoded.height), fps: UInt32(self.maxFPS))
+        if let startBitrate { bitrate.startAt(bitrateBps: startBitrate) }
     }
+
+    /// The encoder's target bitrate now.
+    var currentBitrate: UInt32 { bitrate.bitrateBps() }
 
     /// Prepares the encoder and returns the stream's format. Frames start with `run()`.
     func prepare() throws -> StreamInfo {
         let size = display.latestFrame?.pixelSize ?? display.info.pixelSize
         try makeEncoder(for: size)
-        return info()
+        let info = info()
+        lastOrientation = info.orientation
+        return info
     }
 
-    func run() {
-        let frames = display.frames()
-        tasks.append(Task { [weak self] in
-            for await frame in frames {
-                guard let self else { return }
-                await self.submit(frame)
+    func run() async {
+        guard !stopped else { return }
+        if foldable {
+            let updates = session.activeDisplayUpdates()
+            await refreshFoldable()
+            guard !stopped else { return }
+            tasks.append(Task { [weak self] in
+                for await _ in updates { await self?.refreshFoldable() }
+            })
+            if reportsPosture {
+                // The backend signals screen switches. Changes to the hinge on the same screen
+                // can also come from another viewer, so sample the posture while streaming.
+                tasks.append(Task { [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard let self, !Task.isCancelled else { return }
+                        await self.refreshFoldable()
+                    }
+                })
             }
-        })
+        }
+        if frameTask == nil { watchFrames() }
         let orientations = session.orientationUpdates()
+        tasks.append(Task { [weak self] in
+            for await _ in orientations { await self?.publishOrientation() }
+        })
+        let streamID = self.streamID
+        if let statisticsLog {
+            tasks.append(Task { [weak self] in
+                var last = ContinuousClock.now
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard let self, !Task.isCancelled else { return }
+                    let now = ContinuousClock.now
+                    let elapsed = now - last
+                    last = now
+                    let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+                    statisticsLog("stream \(streamID): " + (await self.describeStatistics(seconds: seconds)))
+                }
+            })
+        }
+    }
+
+    private func watchFrames() {
+        frameTask?.cancel()
+        let frames = display.frames()
+        let revision = displayRevision
+        frameTask = Task { [weak self] in
+            for await frame in frames {
+                guard let self, !Task.isCancelled else { return }
+                await self.arrived(frame, revision: revision)
+            }
+        }
+    }
+
+    private func publishOrientation() async {
+        guard !stopped, !foldable || session.display === display else { return }
+        let orientation = RemoteOrientation(session.orientation)
+        guard orientation != lastOrientation else { return }
+        lastOrientation = orientation
+        link.send(.orientationChanged(streamId: streamID, orientation: orientation))
+        if let animator = foldable3D {
+            await animator.updateDevice(
+                displaySize: display.info.pointSize,
+                orientation: session.orientation,
+                hingeAngle: lastPosture?.hingeAngle,
+                switchedDisplay: false
+            )
+        }
+    }
+
+    /// Switches to the current display before publishing posture and accepting its frames.
+    func refreshFoldable() async {
+        guard foldable, !stopped, let current = session.display else { return }
+        postureRead += 1
+        let read = postureRead
+        let posture: PostureState?
+        if reportsPosture {
+            posture = (try? await session.postureState()) ?? PostureState(
+                posture: .unknown, unsupportedReason: "Tether could not read the device’s posture."
+            )
+        } else {
+            posture = nil
+        }
+        guard !stopped, !Task.isCancelled, session.display === current, read > publishedPostureRead else { return }
+        publishedPostureRead = read
+        let switched = current !== display
+        if switched {
+            do {
+                display = current
+                displayRevision &+= 1
+                trailing?.cancel()
+                trailing = nil
+                pending = nil
+                pacer.reset()
+                try makeEncoder(for: current.latestFrame?.pixelSize ?? current.info.pixelSize)
+                let info = info()
+                lastOrientation = info.orientation
+                link.send(.streamFormat(info))
+            } catch {
+                link.send(.streamEnded(streamId: streamID, reason: error.localizedDescription))
+                stop()
+                return
+            }
+        }
+        if let posture {
+            let state = RemoteFoldableState(posture, displayRevision: displayRevision)
+            if state != lastPosture {
+                lastPosture = state
+                link.send(.postureChanged(streamId: streamID, state: state))
+            }
+        }
+        if switched { watchFrames() }
+        if let animator = foldable3D {
+            await animator.updateDevice(
+                displaySize: display.info.pointSize,
+                orientation: session.orientation,
+                hingeAngle: posture?.hingeAngle ?? lastPosture?.hingeAngle,
+                switchedDisplay: switched
+            )
+        }
+    }
+
+    /// Only Xcode's iPhone Duo uses Apple's 3D USDZ shell; Android foldables have their own
+    /// aspect ratios and vertical/horizontal creases and must render in the Android 2D/HingeBend path.
+    static func isAppleFoldable(_ device: DeviceDescriptor) -> Bool {
+        guard device.platform == .iOS else { return false }
+        if device.modelIdentifier == "iPhone19,4" { return true }
+        return device.modelName.localizedCaseInsensitiveContains("iPhone Duo")
+            || device.name.localizedCaseInsensitiveContains("iPhone Duo")
+    }
+
+    // MARK: 3D Foldable Model (protocol version 4)
+
+    func configureFoldableModel(
+        enabled: Bool, viewWidth: Float, viewHeight: Float, pixelsPerPoint: Float, appearance: RemoteAppearance
+    ) async {
+        guard !stopped, !modelRetired.withLock({ $0 }) else { return }
+        guard reportsFoldableModel, foldable, appleFoldable else {
+            if enabled { link.send(.foldableModelUnavailable(streamId: streamID)) }
+            return
+        }
+        if !enabled {
+            pendingViewport = nil
+            if let animator = foldable3D {
+                foldable3D = nil
+                await animator.stop()
+            }
+            return
+        }
+        guard viewWidth.isFinite, viewHeight.isFinite, viewWidth > 0, viewHeight > 0 else { return }
+        let scale = pixelsPerPoint.isFinite ? min(max(CGFloat(pixelsPerPoint), 1), 3) : 2
+        let viewport = Foldable3DAnimator.Viewport(
+            width: min(CGFloat(viewWidth), 8192),
+            height: min(CGFloat(viewHeight), 8192),
+            pixelsPerPoint: scale,
+            appearance: Foldable3DAppearance(appearance)
+        )
+        pendingViewport = viewport
+        if let animator = foldable3D {
+            await animator.updateViewport(viewport)
+            return
+        }
+        if foldable3DUnavailable {
+            link.send(.foldableModelUnavailable(streamId: streamID))
+            return
+        }
+        guard !loadingFoldable3D else { return }
+        loadingFoldable3D = true
+        let model = await Foldable3DStore.shared.model()
+        loadingFoldable3D = false
+        guard !stopped, let latestViewport = pendingViewport else { return }
+        guard let model else {
+            foldable3DUnavailable = true
+            link.send(.foldableModelUnavailable(streamId: streamID))
+            return
+        }
         let link = self.link
         let streamID = self.streamID
-        tasks.append(Task {
-            var first = true
-            for await orientation in orientations {
-                // The first value is the one the stream started with.
-                if first { first = false; continue }
-                link.send(.orientationChanged(streamId: streamID, orientation: RemoteOrientation(orientation)))
+        let statisticsLog = self.statisticsLog
+        let size = display.info.pointSize
+        let orientation = session.orientation
+        let hingeAngle = lastPosture?.hingeAngle
+        do {
+            let animator = try await MainActor.run {
+                try Foldable3DAnimator(
+                    streamID: streamID,
+                    model: model,
+                    viewport: latestViewport,
+                    displaySize: size,
+                    orientation: orientation,
+                    hingeAngle: hingeAngle,
+                    statisticsLog: statisticsLog
+                ) { [weak self] message in
+                    self?.modelRetired.withLock { retired in
+                        if !retired { link.send(message) }
+                    }
+                }
             }
-        })
-        // A new viewer gets a picture straight away, even of an idle screen.
-        if let latest = display.latestFrame { submit(latest) }
+            guard !stopped, pendingViewport != nil else {
+                await animator.stop()
+                return
+            }
+            foldable3D = animator
+        } catch {
+            foldable3DUnavailable = true
+            link.send(.foldableModelUnavailable(streamId: streamID))
+        }
+    }
+
+    /// Freeze the old shell before sending the reply that switches the browser to the replacement.
+    /// Its video remains live until the browser stops the old stream.
+    func retireFoldableModel() {
+        modelRetired.withLock { $0 = true }
+        pendingViewport = nil
+        if let animator = foldable3D {
+            foldable3D = nil
+            Task { @MainActor in animator.stop() }
+        }
+    }
+
+    func ackFoldableModel(sequence: UInt64) async {
+        await foldable3D?.ack(sequence: sequence)
+    }
+
+    func willFold(to target: RemoteFoldTarget) async {
+        await foldable3D?.willFold(to: target)
+    }
+
+    func didFailFold() async {
+        await foldable3D?.didFailFold()
+    }
+
+    func didPressButton(_ button: RemoteButton) async {
+        await foldable3D?.triggerButton(button)
+    }
+
+    func touchSize(displayRevision: UInt32) -> (display: any DeviceDisplay, points: CGSize)? {
+        guard reportsPosture, foldable, !stopped || allowsQueuedTouches,
+              displayRevision == self.displayRevision else { return nil }
+        return (display, display.info.pointSize)
+    }
+
+    private func describeStatistics(seconds: Double) -> String {
+        StreamStatistics.describe(
+            statistics.take(), seconds: seconds, bitrate: bitrate.bitrateBps(), size: encodedSize
+        )
     }
 
     func requestKeyframe() {
+        guard !stopped else { return }
         forceKeyframe = true
-        if let latest = pending ?? display.latestFrame {
-            lastEncode = nil
-            submit(latest)
+        if let pending {
+            pacer.reset()
+            submit(pending.frame, arrivedMicros: pending.arrivedMicros, heldSeed: pending.seed)
+        } else if let latest = display.latestFrame {
+            pacer.reset()
+            submit(latest, arrivedMicros: RemoteClock.nowMicros())
         }
     }
 
     func feedback(_ feedback: StreamFeedback) {
+        guard !stopped else { return }
         clientBacklog = UInt64(feedback.backlogBytes)
         clientDropped = feedback.framesDropped
+        statistics.update { counts in
+            counts.feedback = "client received \(feedback.framesReceived) dropped \(feedback.framesDropped) "
+                + "backlog \(feedback.backlogBytes / 1024) KB latency \(Int(feedback.latencyMs.rounded())) ms"
+        }
         adaptBitrate()
     }
 
-    func stop() {
+    func stop(allowQueuedTouches: Bool = false) {
+        guard !stopped else { return }
         stopped = true
+        allowsQueuedTouches = allowQueuedTouches
+        videoStopped.withLock { $0 = true }
+        pendingViewport = nil
+        if let animator = foldable3D {
+            foldable3D = nil
+            Task { @MainActor in animator.stop() }
+        }
         for task in tasks { task.cancel() }
         tasks.removeAll()
+        frameTask?.cancel()
+        frameTask = nil
         trailing?.cancel()
         trailing = nil
+        pending = nil
         encoder?.invalidate()
         encoder = nil
+        mjpegEncoder = nil
     }
 
     // MARK: Encoding
 
+    private var encodedSize: (width: Int32, height: Int32) {
+        if let mjpegEncoder { return (mjpegEncoder.width, mjpegEncoder.height) }
+        return (encoder?.width ?? 0, encoder?.height ?? 0)
+    }
+
     private func info() -> StreamInfo {
-        let points = display.info.pointSize
+        // Derive point dimensions from the encoder's actual source pixel size when available so
+        // `pointWidth / pointHeight` always matches the encoded video frame's exact aspect ratio,
+        // even during Android foldable display switches before `DisplayView` swaps.
+        let scale = display.info.scale
+        let points: CGSize
+        if sourceSize.width > 0, sourceSize.height > 0, scale > 0 {
+            points = CGSize(width: sourceSize.width / scale, height: sourceSize.height / scale)
+        } else {
+            points = display.info.pointSize
+        }
         return StreamInfo(
             streamId: streamID,
             deviceId: deviceID,
-            codec: .h264,
-            width: UInt32(encoder?.width ?? 0),
-            height: UInt32(encoder?.height ?? 0),
+            codec: codec,
+            width: UInt32(encodedSize.width),
+            height: UInt32(encodedSize.height),
             pointWidth: Float(points.width),
             pointHeight: Float(points.height),
             orientation: RemoteOrientation(session.orientation),
@@ -121,71 +435,151 @@ actor StreamPipeline {
 
     private func makeEncoder(for size: CGSize) throws {
         encoder?.invalidate()
+        encoder = nil
+        if codec == .h264 {
+            do {
+                encoder = try makeH264Encoder(for: size)
+            } catch where allowsMjpeg {
+                codec = .mjpeg
+            }
+        }
+        if codec == .mjpeg {
+            mjpegEncoder = MjpegEncoder(size: size, maxLongSide: maxLongSide)
+        }
+        sourceSize = size
+        forceKeyframe = true
+    }
+
+    private func makeH264Encoder(for size: CGSize) throws -> VideoEncoder {
         let encoded = VideoEncoder.encodedSize(for: size, maxLongSide: maxLongSide)
-        let link = self.link
         let streamID = self.streamID
-        let sequence = self.sequence
-        encoder = try VideoEncoder(width: encoded.width, height: encoded.height, fps: maxFPS, bitrate: Int(bitrate.bitrateBps())) { frame in
-            let number = sequence.next()
+        let statistics = self.statistics
+        let videoLog = reportsFoldableModel ? statisticsLog : nil
+        return try VideoEncoder(
+            width: encoded.width, height: encoded.height, fps: maxFPS, bitrate: Int(bitrate.bitrateBps()),
+            dropped: {
+                statistics.update { $0.encoderDropped += 1 }
+                videoLog?("model video \(streamID) \(RemoteClock.nowMicros()) encoderDropped")
+            }
+        ) { [weak self] frame in
+            self?.send(frame)
+        }
+    }
+
+    private nonisolated func send(_ frame: EncodedFrame) {
+        let size = frame.data.count + frame.parameterSets.reduce(0) { $0 + $1.count }
+        let latency = RemoteClock.nowMicros() &- frame.arrivedMicros
+        videoStopped.withLock { stopped in
+            guard !stopped else { return }
+            statistics.update { counts in
+                counts.sent += 1
+                counts.bytes += size
+                counts.largest = max(counts.largest, size)
+                if frame.keyframe { counts.keyframes += 1 }
+                counts.encodeLatencies.append(latency)
+            }
             link.send(.videoFrame(VideoFrame(
                 streamId: streamID,
-                sequence: number,
+                sequence: sequence.next(),
                 captureTimeUs: frame.captureMicros,
                 keyframe: frame.keyframe,
                 parameterSets: frame.parameterSets,
                 data: frame.data
             )))
         }
-        sourceSize = size
-        forceKeyframe = true
     }
 
     private var congestionLimit: Int {
         max(256 * 1024, Int(bitrate.bitrateBps()) / 8 / maxFPS * 4)
     }
 
-    private func submit(_ frame: DisplayFrame) {
-        guard !stopped else { return }
-        let interval = Duration.seconds(1) / maxFPS
+    /// A new picture from the display.
+    private func arrived(_ frame: DisplayFrame, revision: UInt32) {
+        guard !stopped, revision == displayRevision else { return }
+        let arrivedMicros = RemoteClock.nowMicros()
+        let queued = link.channel.queuedBytes
+        let gap = lastArrivalMicros.map { arrivedMicros &- $0 }
+        lastArrivalMicros = arrivedMicros
+        statistics.update { counts in
+            counts.source += 1
+            if let gap { counts.arrivalGaps.append(gap) }
+            counts.mostQueued = max(counts.mostQueued, queued)
+        }
+        submit(frame, arrivedMicros: arrivedMicros)
+    }
+
+    private func submit(_ frame: DisplayFrame, arrivedMicros: UInt64, heldSeed: UInt32? = nil) {
+        guard !stopped, !foldable || session.display === display else { return }
         let now = ContinuousClock.now
         var wait: Duration?
-        if let last = lastEncode, now - last < interval {
-            wait = interval - (now - last)
+        var congested = false
+        if let delay = pacer.delay(at: now) {
+            wait = delay
         } else if link.channel.queuedBytes > congestionLimit {
             wait = .milliseconds(8)
+            congested = true
             adaptBitrate()
         }
         if let wait {
-            pending = frame
+            let replacing = pending != nil
+            statistics.update { counts in
+                if replacing { counts.replaced += 1 }
+                if congested { counts.congested += 1 } else { counts.paced += 1 }
+            }
+            if congested, reportsFoldableModel {
+                statisticsLog?("model video \(streamID) \(arrivedMicros) congested")
+            }
+            pending = (frame, arrivedMicros, heldSeed ?? frame.surface.seed)
             if trailing == nil {
                 trailing = Task { [weak self] in
-                    try? await Task.sleep(for: wait)
-                    await self?.flushPending()
+                    // The wait is a few milliseconds: wake close to its end, not whenever the
+                    // system would like to coalesce timers.
+                    try? await Task.sleep(for: wait, tolerance: .microseconds(500))
+                    if !Task.isCancelled { await self?.flushPending() }
                 }
             }
             return
         }
-        encode(frame)
+        if let pending, pending.frame.sequence != frame.sequence {
+            // A newer picture than the one waiting, allowed before the waiting one's timer fired.
+            statistics.update { $0.replaced += 1 }
+        }
+        encode(frame, arrivedMicros: arrivedMicros, heldSeed: heldSeed)
     }
 
     private func flushPending() {
+        guard !Task.isCancelled else { return }
         trailing = nil
-        guard let frame = pending else { return }
-        pending = nil
-        submit(frame)
+        guard let pending else { return }
+        self.pending = nil
+        submit(pending.frame, arrivedMicros: pending.arrivedMicros, heldSeed: pending.seed)
     }
 
-    private func encode(_ frame: DisplayFrame) {
+    private func encode(_ frame: DisplayFrame, arrivedMicros: UInt64, heldSeed: UInt32?) {
+        trailing?.cancel()
+        trailing = nil
         pending = nil
         do {
-            if frame.pixelSize != sourceSize || encoder == nil {
+            if frame.pixelSize != sourceSize || (encoder == nil && mjpegEncoder == nil) {
                 try makeEncoder(for: frame.pixelSize)
                 link.send(.streamFormat(info()))
             }
             let force = forceKeyframe
             forceKeyframe = false
-            lastEncode = .now
-            try encoder?.encode(frame.surface, captureMicros: RemoteClock.nowMicros(), forceKeyframe: force)
+            pacer.encoded(at: .now)
+            statistics.update { $0.encoded += 1 }
+            let pixelsChanged = heldSeed.map { $0 != frame.surface.seed } ?? false
+            let sampledMicros = pixelsChanged ? RemoteClock.nowMicros() : arrivedMicros
+            let captureMicros = max(sampledMicros, lastCaptureMicros + 1)
+            lastCaptureMicros = captureMicros
+            if let mjpegEncoder {
+                let data = try mjpegEncoder.encode(frame.surface, colorSpace: display.info.colorSpace)
+                send(EncodedFrame(
+                    keyframe: true, parameterSets: [], data: data, captureMicros: captureMicros, arrivedMicros: arrivedMicros
+                ))
+            } else {
+                try encoder?.encode(frame.surface, captureMicros: captureMicros, arrivedMicros: arrivedMicros, forceKeyframe: force)
+            }
         } catch {
             link.send(.streamEnded(streamId: streamID, reason: (error as? LocalizedError)?.errorDescription ?? "\(error)"))
             stop()
@@ -199,8 +593,10 @@ actor StreamPipeline {
             clientDroppedFrames: clientDropped
         )
         clientDropped = 0
+        let previous = bitrate.bitrateBps()
         if let target = bitrate.observe(nowUs: RemoteClock.nowMicros(), observation: observation) {
             encoder?.setBitrate(Int(target))
+            mjpegEncoder?.adjustQuality(congested: target < previous)
         }
     }
 }

@@ -1,0 +1,303 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { InputController } from '../../Web/src/lib/input.ts';
+import * as wasm from '../../Web/src/pkg/tether_remote_wasm.js';
+
+wasm.initSync({
+  module: readFileSync(new URL('../../Web/src/pkg/tether_remote_wasm_bg.wasm', import.meta.url)),
+});
+
+class Stage extends EventTarget {
+  dataset = {};
+  scrollLeft = 0;
+  scrollTop = 0;
+  clientWidth = 300;
+  clientHeight = 400;
+  wheelOptions?: AddEventListenerOptions;
+
+  addEventListener(type, listener, options) {
+    if (type === 'wheel') this.wheelOptions = options;
+    super.addEventListener(type, listener, options);
+  }
+
+  getBoundingClientRect() {
+    return { left: 100, top: 50 };
+  }
+
+  focus() {}
+  setPointerCapture() {}
+}
+
+const screen = { x: 20, y: 40, width: 100, height: 200 };
+const touchTarget = { type: 'touches', deviceId: 'test-phone' };
+
+function fixture(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const frames = new Map<number, () => void>();
+  let nextFrame = 0;
+  Object.assign(globalThis, {
+    window: new EventTarget(),
+    document: new EventTarget(),
+    requestAnimationFrame: (callback) => {
+      frames.set(++nextFrame, callback);
+      return nextFrame;
+    },
+    cancelAnimationFrame: (id) => frames.delete(id),
+  });
+  const stage = new Stage();
+  const sent = [];
+  const mirror = {
+    deviceId: 'test-phone',
+    capabilities: { touch: true, multiTouch: true },
+    streamId: 1,
+    orientation: 'portrait',
+    isModel3D: false,
+    allowsHomeGesture: true,
+    homeGestureChin: 24,
+    frame: screen,
+    screenBounds: screen,
+    info: { pointWidth: 100, pointHeight: 200 },
+    touchTarget: touchTarget,
+    acceptsPoint: () => true,
+    flatPoint: (x, y) => ({ x, y }),
+  };
+  const input = new InputController({
+    protocol: wasm, connection: { send: (message) => sent.push(message) }, mirror, stage,
+  });
+  t.after(() => input.destroy());
+
+  const dispatch = (type, fields = {}) => {
+    const event = Object.assign(new Event(type, { cancelable: true }), fields);
+    stage.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  return {
+    input, stage, frames, mirror, sent, dispatch,
+    touches: () => sent.flatMap((message) => message.touches),
+    wheel: (fields = {}) => dispatch('wheel', {
+      clientX: 170, clientY: 190, deltaX: 0, deltaY: 20, deltaMode: 0, ctrlKey: false, ...fields,
+    }),
+    refresh() {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      for (const callback of callbacks) callback();
+    },
+  };
+}
+
+function finger(phase, x, y) {
+  return { finger: 0, phase, x, y };
+}
+
+test('wheel coalesces deltas in both axes and ends 120 ms after the last event', (t) => {
+  const f = fixture(t);
+  assert.equal(f.stage.wheelOptions?.passive, false);
+  assert.equal(f.wheel({ deltaX: 5 }), true);
+  assert.equal(f.wheel({ deltaX: 5, deltaY: 30, clientX: 175 }), true);
+  assert.equal(f.frames.size, 1);
+  assert.deepEqual(f.sent, []);
+  f.refresh();
+  assert.deepEqual(f.touches(), [finger('began', 0.5, 0.5), finger('moved', 0.4, 0.25)]);
+  t.mock.timers.tick(119);
+  f.wheel({ deltaX: -10, deltaY: 10 });
+  t.mock.timers.tick(119);
+  assert.equal(f.sent.length, 2);
+  t.mock.timers.tick(1);
+  assert.deepEqual(f.touches().slice(2), [finger('moved', 0.5, 0.2), finger('ended', 0.5, 0.2)]);
+  assert.equal(f.frames.size, 0);
+});
+
+test('wheel clamps both axes, converts line and page deltas and reverses immediately at the edge', (t) => {
+  const f = fixture(t);
+  f.wheel({ deltaMode: 2, deltaX: 1, deltaY: -1 });
+  f.refresh();
+  f.wheel({ deltaMode: 1, deltaX: -1, deltaY: 2 });
+  f.refresh();
+  assert.deepEqual(f.touches(), [
+    finger('began', 0.5, 0.5), finger('moved', 0, 1), finger('moved', 0.16, 0.84),
+  ]);
+});
+
+test('browser zoom, off-screen wheel and an empty mirror stay available to the browser', (t) => {
+  const f = fixture(t);
+  assert.equal(f.wheel({ ctrlKey: true }), false);
+  assert.equal(f.wheel({ clientX: 110 }), false);
+  assert.equal(f.wheel({ deltaY: 0 }), false);
+  f.mirror.touchTarget = null;
+  assert.equal(f.wheel(), false);
+  f.refresh();
+  t.mock.timers.tick(120);
+  assert.deepEqual(f.sent, []);
+});
+
+test('leaving the screen cancels an active drag and discards unflushed movement', (t) => {
+  const f = fixture(t);
+  f.wheel();
+  f.refresh();
+  f.wheel();
+  f.dispatch('pointermove', { clientX: 110, clientY: 190 });
+  f.refresh();
+  t.mock.timers.tick(120);
+  assert.deepEqual(f.touches(), [
+    finger('began', 0.5, 0.5), finger('moved', 0.5, 0.4), finger('cancelled', 0.5, 0.4),
+  ]);
+  // Leave the stage before a queued gesture has put a finger down.
+  f.wheel();
+  f.dispatch('pointerleave');
+  t.mock.timers.tick(120);
+  assert.equal(f.sent.length, 3);
+});
+
+test('display revision changes cancel 3D scrolling on the original foldable target', (t) => {
+  const f = fixture(t);
+  f.mirror.isModel3D = true;
+  f.mirror.touchTarget = { type: 'foldableTouches', streamId: 1, displayRevision: 2 };
+  f.mirror.viewToNative3D = (x, y) => ({ x: (x - screen.x) / screen.width, y: 1 - (y - screen.y) / screen.height });
+  f.wheel();
+  f.refresh();
+  f.mirror.touchTarget = { ...f.mirror.touchTarget, displayRevision: 3 };
+  f.input.syncDisplay();
+  t.mock.timers.tick(120);
+  assert.deepEqual(f.touches(), [
+    finger('began', 0.5, 0.5), finger('moved', 0.5, 0.6), finger('cancelled', 0.5, 0.6),
+  ]);
+  assert.ok(f.sent.every((message) => message.type === 'foldableTouches' && message.displayRevision === 2));
+});
+
+test('stream stop and destruction cancel wheel input and remove pending callbacks and listeners', (t) => {
+  const f = fixture(t);
+  f.wheel();
+  f.refresh();
+  f.mirror.touchTarget = null;
+  f.input.syncDisplay();
+  f.mirror.touchTarget = touchTarget;
+  f.wheel({ deltaY: -10 });
+  f.refresh();
+  f.wheel({ deltaY: -10 });
+  f.input.destroy();
+  assert.equal(f.wheel(), false);
+  assert.equal(f.frames.size, 0);
+  t.mock.timers.tick(120);
+  assert.deepEqual(f.touches().map(({ phase }) => phase), [
+    'began', 'moved', 'cancelled', 'began', 'moved', 'cancelled',
+  ]);
+});
+
+test('Alt-drag can take over from wheel input and continues to send a two-finger pinch', (t) => {
+  const f = fixture(t);
+  f.wheel();
+  f.refresh();
+  const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190, altKey: true };
+  assert.equal(f.dispatch('pointerdown', pointer), true);
+  assert.equal(f.wheel(), false);
+  f.dispatch('pointermove', { ...pointer, clientX: 180 });
+  f.dispatch('pointerup', pointer);
+  assert.deepEqual(f.sent.map(({ touches }) => touches.map(({ phase }) => phase)), [
+    ['began'], ['moved'], ['cancelled'], ['began', 'began'], ['moved', 'moved'], ['ended', 'ended'],
+  ]);
+});
+
+test('scrolling up from the bottom Home strip or chin triggers Home and absorbs trackpad momentum', (t) => {
+  const f = fixture(t);
+  f.mirror.capabilities = { touch: true, multiTouch: true, buttons: true };
+
+  // Bottom Home-indicator strip: screen bottom is view.y = 240 -> clientY = 290; strip covers 278..290.
+  assert.equal(f.wheel({ clientY: 285, deltaY: 16 }), true);
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.wheel({ clientY: 285, deltaY: 16 }), true);
+  assert.deepEqual(f.sent, [{ type: 'button', deviceId: 'test-phone', button: 'home' }]);
+
+  // Residual momentum events during cooldown are swallowed and extend the 180 ms window.
+  t.mock.timers.tick(100);
+  assert.equal(f.wheel({ clientY: 260, deltaY: 25 }), true);
+  t.mock.timers.tick(100);
+  assert.equal(f.wheel({ clientY: 260, deltaY: 25 }), true);
+  f.refresh();
+  assert.equal(f.sent.length, 1);
+
+  // After cooldown expires, scrolling up from the bottom chin triggers Home again.
+  t.mock.timers.tick(180);
+  assert.equal(f.wheel({ clientY: 300, deltaY: 30 }), true);
+  assert.deepEqual(f.sent, [
+    { type: 'button', deviceId: 'test-phone', button: 'home' },
+    { type: 'button', deviceId: 'test-phone', button: 'home' },
+  ]);
+
+  // After cooldown expires, normal mid-screen scrolling works again.
+  t.mock.timers.tick(180);
+  assert.equal(f.wheel({ clientY: 190, deltaY: 20 }), true);
+  f.refresh();
+  assert.equal(f.sent.length, 4);
+  assert.equal(f.sent[2].type, 'touches');
+});
+
+test('bottom-edge scroll up falls back to an upward touch swipe when button input is unavailable', (t) => {
+  const f = fixture(t);
+  // Default fixture has no buttons capability.
+  assert.equal(f.wheel({ clientY: 285, deltaY: 30 }), true);
+  assert.equal(f.sent.length, 3);
+  assert.deepEqual(f.touches().map(({ phase }) => phase), ['began', 'moved', 'ended']);
+  assert.ok(f.touches()[0].y >= 0.99);
+  assert.ok(f.touches()[1].y < 0.5);
+  assert.equal(f.touches()[2].y, f.touches()[1].y);
+});
+
+test('non-upward bottom scrolls, active drags and devices without Home gesture stay normal', (t) => {
+  const f = fixture(t);
+  f.mirror.capabilities = { touch: true, multiTouch: true, buttons: true };
+
+  // Scrolling down in the bottom strip scrolls app content normally.
+  assert.equal(f.wheel({ clientY: 285, deltaY: -20 }), true);
+  f.refresh();
+  assert.equal(f.sent[0].type, 'touches');
+  t.mock.timers.tick(120);
+
+  // Horizontal scroll in the bottom strip scrolls horizontally rather than triggering Home.
+  f.sent.length = 0;
+  assert.equal(f.wheel({ clientY: 285, deltaX: 30, deltaY: 10 }), true);
+  f.refresh();
+  assert.equal(f.sent[0].type, 'touches');
+  t.mock.timers.tick(120);
+
+  // Scrolling down on the chin outside the screen is ignored without sending touches or Home.
+  f.sent.length = 0;
+  assert.equal(f.wheel({ clientY: 300, deltaY: -20 }), false);
+  f.refresh();
+  assert.deepEqual(f.sent, []);
+
+  // Devices with a Home button or watchOS ignore bottom-edge Home scroll.
+  f.mirror.allowsHomeGesture = false;
+  assert.equal(f.wheel({ clientY: 285, deltaY: 40 }), true);
+  f.refresh();
+  assert.equal(f.sent[0].type, 'touches');
+  t.mock.timers.tick(120);
+  f.sent.length = 0;
+  assert.equal(f.wheel({ clientY: 300, deltaY: 40 }), false);
+  assert.deepEqual(f.sent, []);
+});
+
+test('pointer drag starting on the bottom chin begins at the bottom screen edge', (t) => {
+  const f = fixture(t);
+  const base = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170 };
+
+  // Below the 24 px chin (screen bottom clientY = 290, chin ends at 314) is ignored.
+  assert.equal(f.dispatch('pointerdown', { ...base, clientY: 320 }), false);
+  assert.deepEqual(f.sent, []);
+
+  // Starting on the chin clamps the initial touch to the bottom edge (y = 1) and tracks upward.
+  assert.equal(f.dispatch('pointerdown', { ...base, clientY: 300 }), true);
+  assert.equal(f.dispatch('pointermove', { ...base, clientY: 210 }), true);
+  f.dispatch('pointerup', { ...base, clientY: 210 });
+  assert.deepEqual(f.touches(), [
+    finger('began', 0.5, 1),
+    finger('moved', 0.5, 0.6),
+    finger('ended', 0.5, 0.6),
+  ]);
+
+  // Devices with a Home button reject chin drags.
+  f.sent.length = 0;
+  f.mirror.allowsHomeGesture = false;
+  assert.equal(f.dispatch('pointerdown', { ...base, clientY: 300 }), false);
+  assert.deepEqual(f.sent, []);
+});

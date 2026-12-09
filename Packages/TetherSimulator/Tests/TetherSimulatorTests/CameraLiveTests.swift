@@ -159,7 +159,7 @@ struct CameraLiveTests {
         let session = try await SimulatorBackend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
         func cleanUp() async {
             try? await session.setCameraFeedSource(nil)
-            try? session.setCameraFeedMirrorMode(.auto)
+            try? await session.setCameraFeedMirrorMode(.auto)
             try? await session.terminateApp(bundleID: bundleID)
             try? await session.uninstallApp(bundleID: bundleID)
         }
@@ -235,14 +235,14 @@ struct CameraLiveTests {
             let stripes = try stripedImage(in: built.folder)
             try await session.setCameraFeedSource(.image(stripes))
             try await expectMirroring(false, session: session, token: token)
-            try session.setCameraFeedMirrorMode(.on)
+            try await session.setCameraFeedMirrorMode(.on)
             try await expectMirroring(true, session: session, token: token)
-            try session.setCameraFeedMirrorMode(.off)
+            try await session.setCameraFeedMirrorMode(.off)
             try await expectMirroring(false, session: session, token: token)
 
             let front = try await launch(session, camera: true, "front", front: true)
             try await expectMirroring(false, session: session, token: front)
-            try session.setCameraFeedMirrorMode(.auto)
+            try await session.setCameraFeedMirrorMode(.auto)
             try await expectMirroring(true, session: session, token: front)
 
             try await verifyRecording("mov", stoppingWith: "stop-movie.request", session: session, token: front)

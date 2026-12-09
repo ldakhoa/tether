@@ -8,6 +8,7 @@ import TetherInspector
 struct DeviceSettingsMenus: View {
     let settings: DeviceMenuSettings
     var platform: DevicePlatform?
+    var showsSimulatorDebug = false
 
     private var isAndroid: Bool { platform == .android }
 
@@ -55,7 +56,7 @@ struct DeviceSettingsMenus: View {
                 }
             }
         }
-        if let slow = settings.state?.slowAnimations {
+        if !showsSimulatorDebug, let slow = settings.state?.slowAnimations {
             Toggle("Slow Animations", isOn: Binding(get: { slow }, set: { apply(.slowAnimations($0)) }))
         }
         if let volume = settings.state?.volume {

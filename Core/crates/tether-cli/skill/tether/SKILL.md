@@ -32,10 +32,9 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 
 ## 2. Look before you act
 
-- `describe_ui` reads the accessibility tree as text: one element per line with its role,
-  label, value, identifier and frame in points. It is small, exact and cheap. **Start with it.**
-  `interactive_only=true` lists just the things you can act on, as a flat list; use it on busy
-  screens.
+- Start with `describe_ui` for roles, labels, values, identifiers and frames. Use `refs=true`
+  to get short refs such as `@e2`, `interactive_only=true` to focus on controls, and
+  `include_offscreen=true` with refs to also see elements outside the visible area.
 - `screenshot` returns an image, which costs far more to read and gives you pixels, not labels.
   Use it when the question is how something looks (layout, colour, an icon, a map, an image,
   a game) or when `describe_ui` shows nothing useful (a custom-drawn or remote view).
@@ -44,14 +43,14 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
   divide by the scale the result reports. Use `format="jpeg"` when size matters.
 - `save_screenshot` writes a full-resolution file to disk for the person to keep, not for you to look at.
 - `get_foreground_app` says which app is in front, which settles "did that open Safari?".
-- Tether's window is the person's: use `select_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring`, `remove_device_from_list` and `unpair_device` (this Mac stops trusting a real iPhone or iPad; every time it asks, and nothing covers it) only when they ask. Likewise `get_tether_settings` and `set_tether_setting` (a few harmless settings; asks first), and `export_diagnostics` (a scrubbed zip for a bug report; never opens a window).
+- Tether's window is the person's: use `select_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring`, `remove_device_from_list` and `unpair_device` (this Mac stops trusting a real iPhone or iPad; every time it asks, and nothing covers it) only when they ask. Likewise `get_tether_settings` and `set_tether_setting` (a few harmless settings; asks first), and `export_diagnostics` (a scrubbed zip for a bug report; never opens a window). `start_browser_pairing` lets a person elsewhere see and drive this Mac's devices in a web browser (asks every time; remote control stays on until Tether quits): call it only when the person asks for that, and give whoever will pair the link and the code it returns.
 
-## 3. Act by label first
+## 3. Act on an element
 
-- `tap`, `double_tap` and `long_press` take `label` or `identifier`; coordinates (`x` with
-  `y`) are the fallback. Labels match ignoring case, then as a part of the name. Prefer
-  `identifier` when the app sets one: labels change with language and copy. A text field with no
-  label of its own goes by its placeholder, before and after you type into it.
+- `tap`, `double_tap` and `long_press` take one of `ref`, `label`, `identifier`, or
+  coordinates (`x` with `y`). Refresh a stale ref with a new snapshot and scroll an offscreen
+  element into view. Labels match ignoring case, then as part of the name. A text field with
+  no label of its own goes by its placeholder, before and after you type into it.
 - If a label matches several elements, the tool lists them. Use the identifier or a more
   specific label. Do not fall back to coordinates just because a label was ambiguous.
 - Use coordinates only for things the tree does not show: a canvas, a map, a drawn control.
@@ -113,11 +112,11 @@ error. To show the person a page, `open_web_inspector` opens it in Tether's Web 
 
 ## 5. Wait for elements, never sleep
 
-Do not pause for a fixed time. `wait_for` returns as soon as an element with the given
-`label`, `identifier`, `value` or `role` appears, and fails at `timeout_ms` (default 5000).
-Set `gone=true` to wait for a spinner or a dialog to disappear. Use `value` to wait for a field
-or switch to hold something. Raise `timeout_ms` for slow things such as a network load; a
-timeout is information, so read the screen and the logs before retrying.
+Use `wait_for` to wait for a `label`, `identifier`, `value` or `role` up to `timeout_ms`
+(default 5000). Set `gone=true` to wait for it to disappear. Use `settle` or add `settle=true`
+to `tap`, `double_tap` or `long_press` to wait for a quiet UI and get a diff since the last
+ref snapshot or diff on that device. The quiet wait defaults to 3000 ms and reports a timeout
+as a result. Use refs on added elements for the next gesture.
 
 ## 6. Apps, logs and crashes
 
@@ -137,8 +136,8 @@ timeout is information, so read the screen and the logs before retrying.
   `list_crash_reports` lists them all (hangs too) for one by `id`. You get the exception, reason
   and crashed thread's stack. Read it before you change code; `raw=true` only if needed.
 - `download_app_data` copies an app's data container to a folder on the Mac, after approval.
-- `start_recording` and `stop_recording` capture a movie of the screen; `stop_recording`
-  returns where it is.
+- Use `start_recording` with `write_index=true` to index a movie. Inspect it offline with `tether record frame`, `tether record diff` or `tether record changes`.
+- Use `buffer_start` to retain recent frames on demand and `buffer_stop` to release them. See [the tool reference](reference.md#rolling-frame-buffer).
 
 ## 7. Build and run a project
 
@@ -152,7 +151,7 @@ timeout is information, so read the screen and the logs before retrying.
 ## 8. When a tool needs the person's approval
 
 `install_app`, `uninstall_app`, `delete_simulator`, `open_url`, `download_app_data`,
-`write_app_file`, `build_and_run`, `lookin_modify_view`, `set_tether_setting`, `unpair_device` and `network_start` make Tether ask the person (in its window, or
+`write_app_file`, `build_and_run`, `lookin_modify_view`, `set_tether_setting`, `unpair_device`, `start_browser_pairing` and `network_start` make Tether ask the person (in its window, or
 in a terminal or a notification when headless) and wait for their answer. That wait is normal.
 
 If the result starts with "The user declined to ", the person said no. **Stop.** Do not retry,
@@ -228,8 +227,8 @@ you did not start the task with unless the person asked.
 
 ## 15. From a shell, a script or CI: the `tether` command
 
-The `tether` command reaches the same tools: `tether devices`, `tether elements`,
-`tether tap "Sign In"`, `tether back`, `tether rotate landscape-left`, `tether wait-for "Welcome" --within 20`, `tether screenshot -o shot.png`,
+The `tether` command reaches the same tools: `tether devices`, `tether elements --refs`,
+`tether tap @e2 --settle`, `tether back`, `tether rotate landscape-left`, `tether wait-for "Welcome" --within 20`, `tether screenshot -o shot.png`,
 `tether logs --level error --last 60`, `tether crash --latest --app <name> --wait 60`, `tether network start|requests|conditions 3g`, `tether build-run <project> --scheme <name>`. Anything
 without its own command: `tether call <tool> key=value …` (or `--args '<json>'`). `tether tools` lists what this Tether offers, `tether tools <tool>` shows one tool's arguments
 and `tether <command> --help` shows an example. Texts name commands, not tools (`--json` keeps the tool's own). Results go to stdout; images are saved to files and the path is printed.
@@ -238,8 +237,9 @@ Exit status: 0 success; 1 the tool failed or timed out; 2 bad usage; 3 Tether is
 4 the person declined an approval (stop, as in section 8); 5 this Tether lacks the tool; 6 another Tether already runs.
 In a script, treat 4 as final, not as something to retry. Commands start Tether when needed (not `tether status`, `tether mcp`, `tether logs` or with `--no-launch`); `--device` picks a booted device. `tether app open|quit`, `tether headless` and `tether mcp on|off|setup` act on Tether itself: only when asked.
 
-`tether headless` runs Tether in a terminal with no window, printing one line per event; approvals and requests are answered there or from Mac notifications.
-When Tether is headless its server's instructions say so: nobody watches a mirror, so show the person screenshots of the steps that matter.
+On simulators, use `tether permissions` to read or change app permissions, `tether camera` to set the feed or mirroring, `tether ca-debug` for rendering overlays, `tether memory-warning` to exercise memory pressure handling, and `tether add-media` to import photos or videos. Select a CoreSimulator device set with `tether headless --device-set <path>`. `tether paste` asks before writing Unicode text to the simulator pasteboard. Xcode may sync it to the Mac clipboard.
+`tether headless` runs Tether in a terminal with no window, printing one line per event; approvals and requests are answered there or from Mac notifications. `tether remote browser` opens browser pairing on the running Tether and prints a link with the code in it, an SSH forward and the code's expiry (`--json` for one object); a code lasts five minutes, so run it when someone is ready to pair. On a Mac nobody sits at, start Tether with `tether headless --remote-browser --allow start_browser_pairing`.
+When Tether is headless its server's instructions say so: nobody watches a mirror, so show the person screenshots of the steps that matter. From another machine, run `tether tunnel` on the Mac, set `TETHER_AUTH_TOKEN`, then `tether connect <url>` (`tether disconnect` clears it).
 
 ## Habits that save time
 

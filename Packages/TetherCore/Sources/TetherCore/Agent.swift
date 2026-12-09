@@ -90,9 +90,11 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable, Codable {
     /// "always" for plain `write_app_file` does not cover it.
     public var actionKey: String
 
-    /// Asked every time, and the person may choose to stop being asked: not an action that
-    /// erases data.
-    public var canStopAsking: Bool { askedEveryTime && !erasesData }
+    /// Asked every time, and the person may save "Don't ask again" for this agent and action
+    /// (`Asking::can_stop_asking` in the core): running scripts in web views and copying Mac files
+    /// into apps. Never for an action that erases data, nor for opening browser pairing, which is
+    /// answered each time and covered only by `tether headless --allow` naming it.
+    public var canStopAsking: Bool
 
     public init(
         id: UUID = UUID(),
@@ -103,7 +105,8 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable, Codable {
         deviceID: DeviceID? = nil,
         erasesData: Bool = false,
         askedEveryTime: Bool? = nil,
-        actionKey: String? = nil
+        actionKey: String? = nil,
+        canStopAsking: Bool? = nil
     ) {
         self.id = id
         self.client = client
@@ -114,6 +117,7 @@ public struct ApprovalRequest: Identifiable, Hashable, Sendable, Codable {
         self.erasesData = erasesData
         self.askedEveryTime = askedEveryTime ?? erasesData
         self.actionKey = actionKey ?? tool
+        self.canStopAsking = canStopAsking ?? (self.askedEveryTime && !erasesData)
     }
 }
 

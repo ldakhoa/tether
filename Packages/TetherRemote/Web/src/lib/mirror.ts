@@ -1,0 +1,1447 @@
+// The live picture of one device: starts and stops its stream, decodes H.264 or MJPEG frames
+// and draws them upright on the canvas, inside the device's drawn body (frame.ts) as
+// the Mac window shows it. Decoded frames wait in a small queue and an animation-frame loop shows
+// them on the display's refresh; `Presenter` (presenter.ts) decides which frame each refresh shows.
+
+import {
+  foldableDisplayKind,
+  frameLayout,
+  hingeBend,
+  hingePanels,
+  isAppleFoldable,
+  shapeForDevice,
+  unbendPoint,
+  withinScreen,
+  zoomInScale,
+  zoomOutScale,
+  postureAngle,
+} from './frame.ts';
+import type { FrameLayout, FrameShape, HingeBend } from './frame.ts';
+import {
+  FOLDABLE_3D_PROTOCOL_VERSION,
+  Foldable3DCanvas,
+  hitTestButtons,
+  nativeToView3D,
+  treePointForView3D,
+  viewToNative3D,
+} from './foldable3d.ts';
+import type { FoldableModelFrame } from './foldable3d.ts';
+import { bench } from './bench.ts';
+import { Presenter } from './presenter.ts';
+import type { QueuedFrame } from './presenter.ts';
+import { decodeJpeg, MJPEG_PROTOCOL_VERSION, streamCodecs } from './streamCodec.ts';
+import type { DecodedPicture, StreamCodecPreference } from './streamCodec.ts';
+import type { Connection } from './connection.ts';
+import type {
+  Device,
+  DeviceCapabilities,
+  ElementHighlight,
+  FoldableState,
+  HardwareButton,
+  MirrorStatus,
+  Orientation,
+  Point,
+  Protocol,
+  Rect,
+  Size,
+  StreamInfo,
+  VideoCodec,
+} from '../types.ts';
+import { errorMessage } from '../types.ts';
+
+const MAX_DECODE_QUEUE = 2;
+const MAX_DECODER_FAILURES = 3;
+
+export const MAX_LONG_SIDE = 2560;
+export const MIN_LONG_SIDE = 320;
+const RESIZE_DELAY_MS = 400;
+const ZOOM_ANIMATION_MS = 240;
+
+export function wantedLongSide(cssLength: number, pixelRatio: number): number {
+  const pixels = Math.ceil(cssLength * (pixelRatio > 0 ? pixelRatio : 1));
+  return Math.min(MAX_LONG_SIDE, Math.max(MIN_LONG_SIDE, pixels));
+}
+
+export function resizedLongSide({
+  wanted,
+  requested,
+  encoded,
+}: {
+  wanted: number;
+  requested: number;
+  encoded: number;
+}): number | null {
+  if (!(wanted > 0 && encoded > 0)) return null;
+  const atDeviceResolution = encoded < requested - 2;
+  if (wanted > encoded * 1.15 && !atDeviceResolution) return wanted;
+  if (wanted * 1.25 < encoded) return wanted;
+  return null;
+}
+
+export type TouchTarget =
+  | { type: 'touches'; deviceId: string }
+  | { type: 'foldableTouches'; streamId: number; displayRevision: number };
+
+export interface MirrorFrameParts {
+  body?: HTMLElement | null;
+  cutout?: HTMLElement | null;
+  homeButton?: HTMLElement | null;
+  hinge?: HTMLElement | null;
+  foldPanels?: HTMLElement | null;
+}
+
+export interface MirrorOptions {
+  protocol: Protocol;
+  connection: Connection;
+  stage: HTMLDivElement;
+  canvas: HTMLCanvasElement;
+  modelCanvas?: HTMLCanvasElement | null;
+  modelOverlay?: SVGSVGElement | null;
+  frame?: MirrorFrameParts;
+  preview?: { maxLongSide: number; maxFps: number };
+  codecPreference?: StreamCodecPreference;
+  onChange: () => void;
+}
+
+export interface ZoomState {
+  mode: 'fit' | number;
+  scale: number;
+  fitScale: number;
+  canZoomIn: boolean;
+  canZoomOut: boolean;
+}
+
+interface FoldTile {
+  panel: HTMLDivElement;
+  body: HTMLDivElement;
+  canvas: HTMLCanvasElement;
+  hinge: HTMLDivElement;
+  overlay: HTMLDivElement;
+  highlight: HTMLDivElement;
+  context: CanvasRenderingContext2D | null;
+}
+
+interface VideoFrameMessage {
+  streamId: number;
+  keyframe: boolean;
+  captureTimeUs: number;
+  parameterSets: Uint8Array[];
+  data: Uint8Array<ArrayBuffer>;
+}
+
+/** A decoded picture waiting for its refresh, with what reporting it needs. */
+interface PendingPicture {
+  picture: DecodedPicture;
+  streamId: number;
+  /** The encoded frame's length, for the backlog the host is told about. */
+  size: number;
+}
+
+interface DecoderConfig {
+  codec: string;
+  description: Uint8Array<ArrayBuffer>;
+}
+
+interface MirrorCounters {
+  received: number;
+  keyframes: number;
+  decoding: number;
+  drawn: number;
+  presented: number;
+  droppedWaiting: number;
+  droppedQueue: number;
+  resets: number;
+  mostQueued: number;
+  width: number;
+  height: number;
+  decodeUs: number[];
+}
+
+export class Mirror {
+  #protocol: Protocol;
+  #connection: Connection;
+  #preview: MirrorOptions['preview'];
+  #stage: HTMLDivElement;
+  #canvas: HTMLCanvasElement;
+  #context: CanvasRenderingContext2D | null;
+  #onChange: () => void;
+  #parts: MirrorFrameParts;
+  #device: Device | null = null;
+  #screenRect: Rect | null = null;
+  #bodyRect: Rect | null = null;
+  #hasHomeButton = false;
+  #screenRadius = '';
+  #foldableCorners: number[] | null = null;
+  #bend: HingeBend | null = null;
+  #foldPanels: HTMLElement | null | undefined;
+  #foldTiles: FoldTile[] = [];
+  #panelBox: Rect | null = null;
+  #modelCanvas: HTMLCanvasElement | null = null;
+  #modelOverlay: SVGSVGElement | null = null;
+  #foldable3D: Foldable3DCanvas | null = null;
+  #model3dSupported = false;
+  #model3dUnavailable = false;
+  #lastModelConfig: string | null = null;
+  #wasLiveVideo3D = false;
+  #modelOffset: Point = { x: 0, y: 0 };
+  #targetModelSize: Size | null = null;
+  #zoomMode: 'fit' | number = 'fit';
+  #showsFrame = true;
+  #currentScale = 0;
+  #fitScale = 0;
+  #zoomAnimTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+
+  deviceId: string | null = null;
+  info: StreamInfo | null = null;
+  orientation: Orientation = 'portrait';
+  posture: FoldableState | null = null;
+  status: MirrorStatus = 'idle';
+  reason = '';
+
+  #streamId: number | null = null;
+  #pendingStart: AbortController | null = null;
+  #pendingResize: AbortController | null = null;
+  #requestedLongSide = 0;
+  #codecPreference: StreamCodecPreference;
+  #switchingToMjpeg = false;
+  #lastScreenLength = 0;
+  #resizeTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+  #decoder: VideoDecoder | null = null;
+  #jpegDecode: AbortController | null = null;
+  #pendingJpeg: VideoFrameMessage | null = null;
+  #config: DecoderConfig | null = null;
+  #awaitingKeyframe = true;
+  #failures = 0;
+  #drawnTurns = 0;
+  #sizes = new Map<number, { size: number; receivedUs: number }>();
+  #counters: MirrorCounters = newCounters();
+  #drawnSinceFrame = false;
+  #presenter = new Presenter<PendingPicture>();
+  /** The pending animation frame of the presentation loop, or 0 when the loop is stopped. */
+  #presentHandle = 0;
+  #countingPresented = false;
+  #cleanups: Array<() => void> = [];
+  #destroyed = false;
+
+  constructor({
+    protocol, connection, stage, canvas, modelCanvas = null, modelOverlay = null, frame = {}, preview,
+    codecPreference = 'auto', onChange,
+  }: MirrorOptions) {
+    this.#protocol = protocol;
+    this.#parts = frame;
+    this.#foldPanels = frame.foldPanels;
+    if (this.#foldPanels) {
+      this.#foldPanels.replaceChildren();
+      this.#foldTiles = [makeFoldTile(), makeFoldTile()];
+      for (const { panel } of this.#foldTiles) this.#foldPanels.append(panel);
+    }
+    this.#connection = connection;
+    this.#preview = preview;
+    this.#codecPreference = codecPreference;
+    this.#stage = stage;
+    this.#canvas = canvas;
+    this.#context = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    this.#modelCanvas = modelCanvas;
+    this.#modelOverlay = modelOverlay;
+    this.#model3dSupported = Boolean(modelCanvas) && Foldable3DCanvas.isSupported();
+    this.#onChange = onChange;
+
+    this.#cleanups.push(
+      connection.on('streamFormat', ({ info }: { info: StreamInfo }) => {
+        if (info.streamId === this.#streamId) this.#format(info);
+      }),
+      connection.on('postureChanged', (posture: FoldableState) => {
+        if (posture.streamId !== this.#streamId) return;
+        this.posture = posture;
+        this.#syncFoldableModel();
+        this.#changed();
+      }),
+      connection.on('foldableModelFrame', (modelFrame: FoldableModelFrame) => this.#onFoldableModelFrame(modelFrame)),
+      connection.on('foldableModelUnavailable', ({ streamId }: { streamId: number }) =>
+        this.#onFoldableModelUnavailable(streamId)),
+      connection.on('orientationChanged', ({ streamId, orientation }: { streamId: number; orientation: Orientation }) => {
+        if (streamId !== this.#streamId) return;
+        this.orientation = orientation;
+        this.#turnPicture();
+        this.#changed();
+      }),
+      connection.on('videoFrame', (frameMsg: VideoFrameMessage) => this.#frame(frameMsg)),
+      connection.on('streamEnded', ({ streamId, reason }: { streamId: number; reason?: string }) => {
+        if (streamId !== this.#streamId) return;
+        this.#end(reason || 'Tether stopped the picture.');
+      }),
+      connection.on('disconnected', () => {
+        if (this.deviceId && this.status !== 'idle') this.#end('The connection to Tether was lost.');
+      }),
+    );
+
+    const observer = new ResizeObserver(() => this.layout());
+    observer.observe(stage);
+    this.#cleanups.push(() => observer.disconnect());
+    const onResize = () => {
+      this.#scheduleResize();
+      this.#syncFoldableModel();
+    };
+    window.addEventListener('resize', onResize);
+    this.#cleanups.push(() => window.removeEventListener('resize', onResize));
+    if (typeof globalThis.matchMedia === 'function') {
+      const scheme = globalThis.matchMedia('(prefers-color-scheme: light)');
+      const onScheme = () => this.#syncFoldableModel();
+      scheme.addEventListener('change', onScheme);
+      this.#cleanups.push(() => scheme.removeEventListener('change', onScheme));
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && this.#streamId !== null) {
+        this.#awaitingKeyframe = true;
+        bench?.keyframeRequested();
+        this.#connection.send({ type: 'requestKeyframe', streamId: this.#streamId });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    this.#cleanups.push(() => document.removeEventListener('visibilitychange', onVisibility));
+  }
+
+  destroy(): void {
+    this.#destroyed = true;
+    clearTimeout(this.#zoomAnimTimer);
+    this.stop();
+    if (this.#presentHandle) cancelAnimationFrame(this.#presentHandle);
+    this.#presentHandle = 0;
+    this.#foldable3D?.destroy();
+    this.#foldable3D = null;
+    for (const cleanup of this.#cleanups) cleanup();
+    this.#cleanups = [];
+    this.#foldPanels?.replaceChildren();
+    this.#foldTiles = [];
+  }
+
+  get streamId(): number | null {
+    return this.#streamId;
+  }
+
+  get frame(): Rect | null {
+    return this.#screenRect;
+  }
+
+  /** Bounding rectangle of the visible screen in stage CSS coordinates, supporting both 2D and 3D Duo. */
+  get screenBounds(): Rect | null {
+    if (!this.isModel3D) return this.#screenRect;
+    const frame = this.#foldable3D?.currentFrame;
+    if (!frame?.screen || frame.previewingOpening) return this.#screenRect;
+    const ox = this.#modelOffset.x;
+    const oy = this.#modelOffset.y;
+    const corners = [
+      nativeToView3D(frame.screen, 0, 0),
+      nativeToView3D(frame.screen, 1, 0),
+      nativeToView3D(frame.screen, 1, 1),
+      nativeToView3D(frame.screen, 0, 1),
+    ];
+    const xs = corners.map((pt) => pt.x + ox);
+    const ys = corners.map((pt) => pt.y + oy);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    return { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
+  }
+
+  get screenRadius(): string {
+    return this.#screenRadius;
+  }
+
+  /** True when the device uses the bottom-edge swipe-up Home gesture (no Home button, not Watch/TV). */
+  get allowsHomeGesture(): boolean {
+    return !this.#hasHomeButton
+      && this.#device?.platform !== 'watchOs'
+      && this.#device?.platform !== 'tvOs';
+  }
+
+  /** Height in CSS pixels below the screen that starts a bottom-edge Home gesture. */
+  get homeGestureChin(): number {
+    if (!this.allowsHomeGesture) return 0;
+    const screen = this.screenBounds;
+    if (!screen) return 0;
+    if (!this.isModel3D && this.#bodyRect) {
+      return Math.max(24, this.#bodyRect.y + this.#bodyRect.height - (screen.y + screen.height));
+    }
+    return 24;
+  }
+
+  flatPoint(x: number, y: number): Point {
+    return unbendPoint(this.#bend, x, y);
+  }
+
+  acceptsPoint(x: number, y: number): boolean {
+    return !this.#foldableCorners || !this.#screenRect
+      || withinScreen(x, y, this.#screenRect, this.#foldableCorners);
+  }
+
+  get isModel3D(): boolean {
+    return Boolean(this.#showsFrame && !this.#model3dUnavailable && this.#foldable3D?.hasFrame);
+  }
+
+  get showsFrame(): boolean {
+    return this.#showsFrame;
+  }
+
+  setShowsFrame(shows: boolean): void {
+    const next = Boolean(shows);
+    if (next === this.#showsFrame) return;
+    this.#showsFrame = next;
+    this.#animateZoomTransition();
+    if (!next && this.#streamId !== null && this.#lastModelConfig !== null) {
+      this.#lastModelConfig = null;
+      this.#targetModelSize = null;
+      this.#foldable3D?.clear();
+      this.#stage.dataset.model3d = 'false';
+      this.#stage.dataset.overButton = 'false';
+      this.#connection.send({
+        type: 'configureFoldableModel',
+        streamId: this.#streamId,
+        enabled: false,
+        viewWidth: 1,
+        viewHeight: 1,
+        pixelsPerPoint: 1,
+        appearance: currentAppearance(),
+      });
+      if (this.status === 'live') this.#canvas.hidden = false;
+    }
+    this.#changed();
+  }
+
+  get zoomState(): ZoomState {
+    const scale = this.#zoomMode === 'fit' ? this.#fitScale : this.#zoomMode;
+    return {
+      mode: this.#zoomMode,
+      scale: this.#currentScale || scale,
+      fitScale: this.#fitScale,
+      canZoomIn: zoomInScale(scale) !== null,
+      canZoomOut: zoomOutScale(scale) !== null,
+    };
+  }
+
+  #animateZoomTransition(): void {
+    this.#stage.dataset.animatingZoom = 'true';
+    clearTimeout(this.#zoomAnimTimer);
+    this.#zoomAnimTimer = setTimeout(() => {
+      this.#stage.dataset.animatingZoom = 'false';
+    }, ZOOM_ANIMATION_MS);
+  }
+
+  zoomIn(): void {
+    const base = this.#zoomMode === 'fit' ? this.#fitScale : this.#zoomMode;
+    const next = zoomInScale(base);
+    if (next === null) return;
+    this.#zoomMode = next;
+    this.#animateZoomTransition();
+    this.#changed();
+  }
+
+  zoomOut(): void {
+    const base = this.#zoomMode === 'fit' ? this.#fitScale : this.#zoomMode;
+    const next = zoomOutScale(base);
+    if (next === null) return;
+    this.#zoomMode = next;
+    this.#animateZoomTransition();
+    this.#changed();
+  }
+
+  actualSize(): void {
+    if (this.#zoomMode === 1) return;
+    this.#zoomMode = 1;
+    this.#animateZoomTransition();
+    this.#changed();
+  }
+
+  fitToWindow(): void {
+    if (this.#zoomMode === 'fit') return;
+    this.#zoomMode = 'fit';
+    this.#animateZoomTransition();
+    this.#changed();
+  }
+
+  syncAppearance(): void {
+    this.#syncFoldableModel();
+  }
+
+  model3DHitButton(viewX: number, viewY: number): HardwareButton | null {
+    if (!this.isModel3D || this.status !== 'live') return null;
+    return hitTestButtons(
+      this.#foldable3D?.currentFrame?.buttons,
+      viewX - this.#modelOffset.x,
+      viewY - this.#modelOffset.y,
+    );
+  }
+
+  viewToNative3D(viewX: number, viewY: number, clamped = false): Point | undefined {
+    if (!this.isModel3D) return undefined;
+    const frame = this.#foldable3D?.currentFrame;
+    if (!frame?.screen || frame.previewingOpening) return undefined;
+    return viewToNative3D(
+      frame.screen,
+      viewX - this.#modelOffset.x,
+      viewY - this.#modelOffset.y,
+      clamped,
+    );
+  }
+
+  treePointForView(viewX: number, viewY: number, treeScreen: Size, turns: number): Point | null | undefined {
+    if (!this.isModel3D) return undefined;
+    const frame = this.#foldable3D?.currentFrame;
+    if (!frame?.screen || frame.previewingOpening) return null;
+    return treePointForView3D(
+      frame.screen,
+      viewX - this.#modelOffset.x,
+      viewY - this.#modelOffset.y,
+      treeScreen,
+      turns,
+    );
+  }
+
+  setHighlight(active: ElementHighlight | null, turns: number): boolean {
+    if (!this.isModel3D) return false;
+    this.#foldable3D?.setHighlight(active, turns);
+    return true;
+  }
+
+  get touchTarget(): TouchTarget | null {
+    if (this.status !== 'live') return null;
+    if (this.isModel3D) {
+      if (!this.posture || !this.#foldable3D?.hasLiveVideo) return null;
+    } else if (this.#canvas.hidden) {
+      return null;
+    }
+    if (!this.posture) {
+      return this.deviceId ? { type: 'touches', deviceId: this.deviceId } : null;
+    }
+    if (this.#streamId === null) return null;
+    return { type: 'foldableTouches', streamId: this.#streamId, displayRevision: this.posture.displayRevision };
+  }
+
+  overlays(
+    overlay: HTMLElement,
+    highlight: HTMLElement,
+  ): Array<{ overlay: HTMLElement; highlight: HTMLElement; x: number; y: number }> {
+    if (!this.#bend || !this.#panelBox) return [{ overlay, highlight, x: 0, y: 0 }];
+    const box = this.#panelBox;
+    return this.#foldTiles.map(({ overlay: o, highlight: h }) => ({
+      overlay: o, highlight: h, x: box.x, y: box.y,
+    }));
+  }
+
+  get capabilities(): DeviceCapabilities | undefined {
+    return this.status === 'live' || this.status === 'starting' ? this.info?.capabilities : undefined;
+  }
+
+  setCodecPreference(preference: StreamCodecPreference): void {
+    if (preference === this.#codecPreference) return;
+    this.#codecPreference = preference;
+    if (this.deviceId && this.#connection.isConnected) void this.show(this.deviceId, this.#device);
+  }
+
+  async show(deviceId: string, device: Device | null = null): Promise<void> {
+    this.stop();
+    this.deviceId = deviceId;
+    this.#device = device;
+    this.status = 'starting';
+    this.reason = '';
+    this.#changed();
+    const codecs = streamCodecs(this.#codecPreference, this.#connection.protocolVersion);
+    if (codecs.length === 0) {
+      this.#end(this.#codecPreference === 'h264'
+        ? 'H.264 needs WebCodecs. Choose Auto or MJPEG in More Actions.'
+        : 'This screen needs MJPEG decoding. Update Tether on the Mac to enable it.');
+      return;
+    }
+    const length = this.#lastScreenLength
+      || Math.max(this.#stage.clientWidth, this.#stage.clientHeight);
+    const maxLongSide = this.#preview?.maxLongSide ?? wantedLongSide(length, globalThis.devicePixelRatio);
+    const start = this.#pendingStart = new AbortController();
+    this.#requestedLongSide = maxLongSide;
+    try {
+      await this.#connection.startStream(
+        { deviceId, maxFps: this.#preview?.maxFps ?? 60, maxLongSide, codecs },
+        start.signal, (info) => this.#started(info),
+      );
+    } catch (error) {
+      if (!start.signal.aborted) this.#end(errorMessage(error));
+    } finally {
+      if (this.#pendingStart === start) this.#pendingStart = null;
+    }
+  }
+
+  stop(): void {
+    const streamId = this.#streamId;
+    this.#resetDecoder();
+    this.#resetFoldable3D();
+    this.#streamId = null;
+    this.#cancelStreamRequests();
+    this.deviceId = null;
+    this.#device = null;
+    this.info = null;
+    this.posture = null;
+    this.status = 'idle';
+    this.#canvas.hidden = true;
+    this.#changed();
+    if (streamId !== null) this.#connection.send({ type: 'stopStream', streamId });
+  }
+
+  #started(info: StreamInfo): boolean {
+    if (info.deviceId !== this.deviceId) return false;
+    this.#streamId = info.streamId;
+    this.info = info;
+    this.orientation = info.orientation;
+    this.#awaitingKeyframe = true;
+    this.#failures = 0;
+    this.#changed();
+    return true;
+  }
+
+  #format(info: StreamInfo): void {
+    const codecChanged = info.codec !== this.info?.codec;
+    const displayChanged = Boolean(this.posture) || info.pointWidth !== this.info?.pointWidth
+      || info.pointHeight !== this.info?.pointHeight;
+    if (this.posture && (info.pointWidth !== this.info?.pointWidth || info.pointHeight !== this.info?.pointHeight)) {
+      bench?.displaySwitched();
+    }
+    this.info = info;
+    this.orientation = info.orientation;
+    if (displayChanged || codecChanged) {
+      this.#discardDecoding(displayChanged ? 'displaySwitch' : 'reset');
+      this.#resetDecoder();
+      this.#failures = 0;
+    }
+    if (displayChanged) {
+      this.#foldable3D?.setVideoDisplay(foldableDisplayKind(info.pointWidth, info.pointHeight));
+      this.#wasLiveVideo3D = false;
+      this.#canvas.hidden = true;
+    } else {
+      this.#turnPicture();
+    }
+    this.#changed();
+  }
+
+  #resized(info: StreamInfo): boolean {
+    if (this.#streamId === null || info.deviceId !== this.deviceId) return false;
+    const previousStreamId = this.#streamId;
+    const sameDisplay = Boolean(
+      this.info
+      && Math.abs(this.info.pointWidth - info.pointWidth) < 1
+      && Math.abs(this.info.pointHeight - info.pointHeight) < 1,
+    );
+    bench?.framesDiscarded(this.#sizes.keys(), 'streamReplaced');
+    this.#resetDecoder();
+    this.#streamId = info.streamId;
+    this.#switchingToMjpeg = false;
+    this.#lastModelConfig = null;
+    // Any shells already queued still show this display and can finish painting.
+    this.#foldable3D?.resetStream(sameDisplay);
+    if (this.posture) {
+      if (sameDisplay) {
+        // Resolution-only resize of the same active display: keep the live picture and posture
+        // controls up seamlessly until the sharper keyframe arrives (zero black flicker).
+        this.posture = { ...this.posture, streamId: info.streamId };
+      } else {
+        this.posture = null;
+        this.#canvas.hidden = true;
+      }
+    }
+    this.#failures = 0;
+    if (sameDisplay) {
+      this.info = info;
+      this.orientation = info.orientation;
+      this.#turnPicture();
+      this.#changed();
+    } else {
+      this.#format(info);
+    }
+    this.#connection.send({ type: 'stopStream', streamId: previousStreamId });
+    return true;
+  }
+
+  #scheduleResize(): void {
+    if (this.#preview) return;
+    clearTimeout(this.#resizeTimer);
+    if (this.#streamId === null) return;
+    this.#resizeTimer = setTimeout(() => this.#checkSize(), RESIZE_DELAY_MS);
+  }
+
+  #checkSize(): void {
+    const screen = this.#screenRect;
+    if (this.status !== 'live' || !this.info || !screen || this.#pendingResize !== null) return;
+    const wanted = wantedLongSide(Math.max(screen.width, screen.height), globalThis.devicePixelRatio);
+    const next = resizedLongSide({
+      wanted,
+      requested: this.#requestedLongSide,
+      encoded: Math.max(this.info.width, this.info.height),
+    });
+    if (next === null || !this.deviceId) return;
+    const preference = this.info.codec === 'mjpeg' ? 'mjpeg' : this.#codecPreference;
+    void this.#replaceStream(next, streamCodecs(preference, this.#connection.protocolVersion));
+  }
+
+  async #replaceStream(maxLongSide: number, codecs: VideoCodec[]): Promise<void> {
+    const deviceId = this.deviceId;
+    if (!deviceId || codecs.length === 0) return;
+    this.#pendingResize?.abort();
+    const resize = this.#pendingResize = new AbortController();
+    this.#requestedLongSide = maxLongSide;
+    try {
+      await this.#connection.startStream({ deviceId, maxFps: this.#preview?.maxFps ?? 60, maxLongSide, codecs },
+        resize.signal, (info) => this.#resized(info));
+    } catch (error) {
+      if (!resize.signal.aborted && this.#switchingToMjpeg) {
+        this.#endDecoding(error);
+      }
+    } finally {
+      if (this.#pendingResize === resize) this.#pendingResize = null;
+    }
+  }
+
+  #cancelStreamRequests(): void {
+    this.#pendingStart?.abort();
+    this.#pendingStart = null;
+    this.#pendingResize?.abort();
+    this.#pendingResize = null;
+    this.#switchingToMjpeg = false;
+    clearTimeout(this.#resizeTimer);
+  }
+
+  #end(reason: string): void {
+    this.#resetDecoder();
+    this.#resetFoldable3D();
+    this.#streamId = null;
+    this.#cancelStreamRequests();
+    this.status = 'ended';
+    this.reason = reason;
+    this.posture = null;
+    this.#canvas.hidden = true;
+    this.#changed();
+  }
+
+  // MARK: 3D Foldable Model (protocol v4)
+
+  #shouldUseFoldable3D(): boolean {
+    return Boolean(
+      this.#showsFrame
+      && isAppleFoldable(this.#device)
+      && this.posture
+      && this.#streamId !== null
+      && this.#model3dSupported
+      && !this.#model3dUnavailable
+      && (this.#connection.protocolVersion ?? 0) >= FOLDABLE_3D_PROTOCOL_VERSION,
+    );
+  }
+
+  #ensureFoldable3D(): Foldable3DCanvas | null {
+    if (this.#foldable3D) return this.#foldable3D;
+    if (!this.#modelCanvas || !this.#model3dSupported) return null;
+    try {
+      this.#foldable3D = new Foldable3DCanvas(
+        this.#modelCanvas,
+        this.#modelOverlay,
+        (frame) => this.#positionModel3D(frame),
+      );
+      return this.#foldable3D;
+    } catch {
+      this.#model3dSupported = false;
+      this.#model3dUnavailable = true;
+      return null;
+    }
+  }
+
+  /**
+   * Centers the 3D canvas & SVG overlay inside the stage (preventing top-left pinning when
+   * zoomed out) and applies an instant GPU-composited preview scale while the host renders
+   * the crisp RealityKit frame at the new zoom level.
+   */
+  #positionModel3D(frame: FoldableModelFrame | null = this.#foldable3D?.currentFrame ?? null): void {
+    if (!frame || !this.#modelCanvas) return;
+    const stageW = this.#stage.clientWidth;
+    const stageH = this.#stage.clientHeight;
+    const offsetX = Math.max(0, (stageW - frame.viewWidth) / 2);
+    const offsetY = Math.max(0, (stageH - frame.viewHeight) / 2);
+    this.#modelOffset = { x: offsetX, y: offsetY };
+
+    const target = this.#targetModelSize;
+    let previewScale = 1;
+    if (target && frame.viewWidth > 0 && Math.abs(target.width - frame.viewWidth) > 2) {
+      previewScale = target.width / frame.viewWidth;
+    }
+    const transform = Math.abs(previewScale - 1) > 0.002 ? `scale(${previewScale})` : '';
+
+    for (const element of [this.#modelCanvas, this.#modelOverlay]) {
+      if (!element) continue;
+      element.style.left = `${offsetX}px`;
+      element.style.top = `${offsetY}px`;
+      element.style.transform = transform;
+    }
+  }
+
+  #syncFoldableModel(): void {
+    if (!this.#shouldUseFoldable3D() || !this.info || this.#streamId === null) return;
+    const ratio = this.#zoomMode !== 'fit' && this.#fitScale > 0
+      ? Math.min(Math.max(this.#zoomMode / this.#fitScale, 0.25), 4)
+      : 1;
+    const viewWidth = Math.min(4096, Math.round(this.#stage.clientWidth * ratio));
+    const viewHeight = Math.min(4096, Math.round(this.#stage.clientHeight * ratio));
+    if (!(viewWidth > 0 && viewHeight > 0)) return;
+    this.#targetModelSize = { width: viewWidth, height: viewHeight };
+    this.#positionModel3D();
+    const pixelsPerPoint = Math.min(Math.max(globalThis.devicePixelRatio || 1, 1), 3);
+    const appearance = currentAppearance();
+    const key = `${this.#streamId}:${Math.round(viewWidth)}:${Math.round(viewHeight)}:${pixelsPerPoint.toFixed(2)}:${appearance}`;
+    if (key === this.#lastModelConfig) return;
+    if (!this.#ensureFoldable3D()) {
+      this.#fallbackTo2D();
+      return;
+    }
+    this.#foldable3D?.setVideoDisplay(foldableDisplayKind(this.info.pointWidth, this.info.pointHeight));
+    this.#lastModelConfig = key;
+    this.#connection.send({
+      type: 'configureFoldableModel',
+      streamId: this.#streamId,
+      enabled: true,
+      viewWidth,
+      viewHeight,
+      pixelsPerPoint,
+      appearance,
+    });
+  }
+
+  #onFoldableModelFrame(modelFrame: FoldableModelFrame): void {
+    if (modelFrame.streamId !== this.#streamId) {
+      if (!this.#preview) bench?.modelFrameDiscarded(modelFrame.streamId, modelFrame.sequence, 'streamReplaced');
+      return;
+    }
+    if (this.#model3dUnavailable) return;
+    const renderer = this.#ensureFoldable3D();
+    if (!renderer) return;
+    const was3D = this.isModel3D;
+    const streamId = this.#streamId;
+    void renderer.applyFrame(modelFrame, (applied) => {
+      if (this.#destroyed || streamId !== this.#streamId) return;
+      this.#connection.send({
+        type: 'foldableModelAck',
+        streamId,
+        sequence: applied.sequence,
+      });
+      bench?.modelFrameAcknowledged(streamId, applied.sequence);
+      renderer.setVisible(this.status === 'live');
+      if (!was3D) {
+        this.#changed();
+      }
+    });
+  }
+
+  #onFoldableModelUnavailable(streamId: number): void {
+    if (streamId !== this.#streamId) return;
+    this.#fallbackTo2D();
+  }
+
+  #fallbackTo2D(): void {
+    this.#model3dUnavailable = true;
+    this.#lastModelConfig = null;
+    this.#targetModelSize = null;
+    this.#wasLiveVideo3D = false;
+    this.#foldable3D?.clear();
+    this.#stage.dataset.model3d = 'false';
+    this.#stage.dataset.overButton = 'false';
+    if (this.status === 'live') this.#canvas.hidden = false;
+    this.#changed();
+  }
+
+  #resetFoldable3D(): void {
+    this.#model3dUnavailable = false;
+    this.#lastModelConfig = null;
+    this.#targetModelSize = null;
+    this.#modelOffset = { x: 0, y: 0 };
+    this.#wasLiveVideo3D = false;
+    this.#foldable3D?.clear();
+    this.#stage.dataset.model3d = 'false';
+    this.#stage.dataset.overButton = 'false';
+  }
+
+  #changed(): void {
+    this.layout();
+    this.#onChange?.();
+  }
+
+  // MARK: Decoding
+
+  #frame(frame: VideoFrameMessage): void {
+    if (frame.streamId !== this.#streamId) {
+      if (!this.#preview && this.deviceId) bench?.frameDropped(frame.captureTimeUs, 'streamReplaced');
+      return;
+    }
+    const size = frame.data.byteLength;
+    const counters = this.#counters;
+    counters.received += 1;
+    if (frame.keyframe) counters.keyframes += 1;
+    if (this.#switchingToMjpeg) {
+      this.#connection.frameSkipped(frame.streamId, size);
+      return;
+    }
+    if (this.info?.codec === 'mjpeg') {
+      if (this.#jpegDecode) {
+        if (this.#pendingJpeg) {
+          this.#connection.frameSkipped(frame.streamId, this.#pendingJpeg.data.byteLength);
+          bench?.frameSkipped(this.#pendingJpeg.captureTimeUs);
+        }
+        this.#pendingJpeg = frame;
+      } else {
+        void this.#decodeJpeg(frame);
+      }
+      return;
+    }
+    try {
+      if (frame.keyframe && frame.parameterSets.length > 0) {
+        const cfg = this.#protocol.decoderConfig(frame.parameterSets);
+        if (!cfg) throw new Error('Tether sent an invalid H.264 configuration.');
+        this.#configure({ codec: cfg.codec, description: cfg.description as Uint8Array<ArrayBuffer> });
+      }
+      const decoder = this.#decoder;
+      if (!decoder || decoder.state !== 'configured' || (this.#awaitingKeyframe && !frame.keyframe)) {
+        counters.droppedWaiting += 1;
+        bench?.frameDropped(frame.captureTimeUs, 'waiting');
+        this.#drop(size);
+        return;
+      }
+      counters.mostQueued = Math.max(counters.mostQueued, decoder.decodeQueueSize);
+      if (decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
+        if (!frame.keyframe) {
+          counters.droppedQueue += 1;
+          bench?.frameDropped(frame.captureTimeUs, 'queue');
+          this.#drop(size);
+          return;
+        }
+        counters.resets += 1;
+        bench?.decoderReset();
+        decoder.reset();
+        this.#discardDecoding();
+        if (this.#config) decoder.configure(this.#decoderOptions(this.#config));
+      }
+      decoder.decode(new EncodedVideoChunk({
+        type: frame.keyframe ? 'key' : 'delta',
+        timestamp: frame.captureTimeUs,
+        data: frame.data,
+      }));
+    } catch (error) {
+      bench?.frameDropped(frame.captureTimeUs, 'error');
+      this.#decoderFailed(error, size);
+      return;
+    }
+    this.#awaitingKeyframe = false;
+    counters.decoding += 1;
+    this.#sizes.set(frame.captureTimeUs, { size, receivedUs: performance.now() * 1000 });
+    if (this.#sizes.size > 64) {
+      const first = this.#sizes.entries().next().value;
+      if (first) {
+        const [oldest, entry] = first;
+        this.#sizes.delete(oldest);
+        if (this.#streamId !== null) this.#connection.framesDiscarded(this.#streamId, 1, entry.size);
+      }
+    }
+  }
+
+  async #decodeJpeg(frame: VideoFrameMessage): Promise<void> {
+    const decode = this.#jpegDecode = new AbortController();
+    const size = frame.data.byteLength;
+    this.#sizes.set(frame.captureTimeUs, { size, receivedUs: performance.now() * 1000 });
+    this.#counters.decoding += 1;
+    try {
+      const picture = await decodeJpeg(frame.data, decode.signal);
+      if (decode.signal.aborted) {
+        picture.close();
+        return;
+      }
+      this.#decoded(frame.captureTimeUs, picture);
+    } catch (error) {
+      if (decode.signal.aborted) return;
+      this.#sizes.delete(frame.captureTimeUs);
+      bench?.frameDropped(frame.captureTimeUs, 'error');
+      // Each JPEG can be decoded independently; keep going after a damaged frame.
+      this.#connection.frameDropped(frame.streamId, size);
+      if (++this.#failures >= MAX_DECODER_FAILURES) this.#endDecoding(error);
+    } finally {
+      if (this.#jpegDecode === decode) {
+        this.#jpegDecode = null;
+        const pending = this.#pendingJpeg;
+        this.#pendingJpeg = null;
+        if (pending) void this.#decodeJpeg(pending);
+      }
+    }
+  }
+
+  #discardDecoding(cause: 'reset' | 'error' | 'displaySwitch' = 'reset'): void {
+    bench?.framesDiscarded(this.#sizes.keys(), cause);
+    if (this.#streamId !== null && this.#sizes.size > 0) {
+      let bytes = 0;
+      for (const entry of this.#sizes.values()) bytes += entry.size;
+      this.#connection.framesDiscarded(this.#streamId, this.#sizes.size, bytes);
+    }
+    this.#sizes.clear();
+  }
+
+  #drop(size: number): void {
+    this.#awaitingKeyframe = true;
+    if (this.#streamId !== null) this.#connection.frameDropped(this.#streamId, size);
+  }
+
+  #decoderOptions(config: DecoderConfig): VideoDecoderConfig {
+    return {
+      codec: config.codec,
+      description: config.description,
+      optimizeForLatency: true,
+    };
+  }
+
+  #configure(config: DecoderConfig): void {
+    if (this.#config && this.#decoder?.state === 'configured' && this.#config.codec === config.codec
+        && sameBytes(this.#config.description, config.description)) {
+      return;
+    }
+    if (!this.#decoder || this.#decoder.state === 'closed') {
+      const decoder = new VideoDecoder({
+        output: (picture) => {
+          if (this.#decoder === decoder) {
+            this.#decoded(picture.timestamp, {
+              source: picture,
+              width: picture.displayWidth,
+              height: picture.displayHeight,
+              close: () => picture.close(),
+            });
+          } else {
+            picture.close();
+          }
+        },
+        error: (error) => {
+          if (this.#decoder === decoder) this.#decoderFailed(error);
+        },
+      });
+      this.#decoder = decoder;
+    }
+    this.#decoder.configure(this.#decoderOptions(config));
+    this.#config = config;
+  }
+
+  #decoderFailed(error: unknown, size = 0): void {
+    console.warn('video decoder', error);
+    this.#discardDecoding('error');
+    this.#resetDecoder();
+    this.#failures += 1;
+    const unsupported = error instanceof Error && error.name === 'NotSupportedError';
+    if (unsupported || this.#failures >= MAX_DECODER_FAILURES) {
+      if (this.#codecPreference === 'auto' && this.#connection.protocolVersion >= MJPEG_PROTOCOL_VERSION) {
+        this.#switchingToMjpeg = true;
+        void this.#replaceStream(this.#requestedLongSide, ['mjpeg']);
+      } else {
+        this.#endDecoding(error);
+      }
+      return;
+    }
+    this.#drop(size);
+  }
+
+  #endDecoding(error: unknown): void {
+    if (this.#streamId !== null) this.#connection.send({ type: 'stopStream', streamId: this.#streamId });
+    this.#end(`This browser could not decode the device’s video. ${errorMessage(error)}`.trim());
+  }
+
+  #resetDecoder(): void {
+    if (this.#decoder && this.#decoder.state !== 'closed') {
+      try {
+        this.#decoder.close();
+      } catch {
+        // Already closed by an error.
+      }
+    }
+    this.#decoder = null;
+    this.#config = null;
+    this.#jpegDecode?.abort();
+    this.#jpegDecode = null;
+    if (this.#pendingJpeg) {
+      this.#connection.frameSkipped(this.#pendingJpeg.streamId, this.#pendingJpeg.data.byteLength);
+      this.#pendingJpeg = null;
+    }
+    this.#sizes.clear();
+    this.#awaitingKeyframe = true;
+    // Decoded frames of the stream or display being left are never shown.
+    this.#skip(this.#presenter.clear());
+  }
+
+  // MARK: Presenting
+
+  /** The decoder returned a picture: it waits for its refresh. */
+  #decoded(captureUs: number, picture: DecodedPicture): void {
+    bench?.frameDecoded(captureUs);
+    const streamId = this.#streamId;
+    if (streamId === null) {
+      picture.close();
+      return;
+    }
+    this.#failures = 0;
+    const now = performance.now();
+    const entry = this.#sizes.get(captureUs);
+    this.#sizes.delete(captureUs);
+    if (entry) this.#counters.decodeUs.push(now * 1000 - entry.receivedUs);
+    const hidden = typeof document === 'object' && document.visibilityState === 'hidden';
+    const pushedOut = this.#presenter.add(
+      captureUs, { picture, streamId, size: entry?.size ?? 0 }, now, { hidden },
+    );
+    this.#skip(pushedOut);
+    this.#schedulePresent();
+  }
+
+  #schedulePresent(): void {
+    if (this.#presentHandle || this.#destroyed) return;
+    this.#presentHandle = requestAnimationFrame((timestamp) => this.#present(timestamp));
+  }
+
+  /** One refresh: shows the frame the presenter chooses, if any, and keeps the loop while frames come. */
+  #present(timestamp: number): void {
+    this.#presentHandle = 0;
+    const now = performance.now();
+    const decision = this.#presenter.refresh(timestamp, now);
+    this.#skip(decision.skipped);
+    if (decision.show) this.#show(decision.show, timestamp, bench ? this.#presenter.addedDelayMs(now) : undefined);
+    if (this.#presenter.wantsRefresh(performance.now())) this.#schedulePresent();
+  }
+
+  /** Closes frames passed over for newer ones. They leave the backlog without counting as drops. */
+  #skip(frames: QueuedFrame<PendingPicture>[]): void {
+    for (const { captureUs, value } of frames) {
+      bench?.frameSkipped(captureUs);
+      this.#connection.frameSkipped(value.streamId, value.size);
+      value.picture.close();
+    }
+  }
+
+  /** Draws a picture at the refresh `timestamp` that shows it; `delayMs` is the presenter's added delay then, for the timeline. */
+  #show(frame: QueuedFrame<PendingPicture>, timestamp: number, delayMs?: number): void {
+    const { picture, streamId, size } = frame.value;
+    try {
+      if (streamId !== this.#streamId) {
+        this.#connection.frameSkipped(streamId, size);
+        bench?.frameSkipped(frame.captureUs);
+        return;
+      }
+      const turns = this.#protocol.quarterTurns(this.orientation);
+      const { width, height, source } = picture;
+      const using3D = this.isModel3D;
+      if (this.#foldable3D && !this.#model3dUnavailable && this.#lastModelConfig !== null) {
+        this.#foldable3D.presentVideo(source, timestamp);
+      }
+      const canvas = this.#canvas;
+      if (!using3D && this.#context) {
+        const info = this.info;
+        // Guard against stretching an in-flight frame from the previous foldable display into
+        // the newly-announced display's aspect ratio box.
+        const aspectMismatch = Boolean(
+          info && info.pointWidth > 0 && info.pointHeight > 0 && width > 0 && height > 0
+          && Math.abs((width / height) / (info.pointWidth / info.pointHeight) - 1) > 0.12,
+        );
+        if (!aspectMismatch) {
+          const uprightWidth = turns % 2 ? height : width;
+          const uprightHeight = turns % 2 ? width : height;
+          if (canvas.width !== uprightWidth || canvas.height !== uprightHeight) {
+            canvas.width = uprightWidth;
+            canvas.height = uprightHeight;
+          }
+          const context = this.#context;
+          context.imageSmoothingEnabled = true;
+          context.imageSmoothingQuality = 'high';
+          context.setTransform(1, 0, 0, 1, uprightWidth / 2, uprightHeight / 2);
+          context.rotate((turns * Math.PI) / 2);
+          context.drawImage(source, -width / 2, -height / 2, width, height);
+          this.#paintPanels();
+          this.#drawnTurns = turns;
+        }
+      }
+      const counters = this.#counters;
+      counters.drawn += 1;
+      bench?.frameDrawn(frame.captureUs, timestamp, delayMs);
+      counters.width = width;
+      counters.height = height;
+      this.#drawnSinceFrame = true;
+      // Latency is measured here, at the refresh that shows the frame, so it includes the wait.
+      this.#connection.frameDisplayed(streamId, frame.captureUs, size);
+      const hasLive3D = using3D && Boolean(this.#foldable3D?.hasLiveVideo);
+      if (using3D) this.#foldable3D?.setVisible(true);
+      const becameLive = this.status !== 'live';
+      if (becameLive || (!using3D && canvas.hidden) || (hasLive3D && !this.#wasLiveVideo3D)) {
+        this.status = 'live';
+        if (!using3D) canvas.hidden = false;
+        this.#wasLiveVideo3D = hasLive3D;
+        this.#changed();
+      } else {
+        this.#wasLiveVideo3D = hasLive3D;
+      }
+    } finally {
+      picture.close();
+    }
+  }
+
+  #turnPicture(): void {
+    if (this.status !== 'live' || this.#canvas.hidden || !this.#context) return;
+    const turns = this.#protocol.quarterTurns(this.orientation);
+    const delta = (((turns - this.#drawnTurns) % 4) + 4) % 4;
+    if (delta === 0) return;
+    const canvas = this.#canvas;
+    const copy = document.createElement('canvas');
+    copy.width = canvas.width;
+    copy.height = canvas.height;
+    copy.getContext('2d')?.drawImage(canvas, 0, 0);
+    canvas.width = delta % 2 ? copy.height : copy.width;
+    canvas.height = delta % 2 ? copy.width : copy.height;
+    const context = this.#context;
+    context.setTransform(1, 0, 0, 1, canvas.width / 2, canvas.height / 2);
+    context.rotate((delta * Math.PI) / 2);
+    context.drawImage(copy, -copy.width / 2, -copy.height / 2);
+    this.#drawnTurns = turns;
+    this.#paintPanels();
+  }
+
+  layout(): void {
+    const info = this.info;
+    const { body, cutout, homeButton, hinge } = this.#parts;
+    const using3D = this.isModel3D;
+    this.#stage.dataset.model3d = using3D ? 'true' : 'false';
+    if (using3D) {
+      this.#canvas.hidden = true;
+      this.#foldable3D?.setVisible(this.status === 'live');
+    }
+    const live = this.status === 'live' && !this.#canvas.hidden && !using3D;
+    const wasBent = Boolean(this.#bend);
+    this.#bend = null;
+    if (this.#foldPanels) this.#foldPanels.hidden = true;
+    this.#stage.dataset.bent = 'false';
+    if (!info || this.status === 'idle' || this.status === 'ended') {
+      this.#screenRect = null;
+      this.#bodyRect = null;
+      this.#hasHomeButton = false;
+      for (const part of [body, cutout, homeButton, hinge]) if (part) part.hidden = true;
+      return;
+    }
+    const turns = this.#protocol.quarterTurns(this.orientation);
+    const drawsBody = Boolean(body) && this.#showsFrame;
+    const shape: FrameShape = drawsBody
+      ? shapeForDevice(this.#device, info.pointWidth, info.pointHeight, Boolean(this.posture))
+      : {
+          family: 'generic',
+          insets: { top: 0, right: 0, bottom: 0, left: 0 },
+          screenRadius: 0,
+          bodyRadius: 0,
+          band: 0,
+          cutout: null,
+          homeButton: null,
+        };
+    const zoomScale = this.#zoomMode === 'fit' ? null : this.#zoomMode;
+    const layout = frameLayout(shape, info.pointWidth, info.pointHeight, turns,
+      this.#stage.clientWidth, this.#stage.clientHeight, drawsBody ? undefined : 12, zoomScale);
+    if (!layout) {
+      this.#screenRect = null;
+      this.#bodyRect = null;
+      this.#hasHomeButton = false;
+      return;
+    }
+    this.#currentScale = layout.scale;
+    this.#fitScale = layout.fitScale;
+    this.#syncFoldableModel();
+    this.#stage.dataset.zoomed = String(
+      this.#zoomMode !== 'fit'
+      && (layout.body.width + 24 > this.#stage.clientWidth || layout.body.height + 24 > this.#stage.clientHeight),
+    );
+    this.#screenRect = layout.screen;
+    this.#bodyRect = drawsBody ? layout.body : null;
+    this.#hasHomeButton = Boolean(shape.homeButton);
+    this.#screenRadius = radiusCSS(layout.screenCorners ?? [layout.screenRadius]);
+    this.#foldableCorners = layout.hinge
+      ? (layout.screenCorners ?? Array<number>(4).fill(layout.screenRadius)) : null;
+    this.#lastScreenLength = Math.max(layout.screen.width, layout.screen.height);
+    this.#scheduleResize();
+    place(this.#canvas, layout.screen);
+    this.#canvas.style.borderRadius = this.#screenRadius;
+    if (body) {
+      body.hidden = !live || !drawsBody;
+      if (drawsBody) placeBody(body, layout.body, layout);
+    }
+    if (hinge) {
+      hinge.hidden = !live || !layout.hinge;
+      if (layout.hinge && layout.hingeKind) {
+        hinge.dataset.kind = layout.hingeKind;
+        place(hinge, layout.hinge);
+      }
+    }
+    if (live && layout.hingeKind === 'crease' && this.#foldPanels) {
+      const angle = postureAngle(this.posture);
+      this.#bend = hingeBend(layout.body, turns, angle, layout.creaseAxis ?? 'horizontal');
+      if (this.#bend) {
+        this.#layoutPanels(layout);
+        if (!wasBent) this.#paintPanels();
+      }
+    }
+    if (cutout) {
+      cutout.hidden = !live || !layout.cutout;
+      if (layout.cutout && layout.cutoutKind) {
+        place(cutout, layout.cutout);
+        cutout.dataset.kind = layout.cutoutKind;
+        cutout.style.transform = layout.turns ? `rotate(${layout.turns * 90}deg)` : '';
+      }
+    }
+    if (homeButton) {
+      homeButton.hidden = !live || !layout.homeButton;
+      if (layout.homeButton) {
+        place(homeButton, { ...layout.homeButton,
+          x: layout.homeButton.x - layout.body.x, y: layout.homeButton.y - layout.body.y });
+      }
+    }
+  }
+
+  #layoutPanels(layout: FrameLayout): void {
+    if (!this.#bend || !this.#foldPanels) return;
+    this.#panelBox = layout.body;
+    const { x, y, width, height } = layout.body;
+    const relative = (rect: Rect): Rect => ({ ...rect, x: rect.x - x, y: rect.y - y });
+    const transforms = hingePanels(this.#bend);
+    this.#foldTiles.forEach((tile, index) => {
+      place(tile.panel, layout.body);
+      Object.assign(tile.panel.style, transforms[index]);
+      placeBody(tile.body, { x: 0, y: 0, width, height }, layout);
+      place(tile.canvas, relative(layout.screen));
+      tile.canvas.style.borderRadius = this.#screenRadius;
+      if (layout.hingeKind) tile.hinge.dataset.kind = layout.hingeKind;
+      if (layout.hinge) place(tile.hinge, relative(layout.hinge));
+    });
+    this.#stage.dataset.bent = 'true';
+    this.#foldPanels.hidden = false;
+  }
+
+  #paintPanels(): void {
+    if (!this.#bend) return;
+    const { width, height } = this.#canvas;
+    for (const { canvas, context } of this.#foldTiles) {
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      context?.drawImage(this.#canvas, 0, 0);
+    }
+  }
+
+  takeCounters() {
+    const counters = this.#counters;
+    this.#counters = newCounters();
+    const decode = counters.decodeUs.sort((a, b) => a - b);
+    const { decodeUs: _unused, ...rest } = counters;
+    return {
+      ...rest,
+      decodeMedianMs: decode.length ? decode[Math.floor(decode.length / 2)] / 1000 : undefined,
+      decodeMaxMs: decode.length ? decode[decode.length - 1] / 1000 : undefined,
+      presented: this.#countingPresented ? counters.presented : undefined,
+    };
+  }
+
+  countPresented(): void {
+    if (this.#countingPresented) return;
+    this.#countingPresented = true;
+    const tick = () => {
+      if (this.#destroyed) return;
+      if (this.#drawnSinceFrame) {
+        this.#counters.presented += 1;
+        this.#drawnSinceFrame = false;
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+
+  statistics(): {
+    text: string;
+    details: string;
+    fps: number;
+    latencyMedianMs?: number;
+    latencyP95Ms?: number;
+    bitrateMbps: number;
+    roundTripMs?: number;
+  } | null {
+    if (this.#streamId === null || this.status !== 'live') return null;
+    const stats = this.#connection.statistics(this.#streamId);
+    if (!stats) return null;
+    const latency = stats.latencyMedianMs === undefined ? '–' : `${Math.round(stats.latencyMedianMs)} ms`;
+    const p95 = stats.latencyP95Ms === undefined ? '–' : `${Math.round(stats.latencyP95Ms)} ms`;
+    const roundTrip = this.#connection.roundTripMs();
+    const bitrateMbps = stats.bitrateBps / 1e6;
+    return {
+      text: stats.latencyMedianMs === undefined
+        ? `${Math.round(stats.fps)} fps` : `${Math.round(stats.fps)} fps · ${latency}`,
+      details: `${Math.round(stats.fps)} frames a second; capture to screen ${latency} `
+        + `(95th percentile ${p95}); ${bitrateMbps.toFixed(1)} Mb/s; round trip `
+        + `${roundTrip === undefined ? '–' : `${roundTrip.toFixed(1)} ms`}`,
+      fps: stats.fps,
+      latencyMedianMs: stats.latencyMedianMs,
+      latencyP95Ms: stats.latencyP95Ms,
+      bitrateMbps,
+      roundTripMs: roundTrip,
+    };
+  }
+}
+
+function place(element: HTMLElement, rect: Rect): void {
+  const style = element.style;
+  style.left = `${rect.x}px`;
+  style.top = `${rect.y}px`;
+  style.width = `${rect.width}px`;
+  style.height = `${rect.height}px`;
+}
+
+function makeFoldTile(): FoldTile {
+  const panel = document.createElement('div');
+  panel.className = 'fold-panel';
+  const body = document.createElement('div');
+  body.className = 'device-body';
+  const canvas = document.createElement('canvas');
+  canvas.className = 'screen';
+  const hinge = document.createElement('div');
+  hinge.className = 'device-hinge';
+  const overlay = document.createElement('div');
+  overlay.className = 'screen-overlay';
+  overlay.hidden = true;
+  const highlight = document.createElement('div');
+  highlight.className = 'element-highlight';
+  overlay.append(highlight);
+  panel.append(body, canvas, hinge, overlay);
+  return { panel, body, canvas, hinge, overlay, highlight, context: canvas.getContext('2d', { alpha: false }) };
+}
+
+function radiusCSS(corners: readonly number[], inset = 0): string {
+  return corners.map((value) => `${Math.max(0, value - inset)}px`).join(' ');
+}
+
+function placeBody(body: HTMLElement, rect: Rect, layout: FrameLayout): void {
+  const corners = layout.bodyCorners ?? [layout.bodyRadius];
+  place(body, rect);
+  body.style.setProperty('--body-radius', radiusCSS(corners));
+  body.style.setProperty('--glass-radius', radiusCSS(corners, layout.band));
+  body.style.setProperty('--band', `${layout.band}px`);
+}
+
+function newCounters(): MirrorCounters {
+  return {
+    received: 0, keyframes: 0, decoding: 0, drawn: 0, presented: 0, droppedWaiting: 0,
+    droppedQueue: 0, resets: 0, mostQueued: 0, width: 0, height: 0, decodeUs: [],
+  };
+}
+
+function currentAppearance(): 'light' | 'dark' {
+  const override = globalThis.document?.documentElement?.dataset?.theme;
+  if (override === 'light' || override === 'dark') return override;
+  if (typeof globalThis.matchMedia !== 'function') return 'dark';
+  return globalThis.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) return false;
+  }
+  return true;
+}

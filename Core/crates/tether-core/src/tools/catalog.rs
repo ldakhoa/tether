@@ -13,6 +13,7 @@ pub enum Tool {
     Screenshot,
     SaveScreenshot,
     DescribeUi,
+    Settle,
     AccessibilityAudit,
     GetAlert,
     HandleAlert,
@@ -46,6 +47,13 @@ pub enum Tool {
     DownloadAppData,
     StartRecording,
     StopRecording,
+    RecordingStatus,
+    BufferStart,
+    BufferStop,
+    BufferStatus,
+    BufferList,
+    BufferFrame,
+    BufferDump,
     ListCrashReports,
     ReadCrashReport,
     ReadLogs,
@@ -79,6 +87,13 @@ pub enum Tool {
     ClearStatusBar,
     ResetKeychain,
     SetCameraFeed,
+    ListAppPermissions,
+    SetCaDebug,
+    SimulateMemoryWarning,
+    AddMedia,
+    PasteText,
+    GetCameraFeed,
+    ListCameras,
     GetUserDefaults,
     SetUserDefault,
     DeleteUserDefault,
@@ -100,6 +115,7 @@ pub enum Tool {
     GetTetherSettings,
     SetTetherSetting,
     ExportDiagnostics,
+    StartBrowserPairing,
 }
 
 /// Annotations as MCP reports them. Read-only tools leave destructive and idempotent unset,
@@ -114,13 +130,14 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 93] = [
+    pub const ALL: [Self; 109] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
         Self::Screenshot,
         Self::SaveScreenshot,
         Self::DescribeUi,
+        Self::Settle,
         Self::AccessibilityAudit,
         Self::GetAlert,
         Self::HandleAlert,
@@ -154,6 +171,13 @@ impl Tool {
         Self::DownloadAppData,
         Self::StartRecording,
         Self::StopRecording,
+        Self::RecordingStatus,
+        Self::BufferStart,
+        Self::BufferStop,
+        Self::BufferStatus,
+        Self::BufferList,
+        Self::BufferFrame,
+        Self::BufferDump,
         Self::ListCrashReports,
         Self::ReadCrashReport,
         Self::ReadLogs,
@@ -187,6 +211,13 @@ impl Tool {
         Self::ClearStatusBar,
         Self::ResetKeychain,
         Self::SetCameraFeed,
+        Self::ListAppPermissions,
+        Self::SetCaDebug,
+        Self::SimulateMemoryWarning,
+        Self::AddMedia,
+        Self::PasteText,
+        Self::GetCameraFeed,
+        Self::ListCameras,
         Self::GetUserDefaults,
         Self::SetUserDefault,
         Self::DeleteUserDefault,
@@ -208,7 +239,21 @@ impl Tool {
         Self::GetTetherSettings,
         Self::SetTetherSetting,
         Self::ExportDiagnostics,
+        Self::StartBrowserPairing,
     ];
+
+    /// The frame buffer tools need the host’s display capture service.
+    pub fn is_buffer(self) -> bool {
+        matches!(
+            self,
+            Self::BufferStart
+                | Self::BufferStop
+                | Self::BufferStatus
+                | Self::BufferList
+                | Self::BufferFrame
+                | Self::BufferDump
+        )
+    }
 
     /// The view inspection tools, offered only when the host has LookinServer access.
     pub fn is_lookin(self) -> bool {
@@ -250,6 +295,7 @@ impl Tool {
             Self::Screenshot => "screenshot",
             Self::SaveScreenshot => "save_screenshot",
             Self::DescribeUi => "describe_ui",
+            Self::Settle => "settle",
             Self::AccessibilityAudit => super::accessibility::NAME,
             Self::GetAlert | Self::HandleAlert => super::alert::name(self),
             Self::ListWebviews
@@ -282,6 +328,13 @@ impl Tool {
             Self::DownloadAppData => "download_app_data",
             Self::StartRecording => "start_recording",
             Self::StopRecording => "stop_recording",
+            Self::BufferStart => "buffer_start",
+            Self::BufferStop => "buffer_stop",
+            Self::BufferStatus => "buffer_status",
+            Self::BufferList => "buffer_list",
+            Self::BufferFrame => "buffer_frame",
+            Self::BufferDump => "buffer_dump",
+            Self::RecordingStatus => "recording_status",
             Self::ListCrashReports => "list_crash_reports",
             Self::ReadCrashReport => "read_crash_report",
             Self::ReadLogs => "read_logs",
@@ -315,6 +368,13 @@ impl Tool {
             | Self::ClearStatusBar
             | Self::ResetKeychain => super::app_actions::name(self),
             Self::SetCameraFeed => super::camera::NAME,
+            Self::ListAppPermissions
+            | Self::SetCaDebug
+            | Self::SimulateMemoryWarning
+            | Self::AddMedia
+            | Self::PasteText
+            | Self::GetCameraFeed
+            | Self::ListCameras => super::simulator_controls::name(self),
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::name(self)
             }
@@ -333,17 +393,19 @@ impl Tool {
             Self::GetTetherSettings | Self::SetTetherSetting | Self::ExportDiagnostics => {
                 super::tether_app::name(self)
             }
+            Self::StartBrowserPairing => super::browser::name(),
         }
     }
 
-    /// Tools that send input or change app state. Two agents calling these on one device take
-    /// turns. `build_and_run` takes the turn only for installing and launching, and `batch` for
+    /// Tools that take turns on a device for input, app changes or settling the UI.
+    /// `build_and_run` takes the turn only for installing and launching, and `batch` for
     /// its whole run.
     pub fn is_serialized(self) -> bool {
         matches!(
             self,
             Self::BootDevice
                 | Self::ShutdownDevice
+                | Self::Settle
                 | Self::Tap
                 | Self::DoubleTap
                 | Self::LongPress
@@ -372,6 +434,8 @@ impl Tool {
                 | Self::NetworkStart
                 | Self::NetworkStop
                 | Self::NetworkSetConditions
+                | Self::BufferStart
+                | Self::BufferStop
                 | Self::SetDeviceSetting
                 | Self::SetLocation
                 | Self::ClearLocation
@@ -382,6 +446,10 @@ impl Tool {
                 | Self::ClearStatusBar
                 | Self::ResetKeychain
                 | Self::SetCameraFeed
+                | Self::SetCaDebug
+                | Self::SimulateMemoryWarning
+                | Self::AddMedia
+                | Self::PasteText
                 | Self::SetUserDefault
                 | Self::DeleteUserDefault
                 | Self::Rotate
@@ -411,6 +479,8 @@ impl Tool {
                 | Self::WriteAppFile
                 | Self::SetTetherSetting
                 | Self::UnpairDevice
+                | Self::StartBrowserPairing
+                | Self::PasteText
         )
     }
 
@@ -435,13 +505,18 @@ impl Tool {
         )
     }
 
-    /// How an approval for this tool is remembered; see [`Asking`]. `copies_mac_file` is whether
+    /// How an approval for this tool is remembered; see [`Asking`]. `start_browser_pairing` lets
+    /// someone outside this Mac control its devices, so it is never saved and never allowed by
+    /// `--allow all`, the session, Don't ask again or the questions being off: only by name in
+    /// `--allow`. `copies_mac_file` is whether
     /// this call is a `write_app_file` with `source`, which reads a file from this Mac: the core
     /// decides it per call, because the same tool with `content` stays [`Asking::Remembered`].
     /// The one place that says so, next to [`Tool::erases_data`].
     pub fn asking(self, copies_mac_file: bool) -> Asking {
-        if self.erases_data() {
+        if self.erases_data() || self == Self::PasteText {
             Asking::EveryTime
+        } else if self == Self::StartBrowserPairing {
+            Asking::EveryTimeUnlessNamed
         } else if self == Self::EvaluateWebviewJs || (self == Self::WriteAppFile && copies_mac_file)
         {
             Asking::EveryTimeUnlessStopped
@@ -469,6 +544,7 @@ impl Tool {
             Self::Screenshot => "Screenshot",
             Self::SaveScreenshot => "Save screenshot",
             Self::DescribeUi => "Describe UI",
+            Self::Settle => "Settle",
             Self::AccessibilityAudit => super::accessibility::TITLE,
             Self::GetAlert | Self::HandleAlert => super::alert::title(self),
             Self::ListWebviews
@@ -501,6 +577,13 @@ impl Tool {
             Self::DownloadAppData => "Download app data",
             Self::StartRecording => "Start recording",
             Self::StopRecording => "Stop recording",
+            Self::BufferStart => "Start frame buffer",
+            Self::BufferStop => "Stop frame buffer",
+            Self::BufferStatus => "Frame buffer status",
+            Self::BufferList => "List buffered frames",
+            Self::BufferFrame => "Extract buffered frame",
+            Self::BufferDump => "Export buffered frames",
+            Self::RecordingStatus => "Recording status",
             Self::ListCrashReports => "List crash reports",
             Self::ReadCrashReport => "Read crash report",
             Self::ReadLogs => "Read logs",
@@ -534,6 +617,13 @@ impl Tool {
             | Self::ClearStatusBar
             | Self::ResetKeychain => super::app_actions::title(self),
             Self::SetCameraFeed => super::camera::TITLE,
+            Self::ListAppPermissions
+            | Self::SetCaDebug
+            | Self::SimulateMemoryWarning
+            | Self::AddMedia
+            | Self::PasteText
+            | Self::GetCameraFeed
+            | Self::ListCameras => super::simulator_controls::title(self),
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::title(self)
             }
@@ -552,6 +642,7 @@ impl Tool {
             Self::GetTetherSettings | Self::SetTetherSetting | Self::ExportDiagnostics => {
                 super::tether_app::title(self)
             }
+            Self::StartBrowserPairing => super::browser::title(),
         }
     }
 
@@ -577,16 +668,19 @@ impl Tool {
             | Self::EvaluateWebviewJs
             | Self::OpenWebInspector => super::webview::description(self),
             Self::DescribeUi => {
-                "Read the accessibility tree of the current screen as indented text, one element per line with its role, label, value, identifier and frame in points; use it to find what to tap."
+                "Read the accessibility tree of the current screen as indented text, one element per line with its role, label, value, identifier and frame in points; use it to find what to tap. With refs, returns short element refs for gestures and a baseline for settle."
+            }
+            Self::Settle => {
+                "Wait for the UI to become quiet and return a diff from the last ref snapshot or settle result on this device."
             }
             Self::Tap => {
-                "Tap a point in display points, or the centre of the element with the given label or identifier; prefer label or identifier over coordinates."
+                "Tap a point in display points, or the centre of the element with the given ref, label or identifier. Set settle to wait for a quiet UI and get a diff."
             }
             Self::DoubleTap => {
-                "Double-tap a point, or the centre of the element with the given label or identifier, for example to zoom a map or select a word."
+                "Double-tap a point, or the centre of the element with the given ref, label or identifier."
             }
             Self::LongPress => {
-                "Press and hold a point, or the centre of the element with the given label or identifier."
+                "Press and hold a point, or the centre of the element with the given ref, label or identifier."
             }
             Self::Swipe => {
                 "Drag one finger from one point to another, in display points, or along a path of points as one unbroken stroke (to draw a curve)."
@@ -644,6 +738,15 @@ impl Tool {
             Self::StartRecording => {
                 "Start recording the device screen to a movie on this Mac; call stop_recording to finish it."
             }
+            Self::BufferStart => {
+                "Start sampling the device display into a bounded rolling frame buffer."
+            }
+            Self::BufferStop => "Stop sampling and release retained frames.",
+            Self::BufferStatus => "Report rolling frame buffer activity, usage and options.",
+            Self::BufferList => "List retained samples, JPEGs and correlated inputs.",
+            Self::BufferFrame => "Extract a retained JPEG by frame ID or age.",
+            Self::BufferDump => "Export retained JPEGs and a timeline manifest.",
+            Self::RecordingStatus => "Report whether the device is recording.",
             Self::StopRecording => {
                 "Finish the device's screen recording and return where the movie is."
             }
@@ -706,6 +809,13 @@ impl Tool {
             | Self::ClearStatusBar
             | Self::ResetKeychain => super::app_actions::description(self),
             Self::SetCameraFeed => super::camera::DESCRIPTION,
+            Self::ListAppPermissions
+            | Self::SetCaDebug
+            | Self::SimulateMemoryWarning
+            | Self::AddMedia
+            | Self::PasteText
+            | Self::GetCameraFeed
+            | Self::ListCameras => super::simulator_controls::description(self),
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::description(self)
             }
@@ -726,6 +836,7 @@ impl Tool {
             Self::GetTetherSettings | Self::SetTetherSetting | Self::ExportDiagnostics => {
                 super::tether_app::description(self)
             }
+            Self::StartBrowserPairing => super::browser::description(),
         }
     }
 
@@ -735,6 +846,7 @@ impl Tool {
             Self::ListDevices
                 | Self::Screenshot
                 | Self::DescribeUi
+                | Self::Settle
                 | Self::AccessibilityAudit
                 | Self::GetAlert
                 | Self::ListWebviews
@@ -744,6 +856,7 @@ impl Tool {
                 | Self::WaitFor
                 | Self::ListApps
                 | Self::GetForegroundApp
+                | Self::RecordingStatus
                 | Self::ListCrashReports
                 | Self::ReadCrashReport
                 | Self::ReadLogs
@@ -754,11 +867,18 @@ impl Tool {
                 | Self::LookinViewAttributes
                 | Self::LookinViewImage
                 | Self::LookinFindViews
+                | Self::BufferStatus
+                | Self::BufferList
+                | Self::BufferFrame
+                | Self::BufferDump
                 | Self::NetworkStatus
                 | Self::NetworkRequests
                 | Self::NetworkRequest
                 | Self::GetDeviceSettings
                 | Self::GetTetherSettings
+                | Self::ListAppPermissions
+                | Self::GetCameraFeed
+                | Self::ListCameras
                 | Self::GetUserDefaults
                 | Self::ListAppFiles
                 | Self::ReadAppFile
@@ -815,7 +935,12 @@ impl Tool {
                     | Self::RemoveDeviceFromList
                     | Self::SetTetherSetting
             )),
-            open_world: matches!(self, Self::OpenUrl | Self::EvaluateWebviewJs),
+            // Browser pairing lets someone outside this Mac in, through a page anyone with the link
+            // and the code can open.
+            open_world: matches!(
+                self,
+                Self::OpenUrl | Self::EvaluateWebviewJs | Self::StartBrowserPairing
+            ),
         }
     }
 
@@ -824,7 +949,34 @@ impl Tool {
             "Device id or name from list_devices. Optional when exactly one device is booted.",
         );
         let required_device = string("Device id or name from list_devices.");
+        let timeout = || {
+            json!({
+                "type": "integer",
+                "description": "Maximum wait for a quiet UI in milliseconds.",
+                "minimum": 1,
+                "maximum": super::settle::MAX_TIMEOUT_MS,
+                "default": super::settle::DEFAULT_TIMEOUT_MS,
+            })
+        };
         let mut target = props(&[
+            (
+                "ref",
+                string(
+                    "Element ref such as @e2 from a snapshot or diff. Use instead of x/y, label, or identifier.",
+                ),
+            ),
+            (
+                "settle",
+                boolean("Wait for a quiet UI after the gesture and return a diff. Default false."),
+            ),
+            ("timeout_ms", timeout()),
+            (
+                "format",
+                choice(
+                    "Format for the result with settle enabled. Default json.",
+                    &["text", "json"],
+                ),
+            ),
             (
                 "x",
                 number("X coordinate in display points, from the left edge. Use together with y."),
@@ -918,13 +1070,44 @@ impl Tool {
             | Self::GetWebviewConsole
             | Self::EvaluateWebviewJs
             | Self::OpenWebInspector => super::webview::input_schema(self),
-            Self::DescribeUi => object(
-                with_device(props(&[(
-                    "interactive_only",
-                    boolean(
-                        "List only elements an agent can act on, as a flat list. Default false.",
+            Self::Settle => object(
+                with_device(props(&[
+                    ("timeout_ms", timeout()),
+                    (
+                        "format",
+                        choice("Result format. Default text.", &["text", "json"]),
                     ),
-                )])),
+                ])),
+                &[],
+            ),
+            Self::DescribeUi => object(
+                with_device(props(&[
+                    (
+                        "refs",
+                        boolean(
+                            "Return a flat snapshot with element refs and use it as the baseline for settle. Default false.",
+                        ),
+                    ),
+                    (
+                        "include_offscreen",
+                        boolean(
+                            "With refs, include nodes whose centers are outside the visible area. Default false.",
+                        ),
+                    ),
+                    (
+                        "interactive_only",
+                        boolean(
+                            "List only elements an agent can act on, as a flat list. Default false.",
+                        ),
+                    ),
+                    (
+                        "format",
+                        choice(
+                            "text (default): one line per element. json: an object with screen (width, height) and root, a tree of elements with role, label, value, identifier, hint, frame (x, y, width, height), enabled, traits and children; with interactive_only or refs, elements, a flat list of them.",
+                            &["text", "json"],
+                        ),
+                    ),
+                ])),
                 &[],
             ),
             Self::Tap | Self::DoubleTap => object(with_device(target), &[]),
@@ -1167,6 +1350,13 @@ impl Tool {
                             "List only the apps running now (system apps too), where the device can tell. Default false.",
                         ),
                     ),
+                    (
+                        "format",
+                        choice(
+                            "text (default): one line per app. json: an object with apps, each with name, bundleId, version, system, running and pid.",
+                            &["text", "json"],
+                        ),
+                    ),
                 ])),
                 &[],
             ),
@@ -1227,9 +1417,10 @@ impl Tool {
                 with_device(props(&[("url", string("The URL to open."))])),
                 &["url"],
             ),
-            Self::GetForegroundApp | Self::StopRecording | Self::LookinStatus => {
-                object(with_device(Map::new()), &[])
-            }
+            Self::GetForegroundApp
+            | Self::StopRecording
+            | Self::RecordingStatus
+            | Self::LookinStatus => object(with_device(Map::new()), &[]),
             Self::LookinHierarchy => object(
                 with_device(props(&[
                     ("bundle_id", lookin_app.clone()),
@@ -1356,6 +1547,13 @@ impl Tool {
             | Self::ClearStatusBar
             | Self::ResetKeychain => super::app_actions::input_schema(self),
             Self::SetCameraFeed => super::camera::input_schema(),
+            Self::ListAppPermissions
+            | Self::SetCaDebug
+            | Self::SimulateMemoryWarning
+            | Self::AddMedia
+            | Self::PasteText
+            | Self::GetCameraFeed
+            | Self::ListCameras => super::simulator_controls::input_schema(self),
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::input_schema(self)
             }
@@ -1376,6 +1574,7 @@ impl Tool {
             Self::GetTetherSettings | Self::SetTetherSetting | Self::ExportDiagnostics => {
                 super::tether_app::input_schema(self)
             }
+            Self::StartBrowserPairing => super::browser::input_schema(),
             Self::DownloadAppData => object(
                 with_device(props(&[
                     ("bundle_id", string("Bundle identifier of the app.")),
@@ -1386,13 +1585,63 @@ impl Tool {
                 ])),
                 &["bundle_id"],
             ),
-            Self::StartRecording => object(
-                with_device(props(&[(
-                    "path",
-                    string(
-                        "Absolute path of the movie to write (.mov or .mp4). Default: a dated movie in Tether's recordings folder.",
+            Self::BufferStart => object(
+                with_device(props(&[
+                    ("seconds", number("Retention window in seconds (1–60).")),
+                    ("fps", integer("Samples per second (1–10).")),
+                    (
+                        "max_long_edge",
+                        integer("Maximum JPEG edge in pixels (64–1280)."),
                     ),
-                )])),
+                    ("jpeg_quality", number("JPEG quality (0.1–0.95).")),
+                    ("max_bytes", integer("JPEG budget (1–64 MiB).")),
+                ])),
+                &[],
+            ),
+            Self::BufferStop | Self::BufferStatus => object(with_device(Map::new()), &[]),
+            Self::BufferList => object(
+                with_device(props(&[
+                    ("from_ms", number("Older boundary in milliseconds ago.")),
+                    ("to_ms", number("Newer boundary in milliseconds ago.")),
+                    (
+                        "changed_only",
+                        boolean("Only include samples whose image changed."),
+                    ),
+                ])),
+                &[],
+            ),
+            Self::BufferFrame => object(
+                with_device(props(&[
+                    ("index", integer("Frame ID from buffer_list.")),
+                    ("at_ms", number("Milliseconds ago. Default: 0.")),
+                    ("output", string("Absolute output path for the JPEG.")),
+                ])),
+                &[],
+            ),
+            Self::BufferDump => object(
+                with_device(props(&[
+                    (
+                        "directory",
+                        string("Absolute output folder. Default: a new temporary folder."),
+                    ),
+                    ("from_ms", number("Older boundary in milliseconds ago.")),
+                    ("to_ms", number("Newer boundary in milliseconds ago.")),
+                ])),
+                &[],
+            ),
+            Self::StartRecording => object(
+                with_device(props(&[
+                    (
+                        "path",
+                        string(
+                            "Absolute path of the movie to write (.mov or .mp4). Default: a dated movie in Tether's recordings folder.",
+                        ),
+                    ),
+                    (
+                        "write_index",
+                        boolean("Save a frame and input index beside the movie."),
+                    ),
+                ])),
                 &[],
             ),
             Self::ListCrashReports => object(
@@ -1411,6 +1660,10 @@ impl Tool {
                     (
                         "limit",
                         integer("At most this many reports, 1 to 200. Default 20."),
+                    ),
+                    (
+                        "format",
+                        choice("Output format. Default text.", &["text", "json"]),
                     ),
                     (
                         "wait_seconds",
@@ -1450,6 +1703,10 @@ impl Tool {
                         boolean(
                             "Also return the report as the system wrote it, cut at 64 KB. Default false.",
                         ),
+                    ),
+                    (
+                        "format",
+                        choice("Output format. Default text.", &["text", "json"]),
                     ),
                 ])),
                 &[],
@@ -1631,7 +1888,8 @@ pub fn instructions() -> &'static str {
      To turn a simulator or an Android emulator, use rotate; to fold or unfold a foldable (an iPhone Duo simulator, a foldable Android device), use set_device_setting with posture (closed, half_open or open) or hinge_angle, and look again afterwards, since the screen in use changes; go_back goes back one screen (Android's Back key, the navigation bar's back button or a swipe from the left edge on an iPhone or iPad) and hide_keyboard closes the on-screen keyboard; each says what it did, so check the screen afterwards. launch_app takes an app's name instead of its bundle_id and, on simulators, environment variables for the app; list_apps with running_only shows what is running. create_simulator makes a new simulator (boot_device starts it) and delete_simulator removes one with everything in it. \
      Tether's window is for the person watching; no tool needs it. When the user asks, select_device shows a device there, start_mirroring and stop_mirroring start and stop its mirror, reconnect_mirroring fixes a frozen one and remove_device_from_list tidies the list; unpair_device makes this Mac stop trusting a real iPhone or iPad, only when the user asks. \
      get_tether_settings lists the settings of Tether itself an agent may change and set_tether_setting changes one after the user approves; export_diagnostics writes Tether's scrubbed diagnostics to a zip on this Mac for a bug report, and sends nothing anywhere. \
-     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, deleting a simulator, unpairing a device (every time), writing an app's files, showing this Mac's camera, changing one of Tether's settings and running JavaScript in a web page ask the user first; if they decline, do not retry."
+     When the user wants someone elsewhere to see and control this Mac's devices in a web browser, start_browser_pairing turns browser access on until Tether quits and returns the page's links and a pairing code that lasts a few minutes: give them to that person and do not call it otherwise. \
+     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, deleting a simulator, unpairing a device (every time), writing an app's files, showing this Mac's camera, changing one of Tether's settings, opening browser pairing and running JavaScript in a web page ask the user first; if they decline, do not retry."
 }
 
 /// What the instructions add while Tether runs headless (`tether headless`).
@@ -1651,7 +1909,7 @@ pub fn instructions_for(headless: bool) -> String {
 /// The key `write_app_file` with `source` is remembered by (`Tool::action_key`).
 pub const COPY_MAC_FILE_KEY: &str = "write_app_file:source";
 
-/// The three kinds of tool call that ask the person first (`Tool::asking`).
+/// The kinds of tool call that ask the person first (`Tool::asking`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Asking {
     /// Allowed for the session or always, answered ahead of time when the person turned the
@@ -1661,9 +1919,30 @@ pub enum Asking {
     /// or a tool `--allow` named. Not covered by the session, an earlier Allow Once, `--allow all`
     /// or the questions being off.
     EveryTimeUnlessStopped,
+    /// Asked every time, and nothing is saved, as for [`Asking::EveryTime`]; only a tool
+    /// `--allow` named covers it, for that run. Not covered by "Don't ask again", the session,
+    /// `--allow all` or the questions being off: opening browser pairing
+    /// (`start_browser_pairing`), which lets someone elsewhere control this Mac's devices.
+    EveryTimeUnlessNamed,
     /// Asked every time, and nothing is remembered: the call erases data or cannot be undone
     /// from this Mac (`Tool::erases_data`).
     EveryTime,
+}
+
+impl Asking {
+    /// Whether naming the tool in `--allow` allows it for the run although `all` does not.
+    pub fn allowed_by_name_only(self) -> bool {
+        matches!(
+            self,
+            Self::EveryTimeUnlessStopped | Self::EveryTimeUnlessNamed
+        )
+    }
+
+    /// Whether the person may save "Don't ask again" for the agent and action
+    /// (`ApprovalRequest::can_stop_asking`).
+    pub fn can_stop_asking(self) -> bool {
+        self == Self::EveryTimeUnlessStopped
+    }
 }
 
 /// The tools `--allow` lets run without asking, for one headless run.
@@ -1673,8 +1952,8 @@ pub struct AllowList {
     pub tools: Vec<Tool>,
     /// Named, but they erase data, so they still ask every time.
     pub still_ask: Vec<Tool>,
-    /// Named, and asked every time unless stopped ([`Asking::EveryTimeUnlessStopped`]): the name
-    /// allows them for the run. `write_app_file` named this way covers `source` too.
+    /// Named, and asked every time unless stopped or named ([`Asking::allowed_by_name_only`]):
+    /// the name allows them for the run. `write_app_file` named this way covers `source` too.
     pub named_every_time: Vec<Tool>,
     /// What `all` left out because it asks every time unless stopped: the tool, or for
     /// `write_app_file` only the calls with `source`. Filled by `all` only.
@@ -1705,9 +1984,9 @@ pub fn tools_that_ask() -> Vec<Tool> {
 }
 
 /// Reads `--allow`: `all`, or tool names separated by commas. `all` covers every tool that asks
-/// but the ones that erase data and the calls that are asked every time unless stopped
-/// (`evaluate_webview_js`, `write_app_file` with `source`); naming one of those allows it for
-/// the run, since the person chose it by name. A tool that erases data may be named, and still
+/// but the ones that erase data and the calls that are asked every time unless stopped or named
+/// (`evaluate_webview_js`, `write_app_file` with `source`, `start_browser_pairing`); naming one
+/// of those allows it for the run, since the person chose it by name. A tool that erases data may be named, and still
 /// asks. A name that is not a tool that asks is refused with the valid names.
 pub fn parse_allow(text: &str) -> Result<AllowList, String> {
     let words: Vec<&str> = text
@@ -1724,7 +2003,7 @@ pub fn parse_allow(text: &str) -> Result<AllowList, String> {
             if tool.asking(false) == Asking::Remembered {
                 list.tools.push(tool);
             }
-            if tool.asking(true) == Asking::EveryTimeUnlessStopped {
+            if tool.asking(true).allowed_by_name_only() {
                 list.left_out.push(tool);
             }
         }
@@ -1755,7 +2034,7 @@ pub fn parse_allow(text: &str) -> Result<AllowList, String> {
                     )
                 }
             })?;
-        let target = if tool.erases_data() {
+        let target = if tool.asking(true) == Asking::EveryTime {
             &mut list.still_ask
         } else {
             &mut list.tools
@@ -1764,7 +2043,7 @@ pub fn parse_allow(text: &str) -> Result<AllowList, String> {
             target.push(tool);
         }
         if !tool.erases_data()
-            && tool.asking(true) == Asking::EveryTimeUnlessStopped
+            && tool.asking(true).allowed_by_name_only()
             && !list.named_every_time.contains(&tool)
         {
             list.named_every_time.push(tool);
@@ -1808,7 +2087,15 @@ mod tests {
         // `content`, and only its `source` is left out.
         assert!(!list.tools.contains(&Tool::EvaluateWebviewJs));
         assert!(list.tools.contains(&Tool::WriteAppFile));
-        assert_eq!(list.left_out, [Tool::EvaluateWebviewJs, Tool::WriteAppFile]);
+        assert_eq!(
+            list.left_out,
+            [
+                Tool::EvaluateWebviewJs,
+                Tool::WriteAppFile,
+                Tool::StartBrowserPairing
+            ]
+        );
+        assert!(!list.tools.contains(&Tool::StartBrowserPairing));
         assert!(list.named_every_time.is_empty());
         assert_eq!(
             list.tools.len(),
@@ -1848,12 +2135,34 @@ mod tests {
             assert_eq!(tool.asking(false), Asking::EveryTime, "{tool:?}");
             assert_eq!(tool.asking(true), Asking::EveryTime, "{tool:?}");
         }
-        // The group is these two and no others.
+        // Opening browser pairing lets someone elsewhere in: asked every time, never saved, and
+        // only `--allow` by name covers it.
+        assert_eq!(
+            Tool::StartBrowserPairing.asking(false),
+            Asking::EveryTimeUnlessNamed
+        );
+        assert!(!Asking::EveryTimeUnlessNamed.can_stop_asking());
+        assert!(Asking::EveryTimeUnlessNamed.allowed_by_name_only());
+        assert!(Asking::EveryTimeUnlessStopped.can_stop_asking());
+        assert!(!Asking::EveryTime.can_stop_asking() && !Asking::EveryTime.allowed_by_name_only());
+        // "Don't ask again" is offered for these two and no others.
         let stoppable: Vec<Tool> = Tool::ALL
             .into_iter()
-            .filter(|t| t.asking(true) == Asking::EveryTimeUnlessStopped)
+            .filter(|t| t.asking(true).can_stop_asking())
             .collect();
         assert_eq!(stoppable, [Tool::EvaluateWebviewJs, Tool::WriteAppFile]);
+        let by_name: Vec<Tool> = Tool::ALL
+            .into_iter()
+            .filter(|t| t.asking(true).allowed_by_name_only())
+            .collect();
+        assert_eq!(
+            by_name,
+            [
+                Tool::EvaluateWebviewJs,
+                Tool::WriteAppFile,
+                Tool::StartBrowserPairing
+            ]
+        );
     }
 
     #[test]
@@ -1966,7 +2275,7 @@ mod tests {
         }
         assert_eq!(
             Tool::Tap.description(),
-            "Tap a point in display points, or the centre of the element with the given label or identifier; prefer label or identifier over coordinates."
+            "Tap a point in display points, or the centre of the element with the given ref, label or identifier. Set settle to wait for a quiet UI and get a diff."
         );
         let tap = Tool::Tap.input_schema();
         assert_eq!(
@@ -2086,7 +2395,15 @@ mod tests {
                 "microphone",
                 "motion",
                 "reminders",
-                "siri"
+                "siri",
+                "camera",
+                "notifications",
+                "notifications-critical",
+                "photos-limited",
+                "speech",
+                "face-id",
+                "user-tracking",
+                "home-kit",
             ]
         );
         let status_bar = Tool::SetStatusBar.input_schema();
@@ -2104,7 +2421,7 @@ mod tests {
             json!(["payload"])
         );
         for needle in [
-            "Camera and notification permissions cannot be set",
+            "Simulators also support camera, notifications",
             "may quit the app",
         ] {
             assert!(

@@ -273,6 +273,19 @@ import TetherInspectorTesting
         #expect(PrivacyService.photosAdd.title == "Photos (Add Only)")
     }
 
+    @Test func recordedPermissionDecisionsRefreshAfterGrantAndReset() async {
+        let (model, _) = await makeModel()
+        await model.loadPermissions()
+        #expect(model.permissionEntries == [])
+        model.privacyService = .notificationsCritical
+        await model.changePermission(.grant)
+        #expect(model.permissionEntries == [
+            AppPermissionEntry(bundleID: "com.example.Notes", service: .notificationsCritical, authorization: "granted")
+        ])
+        await model.changePermission(.reset)
+        #expect(model.permissionEntries == [])
+    }
+
     @Test func permissionFailureIsReported() async {
         let session = FakeAppActionsSession(base: base)
         session.fail(.changePermission, message: "Denied.")

@@ -20,11 +20,17 @@ import TetherCore
     #expect(options.allowed == ["open_url", "write_app_file:source"])
     #expect(options.allowAll && options.demo && options.detached && options.json)
     #expect(try DaemonOptions.parse(["-h"], environment: [:]).help)
+    let android = try DaemonOptions.parse(
+        ["--android-only", "--boot-avd", "Pixel_9", "--boot-avd", "Pixel Tablet"], environment: environment
+    )
+    #expect(android.androidOnly)
+    #expect(android.bootAVDs == ["Pixel_9", "Pixel Tablet"])
 }
 
 @Test(arguments: [
     ["--socket"], ["--device-set", "--demo"], ["--unknown"], ["--allow", "open_url,"],
     ["--socket", "/tmp/" + String(repeating: "é", count: 60)],
+    ["--boot-avd"], ["--android-only", "--device-set", "/tmp/ios"],
 ])
 func rejectsInvalidArguments(arguments: [String]) {
     #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(arguments, environment: [:]) }
@@ -37,17 +43,21 @@ func rejectsInvalidArguments(arguments: [String]) {
     let guarded = ApprovalRequest(
         client: client, tool: "write_app_file", title: "Copy?", askedEveryTime: true, actionKey: "write_app_file:source"
     )
+    let neverRemembered = ApprovalRequest(
+        client: client, tool: "special", title: "Proceed?", askedEveryTime: true, canStopAsking: false
+    )
 
     let broad = DaemonApprovalPolicy(allowAll: true)
     #expect(broad.automaticDecision(for: open) == .allowedWithoutAsking)
     #expect(broad.automaticDecision(for: guarded) == nil)
-    let named = DaemonApprovalPolicy(allowed: ["open_url", "erase", "write_app_file"])
+    let named = DaemonApprovalPolicy(allowed: ["open_url", "erase", "write_app_file", "special"])
     #expect(named.automaticDecision(for: open) == .allowedEarlier)
     #expect(named.automaticDecision(for: erase) == nil)
     #expect(named.automaticDecision(for: guarded) == nil)
+    #expect(named.automaticDecision(for: neverRemembered) == nil)
     #expect(DaemonApprovalPolicy(allowed: [guarded.actionKey]).automaticDecision(for: guarded) == .allowedEarlier)
 
     let detached = DaemonApprovals(policy: named, interactive: false, output: DaemonOutput(json: false))
     #expect(await detached.decide(open) == .allowedEarlier)
-    #expect(await detached.decide(erase) == .deny)
+    #expect(await detached.decide(neverRemembered) == .deny)
 }

@@ -134,6 +134,49 @@ let project = Project(
                     inputPaths: ["$(SRCROOT)/Core/build/tether"],
                     outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/tether"]
                 ),
+                .pre(
+                    script: """
+                    set -euo pipefail
+                    "${SRCROOT}/Scripts/build-recording-inspect.sh"
+                    """,
+                    name: "Build offline recording inspector",
+                    outputPaths: ["$(SRCROOT)/Packages/TetherRecording/.build/release/tether-recording-inspect"],
+                    basedOnDependencyAnalysis: false
+                ),
+                .post(
+                    script: """
+                    set -euo pipefail
+                    helpers="${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
+                    mkdir -p "$helpers"
+                    cp -f "${SRCROOT}/Packages/TetherRecording/.build/release/tether-recording-inspect" "$helpers/tether-recording-inspect"
+                    codesign --force --identifier dev.tether.tether-recording-inspect --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$helpers/tether-recording-inspect"
+                    """,
+                    name: "Embed offline recording inspector",
+                    inputPaths: ["$(SRCROOT)/Packages/TetherRecording/.build/release/tether-recording-inspect"],
+                    outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/tether-recording-inspect"]
+                ),
+                .pre(
+                    script: """
+                    set -euo pipefail
+                    "${SRCROOT}/Scripts/build-duo-angle-watcher.sh"
+                    """,
+                    name: "Build Duo angle watcher",
+                    inputPaths: [
+                        "$(SRCROOT)/Scripts/build-duo-angle-watcher.sh",
+                        "$(SRCROOT)/Packages/TetherSimulator/DuoAngleWatcher/TetherDuoAngleWatcher.m",
+                    ],
+                    outputPaths: ["$(SRCROOT)/Packages/TetherSimulator/DuoAngleWatcher/build/TetherDuoAngleWatcher"]
+                ),
+                .post(
+                    script: """
+                    set -euo pipefail
+                    cp -f "${SRCROOT}/Packages/TetherSimulator/DuoAngleWatcher/build/TetherDuoAngleWatcher" \
+                        "${BUILT_PRODUCTS_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/TetherDuoAngleWatcher"
+                    """,
+                    name: "Embed Duo angle watcher",
+                    inputPaths: ["$(SRCROOT)/Packages/TetherSimulator/DuoAngleWatcher/build/TetherDuoAngleWatcher"],
+                    outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/TetherDuoAngleWatcher"]
+                ),
                 // The agent skill that teaches agents the tools; Settings ▸ Agents installs it.
                 .post(
                     script: """
@@ -330,6 +373,8 @@ let project = Project(
             sources: ["App/Tests/**"],
             dependencies: [
                 .target(name: "Tether"),
+                // The iPhone app's side of the protocol, to pair with a real server in a test.
+                .package(product: "TetherRemoteClient"),
             ],
             // Runs inside the Debug app, so it follows the Debug identifiers.
             settings: .settings(configurations: [

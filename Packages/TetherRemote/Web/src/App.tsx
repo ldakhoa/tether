@@ -1,0 +1,1452 @@
+// Top-level Tether Remote browser application: wires the WebAssembly protocol session, live
+// mirror, input controller, responsive sidebar, toolbar, debugging tools and dialogs together.
+
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
+import { Connection } from './lib/connection.ts';
+import { Credentials } from './lib/credentials.ts';
+import { describeState } from './lib/devices.ts';
+import { foldableDisplayLabel } from './lib/frame.ts';
+import { InputController } from './lib/input.ts';
+import { Mirror } from './lib/mirror.ts';
+import { loadProtocol } from './lib/protocol.ts';
+import { readStreamCodec, saveStreamCodec } from './lib/streamCodec.ts';
+import type { StreamCodecPreference } from './lib/streamCodec.ts';
+import {
+  TOOLS_PROTOCOL_VERSION,
+  availableTabs,
+  callToolMessage,
+  deepestAt,
+  elementRect,
+  replyText,
+  treePoint,
+} from './lib/tools.ts';
+import { INSECURE_CONTEXT_MESSAGE, takePairingCode } from './lib/transport.ts';
+import { GridPanel } from './components/GridPanel.tsx';
+import { PairDialog } from './components/PairDialog.tsx';
+import { ScreenshotDialog } from './components/ScreenshotDialog.tsx';
+import { Sidebar } from './components/Sidebar.tsx';
+import { Stage } from './components/Stage.tsx';
+import { Titlebar } from './components/Titlebar.tsx';
+import type { ThemeMode } from './components/Titlebar.tsx';
+import { Toolbar } from './components/Toolbar.tsx';
+import { ToolsPanel } from './components/ToolsPanel.tsx';
+import { TypeTextDialog } from './components/TypeTextDialog.tsx';
+import { MacTooltipProvider } from './ui/MacTooltip.tsx';
+import { errorMessage } from './types.ts';
+import type {
+  AccessibilitySeverity,
+  ConnectionState,
+  DesignToolsState,
+  Device,
+  ElementHighlight,
+  ElementTree,
+  FoldTarget,
+  HardwareButton,
+  InspectAPI,
+  MirrorView,
+  Rect,
+  RemoteTool,
+  Screenshot,
+  Size,
+  StageMessage,
+  TouchIndicator,
+} from './types.ts';
+
+interface FoldRequest {
+  deviceId: string;
+  target: FoldTarget;
+}
+
+declare global {
+  var tetherStats: Record<string, unknown>[] | undefined;
+}
+
+/** The device shown last, chosen again when the page opens. */
+const SELECTION_KEY = 'tether.remote.selectedDevice';
+/** Whether the debugging tools panel was left open. */
+const TOOLS_OPEN_KEY = 'tether.remote.toolsOpen';
+/** Whether the device frame bezel is shown around the screen. */
+const SHOW_FRAME_KEY = 'tether.remote.showFrame';
+/** Whether touch indicator rings are drawn on clicks/drags. */
+const SHOW_TOUCHES_KEY = 'tether.remote.showTouches';
+/** Persisted Design Tools grid/ruler settings. */
+const DESIGN_TOOLS_KEY = 'tether.remote.designTools';
+/** Persisted panel widths (CSS px) and appearance preference. */
+const SIDEBAR_WIDTH_KEY = 'tether.remote.sidebarWidth';
+const INSPECTOR_WIDTH_KEY = 'tether.remote.inspectorWidth';
+const THEME_MODE_KEY = 'tether.remote.themeMode';
+const SIDEBAR_MIN = 200;
+const SIDEBAR_MAX = 380;
+const SIDEBAR_DEFAULT = 248;
+const INSPECTOR_MIN = 272;
+const INSPECTOR_MAX = 480;
+const INSPECTOR_DEFAULT = 304;
+/** Below this width the sidebar leaves the window and opens over the canvas, as a popover. */
+const COMPACT_LAYOUT = '(max-width: 699px)';
+/**
+ * Below this width the window cannot hold the sidebar, the canvas and the debugging tools side
+ * by side: while the tools show, the sidebar opens over the canvas as in a narrow window.
+ */
+const MEDIUM_LAYOUT = '(max-width: 959px)';
+
+function readSelection() {
+  try {
+    return localStorage.getItem(SELECTION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function readToolsOpen() {
+  try {
+    return localStorage.getItem(TOOLS_OPEN_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+function readShowFrame() {
+  try {
+    return localStorage.getItem(SHOW_FRAME_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+function readShowTouches(): boolean {
+  try {
+    return localStorage.getItem(SHOW_TOUCHES_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function readDesignTools(): DesignToolsState {
+  const defaults: DesignToolsState = {
+    showGrid: false,
+    gridSpacing: 8,
+    gridColor: '#0a84ff',
+    gridOpacity: 0.35,
+    showRulers: false,
+    measuring: false,
+    comparisonUrl: null,
+    comparisonName: '',
+    comparisonOpacity: 0.5,
+    comparisonBlend: 'normal',
+    comparisonVisible: true,
+  };
+  try {
+    const raw = localStorage.getItem(DESIGN_TOOLS_KEY);
+    if (!raw) return defaults;
+    const saved = JSON.parse(raw) as Partial<DesignToolsState>;
+    return {
+      ...defaults,
+      showGrid: Boolean(saved.showGrid),
+      gridSpacing: Number(saved.gridSpacing) || defaults.gridSpacing,
+      gridColor: typeof saved.gridColor === 'string' ? saved.gridColor : defaults.gridColor,
+      gridOpacity: Number.isFinite(saved.gridOpacity) ? Number(saved.gridOpacity) : defaults.gridOpacity,
+      showRulers: Boolean(saved.showRulers),
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function readThemeMode(): ThemeMode {
+  try {
+    const raw = localStorage.getItem(THEME_MODE_KEY);
+    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
+  } catch {
+    // Storage unavailable.
+  }
+  return 'system';
+}
+
+function readClampedWidth(key: string, fallback: number, min: number, max: number) {
+  try {
+    const raw = Number(localStorage.getItem(key));
+    return Number.isFinite(raw) && raw >= min && raw <= max ? raw : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** "iPhone 17 Pro 2026-12-05 at 14.03.27.png" */
+function screenshotName(deviceName: string) {
+  const now = new Date();
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const time = `${pad(now.getHours())}.${pad(now.getMinutes())}.${pad(now.getSeconds())}`;
+  const name = deviceName.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Device';
+  return `${name} ${date} at ${time}.png`;
+}
+
+// Read before anything slow, so the pairing code leaves the address bar at once.
+const initialPairingCode = typeof location !== 'undefined' ? takePairingCode() : null;
+
+export function App() {
+  // DOM refs for Mirror & focus management.
+  const stageRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const modelCanvasRef = useRef<HTMLCanvasElement>(null);
+  const modelOverlayRef = useRef<SVGSVGElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const homeButtonRef = useRef<HTMLDivElement>(null);
+  const hingeRef = useRef<HTMLDivElement>(null);
+  const foldPanelsRef = useRef<HTMLDivElement>(null);
+  const cutoutRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const highlightRef = useRef<HTMLDivElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const hideSidebarButtonRef = useRef<HTMLButtonElement>(null);
+  const showSidebarButtonRef = useRef<HTMLButtonElement>(null);
+
+  // Imperative engine handles (not React render state).
+  const protocolRef = useRef<Awaited<ReturnType<typeof loadProtocol>> | null>(null);
+  const connectionRef = useRef<Connection | null>(null);
+  const mirrorRef = useRef<Mirror | null>(null);
+  const inputRef = useRef<InputController | null>(null);
+  const inspectApiRef = useRef<InspectAPI | null>(null);
+  const highlightStateRef = useRef<ElementHighlight | null>(null);
+
+  // Core UI state.
+  const [fatalError, setFatalError] = useState<string | null>(null);
+  const [connectionState, setConnectionState] = useState<ConnectionState>({
+    name: 'connecting',
+    message: 'Connecting to Tether…',
+  });
+  const [hostName, setHostName] = useState('Tether');
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [devicesReady, setDevicesReady] = useState(false);
+  const [selectedId, setSelectedId] = useState(() => readSelection());
+  const [gridActive, setGridActive] = useState(false);
+  const gridActiveRef = useRef(false);
+  const focusStageOnReturn = useRef(false);
+  const [bootingIds, setBootingIds] = useState(() => new Set<string>());
+  const [shuttingDownIds, setShuttingDownIds] = useState(() => new Set<string>());
+  const [offeredTools, setOfferedTools] = useState<RemoteTool[]>([]);
+  const [toolsOpen, setToolsOpen] = useState(() => readToolsOpen());
+  const [showsFrame, setShowsFrame] = useState(() => readShowFrame());
+  const [showTouches, setShowTouches] = useState(() => readShowTouches());
+  const [touches, setTouches] = useState<TouchIndicator[]>([]);
+  const [capturesKeyboard, setCapturesKeyboard] = useState(false);
+  const [typeTextOpen, setTypeTextOpen] = useState(false);
+  const [designTools, setDesignTools] = useState<DesignToolsState>(() => readDesignTools());
+  const [screenGeometry, setScreenGeometry] = useState<{ rect: Rect | null; radius: string }>({
+    rect: null,
+    radius: '',
+  });
+  const [extraHighlights, setExtraHighlights] = useState<Array<{ rect: Rect; severity?: AccessibilitySeverity }>>([]);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => readThemeMode());
+  const [streamCodec, setStreamCodec] = useState(readStreamCodec);
+  const streamCodecRef = useRef(streamCodec);
+  const [sidebarWidth, setSidebarWidth] = useState(
+    () => readClampedWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX),
+  );
+  const [inspectorWidth, setInspectorWidth] = useState(
+    () => readClampedWidth(INSPECTOR_WIDTH_KEY, INSPECTOR_DEFAULT, INSPECTOR_MIN, INSPECTOR_MAX),
+  );
+  const [zoomState, setZoomState] = useState<{ mode: 'fit' | number; canZoomIn: boolean; canZoomOut: boolean }>({
+    mode: 'fit',
+    canZoomIn: true,
+    canZoomOut: true,
+  });
+  const [inspecting, setInspecting] = useState(false);
+
+  // Mirror snapshot state (updated only when mirror status, info, orientation or posture changes).
+  const [mirrorView, setMirrorView] = useState<MirrorView>({
+    deviceId: null,
+    status: 'idle',
+    reason: '',
+    orientation: 'portrait',
+    posture: null,
+    capabilities: undefined,
+    info: null,
+    isModel3D: false,
+  });
+  const [stats, setStats] = useState<ReturnType<Mirror['statistics']>>(null);
+  const [pendingFoldAngle, setPendingFoldAngle] = useState<number | null>(null);
+  const [capturingScreenshot, setCapturingScreenshot] = useState(false);
+  const [screenshot, setScreenshot] = useState<Screenshot | null>(null);
+  const [recording, setRecording] = useState<{ deviceId: string; startedAt: number } | null>(null);
+  const [recordingBusy, setRecordingBusy] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [toastMessage, setToastMessage] = useState('');
+  const [pairDialogRequested, setPairDialogRequested] = useState(false);
+
+  // Responsive sidebar layout.
+  const [narrowMatches, setNarrowMatches] = useState(
+    () => (typeof matchMedia === 'function' ? matchMedia(COMPACT_LAYOUT).matches : false),
+  );
+  const [mediumMatches, setMediumMatches] = useState(
+    () => (typeof matchMedia === 'function' ? matchMedia(MEDIUM_LAYOUT).matches : false),
+  );
+  const [sidebarState, setSidebarState] = useState('');
+
+  const toolsTabs = useMemo(() => availableTabs(offeredTools), [offeredTools]);
+  const toolNameSet = useMemo(() => new Set(offeredTools.map((tool) => tool.name)), [offeredTools]);
+  const canRecord = toolNameSet.has('start_recording') && toolNameSet.has('stop_recording');
+  const canGoBack = toolNameSet.has('go_back');
+  const canHideKeyboard = toolNameSet.has('hide_keyboard');
+  const canShutdown = toolNameSet.has('shutdown_device');
+  const inspectorAvailable = !gridActive
+    && (toolsTabs.length > 0 || Boolean(selectedId && devices.some((d) => d.id === selectedId)));
+  const inspectorShown = inspectorAvailable && toolsOpen;
+  const compact = narrowMatches || (mediumMatches && inspectorShown);
+  const sidebarShown = compact ? sidebarState === 'popover' : sidebarState !== 'hidden';
+
+  const prevCompactRef = useRef(compact);
+  useEffect(() => {
+    if (prevCompactRef.current !== compact) {
+      prevCompactRef.current = compact;
+      setSidebarState('');
+    }
+  }, [compact]);
+
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return undefined;
+    const narrow = matchMedia(COMPACT_LAYOUT);
+    const medium = matchMedia(MEDIUM_LAYOUT);
+    const onNarrow = (event: MediaQueryListEvent) => setNarrowMatches(event.matches);
+    const onMedium = (event: MediaQueryListEvent) => setMediumMatches(event.matches);
+    narrow.addEventListener('change', onNarrow);
+    medium.addEventListener('change', onMedium);
+    return () => {
+      narrow.removeEventListener('change', onNarrow);
+      medium.removeEventListener('change', onMedium);
+    };
+  }, []);
+
+  // Toast helper.
+  const toastTimerRef = useRef(0);
+  const showToast = useCallback((message: string) => {
+    clearTimeout(toastTimerRef.current);
+    setToastMessage(message);
+    toastTimerRef.current = setTimeout(() => setToastMessage(''), 6000);
+  }, []);
+
+  // Element highlight layout over either the 2D flat/bent screen or the 3D foldable surface.
+  const layoutHighlight = useCallback(() => {
+    const mirror = mirrorRef.current;
+    const protocol = protocolRef.current;
+    const overlay = overlayRef.current;
+    const highlight = highlightRef.current;
+    const active = highlightStateRef.current;
+    if (!mirror || !protocol || !overlay || !highlight) return;
+
+    setScreenGeometry((prev) => {
+      const nextRect = mirror.status === 'live' ? mirror.screenBounds : null;
+      const nextRadius = mirror.isModel3D ? '0px' : mirror.screenRadius;
+      if (
+        prev.radius === nextRadius
+        && prev.rect?.x === nextRect?.x
+        && prev.rect?.y === nextRect?.y
+        && prev.rect?.width === nextRect?.width
+        && prev.rect?.height === nextRect?.height
+      ) {
+        return prev;
+      }
+      return { rect: nextRect ? { ...nextRect } : null, radius: nextRadius };
+    });
+
+    const picture = active && mirror.status === 'live' && mirror.touchTarget ? mirror.frame : null;
+    if (typeof mirror.setHighlight === 'function') {
+      const turns = protocol.quarterTurns(mirror.orientation);
+      const handledBy3D = mirror.setHighlight(active, turns);
+      if (handledBy3D) {
+        overlay.hidden = true;
+        for (const entry of mirror.overlays(overlay, highlight)) entry.overlay.hidden = true;
+        setExtraHighlights([]);
+        return;
+      }
+    }
+    overlay.hidden = true;
+    const turns = protocol.quarterTurns(mirror.orientation);
+    for (const { overlay: layer, highlight: box, x, y } of mirror.overlays(overlay, highlight)) {
+      layer.hidden = !active?.frame || !picture;
+      if (!active?.frame || !picture) continue;
+      const rect = elementRect(active.frame, active.treeScreen, picture, turns);
+      layer.style.left = `${picture.x - x}px`;
+      layer.style.top = `${picture.y - y}px`;
+      layer.style.width = `${picture.width}px`;
+      layer.style.height = `${picture.height}px`;
+      layer.style.borderRadius = mirror.screenRadius;
+      box.style.left = `${rect.x - picture.x}px`;
+      box.style.top = `${rect.y - picture.y}px`;
+      box.style.width = `${Math.max(rect.width, 1)}px`;
+      box.style.height = `${Math.max(rect.height, 1)}px`;
+      box.dataset.hover = String(Boolean(active.isHover));
+      if (active.severity) box.dataset.severity = active.severity;
+      else delete box.dataset.severity;
+    }
+    if (active?.extraFrames?.length && picture) {
+      setExtraHighlights(
+        active.extraFrames.map((frame) => ({
+          rect: elementRect(frame, active.treeScreen, picture, turns),
+          severity: active.severity,
+        })),
+      );
+    } else {
+      setExtraHighlights((prev) => (prev.length ? [] : prev));
+    }
+  }, []);
+
+  const handleHighlightChange = useCallback((active: ElementHighlight | null) => {
+    highlightStateRef.current = active;
+    layoutHighlight();
+  }, [layoutHighlight]);
+
+  const devicesRef = useRef(devices);
+  devicesRef.current = devices;
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+
+  const syncMirror = useCallback((list = devicesRef.current, chosenId = selectedIdRef.current) => {
+    const connection = connectionRef.current;
+    const mirror = mirrorRef.current;
+    const input = inputRef.current;
+    if (!connection || !mirror || !input) return;
+    const device = list.find((entry) => entry.id === chosenId) ?? null;
+    if (gridActiveRef.current || !device || device.state !== 'booted' || !connection.isConnected) {
+      if (mirror.deviceId !== null) {
+        input.cancelAll();
+        mirror.stop();
+      }
+    } else if (mirror.deviceId !== device.id) {
+      input.cancelAll();
+      mirror.show(device.id, device);
+    }
+  }, []);
+
+  const toggleGrid = useCallback(() => {
+    if (gridActiveRef.current) {
+      setGridActive(false);
+      return;
+    }
+    gridActiveRef.current = true;
+    syncMirror();
+    setInspecting(false);
+    setGridActive(true);
+  }, [syncMirror]);
+
+  useLayoutEffect(() => {
+    // The tiles dispose their mirrors during layout cleanup before the single mirror starts.
+    if (gridActive || !gridActiveRef.current) return;
+    gridActiveRef.current = false;
+    syncMirror();
+    if (focusStageOnReturn.current) stageRef.current?.focus({ preventScroll: true });
+    focusStageOnReturn.current = false;
+  }, [gridActive, syncMirror]);
+
+  // Bootstrap WASM protocol, Connection, Mirror and InputController once on mount.
+  useEffect(() => {
+    if (!globalThis.isSecureContext) {
+      setFatalError(INSECURE_CONTEXT_MESSAGE);
+      setConnectionState({ name: 'failed', message: INSECURE_CONTEXT_MESSAGE });
+      return undefined;
+    }
+
+    let cancelled = false;
+    let cleanupAll = () => {};
+
+    const onHashChange = () => {
+      if (location.hash.startsWith('#pair=')) location.reload();
+    };
+    window.addEventListener('hashchange', onHashChange);
+
+    loadProtocol().then((protocol) => {
+      if (cancelled) return;
+      const stage = stageRef.current;
+      const canvas = canvasRef.current;
+      if (!stage || !canvas) return;
+      protocolRef.current = protocol;
+
+      const credentials = new Credentials(protocol.generateIdentity);
+      const connection = new Connection(protocol, credentials);
+      connectionRef.current = connection;
+
+      const publishMirror = () => {
+        inputRef.current?.syncDisplay();
+        const m = mirrorRef.current;
+        if (!m) return;
+        setMirrorView({
+          deviceId: m.deviceId,
+          status: m.status,
+          reason: m.reason,
+          orientation: m.orientation,
+          posture: m.posture,
+          capabilities: m.capabilities,
+          info: m.info,
+          isModel3D: m.isModel3D,
+        });
+        setZoomState({
+          mode: m.zoomState.mode,
+          canZoomIn: m.zoomState.canZoomIn,
+          canZoomOut: m.zoomState.canZoomOut,
+        });
+        layoutHighlight();
+      };
+
+      const mirror = new Mirror({
+        protocol,
+        connection,
+        stage,
+        canvas,
+        codecPreference: streamCodecRef.current,
+        modelCanvas: modelCanvasRef.current,
+        modelOverlay: modelOverlayRef.current,
+        frame: {
+          body: bodyRef.current,
+          cutout: cutoutRef.current,
+          homeButton: homeButtonRef.current,
+          hinge: hingeRef.current,
+          foldPanels: foldPanelsRef.current,
+        },
+        onChange: publishMirror,
+      });
+      mirror.setShowsFrame(readShowFrame());
+      mirrorRef.current = mirror;
+
+      const input = new InputController({
+        protocol,
+        connection,
+        mirror,
+        stage,
+        onTouchVisual: (active) => setTouches(active),
+      });
+      inputRef.current = input;
+
+      let devicesArrived = false;
+      let toolsSession = 0;
+
+      const unsubscribers = [
+        connection.on('state', (state: ConnectionState) => {
+          setConnectionState(state);
+          if (state.name === 'connected' && state.hostName) {
+            setHostName(state.hostName);
+          } else if (connection.config?.hostName) {
+            setHostName(connection.config.hostName);
+          }
+          if (state.name === 'needsPairing') {
+            setPairDialogRequested(true);
+          } else if (state.name !== 'pairing' && state.name !== 'connecting') {
+            setPairDialogRequested(false);
+          }
+        }),
+        connection.on('established', async (event: { version?: number }) => {
+          if (mirror.status === 'ended') mirror.stop();
+          devicesArrived = false;
+          const session = ++toolsSession;
+          setOfferedTools([]);
+          const version = event.version ?? 1;
+          if (version >= TOOLS_PROTOCOL_VERSION) {
+            let offered: RemoteTool[] = [];
+            try {
+              const result = await connection.request((requestId) => ({ type: 'listTools', requestId }));
+              offered = result?.type === 'tools' ? result.tools : [];
+            } catch {
+              // A host that cannot list its tools offers none.
+            }
+            if (!cancelled && session === toolsSession) {
+              setOfferedTools(offered);
+            }
+          }
+        }),
+        connection.on('devices', ({ devices: list }: { devices: Device[] }) => {
+          setBootingIds((prev) => {
+            if (!prev.size) return prev;
+            const next = new Set(prev);
+            for (const id of prev) {
+              if (list.find((d) => d.id === id)?.state !== 'shutdown') next.delete(id);
+            }
+            return next.size === prev.size ? prev : next;
+          });
+          setShuttingDownIds((prev) => {
+            if (!prev.size) return prev;
+            const next = new Set(prev);
+            for (const id of prev) {
+              if (list.find((d) => d.id === id)?.state !== 'booted') next.delete(id);
+            }
+            return next.size === prev.size ? prev : next;
+          });
+          setDevices(list);
+          setDevicesReady(true);
+          devicesRef.current = list;
+          let chosen = selectedIdRef.current;
+          if (!devicesArrived) {
+            devicesArrived = true;
+            if (!list.some((d) => d.id === chosen)) {
+              chosen = list.find((d) => d.state === 'booted')?.id ?? null;
+              selectedIdRef.current = chosen;
+              setSelectedId(chosen);
+            }
+          }
+          syncMirror(list, chosen);
+        }),
+        connection.on('disconnected', () => {
+          toolsSession += 1;
+          input.cancelAll();
+          setDevicesReady(false);
+          setOfferedTools([]);
+          setInspecting(false);
+        }),
+      ];
+
+      // Diagnostics and 1-second stats readout.
+      const logsStats = new URLSearchParams(location.search).has('stats')
+        || (() => { try { return localStorage.getItem('tether.stats') === '1'; } catch { return false; } })();
+      const samples: Record<string, unknown>[] | null = logsStats ? [] : null;
+      if (samples) {
+        mirror.countPresented();
+        globalThis.tetherStats = samples;
+      }
+      const statsTimer = setInterval(() => {
+        const current = mirror.statistics();
+        setStats(current);
+        if (samples) {
+          const entry = {
+            visibility: document.visibilityState,
+            ...connection.takeCounters(),
+            ...mirror.takeCounters(),
+            ...(mirror.streamId === null ? {} : connection.statistics(mirror.streamId)),
+          };
+          samples.push(entry);
+          if (samples.length > 300) samples.shift();
+          console.info('tether stats', JSON.stringify(entry));
+        }
+      }, 1000);
+
+      const resizeObserver = new ResizeObserver(() => layoutHighlight());
+      if (stageRef.current) resizeObserver.observe(stageRef.current);
+
+      const onPageHide = () => connection.leave();
+      const onPageShow = (event: PageTransitionEvent) => {
+        if (event.persisted) connection.start(null);
+      };
+      window.addEventListener('pagehide', onPageHide);
+      window.addEventListener('pageshow', onPageShow);
+
+      connection.start(initialPairingCode);
+
+      cleanupAll = () => {
+        clearInterval(statsTimer);
+        resizeObserver.disconnect();
+        window.removeEventListener('pagehide', onPageHide);
+        window.removeEventListener('pageshow', onPageShow);
+        for (const off of unsubscribers) off();
+        input.destroy();
+        mirror.destroy();
+        connection.leave();
+      };
+    }).catch((error: unknown) => {
+      if (cancelled) return;
+      console.error(error);
+      const message = 'This page could not load its protocol module. Reload the page; if that does not '
+        + 'help, rebuild Tether.';
+      setFatalError(message);
+      setConnectionState({ name: 'failed', message });
+    });
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('hashchange', onHashChange);
+      clearTimeout(toastTimerRef.current);
+      cleanupAll();
+    };
+  }, [layoutHighlight, syncMirror]);
+
+  const selectedDevice = useMemo(
+    () => devices.find((device) => device.id === selectedId) ?? null,
+    [devices, selectedId],
+  );
+  const connected = connectionState.name === 'connected';
+  const liveDevice = !gridActive && connected && selectedDevice?.state === 'booted' ? selectedDevice : null;
+  const activeCapabilities = connected && mirrorView.deviceId === selectedDevice?.id
+    ? mirrorView.capabilities
+    : undefined;
+
+  const handleThemeChange = useCallback((mode: ThemeMode) => {
+    setThemeMode(mode);
+    try {
+      localStorage.setItem(THEME_MODE_KEY, mode);
+    } catch {
+      // Storage unavailable.
+    }
+  }, []);
+
+  const handleStreamCodecChange = useCallback((preference: StreamCodecPreference) => {
+    if (preference === streamCodecRef.current) return;
+    streamCodecRef.current = preference;
+    setStreamCodec(preference);
+    saveStreamCodec(preference);
+    inputRef.current?.cancelAll();
+    mirrorRef.current?.setCodecPreference(preference);
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (themeMode === 'system') {
+      delete root.dataset.theme;
+    } else {
+      root.dataset.theme = themeMode;
+    }
+    mirrorRef.current?.syncAppearance();
+  }, [themeMode]);
+
+  // Keep the browser tab title updated.
+  useEffect(() => {
+    if (gridActive) {
+      document.title = 'Devices – Tether';
+    } else if (selectedDevice) {
+      document.title = `${selectedDevice.name} – Tether`;
+    } else if (connectionState.name === 'connected' && hostName) {
+      document.title = `${hostName} – Tether`;
+    } else {
+      document.title = 'Tether';
+    }
+  }, [gridActive, selectedDevice, connectionState.name, hostName]);
+
+  // Sidebar controls.
+  const showSidebar = useCallback((visible: boolean) => {
+    setSidebarState(compact ? (visible ? 'popover' : '') : (visible ? '' : 'hidden'));
+    requestAnimationFrame(() => {
+      if (visible) {
+        (sidebarRef.current?.querySelector<HTMLButtonElement>('button.device[aria-current="true"]')
+          ?? sidebarRef.current?.querySelector<HTMLButtonElement>('button.device')
+          ?? hideSidebarButtonRef.current)?.focus();
+      } else {
+        showSidebarButtonRef.current?.focus();
+      }
+    });
+  }, [compact]);
+
+  const selectDevice = useCallback((id: string) => {
+    selectedIdRef.current = id;
+    setSelectedId(id);
+    try {
+      localStorage.setItem(SELECTION_KEY, id);
+    } catch {
+      // Storage unavailable.
+    }
+    if (compact) {
+      setSidebarState('');
+    }
+    if (gridActiveRef.current) {
+      focusStageOnReturn.current = true;
+      setGridActive(false);
+      return;
+    }
+    if (compact) stageRef.current?.focus({ preventScroll: true });
+    const mirror = mirrorRef.current;
+    if (mirror && mirror.deviceId === id && mirror.status === 'ended') {
+      mirror.stop();
+    }
+    syncMirror(devicesRef.current, id);
+  }, [compact, syncMirror]);
+
+  const bootDevice = useCallback(async (device: Device) => {
+    const connection = connectionRef.current;
+    if (!connection) return;
+    setBootingIds((prev) => new Set(prev).add(device.id));
+    try {
+      await connection.request((requestId) => ({ type: 'boot', requestId, deviceId: device.id }));
+    } catch (error) {
+      setBootingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(device.id);
+        return next;
+      });
+      showToast(`${device.name} did not start. ${errorMessage(error)}`);
+    }
+  }, [showToast]);
+
+  // Foldable requests (coalescing rapid slider moves).
+  const activeFoldRef = useRef<FoldRequest | null>(null);
+  const queuedFoldRef = useRef<FoldRequest | null>(null);
+
+  const fold = useCallback(async (target: FoldTarget) => {
+    const mirror = mirrorRef.current;
+    const connection = connectionRef.current;
+    const input = inputRef.current;
+    if (!mirror?.deviceId || !mirror.posture || !connection) return;
+    queuedFoldRef.current = { deviceId: mirror.deviceId, target };
+    setPendingFoldAngle(target.type === 'hingeAngle' ? target.degrees : null);
+    if (activeFoldRef.current) return;
+    function takeQueuedFold() {
+      const next = queuedFoldRef.current;
+      queuedFoldRef.current = null;
+      return next;
+    }
+    while (queuedFoldRef.current) {
+      const next = takeQueuedFold();
+      if (!next || next.deviceId !== mirror.deviceId || !mirror.posture) break;
+      activeFoldRef.current = next;
+      input?.cancelAll();
+      try {
+        await connection.request((requestId) => ({ type: 'setPosture', requestId, ...next }));
+      } catch (error) {
+        if (next.deviceId === mirror.deviceId) {
+          showToast(`The device did not fold. ${errorMessage(error)}`);
+        }
+      } finally {
+        activeFoldRef.current = null;
+        const pending = queuedFoldRef.current;
+        setPendingFoldAngle(
+          pending && pending.deviceId === mirror.deviceId && pending.target.type === 'hingeAngle'
+            ? pending.target.degrees
+            : null,
+        );
+      }
+    }
+  }, [showToast]);
+
+  const pressButton = useCallback((button: HardwareButton) => {
+    const mirror = mirrorRef.current;
+    const connection = connectionRef.current;
+    if (!mirror?.deviceId || !connection) return;
+    connection.send({ type: 'button', deviceId: mirror.deviceId, button });
+  }, []);
+
+  const rotateDevice = useCallback(async (direction: 'left' | 'right') => {
+    const mirror = mirrorRef.current;
+    const connection = connectionRef.current;
+    const protocol = protocolRef.current;
+    if (!mirror?.deviceId || !connection || !protocol) return;
+    const turn = direction === 'left' ? protocol.rotatedLeft : protocol.rotatedRight;
+    const orientation = turn(mirror.orientation);
+    try {
+      await connection.request((requestId) => ({
+        type: 'setOrientation', requestId, deviceId: mirror.deviceId, orientation,
+      }));
+    } catch (error) {
+      showToast(`The device did not turn. ${errorMessage(error)}`);
+    }
+  }, [showToast]);
+
+  const screenshotUrlRef = useRef<string | null>(null);
+  const takeScreenshot = useCallback(async () => {
+    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const connection = connectionRef.current;
+    if (!device || !connection) return;
+    setCapturingScreenshot(true);
+    try {
+      const result = await connection.request((requestId) => ({
+        type: 'screenshot', requestId, deviceId: device.id,
+      }));
+      if (result.type !== 'screenshot') throw new Error('Tether sent no picture.');
+      if (screenshotUrlRef.current) URL.revokeObjectURL(screenshotUrlRef.current);
+      const blob = new Blob([result.png], { type: 'image/png' });
+      const url = URL.createObjectURL(blob);
+      screenshotUrlRef.current = url;
+      setScreenshot({ url, blob, deviceName: device.name, filename: screenshotName(device.name) });
+    } catch (error) {
+      showToast(`No screenshot. ${errorMessage(error)}`);
+    } finally {
+      setCapturingScreenshot(false);
+    }
+  }, [showToast]);
+
+  const closeScreenshot = useCallback(() => {
+    if (screenshotUrlRef.current) {
+      URL.revokeObjectURL(screenshotUrlRef.current);
+      screenshotUrlRef.current = null;
+    }
+    setScreenshot(null);
+    stageRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  // Screen recording elapsed timer & auto-reset on device switch / disconnect.
+  const isRecordingSelected = Boolean(recording && selectedId && recording.deviceId === selectedId);
+  useEffect(() => {
+    if (!recording) {
+      setRecordingSeconds(0);
+      return undefined;
+    }
+    const tick = () => setRecordingSeconds(Math.floor((Date.now() - recording.startedAt) / 1000));
+    tick();
+    const timer = setInterval(tick, 500);
+    return () => clearInterval(timer);
+  }, [recording]);
+
+  useEffect(() => {
+    if (connectionState.name !== 'connected' && recording) {
+      setRecording(null);
+    }
+  }, [connectionState.name, recording]);
+
+  const toggleRecording = useCallback(async () => {
+    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const connection = connectionRef.current;
+    if (!device || !connection) return;
+    const stopping = Boolean(recording && recording.deviceId === device.id);
+    setRecordingBusy(true);
+    try {
+      const tool = stopping ? 'stop_recording' : 'start_recording';
+      const result = await connection.request((requestId) => callToolMessage(requestId, device.id, tool, {}));
+      const message = replyText(result, 'recording reply').trim();
+      if (stopping) {
+        setRecording(null);
+        showToast(message || `Saved the recording of ${device.name}.`);
+      } else {
+        setRecording({ deviceId: device.id, startedAt: Date.now() });
+      }
+    } catch (error) {
+      if (stopping) setRecording(null);
+      showToast(errorMessage(error));
+    } finally {
+      setRecordingBusy(false);
+    }
+  }, [recording, showToast]);
+
+  // Inspect layer pointer mapping.
+  const inspectTreePoint = useCallback((event: Pick<PointerEvent, 'clientX' | 'clientY'>, tree: ElementTree) => {
+    const mirror = mirrorRef.current;
+    const protocol = protocolRef.current;
+    const stage = stageRef.current;
+    if (!mirror || !protocol || !stage || !tree || mirror.status !== 'live' || !mirror.touchTarget) {
+      return null;
+    }
+    const bounds = stage.getBoundingClientRect();
+    const viewX = event.clientX - bounds.left + stage.scrollLeft;
+    const viewY = event.clientY - bounds.top + stage.scrollTop;
+    if (typeof mirror.treePointForView === 'function') {
+      const mapped = mirror.treePointForView(viewX, viewY, tree.screen, protocol.quarterTurns(mirror.orientation));
+      if (mapped !== undefined) return mapped;
+    }
+    const picture = mirror.frame;
+    if (!picture) return null;
+    const flat = mirror.flatPoint(viewX, viewY);
+    return treePoint(flat.x, flat.y, tree.screen, picture, protocol.quarterTurns(mirror.orientation));
+  }, []);
+
+  const handleInspectMove = useCallback((event: ReactPointerEvent) => {
+    event.stopPropagation();
+    const api = inspectApiRef.current;
+    const tree = api?.getTree();
+    if (!api || !tree) return;
+    const point = inspectTreePoint(event, tree);
+    api.hover(point ? deepestAt(tree.root, point.x, point.y)?.path ?? null : null);
+  }, [inspectTreePoint]);
+
+  const handleInspectDown = useCallback(async (event: ReactPointerEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const api = inspectApiRef.current;
+    if (!api) return;
+    const savedEvent = { clientX: event.clientX, clientY: event.clientY };
+    const refreshed = await api.refreshTree();
+    if (!refreshed) return;
+    const point = inspectTreePoint(savedEvent, refreshed);
+    const element = point ? deepestAt(refreshed.root, point.x, point.y) : null;
+    setInspecting(false);
+    if (element) api.select(element.path);
+  }, [inspectTreePoint]);
+
+  const handleInspectLeave = useCallback(() => {
+    inspectApiRef.current?.hover(null);
+  }, []);
+
+  // Stage overlay message.
+  const stageMessage = useMemo<StageMessage>(() => {
+    if (fatalError) {
+      return { visible: true, title: 'Tether Remote is unavailable', text: fatalError, button: null };
+    }
+    let title = '';
+    let text = '';
+    let button: StageMessage['button'] = null;
+    if (!connected && !(selectedDevice && mirrorView.status === 'live')) {
+      title = connectionState.name === 'needsPairing' ? 'Pair This Browser' : 'Not Connected';
+      text = connectionState.name === 'needsPairing'
+        ? 'Enter the code shown in Tether’s Settings ▸ Remote.'
+        : connectionState.message;
+      if (connectionState.name === 'needsPairing') {
+        button = { label: 'Pair…', action: () => setPairDialogRequested(true) };
+      }
+      if (connectionState.name === 'waiting') {
+        button = { label: 'Try Now', action: () => connectionRef.current?.retryNow() };
+      }
+    } else if (!selectedDevice) {
+      title = devices.length ? 'No Device Selected' : 'No Devices';
+      text = devices.length
+        ? 'Choose a device in the sidebar to see its screen.'
+        : 'Devices appear here when Tether finds simulators, emulators or connected devices.';
+    } else if (selectedDevice.state !== 'booted') {
+      title = selectedDevice.name;
+      if (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting') {
+        text = 'Starting…';
+      } else if (selectedDevice.state === 'shutdown') {
+        text = 'This device is shut down.';
+        if (selectedDevice.canBoot) {
+          button = { label: 'Boot', action: () => bootDevice(selectedDevice) };
+        }
+      } else if (selectedDevice.state === 'unavailable') {
+        text = selectedDevice.unavailabilityReason || 'This device is not available.';
+      } else {
+        text = describeState(selectedDevice);
+      }
+    } else if (mirrorView.status === 'starting') {
+      title = '';
+      text = 'Starting the picture…';
+    } else if (mirrorView.status === 'ended') {
+      title = selectedDevice.name;
+      text = mirrorView.reason;
+      button = { label: 'Try Again', action: () => selectDevice(selectedDevice.id) };
+    }
+    return { visible: Boolean(title || text), title, text, button };
+  }, [
+    fatalError, connected, selectedDevice, mirrorView.status, mirrorView.reason,
+    connectionState, devices.length, bootingIds, bootDevice, selectDevice,
+  ]);
+
+  const toggleTools = useCallback(() => {
+    setToolsOpen((prev) => {
+      const next = !prev;
+      try { localStorage.setItem(TOOLS_OPEN_KEY, String(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
+  const toggleFrame = useCallback(() => {
+    setShowsFrame((prev) => {
+      const next = !prev;
+      try { localStorage.setItem(SHOW_FRAME_KEY, String(next)); } catch { /* ignore */ }
+      mirrorRef.current?.setShowsFrame(next);
+      return next;
+    });
+  }, []);
+
+  const toggleShowTouches = useCallback((next: boolean) => {
+    setShowTouches(next);
+    try { localStorage.setItem(SHOW_TOUCHES_KEY, String(next)); } catch { /* ignore */ }
+  }, []);
+
+  const toggleCaptureKeyboard = useCallback(() => {
+    setCapturesKeyboard((prev) => {
+      const next = !prev;
+      inputRef.current?.setCapturesKeyboard(next);
+      if (next) stageRef.current?.focus({ preventScroll: true });
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (mirrorView.status !== 'live' && capturesKeyboard) {
+      setCapturesKeyboard(false);
+      inputRef.current?.setCapturesKeyboard(false);
+    }
+  }, [mirrorView.status, capturesKeyboard]);
+
+  const comparisonUrlRef = useRef<string | null>(null);
+  useEffect(() => () => {
+    if (comparisonUrlRef.current) URL.revokeObjectURL(comparisonUrlRef.current);
+  }, []);
+
+  const changeDesignTools = useCallback((patch: Partial<DesignToolsState>) => {
+    setDesignTools((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem(DESIGN_TOOLS_KEY, JSON.stringify({
+          showGrid: next.showGrid,
+          gridSpacing: next.gridSpacing,
+          gridColor: next.gridColor,
+          gridOpacity: next.gridOpacity,
+          showRulers: next.showRulers,
+        }));
+      } catch {
+        // Storage unavailable.
+      }
+      return next;
+    });
+  }, []);
+
+  const pickComparison = useCallback((file: File) => {
+    if (comparisonUrlRef.current) URL.revokeObjectURL(comparisonUrlRef.current);
+    const url = URL.createObjectURL(file);
+    comparisonUrlRef.current = url;
+    setDesignTools((prev) => ({
+      ...prev,
+      comparisonUrl: url,
+      comparisonName: file.name,
+      comparisonVisible: true,
+    }));
+  }, []);
+
+  const clearComparison = useCallback(() => {
+    if (comparisonUrlRef.current) {
+      URL.revokeObjectURL(comparisonUrlRef.current);
+      comparisonUrlRef.current = null;
+    }
+    setDesignTools((prev) => ({
+      ...prev,
+      comparisonUrl: null,
+      comparisonName: '',
+    }));
+  }, []);
+
+  const stopMeasuring = useCallback(() => {
+    setDesignTools((prev) => (prev.measuring ? { ...prev, measuring: false } : prev));
+  }, []);
+
+  const sendText = useCallback((text: string) => {
+    const mirror = mirrorRef.current;
+    const connection = connectionRef.current;
+    if (!mirror?.deviceId || !connection || !text) return;
+    connection.send({ type: 'text', deviceId: mirror.deviceId, text });
+  }, []);
+
+  const copyScreen = useCallback(async () => {
+    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const connection = connectionRef.current;
+    if (!device || !connection) return;
+    if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
+      showToast('This browser cannot copy images to the clipboard.');
+      return;
+    }
+    try {
+      const result = await connection.request((requestId) => ({
+        type: 'screenshot', requestId, deviceId: device.id,
+      }));
+      if (result.type !== 'screenshot') throw new Error('Tether sent no picture.');
+      const blob = new Blob([result.png], { type: 'image/png' });
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      showToast(`Copied ${device.name}’s screen.`);
+    } catch (error) {
+      showToast(`Could not copy screen. ${errorMessage(error)}`);
+    }
+  }, [showToast]);
+
+  const goBack = useCallback(async () => {
+    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const connection = connectionRef.current;
+    if (!device || !connection) return;
+    try {
+      const result = await connection.request((requestId) => callToolMessage(requestId, device.id, 'go_back', {}));
+      replyText(result, 'back reply');
+    } catch (error) {
+      showToast(errorMessage(error));
+    }
+  }, [showToast]);
+
+  const hideKeyboard = useCallback(async () => {
+    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const connection = connectionRef.current;
+    if (!device || !connection) return;
+    try {
+      const result = await connection.request((requestId) => callToolMessage(requestId, device.id, 'hide_keyboard', {}));
+      const msg = replyText(result, 'keyboard reply').trim();
+      if (msg) showToast(msg);
+    } catch (error) {
+      showToast(errorMessage(error));
+    }
+  }, [showToast]);
+
+  const shutdownDevice = useCallback(async (device: Device) => {
+    const connection = connectionRef.current;
+    if (!connection) return;
+    setShuttingDownIds((prev) => new Set(prev).add(device.id));
+    try {
+      if (canShutdown) {
+        const result = await connection.request((requestId) => callToolMessage(requestId, device.id, 'shutdown_device', {}));
+        replyText(result, 'shutdown reply');
+      } else {
+        await connection.request((requestId) => ({ type: 'shutdown', requestId, deviceId: device.id }));
+      }
+    } catch (error) {
+      setShuttingDownIds((prev) => {
+        const next = new Set(prev);
+        next.delete(device.id);
+        return next;
+      });
+      showToast(`${device.name} did not shut down. ${errorMessage(error)}`);
+    }
+  }, [canShutdown, showToast]);
+
+  const activeDisplayLabel = useMemo<'Cover' | 'Inner' | null>(() => {
+    const info = mirrorView.info;
+    if (!selectedDevice || !info || mirrorView.deviceId !== selectedDevice.id) return null;
+    return foldableDisplayLabel(selectedDevice, info.pointWidth, info.pointHeight, Boolean(mirrorView.posture));
+  }, [selectedDevice, mirrorView.deviceId, mirrorView.info, mirrorView.posture]);
+
+  const uprightPoints = useMemo<Size | null>(() => {
+    const info = mirrorView.info;
+    if (!info || !info.pointWidth || !info.pointHeight) return null;
+    const turned = mirrorView.orientation === 'landscapeLeft' || mirrorView.orientation === 'landscapeRight';
+    return {
+      width: turned ? info.pointHeight : info.pointWidth,
+      height: turned ? info.pointWidth : info.pointHeight,
+    };
+  }, [mirrorView.info, mirrorView.orientation]);
+
+  const reconnectMirror = useCallback(() => {
+    const id = selectedIdRef.current;
+    const mirror = mirrorRef.current;
+    if (!id || !mirror) return;
+    mirror.stop();
+    syncMirror(devicesRef.current, id);
+  }, [syncMirror]);
+
+  const startPanelResize = useCallback((side: 'sidebar' | 'inspector', event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const initial = side === 'sidebar' ? sidebarWidth : inspectorWidth;
+    const min = side === 'sidebar' ? SIDEBAR_MIN : INSPECTOR_MIN;
+    const max = side === 'sidebar' ? SIDEBAR_MAX : INSPECTOR_MAX;
+    const storageKey = side === 'sidebar' ? SIDEBAR_WIDTH_KEY : INSPECTOR_WIDTH_KEY;
+    const apply = side === 'sidebar' ? setSidebarWidth : setInspectorWidth;
+
+    const onMove = (moveEvent: globalThis.PointerEvent) => {
+      const delta = side === 'sidebar' ? moveEvent.clientX - startX : startX - moveEvent.clientX;
+      const next = Math.min(max, Math.max(min, Math.round(initial + delta)));
+      apply(next);
+      try { localStorage.setItem(storageKey, String(next)); } catch { /* ignore */ }
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }, [sidebarWidth, inspectorWidth]);
+
+  // Global keyboard shortcuts matching the Mac app (⌥⌘I toggle inspector, ⌘+/⌘−/⌘0/⌘1 zoom).
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (gridActive || !event.metaKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      if (event.altKey && event.code === 'KeyI' && inspectorAvailable) {
+        event.preventDefault();
+        toggleTools();
+      } else if (!capturesKeyboard && !event.altKey && (event.code === 'Equal' || event.code === 'NumpadAdd')) {
+        event.preventDefault();
+        mirrorRef.current?.zoomIn();
+      } else if (!capturesKeyboard && !event.altKey && (event.code === 'Minus' || event.code === 'NumpadSubtract')) {
+        event.preventDefault();
+        mirrorRef.current?.zoomOut();
+      } else if (!capturesKeyboard && !event.altKey && event.code === 'Digit0') {
+        event.preventDefault();
+        mirrorRef.current?.fitToWindow();
+      } else if (!capturesKeyboard && !event.altKey && event.code === 'Digit1') {
+        event.preventDefault();
+        mirrorRef.current?.actualSize();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [gridActive, inspectorAvailable, capturesKeyboard, toggleTools]);
+
+  return (
+    <MacTooltipProvider>
+      {/* The light on a running device's screen in the sidebar's glyphs. */}
+      <svg className="visually-hidden" aria-hidden="true" focusable="false">
+        <defs>
+          <linearGradient id="glyph-light-gradient" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#ffffff" stopOpacity="0" />
+            <stop offset="1" stopColor="#ffffff" stopOpacity="0.35" />
+          </linearGradient>
+        </defs>
+      </svg>
+
+      <div
+        id="window"
+        className="window"
+        data-compact={String(compact)}
+        data-sidebar={sidebarState}
+        style={{
+          '--sidebar-width': `${sidebarWidth}px`,
+          '--inspector-width': `${inspectorWidth}px`,
+        } as CSSProperties}
+      >
+        <Sidebar
+          hostName={hostName}
+          devices={devices}
+          selectedId={selectedId}
+          liveId={mirrorView.status === 'live' ? mirrorView.deviceId : null}
+          onSelect={selectDevice}
+          onBoot={(dev) => void bootDevice(dev)}
+          connectionState={connectionState}
+          onRetryNow={() => connectionRef.current?.retryNow()}
+          onOpenPairing={() => setPairDialogRequested(true)}
+          shown={sidebarShown}
+          compact={compact}
+          onHide={() => showSidebar(false)}
+          sidebarRef={sidebarRef}
+          hideButtonRef={hideSidebarButtonRef}
+          onResizeStart={(event) => startPanelResize('sidebar', event)}
+        />
+
+        <main className="relative flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-canvas">
+          <Titlebar
+            gridActive={gridActive}
+            onToggleGrid={toggleGrid}
+            device={gridActive ? null : selectedDevice}
+            activeDisplayLabel={activeDisplayLabel}
+            mirrorStatus={mirrorView.status}
+            capabilities={activeCapabilities}
+            sidebarShown={sidebarShown}
+            compact={compact}
+            onShowSidebar={() => showSidebar(compact ? sidebarState !== 'popover' : true)}
+            showSidebarButtonRef={showSidebarButtonRef}
+            capturesKeyboard={capturesKeyboard}
+            onToggleCaptureKeyboard={toggleCaptureKeyboard}
+            zoom={zoomState}
+            onZoomOut={() => mirrorRef.current?.zoomOut()}
+            onZoomFit={() => mirrorRef.current?.fitToWindow()}
+            onZoomActual={() => mirrorRef.current?.actualSize()}
+            onZoomIn={() => mirrorRef.current?.zoomIn()}
+            designTools={designTools}
+            onChangeDesignTools={changeDesignTools}
+            onPickComparison={pickComparison}
+            onClearComparison={clearComparison}
+            showsFrame={showsFrame}
+            onToggleFrame={toggleFrame}
+            showTouches={showTouches}
+            onToggleShowTouches={toggleShowTouches}
+            onOpenTypeText={() => setTypeTextOpen(true)}
+            canGoBack={canGoBack}
+            onGoBack={() => void goBack()}
+            canHideKeyboard={canHideKeyboard}
+            onHideKeyboard={() => void hideKeyboard()}
+            onCopyScreen={() => void copyScreen()}
+            onPressButton={pressButton}
+            onReconnect={reconnectMirror}
+            canShutdown={canShutdown}
+            onBoot={(dev) => void bootDevice(dev)}
+            onShutdown={(dev) => void shutdownDevice(dev)}
+            inspectorAvailable={inspectorAvailable}
+            inspectorShown={inspectorShown}
+            onToggleInspector={toggleTools}
+            themeMode={themeMode}
+            onThemeChange={handleThemeChange}
+            streamCodec={streamCodec}
+            onStreamCodecChange={handleStreamCodecChange}
+          />
+
+          <Stage
+            hidden={gridActive}
+            connection={connectionRef.current}
+            mediaDeviceId={mirrorView.status === 'live' && liveDevice?.id === mirrorView.deviceId
+              && liveDevice?.kind === 'simulator' && (liveDevice.platform === 'ios' || liveDevice.platform === 'ipadOs')
+              ? liveDevice.id : null}
+            stageRef={stageRef}
+            canvasRef={canvasRef}
+            modelCanvasRef={modelCanvasRef}
+            modelOverlayRef={modelOverlayRef}
+            bodyRef={bodyRef}
+            homeButtonRef={homeButtonRef}
+            hingeRef={hingeRef}
+            foldPanelsRef={foldPanelsRef}
+            cutoutRef={cutoutRef}
+            overlayRef={overlayRef}
+            highlightRef={highlightRef}
+            mirrorStatus={mirrorView.status}
+            screenRect={screenGeometry.rect}
+            screenRadius={screenGeometry.radius}
+            uprightPoints={uprightPoints}
+            extraHighlights={extraHighlights}
+            designTools={designTools}
+            onStopMeasuring={stopMeasuring}
+            showTouches={showTouches}
+            touches={touches}
+            inspecting={inspecting}
+            onInspectDown={handleInspectDown}
+            onInspectMove={handleInspectMove}
+            onInspectLeave={handleInspectLeave}
+            message={stageMessage}
+          />
+
+          {gridActive ? (
+            <GridPanel
+              devices={devices}
+              connection={connectionRef.current}
+              protocol={protocolRef.current}
+              codecPreference={streamCodec}
+              waiting={!connected || !devicesReady}
+              waitingMessage={connected ? 'Loading devices…' : connectionState.message}
+              bootingIds={bootingIds}
+              shuttingDownIds={shuttingDownIds}
+              onFocus={selectDevice}
+              onBoot={bootDevice}
+              onShutdown={shutdownDevice}
+            />
+          ) : (
+            <Toolbar
+              device={selectedDevice}
+              connected={connected}
+              mirrorStatus={mirrorView.status}
+              mirrorDeviceId={mirrorView.deviceId}
+              capabilities={activeCapabilities}
+              stats={stats}
+              posture={mirrorView.posture}
+              pendingAngle={pendingFoldAngle}
+              capturingScreenshot={capturingScreenshot}
+              canRecord={canRecord}
+              canGoBack={canGoBack}
+              recording={isRecordingSelected}
+              recordingBusy={recordingBusy}
+              recordingSeconds={recordingSeconds}
+              onRetryMirror={selectDevice}
+              onPressButton={pressButton}
+              onGoBack={() => void goBack()}
+              onScreenshot={takeScreenshot}
+              onToggleRecording={toggleRecording}
+              onRotateLeft={() => rotateDevice('left')}
+              onRotateRight={() => rotateDevice('right')}
+              onFoldPosture={(posture) => fold({ type: 'posture', posture })}
+              onFoldAngle={(degrees) => fold({ type: 'hingeAngle', degrees })}
+            />
+          )}
+
+          <div id="toast" className="toast" role="alert" hidden={!toastMessage}>
+            {toastMessage}
+          </div>
+        </main>
+
+        <ToolsPanel
+          offeredTools={offeredTools}
+          open={!gridActive && toolsOpen}
+          selectedDevice={selectedDevice}
+          device={liveDevice}
+          connection={connectionRef.current}
+          mirror={mirrorRef.current}
+          mirrorView={mirrorView}
+          stats={stats}
+          booting={Boolean(selectedDevice && (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting'))}
+          shuttingDown={Boolean(selectedDevice && shuttingDownIds.has(selectedDevice.id))}
+          onReconnect={reconnectMirror}
+          onBoot={(dev) => void bootDevice(dev)}
+          onShutdown={(dev) => void shutdownDevice(dev)}
+          mirrorOrientation={mirrorView.orientation}
+          mirrorStatus={mirrorView.status}
+          inspecting={inspecting}
+          onSetInspecting={setInspecting}
+          onHighlightChange={handleHighlightChange}
+          inspectApiRef={inspectApiRef}
+          onResizeStart={(event) => startPanelResize('inspector', event)}
+        />
+      </div>
+
+      <PairDialog
+        open={pairDialogRequested}
+        state={connectionState}
+        normalizeCode={(code) => protocolRef.current?.normalizeCode(code) ?? code.replace(/\D/g, '')}
+        onSubmit={(code) => connectionRef.current?.pair(code)}
+      />
+
+      <ScreenshotDialog screenshot={screenshot} onClose={closeScreenshot} />
+
+      <TypeTextDialog
+        open={typeTextOpen}
+        deviceName={selectedDevice?.name ?? 'Device'}
+        onClose={() => setTypeTextOpen(false)}
+        onSend={sendText}
+      />
+    </MacTooltipProvider>
+  );
+}

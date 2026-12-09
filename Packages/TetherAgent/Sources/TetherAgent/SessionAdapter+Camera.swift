@@ -13,6 +13,10 @@ internal import TetherCoreFFI
 extension SessionAdapter {
     func setCameraFeed(source: FfiCameraSource?) async throws -> FfiCameraFeedReport {
         let camera = try cameraSession()
+        if source?.kind == "placeholder" {
+            try await bridging { try await camera.setCameraFeedPlaceholder() }
+            return Self.cameraReport(camera.cameraFeedStatus)
+        }
         var macCameraName: String?
         let resolved: CameraFeedSource?
         switch source {
@@ -35,8 +39,37 @@ extension SessionAdapter {
             }
         }
         try await bridging { try await camera.setCameraFeedSource(resolved) }
-        let status = camera.cameraFeedStatus
-        return FfiCameraFeedReport(width: UInt32(status.width), height: UInt32(status.height), macCameraName: macCameraName)
+        return Self.cameraReport(camera.cameraFeedStatus, macCameraName: macCameraName)
+    }
+
+    func getCameraFeed() async throws -> FfiCameraFeedReport {
+        Self.cameraReport(try cameraSession().cameraFeedStatus)
+    }
+
+    func setCameraMirror(mirror: String) async throws {
+        let camera = try cameraSession()
+        guard let mode = CameraMirrorMode(rawValue: mirror) else {
+            throw FfiDeviceError.OperationFailed(message: "Use auto, on or off for camera mirroring.")
+        }
+        try await bridging { try await camera.setCameraFeedMirrorMode(mode) }
+    }
+
+    func listCameras() async throws -> [FfiMacCamera] {
+        guard let camera = session as? any CameraFeedSession else {
+            throw FfiDeviceError.Unsupported(operation: "listing Mac cameras")
+        }
+        return await camera.macCameras().map { FfiMacCamera(id: $0.id, name: $0.name) }
+    }
+
+    private static func cameraReport(_ status: CameraFeedStatus, macCameraName: String? = nil) -> FfiCameraFeedReport {
+        let source = switch status.source {
+        case .image: "image"
+        case .video: "video"
+        case .macCamera: "mac_camera"
+        case nil: status.isPlaceholder ? "placeholder" : "off"
+        }
+        return FfiCameraFeedReport(width: UInt32(status.width), height: UInt32(status.height), macCameraName: macCameraName,
+                                   source: source, isPlaceholder: status.isPlaceholder, mirror: status.mirrorMode.rawValue)
     }
 
     func launchAppWithCamera(bundleId: String, options: FfiLaunchOptions) async throws -> Int32? {

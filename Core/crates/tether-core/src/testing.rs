@@ -206,6 +206,7 @@ pub fn sample_settings() -> DeviceSettingsState {
         slow_animations: Some(false),
         color_filter: Some(ColorFilter::None),
         liquid_glass: Some(0.0),
+        liquid_glass_tint_only: false,
         volume: Some(0.5),
         simulated_location: None,
     }
@@ -305,6 +306,10 @@ pub enum FakeEvent {
     KeychainReset,
     /// The simulator camera's source; `None` turned it off.
     CameraFeed(Option<CameraSource>),
+    Paste {
+        text: String,
+        insert: bool,
+    },
     /// An app launched with the simulator camera.
     LaunchWithCamera(String),
     /// The device was turned.
@@ -339,6 +344,7 @@ struct SessionState {
     /// What the next reads of the tree return, one each, before `tree`: a screen that is still
     /// moving.
     earlier_trees: VecDeque<UiElement>,
+    display_change_tokens: VecDeque<u64>,
     apps: Vec<AppInfo>,
     foreground: Option<String>,
     orientation: DeviceOrientation,
@@ -469,6 +475,7 @@ impl FakeSession {
                 events: Vec::new(),
                 tree,
                 earlier_trees: VecDeque::new(),
+                display_change_tokens: VecDeque::new(),
                 apps: sample_apps(),
                 foreground: None,
                 orientation: DeviceOrientation::Portrait,
@@ -530,6 +537,11 @@ impl FakeSession {
     /// Makes the device a foldable that reports `state`.
     pub fn set_posture_state(&self, state: PostureState) {
         self.state().posture = Some(state);
+    }
+
+    /// Each display token read advances the sequence until it reaches the last token.
+    pub fn set_display_change_tokens(&self, tokens: &[u64]) {
+        self.state().display_change_tokens = tokens.iter().copied().collect();
     }
 
     pub fn set_ui_tree(&self, tree: UiElement) {
@@ -762,6 +774,16 @@ impl DeviceSession for FakeSession {
 
     fn display_info(&self) -> Option<DisplayInfo> {
         Some(self.display)
+    }
+
+    fn display_change_token(&self) -> Option<u64> {
+        let mut state = self.state();
+        let tokens = &mut state.display_change_tokens;
+        if tokens.len() > 1 {
+            tokens.pop_front()
+        } else {
+            tokens.front().copied()
+        }
     }
 
     fn orientation(&self) -> DeviceOrientation {
@@ -1184,6 +1206,14 @@ impl DeviceSession for FakeSession {
         Ok(())
     }
 
+    async fn paste_text(&self, text: &str, insert: bool) -> DeviceResult<()> {
+        self.state().events.push(FakeEvent::Paste {
+            text: text.into(),
+            insert,
+        });
+        Ok(())
+    }
+
     async fn set_camera_feed(
         &self,
         source: Option<&CameraSource>,
@@ -1203,6 +1233,7 @@ impl DeviceSession for FakeSession {
             width: 1080,
             height: 1920,
             mac_camera_name,
+            ..CameraFeedReport::default()
         })
     }
 

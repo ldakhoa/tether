@@ -416,8 +416,31 @@ extension SimulatorSession: AppActionsSession {
         let arguments = try SimulatorAppActions.privacyArguments(
             udid: device.id.rawValue, change: change, service: service, bundleID: bundleID, deviceName: device.name)
         let bundleID = SimulatorAppActions.trimmed(bundleID)
+        switch service {
+        case .notificationsCritical:
+            try await requirePermissionStore().changeCriticalNotifications(change, for: bundleID)
+            return
+        case .notifications, .photosLimited, .camera, .speech, .faceID, .userTracking, .homeKit:
+            let storageName = switch service {
+            case .photosLimited: SimulatorPermissionService.photos.rawValue
+            default: service.rawValue
+            }
+            guard let simulatorService = SimulatorPermissionService(rawValue: storageName) else {
+                throw DeviceError.unsupported("changing \(service.rawValue) permissions")
+            }
+            let simulatorChange: SimulatorPermissionChange = switch change {
+            case .grant where service == .photosLimited: .limited
+            case .grant: .grant()
+            case .revoke: .revoke
+            case .reset: .reset
+            }
+            try await requirePermissionStore().change(simulatorChange, of: simulatorService, for: bundleID)
+            return
+        default:
+            break
+        }
         if let store = permissionStore, let simulatorService = SimulatorPermissionService(rawValue: service.rawValue),
-            simulatorService.tccService != nil || (simulatorService == .all && change == .reset && bundleID != nil)
+            simulatorService.tccService != nil || (simulatorService == .all && change == .reset)
         {
             let simulatorChange: SimulatorPermissionChange = switch change {
             case .grant: .grant()
@@ -440,10 +463,30 @@ extension SimulatorSession: AppActionsSession {
     }
 
     /// Reads saved permissions for an app, or for every app when `bundleID` is nil.
-    public func listPermissions(for bundleID: String?) async throws -> SimulatorPermissionsSnapshot {
+    public func listPermissions(for bundleID: String?) async throws -> AppPermissionsSnapshot {
         try require(.permissions, "listing permissions")
         try checkOpen()
-        return try await requirePermissionStore().listPermissions(for: bundleID)
+        let snapshot = try await requirePermissionStore().listPermissions(for: bundleID)
+        let tcc: [AppPermissionEntry] = snapshot.tcc.compactMap { entry in
+            guard let service = PrivacyService(rawValue: entry.service.rawValue) else { return nil }
+            let authorization = switch entry.authorization {
+            case .granted: "granted"
+            case .denied: "denied"
+            case .limited: "limited"
+            default: "unknown"
+            }
+            return .init(bundleID: entry.bundleID, service: service, authorization: authorization,
+                         authValue: entry.authValue, authVersion: entry.authVersion)
+        }
+        let notifications: [AppPermissionEntry] = snapshot.notifications.flatMap { entry in
+            [.init(bundleID: entry.bundleID, service: .notifications, authorization: entry.allowed ? "granted" : "denied"),
+             .init(bundleID: entry.bundleID, service: .notificationsCritical, authorization: entry.critical ? "granted" : "denied")]
+        }
+        let location = snapshot.location.map {
+            AppPermissionEntry(bundleID: $0.bundleID, service: $0.authorization == .always ? .locationAlways : .location,
+                               authorization: $0.authorization == .never ? "denied" : "granted")
+        }
+        return AppPermissionsSnapshot(entries: tcc + notifications + location)
     }
 
     private var permissionStore: SimulatorPermissionsStore? {

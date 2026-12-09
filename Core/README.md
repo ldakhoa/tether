@@ -13,6 +13,7 @@ Core/
   crates/tether-cli             `tether`, the command-line tool, and the agent skill it installs
   crates/tether-remote          the protocol the iPhone and iPad app speaks to the Mac
   crates/tether-remote-ffi      UniFFI bindings for it, used by Packages/TetherRemote
+  crates/tether-remote-wasm     the client side of it in WebAssembly, for the browser client
   crates/tether-net             the HTTP and HTTPS capture proxy behind the Network tab and tools
   crates/uniffi-bindgen-swift   build-time tool that writes the Swift bindings
 ```
@@ -36,6 +37,31 @@ It writes, and only rewrites when inputs changed:
 All three are gitignored. Run the script before `swift build` in `Packages/TetherAgent` and as an
 Xcode pre-build step.
 
+`Scripts/build-remote-core.sh` does the same for the remote protocol: `TetherRemoteRust.xcframework`
+and `TetherRemoteFFI.swift` for `Packages/TetherRemote`, and the browser client. For the client it
+builds `tether-remote-wasm` with the size-oriented `wasm-release` profile, runs `wasm-bindgen
+--target web` on it into `Packages/TetherRemote/Web/src/pkg/`, and builds the page in
+`Packages/TetherRemote/Web` with Vite into `Packages/TetherRemote/Sources/TetherRemoteHost/Web/`,
+which the package bundles (all gitignored; see `Packages/TetherRemote/Web/README.md`). So it also
+needs Node.js `^20.19.0 || >=22.12.0` (Vite's requirement; the script uses the first suitable one
+on `PATH`, then Homebrew's, runs `npm ci` the first time and after the lockfile changes, and skips
+Vite when no file of the page changed), and:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version <the crate's wasm-bindgen version> --locked
+```
+
+The CLI's version must equal the `wasm-bindgen` version pinned in
+`crates/tether-remote-wasm/Cargo.toml`; the script stops with the exact command when it does not.
+After a build, `node --test Packages/TetherRemote/Tests/Web/` checks the generated module and the
+page's source modules under Node 18 or later (each file also runs alone, `node <file>`, from
+Node 16).
+
+Protocol version 3 adds the foldable state advertised by `PostureChanged`, the `SetPosture`
+request and display-scoped touches. Versions 1 and 2 keep their existing message shapes. See
+the [browser page documentation](../Packages/TetherRemote/Web/README.md) for the controls.
+
 ## Checks
 
 ```sh
@@ -43,6 +69,7 @@ cd Core
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
+cargo clippy -p tether-remote-wasm --target wasm32-unknown-unknown -- -D warnings
 TETHER_BUILD_TESTS=1 cargo test -p tether-core --test build   # also builds a real fixture app
 ```
 

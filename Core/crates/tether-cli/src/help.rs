@@ -54,6 +54,10 @@ pub fn overview(commands: &[Cmd]) -> String {
     text.push('\n');
     text.push_str(EXIT_CODES);
     text.push_str("\n\nEnvironment:\n");
+    text.push_str(
+        "  TETHER_URL            Remote MCP URL, after --url and before the saved connection.\n",
+    );
+    text.push_str("  TETHER_AUTH_TOKEN     Bearer token for remote MCP and tunnel (overridden by --auth-token).\n");
     text.push_str("  TETHER_MCP_SOCKET     The socket to connect to (--socket replaces it). Default:\n                        Tether's own, in ~/Library/Application Support/Tether.\n");
     text.push_str(
         "  TETHER_MCP_NO_LAUNCH  Set to 1 to never start Tether (same as --no-launch).\n",
@@ -80,7 +84,12 @@ pub fn command(command: &Cmd) -> String {
     text.push_str("\nOptions for every command:\n");
     // The agent setup commands only read and write files: the connection options mean nothing.
     let common = COMMON.iter().filter(|option| {
-        (command.group != Group::Agents || option.long == "help")
+        !command.options.iter().any(|specific| specific.long == option.long)
+            && (command.group != Group::Agents || option.long == "help")
+            && !(matches!(command.name, "app" | "mcp" | "headless" | "tunnel" | "connect" | "disconnect")
+                && option.long == "url")
+            && !(matches!(command.name, "app" | "mcp" | "headless" | "disconnect")
+                && option.long == "auth-token")
             // `app` and `mcp` act on Tether itself, not on a device.
             && !(matches!(command.name, "app" | "mcp" | "simulator") && option.long == "device")
             // headless serves every device, starts Tether itself and runs until it quits.

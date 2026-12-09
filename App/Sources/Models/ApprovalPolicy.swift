@@ -29,7 +29,9 @@ struct AlwaysAllowed: Codable, Hashable, Identifiable, Sendable {
 /// view, copying a Mac file into an app) is asked every time too, with one way out: the person's
 /// "Don't ask again" for that agent and action (`alwaysAllowed`, by `actionKey`), or `tether
 /// headless --allow` naming the tool (`allowedThisRun`). Nothing else answers it: not the
-/// switch being off, not "a" in the terminal, not an earlier Allow Once.
+/// switch being off, not "a" in the terminal, not an earlier Allow Once. One the core marks as
+/// never saved (`canStopAsking` false: opening browser pairing) has only the `--allow` way out;
+/// a "Don't ask again" saved for it is ignored.
 @MainActor
 @Observable
 final class ApprovalPolicy {
@@ -56,10 +58,11 @@ final class ApprovalPolicy {
     // MARK: Asking
 
     /// Whether "Always Allow" (or "Don't ask again") can be offered for the request: not for an
-    /// action that erases data, and not for an agent that has not said who it is (any agent could
-    /// be behind that name).
+    /// action that erases data, not for one asked every time that the core says is never saved
+    /// (opening browser pairing), and not for an agent that has not said who it is (any agent
+    /// could be behind that name).
     func canAlwaysAllow(_ request: ApprovalRequest) -> Bool {
-        !request.erasesData && request.client.isIdentified
+        !request.erasesData && (!request.askedEveryTime || request.canStopAsking) && request.client.isIdentified
     }
 
     /// Whether the panel shows the "Don't ask again" checkbox (and the terminal offers `d`): the
@@ -148,6 +151,7 @@ final class ApprovalPolicy {
     /// What an action is called in the list of always-allowed pairs: "Install apps".
     nonisolated static func actionName(for tool: String) -> String {
         switch tool {
+        case "paste_text": "Paste text to simulator"
         case "install_app": "Install apps"
         case "open_url": "Open links"
         case "download_app_data": "Download app data"
@@ -158,6 +162,7 @@ final class ApprovalPolicy {
         case "evaluate_webview_js": "Run scripts in web views"
         case "write_app_file": "Write files into apps"
         case ApprovalPolicy.copyMacFileKey: "Copy Mac files into apps"
+        case "start_browser_pairing": "Open browser pairing"
         default:
             // A tool added later reads as its name until it is listed above.
             tool.replacingOccurrences(of: "_", with: " ").localizedCapitalized

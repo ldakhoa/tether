@@ -81,12 +81,13 @@ final class ApprovalCenter: ApprovalProvider {
 
     /// Allows the request, and its tool for the rest of this run (`tether headless`'s `a`): other
     /// waiting requests for the tool are answered too. An action that erases data is allowed
-    /// this once only. A request asked every time that the person may stop being asked about is
-    /// not answered at all: it has no `a`, and nil comes back. Returns the decision given.
+    /// this once only. Any other request asked every time (one the person may stop being asked
+    /// about, or one never saved, such as opening browser pairing) is not answered at all: it has
+    /// no `a`, and nil comes back. Returns the decision given.
     @discardableResult
     func allowForThisRun(_ id: ApprovalRequest.ID) -> ApprovalDecision? {
         guard let request = queue.first(where: { $0.request.id == id })?.request else { return nil }
-        if request.canStopAsking { return nil }
+        if request.askedEveryTime, !request.erasesData { return nil }
         let decision: ApprovalDecision = request.erasesData ? .allowOnce : .allowForSession
         resolve(id, with: decision)
         policy.allowForThisRun(request)

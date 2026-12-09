@@ -47,9 +47,14 @@ final class HeadlessSession {
                 devices: { [weak devices = model.devices] in devices?.devices ?? [] },
                 serverStatus: { [weak server = model.server] in server?.statusText ?? "" },
                 socketPath: model.environment.serverAddress?.path(percentEncoded: false),
+                defaultSocketPath: Tether.identity.mcpSocketURL().path(percentEncoded: false),
                 emit: { event in Self.write(event.line(json: json), to: output) },
                 quit: { HeadlessSession.terminate() },
-                failed: { HeadlessSession.exitStatus = 3 }
+                failed: { HeadlessSession.exitStatus = 3 },
+                startRemoteBrowser: { [weak remote = model.remote] options in
+                    guard let remote else { throw RemoteRefusal("Tether is quitting.") }
+                    return try await remote.startBrowserAccessForThisRun(network: options.network, extraHosts: options.allowedHosts)
+                }
             )
         )
     }

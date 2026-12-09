@@ -38,7 +38,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Awaits `future` unless the current call is cancelled first.
-async fn unless_cancelled<F: Future>(future: F) -> Result<F::Output, ToolFailure> {
+pub(super) async fn unless_cancelled<F: Future>(future: F) -> Result<F::Output, ToolFailure> {
     match current_cancellation() {
         Some(token) => tokio::select! {
             output = future => Ok(output),
@@ -232,7 +232,11 @@ impl ToolSession {
             owner: self.owner,
         };
         match device {
-            Some(device) if tool.is_serialized() && !holds_turn => {
+            Some(device)
+                if !holds_turn
+                    && (tool.is_serialized()
+                        || matches!(call, ToolCall::DescribeUi { refs: true, .. })) =>
+            {
                 let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
                 executor.execute(call, Some(device), true, progress).await
             }
@@ -364,6 +368,18 @@ impl ToolSession {
                     what,
                 }
             }
+            ToolCall::SimulatorControls(super::simulator_controls::Call::Paste {
+                insert, ..
+            }) => {
+                let insertion = if *insert { " and press Cmd+V" } else { "" };
+                Approval {
+                    title: format!("Write to the simulator pasteboard on {device}?"),
+                    detail: format!(
+                        "{client} wants to write UTF-8 text to the simulator pasteboard{insertion}. Xcode pasteboard sync may copy it to this Mac’s clipboard."
+                    ),
+                    what: "write text to the simulator pasteboard".into(),
+                }
+            }
             ToolCall::Camera(call) => {
                 let Some((title, detail, what)) = call.approval(&client, device) else {
                     return Ok(None);
@@ -395,12 +411,21 @@ impl ToolSession {
     }
 
     /// The question for a call that takes no device: changing one of Tether's own settings,
-    /// which names the setting, its old value and the new one. Nothing to ask when the value
-    /// would not change.
+    /// which names the setting, its old value and the new one (nothing to ask when the value
+    /// would not change), or opening browser pairing.
     async fn approval_without_device(
         &self,
         call: &ToolCall,
     ) -> Result<Option<Approval>, ToolFailure> {
+        if let ToolCall::Browser(call) = call {
+            let client = locked(&self.client).name.clone();
+            let (title, detail, what) = call.approval(&client);
+            return Ok(Some(Approval {
+                title,
+                detail,
+                what,
+            }));
+        }
         let ToolCall::Tether(call @ TetherCall::SetSetting { spec, .. }) = call else {
             return Ok(None);
         };
@@ -459,6 +484,7 @@ impl ToolSession {
             erases_data: tool.erases_data(),
             asked_every_time: !remembered,
             action_key: tool.action_key(copies_mac_file).to_owned(),
+            can_stop_asking: asking.can_stop_asking(),
         };
         let timeout = self.host.approval_timeout;
         // Dropping the provider's future withdraws the question, on timeout and on cancel alike.

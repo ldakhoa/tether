@@ -1,0 +1,126 @@
+#if os(macOS)
+import Foundation
+import TetherRemoteKit
+
+/// A tool call a paired client made, as the host passes it to a `RemoteToolRunner`.
+public struct RemoteToolCall: Sendable, Hashable {
+    /// The paired client's identifier and the name it paired under, for the activity list.
+    public var clientID: String
+    public var clientName: String
+    public var deviceID: String
+    /// One of the names `RemoteToolRunner.tools()` listed.
+    public var tool: String
+    /// A JSON object, at most `RemoteToolLimits.maxArgumentsBytes` long.
+    public var argumentsJSON: String
+
+    public init(clientID: String, clientName: String, deviceID: String, tool: String, argumentsJSON: String) {
+        self.clientID = clientID
+        self.clientName = clientName
+        self.deviceID = deviceID
+        self.tool = tool
+        self.argumentsJSON = argumentsJSON
+    }
+}
+
+/// What a `RemoteToolRunner` produced. `isError`: the tool ran and reports a failure in `text`.
+public struct RemoteToolOutput: Sendable, Hashable {
+    public var text: String
+    public var images: [RemoteToolImage]
+    public var isError: Bool
+
+    public init(text: String, images: [RemoteToolImage] = [], isError: Bool = false) {
+        self.text = text
+        self.images = images
+        self.isError = isError
+    }
+}
+
+/// Why a `RemoteToolRunner` did not run a call; the client is told `message`.
+public struct RemoteToolRefusal: Error, LocalizedError, Sendable, Hashable {
+    public var code: RemoteErrorCode
+    public var message: String
+
+    public init(_ message: String, code: RemoteErrorCode = .failed) {
+        self.code = code
+        self.message = message
+    }
+
+    public var errorDescription: String? { message }
+}
+
+/// Runs the debugging tools a paired browser may call: the Mac app's is backed by the same core
+/// agents use, and the demo host's answers from canned data.
+///
+/// The host checks each call against `tools()` and its own limits before passing it on, and caps
+/// what comes back; a runner keeps its own list as well, so a call that gets past the host
+/// still meets one. Calls never ask the person anything: pairing is the authorization and the
+/// list is the limit.
+public protocol RemoteToolRunner: Sendable {
+    /// The tools a paired client may call.
+    func tools() async -> [RemoteTool]
+    /// Runs one call. Throws `RemoteToolRefusal` (or any error, reported as a failure) when the
+    /// call did not run. Cancelled when the client goes away or the call takes too long.
+    func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput
+}
+
+/// What the host accepts in a tool call and sends back.
+public enum RemoteToolLimits {
+    /// The longest tool name a client may send.
+    public static let maxToolName = 64
+    /// The longest device identifier a client may send.
+    public static let maxDeviceID = 256
+    /// The longest argument object a client may send, in bytes of JSON.
+    public static let maxArgumentsBytes = 64 * 1024
+    /// The most text a reply carries, in bytes of UTF-8; longer text is cut and says so.
+    public static let maxTextBytes = 1024 * 1024
+    /// The most image data a reply carries; images past it are left out and the text says so.
+    public static let maxImageBytes = 4 * 1024 * 1024
+    /// Calls one session may have running at once; more are refused as busy.
+    public static let maxConcurrentCalls = 4
+    /// How long a call may run before the host stops it.
+    public static let timeout: Duration = .seconds(60)
+
+    /// The reply for `output`, within the limits: text cut on a character boundary and images
+    /// past the budget left out, with `truncated` set and a line saying what was cut.
+    static func reply(_ output: RemoteToolOutput) -> RemoteToolResult {
+        var text = output.text
+        var notes: [String] = []
+        if text.utf8.count > maxTextBytes {
+            let bytes = Array(text.utf8)
+            // Back to the first byte of a character, so the cut text is valid UTF-8.
+            var end = maxTextBytes
+            while end > 0 && bytes[end] & 0xC0 == 0x80 { end -= 1 }
+            text = String(decoding: bytes[..<end], as: UTF8.self)
+            notes.append("The output was cut at \(maxTextBytes / 1024) KB.")
+        }
+        var images: [RemoteToolImage] = []
+        var budget = maxImageBytes
+        for image in output.images {
+            guard image.data.count <= budget else {
+                notes.append("An image of \(image.data.count / 1024) KB was left out.")
+                continue
+            }
+            budget -= image.data.count
+            images.append(image)
+        }
+        if !notes.isEmpty { text += "\n" + notes.joined(separator: " ") }
+        return RemoteToolResult(text: text, images: images, isError: output.isError, truncated: !notes.isEmpty)
+    }
+}
+
+/// Runs `body`, or throws `RemoteToolRefusal` once `timeout` passes, cancelling it.
+func withTimeout<T: Sendable>(
+    _ timeout: Duration, what: String, _ body: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask { try await body() }
+        group.addTask {
+            try await Task.sleep(for: timeout)
+            throw RemoteToolRefusal("\(what) took longer than \(timeout.components.seconds) seconds and was stopped.")
+        }
+        defer { group.cancelAll() }
+        guard let first = try await group.next() else { throw CancellationError() }
+        return first
+    }
+}
+#endif

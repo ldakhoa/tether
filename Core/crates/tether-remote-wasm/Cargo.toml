@@ -1,0 +1,35 @@
+[package]
+name = "tether-remote-wasm"
+description = "WebAssembly bindings that put tether-remote's client side behind a JavaScript API, for the browser client."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib is the .wasm module; rlib lets the native tests link the crate.
+crate-type = ["cdylib", "rlib"]
+name = "tether_remote_wasm"
+
+[dependencies]
+tether-remote = { path = "../tether-remote" }
+serde = { workspace = true }
+serde_bytes = "=0.11.19"
+# `wasm-bindgen` must match the `wasm-bindgen` command-line tool exactly
+# (Scripts/build-remote-core.sh checks it).
+wasm-bindgen = "=0.2.130"
+serde-wasm-bindgen = "=0.6.5"
+
+# The protocol's random numbers come from `getrandom` (0.2 through tether-remote and spake2, 0.4
+# through snow). On the web they need the browser's `crypto.getRandomValues`, which these
+# features select. Elsewhere the operating system's source is used as before.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom_02 = { package = "getrandom", version = "=0.2.17", features = ["js"] }
+getrandom_04 = { package = "getrandom", version = "=0.4.3", features = ["wasm_js"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

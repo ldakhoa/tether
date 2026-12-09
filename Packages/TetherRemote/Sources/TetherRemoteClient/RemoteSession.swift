@@ -94,10 +94,13 @@ public final class RemoteSession: Sendable {
         return try await open(endpoint: endpoint, connection: connection, credentials: credentials, timeout: timeout)
     }
 
+    /// - Parameter channel: the connection to use instead of TCP to `endpoint`; tests pass a
+    ///   WebSocket channel to speak to the Mac as a browser does.
     static func open(
-        endpoint: NWEndpoint, connection: RemoteClientConnection, credentials: ClientCredentials, timeout: Duration
+        endpoint: NWEndpoint, connection: RemoteClientConnection, credentials: ClientCredentials, timeout: Duration,
+        channel: RemoteChannel? = nil
     ) async throws -> RemoteSession {
-        let channel = RemoteChannel(connection: NWConnection(to: endpoint, using: RemoteChannel.parameters()))
+        let channel = channel ?? RemoteChannel(connection: NWConnection(to: endpoint, using: RemoteChannel.parameters()))
         try await channel.start(timeout: timeout)
         guard let address = channel.remoteAddress, remoteIsLocalNetworkAddress(address: address) else {
             channel.close()
@@ -204,6 +207,29 @@ public final class RemoteSession: Sendable {
     public func screenshot(of deviceID: String) async throws -> RemoteScreenshot {
         switch try await core.request({ .screenshot(requestId: $0, deviceId: deviceID) }) {
         case .screenshot(let png, let orientation): return RemoteScreenshot(png: png, orientation: orientation)
+        case .failed(let error): throw RemoteSessionError.failed(error)
+        default: throw RemoteSessionError.unexpectedReply
+        }
+    }
+
+    /// The debugging tools the Mac lets this client call; none before protocol version 2, and
+    /// none for an iPhone or iPad today (the Mac offers them to browsers).
+    public func tools() async throws -> [RemoteTool] {
+        guard protocolVersion >= 2 else { return [] }
+        switch try await core.request({ .listTools(requestId: $0) }) {
+        case .tools(let tools): return tools
+        case .failed(let error): throw RemoteSessionError.failed(error)
+        default: throw RemoteSessionError.unexpectedReply
+        }
+    }
+
+    /// Calls one of `tools()` on a device with a JSON object of arguments.
+    public func callTool(_ tool: String, on deviceID: String, argumentsJSON: String = "{}") async throws -> RemoteToolResult {
+        guard protocolVersion >= 2 else {
+            throw RemoteSessionError.failed(RemoteError(code: .unsupported, message: "This Mac does not offer tools."))
+        }
+        switch try await core.request({ .callTool(requestId: $0, deviceId: deviceID, tool: tool, argumentsJson: argumentsJSON) }) {
+        case .tool(let result): return result
         case .failed(let error): throw RemoteSessionError.failed(error)
         default: throw RemoteSessionError.unexpectedReply
         }
@@ -451,6 +477,9 @@ final class SessionCore: Sendable {
             stream(frame.streamId)?.receive(frame)
         case .orientationChanged(let streamID, let orientation):
             stream(streamID)?.rotate(orientation)
+        case .postureChanged, .foldableModelFrame, .foldableModelUnavailable:
+            // The native client follows the stream format and orientation.
+            break
         case .streamEnded(let streamID, let reason):
             removeStream(streamID, reason: reason)
         case .pong(let nonce, let clientTime, let hostTime):

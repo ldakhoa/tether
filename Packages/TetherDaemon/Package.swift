@@ -14,12 +14,15 @@ let package = Package(
         .library(name: "TetherDaemonCore", targets: ["TetherDaemonCore"]),
         .executable(name: "tether-daemon", targets: ["tether-daemon"]),
     ],
-    dependencies: packages.map { .package(path: "../\($0)") },
+    dependencies: packages.map { .package(path: "../\($0)") } + [.package(path: "../TetherRemote")],
     targets: [
         .target(
             name: "TetherDaemonCore",
             dependencies: packages.map { .product(name: $0, package: $0) }
-                + [.product(name: "TetherCoreTesting", package: "TetherCore")],
+                + [
+                    .product(name: "TetherCoreTesting", package: "TetherCore"),
+                    .product(name: "TetherRemoteHost", package: "TetherRemote"),
+                ],
             swiftSettings: warnings
         ),
         .executableTarget(name: "tether-daemon", dependencies: ["TetherDaemonCore"], swiftSettings: warnings),

@@ -1,7 +1,13 @@
-//! What client and host say to each other once a session is established (protocol version 1).
+//! What client and host say to each other once a session is established.
 //!
-//! Messages are encoded with `postcard`. Enum variants are identified by position, so within a
-//! version variants and fields are only ever appended; anything else is a new protocol version.
+//! Messages are encoded with `postcard`. Enum variants are identified by position, so variants
+//! are only ever appended, and a peer must never receive one it does not know: postcard cannot
+//! skip it, and a message that does not decode ends the session. Version 2 appended the tool
+//! messages ([`ClientMessage::ListTools`], [`ClientMessage::CallTool`] and the replies
+//! [`ReplyResult::Tools`] and [`ReplyResult::Tool`]); a client sends them only once a session
+//! has settled on version 2 or later, and a host sends the new replies only in answer to them.
+//! Version 3 advertises the foldable capability through a stream's first
+//! [`HostMessage::PostureChanged`]. This keeps the original stream record readable by older peers.
 //!
 //! Coordinates: touches carry **normalised native display coordinates**, 0…1 across the device's
 //! framebuffer in its native (portrait) orientation, origin top-left. The host multiplies by the
@@ -93,6 +99,116 @@ pub struct DeviceCapabilities {
     pub rotation: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Posture {
+    Closed,
+    HalfOpen,
+    Open,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum FoldTarget {
+    Posture(Posture),
+    /// Degrees from 0 (closed) to 180 (flat).
+    HingeAngle(f64),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoldableState {
+    pub posture: Posture,
+    pub hinge_angle: Option<f64>,
+    /// The presets the host accepts, in toolbar order.
+    pub settable: Vec<Posture>,
+    pub angle_settable: bool,
+    pub unsupported_reason: Option<String>,
+    /// Changes when the stream switches to a different display.
+    pub display_revision: u32,
+}
+
+/// Colour variant of the host-rendered 3D foldable model (version 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Appearance {
+    Dark,
+    Light,
+}
+
+/// Which display of a foldable a 3D frame or mesh describes (version 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FoldableDisplayKind {
+    Cover,
+    Inner,
+}
+
+/// One screen panel's projected grid for WebGL warping and touch unprojection (version 4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoldableScreenMesh {
+    /// Grid column coordinates in flat canvas points (length `cols`).
+    pub xs: Vec<f32>,
+    /// Grid row coordinates in flat canvas points (length `rows`).
+    pub ys: Vec<f32>,
+    /// Inclusive index range of the screen itself within `xs` and `ys`.
+    pub screen_col_start: u16,
+    pub screen_col_end: u16,
+    pub screen_row_start: u16,
+    pub screen_row_end: u16,
+    /// Flat screen rectangle inside the flat canvas, in canvas points.
+    pub screen_x: f32,
+    pub screen_y: f32,
+    pub screen_width: f32,
+    pub screen_height: f32,
+    /// Projected view coordinates for every grid vertex, row by row (`x0, y0, ...`).
+    pub points: Vec<f32>,
+    /// Depth from the camera for every grid vertex, row by row.
+    pub depths: Vec<f32>,
+    /// Convex hull of the panel's rounded outline in 0…1 native picture coordinates (`u0, v0, ...`).
+    pub outline: Vec<f32>,
+    /// Native display size in points that this mesh corresponds to.
+    pub display_width: f32,
+    pub display_height: f32,
+}
+
+/// One clickable hardware button projected onto the 3D view (version 4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoldableButtonRegion {
+    pub button: HardwareButton,
+    /// Convex hull vertices in view points (`x0, y0, ...`).
+    pub outline: Vec<f32>,
+    pub centre_x: f32,
+    pub centre_y: f32,
+    pub depth: f32,
+}
+
+/// One RealityKit-rendered 3D shell frame and matching screen projection meshes (version 4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoldableModelFrame {
+    pub stream_id: u32,
+    pub sequence: u64,
+    pub active_display: FoldableDisplayKind,
+    /// True while the open device is unfolding ahead of the inner display lighting up.
+    pub previewing_opening: bool,
+    /// Current spring-eased hinge angle in degrees (0…180).
+    pub hinge_angle: f32,
+    /// True once every spring (hinge, orientation, framing, buttons) has settled.
+    pub settled: bool,
+    /// Stage size this frame was laid out for, in CSS points.
+    pub view_width: f32,
+    pub view_height: f32,
+    /// Cropped transparent-hole shell PNG in sRGB.
+    #[serde(with = "serde_bytes")]
+    pub shell_png: Vec<u8>,
+    /// Where `shell_png` sits in view points.
+    pub shell_x: f32,
+    pub shell_y: f32,
+    pub shell_width: f32,
+    pub shell_height: f32,
+    /// Projected screen meshes: index 0 is the active display, optional index 1 is the leaving
+    /// display while its half turns away. Stored in a `Vec` to keep `HostMessage` compact.
+    pub meshes: Vec<FoldableScreenMesh>,
+    /// Projected hardware buttons on the 3D body.
+    pub buttons: Vec<FoldableButtonRegion>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteDevice {
     pub id: String,
@@ -116,6 +232,8 @@ pub enum VideoCodec {
     H264,
     /// HEVC, AVCC framing.
     Hevc,
+    /// Motion JPEG, one self-contained JPEG per frame (version 5).
+    Mjpeg,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,9 +271,9 @@ pub struct VideoFrame {
     /// When the host captured the picture, host clock, microseconds.
     pub capture_time_us: u64,
     pub keyframe: bool,
-    /// Parameter sets (SPS/PPS, plus VPS for HEVC) on every keyframe; empty otherwise.
+    /// Parameter sets (SPS/PPS, plus VPS for HEVC) on H.264 and HEVC keyframes; empty otherwise.
     pub parameter_sets: Vec<Vec<u8>>,
-    /// NAL units, each with a 4-byte big-endian length.
+    /// For H.264 and HEVC, NAL units with 4-byte big-endian lengths. For MJPEG, one JPEG image.
     #[serde(with = "serde_bytes")]
     pub data: Vec<u8>,
 }
@@ -199,6 +317,42 @@ pub enum ReplyResult {
         orientation: Orientation,
     },
     Failed(RemoteError),
+    /// Answers [`ClientMessage::ListTools`] (version 2).
+    Tools {
+        tools: Vec<RemoteTool>,
+    },
+    /// Answers [`ClientMessage::CallTool`] (version 2).
+    Tool(ToolResult),
+}
+
+/// A tool the host lets this client call (version 2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteTool {
+    /// The name to call it by, e.g. `describe_ui`.
+    pub name: String,
+    /// A short title for people, e.g. "Describe the screen".
+    pub title: String,
+}
+
+/// A picture a tool returned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolImage {
+    pub mime_type: String,
+    #[serde(with = "serde_bytes")]
+    pub data: Vec<u8>,
+}
+
+/// What a tool call produced (version 2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolResult {
+    /// The tool's text output: JSON for tools asked for JSON, prose or lines otherwise.
+    pub text: String,
+    pub images: Vec<ToolImage>,
+    /// The tool ran and reported a failure in `text` (the device refused, the app is missing).
+    pub is_error: bool,
+    /// The host cut `text` or dropped images to keep the reply within its limits; `text` ends
+    /// with a line saying so.
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,6 +423,56 @@ pub enum ClientMessage {
     Goodbye {
         reason: GoodbyeReason,
     },
+    /// Asks which tools this client may call; replied to with [`ReplyResult::Tools`] (version 2).
+    ListTools {
+        request_id: u32,
+    },
+    /// Calls a tool on a device; replied to with [`ReplyResult::Tool`] or
+    /// [`ReplyResult::Failed`] (version 2). Video and input keep flowing while it runs.
+    CallTool {
+        request_id: u32,
+        device_id: String,
+        /// One of the names [`ReplyResult::Tools`] listed.
+        tool: String,
+        /// A JSON object with the tool's arguments; `{}` for none.
+        arguments_json: String,
+    },
+    /// Folds a device. Replied to with Done or Failed (version 3).
+    SetPosture {
+        request_id: u32,
+        device_id: String,
+        target: FoldTarget,
+    },
+    /// Touches for a foldable's displayed screen (version 3). Stale revisions are dropped.
+    FoldableTouches {
+        stream_id: u32,
+        display_revision: u32,
+        touches: Vec<TouchPoint>,
+    },
+    /// Configures host-rendered 3D foldable model frames for `stream_id` (version 4).
+    ConfigureFoldableModel {
+        stream_id: u32,
+        enabled: bool,
+        view_width: f32,
+        view_height: f32,
+        pixels_per_point: f32,
+        appearance: Appearance,
+    },
+    /// Acknowledges a rendered 3D model frame so the host can pace animation frames (version 4).
+    FoldableModelAck {
+        stream_id: u32,
+        sequence: u64,
+    },
+    /// One chunk of a browser media import (version 5). Offset zero starts a new file.
+    /// Each chunk gets Done or Failed. The last chunk gets its reply after import.
+    MediaUploadChunk {
+        request_id: u32,
+        device_id: String,
+        file_extension: String,
+        offset: u32,
+        total_bytes: u32,
+        data: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -299,6 +503,57 @@ pub enum HostMessage {
     Goodbye {
         reason: GoodbyeReason,
     },
+    /// Advertises a foldable stream, then reports changes to its state (version 3).
+    /// On a display switch it follows StreamFormat and precedes video of the new screen.
+    PostureChanged {
+        stream_id: u32,
+        state: FoldableState,
+    },
+    /// A host-rendered 3D foldable shell frame and its projected screen meshes (version 4).
+    FoldableModelFrame(FoldableModelFrame),
+    /// Tells the client that Xcode's 3D foldable model is unavailable on this host (version 4).
+    FoldableModelUnavailable {
+        stream_id: u32,
+    },
+}
+
+impl ClientMessage {
+    /// The first protocol version that has this message.
+    pub fn min_version(&self) -> u16 {
+        match self {
+            ClientMessage::StartStream { request, .. }
+                if request.codecs.contains(&VideoCodec::Mjpeg) =>
+            {
+                5
+            }
+            ClientMessage::MediaUploadChunk { .. } => 5,
+            ClientMessage::ConfigureFoldableModel { .. }
+            | ClientMessage::FoldableModelAck { .. } => 4,
+            ClientMessage::SetPosture { .. } | ClientMessage::FoldableTouches { .. } => 3,
+            ClientMessage::ListTools { .. } | ClientMessage::CallTool { .. } => 2,
+            _ => 1,
+        }
+    }
+}
+
+impl HostMessage {
+    /// The first protocol version that has this message.
+    pub fn min_version(&self) -> u16 {
+        match self {
+            HostMessage::StreamFormat(info)
+            | HostMessage::Reply {
+                result: ReplyResult::StreamStarted(info),
+                ..
+            } if info.codec == VideoCodec::Mjpeg => 5,
+            HostMessage::FoldableModelFrame(_) | HostMessage::FoldableModelUnavailable { .. } => 4,
+            HostMessage::PostureChanged { .. } => 3,
+            HostMessage::Reply {
+                result: ReplyResult::Tools { .. } | ReplyResult::Tool(_),
+                ..
+            } => 2,
+            _ => 1,
+        }
+    }
 }
 
 /// The client's first frame, after the fixed version prefix.
@@ -342,6 +597,18 @@ pub(crate) enum HostEnvelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_codecs_keep_their_wire_indices() {
+        for (codec, index) in [
+            (VideoCodec::H264, 0),
+            (VideoCodec::Hevc, 1),
+            (VideoCodec::Mjpeg, 2),
+        ] {
+            assert_eq!(postcard::to_allocvec(&codec).unwrap(), vec![index]);
+            assert_eq!(postcard::from_bytes::<VideoCodec>(&[index]).unwrap(), codec);
+        }
+    }
 
     #[test]
     fn video_frames_encode_compactly() {
@@ -402,6 +669,175 @@ mod tests {
                 message
             );
         }
+    }
+
+    #[test]
+    fn media_chunk_round_trips_on_version_five() {
+        let message = ClientMessage::MediaUploadChunk {
+            request_id: 1,
+            device_id: "A".into(),
+            file_extension: "png".into(),
+            offset: 0,
+            total_bytes: 3,
+            data: vec![0, 128, 255],
+        };
+        assert_eq!(message.min_version(), 5);
+        let bytes = postcard::to_allocvec(&message).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<ClientMessage>(&bytes).unwrap(),
+            message
+        );
+    }
+
+    #[test]
+    fn tool_messages_round_trip() {
+        let requests = vec![
+            ClientMessage::ListTools { request_id: 4 },
+            ClientMessage::CallTool {
+                request_id: 5,
+                device_id: "00000000-0000-0000-0000-00000000A001".into(),
+                tool: "describe_ui".into(),
+                arguments_json: r#"{"format":"json"}"#.into(),
+            },
+        ];
+        for message in requests {
+            let bytes = postcard::to_allocvec(&message).unwrap();
+            assert_eq!(
+                postcard::from_bytes::<ClientMessage>(&bytes).unwrap(),
+                message
+            );
+        }
+        let replies = vec![
+            ReplyResult::Tools {
+                tools: vec![RemoteTool {
+                    name: "list_apps".into(),
+                    title: "List apps".into(),
+                }],
+            },
+            ReplyResult::Tool(ToolResult {
+                text: "[]".into(),
+                images: vec![ToolImage {
+                    mime_type: "image/png".into(),
+                    data: vec![0x89, b'P', b'N', b'G'],
+                }],
+                is_error: false,
+                truncated: true,
+            }),
+        ];
+        for result in replies {
+            let message = HostMessage::Reply {
+                request_id: 5,
+                result,
+            };
+            let bytes = postcard::to_allocvec(&message).unwrap();
+            assert_eq!(
+                postcard::from_bytes::<HostMessage>(&bytes).unwrap(),
+                message
+            );
+        }
+    }
+
+    /// Version 1 peers (the iOS app in the field) keep decoding what they always did: the
+    /// variants they know keep their positions and their bytes.
+    #[test]
+    fn version_one_messages_keep_their_bytes() {
+        let cases: Vec<(ClientMessage, Vec<u8>)> = vec![
+            (ClientMessage::SubscribeDevices, vec![0]),
+            (
+                ClientMessage::Boot {
+                    request_id: 1,
+                    device_id: "A".into(),
+                },
+                vec![1, 1, 1, b'A'],
+            ),
+            (
+                ClientMessage::Screenshot {
+                    request_id: 2,
+                    device_id: "A".into(),
+                },
+                vec![12, 2, 1, b'A'],
+            ),
+            (
+                ClientMessage::Ping {
+                    nonce: 3,
+                    client_time_us: 4,
+                },
+                vec![13, 3, 4],
+            ),
+            (
+                ClientMessage::Goodbye {
+                    reason: GoodbyeReason::ClientLeaving,
+                },
+                vec![14, 2],
+            ),
+        ];
+        for (message, bytes) in cases {
+            assert_eq!(postcard::to_allocvec(&message).unwrap(), bytes);
+            assert_eq!(
+                postcard::from_bytes::<ClientMessage>(&bytes).unwrap(),
+                message
+            );
+        }
+        let host: Vec<(HostMessage, Vec<u8>)> = vec![
+            (
+                HostMessage::Reply {
+                    request_id: 7,
+                    result: ReplyResult::Done,
+                },
+                vec![1, 7, 0],
+            ),
+            (
+                HostMessage::Reply {
+                    request_id: 7,
+                    result: ReplyResult::Screenshot {
+                        png: vec![9],
+                        orientation: Orientation::LandscapeLeft,
+                    },
+                },
+                vec![1, 7, 2, 1, 9, 1],
+            ),
+            (
+                HostMessage::Reply {
+                    request_id: 7,
+                    result: ReplyResult::Failed(RemoteError {
+                        code: ErrorCode::Unsupported,
+                        message: "no".into(),
+                    }),
+                },
+                vec![1, 7, 3, 2, 2, b'n', b'o'],
+            ),
+            (
+                HostMessage::Pong {
+                    nonce: 1,
+                    client_time_us: 2,
+                    host_time_us: 3,
+                },
+                vec![6, 1, 2, 3],
+            ),
+            (
+                HostMessage::Goodbye {
+                    reason: GoodbyeReason::Revoked,
+                },
+                vec![7, 1],
+            ),
+        ];
+        for (message, bytes) in host {
+            assert_eq!(postcard::to_allocvec(&message).unwrap(), bytes);
+            assert_eq!(
+                postcard::from_bytes::<HostMessage>(&bytes).unwrap(),
+                message
+            );
+        }
+        // The new variants come after every version 1 variant.
+        assert_eq!(
+            postcard::to_allocvec(&ClientMessage::ListTools { request_id: 0 }).unwrap()[0],
+            15
+        );
+        let tools = HostMessage::Reply {
+            request_id: 0,
+            result: ReplyResult::Tools { tools: vec![] },
+        };
+        assert_eq!(postcard::to_allocvec(&tools).unwrap(), vec![1, 0, 4, 0]);
     }
 
     #[test]

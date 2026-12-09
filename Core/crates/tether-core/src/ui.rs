@@ -154,6 +154,100 @@ pub fn describe(root: &UiElement, interactive_only: bool) -> String {
     lines.join("\n")
 }
 
+/// The most elements [`describe_json`] writes; a deeper or wider tree is cut, and says so.
+pub const MAX_JSON_ELEMENTS: usize = 3000;
+/// The longest label, value, identifier or hint [`describe_json`] writes, in characters.
+const MAX_JSON_TEXT: usize = 500;
+
+/// The accessibility tree as JSON, for programs rather than agents (`describe_ui` with
+/// `format: "json"`): `{"screen": {width, height}, "root": element}` with each element's
+/// `role`, `label`, `value`, `identifier`, `hint` (absent when empty), `frame` (`x`, `y`,
+/// `width`, `height` in points, origin top-left), `enabled`, `traits` and `children`. With
+/// `interactive_only`, `elements` is a flat list instead of `root`, without `children`. At most
+/// [`MAX_JSON_ELEMENTS`] elements are written; `omitted` counts the rest.
+pub fn describe_json(root: &UiElement, interactive_only: bool) -> String {
+    use serde_json::{Value, json};
+    let screen = json!({ "width": root.frame.width, "height": root.frame.height });
+    let mut budget = MAX_JSON_ELEMENTS;
+    let mut omitted = 0usize;
+    let body = if interactive_only {
+        let elements: Vec<Value> = root
+            .flattened()
+            .into_iter()
+            .filter(|e| is_interactive(e))
+            .filter_map(|e| {
+                if budget == 0 {
+                    omitted += 1;
+                    return None;
+                }
+                budget -= 1;
+                Some(Value::Object(json_element(e)))
+            })
+            .collect();
+        ("elements", Value::Array(elements))
+    } else {
+        ("root", json_tree(root, 0, &mut budget, &mut omitted))
+    };
+    let mut object = serde_json::Map::new();
+    object.insert("screen".into(), screen);
+    object.insert(body.0.into(), body.1);
+    object.insert("omitted".into(), json!(omitted));
+    Value::Object(object).to_string()
+}
+
+/// Nesting deeper than this is cut: no real screen comes near it, and a parser need not recurse
+/// without end.
+const MAX_JSON_DEPTH: usize = 64;
+
+fn json_tree(
+    element: &UiElement,
+    depth: usize,
+    budget: &mut usize,
+    omitted: &mut usize,
+) -> serde_json::Value {
+    *budget = budget.saturating_sub(1);
+    let mut object = json_element(element);
+    let mut children = Vec::new();
+    for child in &element.children {
+        if *budget == 0 || depth + 1 >= MAX_JSON_DEPTH {
+            *omitted += child.flattened().len();
+            continue;
+        }
+        children.push(json_tree(child, depth + 1, budget, omitted));
+    }
+    object.insert("children".into(), serde_json::Value::Array(children));
+    serde_json::Value::Object(object)
+}
+
+fn json_element(element: &UiElement) -> serde_json::Map<String, serde_json::Value> {
+    use serde_json::json;
+    let mut object = serde_json::Map::new();
+    object.insert("role".into(), json!(element.role));
+    for (key, text) in [
+        ("label", &element.label),
+        ("value", &element.value),
+        ("identifier", &element.identifier),
+        ("hint", &element.hint),
+    ] {
+        if let Some(text) = text.as_deref().filter(|t| !t.is_empty()) {
+            let cut: String = text.chars().take(MAX_JSON_TEXT).collect();
+            object.insert(key.into(), json!(cut));
+        }
+    }
+    object.insert(
+        "frame".into(),
+        json!({
+            "x": element.frame.x,
+            "y": element.frame.y,
+            "width": element.frame.width,
+            "height": element.frame.height,
+        }),
+    );
+    object.insert("enabled".into(), json!(element.is_enabled));
+    object.insert("traits".into(), json!(element.traits));
+    object
+}
+
 /// Said instead of an empty list, so an agent never mistakes "nothing matched my filter" for
 /// "the screen is empty": how many elements there are and what roles they have.
 fn no_interactive_elements(all: &[&UiElement]) -> String {
@@ -207,7 +301,7 @@ pub fn line(element: &UiElement) -> String {
 
 /// A role or trait from the interactive list, on an element that has a size to tap. A control
 /// some backends report as a plain group still carries a `button` or `link` trait.
-fn is_interactive(element: &UiElement) -> bool {
+pub(crate) fn is_interactive(element: &UiElement) -> bool {
     let sized = element.frame.width.abs() > 0.0 || element.frame.height.abs() > 0.0;
     sized
         && (INTERACTIVE_ROLES.contains(&role_key(&element.role).as_str())
@@ -588,6 +682,58 @@ mod tests {
         }
         assert!(!text.contains("General"), "{text}");
         assert!(!text.contains("Version"), "{text}");
+    }
+
+    #[test]
+    fn json_keeps_the_tree_and_every_field() {
+        let screen =
+            UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+                UiElement::new("Button", Rect::new(24.0, 270.0, 354.0, 50.0))
+                    .label("Sign In <b>")
+                    .identifier("sign-in"),
+            ]);
+        let value: serde_json::Value =
+            serde_json::from_str(&describe_json(&screen, false)).unwrap();
+        assert_eq!(
+            value["screen"],
+            serde_json::json!({"width": 402.0, "height": 874.0})
+        );
+        assert_eq!(value["omitted"], 0);
+        let button = &value["root"]["children"][0];
+        assert_eq!(button["role"], "Button");
+        assert_eq!(button["label"], "Sign In <b>");
+        assert_eq!(button["identifier"], "sign-in");
+        assert!(button.get("value").is_none());
+        assert_eq!(
+            button["frame"],
+            serde_json::json!({"x": 24.0, "y": 270.0, "width": 354.0, "height": 50.0})
+        );
+        assert_eq!(button["enabled"], true);
+        assert_eq!(button["children"], serde_json::json!([]));
+
+        let flat: serde_json::Value =
+            serde_json::from_str(&describe_json(&simulator_screen(), true)).unwrap();
+        let labels: Vec<&str> = flat["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["label"].as_str())
+            .collect();
+        assert!(labels.contains(&"Done"), "{labels:?}");
+        assert!(flat.get("root").is_none());
+    }
+
+    #[test]
+    fn json_stops_at_its_element_limit_and_counts_the_rest() {
+        let rows: Vec<UiElement> = (0..MAX_JSON_ELEMENTS + 10)
+            .map(|i| UiElement::new("Cell", Rect::new(0.0, i as f64, 10.0, 1.0)))
+            .collect();
+        let screen = UiElement::new("Application", Rect::new(0.0, 0.0, 10.0, 10.0)).children(rows);
+        let value: serde_json::Value =
+            serde_json::from_str(&describe_json(&screen, false)).unwrap();
+        let written = value["root"]["children"].as_array().unwrap().len();
+        assert_eq!(written, MAX_JSON_ELEMENTS - 1);
+        assert_eq!(value["omitted"], 11);
     }
 
     #[test]

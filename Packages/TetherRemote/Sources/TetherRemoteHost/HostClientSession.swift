@@ -7,12 +7,21 @@ import TetherRemoteKit
 /// One connected client: its handshake, its subscriptions and streams, and the input it sends.
 ///
 /// Input runs through one serial queue, so touches reach the device in the order the person made
-/// them even while a slow command (a boot, a screenshot) is still running.
+/// them even while a slow command (a boot, a screenshot) is still running. Tool calls run in
+/// tasks of their own, off that queue and off this actor, so video and input keep flowing while
+/// one runs.
 actor HostClientSession {
     nonisolated let id = UUID()
     let link: HostLink
     private let registry: DeviceRegistry
     private let server: RemoteControlServer
+    /// The client came through the browser's WebSocket; only browsers are offered tools.
+    private let isBrowser: Bool
+    /// The protocol version the session settled on.
+    private var version: UInt16 = 1
+    private var mediaUpload: BrowserMediaUpload?
+    private var mediaImportTask: Task<Void, Never>?
+    private var toolCalls: [UUID: Task<Void, Never>] = [:]
 
     private(set) var clientID: String?
     private(set) var clientName: String?
@@ -28,10 +37,11 @@ actor HostClientSession {
     private var flushing = false
     private var stopReading = false
 
-    init(link: HostLink, registry: DeviceRegistry, server: RemoteControlServer) {
+    init(link: HostLink, registry: DeviceRegistry, server: RemoteControlServer, isBrowser: Bool = false) {
         self.link = link
         self.registry = registry
         self.server = server
+        self.isBrowser = isBrowser
         let (stream, continuation) = AsyncStream<ClientMessage>.makeStream()
         self.input = continuation
         self.inputStream = stream
@@ -77,6 +87,10 @@ actor HostClientSession {
         guard !closed else { return }
         closed = true
         deviceTask?.cancel()
+        mediaUpload = nil
+        mediaImportTask?.cancel()
+        for call in toolCalls.values { call.cancel() }
+        toolCalls.removeAll()
         input.finish()
         inputTask?.cancel()
         for stream in streams.values { await stream.stop() }
@@ -92,9 +106,10 @@ actor HostClientSession {
         switch event {
         case .clientPaired(let client):
             server.clientPaired(client)
-        case .established(let clientID, let clientName, _):
+        case .established(let clientID, let clientName, let version):
             self.clientID = clientID
             self.clientName = clientName
+            self.version = version
             server.sessionEstablished(self, clientID: clientID)
         case .rejected:
             // The refusal is queued; let it reach the client before closing.
@@ -141,7 +156,9 @@ actor HostClientSession {
         case .startStream(let requestID, let request):
             await startStream(requestID: requestID, request: request)
         case .stopStream(let streamID):
-            await streams.removeValue(forKey: streamID)?.stop()
+            await streams[streamID]?.stop(allowQueuedTouches: true)
+            // Keep the touch coordinates until all earlier input has been handled.
+            input.yield(message)
         case .requestKeyframe(let streamID):
             await streams[streamID]?.requestKeyframe()
         case .feedback(let feedback):
@@ -150,9 +167,145 @@ actor HostClientSession {
             link.send(.pong(nonce: nonce, clientTimeUs: clientTime, hostTimeUs: RemoteClock.nowMicros()))
         case .goodbye:
             link.channel.close()
-        case .touches, .button, .text, .key, .setOrientation, .screenshot:
+        case .touches, .button, .text, .key, .setOrientation, .screenshot, .setPosture, .foldableTouches:
             input.yield(message)
+        case .listTools(let requestID):
+            listTools(requestID: requestID)
+        case .callTool(let requestID, let deviceID, let tool, let argumentsJSON):
+            callTool(requestID: requestID, deviceID: deviceID, tool: tool, argumentsJSON: argumentsJSON)
+        case .mediaUploadChunk(let requestID, let deviceID, let fileExtension, let offset, let totalBytes, let data):
+            receiveMediaChunk(requestID: requestID, deviceID: deviceID, fileExtension: fileExtension,
+                              offset: Int(offset), totalBytes: Int(totalBytes), data: data)
+        case .configureFoldableModel(let streamID, let enabled, let viewWidth, let viewHeight, let pixelsPerPoint, let appearance):
+            await streams[streamID]?.configureFoldableModel(
+                enabled: enabled, viewWidth: viewWidth, viewHeight: viewHeight, pixelsPerPoint: pixelsPerPoint, appearance: appearance
+            )
+        case .foldableModelAck(let streamID, let sequence):
+            await streams[streamID]?.ackFoldableModel(sequence: sequence)
         }
+    }
+
+    private func receiveMediaChunk(
+        requestID: UInt32, deviceID: String, fileExtension: String, offset: Int, totalBytes: Int, data: Data
+    ) {
+        do {
+            guard isBrowser, clientID != nil, version >= 5 else {
+                throw RemoteToolRefusal("Media import requires a paired browser.", code: .unsupported)
+            }
+            guard streams.values.contains(where: { $0.deviceID == deviceID }) else {
+                throw RemoteToolRefusal("Open a simulator mirror before importing media.")
+            }
+            guard mediaImportTask == nil else {
+                throw RemoteToolRefusal("Wait for the current media import to finish.", code: .busy)
+            }
+            if offset == 0 {
+                mediaUpload = try BrowserMediaUpload(deviceID: deviceID, fileExtension: fileExtension, totalBytes: totalBytes)
+            }
+            guard mediaUpload != nil else { throw RemoteToolRefusal("Start the media upload again.") }
+            try mediaUpload?.append(deviceID: deviceID, fileExtension: fileExtension, offset: offset, totalBytes: totalBytes, chunk: data)
+            guard let complete = mediaUpload, complete.isComplete else {
+                link.send(.reply(requestId: requestID, result: .done))
+                return
+            }
+            mediaUpload = nil
+            mediaImportTask = Task { await finishMediaImport(complete, requestID: requestID) }
+        } catch {
+            mediaUpload = nil
+            let refusal = error as? RemoteToolRefusal
+            link.send(.reply(requestId: requestID, result: .failed(RemoteError(
+                code: refusal?.code ?? .failed, message: refusal?.message ?? error.localizedDescription
+            ))))
+        }
+    }
+
+    private func finishMediaImport(_ upload: BrowserMediaUpload, requestID: UInt32) async {
+        defer { mediaImportTask = nil }
+        let result: ReplyResult
+        do {
+            try await upload.importMedia(using: deviceSession(upload.deviceID))
+            result = .done
+        } catch let refusal as RemoteToolRefusal {
+            result = .failed(RemoteError(code: refusal.code, message: refusal.message))
+        } catch {
+            result = .failed(RemoteError(code: .failed, message: "The simulator could not import the media."))
+            server.log("browser media import failed: \(error.localizedDescription)")
+        }
+        if !closed { link.send(.reply(requestId: requestID, result: result)) }
+    }
+
+    // MARK: Tools
+
+    /// Answers with the tools this client may call: none unless it is a browser and tools are on.
+    private func listTools(requestID: UInt32) {
+        guard version >= 2 else {
+            // A version 1 client cannot have sent this; answer in words it knows.
+            link.send(.reply(requestId: requestID, result: .failed(RemoteError(code: .unsupported, message: "Tools need a newer app."))))
+            return
+        }
+        guard isBrowser, let runner = server.browserToolRunner else {
+            link.send(.reply(requestId: requestID, result: .tools(tools: [])))
+            return
+        }
+        let link = self.link
+        Task {
+            let tools = await runner.tools()
+            link.send(.reply(requestId: requestID, result: .tools(tools: tools)))
+        }
+    }
+
+    private func callTool(requestID: UInt32, deviceID: String, tool: String, argumentsJSON: String) {
+        let link = self.link
+        func refuse(_ code: RemoteErrorCode, _ message: String) {
+            link.send(.reply(requestId: requestID, result: .failed(RemoteError(code: code, message: message))))
+        }
+        guard version >= 2, isBrowser else {
+            return refuse(.unsupported, "Debugging tools are offered to a browser only.")
+        }
+        guard let runner = server.browserToolRunner else {
+            return refuse(.unsupported, "Debugging tools in the browser are turned off on the Mac.")
+        }
+        guard tool.utf8.count <= RemoteToolLimits.maxToolName, !deviceID.isEmpty,
+              deviceID.utf8.count <= RemoteToolLimits.maxDeviceID
+        else {
+            return refuse(.failed, "The tool or device name is not valid.")
+        }
+        guard argumentsJSON.utf8.count <= RemoteToolLimits.maxArgumentsBytes else {
+            return refuse(.failed, "The arguments are larger than \(RemoteToolLimits.maxArgumentsBytes / 1024) KB.")
+        }
+        guard toolCalls.count < RemoteToolLimits.maxConcurrentCalls else {
+            return refuse(.busy, "Too many tool calls are running; wait for one to finish.")
+        }
+        let call = RemoteToolCall(
+            clientID: clientID ?? "", clientName: clientName ?? "Browser", deviceID: deviceID, tool: tool,
+            argumentsJSON: argumentsJSON
+        )
+        let callID = UUID()
+        let server = self.server
+        toolCalls[callID] = Task.detached { [weak self] in
+            let result: ReplyResult
+            do {
+                guard await runner.tools().contains(where: { $0.name == tool }) else {
+                    throw RemoteToolRefusal("\"\(tool.prefix(64))\" is not one of the tools a browser may call.")
+                }
+                let output = try await withTimeout(RemoteToolLimits.timeout, what: tool) { try await runner.call(call) }
+                result = .tool(RemoteToolLimits.reply(output))
+                server.log("tool: \(tool)\(output.isError ? " reported an error" : "")")
+            } catch let refusal as RemoteToolRefusal {
+                result = .failed(RemoteError(code: refusal.code, message: refusal.message))
+                server.log("tool: \(tool) refused: \(refusal.message)")
+            } catch is CancellationError {
+                result = .failed(RemoteError(code: .failed, message: "The call was cancelled."))
+            } catch {
+                result = .failed(RemoteError(code: .failed, message: error.localizedDescription))
+                server.log("tool: \(tool) failed: \(error.localizedDescription)")
+            }
+            if !Task.isCancelled { link.send(.reply(requestId: requestID, result: result)) }
+            await self?.toolCallEnded(callID)
+        }
+    }
+
+    private func toolCallEnded(_ id: UUID) {
+        toolCalls[id] = nil
     }
 
     private func subscribeDevices() {
@@ -171,18 +324,39 @@ actor HostClientSession {
 
     private func startStream(requestID: UInt32, request: StreamRequest) async {
         do {
-            guard request.codecs.isEmpty || request.codecs.contains(.h264) else {
+            let codecs: [VideoCodec] = request.codecs.isEmpty ? [.h264] : request.codecs.filter {
+                $0 == .h264 || (version >= 5 && $0 == .mjpeg)
+            }
+            guard let preferredCodec = codecs.first else {
                 throw DeviceError.unsupported("any video format this device can decode")
             }
             let session = try await deviceSession(request.deviceId)
             guard let display = session.display else { throw DeviceError.unsupported("a live display") }
             let streamID = nextStreamID
             nextStreamID += 1
+            // A client starting a stream of a device it already streams (the browser does, to
+            // change the picture's size) gets the bitrate the running one found the link carries,
+            // instead of starting low and climbing for half a minute.
+            var startBitrate: UInt32?
+            if let running = streams.values.first(where: { $0.deviceID == request.deviceId }) {
+                startBitrate = await running.currentBitrate
+            }
+            let reportsFoldableModel = version >= 4 && isBrowser && StreamPipeline.isAppleFoldable(session.device)
             let pipeline = StreamPipeline(
                 streamID: streamID, deviceID: request.deviceId, session: session, display: display, link: link,
-                maxFPS: Int(request.maxFps), maxLongSide: Int(request.maxLongSide)
+                maxFPS: Int(request.maxFps), maxLongSide: Int(request.maxLongSide),
+                preferredCodec: preferredCodec, allowsMjpeg: codecs.contains(.mjpeg),
+                reportsPosture: version >= 3,
+                reportsFoldableModel: reportsFoldableModel,
+                startBitrate: startBitrate,
+                statisticsLog: server.logsStreamStatistics ? server.log : nil
             )
             let info = try await pipeline.prepare()
+            if reportsFoldableModel {
+                for stream in streams.values where stream.deviceID == request.deviceId {
+                    await stream.retireFoldableModel()
+                }
+            }
             streams[streamID] = pipeline
             link.send(.reply(requestId: requestID, result: .streamStarted(info)))
             await pipeline.run()
@@ -202,31 +376,23 @@ actor HostClientSession {
 
     private func applyInput(_ message: ClientMessage) async {
         switch message {
+        case .stopStream(let streamID):
+            streams[streamID] = nil
         case .touches(let deviceID, let touches):
             guard let session = try? await deviceSession(deviceID) else {
                 server.log("input: no session for \(deviceID)")
                 return
             }
-            let size = session.display?.info.pointSize ?? .zero
-            let multiTouch = session.capabilities.contains(.multiTouch)
-            let points = touches
-                .filter { multiTouch || $0.finger == 0 }
-                .map { touch in
-                    TouchPoint(
-                        finger: Int(touch.finger),
-                        phase: touch.phase.touchPhase,
-                        location: CGPoint(
-                            x: Double(min(max(touch.x, 0), 1)) * size.width,
-                            y: Double(min(max(touch.y, 0), 1)) * size.height
-                        )
-                    )
-                }
-            guard !points.isEmpty else { return }
-            let summary = points.map { "\($0.finger):\($0.phase) (\(Int($0.location.x)),\(Int($0.location.y)))" }
-            await attempt("touches \(summary.joined(separator: " "))", quietly: points.allSatisfy { $0.phase == .moved }) {
-                try await session.sendTouches(points)
-            }
+            await sendTouches(touches, to: session, size: session.display?.info.pointSize ?? .zero)
+        case .foldableTouches(let streamID, let revision, let touches):
+            guard let stream = streams[streamID], let size = await stream.touchSize(displayRevision: revision),
+                  let session = sessions[stream.deviceID], let display = session.display, display === size.display
+            else { return }
+            await sendTouches(touches, to: session, size: size.points)
         case .button(let deviceID, let button):
+            for stream in streams.values where stream.deviceID == deviceID {
+                await stream.didPressButton(button)
+            }
             await attempt("button \(button)") { try await self.deviceSession(deviceID).pressButton(button.hardwareButton) }
         case .text(let deviceID, let text):
             await attempt("text of \(text.count) characters") { try await self.deviceSession(deviceID).typeText(text) }
@@ -237,6 +403,13 @@ actor HostClientSession {
             do {
                 try await deviceSession(deviceID).setOrientation(orientation.deviceOrientation)
                 link.send(.reply(requestId: requestID, result: .done))
+            } catch {
+                link.send(.reply(requestId: requestID, result: .failed(RemoteError(error))))
+            }
+        case .setPosture(let requestID, let deviceID, let target):
+            do {
+                let result = try await foldDevice(deviceID, to: target)
+                link.send(.reply(requestId: requestID, result: result))
             } catch {
                 link.send(.reply(requestId: requestID, result: .failed(RemoteError(error))))
             }
@@ -251,6 +424,70 @@ actor HostClientSession {
             }
         default:
             break
+        }
+    }
+
+    private func foldDevice(_ deviceID: String, to target: RemoteFoldTarget) async throws -> ReplyResult {
+        let session = try await deviceSession(deviceID)
+        guard session.capabilities.contains(.foldable) else {
+            return .failed(RemoteError(code: .unsupported, message: "This device does not fold."))
+        }
+        let state = try await session.postureState()
+        let request: FoldRequest
+        let allowed: Bool
+        switch target {
+        case .posture(let posture):
+            let preset = posture.devicePosture
+            allowed = preset.presetAngle != nil && state.settable.contains(preset)
+            request = .posture(preset)
+        case .hingeAngle(let angle):
+            guard angle.isFinite, DevicePosture.hingeRange.contains(angle) else {
+                throw DeviceError.operationFailed("The hinge angle must be between 0° and 180°.")
+            }
+            allowed = state.angleSettable
+            request = .hingeAngle(angle)
+        }
+        guard allowed else {
+            return .failed(RemoteError(
+                code: .unsupported, message: state.unsupportedReason ?? "This posture or hinge angle cannot be set."
+            ))
+        }
+        for stream in streams.values where stream.deviceID == deviceID {
+            await stream.willFold(to: target)
+        }
+        do {
+            try await session.fold(request)
+        } catch {
+            for stream in streams.values where stream.deviceID == deviceID {
+                await stream.didFailFold()
+                await stream.refreshFoldable()
+            }
+            throw error
+        }
+        for stream in streams.values where stream.deviceID == deviceID {
+            await stream.refreshFoldable()
+        }
+        return .done
+    }
+
+    private func sendTouches(_ touches: [RemoteTouch], to session: any DeviceSession, size: CGSize) async {
+        let multiTouch = session.capabilities.contains(.multiTouch)
+        let points = touches
+            .filter { (multiTouch || $0.finger == 0) && $0.x.isFinite && $0.y.isFinite }
+            .map { touch in
+                TouchPoint(
+                    finger: Int(touch.finger),
+                    phase: touch.phase.touchPhase,
+                    location: CGPoint(
+                        x: Double(min(max(touch.x, 0), 1)) * size.width,
+                        y: Double(min(max(touch.y, 0), 1)) * size.height
+                    )
+                )
+            }
+        guard !points.isEmpty else { return }
+        let summary = points.map { "\($0.finger):\($0.phase) (\(Int($0.location.x)),\(Int($0.location.y)))" }
+        await attempt("touches \(summary.joined(separator: " "))", quietly: points.allSatisfy { $0.phase == .moved }) {
+            try await session.sendTouches(points)
         }
     }
 

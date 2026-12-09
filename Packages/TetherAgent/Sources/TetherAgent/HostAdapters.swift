@@ -8,16 +8,21 @@ final class RegistryDeviceHost: FfiDeviceHost {
     private let registry: DeviceRegistry
     /// Runs before an agent's input reaches a device's screen.
     private let gate: (any ScreenGate)?
+    private let inputObserver: AgentInputObserver?
     /// The adapter of each device's current session, so the core and the app drive one session.
     private let sessions = Mutex<[String: SessionAdapter]>([:])
     /// The simulators agents made as temporary, so a Tether that crashed deletes them at its next
     /// launch.
     private let temporary: TemporarySimulatorRecord
 
-    init(registry: DeviceRegistry, gate: (any ScreenGate)? = nil, temporary: TemporarySimulatorRecord = .standard) {
+    init(
+        registry: DeviceRegistry, gate: (any ScreenGate)? = nil,
+        temporary: TemporarySimulatorRecord = .standard, inputObserver: AgentInputObserver? = nil
+    ) {
         self.registry = registry
         self.gate = gate
         self.temporary = temporary
+        self.inputObserver = inputObserver
     }
 
     func devices(refresh: Bool) async throws -> [FfiDevice] {
@@ -37,7 +42,7 @@ final class RegistryDeviceHost: FfiDeviceHost {
         let session = try await bridging { try await registry.session(for: DeviceID(deviceId)) }
         sessions.withLock { sessions in
             if sessions[deviceId]?.session !== session {
-                sessions[deviceId] = SessionAdapter(session, gate: gate)
+                sessions[deviceId] = SessionAdapter(session, gate: gate, inputObserver: inputObserver)
             }
         }
     }
@@ -80,7 +85,8 @@ final class ApprovalAdapter: FfiApprovalHost {
             ApprovalRequest(
                 id: UUID(coreID: request.id), client: AgentClient(request.client), tool: request.tool,
                 title: request.title, detail: request.detail, deviceID: request.deviceId.map { DeviceID($0) },
-                erasesData: request.erasesData, askedEveryTime: request.askedEveryTime, actionKey: request.actionKey
+                erasesData: request.erasesData, askedEveryTime: request.askedEveryTime, actionKey: request.actionKey,
+                canStopAsking: request.canStopAsking
             )
         )
         return switch decision {
@@ -132,10 +138,10 @@ final class RecordingAdapter: FfiRecordingHost {
         self.registry = registry
     }
 
-    func startRecording(deviceId: String, path: String?) async throws -> FfiRecording {
+    func startRecording(deviceId: String, path: String?, writeIndex: Bool) async throws -> FfiRecording {
         do {
             let session = try await registry.session(for: DeviceID(deviceId))
-            let recording = try await service.startRecording(of: session, to: path.map { URL(filePath: $0) })
+            let recording = try await service.startRecording(of: session, to: path.map { URL(filePath: $0) }, writeIndex: writeIndex)
             return FfiRecording(
                 deviceId: recording.deviceID.rawValue, path: recording.url.filePath, startedAt: recording.startedAt
             )
@@ -144,12 +150,16 @@ final class RecordingAdapter: FfiRecordingHost {
         }
     }
 
-    func stopRecording(deviceId: String) async throws -> String {
+    func stopRecording(deviceId: String) async throws -> FfiRecordingResult {
         do {
-            return try await service.stopRecording(deviceID: DeviceID(deviceId)).filePath
+            let result = try await service.finishRecording(deviceID: DeviceID(deviceId))
+            return FfiRecordingResult(path: result.url.filePath, indexPath: result.indexURL?.filePath)
         } catch {
             throw FfiHostError.Failed(message: error.localizedDescription)
         }
+    }
+    func recordingStatus(deviceId: String) async -> Bool {
+        await service.activeRecordings().contains { $0.deviceID == DeviceID(deviceId) }
     }
 }
 

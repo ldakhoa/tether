@@ -59,6 +59,48 @@ enum SimulatorNotificationPermissions {
         }
     }
 
+    static func clearCriticalAlerts(at url: URL, bundleID: String?, reset: Bool) throws {
+        try writer.withLock { _ in
+            var file = try SectionFile(url: url)
+            var sections = file.sections
+            var changed = false
+            for id in bundleID.map({ [$0] }) ?? Array(sections.keys) {
+                switch sections[id] {
+                case let data as Data:
+                    var archive = try SectionArchive(data: data)
+                    try archive.clearCriticalAlerts(reset: reset)
+                    sections[id] = try archive.data()
+                case let entry as [String: Any]:
+                    var entry = entry
+                    if var settings = entry[settingsKey] as? [String: Any] {
+                        clearCriticalAlerts(in: &settings, reset: reset)
+                        entry[settingsKey] = settings
+                    } else {
+                        clearCriticalAlerts(in: &entry, reset: reset)
+                    }
+                    sections[id] = entry
+                default:
+                    continue
+                }
+                changed = true
+            }
+            if changed { try file.save(sections) }
+        }
+    }
+
+    private static func clearCriticalAlerts(in settings: inout [String: Any], reset: Bool) {
+        settings["criticalAlertSetting"] = reset ? 0 : 1
+        settings.removeValue(forKey: "critical")
+    }
+
+    static func resetAll(at url: URL) throws {
+        try writer.withLock { _ in
+            var file = try SectionFile(url: url)
+            guard !file.sections.isEmpty else { return }
+            try file.save([:])
+        }
+    }
+
     static func list(at url: URL, bundleID: String?) throws -> [SimulatorPermissionsSnapshot.NotificationEntry] {
         let file = try SectionFile(url: url)
         return try file.sections.keys.sorted().compactMap { key in
@@ -191,6 +233,14 @@ enum SimulatorNotificationPermissions {
             if index == 0 { return section }
             guard let settings = objects[index] as? [String: Any] else { throw invalidSection() }
             return settings
+        }
+
+        mutating func clearCriticalAlerts(reset: Bool) throws {
+            guard let section = objects[sectionIndex] as? [String: Any] else { throw invalidSection() }
+            var settings = try settings()
+            SimulatorNotificationPermissions.clearCriticalAlerts(in: &settings, reset: reset)
+            let index = ArchiveUID.index(of: section[settingsKey]) ?? 0
+            objects[index > 0 ? index : sectionIndex] = settings
         }
 
         mutating func change(allowed: Bool, critical: Bool) throws {

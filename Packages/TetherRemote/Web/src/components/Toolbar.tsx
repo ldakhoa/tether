@@ -1,0 +1,295 @@
+// Glass capsules of device controls below the mirror, matching the Mac app's MirrorBottomBar:
+// [Home | Screenshot | Record], [Rotate (+ foldable posture & hinge angle)], and a compact
+// live/reconnect status pill.
+
+import { isAndroidFlip, postureAngle } from '../lib/frame.ts';
+import { formatDuration } from '../lib/tools.ts';
+import type { Device, DeviceCapabilities, FoldableState, HardwareButton, MirrorStatus, Posture } from '../types.ts';
+import { MacSlider } from '../ui/MacSlider.tsx';
+import { MacTooltip } from '../ui/MacTooltip.tsx';
+import { Icon } from './Icon.tsx';
+
+interface ToolbarProps {
+  device: Device | null;
+  connected: boolean;
+  mirrorStatus: MirrorStatus;
+  mirrorDeviceId: string | null;
+  capabilities: DeviceCapabilities | undefined;
+  stats: { text: string; details: string } | null;
+  posture: FoldableState | null;
+  pendingAngle: number | null;
+  capturingScreenshot: boolean;
+  canRecord: boolean;
+  canGoBack: boolean;
+  recording: boolean;
+  recordingBusy: boolean;
+  recordingSeconds: number;
+  onRetryMirror: (id: string) => void;
+  onPressButton: (button: HardwareButton) => void;
+  onGoBack: () => void;
+  onScreenshot: () => void;
+  onToggleRecording: () => void;
+  onRotateLeft: () => void;
+  onRotateRight: () => void;
+  onFoldPosture: (posture: Posture) => void;
+  onFoldAngle: (angle: number) => void;
+}
+
+const MIRROR_STATES = {
+  live: 'Live',
+  starting: 'Connecting',
+  ended: 'Can’t Connect',
+  idle: 'Stopped',
+};
+
+const POSTURE_BUTTONS: { preset: Posture; label: string; bookIcon: string; flipIcon: string }[] = [
+  { preset: 'closed', label: 'Closed', bookIcon: 'fold-closed', flipIcon: 'flip-closed' },
+  { preset: 'halfOpen', label: 'Partially Open', bookIcon: 'fold-half-open', flipIcon: 'flip-half-open' },
+  { preset: 'open', label: 'Open', bookIcon: 'fold-open', flipIcon: 'flip-open' },
+];
+
+export function Toolbar({
+  device,
+  connected,
+  mirrorStatus,
+  mirrorDeviceId,
+  capabilities,
+  stats,
+  posture,
+  pendingAngle,
+  capturingScreenshot,
+  canRecord,
+  canGoBack,
+  recording,
+  recordingBusy,
+  recordingSeconds,
+  onRetryMirror,
+  onPressButton,
+  onGoBack,
+  onScreenshot,
+  onToggleRecording,
+  onRotateLeft,
+  onRotateRight,
+  onFoldPosture,
+  onFoldAngle,
+}: ToolbarProps) {
+  const isAndroid = device?.platform === 'android';
+  const flipFoldable = isAndroidFlip(device);
+  const shown = mirrorDeviceId === device?.id ? mirrorStatus : 'idle';
+  const pillState = shown === 'idle' && device?.state === 'booted' && connected ? 'starting' : shown;
+  const pillLabel = MIRROR_STATES[pillState];
+
+  const reason = posture && !posture.settable.length && !posture.angleSettable
+    ? posture.unsupportedReason ?? 'This device can’t be folded from here.'
+    : '';
+  const displayedAngle = pendingAngle ?? postureAngle(posture);
+  const angleLabel = displayedAngle !== undefined ? `${Math.round(displayedAngle)}°` : '–';
+
+  return (
+    <div
+      id="toolbar"
+      className={`relative flex flex-none items-center justify-center gap-2 px-4 pt-2 pb-3.5 overflow-hidden ${posture ? 'flex-wrap' : ''}`}
+      role="toolbar"
+      aria-label="Device controls"
+      hidden={device?.state !== 'booted'}
+    >
+      {/* Capsule 1: Matches Mac MirrorBottomBar — Android gets Back / Home / Recents | Screenshot / Record;
+          Apple devices get Home (grid) / Screenshot / Record. */}
+      <div className="capsule">
+        {isAndroid ? (
+          <>
+            {canGoBack && (
+              <MacTooltip label="Back" side="top">
+                <button
+                  id="button-back"
+                  type="button"
+                  className="capsule-button"
+                  aria-label="Back"
+                  disabled={!(connected && device?.state === 'booted')}
+                  onClick={onGoBack}
+                >
+                  <Icon name="back" className="icon w-4 h-4" />
+                </button>
+              </MacTooltip>
+            )}
+            <MacTooltip label="Home" side="top">
+              <button
+                id="button-home"
+                type="button"
+                className="capsule-button"
+                aria-label="Home"
+                disabled={!capabilities?.buttons}
+                onClick={() => onPressButton('home')}
+              >
+                <Icon name="android-home" className="icon w-3.5 h-3.5" />
+              </button>
+            </MacTooltip>
+            <MacTooltip label="Recents" side="top">
+              <button
+                id="button-recents"
+                type="button"
+                className="capsule-button"
+                aria-label="Recents"
+                disabled={!capabilities?.buttons}
+                onClick={() => onPressButton('appSwitcher')}
+              >
+                <Icon name="android-recents" className="icon w-3.5 h-3.5" />
+              </button>
+            </MacTooltip>
+            <span className="w-px h-4 mx-0.5 bg-separator flex-none" aria-hidden="true" />
+          </>
+        ) : (
+          <MacTooltip label="Home" side="top">
+            <button
+              id="button-home"
+              type="button"
+              className="capsule-button"
+              aria-label="Home"
+              disabled={!capabilities?.buttons}
+              onClick={() => onPressButton('home')}
+            >
+              <Icon name="home-grid" className="icon w-4 h-4" />
+            </button>
+          </MacTooltip>
+        )}
+
+        <MacTooltip label="Screenshot" side="top">
+          <button
+            id="button-screenshot"
+            type="button"
+            className="capsule-button"
+            aria-label="Screenshot"
+            disabled={!(connected && device?.state === 'booted') || capturingScreenshot}
+            onClick={onScreenshot}
+          >
+            <Icon name="viewfinder" className="icon w-4 h-4" />
+          </button>
+        </MacTooltip>
+
+        {canRecord && (
+          <MacTooltip label={recording ? 'Stop Recording' : 'Record Screen'} side="top">
+            <button
+              id="button-record"
+              type="button"
+              className="capsule-button record-button inline-flex items-center justify-center"
+              aria-label={recording ? 'Stop Recording' : 'Record Screen'}
+              aria-pressed={recording}
+              data-recording={String(recording)}
+              disabled={!(connected && device?.state === 'booted') || recordingBusy}
+              onClick={onToggleRecording}
+            >
+              <Icon name={recording ? 'stop' : 'record'} className="icon w-4 h-4" />
+              {recording && (
+                <span className="text-[11px] font-semibold tabular-nums">
+                  {formatDuration(recordingSeconds)}
+                </span>
+              )}
+            </button>
+          </MacTooltip>
+        )}
+      </div>
+
+      {/* Capsule 2: Rotate (click = left, Option-click = right) + foldable posture controls. */}
+      <div className="capsule">
+        <MacTooltip label="Rotate Left (⌥-click Right)" side="top">
+          <button
+            id="button-rotate"
+            type="button"
+            className="capsule-button"
+            aria-label="Rotate Left"
+            disabled={!capabilities?.rotation}
+            onClick={(event) => {
+              if (event.altKey) onRotateRight();
+              else onRotateLeft();
+            }}
+          >
+            <Icon name="rotate" className="icon w-4 h-4" />
+          </button>
+        </MacTooltip>
+
+        {posture && (
+          <div
+            id="posture-controls"
+            className="posture-controls flex flex-none items-center gap-0.5 ml-0.5 pl-1.5 border-l border-separator"
+            role="group"
+            aria-label="Posture"
+            aria-describedby="posture-reason"
+          >
+            {POSTURE_BUTTONS.map(({ preset, label, bookIcon, flipIcon }) => (
+              <MacTooltip key={preset} label={reason || label} side="top">
+                <button
+                  type="button"
+                  className="capsule-button"
+                  data-posture={preset}
+                  aria-pressed={posture.posture === preset}
+                  aria-label={label}
+                  disabled={!posture.settable?.includes(preset)}
+                  onClick={() => onFoldPosture(preset)}
+                >
+                  <Icon name={flipFoldable ? flipIcon : bookIcon} className="icon w-4 h-4" />
+                </button>
+              </MacTooltip>
+            ))}
+
+            <div className="flex items-center gap-2 px-1.5">
+              <span className="visually-hidden">Hinge Angle</span>
+              <MacSlider
+                id="hinge-angle"
+                min={0}
+                max={180}
+                step={1}
+                disabled={!posture.angleSettable}
+                value={Number.isFinite(displayedAngle) ? (displayedAngle as number) : 0}
+                ariaLabel="Hinge Angle"
+                ariaValueText={angleLabel === '–' ? 'Unknown' : angleLabel}
+                title={reason || (angleLabel === '–' ? 'Hinge Angle' : `Hinge Angle, ${angleLabel}`)}
+                className="w-[clamp(64px,11vw,96px)]"
+                onValueChange={(degrees) => onFoldAngle(degrees)}
+              />
+              <output
+                id="hinge-value"
+                htmlFor="hinge-angle"
+                aria-hidden="true"
+                className="min-w-[3.5ch] text-[11px] font-medium text-secondary tabular-nums text-right"
+              >
+                {angleLabel}
+              </output>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Capsule 3: Compact live stats / reconnect status pill. */}
+      <div id="mirror-pill" className="capsule status-pill" data-state={pillState}>
+        <MacTooltip
+          label={pillState === 'ended' ? 'Try Again' : (stats?.details ?? pillLabel)}
+          side="top"
+        >
+          <button
+            id="mirror-state"
+            type="button"
+            className="flex items-center gap-1.5 h-[30px] px-2.5 rounded-full border-0 bg-transparent text-[12px] font-medium text-primary whitespace-nowrap tabular-nums hover:bg-hover disabled:hover:bg-transparent transition-colors"
+            disabled={pillState !== 'ended'}
+            onClick={() => {
+              if (device && mirrorStatus === 'ended') onRetryMirror(device.id);
+            }}
+          >
+            <span className="status-pill-dot" aria-hidden="true" />
+            <span id="mirror-state-text">
+              {pillState === 'live' && stats ? stats.text : pillLabel}
+            </span>
+          </button>
+        </MacTooltip>
+      </div>
+
+      <p
+        id="posture-reason"
+        className="basis-full text-center text-[11px] text-secondary"
+        role="status"
+        hidden={!reason}
+      >
+        {reason}
+      </p>
+    </div>
+  );
+}

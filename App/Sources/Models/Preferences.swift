@@ -30,6 +30,19 @@ enum Preferences {
     /// Bool, default false: serve the devices to paired iPhones and iPads (Settings ▸ Remote).
     /// Not registered: `RemoteModel` reads it only in the live app, so a missing value means off.
     static let remoteControlEnabled = "RemoteControlEnabled"
+    /// String, default empty: host names the browser page may also be reached under, separated by
+    /// commas or spaces, such as an HTTPS proxy's name (Settings ▸ Remote). Kept only in the live
+    /// app, like `remoteControlEnabled`.
+    static let remoteBrowserAllowedHosts = "RemoteBrowserAllowedHosts"
+    /// Bool, default false: also serve the browser page over HTTPS to other machines on the local
+    /// network (Settings ▸ Remote ▸ Allow on This Network). Kept only in the live app, like
+    /// `remoteControlEnabled`.
+    static let remoteBrowserNetworkEnabled = "RemoteBrowserNetworkEnabled"
+    /// Bool, default true: a paired browser may call the debugging tools (the element tree, the
+    /// app list, launching and quitting apps, recent logs) from its side panel (Settings ▸ Remote
+    /// ▸ Allow Debugging Tools in the Browser). Kept only in the live app, like
+    /// `remoteControlEnabled`.
+    static let remoteBrowserToolsEnabled = "RemoteBrowserToolsEnabled"
     /// Bool, default false: show Tether's item in the menu bar (Settings ▸ General).
     static let showInMenuBar = "ShowInMenuBar"
     /// Data, JSON `[client raw value: AgentClientsModel.Connection]`: the helper path each agent

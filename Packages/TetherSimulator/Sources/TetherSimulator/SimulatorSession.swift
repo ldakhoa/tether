@@ -22,6 +22,7 @@ public final class SimulatorSession: DeviceSession {
     private let displayScale: Double
     private let activeDisplays = Broadcaster<ActiveDisplay>(delivery: .latestOnly, replaysLatest: true)
     private let foldWatch = Mutex<Task<Void, Never>?>(nil)
+    private let angleWatcher = Mutex<FoldableAngleWatcher?>(nil)
     private let hid: TSBHIDClient?
     private let orientationMonitor: OrientationMonitor?
     let simctl: Simctl
@@ -201,11 +202,21 @@ public final class SimulatorSession: DeviceSession {
     /// needs the simulator's newer input service.
     private var canSetHinge: Bool { hid?.supportsHinge == true }
 
-    /// The hinge angle Tether last sent; nil until then (a simulator boots closed).
-    private let hingeAngle = Mutex<Double?>(nil)
-    /// How fast the hinge was moving when the last angle was sent, in degrees a second: a fold
-    /// that takes over from one still easing carries on smoothly.
-    private let hingeVelocity = Mutex<Double>(0)
+    struct HingeReading {
+        var angle: Double?
+        var velocity = 0.0
+        var activeEases = 0
+        var isExternal = false
+
+        mutating func acceptExternalAngle(_ angle: Double) {
+            guard activeEases == 0, (0...180).contains(angle) else { return }
+            self.angle = angle
+            isExternal = true
+            velocity = 0
+        }
+    }
+
+    private let hinge = Mutex(HingeReading())
     /// The screen the angle asked for shows ("primary" or "primary-1") while a fold is under way;
     /// nil otherwise, when the session follows whichever screen the guest lights.
     private let foldScreen = Mutex<String?>(nil)
@@ -216,17 +227,17 @@ public final class SimulatorSession: DeviceSession {
 
     public func postureState() async throws -> PostureState {
         guard capabilities.contains(.foldable), let display = simulatorDisplay else { throw DeviceError.unsupported("folding") }
-        return Self.postureState(screenName: display.screenName, hingeAngle: hingeAngle.withLock { $0 }, canSetHinge: canSetHinge)
+        let reading = hinge.withLock { $0 }
+        return Self.postureState(screenName: display.screenName, hingeAngle: reading.angle,
+                                 canSetHinge: canSetHinge, angleIsExternal: reading.isExternal)
     }
 
-    /// The posture from the screen shown and the angle Tether set. The host cannot read the
-    /// hinge, so the angle counts only while the screen agrees with it (the cover below
-    /// `DevicePosture.innerDisplayOpening`, the inner display above
-    /// `DevicePosture.coverDisplayClosing`); the cover alone means 0°.
-    static func postureState(screenName: String?, hingeAngle: Double?, canSetHinge: Bool) -> PostureState {
+    /// A guest reading is authoritative. For angles sent by Tether, the lit screen helps
+    /// detect a hinge change made outside Tether when guest readings are unavailable.
+    static func postureState(screenName: String?, hingeAngle: Double?, canSetHinge: Bool, angleIsExternal: Bool = false) -> PostureState {
         let lit = posture(screenName: screenName)
         var angle = hingeAngle
-        if let set = angle, lit != .unknown,
+        if !angleIsExternal, let set = angle, lit != .unknown,
            lit == .closed ? set >= DevicePosture.innerDisplayOpening : set <= DevicePosture.coverDisplayClosing {
             angle = nil
         }
@@ -295,8 +306,12 @@ public final class SimulatorSession: DeviceSession {
     /// Sends the hinge angle about every display frame, easing from the last angle sent to
     /// `target`. Cancelled, it stops where it is and remembers how fast it was going.
     private func easeHinge(to target: Double, with hid: TSBHIDClient) async throws {
-        let start = hingeAngle.withLock { $0 } ?? (simulatorDisplay?.screenName == Self.innerScreenName ? 180 : 0)
-        var ease = HingeEase(value: start, target: target, velocity: hingeVelocity.withLock { $0 })
+        let fallback = simulatorDisplay?.screenName == Self.innerScreenName ? 180.0 : 0.0
+        var ease = hinge.withLock { reading in
+            reading.activeEases += 1
+            return HingeEase(value: reading.angle ?? fallback, target: target, velocity: reading.velocity)
+        }
+        defer { hinge.withLock { $0.activeEases -= 1 } }
         let clock = ContinuousClock()
         var last = clock.now
         var step = 1.0 / 60
@@ -306,8 +321,11 @@ public final class SimulatorSession: DeviceSession {
             try await send("setting the hinge") { completion in
                 hid.sendHingeAngle(value, completion: completion)
             }
-            hingeAngle.withLock { $0 = value }
-            hingeVelocity.withLock { $0 = ease.velocity }
+            hinge.withLock {
+                $0.angle = value
+                $0.isExternal = false
+                $0.velocity = ease.velocity
+            }
             if ease.isSettled { return }
             try await Task.sleep(for: .milliseconds(16))
             let now = clock.now
@@ -355,9 +373,10 @@ public final class SimulatorSession: DeviceSession {
         let clock = ContinuousClock()
         let deadline = clock.now + timeout
         while clock.now < deadline {
-            await followLitScreen()
+            try Task.checkCancellation()
+            if simulatorDisplay?.screenName != wanted { await followLitScreen() }
             if let display = simulatorDisplay, display.screenName == wanted, display.isLit {
-                await display.waitForChangeToSettle()
+                display.refreshFirstPicture()
                 return
             }
             try await Task.sleep(for: .milliseconds(100))
@@ -410,6 +429,21 @@ public final class SimulatorSession: DeviceSession {
             }
         }
         foldWatch.withLock { $0 = task }
+        if let binaryURL = FoldableAngleWatcher.binaryURL() {
+            let watcher = try? FoldableAngleWatcher.start(
+                udid: device.id.rawValue, developerDirectory: simctl.developerDirectory,
+                deviceSetPath: simctl.deviceSetPath?.path, binaryURL: binaryURL
+            ) { [weak self] angle in
+                guard let self, !self.isInvalidated.withLock({ $0 }) else { return }
+                self.hinge.withLock { $0.acceptExternalAngle(angle) }
+            }
+            angleWatcher.withLock { $0 = watcher }
+        }
+    }
+
+    deinit {
+        foldWatch.withLock { $0?.cancel() }
+        angleWatcher.withLock { $0?.stop() }
     }
 
     private func screenPropertiesChanged() {
@@ -448,7 +482,7 @@ public final class SimulatorSession: DeviceSession {
             guard let bridge = try TSBDisplay.integratedDisplays(of: device).first(where: { $0.deviceName == name }),
                   let surface = bridge.framebufferSurface
             else { return nil }
-            return try SimulatorDisplay(bridge: bridge, surface: surface, reportedScale: scale, showsCurrentPicture: bridge.isLit,
+            return try SimulatorDisplay(bridge: bridge, surface: surface, reportedScale: scale, waitsForLitPicture: true,
                                         onPropertiesChanged: onChange)
         }
         guard let next = opened else { return }
@@ -1192,6 +1226,10 @@ public final class SimulatorSession: DeviceSession {
         logChildren.terminateAll()
         SimulatorCameraFeeds.shared.stop(udid: device.id.rawValue)
         foldWatch.withLock { $0?.cancel() }
+        angleWatcher.withLock { watcher in
+            watcher?.stop()
+            watcher = nil
+        }
         simulatorDisplay?.stop()
         activeDisplays.finish()
         orientationMonitor?.invalidate()

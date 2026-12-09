@@ -13,7 +13,10 @@ public struct DaemonApprovalPolicy: Sendable {
     public func automaticDecision(for request: ApprovalRequest) -> ApprovalDecision? {
         guard !request.erasesData else { return nil }
         if request.askedEveryTime {
-            return request.canStopAsking && allowed.contains(request.actionKey) ? .allowedEarlier : nil
+            // Pairing cannot be remembered through the terminal, but explicitly naming it at
+            // launch permits unattended use, as in the app's headless approval policy.
+            let permitsExplicitAllow = request.canStopAsking || request.tool == "start_browser_pairing"
+            return permitsExplicitAllow && allowed.contains(request.actionKey) ? .allowedEarlier : nil
         }
         if allowed.contains(request.tool) { return .allowedEarlier }
         return allowAll ? .allowedWithoutAsking : nil

@@ -84,10 +84,18 @@ pub enum PrivacyService {
     Motion,
     Reminders,
     Siri,
+    Camera,
+    Notifications,
+    NotificationsCritical,
+    PhotosLimited,
+    Speech,
+    FaceId,
+    UserTracking,
+    HomeKit,
 }
 
 impl PrivacyService {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 21] = [
         Self::All,
         Self::Calendar,
         Self::ContactsLimited,
@@ -101,6 +109,14 @@ impl PrivacyService {
         Self::Motion,
         Self::Reminders,
         Self::Siri,
+        Self::Camera,
+        Self::Notifications,
+        Self::NotificationsCritical,
+        Self::PhotosLimited,
+        Self::Speech,
+        Self::FaceId,
+        Self::UserTracking,
+        Self::HomeKit,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -118,6 +134,14 @@ impl PrivacyService {
             Self::Motion => "motion",
             Self::Reminders => "reminders",
             Self::Siri => "siri",
+            Self::Camera => "camera",
+            Self::Notifications => "notifications",
+            Self::NotificationsCritical => "notifications-critical",
+            Self::PhotosLimited => "photos-limited",
+            Self::Speech => "speech",
+            Self::FaceId => "face-id",
+            Self::UserTracking => "user-tracking",
+            Self::HomeKit => "home-kit",
         }
     }
 
@@ -391,7 +415,15 @@ mod tests {
                 "microphone",
                 "motion",
                 "reminders",
-                "siri"
+                "siri",
+                "camera",
+                "notifications",
+                "notifications-critical",
+                "photos-limited",
+                "speech",
+                "face-id",
+                "user-tracking",
+                "home-kit",
             ]
         );
         assert_eq!(PermissionChange::names(), ["grant", "revoke", "reset"]);

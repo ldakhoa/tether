@@ -47,7 +47,11 @@ private final class Harness {
     let controller: HeadlessController
     let output = Output()
 
-    init(options: HeadlessOptions = HeadlessOptions(), notifications: Bool = true, devices: [DeviceDescriptor] = []) {
+    init(
+        options: HeadlessOptions = HeadlessOptions(), notifications: Bool = true, devices: [DeviceDescriptor] = [],
+        socketPath: String = "/scratch/mcp.sock", defaultSocketPath: String = "/scratch/mcp.sock",
+        startRemoteBrowser: (@MainActor (HeadlessOptions.RemoteBrowser) async throws -> BrowserAccessForRun)? = nil
+    ) {
         notifier = HandoffNotifier(center: handoffCenter)
         let handoffs = handoffs
         notifier.answer = { id, outcome in handoffs.answer(id, with: outcome) }
@@ -63,10 +67,12 @@ private final class Harness {
                 deviceName: { $0 == "A" ? "iPhone 17 Pro" : nil },
                 devices: { output.devices },
                 serverStatus: { "Running · 1 agent connected" },
-                socketPath: "/scratch/mcp.sock",
+                socketPath: socketPath,
+                defaultSocketPath: defaultSocketPath,
                 emit: { output.events.append($0) },
                 quit: { output.quits += 1 },
-                failed: { output.failures += 1 }
+                failed: { output.failures += 1 },
+                startRemoteBrowser: startRemoteBrowser
             )
         )
         controller.attach()
@@ -378,6 +384,101 @@ struct HeadlessEventTests {
         #expect(harness.lines(.stopped) == ["Tether stopped."])
     }
 
+    @Test func remoteBrowserSaysWhereThePageIsAndPrintsNoCode() async throws {
+        let page = URL(string: "http://localhost:48632/")!
+        var asked: [HeadlessOptions.RemoteBrowser] = []
+        let remote = HeadlessOptions.RemoteBrowser(network: true, allowedHosts: ["mac.example.ts.net"])
+        let harness = Harness(options: HeadlessOptions(remoteBrowser: remote)) { options in
+            asked.append(options)
+            return BrowserAccessForRun(
+                page: page, port: 48632, networkPages: [URL(string: "https://192.0.2.4:48634/")!],
+                certificateFingerprint: "AB CD", allowedHosts: ["mac.example.ts.net"], isOnForThisRun: true
+            )
+        }
+        harness.controller.serverChanged(.running(clientCount: 0))
+        await waitUntil { !harness.lines(.remote).isEmpty }
+        #expect(asked == [remote])
+        let event = try #require(harness.events.first { $0.kind == .remote })
+        #expect(event.message.hasPrefix("Remote control in a web browser is on until Tether quits: http://localhost:48632/"))
+        #expect(event.message.contains("ssh -L 48632:localhost:48632 <this Mac>"))
+        #expect(event.message.contains("On this network: https://192.0.2.4:48634/"))
+        #expect(event.message.contains("Certificate SHA-256: AB CD"))
+        #expect(event.message.contains("Proxy host names: mac.example.ts.net"))
+        #expect(event.message.contains("it asks here first, since start_browser_pairing is not in --allow"))
+        #expect(!event.message.contains("#pair="))
+        #expect(event.fields["page"] == .string("http://localhost:48632/"))
+        #expect(event.fields["port"] == .int(48632))
+        #expect(event.fields["network"] == .strings(["https://192.0.2.4:48634/"]))
+        #expect(event.fields["certificate_fingerprint"] == .string("AB CD"))
+        #expect(event.fields["remote_on_for_run"] == .bool(true))
+        #expect(event.fields["pairing_command"] == .string("tether remote browser"))
+        #expect(event.fields["pairing_asks_first"] == .bool(true))
+        #expect(event.fields["code"] == nil)
+        // After the start line, once.
+        #expect(harness.events.firstIndex { $0.kind == .started }! < harness.events.firstIndex { $0.kind == .remote }!)
+        harness.controller.serverChanged(.running(clientCount: 1))
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(harness.lines(.remote).count == 1)
+    }
+
+    @Test func remoteBrowserThatCannotStartIsAnErrorAndTheRunGoesOn() async {
+        let options = HeadlessOptions(allowedTools: ["start_browser_pairing"], remoteBrowser: .init())
+        let harness = Harness(options: options) { _ in
+            throw RemoteRefusal("The browser page could not start on port 48632: Address already in use")
+        }
+        harness.controller.serverChanged(.running(clientCount: 0))
+        await waitUntil { !harness.lines(.error).isEmpty }
+        #expect(harness.lines(.error) == ["Remote control in a web browser could not start: The browser page could not start on port 48632: Address already in use"])
+        #expect(harness.output.quits == 0)
+        #expect(harness.output.failures == 0)
+        #expect(harness.lines(.remote).isEmpty)
+
+        // Without the option nothing is turned on.
+        var called = false
+        let plain = Harness { _ in
+            called = true
+            throw RemoteRefusal("unused")
+        }
+        plain.controller.serverChanged(.running(clientCount: 0))
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(!called)
+    }
+
+    @Test func remoteBrowserAllowedSaysThePairingCommandWithoutAsking() async throws {
+        let options = HeadlessOptions(allowedTools: ["start_browser_pairing"], remoteBrowser: .init())
+        let harness = Harness(options: options) { _ in
+            BrowserAccessForRun(page: URL(string: "http://localhost:48632/")!, port: 48632, isOnForThisRun: false)
+        }
+        harness.controller.serverChanged(.running(clientCount: 0))
+        await waitUntil { !harness.lines(.remote).isEmpty }
+        let event = try #require(harness.events.first { $0.kind == .remote })
+        #expect(event.message.hasSuffix("For a pairing code, run tether remote browser."))
+        #expect(event.fields["pairing_asks_first"] == .bool(false))
+        #expect(event.fields["network_problem"] == nil)
+    }
+
+    @Test func remoteBrowserOnAnotherSocketSaysTheSocketInThePairingCommand() async throws {
+        let options = HeadlessOptions(allowedTools: ["start_browser_pairing"], remoteBrowser: .init())
+        let harness = Harness(
+            options: options, socketPath: "/scratch/tether ci/mcp.sock",
+            defaultSocketPath: "/Users/someone/Library/Application Support/Tether/mcp.sock"
+        ) { _ in
+            BrowserAccessForRun(page: URL(string: "http://localhost:48632/")!, port: 48632, isOnForThisRun: true)
+        }
+        harness.controller.serverChanged(.running(clientCount: 0))
+        await waitUntil { !harness.lines(.remote).isEmpty }
+        let event = try #require(harness.events.first { $0.kind == .remote })
+        #expect(event.message.hasSuffix("For a pairing code, run tether remote browser --socket '/scratch/tether ci/mcp.sock'."))
+        #expect(event.fields["pairing_command"] == .string("tether remote browser --socket '/scratch/tether ci/mcp.sock'"))
+    }
+
+    @Test func shellWordsQuoteOnlyWhatTheShellWouldSplit() {
+        #expect(HeadlessController.shellWord("/tmp/tether-ci/mcp.sock") == "/tmp/tether-ci/mcp.sock")
+        #expect(HeadlessController.shellWord("/tmp/a b/mcp.sock") == "'/tmp/a b/mcp.sock'")
+        #expect(HeadlessController.shellWord("/tmp/it's/mcp.sock") == "'/tmp/it'\\''s/mcp.sock'")
+        #expect(HeadlessController.shellWord("") == "''")
+    }
+
     @Test func theFirstLoadIsOneLine() {
         let harness = Harness()
         harness.controller.devicesChanged([])
@@ -463,6 +564,19 @@ struct HeadlessLaunchTests {
         #expect(!MenuBarSetting(store: scratchDefaults(), shown: true, headless: true).isShown)
     }
 
+    @Test func remoteBrowserArgumentsTurnItOnForTheRun() {
+        let options = HeadlessOptions(arguments: [
+            "Tether", "--headless", "--headless-remote-browser", "--headless-remote-network",
+            "--headless-remote-hosts", "mac.example.ts.net, proxy.example.com:8443",
+        ])
+        #expect(options?.remoteBrowser == HeadlessOptions.RemoteBrowser(network: true, allowedHosts: ["mac.example.ts.net", "proxy.example.com:8443"]))
+        let plain = HeadlessOptions(arguments: ["Tether", "--headless", "--headless-remote-browser"])
+        #expect(plain?.remoteBrowser == HeadlessOptions.RemoteBrowser())
+        // The network and host options mean nothing without the browser option.
+        let none = HeadlessOptions(arguments: ["Tether", "--headless", "--headless-remote-network", "--headless-remote-hosts", "a.example.com"])
+        #expect(none?.remoteBrowser == nil)
+    }
+
     @Test func withoutATerminalNotificationsStayOn() {
         let options = HeadlessOptions(arguments: ["Tether", "--headless", "--detached", "--headless-no-notifications"])
         #expect(options?.hasTerminal == false)
@@ -534,8 +648,35 @@ private func copyFile(agent: String = "Claude Code") -> ApprovalRequest {
     )
 }
 
+private func pairingRequest() -> ApprovalRequest {
+    ApprovalRequest(
+        client: claude, tool: "start_browser_pairing", title: "Let a web browser control this Mac's devices?",
+        askedEveryTime: true, actionKey: "start_browser_pairing", canStopAsking: false
+    )
+}
+
 @MainActor
 struct HeadlessAskedEveryTimeTests {
+    @Test func browserPairingTakesOnlyYAndNAndSavesNothing() async {
+        let harness = Harness()
+        let wait = await harness.ask(pairingRequest())
+        let line = harness.lines(.approval).first ?? ""
+        #expect(line.contains("y allow once · n deny (asked every time and never saved; only --allow start_browser_pairing skips the question)"))
+        #expect(!line.contains(" d "))
+        #expect(harness.events.first { $0.kind == .approval }?.fields["dont_ask_again_offered"] == .bool(false))
+        harness.controller.handle(line: "a")
+        #expect(harness.lines(.reply).last == "#1 is asked every time and never saved, so there is no a. Type y to allow it once or n to deny.")
+        harness.controller.handle(line: "d")
+        #expect(harness.lines(.reply).last == "#1 is never saved, so d is not offered. Type y or n.")
+        #expect(harness.approvals.pendingCount == 1)
+        harness.controller.handle(line: "y")
+        #expect(await wait.value == .allowOnce)
+        #expect(harness.approvals.policy.alwaysAllowed.isEmpty)
+        // Named in --allow, it runs without asking for the run.
+        let allowed = Harness(options: HeadlessOptions(allowedTools: ["start_browser_pairing"]))
+        #expect(await allowed.approvals.decide(pairingRequest()) == .allowedEarlier)
+    }
+
     @Test func theChoicesLineOffersDAndNoA() async {
         let harness = Harness()
         let wait = await harness.ask(script())

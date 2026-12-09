@@ -1,5 +1,7 @@
 import CoreGraphics
 import Foundation
+import ImageIO
+import IOSurface
 import Network
 import TetherCore
 import TetherCoreTesting
@@ -15,12 +17,14 @@ struct Loopback {
     let endpoint: NWEndpoint
     let credentials: ClientCredentials
 
-    init() async throws {
+    init(toolRunner: (any RemoteToolRunner)? = nil) async throws {
         backend = FakeBackend()
         registry = DeviceRegistry(backends: [backend])
         await registry.start()
         await registry.refresh()
-        server = try RemoteControlServer(registry: registry, store: MemorySecureStore(), hostName: "Test Mac", advertises: false)
+        server = try RemoteControlServer(
+            registry: registry, store: MemorySecureStore(), hostName: "Test Mac", advertises: false, toolRunner: toolRunner
+        )
         try await server.start()
         guard case .running(let port, _) = server.status else {
             throw TestFailure("server did not start: \(server.status)")
@@ -36,6 +40,15 @@ struct Loopback {
 
     func pair() async throws -> RemoteSession {
         try await RemoteSession.pair(code: try openPairing(), at: endpoint, credentials: credentials)
+    }
+
+    func pairCore() async throws -> SessionCore {
+        let channel = RemoteChannel(connection: NWConnection(to: endpoint, using: RemoteChannel.parameters()))
+        try await channel.start(timeout: .seconds(5))
+        let connection = try RemoteClientConnection.pair(config: credentials.config, code: openPairing())
+        let client = SessionCore(link: ClientLink(channel: channel, connection: connection), credentials: credentials)
+        _ = try await client.handshake(timeout: .seconds(5))
+        return client
     }
 
     func session(_ id: String = "FAKE-IPHONE") throws -> FakeSession {
@@ -72,6 +85,40 @@ func expectRejection(_ expected: Rejection, _ body: () async throws -> Void) asy
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct LoopbackTests {
+    @Test func streamsScaledJpegFramesWhenPreferred() async throws {
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let client = try await loop.pairCore()
+        defer { client.close(.closedByClient) }
+        let request = StreamRequest(deviceId: "FAKE-IPHONE", maxFps: 30, maxLongSide: 321, codecs: [.mjpeg, .h264])
+        let reply = try await client.request { .startStream(requestId: $0, request: request) }
+        guard case .streamStarted(let info) = reply else { throw TestFailure("missing stream format") }
+        #expect(info.codec == .mjpeg)
+        #expect(info.width == 148 && info.height == 321)
+        #expect(info.pointWidth == 402)
+        let stream = try #require(client.stream(info.streamId))
+        let display = try loop.session().fakeDisplay
+        var previous: VideoFrame?
+        for await event in stream.events {
+            guard case .frame(let frame) = event else { continue }
+            #expect(frame.streamId == info.streamId)
+            #expect(frame.keyframe && frame.parameterSets.isEmpty)
+            #expect(frame.data.starts(with: [0xFF, 0xD8]))
+            let source = try #require(CGImageSourceCreateWithData(frame.data as CFData, nil))
+            let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            #expect(image.width == 148 && image.height == 321)
+            stream.didDisplay(frame)
+            if let previous {
+                #expect(frame.sequence > previous.sequence)
+                #expect(frame.captureTimeUs > previous.captureTimeUs)
+                return
+            }
+            previous = frame
+            display.render(touch: CGPoint(x: 40, y: 40))
+        }
+        throw TestFailure("missing JPEG frames")
+    }
+
     @Test func pairsListsStreamsAndDeliversInput() async throws {
         let loop = try await Loopback()
         let session = try await loop.pair()
@@ -192,6 +239,170 @@ struct LoopbackTests {
         // Clock sync and frame statistics are measured.
         try await eventually("a round trip") { session.roundTrip != nil }
         #expect(stream.statistics().latencyMedianMs != nil)
+    }
+
+    @Test func foldsAndStreamsTheNewDisplayWithItsOwnTouchCoordinates() async throws {
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let deviceID = "FAKE-IPHONE"
+        let fake = try #require(try await loop.registry.session(for: DeviceID(deviceID)) as? FakeSession)
+        let inner = FakeDisplay(pixelSize: CGSize(width: 600, height: 840), scale: 1, pictureOrientation: .landscapeRight)
+        let channel = RemoteChannel(connection: NWConnection(to: loop.endpoint, using: RemoteChannel.parameters()))
+        try await channel.start(timeout: .seconds(5))
+        let connection = try RemoteClientConnection.pair(config: loop.credentials.config, code: loop.openPairing())
+        let client = SessionCore(link: ClientLink(channel: channel, connection: connection), credentials: loop.credentials)
+        defer { client.close(.closedByClient) }
+        let connected = try await client.handshake(timeout: .seconds(5))
+        #expect(connected.version == 5)
+
+        let nonFoldable = try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .posture(.open)) }
+        guard case .failed(let unsupported) = nonFoldable else { throw TestFailure("a regular phone accepted a fold") }
+        #expect(unsupported.code == .unsupported)
+        fake.makeFoldable(
+            PostureState(posture: .closed, settable: Set(DevicePosture.presets), hingeAngle: 0, angleSettable: true),
+            display: ActiveDisplay(id: 0, name: "Cover", info: fake.fakeDisplay.info), inner: inner
+        )
+
+        let request = StreamRequest(deviceId: deviceID, maxFps: 30, maxLongSide: 320, codecs: [.h264])
+        let reply = try await client.request { .startStream(requestId: $0, request: request) }
+        guard case .streamStarted(let cover) = reply else { throw TestFailure("missing cover format") }
+        #expect(cover.pointWidth == Float(fake.fakeDisplay.info.pointSize.width))
+        #expect(cover.orientation == .portrait)
+        let stream = try #require(client.stream(cover.streamId))
+        var events = stream.events.makeAsyncIterator()
+
+        let open = try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .posture(.open)) }
+        #expect(open == .done)
+        var sawInnerFormat = false
+        while let event = await events.next() {
+            if case .format(let format) = event, format.pointWidth == 600 {
+                sawInnerFormat = true
+                #expect(format.pointHeight == 840)
+                #expect(format.orientation == .landscapeRight)
+                #expect(format.width == 228 && format.height == 320)
+            }
+            if sawInnerFormat, case .frame(let frame) = event {
+                #expect(frame.keyframe)
+                let decoder = VideoDecoder()
+                let picture = try #require(try decoder.decode(frame))
+                #expect(picture.width == 228 && picture.height == 320)
+                stream.didDisplay(frame)
+                break
+            }
+        }
+        #expect(sawInnerFormat)
+
+        let point = RemoteTouch(finger: 0, phase: .began, x: 0.25, y: 0.75)
+        client.send(.foldableTouches(streamId: stream.id, displayRevision: 1, touches: [point]))
+        client.send(.foldableTouches(streamId: stream.id, displayRevision: 2, touches: [point]))
+        // The reply goes through the same input queue, after both touch messages.
+        let half = try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(130)) }
+        #expect(half == .done)
+        #expect(fake.events.filter { if case .touch = $0 { true } else { false } } == [
+            .touch(.began, CGPoint(x: 150, y: 630))
+        ])
+        #expect(try await fake.postureState().hingeAngle == 130)
+        #expect(stream.info.pointWidth == 600)
+
+        let cancel = RemoteTouch(finger: 0, phase: .cancelled, x: 0.25, y: 0.75)
+        client.send(.foldableTouches(streamId: stream.id, displayRevision: 2, touches: [cancel]))
+        client.send(.stopStream(streamId: stream.id))
+        // A viewer replacing its stream must still be able to release a finger on the old one.
+        fake.makeFoldable(
+            PostureState(posture: .open, unsupportedReason: "The hinge is read-only.", hingeAngle: 180),
+            display: ActiveDisplay(id: 0, name: "Cover", info: fake.fakeDisplay.info), inner: inner
+        )
+        let refused = try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .posture(.closed)) }
+        guard case .failed(let error) = refused else { throw TestFailure("read-only hinge accepted a fold") }
+        #expect(error.code == .unsupported)
+        #expect(error.message == "The hinge is read-only.")
+        #expect(fake.events.contains(.touch(.cancelled, CGPoint(x: 150, y: 630))))
+    }
+
+    @Test func stopsVideoDuringAFoldAndKeepsEarlierTouchesInOrder() async throws {
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let deviceID = "FAKE-IPHONE"
+        let fake = try #require(try await loop.registry.session(for: DeviceID(deviceID)) as? FakeSession)
+        let inner = FakeDisplay(pixelSize: CGSize(width: 320, height: 400), scale: 1)
+        fake.makeTwoScreenFoldable(inner: inner, foldDuration: .seconds(3))
+        fake.fakeDisplay.startAnimating(framesPerSecond: 30)
+        defer { fake.fakeDisplay.stopAnimating() }
+        let client = try await loop.pairCore()
+        defer { client.close(.closedByClient) }
+
+        let request = StreamRequest(deviceId: deviceID, maxFps: 30, maxLongSide: 320, codecs: [.h264])
+        let reply = try await client.request { .startStream(requestId: $0, request: request) }
+        guard case .streamStarted(let info) = reply else { throw TestFailure("missing the original stream") }
+        let old = try #require(client.stream(info.streamId))
+        try await eventually("the original stream to receive video") { (old.feedback()?.framesReceived ?? 0) > 0 }
+
+        // This angle keeps the cover active while the fold holds the input queue.
+        let fold = Task {
+            try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(15)) }
+        }
+        defer { fold.cancel() }
+        try await eventually("the fold to reach the device") { fake.events.contains(.fold(.hingeAngle(15))) }
+
+        let beforeStop = RemoteTouch(finger: 0, phase: .ended, x: 0.5, y: 0.5)
+        let afterStop = RemoteTouch(finger: 0, phase: .began, x: 0.5, y: 0.5)
+        client.send(.foldableTouches(streamId: old.id, displayRevision: 1, touches: [beforeStop]))
+        client.send(.stopStream(streamId: old.id))
+        client.send(.foldableTouches(streamId: old.id, displayRevision: 1, touches: [afterStop]))
+
+        // The next start runs through the same receive path as stop, independently of input.
+        let replacement = try await client.request { .startStream(requestId: $0, request: request) }
+        guard case .streamStarted(let newInfo) = replacement else { throw TestFailure("missing the replacement stream") }
+        let running = try #require(client.stream(newInfo.streamId))
+        _ = old.feedback()
+        var newFrames: UInt32 = 0
+        try await eventually("three frames on the replacement stream", timeout: .seconds(1)) {
+            newFrames += running.feedback()?.framesReceived ?? 0
+            return newFrames >= 3
+        }
+        #expect(old.feedback()?.framesReceived == 0)
+        let touches = { fake.events.filter { if case .touch = $0 { true } else { false } } }
+        #expect(touches().isEmpty)
+
+        #expect(try await fold.value == .done)
+        let fence = try await client.request { .setOrientation(requestId: $0, deviceId: deviceID, orientation: .portrait) }
+        #expect(fence == .done)
+        #expect(touches() == [.touch(.ended, CGPoint(x: 201, y: 437))])
+    }
+
+    @Test func aPacedPictureKeepsItsArrivalTimeUnlessItsSurfaceWasRedrawn() async throws {
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let client = try await loop.pairCore()
+        defer { client.close(.closedByClient) }
+        let request = StreamRequest(deviceId: "FAKE-IPHONE", maxFps: 1, maxLongSide: 320, codecs: [.h264])
+        let reply = try await client.request { .startStream(requestId: $0, request: request) }
+        guard case .streamStarted(let info) = reply else { throw TestFailure("missing stream format") }
+        let stream = try #require(client.stream(info.streamId))
+        let display = try loop.session().fakeDisplay
+        var events = stream.events.makeAsyncIterator()
+        func nextFrame() async throws -> VideoFrame {
+            while let event = await events.next() {
+                if case .frame(let frame) = event { return frame }
+            }
+            throw TestFailure("stream ended before a frame arrived")
+        }
+
+        let first = try await nextFrame()
+        display.render(touch: CGPoint(x: 40, y: 40))
+        let still = try await nextFrame()
+        #expect(still.captureTimeUs - first.captureTimeUs < 300_000)
+
+        display.render(touch: CGPoint(x: 50, y: 50))
+        try await Task.sleep(for: .milliseconds(100))
+        // Simulate the device changing the shared framebuffer before its next callback arrives.
+        let surface = try #require(display.latestFrame?.surface)
+        let changedAt = RemoteClock.nowMicros()
+        surface.lock(options: [], seed: nil)
+        surface.baseAddress.storeBytes(of: UInt32(0xFF00_FF00), as: UInt32.self)
+        surface.unlock(options: [], seed: nil)
+        let redrawn = try await nextFrame()
+        #expect(redrawn.captureTimeUs >= changedAt)
     }
 
     @Test func reconnectsWithoutACode() async throws {

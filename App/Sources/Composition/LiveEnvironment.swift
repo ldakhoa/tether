@@ -32,42 +32,20 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     // One recorder for the mirror's record button and the agent's start_recording, so either
     // side sees and can stop what the other started.
-    let recording = SurfaceRecorder(options: { LiveServices.recordingOptions() }, deviceFrame: LiveServices.recordingFrame)
+    let recorder = SurfaceRecorder(options: { LiveServices.recordingOptions() }, deviceFrame: LiveServices.recordingFrame)
+    let recording = IndexedRecordingService(recorder)
+    let rollingBuffer = RollingBufferStore(registry: registry)
     // One capture service for the Network tab and the agent's network tools, so either side
     // sees what the other captured. Nil when the proxy engine cannot start.
     let network = try? ProxyNetworkCaptureService()
     // One Lookin client for the agent's view inspection tools and any inspector in the UI:
     // LookinServer serves a single client per app.
     let lookin = LookinClient()
-    // Settings ▸ Remote: serves the same devices to paired iPhones and iPads. Off until the person
-    // turns it on; its keys (in the Keychain, or a file in a build signed ad hoc) are read only
-    // then.
-    let remote = LiveRemoteControl(registry: registry, store: secrets.remoteStore())
     // Build & Run in the window and the agent's build_and_run build into the same folder, which
     // Settings ▸ Advanced shows and clears.
     let builds = BuildCache.defaultFolder
     // The core's folders follow the running build, so a Debug build never writes the release's.
     let buildHistoryStore = LiveBuildHistoryService.defaultStoreURL(for: Tether.identity)
-    let prepareToQuit: @Sendable () async -> Void = {
-        // Disconnects paired devices and stops advertising.
-        remote.stop()
-        // Takes simulators off the proxy, so none is left pointing at a port that is gone.
-        if let network { _ = await network.stopAllCaptures() }
-        // Frees the apps for the Lookin app or another client.
-        await lookin.disconnectAll()
-        // Simulators an agent made as temporary go with the app, by id. Quitting waits only a few
-        // seconds for this; what it misses stays on the record and goes at the next launch.
-        await TemporarySimulatorRecord.standard.deleteOwn(using: registry)
-        // Settings ▸ General ▸ Shut Down Simulators When Tether Quits.
-        if Preferences.stopsSimulatorsOnQuit() {
-            let running = await registry.refresh().filter { $0.kind == .simulator && $0.isBooted }
-            await withTaskGroup(of: Void.self) { group in
-                for device in running {
-                    group.addTask { try? await registry.shutdown(device.id) }
-                }
-            }
-        }
-    }
     // select_device, the mirroring tools and remove_device_from_list act on the app's models.
     let window = AgentWindowRelay()
     // get_tether_settings, set_tether_setting and export_diagnostics act on the app's settings and
@@ -90,6 +68,18 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         // notification when the person is not looking.
         handoff: automation,
         recording: recording,
+        rollingBuffer: rollingBuffer,
+        inputObserver: { deviceID, input in
+            let kind = RecordingInputEvent.Kind(rawValue: input.kind.rawValue) ?? .other
+            let event = RecordingInputEvent(
+                timestamp: input.timestamp, kind: kind, action: input.action, summary: input.action,
+                x: input.point.map { Double($0.x) }, y: input.point.map { Double($0.y) },
+                endTimestamp: input.endTimestamp,
+                endX: input.endPoint.map { Double($0.x) }, endY: input.endPoint.map { Double($0.y) }
+            )
+            await recorder.recordEvent(event, deviceID: deviceID)
+            await rollingBuffer.recordEvent(event, deviceID: deviceID)
+        },
         serverVersion: version ?? "0",
         options: TetherAgentServer.Options(
             // Settings ▸ MCP can turn the lookin_* tools off; read once, at launch.
@@ -104,12 +94,40 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
             webInspector: webInspector,
             window: window,
             app: appControl,
+            // start_browser_pairing turns remote control in a web browser on for this run.
+            browser: appControl,
             // `tether headless`: no window tools, and the instructions say nobody sees a mirror.
             headless: LaunchOptions.current.headless != nil,
             screenGate: automation,
             buildHistoryStore: buildHistoryStore
         )
     )
+    // Settings ▸ Remote: serves the same devices to paired iPhones and iPads. Off until the person
+    // turns it on; the Keychain is read only then. A paired browser's debugging panel calls the
+    // core's short list of remote tools through the agent server (Settings ▸ Remote can turn it
+    // off).
+    let remote = LiveRemoteControl(registry: registry, store: secrets.remoteStore(), toolRunner: AgentToolRunner(server: server))
+    let prepareToQuit: @Sendable () async -> Void = {
+        // Disconnects paired devices and stops advertising.
+        remote.stop()
+        await rollingBuffer.stopAll()
+        // Takes simulators off the proxy, so none is left pointing at a port that is gone.
+        if let network { _ = await network.stopAllCaptures() }
+        // Frees the apps for the Lookin app or another client.
+        await lookin.disconnectAll()
+        // Simulators an agent made as temporary go with the app, by id. Quitting waits only a few
+        // seconds for this; what it misses stays on the record and goes at the next launch.
+        await TemporarySimulatorRecord.standard.deleteOwn(using: registry)
+        // Settings ▸ General ▸ Shut Down Simulators When Tether Quits.
+        if Preferences.stopsSimulatorsOnQuit() {
+            let running = await registry.refresh().filter { $0.kind == .simulator && $0.isBooted }
+            await withTaskGroup(of: Void.self) { group in
+                for device in running {
+                    group.addTask { try? await registry.shutdown(device.id) }
+                }
+            }
+        }
+    }
     // `tether headless --no-notifications` posts none, and asks for no permission.
     let notifications: any HandoffNotificationCenter = LaunchOptions.current.headless?.postsNotifications == false
         ? SilentHandoffNotificationCenter()
@@ -217,7 +235,8 @@ enum LiveServices {
             container: format == .mov ? .mov : .mp4,
             directory: Preferences.recordingFolder(in: defaults),
             includesDeviceFrame: defaults.bool(forKey: Preferences.recordingsIncludeFrame),
-            frameBackground: FramedCaptureSettings.background(format: format, in: defaults)
+            frameBackground: FramedCaptureSettings.background(format: format, in: defaults),
+            writeIndex: IndexedRecordingService.writesIndex
         )
     }
 

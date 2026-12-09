@@ -181,6 +181,7 @@ enum ClientPhase {
     },
     Established {
         session: Box<Session>,
+        version: u16,
     },
     Closed,
 }
@@ -255,9 +256,28 @@ impl ClientConnection {
         std::mem::take(&mut self.outgoing)
     }
 
+    /// The version the session settled on, once it is established.
+    pub fn version(&self) -> Option<u16> {
+        match self.phase {
+            ClientPhase::Established { version, .. } => Some(version),
+            _ => None,
+        }
+    }
+
+    /// Seals a message. One the session's version does not have is refused, not sent: the
+    /// host could not decode it and would end the session.
     pub fn send(&mut self, message: &ClientMessage) -> Result<(), ProtocolError> {
         match &mut self.phase {
-            ClientPhase::Established { session } => session.seal(message, &mut self.outgoing),
+            ClientPhase::Established { session, version } => {
+                let needed = message.min_version();
+                if needed > *version {
+                    return Err(ProtocolError::NeedsVersion {
+                        needed,
+                        session: *version,
+                    });
+                }
+                session.seal(message, &mut self.outgoing)
+            }
             ClientPhase::Closed => Err(ProtocolError::Closed),
             _ => Err(ProtocolError::NotEstablished),
         }
@@ -364,7 +384,7 @@ impl ClientConnection {
                         host_name,
                         version,
                     });
-                    ClientPhase::Established { session }
+                    ClientPhase::Established { session, version }
                 }
                 Ok(None) => ClientPhase::AwaitWelcome {
                     session,
@@ -382,9 +402,22 @@ impl ClientConnection {
                 }
                 Err(error) => return Err(error),
             },
-            (ClientPhase::Established { mut session }, FrameKind::Transport) => {
+            (
+                ClientPhase::Established {
+                    mut session,
+                    version,
+                },
+                FrameKind::Transport,
+            ) => {
                 match session.open::<HostEnvelope>(&frame.body)? {
                     Some(HostEnvelope::Message(message)) => {
+                        let needed = message.min_version();
+                        if needed > version {
+                            return Err(ProtocolError::NeedsVersion {
+                                needed,
+                                session: version,
+                            });
+                        }
                         events.push(ClientEvent::Message(message))
                     }
                     Some(HostEnvelope::Welcome) => {
@@ -392,7 +425,7 @@ impl ClientConnection {
                     }
                     None => {}
                 }
-                ClientPhase::Established { session }
+                ClientPhase::Established { session, version }
             }
             (_, kind) => return Err(ProtocolError::UnexpectedFrame(kind.name())),
         };
@@ -512,6 +545,7 @@ enum HostPhase {
     },
     Established {
         session: Box<Session>,
+        version: u16,
     },
     Closed,
 }
@@ -565,9 +599,26 @@ impl HostConnection {
         std::mem::take(&mut self.outgoing)
     }
 
+    /// The version the session settled on, once it is established.
+    pub fn version(&self) -> Option<u16> {
+        match self.phase {
+            HostPhase::Established { version, .. } => Some(version),
+            _ => None,
+        }
+    }
+
+    /// Seals a message. One the session's version does not have is refused, not sent: the
+    /// client could not decode it and would end the session.
     pub fn send(&mut self, message: HostMessage) -> Result<(), ProtocolError> {
         match &mut self.phase {
-            HostPhase::Established { session } => {
+            HostPhase::Established { session, version } => {
+                let needed = message.min_version();
+                if needed > *version {
+                    return Err(ProtocolError::NeedsVersion {
+                        needed,
+                        session: *version,
+                    });
+                }
                 session.seal(&HostEnvelope::Message(message), &mut self.outgoing)
             }
             HostPhase::Closed => Err(ProtocolError::Closed),
@@ -676,14 +727,27 @@ impl HostConnection {
                     client_name,
                     version,
                 });
-                self.phase = HostPhase::Established { session };
+                self.phase = HostPhase::Established { session, version };
                 Ok(())
             }
-            (HostPhase::Established { mut session }, FrameKind::Transport) => {
+            (
+                HostPhase::Established {
+                    mut session,
+                    version,
+                },
+                FrameKind::Transport,
+            ) => {
                 if let Some(message) = session.open::<ClientMessage>(&frame.body)? {
+                    let needed = message.min_version();
+                    if needed > version {
+                        return Err(ProtocolError::NeedsVersion {
+                            needed,
+                            session: version,
+                        });
+                    }
                     events.push(HostEvent::Message(message));
                 }
-                self.phase = HostPhase::Established { session };
+                self.phase = HostPhase::Established { session, version };
                 Ok(())
             }
             (_, FrameKind::Reject) => Err(ProtocolError::UnexpectedFrame("reject")),
@@ -907,7 +971,10 @@ mod tests {
         assert!(pair.host.is_established());
         assert!(matches!(
             pair.client_events.last(),
-            Some(ClientEvent::Established { version: 1, .. })
+            Some(ClientEvent::Established {
+                version: crate::PROTOCOL_VERSION,
+                ..
+            })
         ));
         pair.client.send(&ClientMessage::SubscribeDevices).unwrap();
         pair.pump().unwrap();
@@ -948,7 +1015,7 @@ mod tests {
             vec![HostEvent::Established {
                 client_id: "client-1".into(),
                 client_name: "iPad".into(),
-                version: 1
+                version: crate::PROTOCOL_VERSION
             }]
         );
 
@@ -1139,6 +1206,324 @@ mod tests {
         );
     }
 
+    /// A version 1 client (the iOS app before tools) and a current host settle on 1, and
+    /// neither side lets a version 2 message onto that session.
+    #[test]
+    fn a_version_one_session_carries_no_version_two_messages() {
+        let (host_key, client_key, paired, trusted) = paired_once();
+        let mut config = client_config(&client_key);
+        config.versions = VersionRange { min: 1, max: 1 };
+        let client = ClientConnection::connect(config, paired).unwrap();
+        let host = HostConnection::new(
+            host_config(&host_key),
+            vec![trusted],
+            Arc::new(PairingGate::new()),
+        )
+        .unwrap();
+        let mut pair = Pair {
+            client,
+            host,
+            client_events: vec![],
+            host_events: vec![],
+        };
+        pair.pump().unwrap();
+        assert_eq!(pair.client.version(), Some(1));
+        assert_eq!(pair.host.version(), Some(1));
+        assert_eq!(
+            pair.client
+                .send(&ClientMessage::ListTools { request_id: 1 }),
+            Err(ProtocolError::NeedsVersion {
+                needed: 2,
+                session: 1
+            })
+        );
+        assert_eq!(
+            pair.host.send(HostMessage::Reply {
+                request_id: 1,
+                result: ReplyResult::Tools { tools: vec![] },
+            }),
+            Err(ProtocolError::NeedsVersion {
+                needed: 2,
+                session: 1
+            })
+        );
+        // Refusing sent nothing and broke nothing: version 1 messages still flow.
+        assert!(pair.client.take_outgoing().is_empty());
+        assert!(pair.host.take_outgoing().is_empty());
+        pair.host
+            .send(HostMessage::Reply {
+                request_id: 1,
+                result: ReplyResult::Failed(RemoteError {
+                    code: ErrorCode::Unsupported,
+                    message: "Tools need a newer app.".into(),
+                }),
+            })
+            .unwrap();
+        pair.client.send(&ClientMessage::SubscribeDevices).unwrap();
+        pair.pump().unwrap();
+        assert!(matches!(
+            pair.client_events.last(),
+            Some(ClientEvent::Message(HostMessage::Reply {
+                result: ReplyResult::Failed(_),
+                ..
+            }))
+        ));
+        assert_eq!(
+            pair.host_events.last(),
+            Some(&HostEvent::Message(ClientMessage::SubscribeDevices))
+        );
+    }
+
+    #[test]
+    fn a_current_session_carries_tool_messages() {
+        let (host_key, client_key, paired, trusted) = paired_once();
+        let client = ClientConnection::connect(client_config(&client_key), paired).unwrap();
+        let host = HostConnection::new(
+            host_config(&host_key),
+            vec![trusted],
+            Arc::new(PairingGate::new()),
+        )
+        .unwrap();
+        let mut pair = Pair {
+            client,
+            host,
+            client_events: vec![],
+            host_events: vec![],
+        };
+        pair.pump().unwrap();
+        assert_eq!(pair.client.version(), Some(crate::PROTOCOL_VERSION));
+        let call = ClientMessage::CallTool {
+            request_id: 9,
+            device_id: "00000000-0000-0000-0000-00000000A001".into(),
+            tool: "list_apps".into(),
+            arguments_json: "{}".into(),
+        };
+        pair.client.send(&call).unwrap();
+        let reply = HostMessage::Reply {
+            request_id: 9,
+            result: ReplyResult::Tool(ToolResult {
+                text: "[]".into(),
+                images: vec![],
+                is_error: false,
+                truncated: false,
+            }),
+        };
+        pair.host.send(reply.clone()).unwrap();
+        pair.pump().unwrap();
+        assert_eq!(pair.host_events.last(), Some(&HostEvent::Message(call)));
+        assert_eq!(
+            pair.client_events.last(),
+            Some(&ClientEvent::Message(reply))
+        );
+    }
+
+    #[test]
+    fn foldable_messages_are_only_sent_on_version_three() {
+        for version in 1..=3 {
+            let (host_key, client_key, paired, trusted) = paired_once();
+            let mut config = client_config(&client_key);
+            config.versions.max = version;
+            let client = ClientConnection::connect(config, paired).unwrap();
+            let host = HostConnection::new(
+                host_config(&host_key),
+                vec![trusted],
+                Arc::new(PairingGate::new()),
+            )
+            .unwrap();
+            let mut pair = Pair {
+                client,
+                host,
+                client_events: vec![],
+                host_events: vec![],
+            };
+            pair.pump().unwrap();
+            assert_eq!(pair.client.version(), Some(version));
+            assert_eq!(pair.host.version(), Some(version));
+            let request = ClientMessage::SetPosture {
+                request_id: 8,
+                device_id: "test-duo".into(),
+                target: FoldTarget::HingeAngle(130.5),
+            };
+            let touches = ClientMessage::FoldableTouches {
+                stream_id: 1,
+                display_revision: 2,
+                touches: vec![TouchPoint {
+                    finger: 0,
+                    phase: TouchPhase::Began,
+                    x: 0.25,
+                    y: 0.75,
+                }],
+            };
+            let update = HostMessage::PostureChanged {
+                stream_id: 1,
+                state: FoldableState {
+                    posture: Posture::HalfOpen,
+                    hinge_angle: Some(130.5),
+                    settable: vec![Posture::Closed, Posture::HalfOpen, Posture::Open],
+                    angle_settable: true,
+                    unsupported_reason: None,
+                    display_revision: 2,
+                },
+            };
+            let refused = Err(ProtocolError::NeedsVersion {
+                needed: 3,
+                session: version,
+            });
+            if version < 3 {
+                assert_eq!(pair.client.send(&request), refused);
+                assert_eq!(pair.client.send(&touches), refused);
+                assert_eq!(pair.host.send(update), refused);
+                assert!(pair.client.take_outgoing().is_empty());
+                assert!(pair.host.take_outgoing().is_empty());
+                continue;
+            }
+            pair.client.send(&request).unwrap();
+            pair.client.send(&touches).unwrap();
+            pair.host.send(update.clone()).unwrap();
+            pair.pump().unwrap();
+            assert!(
+                pair.host_events
+                    .ends_with(&[HostEvent::Message(request), HostEvent::Message(touches),])
+            );
+            assert_eq!(
+                pair.client_events.last(),
+                Some(&ClientEvent::Message(update))
+            );
+        }
+    }
+
+    #[test]
+    fn foldable_model_messages_are_only_sent_on_version_four() {
+        for version in 1..=4 {
+            let (host_key, client_key, paired, trusted) = paired_once();
+            let mut config = client_config(&client_key);
+            config.versions.max = version;
+            let client = ClientConnection::connect(config, paired).unwrap();
+            let host = HostConnection::new(
+                host_config(&host_key),
+                vec![trusted],
+                Arc::new(PairingGate::new()),
+            )
+            .unwrap();
+            let mut pair = Pair {
+                client,
+                host,
+                client_events: vec![],
+                host_events: vec![],
+            };
+            pair.pump().unwrap();
+            assert_eq!(pair.client.version(), Some(version));
+            assert_eq!(pair.host.version(), Some(version));
+            let configure = ClientMessage::ConfigureFoldableModel {
+                stream_id: 1,
+                enabled: true,
+                view_width: 900.0,
+                view_height: 700.0,
+                pixels_per_point: 2.0,
+                appearance: Appearance::Dark,
+            };
+            let ack = ClientMessage::FoldableModelAck {
+                stream_id: 1,
+                sequence: 3,
+            };
+            let unavailable = HostMessage::FoldableModelUnavailable { stream_id: 1 };
+            let refused = Err(ProtocolError::NeedsVersion {
+                needed: 4,
+                session: version,
+            });
+            if version < 4 {
+                assert_eq!(pair.client.send(&configure), refused);
+                assert_eq!(pair.client.send(&ack), refused);
+                assert_eq!(pair.host.send(unavailable), refused);
+                continue;
+            }
+            pair.client.send(&configure).unwrap();
+            pair.client.send(&ack).unwrap();
+            pair.host.send(unavailable.clone()).unwrap();
+            pair.pump().unwrap();
+            assert!(
+                pair.host_events
+                    .ends_with(&[HostEvent::Message(configure), HostEvent::Message(ack)])
+            );
+            assert_eq!(
+                pair.client_events.last(),
+                Some(&ClientEvent::Message(unavailable))
+            );
+        }
+    }
+
+    #[test]
+    fn mjpeg_streams_require_version_five() {
+        let (host_key, client_key, paired, trusted) = paired_once();
+        for version in 1..=5 {
+            let mut config = client_config(&client_key);
+            config.versions.max = version;
+            let client = ClientConnection::connect(config, paired.clone()).unwrap();
+            let host = HostConnection::new(
+                host_config(&host_key),
+                vec![trusted.clone()],
+                Arc::new(PairingGate::new()),
+            )
+            .unwrap();
+            let mut pair = Pair {
+                client,
+                host,
+                client_events: vec![],
+                host_events: vec![],
+            };
+            pair.pump().unwrap();
+            assert_eq!(pair.client.version(), Some(version));
+            assert_eq!(pair.host.version(), Some(version));
+
+            let request = ClientMessage::StartStream {
+                request_id: 1,
+                request: StreamRequest {
+                    device_id: "A".into(),
+                    max_fps: 60,
+                    max_long_side: 720,
+                    codecs: vec![VideoCodec::H264, VideoCodec::Mjpeg],
+                },
+            };
+            let info = StreamInfo {
+                stream_id: 1,
+                device_id: "A".into(),
+                codec: VideoCodec::Mjpeg,
+                width: 360,
+                height: 720,
+                point_width: 360.0,
+                point_height: 720.0,
+                orientation: Orientation::Portrait,
+                capabilities: DeviceCapabilities::default(),
+            };
+            let reply = HostMessage::Reply {
+                request_id: 1,
+                result: ReplyResult::StreamStarted(info.clone()),
+            };
+            let format = HostMessage::StreamFormat(info);
+            if version < 5 {
+                let refused = Err(ProtocolError::NeedsVersion {
+                    needed: 5,
+                    session: version,
+                });
+                assert_eq!(pair.client.send(&request), refused);
+                assert_eq!(pair.host.send(reply), refused);
+                assert_eq!(pair.host.send(format), refused);
+                assert!(pair.client.take_outgoing().is_empty());
+                assert!(pair.host.take_outgoing().is_empty());
+            } else {
+                pair.client.send(&request).unwrap();
+                pair.host.send(reply.clone()).unwrap();
+                pair.host.send(format.clone()).unwrap();
+                pair.pump().unwrap();
+                assert_eq!(pair.host_events.last(), Some(&HostEvent::Message(request)));
+                assert!(
+                    pair.client_events
+                        .ends_with(&[ClientEvent::Message(reply), ClientEvent::Message(format),])
+                );
+            }
+        }
+    }
+
     #[test]
     fn versions_that_do_not_overlap_are_refused_with_the_hosts_range() {
         let mut config = client_config(&generate_keypair());
@@ -1158,8 +1543,8 @@ mod tests {
         assert_eq!(
             pair.client_events,
             vec![ClientEvent::Rejected(Rejection::VersionMismatch {
-                min: 1,
-                max: 1
+                min: crate::version::MIN_PROTOCOL_VERSION,
+                max: crate::PROTOCOL_VERSION
             })]
         );
         // A version mismatch spends no pairing attempt.

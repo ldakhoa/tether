@@ -1,0 +1,197 @@
+import Foundation
+import Network
+import Synchronization
+import TetherCore
+import TetherCoreTesting
+import Testing
+@testable import TetherRemoteClient
+@testable import TetherRemoteHost
+
+/// A tool runner with two tools: `list_apps` answers at once with what `answer` returns,
+/// `slow` waits until `release()`.
+final class FakeToolRunner: RemoteToolRunner {
+    private struct State {
+        var calls: [RemoteToolCall] = []
+        var released = false
+    }
+
+    private let state = Mutex(State())
+    let answer: @Sendable (RemoteToolCall) -> RemoteToolOutput
+
+    init(answer: @escaping @Sendable (RemoteToolCall) -> RemoteToolOutput = { _ in RemoteToolOutput(text: #"{"apps":[]}"#) }) {
+        self.answer = answer
+    }
+
+    var calls: [RemoteToolCall] { state.withLock { $0.calls } }
+    func release() { state.withLock { $0.released = true } }
+
+    func tools() async -> [RemoteTool] {
+        [RemoteTool(name: "list_apps", title: "List apps"), RemoteTool(name: "slow", title: "Slow")]
+    }
+
+    func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
+        state.withLock { $0.calls.append(call) }
+        if call.tool == "slow" {
+            while !state.withLock({ $0.released }) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        return answer(call)
+    }
+}
+
+private func failure(_ body: () async throws -> Void) async -> RemoteError? {
+    do {
+        try await body()
+    } catch RemoteSessionError.failed(let error) {
+        return error
+    } catch {
+        Issue.record("unexpected error \(error)")
+    }
+    return nil
+}
+
+@Suite(.serialized, .timeLimit(.minutes(1)))
+struct RemoteToolTests {
+    @Test func aBrowserCallsAListedToolAndGetsItsResult() async throws {
+        let runner = FakeToolRunner()
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+        #expect(session.protocolVersion >= 2)
+        #expect(try await session.tools().map(\.name) == ["list_apps", "slow"])
+
+        let result = try await session.callTool("list_apps", on: "FAKE-IPHONE", argumentsJSON: #"{"format":"json"}"#)
+        #expect(result.text == #"{"apps":[]}"#)
+        #expect(!result.isError && !result.truncated)
+        let call = try #require(runner.calls.first)
+        #expect(call.deviceID == "FAKE-IPHONE")
+        #expect(call.argumentsJSON == #"{"format":"json"}"#)
+        #expect(call.clientName == "Test Browser")
+        #expect(call.clientID == loop.credentials.clientID)
+    }
+
+    @Test func aToolTheRunnerDoesNotListIsRefusedWithoutRunning() async throws {
+        let runner = FakeToolRunner()
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+        let error = await failure { _ = try await session.callTool("erase_device", on: "FAKE-IPHONE") }
+        #expect(error?.message.contains("not one of the tools") == true)
+        #expect(runner.calls.isEmpty)
+        // The session goes on.
+        _ = try await session.callTool("list_apps", on: "FAKE-IPHONE")
+    }
+
+    @Test func oversizedArgumentsAreRefusedWithoutRunning() async throws {
+        let runner = FakeToolRunner()
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+        let big = #"{"text":""# + String(repeating: "x", count: RemoteToolLimits.maxArgumentsBytes) + #""}"#
+        let error = await failure { _ = try await session.callTool("list_apps", on: "FAKE-IPHONE", argumentsJSON: big) }
+        #expect(error?.message.contains("larger than") == true)
+        let long = String(repeating: "t", count: RemoteToolLimits.maxToolName + 1)
+        #expect(await failure { _ = try await session.callTool(long, on: "FAKE-IPHONE") } != nil)
+        #expect(runner.calls.isEmpty)
+    }
+
+    @Test func aRunningToolDoesNotHoldUpVideoOrInput() async throws {
+        let runner = FakeToolRunner()
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+        let slow = Task { try await session.callTool("slow", on: "FAKE-IPHONE") }
+        try await eventually("the slow call to start") { runner.calls.count == 1 }
+
+        // While it runs: a stream starts, frames arrive, a screenshot comes back.
+        let stream = try await session.startStream(deviceID: "FAKE-IPHONE", maxFPS: 30)
+        var events = stream.events.makeAsyncIterator()
+        var frames = 0
+        while frames < 2, let event = await events.next() {
+            if case .frame(let frame) = event {
+                stream.didDisplay(frame)
+                frames += 1
+                // Taps redraw the fake screen, so another frame follows.
+                session.sendTouches([MirrorGeometry.touch(finger: 0, phase: .began, at: CGPoint(x: 0.5, y: 0.5))], to: "FAKE-IPHONE")
+                session.sendTouches([MirrorGeometry.touch(finger: 0, phase: .ended, at: CGPoint(x: 0.5, y: 0.5))], to: "FAKE-IPHONE")
+            }
+        }
+        #expect(frames == 2)
+        let shot = try await session.screenshot(of: "FAKE-IPHONE")
+        #expect(shot.png.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+        #expect(runner.calls.count == 1)
+
+        runner.release()
+        let result = try await slow.value
+        #expect(!result.isError)
+    }
+
+    @Test func callsPastTheLimitAreBusy() async throws {
+        let runner = FakeToolRunner()
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+        let slow = (0..<RemoteToolLimits.maxConcurrentCalls).map { _ in
+            Task { try await session.callTool("slow", on: "FAKE-IPHONE") }
+        }
+        try await eventually("every slow call to start") { runner.calls.count == RemoteToolLimits.maxConcurrentCalls }
+        let error = await failure { _ = try await session.callTool("list_apps", on: "FAKE-IPHONE") }
+        #expect(error?.code == .busy)
+        runner.release()
+        for call in slow { _ = try await call.value }
+        _ = try await session.callTool("list_apps", on: "FAKE-IPHONE")
+    }
+
+    @Test func largeOutputIsCutAndSaysSo() async throws {
+        let runner = FakeToolRunner { _ in
+            RemoteToolOutput(text: String(repeating: "é", count: RemoteToolLimits.maxTextBytes))
+        }
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+        let result = try await session.callTool("list_apps", on: "FAKE-IPHONE")
+        #expect(result.truncated)
+        #expect(result.text.hasSuffix("The output was cut at 1024 KB."))
+        #expect(result.text.utf8.count < RemoteToolLimits.maxTextBytes + 100)
+    }
+
+    @Test func turnedOffTheListIsEmptyAndCallsAreRefused() async throws {
+        let runner = FakeToolRunner()
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+        loop.server.setAllowsBrowserTools(false)
+        #expect(!loop.server.offersBrowserTools)
+        #expect(try await session.tools().isEmpty)
+        let error = await failure { _ = try await session.callTool("list_apps", on: "FAKE-IPHONE") }
+        #expect(error?.code == .unsupported)
+        #expect(runner.calls.isEmpty)
+    }
+
+    @Test func anIPhoneIsOfferedNoTools() async throws {
+        let loop = try await Loopback(toolRunner: FakeToolRunner())
+        let session = try await loop.pair()
+        defer { session.close() }
+        #expect(try await session.tools().isEmpty)
+        let error = await failure { _ = try await session.callTool("list_apps", on: "FAKE-IPHONE") }
+        #expect(error?.code == .unsupported)
+    }
+
+    @Test func outputWithinTheLimitsIsLeftAlone() {
+        let image = RemoteToolImage(mimeType: "image/png", data: Data(count: 10))
+        let reply = RemoteToolLimits.reply(RemoteToolOutput(text: "ok", images: [image], isError: true))
+        #expect(reply == RemoteToolResult(text: "ok", images: [image], isError: true, truncated: false))
+        let big = RemoteToolImage(mimeType: "image/png", data: Data(count: RemoteToolLimits.maxImageBytes + 1))
+        let cut = RemoteToolLimits.reply(RemoteToolOutput(text: "ok", images: [big, image]))
+        #expect(cut.images == [image])
+        #expect(cut.truncated)
+    }
+}

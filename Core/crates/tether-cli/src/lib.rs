@@ -10,13 +10,19 @@ pub mod client;
 pub mod commands;
 pub mod headless;
 pub mod help;
+pub mod http_bridge;
+mod http_client;
+mod recording_inspect;
+pub mod remote_browser;
+pub mod remote_connect;
 pub mod render;
-mod serve;
+pub mod serve;
 pub mod session;
 pub mod simulator_run;
 pub mod skill;
 pub mod spec;
 pub mod status;
+pub mod tunnel;
 
 use std::time::Duration;
 
@@ -37,6 +43,7 @@ enum Invocation {
 fn read_invocation(args: &[String]) -> Result<Invocation, String> {
     let common: Vec<&Opt> = COMMON.iter().collect();
     let mut leading: Vec<String> = Vec::new();
+    let mut leading_url = None;
     let mut index = 0;
     let mut help_asked = false;
     while index < args.len() {
@@ -63,6 +70,19 @@ fn read_invocation(args: &[String]) -> Result<Invocation, String> {
         };
         let option = option.ok_or_else(|| format!("unknown option {token}"))?;
         help_asked |= option.long == "help";
+        // A command may have its own --url option. Before the command it always selects the
+        // connection; after the command its own option takes precedence.
+        if option.long == "url" {
+            let value = if attached {
+                token.split_once('=').map(|(_, value)| value)
+            } else {
+                index += 1;
+                args.get(index).map(String::as_str)
+            };
+            leading_url = Some(value.ok_or("--url needs a value")?.to_owned());
+            index += 1;
+            continue;
+        }
         leading.push(token.clone());
         index += 1;
         if option.value.is_some() && !attached {
@@ -92,7 +112,12 @@ fn read_invocation(args: &[String]) -> Result<Invocation, String> {
     let mut words = leading;
     words.extend_from_slice(&args[index + 1..]);
     let options: Vec<&Opt> = command.options.iter().chain(COMMON.iter()).collect();
-    let parsed = spec::parse(&words, &options)?;
+    let mut parsed = spec::parse(&words, &options)?;
+    parsed.connection_url = if command.options.iter().any(|option| option.long == "url") {
+        leading_url
+    } else {
+        parsed.value("url").map(str::to_owned).or(leading_url)
+    };
     if parsed.has("help") {
         return Ok(Invocation::Help(Some(command)));
     }
@@ -108,8 +133,13 @@ struct Globals {
     options: Options,
 }
 
-fn globals(parsed: &Parsed) -> Result<Globals, String> {
-    let seconds = match parsed.value("timeout") {
+fn globals(command: &Cmd, parsed: &Parsed) -> Result<Globals, String> {
+    let connection_timeout = if commands::uses_settle_timeout(command, parsed) {
+        None
+    } else {
+        parsed.value("timeout")
+    };
+    let seconds = match connection_timeout {
         Some(text) => text
             .parse::<f64>()
             .ok()
@@ -130,6 +160,8 @@ fn globals(parsed: &Parsed) -> Result<Globals, String> {
                 .value("socket")
                 .filter(|path| !path.is_empty())
                 .map(std::path::PathBuf::from),
+            url: parsed.connection_url.clone(),
+            auth_token: parsed.value("auth-token").map(str::to_owned),
             no_launch: parsed.has("no-launch"),
             timeout: Duration::from_secs_f64(seconds.min(1.0e7)),
             verbose: parsed.has("verbose"),
@@ -276,7 +308,7 @@ fn type_name(property: &Value) -> String {
 }
 
 fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
-    let globals = match globals(parsed) {
+    let globals = match globals(command, parsed) {
         Ok(globals) => globals,
         Err(message) => return usage_error(Some(command), &message),
     };
@@ -287,14 +319,24 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
     if plan.action == Action::Status {
         return status::run(&globals.options, globals.json);
     }
+    let result = match &plan.action {
+        Action::Connect(url) => Some(remote_connect::connect(
+            url.as_deref(),
+            &globals.options,
+            globals.json,
+        )),
+        Action::Disconnect => Some(remote_connect::disconnect(globals.json)),
+        Action::Tunnel(request) => Some(tunnel::run(request, &globals.options, globals.json)),
+        _ => None,
+    };
+    if let Some(result) = result {
+        return result.map_or_else(|failure| fail(&failure), |()| exit::OK);
+    }
     if let Action::Skill(request) = &plan.action {
         return skill::run(request);
     }
     if let Action::App(verb) = plan.action {
         return app::app(verb, &mut app::Machine::live(&globals.options)).print();
-    }
-    if let Action::Serve(request) = &plan.action {
-        return serve::run(request, &globals.options, globals.json);
     }
     if let Action::Headless(request) = &plan.action {
         let output = headless::Output {
@@ -302,6 +344,9 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
             verbose: globals.options.verbose,
         };
         return headless::run(request, output, &app::Machine::live(&globals.options));
+    }
+    if let Action::Serve(request) = &plan.action {
+        return serve::run(request, &globals.options, globals.json);
     }
     if let Action::Mcp(verb) = plan.action {
         return app::mcp(
@@ -315,8 +360,15 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
     options.no_launch |= plan.never_launches;
     let mut session = match Session::open(&options) {
         Ok(session) => session,
+        Err(failure) if matches!(plan.action, Action::RemoteBrowser(_)) => {
+            eprintln!("tether: {}", remote_browser::unreachable_message(&failure));
+            return failure.code;
+        }
         Err(failure) => return fail(&failure),
     };
+    if let Action::RemoteBrowser(request) = &plan.action {
+        return remote_browser::run(request, session, globals.json);
+    }
     if let Action::SimulatorRun(request) = &plan.action {
         return simulator_run::run(request, &mut simulator_run::Live { session });
     }
@@ -349,11 +401,15 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
         Action::Call { tool, args, pairs } => (tool, args, pairs),
         Action::Tool { tool, args } => (tool.to_owned(), args, Vec::new()),
         Action::Status
+        | Action::Connect(_)
+        | Action::Disconnect
+        | Action::Tunnel(_)
         | Action::Skill(_)
         | Action::App(_)
         | Action::Mcp(_)
         | Action::Headless(_)
         | Action::Serve(_)
+        | Action::RemoteBrowser(_)
         | Action::SimulatorRun(_) => {
             unreachable!("handled above")
         }
@@ -393,6 +449,9 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
 
 /// Runs the command line (without the program name) and returns the exit status.
 pub fn run(args: &[String]) -> i32 {
+    if let Some(code) = recording_inspect::run(args) {
+        return code;
+    }
     // A closed pipe (`tether tools | head`) must end the command quietly, not kill it noisily.
     // SAFETY: setting a signal disposition.
     unsafe {

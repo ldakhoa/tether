@@ -34,6 +34,11 @@ Design/AppIcon/concepts/
 # Rust remote-control protocol and its generated Swift bridge (Scripts/build-remote-core.sh)
 Packages/TetherRemote/Frameworks/
 Packages/TetherRemote/Sources/TetherRemoteFFI/TetherRemoteFFI.swift
+# and the browser client: the WebAssembly build of the protocol, Vite and the page it builds from
+# Packages/TetherRemote/Web (the same script)
+Packages/TetherRemote/Web/src/pkg/
+Packages/TetherRemote/Web/node_modules/
+Packages/TetherRemote/Sources/TetherRemoteHost/Web/
 
 # Release builds and disk images (Scripts/release-mac.sh)
 /build/

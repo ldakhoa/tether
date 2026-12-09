@@ -35,12 +35,14 @@ fi
 
 mkdir -p "$OUTPUT_DIR"
 echo "==> TetherSimCamera.dylib (iOS Simulator, arm64 and x86_64)"
+# Leave room for Homebrew to relocate the install name into its prefix.
 xcrun --sdk iphonesimulator clang \
     -dynamiclib -fobjc-arc -fmodules -O2 \
     -Wall -Wextra -Wno-unused-parameter -Werror \
     -arch arm64 -arch x86_64 \
     -mios-simulator-version-min="$MINIMUM_IOS" \
     -install_name "@rpath/TetherSimCamera.dylib" \
+    -Wl,-headerpad_max_install_names \
     -I "$FEED_DIR/include" \
     -framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo \
     -framework Accelerate -framework ImageIO -framework QuartzCore -framework UIKit \

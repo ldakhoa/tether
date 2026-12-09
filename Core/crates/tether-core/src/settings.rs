@@ -276,6 +276,8 @@ pub struct DeviceSettingsState {
     pub slow_animations: Option<bool>,
     pub color_filter: Option<ColorFilter>,
     pub liquid_glass: Option<f64>,
+    /// The device offers Clear and Tinted as its only choices.
+    pub liquid_glass_tint_only: bool,
     pub volume: Option<f64>,
     /// The place the device is told it is at; `None` when it uses its own location.
     pub simulated_location: Option<GeoLocation>,

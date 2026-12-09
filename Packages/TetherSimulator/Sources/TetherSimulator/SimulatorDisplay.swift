@@ -11,11 +11,26 @@ import TetherSimulatorBridge
 /// same surface is published again with a new sequence number. A frame is only published when the
 /// surface's seed shows its contents changed, so an idle screen produces no frames.
 public final class SimulatorDisplay: DeviceDisplay {
-    private struct State {
+    struct State {
         var surface: IOSurface
         var seed: UInt32
-        var sequence: UInt64 = 0
+        /// Nil until the first picture of a screen opened dark has been published.
+        var sequence: UInt64?
         var info: DisplayInfo
+
+        mutating func frameIfReady(surfaceChanged: Bool) -> DisplayFrame? {
+            let currentSeed = surface.seed
+            if sequence == nil {
+                // The first lit picture may already have been drawn when callbacks were registered.
+                guard TSBSurfaceShowsContent(surface) else { return nil }
+            } else {
+                guard surfaceChanged || currentSeed != seed else { return nil }
+            }
+            let next = sequence.map { $0 + 1 } ?? 0
+            seed = currentSeed
+            sequence = next
+            return DisplayFrame(surface: surface, sequence: next)
+        }
     }
 
     private let bridge: TSBDisplay
@@ -26,25 +41,31 @@ public final class SimulatorDisplay: DeviceDisplay {
     /// `onPropertiesChanged` runs on the display's queue when the guest turns this screen's
     /// backlight on or off (a foldable being folded or unfolded).
     ///
-    /// Unless `showsCurrentPicture`, the picture the surface holds now is not published, only
-    /// what the guest draws from now on: a foldable's screen opened before the guest lights it
-    /// still holds whatever it showed when it was last on, which is out of date.
-    init(bridge: TSBDisplay, surface: IOSurface, reportedScale: Double, showsCurrentPicture: Bool = true,
+    /// A fold target may be opened while dark. With `waitsForLitPicture`, publish once the guest
+    /// shows content on that screen.
+    init(bridge: TSBDisplay, surface: IOSurface, reportedScale: Double, waitsForLitPicture: Bool = false,
          onPropertiesChanged: (@Sendable () -> Void)? = nil) throws {
         self.bridge = bridge
         self.reportedScale = reportedScale
         let info = Self.info(for: surface, reportedScale: reportedScale)
-        self.state = Mutex(State(surface: surface, seed: surface.seed, info: info))
-        if showsCurrentPicture { broadcaster.send(DisplayFrame(surface: surface, sequence: 0)) }
+        self.state = Mutex(State(surface: surface, seed: surface.seed, sequence: waitsForLitPicture ? nil : 0, info: info))
+        if !waitsForLitPicture { broadcaster.send(DisplayFrame(surface: surface, sequence: 0)) }
         do {
             try bridge.start(
-                frameHandler: { [weak self] in self?.frameRendered() },
-                surfaceHandler: { [weak self] surface in self?.surfaceReplaced(surface) },
-                propertiesHandler: onPropertiesChanged
+                frameHandler: { [weak self] in self?.publishFrame() },
+                surfaceHandler: { [weak self] surface in
+                    if let surface { self?.publishFrame(surface: surface) }
+                },
+                propertiesHandler: { [weak self] in
+                    self?.refreshFirstPicture()
+                    onPropertiesChanged?()
+                }
             )
         } catch {
             throw DeviceError.from(error, operation: "streaming the display")
         }
+        // Pick up any picture drawn before callbacks were installed.
+        refreshFirstPicture()
     }
 
     deinit {
@@ -68,7 +89,7 @@ public final class SimulatorDisplay: DeviceDisplay {
     public var latestFrame: DisplayFrame? { broadcaster.latest }
 
     public func frames() -> AsyncStream<DisplayFrame> {
-        broadcaster.stream()
+        state.withLock { _ in broadcaster.stream() }
     }
 
     /// Returns once the screen has changed and then stayed still for `quiet`, or after `timeout`.
@@ -104,30 +125,26 @@ public final class SimulatorDisplay: DeviceDisplay {
         broadcaster.finish()
     }
 
-    private func frameRendered() {
-        let frame = state.withLock { state -> DisplayFrame? in
-            let seed = state.surface.seed
-            guard seed != state.seed else { return nil }
-            state.seed = seed
-            state.sequence += 1
-            return DisplayFrame(surface: state.surface, sequence: state.sequence)
-        }
-        if let frame { broadcaster.send(frame) }
+    /// Also used when the fold observes a lit screen before its callbacks deliver a picture.
+    func refreshFirstPicture() {
+        publishFrame(onlyFirst: true)
     }
 
-    private func surfaceReplaced(_ surface: IOSurface?) {
-        // A nil surface happens while the device reconfigures; keep showing the last one.
-        guard let surface else { return }
-        let reportedScale = self.reportedScale
-        let frame = state.withLock { state -> DisplayFrame? in
-            guard surface !== state.surface else { return nil }
-            state.surface = surface
-            state.seed = surface.seed
-            state.info = Self.info(for: surface, reportedScale: reportedScale)
-            state.sequence += 1
-            return DisplayFrame(surface: surface, sequence: state.sequence)
+    private func publishFrame(surface: IOSurface? = nil, onlyFirst: Bool = false) {
+        state.withLock { state in
+            if onlyFirst && state.sequence != nil { return }
+            let replacement = onlyFirst ? bridge.framebufferSurface : surface
+            var surfaceChanged = false
+            if let replacement, replacement !== state.surface {
+                state.surface = replacement
+                state.info = Self.info(for: replacement, reportedScale: reportedScale)
+                surfaceChanged = true
+            }
+            if let frame = state.frameIfReady(surfaceChanged: surfaceChanged) {
+                // Serialize registration recovery and bridge callbacks with subscription replay.
+                broadcaster.send(frame)
+            }
         }
-        if let frame { broadcaster.send(frame) }
     }
 
     private static func info(for surface: IOSurface, reportedScale: Double) -> DisplayInfo {

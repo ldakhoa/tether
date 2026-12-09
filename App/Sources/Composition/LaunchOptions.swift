@@ -56,13 +56,25 @@ struct LaunchOptions: Equatable, Sendable {
 /// - `--headless-verbose`: the app's log too.
 /// - `--headless-allow open_url,install_app`: run these tools without asking, for this run.
 /// - `--headless-no-notifications`: answers come only from the terminal.
+/// - `--headless-remote-browser`: turn remote control in a web browser on for this run, with
+///   `--headless-remote-network` (serve the page on the local network too) and
+///   `--headless-remote-hosts a,b` (host names a proxy uses for the page).
 struct HeadlessOptions: Equatable, Sendable {
+    /// `tether headless --remote-browser`: what to turn on for this run.
+    struct RemoteBrowser: Equatable, Sendable {
+        var network = false
+        var allowedHosts: [String] = []
+    }
+
     static let argument = "--headless"
     static let detachedArgument = "--detached"
     static let jsonArgument = "--headless-json"
     static let verboseArgument = "--headless-verbose"
     static let allowArgument = "--headless-allow"
     static let noNotificationsArgument = "--headless-no-notifications"
+    static let remoteBrowserArgument = "--headless-remote-browser"
+    static let remoteNetworkArgument = "--headless-remote-network"
+    static let remoteHostsArgument = "--headless-remote-hosts"
     /// Inside the home folder: `Library/Logs/Tether/Headless.log` for the release, the running
     /// build's own folder otherwise.
     static let logPath = Tether.identity.headlessLogPath
@@ -74,13 +86,19 @@ struct HeadlessOptions: Equatable, Sendable {
     var postsNotifications: Bool
     /// Tool names to run without asking for this run.
     var allowedTools: [String]
+    /// Remote control in a web browser, on for this run; nil leaves it to the person's settings.
+    var remoteBrowser: RemoteBrowser?
 
-    init(hasTerminal: Bool = true, json: Bool = false, verbose: Bool = false, postsNotifications: Bool = true, allowedTools: [String] = []) {
+    init(
+        hasTerminal: Bool = true, json: Bool = false, verbose: Bool = false, postsNotifications: Bool = true,
+        allowedTools: [String] = [], remoteBrowser: RemoteBrowser? = nil
+    ) {
         self.hasTerminal = hasTerminal
         self.json = json
         self.verbose = verbose
         self.postsNotifications = postsNotifications
         self.allowedTools = allowedTools
+        self.remoteBrowser = remoteBrowser
     }
 
     /// Nil unless `--headless` is among the arguments.
@@ -91,13 +109,21 @@ struct HeadlessOptions: Equatable, Sendable {
         verbose = arguments.contains(Self.verboseArgument)
         // Without a terminal the notifications are the only way to answer.
         postsNotifications = !hasTerminal || !arguments.contains(Self.noNotificationsArgument)
-        if let index = arguments.firstIndex(of: Self.allowArgument), arguments.indices.contains(index + 1) {
-            allowedTools = arguments[index + 1].split(separator: ",")
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-        } else {
-            allowedTools = []
-        }
+        allowedTools = Self.list(after: Self.allowArgument, in: arguments)
+        remoteBrowser = arguments.contains(Self.remoteBrowserArgument)
+            ? RemoteBrowser(
+                network: arguments.contains(Self.remoteNetworkArgument),
+                allowedHosts: Self.list(after: Self.remoteHostsArgument, in: arguments)
+            )
+            : nil
+    }
+
+    /// The comma-separated values after `name`, trimmed; empty when `name` is missing.
+    private static func list(after name: String, in arguments: [String]) -> [String] {
+        guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return [] }
+        return arguments[index + 1].split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
     }
 
     /// Where a run without a terminal writes its events.

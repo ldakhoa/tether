@@ -1,0 +1,140 @@
+<!doctype html>
+<!--
+  Moving content for the simulator scenarios of the stream benchmark (scripts/bench.ts,
+  `--simulator`). The runner serves this file from a local HTTP server and opens it in the
+  simulator's browser with `?mode=<mode>`:
+
+    animation  a bar that moves a fixed step on every animation frame, and a counter that changes
+               with it: steady motion at the device's full rate
+    scroll     a long list, started in the middle, that a drag on the page scrolls
+    pause      the animation for a second, a still picture for a second, repeated
+    detail     fine noise that changes every frame: a picture that is hard to encode
+    text       dense small text that scrolls a few pixels on every frame: the realistic level of
+               a picture that changes everywhere, as a page of an app or a document does
+
+  Once a second the page tells the server (`/tick`) how many animation frames it ran and how long
+  the longest gap between two was, so that a slow source can be told from a slow capture. It
+  touches nothing else: no pasteboard, no storage.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Tether benchmark content</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #101418; color: #e8eef4; font: 16px -apple-system, system-ui, sans-serif; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  body.fixed { position: fixed; inset: 0; overflow: hidden; touch-action: none; }
+  #bar { position: absolute; top: 0; bottom: 0; left: 0; width: 56px; background: #ff9f0a; will-change: transform; }
+  #stripes { position: absolute; inset: 0; background: repeating-linear-gradient(0deg, #1b222a 0, #1b222a 24px, #101418 24px, #101418 48px); }
+  #counter { position: absolute; left: 0; right: 0; top: 30%; text-align: center; font: 700 72px ui-monospace, Menlo, monospace; color: #5ac8fa; }
+  #label { position: absolute; left: 12px; bottom: 24px; font-size: 14px; opacity: .7; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #text { position: absolute; left: 0; right: 0; top: 0; padding: 0 10px; font: 12px/15px ui-monospace, Menlo, monospace; color: #dfe6ee; white-space: pre; will-change: transform; }
+  ol { margin: 0; padding: 0; list-style: none; }
+  li { padding: 18px 16px; border-bottom: 1px solid #2a323b; font-size: 18px; display: flex; justify-content: space-between; }
+  li:nth-child(3n) { background: #151b21; }
+  li:nth-child(5n) { color: #ffd60a; }
+</style>
+</head>
+<body>
+<script>
+(() => {
+  const params = new URLSearchParams(location.search);
+  const mode = params.get('mode') || 'animation';
+  const body = document.body;
+  const make = (tag, id) => { const element = document.createElement(tag); if (id) element.id = id; body.append(element); return element; };
+
+  const step = 10; // pixels a frame
+  let frame = 0;
+  let draw = () => {};
+  let moving = () => true;
+
+  if (mode === 'scroll') {
+    const list = make('ol');
+    const rows = 20000;
+    const html = [];
+    for (let i = 0; i < rows; i += 1) html.push(`<li><span>Row ${i}</span><span>${(i * 7919 % 10007).toString(16)}</span></li>`);
+    list.innerHTML = html.join('');
+    // Start in the middle: a drag sweeps up and down and must not meet either end.
+    window.addEventListener('load', () => window.scrollTo(0, document.documentElement.scrollHeight / 2));
+  } else {
+    body.classList.add('fixed');
+    if (mode === 'detail') {
+      const canvas = make('canvas');
+      const width = Math.ceil(innerWidth);
+      const height = Math.ceil(innerHeight);
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      const image = context.createImageData(width, height);
+      const pixels = new Uint32Array(image.data.buffer);
+      let state = 0x9e3779b9;
+      draw = () => {
+        // xorshift32: every pixel a new colour on every frame.
+        for (let i = 0; i < pixels.length; i += 1) {
+          state ^= state << 13; state ^= state >>> 17; state ^= state << 5;
+          pixels[i] = (state | 0xff000000) >>> 0;
+        }
+        context.putImageData(image, 0, 0);
+      };
+    } else if (mode === 'text') {
+      // Two copies of a page of text, so that the scroll can wrap without a seam. The words come
+      // from a fixed generator, so every run shows the same text.
+      const lines = [];
+      let state = 12345;
+      const next = () => { state = (state * 1103515245 + 12345) >>> 0; return state >>> 8; };
+      const words = ['render', 'frame', 'stream', 'decode', 'pixel', 'buffer', 'device', 'touch', 'screen', 'latency', 'refresh', 'encode', 'packet', 'window', 'cursor', 'layer', 'shader', 'queue'];
+      for (let i = 0; i < 90; i += 1) {
+        let line = '';
+        while (line.length < 52) line += `${words[next() % words.length]}${next() % 7 === 0 ? ',' : ''} `;
+        lines.push(line.trimEnd());
+      }
+      const page = lines.join('\n');
+      const text = make('div', 'text');
+      text.textContent = `${page}\n${page}`;
+      const pageHeight = 90 * 15;
+      draw = () => { text.style.transform = `translate3d(0,${-((frame * 4) % pageHeight)}px,0)`; };
+    } else {
+      make('div', 'stripes');
+      const bar = make('div', 'bar');
+      const counter = make('div', 'counter');
+      draw = () => {
+        const span = Math.max(1, innerWidth - 56);
+        bar.style.transform = `translate3d(${(frame * step) % span}px,0,0)`;
+        counter.textContent = String(frame % 100000).padStart(5, '0');
+      };
+      if (mode === 'pause') {
+        const origin = performance.now();
+        moving = (now) => Math.floor((now - origin) / 1000) % 2 === 0;
+      }
+    }
+    make('div', 'label').textContent = mode;
+  }
+
+  // The animation-frame loop of the moving modes, and what the page tells the server.
+  let frames = 0;
+  let worstGap = 0;
+  let last = 0;
+  let reported = performance.now();
+  const tick = (now) => {
+    if (mode !== 'scroll' && moving(now)) {
+      frame += 1;
+      draw();
+    }
+    frames += 1;
+    if (last) worstGap = Math.max(worstGap, now - last);
+    last = now;
+    if (now - reported >= 1000) {
+      const seconds = (now - reported) / 1000;
+      fetch(`/tick?mode=${mode}&fps=${(frames / seconds).toFixed(2)}&worst=${worstGap.toFixed(1)}&moved=${frame}`, { cache: 'no-store' }).catch(() => {});
+      frames = 0;
+      worstGap = 0;
+      reported = now;
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>

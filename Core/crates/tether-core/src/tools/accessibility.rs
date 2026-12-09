@@ -58,6 +58,10 @@ pub fn input_schema() -> Map<String, Value> {
         "largest_text".into(),
         json!({"type": "boolean", "description": "Also check the screen at the largest accessibility text size: switches the device's text size for a few seconds and restores it, even if the check fails. Default false."}),
     );
+    properties.insert(
+        "format".into(),
+        json!({"type": "string", "enum": ["text", "json"], "description": "Output format: \"text\" (default) or \"json\" for structured issues and frames."}),
+    );
     let mut schema = Map::new();
     schema.insert("type".into(), "object".into());
     schema.insert("properties".into(), Value::Object(properties));
@@ -67,6 +71,7 @@ pub fn input_schema() -> Map<String, Value> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccessibilityCall {
     pub options: AuditOptions,
+    pub json: bool,
 }
 
 pub fn parse(args: &Args) -> Result<AccessibilityCall, ToolFailure> {
@@ -95,6 +100,7 @@ pub fn parse(args: &Args) -> Result<AccessibilityCall, ToolFailure> {
             largest_text: args.bool("largest_text")?.unwrap_or(false),
             scope: Scope { area, element },
         },
+        json: args.choice("format", &["text", "json"])? == Some("json"),
     })
 }
 
@@ -141,6 +147,13 @@ pub async fn run(
         None
     };
     let session = UprightSession::wrap(host.registry.session(&device.id).await?).await;
+    let screen = session.display_info().map(|info| {
+        let size = info.point_size();
+        json!({
+            "width": size.width,
+            "height": size.height,
+        })
+    });
     let report = accessibility::run(session, &call.options).await?;
     let summary = format!(
         "Audit accessibility: {} errors, {} warnings, {} notices",
@@ -148,5 +161,52 @@ pub async fn run(
         report.count(accessibility::Severity::Warning),
         report.count(accessibility::Severity::Notice)
     );
-    Ok(ToolOutput::text(report.text()).with_summary(summary))
+    let body = if call.json {
+        let issues: Vec<Value> = report
+            .issues
+            .iter()
+            .map(|issue| {
+                let elements: Vec<Value> = issue
+                    .elements
+                    .iter()
+                    .map(|el| {
+                        json!({
+                            "role": el.role,
+                            "label": el.label,
+                            "identifier": el.identifier,
+                            "frame": {
+                                "x": el.frame.x,
+                                "y": el.frame.y,
+                                "width": el.frame.width,
+                                "height": el.frame.height,
+                            },
+                        })
+                    })
+                    .collect();
+                json!({
+                    "id": issue.id,
+                    "check": issue.check.as_str(),
+                    "severity": issue.severity.as_str(),
+                    "title": issue.title,
+                    "why": issue.why,
+                    "fix": issue.fix,
+                    "detail": issue.detail,
+                    "estimated": issue.estimated,
+                    "elements": elements,
+                })
+            })
+            .collect();
+        json!({
+            "screen": screen,
+            "elementsChecked": report.elements_checked,
+            "contrastChecked": report.contrast_checked,
+            "issues": issues,
+            "notes": report.notes,
+            "text": report.text(),
+        })
+        .to_string()
+    } else {
+        report.text()
+    };
+    Ok(ToolOutput::text(body).with_summary(summary))
 }

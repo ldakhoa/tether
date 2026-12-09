@@ -204,3 +204,30 @@ final class AgentAppRelay: AgentAppControl {
         }
     }
 }
+
+// MARK: Remote control in a web browser
+
+/// `start_browser_pairing`: the core has asked the person already. Turns remote control and
+/// browser access on for this run, as `tether headless --remote-browser` does, and opens a code.
+extension AgentAppRelay: AgentBrowserControl {
+    func startBrowserPairing(_ request: AgentBrowserPairingRequest) async throws -> AgentBrowserPairing {
+        guard let model else { throw AgentAppRefusal("Tether is still starting; try again in a moment.") }
+        let pairing = try await model.remote.startBrowserPairing(network: request.network, extraHosts: request.allowHosts)
+        return Self.agentPairing(pairing)
+    }
+
+    static func agentPairing(_ pairing: BrowserPairingForRun) -> AgentBrowserPairing {
+        AgentBrowserPairing(
+            code: pairing.code,
+            expiresAt: pairing.expiresAt,
+            attemptsLeft: pairing.attemptsLeft,
+            localLink: pairing.link,
+            port: pairing.access.port,
+            networkLinks: pairing.networkLinks,
+            certificateFingerprint: pairing.access.certificateFingerprint,
+            networkProblem: pairing.access.networkProblem,
+            allowedHosts: pairing.access.allowedHosts,
+            turnedOnRemote: pairing.access.isOnForThisRun
+        )
+    }
+}

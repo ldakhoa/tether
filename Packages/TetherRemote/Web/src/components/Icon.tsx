@@ -1,0 +1,90 @@
+// Crisp Lucide icons for standard macOS-style UI symbols + custom Tether SVG sprite
+// (referenced via <use href> for device/foldable glyphs so CSP & bundled SVG checks hold).
+
+import {
+  Accessibility,
+  ChevronLeft,
+  Circle,
+  Contrast,
+  Crosshair,
+  Ellipsis,
+  FileText,
+  Gauge,
+  Globe,
+  Info,
+  Keyboard,
+  Layers,
+  LayoutGrid,
+  Navigation,
+  Palette,
+  PanelLeft,
+  PanelRight,
+  RefreshCw,
+  Ruler,
+  Search,
+  Signal,
+  SlidersHorizontal,
+  Smartphone,
+  Sparkles,
+  Square,
+  SquareDashed,
+  Type,
+  Volume2,
+  Zap,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type { ComponentType } from 'react';
+import iconsUrl from '../icons.svg';
+
+interface LucideProps {
+  className?: string;
+  strokeWidth?: number;
+  'aria-hidden'?: boolean;
+}
+
+const LUCIDE_MAP: Record<string, ComponentType<LucideProps>> = {
+  sidebar: PanelLeft,
+  inspector: PanelRight,
+  refresh: RefreshCw,
+  magnifier: Search,
+  scope: Crosshair,
+  'zoom-out': ZoomOut,
+  'zoom-in': ZoomIn,
+  ellipsis: Ellipsis,
+  sliders: SlidersHorizontal,
+  info: Info,
+  keyboard: Keyboard,
+  ruler: Ruler,
+  back: ChevronLeft,
+  'android-home': Circle,
+  'android-recents': Square,
+  'android-frame': Smartphone,
+  apps: LayoutGrid,
+  document: FileText,
+  bolt: Zap,
+  appearance: Contrast,
+  'color-filter': Palette,
+  'text-size': Type,
+  motion: Sparkles,
+  borders: SquareDashed,
+  transparency: Layers,
+  accessibility: Accessibility,
+  'slow-anim': Gauge,
+  location: Navigation,
+  speaker: Volume2,
+  globe: Globe,
+  'status-bar': Signal,
+};
+
+export function Icon({ name, className = 'icon' }: { name: string; className?: string }) {
+  const LucideIcon = LUCIDE_MAP[name];
+  if (LucideIcon) {
+    return <LucideIcon className={className} strokeWidth={1.75} aria-hidden />;
+  }
+  return (
+    <svg className={className} aria-hidden="true">
+      <use href={`${iconsUrl}#${name}`} />
+    </svg>
+  );
+}

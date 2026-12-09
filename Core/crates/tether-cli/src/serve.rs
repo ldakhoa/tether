@@ -1,22 +1,43 @@
-//! Starts the standalone daemon and its Unix MCP socket.
+//! `tether serve`: runs the standalone `tether-daemon` directly without requiring `Tether.app`,
+//! optionally exposing an authenticated loopback HTTP MCP bridge beside it.
 
+use std::io::{self, Write};
+use std::net::Ipv4Addr;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
 
+use serde_json::{Value, json};
 use tether_core::tools::catalog::{AllowList, Tool, parse_allow};
 use tether_mcp::{DAEMON_NAME, SOCKET_ENVIRONMENT_KEY};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::process::Command;
 
 use crate::app::{Machine, already_running};
+use crate::http_bridge::Bridge;
+use crate::remote_connect::{self, RemoteUrl};
+use crate::render::print_json;
 use crate::session::{Failure, Options, exit};
+use crate::tunnel::{self, QuickTunnel};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Request {
     pub allow: Option<String>,
     pub device_set: Option<String>,
     pub state_dir: Option<String>,
+    pub http_port: Option<u16>,
+    pub web: bool,
+    pub web_port: Option<u16>,
+    pub web_root: Option<String>,
+    pub web_api_only: bool,
     pub android_only: bool,
     pub boot_avds: Vec<String>,
+    pub network: bool,
+    pub allow_hosts: Vec<String>,
+    pub tunnel: bool,
+    pub public_origin: Option<RemoteUrl>,
     pub demo: bool,
     pub detached: bool,
 }
@@ -106,6 +127,35 @@ pub fn plan(
     if request.detached {
         arguments.push("--detached".into());
     }
+    if request.web {
+        if request.web_port.is_some()
+            || request.web_root.is_some()
+            || request.web_api_only
+            || request.network
+            || !request.allow_hosts.is_empty()
+            || request.tunnel
+            || request.public_origin.is_some()
+        {
+            arguments.extend(["--web".into(), "--pair".into()]);
+        } else {
+            arguments.push("--web-if-available".into());
+        }
+        if let Some(port) = request.web_port {
+            arguments.extend(["--web-port".into(), port.to_string()]);
+        }
+        if let Some(path) = &request.web_root {
+            arguments.extend(["--web-root".into(), path.clone()]);
+        }
+        if request.web_api_only {
+            arguments.push("--web-api-only".into());
+        }
+        if request.network {
+            arguments.push("--network".into());
+        }
+        if !request.allow_hosts.is_empty() {
+            arguments.extend(["--allow-host".into(), request.allow_hosts.join(",")]);
+        }
+    }
     if json {
         arguments.push("--json".into());
     }
@@ -124,6 +174,8 @@ fn allow_notes(allowed: &AllowList) -> Vec<String> {
         .map(|tool| {
             let why = if *tool == Tool::UnpairDevice {
                 "cannot be undone from this Mac"
+            } else if *tool == Tool::PasteText {
+                "writes to the simulator pasteboard"
             } else {
                 "erases data"
             };
@@ -174,6 +226,16 @@ pub fn run(request: &Request, options: &Options, json_output: bool) -> i32 {
     for note in &planned.notes {
         eprintln!("tether: {note}");
     }
+    if request.http_port.is_some() || request.tunnel || request.public_origin.is_some() {
+        return match run_supervised(request, &planned, &machine.socket, options, json_output) {
+            Ok(()) => exit::OK,
+            Err(failure) => {
+                eprintln!("tether: {}", failure.message);
+                failure.code
+            }
+        };
+    }
+    use std::os::unix::process::CommandExt;
     let error = std::process::Command::new(&planned.program)
         .args(&planned.arguments)
         .env(SOCKET_ENVIRONMENT_KEY, &machine.socket)
@@ -183,4 +245,447 @@ pub fn run(request: &Request, options: &Options, json_output: bool) -> i32 {
         planned.program.display()
     );
     exit::FAILED
+}
+
+fn run_supervised(
+    request: &Request,
+    planned: &Planned,
+    socket: &Path,
+    options: &Options,
+    json_output: bool,
+) -> Result<(), Failure> {
+    let token = if request.http_port.is_some() {
+        Some(match remote_connect::token(options.auth_token.as_deref()) {
+            Some(token) => {
+                remote_connect::authorization(&token)?;
+                token
+            }
+            None => remote_connect::random_token()?,
+        })
+    } else {
+        None
+    };
+    tunnel::runtime()?.block_on(async {
+        let mut interrupt = tunnel::interrupts()?;
+        let mut daemon_args = planned.arguments.clone();
+        let mut quick_tunnel: Option<QuickTunnel> = None;
+        let mut proxy_listener: Option<TcpListener> = None;
+        if request.tunnel {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .map_err(|error| {
+                    Failure::new(
+                        exit::FAILED,
+                        format!("could not bind the loopback tunnel forwarder: {error}"),
+                    )
+                })?;
+            let proxy_addr = listener
+                .local_addr()
+                .map_err(|error| Failure::new(exit::FAILED, error.to_string()))?;
+            let local_proxy = format!("http://{proxy_addr}");
+            let started = tokio::select! {
+                _ = interrupt.recv() => return Ok(()),
+                result = QuickTunnel::start(&local_proxy) => result?,
+            };
+            daemon_args.extend([
+                "--allow-host".into(),
+                started.origin().authority().to_owned(),
+            ]);
+            if request.web_port.is_none() {
+                daemon_args.extend(["--web-port".into(), "0".into()]);
+            }
+            quick_tunnel = Some(started);
+            proxy_listener = Some(listener);
+        }
+        let public_origin = quick_tunnel
+            .as_ref()
+            .map(|t| t.origin().clone())
+            .or_else(|| request.public_origin.clone());
+        let pipe_stdout = public_origin.is_some();
+
+        let mut command = Command::new(&planned.program);
+        command
+            .args(&daemon_args)
+            .env(SOCKET_ENVIRONMENT_KEY, socket)
+            .kill_on_drop(true);
+        if pipe_stdout {
+            command.stdout(Stdio::piped());
+        }
+        let mut child = command.spawn().map_err(|error| {
+            Failure::new(
+                exit::FAILED,
+                format!("could not start {}: {error}", planned.program.display()),
+            )
+        })?;
+
+        let mut forwarder_handle: Option<tokio::task::JoinHandle<()>> = None;
+        let stdout_task = if let Some(stdout) = child.stdout.take() {
+            let origin = public_origin.clone();
+            let (port_tx, mut port_rx) = tokio::sync::oneshot::channel::<u16>();
+            let reader_task = tokio::spawn(async move {
+                let mut reader = BufReader::new(stdout);
+                let mut line = String::new();
+                let mut port_tx = Some(port_tx);
+                let mut emitted_public = false;
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let trimmed = line.trim_end_matches(['\r', '\n']);
+                            println!("{trimmed}");
+                            if !emitted_public
+                                && let Some(ref origin) = origin
+                                && let Some((code, port)) = extract_pairing(trimmed)
+                            {
+                                emitted_public = true;
+                                if let Some(tx) = port_tx.take() {
+                                    let _ = tx.send(port);
+                                }
+                                let public_url = format!("{}/#pair={code}", origin.url());
+                                if json_output {
+                                    print_json(
+                                        &json!({"event": "public", "public_url": public_url}),
+                                    );
+                                } else {
+                                    println!("Public:    {public_url}");
+                                }
+                            }
+                            let _ = io::stdout().flush();
+                        }
+                    }
+                }
+            });
+            if let Some(listener) = proxy_listener.take() {
+                forwarder_handle = Some(tokio::spawn(async move {
+                    if let Ok(port) = (&mut port_rx).await {
+                        forward_tcp(listener, port).await;
+                    }
+                }));
+            }
+            Some(reader_task)
+        } else {
+            None
+        };
+
+        let bridge_handle = if let (Some(http_port), Some(token)) = (request.http_port, token) {
+            let ready = tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    if tether_mcp::try_connect(socket).is_some() {
+                        return Ok(());
+                    }
+                    if let Some(status) = child
+                        .try_wait()
+                        .map_err(|error| Failure::new(exit::FAILED, error.to_string()))?
+                    {
+                        return Err(Failure::new(
+                            exit::FAILED,
+                            format!(
+                                "tether-daemon stopped before opening its MCP socket ({status})."
+                            ),
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            });
+            tokio::select! {
+                _ = interrupt.recv() => {
+                    let _ = child.kill().await;
+                    if let Some(mut tunnel) = quick_tunnel { let _ = tunnel.stop().await; }
+                    if let Some(h) = forwarder_handle { h.abort(); }
+                    if let Some(h) = stdout_task { h.abort(); }
+                    return Ok(());
+                }
+                result = ready => match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(failure)) => {
+                        if let Some(mut tunnel) = quick_tunnel { let _ = tunnel.stop().await; }
+                        if let Some(h) = forwarder_handle { h.abort(); }
+                        if let Some(h) = stdout_task { h.abort(); }
+                        return Err(failure);
+                    }
+                    Err(_) => {
+                        let _ = child.kill().await;
+                        if let Some(mut tunnel) = quick_tunnel { let _ = tunnel.stop().await; }
+                        if let Some(h) = forwarder_handle { h.abort(); }
+                        if let Some(h) = stdout_task { h.abort(); }
+                        return Err(Failure::new(
+                            exit::FAILED,
+                            "tether-daemon did not open its MCP socket within 20 seconds.",
+                        ));
+                    }
+                },
+            }
+            let bridge = Bridge::bind(socket.to_path_buf(), http_port, &token)
+                .await
+                .map_err(|error| {
+                    Failure::new(
+                        exit::FAILED,
+                        format!("could not bind the loopback MCP bridge: {error}"),
+                    )
+                })?;
+            let local = format!(
+                "http://{}",
+                bridge
+                    .local_addr()
+                    .map_err(|error| Failure::new(exit::FAILED, error.to_string()))?
+            );
+            if json_output {
+                print_json(&json!({"event": "http_bridge", "local_url": local, "token": token}));
+            } else {
+                println!("HTTP MCP:   {local}\nToken:      {token}");
+            }
+            io::stdout()
+                .flush()
+                .map_err(|error| Failure::new(exit::FAILED, error.to_string()))?;
+            Some(tokio::spawn(async move { bridge.serve().await }))
+        } else {
+            None
+        };
+
+        let result = match (quick_tunnel.as_mut(), bridge_handle) {
+            (Some(tunnel), Some(mut bridge)) => tokio::select! {
+                _ = interrupt.recv() => {
+                    let _ = child.kill().await;
+                    let _ = tunnel.stop().await;
+                    bridge.abort();
+                    Ok(())
+                }
+                failure = tunnel.wait_exit() => {
+                    let _ = child.kill().await;
+                    bridge.abort();
+                    Err(failure)
+                }
+                status = child.wait() => {
+                    let _ = tunnel.stop().await;
+                    bridge.abort();
+                    daemon_exited(status)
+                }
+                res = &mut bridge => {
+                    let _ = child.kill().await;
+                    let _ = tunnel.stop().await;
+                    bridge_task_exited(res)
+                }
+            },
+            (Some(tunnel), None) => tokio::select! {
+                _ = interrupt.recv() => {
+                    let _ = child.kill().await;
+                    let _ = tunnel.stop().await;
+                    Ok(())
+                }
+                failure = tunnel.wait_exit() => {
+                    let _ = child.kill().await;
+                    Err(failure)
+                }
+                status = child.wait() => {
+                    let _ = tunnel.stop().await;
+                    daemon_exited(status)
+                }
+            },
+            (None, Some(mut bridge)) => tokio::select! {
+                _ = interrupt.recv() => {
+                    let _ = child.kill().await;
+                    bridge.abort();
+                    Ok(())
+                }
+                status = child.wait() => {
+                    bridge.abort();
+                    daemon_exited(status)
+                }
+                res = &mut bridge => {
+                    let _ = child.kill().await;
+                    bridge_task_exited(res)
+                }
+            },
+            (None, None) => tokio::select! {
+                _ = interrupt.recv() => {
+                    let _ = child.kill().await;
+                    Ok(())
+                }
+                status = child.wait() => daemon_exited(status),
+            },
+        };
+        if let Some(h) = forwarder_handle {
+            h.abort();
+        }
+        if let Some(h) = stdout_task {
+            let _ = tokio::time::timeout(Duration::from_millis(200), h).await;
+        }
+        result
+    })
+}
+
+fn daemon_exited(status: io::Result<std::process::ExitStatus>) -> Result<(), Failure> {
+    let status = status.map_err(|error| Failure::new(exit::FAILED, error.to_string()))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Failure::new(
+            exit::FAILED,
+            format!("tether-daemon stopped ({status})."),
+        ))
+    }
+}
+
+fn bridge_task_exited(res: Result<io::Result<()>, tokio::task::JoinError>) -> Result<(), Failure> {
+    match res {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(Failure::new(
+            exit::FAILED,
+            format!("the MCP bridge stopped: {error}"),
+        )),
+        Err(error) => Err(Failure::new(
+            exit::FAILED,
+            format!("the MCP bridge stopped: {error}"),
+        )),
+    }
+}
+
+async fn forward_tcp(listener: TcpListener, upstream_port: u16) {
+    while let Ok((mut inbound, _)) = listener.accept().await {
+        tokio::spawn(async move {
+            if let Ok(mut outbound) = TcpStream::connect((Ipv4Addr::LOCALHOST, upstream_port)).await
+            {
+                let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+            }
+        });
+    }
+}
+
+/// Extracts `(code, port)` from either a `tether-daemon` JSON pairing event or human line:
+/// `Open http://localhost:<port>/#pair=<code> to pair...`
+pub(crate) fn extract_pairing(line: &str) -> Option<(String, u16)> {
+    if let Ok(value) = serde_json::from_str::<Value>(line)
+        && value.get("event").and_then(Value::as_str) == Some("pairing")
+        && let Some(code) = value.get("code").and_then(Value::as_str)
+        && let Some(port) = value
+            .get("port")
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            })
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| *p != 0)
+    {
+        return Some((code.to_owned(), port));
+    }
+    let start = line.find("http://localhost:")?;
+    let rest = &line[start + "http://localhost:".len()..];
+    let (port_str, after_port) = rest.split_once("/#pair=")?;
+    let port: u16 = port_str.parse().ok().filter(|p| *p != 0)?;
+    let code: String = after_port
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    (!code.is_empty()).then_some((code, port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_machine(socket: PathBuf, running: bool) -> Machine {
+        Machine {
+            executable: PathBuf::from("/usr/local/bin/tether"),
+            socket,
+            identity: tether_mcp::AppIdentity::release(),
+            state: Box::new(move || {
+                running.then_some(tether_core::statefile::ServerState {
+                    pid: 42,
+                    server: tether_core::statefile::ServerSwitch::On,
+                    process_started: None,
+                })
+            }),
+            run: Box::new(|_, _| unreachable!()),
+            post_quit: Box::new(|_| unreachable!()),
+            open_command: "/test/open".into(),
+            home: PathBuf::from("/tmp"),
+            wait: Duration::from_millis(10),
+            poll: Duration::from_millis(1),
+        }
+    }
+
+    #[test]
+    fn builds_daemon_arguments_and_refuses_when_already_running_or_missing() {
+        let socket = PathBuf::from("/tmp/tether-serve-test/mcp.sock");
+        let daemon = PathBuf::from("/opt/tether/tether-daemon");
+        let planned = plan(
+            &Request {
+                allow: Some("open_url,install_app".into()),
+                device_set: Some("/tmp/sims".into()),
+                state_dir: Some("/tmp/state".into()),
+                http_port: Some(48630),
+                web: true,
+                web_port: Some(48635),
+                web_root: None,
+                web_api_only: false,
+                android_only: false,
+                boot_avds: Vec::new(),
+                network: true,
+                allow_hosts: vec!["sim.example.com".into()],
+                tunnel: false,
+                public_origin: None,
+                demo: true,
+                detached: true,
+            },
+            true,
+            &fake_machine(socket.clone(), false),
+            Some(daemon.clone()),
+        )
+        .unwrap();
+        assert_eq!(planned.program, daemon);
+        assert_eq!(
+            planned.arguments,
+            [
+                "--socket",
+                "/tmp/tether-serve-test/mcp.sock",
+                "--device-set",
+                "/tmp/sims",
+                "--state-dir",
+                "/tmp/state",
+                "--allow",
+                "open_url,install_app",
+                "--demo",
+                "--detached",
+                "--web",
+                "--pair",
+                "--web-port",
+                "48635",
+                "--network",
+                "--allow-host",
+                "sim.example.com",
+                "--json"
+            ]
+        );
+
+        assert_eq!(
+            extract_pairing(
+                "Open http://localhost:48632/#pair=428913 to pair. Code 428913 expires at 2026-12-08T05:00:00Z."
+            ),
+            Some(("428913".into(), 48632))
+        );
+        assert_eq!(
+            extract_pairing(r#"{"event":"pairing","code":"991122","port":"51234"}"#),
+            Some(("991122".into(), 51234))
+        );
+
+        let running = plan(
+            &Request::default(),
+            false,
+            &fake_machine(socket.clone(), true),
+            Some(daemon),
+        )
+        .unwrap_err();
+        assert_eq!(running.code, exit::ALREADY_RUNNING);
+
+        let missing = plan(
+            &Request::default(),
+            false,
+            &fake_machine(socket, false),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(missing.code, exit::FAILED);
+        assert!(missing.message.contains("tether-daemon"));
+    }
 }

@@ -212,6 +212,7 @@ pub struct FfiSettingsState {
     pub slow_animations: Option<bool>,
     pub color_filter: Option<FfiColorFilter>,
     pub liquid_glass: Option<f64>,
+    pub liquid_glass_tint_only: bool,
     pub volume: Option<f64>,
     pub simulated_location: Option<FfiGeoLocation>,
 }
@@ -229,6 +230,7 @@ impl From<FfiSettingsState> for DeviceSettingsState {
             slow_animations: state.slow_animations,
             color_filter: state.color_filter.map(Into::into),
             liquid_glass: state.liquid_glass,
+            liquid_glass_tint_only: state.liquid_glass_tint_only,
             volume: state.volume,
             simulated_location: state.simulated_location.map(Into::into),
         }

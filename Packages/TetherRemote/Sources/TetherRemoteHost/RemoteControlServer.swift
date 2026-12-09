@@ -36,11 +36,14 @@ public enum RemotePairingState: Sendable, Equatable {
 public enum RemoteServerError: Error, LocalizedError, Equatable {
     case notRunning
     case listenerFailed(String)
+    /// Browser access was not asked for, or is not running (see `BrowserAccessStatus`).
+    case browserAccessOff
 
     public var errorDescription: String? {
         switch self {
         case .notRunning: "Remote control is off. Turn it on first."
         case .listenerFailed(let message): "Remote control could not start: \(message)"
+        case .browserAccessOff: "Remote control in a web browser is not running."
         }
     }
 }
@@ -50,10 +53,71 @@ public enum RemoteServerError: Error, LocalizedError, Equatable {
 /// Off until `start()`. Every connection is encrypted and both ends prove their long-term keys
 /// (Noise KK); a new device pairs only while `beginPairing()` shows a code on the Mac, and the code
 /// never crosses the network (SPAKE2). See `Core/crates/tether-remote` for the protocol.
+///
+/// Made with a `browserPort`, it also serves a web browser: a page at
+/// `http://localhost:<browserPort>/` (the web client, from `webRoot`) and, on the same port at
+/// `/ws`, a WebSocket that carries the same protocol bytes in binary messages. Both listen on the
+/// loopback interface only. Another machine reaches them through something the person runs on
+/// this Mac and that forwards one port: an SSH forward (the page is then `localhost:<any port>` on
+/// that machine), or an HTTPS reverse proxy under its own name, which must be listed in
+/// `browserAllowedHosts`. A browser pairs and authenticates exactly like an iPhone; how it
+/// reached the Mac earns it nothing. `browserStatus` reports how browser access stands, apart from
+/// `status`.
+///
+/// With `setAllowsBrowserNetwork(true)` (or `allowsBrowserNetwork` at init), browser access also
+/// serves the same page over HTTPS on every interface at `browserNetworkPort`, with a certificate
+/// the server makes for itself and keeps in `store`, so other machines on the local network open
+/// `https://<name>.local:<port>/` directly. `browserNetworkStatus` reports it, with the
+/// certificate's fingerprint for the person to compare with the browser's warning page.
+///
+/// Made with a `toolRunner`, it also lets paired browsers call the debugging tools the runner
+/// lists (protocol version 2), while `allowsBrowserTools` is on. iPhones and iPads are offered
+/// none.
 public final class RemoteControlServer: Sendable {
     /// The service the running build keeps its Keychain items under (`dev.tether.Tether.remote`
     /// for the release), so a Debug build has its own host identity and pairings.
     public static var keychainService: String { Tether.identity.remoteKeychainService }
+
+    /// The running build's port for the browser page (`TetherIdentity.remoteBrowserPort`).
+    public static var defaultBrowserPort: NWEndpoint.Port {
+        NWEndpoint.Port(rawValue: Tether.identity.remoteBrowserPort)!
+    }
+
+    /// The running build's HTTPS port for the page on the local network
+    /// (`TetherIdentity.remoteBrowserSecurePort`).
+    public static var defaultBrowserNetworkPort: NWEndpoint.Port {
+        NWEndpoint.Port(rawValue: Tether.identity.remoteBrowserSecurePort)!
+    }
+
+    /// How often, while the page is served on the local network, the Mac's name and addresses are
+    /// read again: a new name means a new certificate, a new address a new page URL.
+    static let networkRefreshInterval: Duration = .seconds(10)
+
+    /// The web client's files as built into this package, or nil if they are missing.
+    public static var bundledWebRoot: URL? {
+        // SwiftPM's Bundle.module traps if the standalone distribution omits the resource bundle.
+        var directories = [
+            Bundle.main.resourceURL,
+            Bundle(for: WebBundleMarker.self).resourceURL,
+            Bundle.main.bundleURL,
+        ]
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if let path = environment["PACKAGE_RESOURCE_BUNDLE_PATH"] ?? environment["PACKAGE_RESOURCE_BUNDLE_URL"] {
+            directories.insert(URL(filePath: path), at: 0)
+        }
+        #endif
+        for case let directory? in directories {
+            let bundle = Bundle(url: directory.appending(path: "TetherRemote_TetherRemoteHost.bundle"))
+            if let root = bundle?.url(forResource: "Web", withExtension: nil),
+               FileManager.default.fileExists(atPath: root.appending(path: "index.html").path) {
+                return root
+            }
+        }
+        return nil
+    }
+
+    private class WebBundleMarker {}
 
     public let hostID: String
     public let hostName: String
@@ -63,11 +127,23 @@ public final class RemoteControlServer: Sendable {
     private let gate = RemotePairingGate()
     private let requestedPort: NWEndpoint.Port
     private let advertises: Bool
+    private let requestedBrowserPort: NWEndpoint.Port?
+    private let webRoot: URL?
+    private let webAPIOnly: Bool
+    private let browserHosts: BrowserHostPolicy
+    private let requestedNetworkPort: NWEndpoint.Port
+    private let certificates: BrowserCertificateStore
+    private let localHostName: @Sendable () -> String?
+    private let toolRunner: (any RemoteToolRunner)?
     let log: @Sendable (String) -> Void
+    /// Whether each running stream also sends `log` a line of statistics once a second.
+    let logsStreamStatistics: Bool
     private let queue = DispatchQueue(label: "dev.tether.remote.listener", qos: .userInitiated)
     private let statusBroadcaster: Broadcaster<RemoteServerStatus>
     private let pairingBroadcaster: Broadcaster<RemotePairingState>
     private let clientsBroadcaster: Broadcaster<[PairedClient]>
+    private let browserBroadcaster: Broadcaster<BrowserAccessStatus>
+    private let networkBroadcaster: Broadcaster<BrowserNetworkStatus>
 
     /// Connections that have not finished their handshake, at most this many at once.
     static let maxPendingConnections = 8
@@ -81,6 +157,25 @@ public final class RemoteControlServer: Sendable {
         var clients: [PairedClient]
         var sessions: [UUID: HostClientSession] = [:]
         var established: [UUID: String] = [:]
+        var browserStatus: BrowserAccessStatus = .off
+        /// Set while browser access is starting or running; a start that finds it changed was
+        /// overtaken by `stop()`.
+        var browserToken: UUID?
+        var webServer: WebClientServer?
+        var webSocketListener: NWListener?
+        /// What the page server relays WebSocket upgrades to, while the listener runs.
+        var webSocketUpstream: WebSocketUpstream?
+        /// Whether the page is to be served on the local network too, when browser access runs.
+        var networkAllowed: Bool
+        var networkStatus: BrowserNetworkStatus = .off
+        /// Set while network access is starting or running; a step that finds it changed was
+        /// overtaken by a stop.
+        var networkToken: UUID?
+        var networkServer: WebClientServer?
+        var networkCertificate: BrowserCertificate?
+        var networkRefresh: Task<Void, Never>?
+        /// Whether paired browsers may call the tool runner's tools.
+        var toolsAllowed: Bool
     }
 
     private let state: Mutex<State>
@@ -93,28 +188,69 @@ public final class RemoteControlServer: Sendable {
     ///   - port: a fixed port, or `.any` (the default) to let the system choose.
     ///   - advertises: whether to announce the Mac over Bonjour. Off for tests that connect by
     ///     address.
+    ///   - browserPort: the loopback port to serve the web client on, usually
+    ///     `defaultBrowserPort`; `.any` lets the system choose. Nil (the default) serves no browser.
+    ///   - webRoot: the web client's folder; `bundledWebRoot` by default.
+    ///   - webAPIOnly: serve the configuration and WebSocket for a page hosted elsewhere.
+    ///   - browserAllowedHosts: host names the page may also be reached under, as a person types
+    ///     them (see `BrowserHostName(parsing:)`); entries that are not names are ignored. Change
+    ///     them later with `setBrowserAllowedHosts(_:)`.
+    ///   - allowsBrowserNetwork: whether browser access also serves the page over HTTPS to the
+    ///     local network; off by default. Change it later with `setAllowsBrowserNetwork(_:)`.
+    ///   - browserNetworkPort: the HTTPS port for that, usually `defaultBrowserNetworkPort`;
+    ///     `.any` lets the system choose.
+    ///   - localHostName: reads the Mac's `.local` name, which the certificate and the page's
+    ///     address use; `LocalNetworkNames.systemLocalHostName` by default. For tests.
+    ///   - toolRunner: runs the debugging tools paired browsers may call. Nil (the default)
+    ///     offers none.
+    ///   - allowsBrowserTools: whether paired browsers may call them; on by default. Change it
+    ///     later with `setAllowsBrowserTools(_:)`.
     ///   - log: receives a line for each input a client sends and each input the device refused,
     ///     for diagnosing remote control. Ignored by default.
+    ///   - logsStreamStatistics: whether `log` also gets a line per running stream once a second
+    ///     (frames from the display, encoded, held, sent; encode time; bytes queued). Off by
+    ///     default.
     public init(
         registry: DeviceRegistry,
         store: any RemoteSecureStore = KeychainSecureStore(service: RemoteControlServer.keychainService),
         hostName: String? = nil,
         port: NWEndpoint.Port = .any,
         advertises: Bool = true,
-        log: @escaping @Sendable (String) -> Void = { _ in }
+        browserPort: NWEndpoint.Port? = nil,
+        webRoot: URL? = nil,
+        webAPIOnly: Bool = false,
+        browserAllowedHosts: [String] = [],
+        allowsBrowserNetwork: Bool = false,
+        browserNetworkPort: NWEndpoint.Port = RemoteControlServer.defaultBrowserNetworkPort,
+        localHostName: (@Sendable () -> String?)? = nil,
+        toolRunner: (any RemoteToolRunner)? = nil,
+        allowsBrowserTools: Bool = true,
+        log: @escaping @Sendable (String) -> Void = { _ in },
+        logsStreamStatistics: Bool = false
     ) throws {
+        self.toolRunner = toolRunner
+        self.browserHosts = BrowserHostPolicy(BrowserHostList(parsing: browserAllowedHosts).names)
+        self.requestedNetworkPort = browserNetworkPort
+        self.certificates = BrowserCertificateStore(store: store, commonName: Tether.identity.displayName)
+        self.localHostName = localHostName ?? { LocalNetworkNames.systemLocalHostName() }
         self.log = log
+        self.logsStreamStatistics = logsStreamStatistics
         self.advertises = advertises
+        self.requestedBrowserPort = browserPort
+        self.webAPIOnly = webAPIOnly
+        self.webRoot = webAPIOnly || browserPort == nil ? nil : (webRoot ?? Self.bundledWebRoot)
         self.registry = registry
         self.credentials = try HostCredentials(store: store)
         self.hostID = credentials.hostID
         self.hostName = hostName ?? Self.advertisedName(computerName: Self.computerName(), identity: Tether.identity)
         self.requestedPort = port
         let clients = try credentials.loadClients()
-        self.state = Mutex(State(clients: clients))
+        self.state = Mutex(State(clients: clients, networkAllowed: allowsBrowserNetwork, toolsAllowed: allowsBrowserTools))
         self.statusBroadcaster = Broadcaster(delivery: .everyValue, replaysLatest: true, initial: .stopped)
         self.pairingBroadcaster = Broadcaster(delivery: .everyValue, replaysLatest: true, initial: .closed)
         self.clientsBroadcaster = Broadcaster(delivery: .latestOnly, replaysLatest: true, initial: clients)
+        self.browserBroadcaster = Broadcaster(delivery: .everyValue, replaysLatest: true, initial: .off)
+        self.networkBroadcaster = Broadcaster(delivery: .everyValue, replaysLatest: true, initial: .off)
     }
 
     deinit {
@@ -128,9 +264,22 @@ public final class RemoteControlServer: Sendable {
     /// The status now, then every change.
     public func statusUpdates() -> AsyncStream<RemoteServerStatus> { statusBroadcaster.stream() }
 
-    /// Starts listening on the local network and advertising over Bonjour. Returns once the
-    /// listener is ready. Does nothing when already running.
+    /// Starts listening on the local network and advertising over Bonjour, then browser access if
+    /// it was asked for. Returns once the listeners are ready. Does nothing when already running.
+    /// Browser access failing does not make this throw; it shows in `browserStatus`.
     public func start() async throws {
+        try await startNetworkListener()
+        // Again when browser access failed before: `start()` retries it.
+        if let requestedBrowserPort, isListening {
+            await startBrowserAccess(port: requestedBrowserPort)
+            // Again when network access failed before, with browser access already running.
+            await startNetworkAccess()
+        }
+    }
+
+    private var isListening: Bool { state.withLock { $0.listener != nil } }
+
+    private func startNetworkListener() async throws {
         let listener: NWListener
         do {
             let alreadyStarted = state.withLock { $0.listener != nil }
@@ -149,7 +298,7 @@ public final class RemoteControlServer: Sendable {
             listener.service = NWListener.Service(name: hostName, type: RemoteService.bonjourType, txtRecord: txt)
         }
         listener.newConnectionHandler = { [weak self] connection in
-            self?.accept(connection)
+            self?.accept(connection, framing: .stream)
         }
         state.withLock { $0.listener = listener }
         setStatus(.starting)
@@ -183,7 +332,7 @@ public final class RemoteControlServer: Sendable {
         }
     }
 
-    /// Stops listening, disconnects every client and closes pairing.
+    /// Stops listening, browser access too, disconnects every client and closes pairing.
     public func stop() {
         let (listener, sessions, pairingTask) = state.withLock { state in
             defer {
@@ -194,6 +343,8 @@ public final class RemoteControlServer: Sendable {
             }
             return (state.listener, Array(state.sessions.values), state.pairingTask)
         }
+        stopBrowserAccess()
+        setBrowserStatus(.off)
         guard listener != nil || !sessions.isEmpty else { return }
         listener?.stateUpdateHandler = nil
         listener?.cancel()
@@ -314,10 +465,15 @@ public final class RemoteControlServer: Sendable {
 
     // MARK: Connections
 
-    private func accept(_ connection: NWConnection) {
+    private func accept(_ connection: NWConnection, framing: RemoteChannel.Framing = .stream) {
         // acceptLocalOnly already refuses routed peers; this is a second check on the address.
-        let channel = RemoteChannel(connection: connection, label: "dev.tether.remote.client")
-        guard let address = channel.remoteAddress, remoteIsLocalNetworkAddress(address: address) else {
+        // Browsers come only over loopback, and the WebSocket listener takes nothing else.
+        let channel = RemoteChannel(connection: connection, label: "dev.tether.remote.client", framing: framing)
+        let allowed: (String) -> Bool = switch framing {
+        case .stream: { remoteIsLocalNetworkAddress(address: $0) }
+        case .webSocket: BrowserAccess.isLoopbackAddress
+        }
+        guard let address = channel.remoteAddress, allowed(address) else {
             connection.cancel()
             return
         }
@@ -327,7 +483,10 @@ public final class RemoteControlServer: Sendable {
             connection.cancel()
             return
         }
-        let session = HostClientSession(link: HostLink(channel: channel, connection: hostConnection), registry: registry, server: self)
+        let session = HostClientSession(
+            link: HostLink(channel: channel, connection: hostConnection), registry: registry, server: self,
+            isBrowser: framing == .webSocket
+        )
         let admitted = state.withLock { state -> Bool in
             guard state.listener != nil else { return false }
             let pending = state.sessions.count - state.established.count
@@ -390,6 +549,351 @@ public final class RemoteControlServer: Sendable {
         if removed { updateRunningStatus() }
     }
 
+    // MARK: Browser access
+
+    public var browserStatus: BrowserAccessStatus { state.withLock { $0.browserStatus } }
+
+    /// The browser access status now, then every change.
+    public func browserStatusUpdates() -> AsyncStream<BrowserAccessStatus> { browserBroadcaster.stream() }
+
+    /// `http://localhost:<port>/` while browser access runs.
+    public var browserPageURL: URL? {
+        if case .running(let pageURL) = browserStatus { pageURL } else { nil }
+    }
+
+    /// The host names the page may be reached under besides `localhost`, `127.0.0.1` and `[::1]`.
+    public var browserAllowedHosts: [BrowserHostName] { browserHosts.extra }
+
+    /// Replaces the extra host names, at once for every request that follows, running or not.
+    /// Returns how the entries were read: the names now allowed, and the entries that were not
+    /// names and were left out.
+    @discardableResult
+    public func setBrowserAllowedHosts(_ entries: [String]) -> BrowserHostList {
+        let list = BrowserHostList(parsing: entries)
+        browserHosts.extra = list.names
+        return list
+    }
+
+    /// Opens pairing (as `beginPairing()` does) and returns the page's address with the code in its
+    /// fragment, `http://localhost:<port>/#pair=<code>`: opened in a browser on this Mac, the page
+    /// pairs without asking for the code. The fragment never leaves the browser.
+    public func beginBrowserPairing() throws -> URL {
+        guard let page = browserPageURL else { throw RemoteServerError.browserAccessOff }
+        guard case .open(let code, _, _, _) = try beginPairing() else { throw RemoteServerError.notRunning }
+        return BrowserAccess.pairingURL(page: page, code: code)
+    }
+
+    private func startBrowserAccess(port: NWEndpoint.Port) async {
+        let token = UUID()
+        let proceed = state.withLock { state -> Bool in
+            guard state.browserToken == nil else { return false }
+            state.browserToken = token
+            return true
+        }
+        guard proceed else { return }
+        setBrowserStatus(.starting)
+        guard webRoot != nil || webAPIOnly else {
+            browserAccessFailed("The web client's files are missing. Build them, pass --web-root, or use --web-api-only for a separately hosted page.", token: token)
+            return
+        }
+
+        let onFailure: @Sendable (String) -> Void = { [weak self] message in
+            self?.browserAccessFailed(message, token: token)
+        }
+        do {
+            // The WebSocket listener first, on a port of its own that only the page server uses.
+            let relayToken = BrowserAccess.makeRelayToken()
+            let parameters = BrowserAccess.webSocketParameters(token: relayToken, queue: queue)
+            let webSocketListener: NWListener
+            do {
+                webSocketListener = try NWListener(using: parameters, on: .any)
+            } catch {
+                throw RemoteServerError.listenerFailed(error.localizedDescription)
+            }
+            webSocketListener.newConnectionHandler = { [weak self] connection in
+                self?.accept(connection, framing: .webSocket)
+            }
+            guard state.withLock({ state -> Bool in
+                guard state.browserToken == token else { return false }
+                state.webSocketListener = webSocketListener
+                return true
+            }) else { return }
+            try await BrowserAccess.start(webSocketListener, queue: queue, onFailure: onFailure)
+            guard let webSocketPort = webSocketListener.port else { throw RemoteServerError.notRunning }
+            let upstream = WebSocketUpstream(port: webSocketPort, token: relayToken)
+
+            let webServer = WebClientServer(
+                root: webRoot, port: port, policy: browserHosts,
+                config: { [weak self] in self?.browserConfig() ?? Data("{}".utf8) },
+                upstream: { [weak self] in self?.state.withLock { $0.webSocketUpstream } }
+            )
+            guard state.withLock({ state -> Bool in
+                guard state.browserToken == token else { return false }
+                state.webServer = webServer
+                state.webSocketUpstream = upstream
+                return true
+            }) else { return }
+            try await webServer.start(onFailure: onFailure)
+            guard let httpPort = webServer.port else { throw RemoteServerError.notRunning }
+            let running = state.withLock { $0.browserToken == token }
+            if running {
+                setBrowserStatus(.running(pageURL: BrowserAccess.pageURL(port: httpPort)))
+                await startNetworkAccess()
+            } else {
+                webServer.stop()
+            }
+        } catch {
+            let message = (error as? RemoteServerError).flatMap { error -> String? in
+                if case .listenerFailed(let message) = error { message } else { nil }
+            } ?? error.localizedDescription
+            browserAccessFailed(message, token: token)
+        }
+    }
+
+    /// Stops the browser listeners started under `token` (if `stop()` has not already) and
+    /// reports why.
+    private func browserAccessFailed(_ message: String, token: UUID) {
+        let current = state.withLock { $0.browserToken == token }
+        guard current else { return }
+        stopBrowserAccess()
+        setBrowserStatus(.failed(message))
+    }
+
+    /// Cancels the browser listeners. Sessions that came over WebSocket end with the others in
+    /// `stop()`.
+    private func stopBrowserAccess() {
+        stopNetworkAccess()
+        setNetworkStatus(.off)
+        let (webServer, webSocketListener) = state.withLock { state in
+            defer {
+                state.browserToken = nil
+                state.webServer = nil
+                state.webSocketListener = nil
+                state.webSocketUpstream = nil
+            }
+            return (state.webServer, state.webSocketListener)
+        }
+        webServer?.stop()
+        webSocketListener?.stateUpdateHandler = nil
+        webSocketListener?.cancel()
+    }
+
+    /// The internal WebSocket listener's port while browser access runs, for tests.
+    var webSocketListenerPort: UInt16? { state.withLock { $0.webSocketListener?.port?.rawValue } }
+
+    /// The body of the page's `/config.json`.
+    func browserConfig() -> Data {
+        let versions = remoteProtocolVersions()
+        let config = BrowserConfig(
+            hostId: hostID, hostName: hostName,
+            versions: .init(min: Int(versions.min), max: Int(versions.max))
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return (try? encoder.encode(config)) ?? Data("{}".utf8)
+    }
+
+    private func setBrowserStatus(_ status: BrowserAccessStatus) {
+        let changed = state.withLock { state in
+            defer { state.browserStatus = status }
+            return state.browserStatus != status
+        }
+        if changed { browserBroadcaster.send(status) }
+    }
+
+    // MARK: Browser access on the local network
+
+    public var browserNetworkStatus: BrowserNetworkStatus { state.withLock { $0.networkStatus } }
+
+    /// The local network status now, then every change.
+    public func browserNetworkStatusUpdates() -> AsyncStream<BrowserNetworkStatus> { networkBroadcaster.stream() }
+
+    /// Whether the page is to be served on the local network while browser access runs.
+    public var allowsBrowserNetwork: Bool { state.withLock { $0.networkAllowed } }
+
+    // MARK: Debugging tools
+
+    /// Whether paired browsers may call the tool runner's tools.
+    public var allowsBrowserTools: Bool { state.withLock { $0.toolsAllowed } }
+
+    /// Whether paired browsers are offered debugging tools now: there is a runner and they are
+    /// allowed.
+    public var offersBrowserTools: Bool { toolRunner != nil && allowsBrowserTools }
+
+    /// Allows or stops browser calls to the debugging tools, connected or not. A page asks which
+    /// tools there are when it connects and again when a call is refused, so it hides its panel
+    /// once they are off; a call already running finishes.
+    public func setAllowsBrowserTools(_ allowed: Bool) {
+        state.withLock { $0.toolsAllowed = allowed }
+    }
+
+    /// The runner a browser session's calls go to, or nil while tools are off.
+    var browserToolRunner: (any RemoteToolRunner)? {
+        allowsBrowserTools ? toolRunner : nil
+    }
+
+    /// Allows or stops serving the page over HTTPS on the local network, running or not. Stopping
+    /// is immediate; starting happens in the background once browser access runs, and shows in
+    /// `browserNetworkStatus`. Allowing it again after it failed tries again.
+    public func setAllowsBrowserNetwork(_ allowed: Bool) {
+        state.withLock { $0.networkAllowed = allowed }
+        if allowed {
+            Task { await self.startNetworkAccess() }
+        } else {
+            stopNetworkAccess()
+            setNetworkStatus(.off)
+        }
+    }
+
+    /// Starts the local network page server if it is allowed, browser access runs and it is not
+    /// already starting or running.
+    private func startNetworkAccess() async {
+        let token = UUID()
+        let proceed = state.withLock { state -> Bool in
+            guard state.networkAllowed, state.networkToken == nil, state.webSocketUpstream != nil, state.browserStatus.isRunning else {
+                return false
+            }
+            state.networkToken = token
+            return true
+        }
+        guard proceed else { return }
+        setNetworkStatus(.starting)
+        guard await startNetworkListener(token: token) else { return }
+        let refresh = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.networkRefreshInterval)
+                guard let self, !Task.isCancelled else { return }
+                await self.refreshNetworkAccess(token: token)
+            }
+        }
+        let current = state.withLock { state -> Bool in
+            guard state.networkToken == token else { return false }
+            state.networkRefresh = refresh
+            return true
+        }
+        if !current { refresh.cancel() }
+    }
+
+    /// Makes (or loads) the certificate for the Mac's names now and starts the HTTPS page server
+    /// with it. Returns whether it runs; on failure the status says why.
+    private func startNetworkListener(token: UUID) async -> Bool {
+        let localHostName = self.localHostName
+        let names = LocalNetworkNames.current(localHostName: localHostName)
+        let certificate: BrowserCertificate
+        let tls: NWProtocolTLS.Options
+        do {
+            certificate = try certificates.certificate(for: names.certificateNames)
+            tls = try BrowserAccess.tlsOptions(identity: certificate.identity())
+        } catch {
+            networkAccessFailed("The certificate could not be made: \(error.localizedDescription)", token: token)
+            return false
+        }
+        let server = WebClientServer(
+            root: webRoot, port: requestedNetworkPort,
+            scope: .localNetwork(tls: tls, names: { LocalNetworkNames.current(localHostName: localHostName) }),
+            policy: browserHosts,
+            config: { [weak self] in self?.browserConfig() ?? Data("{}".utf8) },
+            upstream: { [weak self] in self?.state.withLock { $0.webSocketUpstream } }
+        )
+        guard state.withLock({ state -> Bool in
+            guard state.networkToken == token else { return false }
+            state.networkServer = server
+            state.networkCertificate = certificate
+            return true
+        }) else { return false }
+        do {
+            try await server.start { [weak self] message in self?.networkAccessFailed(message, token: token) }
+        } catch {
+            networkAccessFailed(Self.message(error), token: token)
+            return false
+        }
+        guard let port = server.port, state.withLock({ $0.networkToken == token && $0.networkServer === server }) else {
+            server.stop()
+            return false
+        }
+        setNetworkStatus(.running(BrowserNetworkAccess(
+            port: port, pageURLs: names.pageURLs(port: port), certificateFingerprint: certificate.fingerprint
+        )))
+        return true
+    }
+
+    /// Reads the Mac's names again: a renamed Mac gets a new certificate and the page server starts
+    /// again with it; new addresses update the page URLs.
+    private func refreshNetworkAccess(token: UUID) async {
+        let names = LocalNetworkNames.current(localHostName: localHostName)
+        guard let running = state.withLock({ state -> (certificate: BrowserCertificate?, server: WebClientServer?)? in
+            state.networkToken == token ? (state.networkCertificate, state.networkServer) : nil
+        }) else { return }
+        let (certificate, server) = running
+        if certificate?.dnsNames != names.certificateNames {
+            log("browser: the Mac's name changed; serving the page on the local network with a new certificate")
+            state.withLock { state in
+                if state.networkToken == token, state.networkServer === server { state.networkServer = nil }
+            }
+            server?.stop()
+            setNetworkStatus(.starting)
+            _ = await startNetworkListener(token: token)
+            return
+        }
+        guard let server, let port = server.port,
+              case .running(var access) = browserNetworkStatus
+        else { return }
+        access.pageURLs = names.pageURLs(port: port)
+        if state.withLock({ $0.networkToken == token }) { setNetworkStatus(.running(access)) }
+    }
+
+    /// Stops the local network page server started under `token` (if nothing stopped it already)
+    /// and reports why.
+    private func networkAccessFailed(_ message: String, token: UUID) {
+        let current = state.withLock { $0.networkToken == token }
+        guard current else { return }
+        stopNetworkAccess()
+        setNetworkStatus(.failed(message))
+    }
+
+    /// Stops the local network page server and its refreshing. WebSockets relayed through it end
+    /// with it.
+    private func stopNetworkAccess() {
+        let (server, refresh) = state.withLock { state in
+            defer {
+                state.networkToken = nil
+                state.networkServer = nil
+                state.networkCertificate = nil
+                state.networkRefresh = nil
+            }
+            return (state.networkServer, state.networkRefresh)
+        }
+        refresh?.cancel()
+        server?.stop()
+    }
+
+    private func setNetworkStatus(_ status: BrowserNetworkStatus) {
+        let changed = state.withLock { state in
+            defer { state.networkStatus = status }
+            return state.networkStatus != status
+        }
+        if changed { networkBroadcaster.send(status) }
+    }
+
+    /// A listener error's own message, without the "could not start" wrapping.
+    private static func message(_ error: any Error) -> String {
+        (error as? RemoteServerError).flatMap { error -> String? in
+            if case .listenerFailed(let message) = error { message } else { nil }
+        } ?? error.localizedDescription
+    }
+
+    /// Reads the Mac's names again now instead of at the next refresh, for tests.
+    func refreshBrowserNetworkNow() async {
+        guard let token = state.withLock({ $0.networkToken }) else { return }
+        await refreshNetworkAccess(token: token)
+    }
+
+    /// The certificate the local network page server uses, for tests.
+    var browserNetworkCertificate: BrowserCertificate? { state.withLock { $0.networkCertificate } }
+
+    /// The local network page server's port while it runs, for tests.
+    var networkListenerPort: UInt16? { state.withLock { $0.networkServer?.port } }
+
     // MARK: Status
 
     private func updateRunningStatus() {
@@ -430,7 +934,7 @@ public final class RemoteControlServer: Sendable {
     }
 }
 
-private final class OnceFlag: Sendable {
+final class OnceFlag: Sendable {
     private let done = Mutex(false)
 
     /// True the first time only.

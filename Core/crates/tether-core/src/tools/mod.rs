@@ -6,6 +6,8 @@ pub mod alert;
 pub mod app_actions;
 pub mod app_files;
 pub mod args;
+pub mod browser;
+pub mod buffer;
 pub mod build_history;
 pub mod call;
 pub mod camera;
@@ -16,8 +18,11 @@ pub mod locks;
 pub mod lookin;
 pub mod navigation;
 pub mod network;
+pub mod remote;
 pub mod session;
 pub mod settings;
+mod settle;
+mod simulator_controls;
 pub mod simulators;
 pub mod tether_app;
 pub mod user_defaults;
@@ -30,6 +35,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::app_host::AppHost;
+use crate::browser_host::BrowserHost;
 use crate::build::XcodeBuilder;
 use crate::device::DeviceRegistry;
 use crate::host::{ApprovalProvider, HandoffProvider, RecordingService, ServerObserver};
@@ -164,6 +170,7 @@ pub struct ToolHost {
     pub registry: DeviceRegistry,
     pub approvals: Arc<dyn ApprovalProvider>,
     pub handoff: Option<Arc<dyn HandoffProvider>>,
+    pub rolling_buffer: Option<Arc<dyn buffer::RollingBufferHost>>,
     pub recording: Option<Arc<dyn RecordingService>>,
     /// Reads and changes views of apps that embed LookinServer; `None` disables the `lookin_*` tools.
     pub lookin: Option<Arc<dyn LookinHost>>,
@@ -181,11 +188,14 @@ pub struct ToolHost {
     /// Tether's own settings and diagnostics; `None` disables `get_tether_settings`,
     /// `set_tether_setting` and `export_diagnostics`. Offered headless too: they need no window.
     pub app: Option<Arc<dyn AppHost>>,
+    /// Remote control in a web browser; `None` disables `start_browser_pairing`.
+    pub browser: Option<Arc<dyn BrowserHost>>,
     pub builder: XcodeBuilder,
     /// Every Xcode build on this Mac; `None` disables the `build_history` tool.
     pub build_history: Option<Arc<crate::build_history::BuildHistory>>,
     pub observer: Arc<dyn ServerObserver>,
     pub locks: locks::DeviceLocks,
+    pub(crate) ax_refs: crate::ax_refs::RefStore,
     /// The temporary simulators agents made, and which connection made each.
     pub temporary: crate::temporary::TemporarySimulators,
     /// How long an approval question waits for an answer before the call gives up.
@@ -201,7 +211,8 @@ impl ToolHost {
 
     /// Whether `tools/list` offers `tool`: the `lookin_*` tools need a Lookin host, the
     /// `network_*` tools a network host, the alert tools a prompt host, the web view tools a
-    /// web inspector host, the window tools a window host and the Tether tools an app host.
+    /// web inspector host, the window tools a window host, the Tether tools an app host and
+    /// `start_browser_pairing` a browser host.
     pub fn offers(&self, tool: Tool) -> bool {
         (self.lookin.is_some() || !tool.is_lookin())
             && (self.prompts.is_some() || !tool.is_alert())
@@ -210,6 +221,8 @@ impl ToolHost {
             && (self.build_history.is_some() || tool != Tool::BuildHistory)
             && (self.window.is_some() || !tool.is_window())
             && (self.app.is_some() || !tool.is_tether_app())
+            && (self.rolling_buffer.is_some() || !tool.is_buffer())
+            && (self.browser.is_some() || tool != Tool::StartBrowserPairing)
     }
 
     pub fn new(
@@ -223,16 +236,19 @@ impl ToolHost {
             approvals,
             handoff: None,
             recording: None,
+            rolling_buffer: None,
             lookin: None,
             prompts: None,
             webinspector: None,
             network: None,
             window: None,
             app: None,
+            browser: None,
             builder: XcodeBuilder::new(&paths.home),
             build_history: None,
             observer,
             locks: locks::DeviceLocks::default(),
+            ax_refs: Default::default(),
             temporary: crate::temporary::TemporarySimulators::default(),
             approval_timeout: Self::DEFAULT_APPROVAL_TIMEOUT,
             paths,

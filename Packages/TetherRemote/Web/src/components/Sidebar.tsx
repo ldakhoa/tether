@@ -1,0 +1,569 @@
+// The sidebar: mirrors Tether Mac's DeviceSidebar — vibrant blue selected row with light device
+// tile, collapsible sections (Devices, Simulators capped at 5 with "Show N More", Android
+// Emulators, Unavailable), double-click to boot, and bottom Filter (⌘F) capsule with Sort & Show.
+
+import { ArrowUpDown, ChevronDown, ListFilter, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent, Ref } from 'react';
+import type { ConnectionState, Device } from '../types.ts';
+import {
+  DEVICE_STATUS_LABELS,
+  arrangeDeviceSections,
+  describeDevice,
+  describeState,
+  describeSubtitle,
+  deviceStatus,
+} from '../lib/devices.ts';
+import type { DeviceGroupFilter, DeviceSortOrder } from '../lib/devices.ts';
+import { MacMenu, MacMenuRadioGroup, MacMenuSeparator } from '../ui/MacMenu.tsx';
+import { MacTooltip } from '../ui/MacTooltip.tsx';
+import { DeviceGlyph } from './DeviceGlyph.tsx';
+import { Icon } from './Icon.tsx';
+
+/** Simulators listed before "Show N More", matching Mac's `DeviceSidebar.simulatorLimit`. */
+const SIMULATOR_LIMIT = 5;
+
+const SORT_KEY = 'tether.remote.sidebarSort';
+const GROUP_KEY = 'tether.remote.sidebarGroup';
+const COLLAPSED_KEY = 'tether.remote.sidebarCollapsed';
+const LAST_USED_KEY = 'tether.remote.lastUsedDevices';
+
+const SORT_OPTIONS: readonly { value: DeviceSortOrder; label: string }[] = [
+  { value: 'recent', label: 'Recent' },
+  { value: 'name', label: 'Name' },
+  { value: 'osVersion', label: 'Operating System' },
+];
+
+const GROUP_OPTIONS: readonly { value: DeviceGroupFilter; label: string }[] = [
+  { value: 'all', label: 'All Devices' },
+  { value: 'physical', label: 'Devices' },
+  { value: 'simulator', label: 'Simulators' },
+  { value: 'emulator', label: 'Android Emulators' },
+];
+
+function readSortOrder(): DeviceSortOrder {
+  try {
+    const raw = localStorage.getItem(SORT_KEY);
+    if (raw === 'recent' || raw === 'name' || raw === 'osVersion') return raw;
+  } catch { /* ignore */ }
+  return 'recent';
+}
+
+function readGroupFilter(): DeviceGroupFilter {
+  try {
+    const raw = localStorage.getItem(GROUP_KEY);
+    if (raw === 'all' || raw === 'physical' || raw === 'simulator' || raw === 'emulator') return raw;
+  } catch { /* ignore */ }
+  return 'all';
+}
+
+function readCollapsed(): Set<string> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+    }
+  } catch { /* ignore */ }
+  return new Set();
+}
+
+function readLastUsed(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(LAST_USED_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, number>;
+      }
+    }
+  } catch { /* ignore */ }
+  return {};
+}
+
+function DeviceTile({ device, status }: { device: Device | null; status: string | null }) {
+  return (
+    <span className="device-tile">
+      <DeviceGlyph device={device} />
+      {status && <span className="status-dot" data-status={status} />}
+    </span>
+  );
+}
+
+function DeviceRow({ device, selected, liveId, onSelect, onBoot }: {
+  device: Device;
+  selected: boolean;
+  liveId: string | null;
+  onSelect: (id: string) => void;
+  onBoot: (device: Device) => void;
+}) {
+  const status = deviceStatus(device, liveId);
+  const stateText = device.state === 'unavailable' && device.unavailabilityReason
+    ? device.unavailabilityReason
+    : describeState(device);
+  const details = [describeDevice(device), stateText, status === 'live' ? DEVICE_STATUS_LABELS.live : '']
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <li>
+      <button
+        type="button"
+        className={`device group grid grid-cols-[var(--tile-size)_minmax(0,1fr)_auto] gap-2.5 items-center w-full min-h-[50px] my-0.5 px-2 py-1 rounded-[10px] border-0 text-left transition-colors ${
+          selected
+            ? 'bg-accent text-on-accent hover:bg-accent'
+            : 'bg-transparent hover:bg-hover active:bg-pressed'
+        }`}
+        data-device-id={device.id}
+        data-state={device.state}
+        data-status={status ?? undefined}
+        aria-current={selected ? 'true' : undefined}
+        title={details}
+        aria-label={`${device.name}, ${details}`}
+        onClick={() => onSelect(device.id)}
+        onDoubleClick={() => {
+          if (device.state === 'shutdown' && device.canBoot) onBoot(device);
+        }}
+      >
+        <DeviceTile device={device} status={status} />
+        <span className="flex flex-col gap-0.5 min-w-0">
+          <span
+            className={`text-[12.5px] font-medium truncate leading-tight ${
+              selected ? 'text-white' : 'text-primary'
+            }`}
+          >
+            {device.name}
+          </span>
+          <span
+            className={`text-[11px] truncate leading-tight ${
+              selected ? 'text-white/80' : 'text-secondary'
+            }`}
+          >
+            {describeSubtitle(device)}
+          </span>
+        </span>
+        <span
+          className={`text-[11px] tabular-nums whitespace-nowrap ${
+            selected ? 'text-white/80' : 'text-secondary'
+          }`}
+        >
+          {device.osVersion ?? ''}
+        </span>
+      </button>
+    </li>
+  );
+}
+
+function EmptyPhysicalRow() {
+  return (
+    <li>
+      <span className="device grid grid-cols-[var(--tile-size)_minmax(0,1fr)] gap-2.5 items-center w-full min-h-[50px] my-0.5 px-2 py-1 rounded-[10px]">
+        <DeviceTile device={null} status={null} />
+        <span className="flex flex-col gap-0.5 min-w-0">
+          <span className="text-[12.5px] font-medium text-secondary truncate leading-tight">
+            No devices
+          </span>
+          <span className="text-[11px] text-tertiary truncate leading-tight">
+            Connect an iPhone, iPad or Android
+          </span>
+        </span>
+      </span>
+    </li>
+  );
+}
+
+function ConnectionBanner({ connectionState, onRetryNow, onOpenPairing }: {
+  connectionState: ConnectionState;
+  onRetryNow: () => void;
+  onOpenPairing: () => void;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (connectionState.name !== 'waiting') return undefined;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [connectionState]);
+
+  let text;
+  let actionLabel: string | null = null;
+  let actionHandler: (() => void) | undefined;
+  if (connectionState.name === 'waiting') {
+    const seconds = Math.max(0, Math.ceil(((connectionState.retryAt ?? now) - now) / 1000));
+    text = `${connectionState.message ?? ''} Trying again in ${seconds} s.`.trim();
+    actionLabel = 'Try Now';
+    actionHandler = onRetryNow;
+  } else if (connectionState.name === 'needsPairing') {
+    text = 'This browser is not paired with Tether.';
+    actionLabel = 'Pair…';
+    actionHandler = onOpenPairing;
+  } else {
+    text = connectionState.message ?? '';
+  }
+
+  return (
+    <div
+      id="status"
+      className="status flex flex-wrap items-center gap-x-2 gap-y-1 min-h-[26px] mx-2.5 mb-2 px-2.5 py-1.5 rounded-[10px] bg-control border border-card-border text-[11px] text-secondary"
+      role="status"
+      data-state={connectionState.name}
+      hidden={connectionState.name === 'connected'}
+    >
+      <span className="status-dot" aria-hidden="true" />
+      <span id="status-text" className="flex-1 min-w-0 break-words leading-snug">
+        {text}
+      </span>
+      <button
+        id="status-action"
+        className="push-button small h-[20px] px-2 text-[11px]"
+        type="button"
+        hidden={!actionLabel}
+        onClick={actionHandler ?? undefined}
+      >
+        {actionLabel ?? ''}
+      </button>
+    </div>
+  );
+}
+
+interface SidebarProps {
+  hostName: string;
+  devices: Device[];
+  selectedId: string | null;
+  liveId: string | null;
+  onSelect: (id: string) => void;
+  onBoot: (device: Device) => void;
+  connectionState: ConnectionState;
+  onRetryNow: () => void;
+  onOpenPairing: () => void;
+  shown: boolean;
+  compact: boolean;
+  onHide: () => void;
+  sidebarRef: Ref<HTMLElement>;
+  hideButtonRef: Ref<HTMLButtonElement>;
+  onResizeStart?: (event: React.PointerEvent<HTMLDivElement>) => void;
+}
+
+export function Sidebar({
+  hostName,
+  devices,
+  selectedId,
+  liveId,
+  onSelect,
+  onBoot,
+  connectionState,
+  onRetryNow,
+  onOpenPairing,
+  shown,
+  compact,
+  onHide,
+  sidebarRef,
+  hideButtonRef,
+  onResizeStart,
+}: SidebarProps) {
+  const listRef = useRef<HTMLUListElement>(null);
+  const filterInputRef = useRef<HTMLInputElement>(null);
+  const [filter, setFilter] = useState('');
+  const [sortOrder, setSortOrder] = useState<DeviceSortOrder>(() => readSortOrder());
+  const [groupFilter, setGroupFilter] = useState<DeviceGroupFilter>(() => readGroupFilter());
+  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => readCollapsed());
+  const [showsAllSimulators, setShowsAllSimulators] = useState(false);
+  const [lastUsed, setLastUsed] = useState<Record<string, number>>(() => readLastUsed());
+
+  // Record recently selected devices so "Recent" sort matches macOS Device Hub.
+  useEffect(() => {
+    if (!selectedId) return;
+    setLastUsed((prev) => {
+      const next = { ...prev, [selectedId]: Date.now() };
+      try { localStorage.setItem(LAST_USED_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, [selectedId]);
+
+  // Global ⌘F shortcut focuses the sidebar filter field, matching macOS "Filter (⌘F)".
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.metaKey && !event.altKey && !event.shiftKey && event.code === 'KeyF' && shown) {
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('dialog[open]')) return;
+        event.preventDefault();
+        filterInputRef.current?.focus();
+        filterInputRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [shown]);
+
+  const filtering = filter.trim().length > 0;
+
+  const sections = useMemo(
+    () => (devices.length
+      ? arrangeDeviceSections(devices, { query: filter, group: groupFilter, order: sortOrder, lastUsed })
+      : []),
+    [devices, filter, groupFilter, sortOrder, lastUsed],
+  );
+
+  function updateSortOrder(next: DeviceSortOrder) {
+    setSortOrder(next);
+    try { localStorage.setItem(SORT_KEY, next); } catch { /* ignore */ }
+  }
+
+  function updateGroupFilter(next: DeviceGroupFilter) {
+    setGroupFilter(next);
+    try { localStorage.setItem(GROUP_KEY, next); } catch { /* ignore */ }
+  }
+
+  function toggleSection(id: string) {
+    setCollapsedSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      try { localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next])); } catch { /* ignore */ }
+      return next;
+    });
+  }
+
+  function handleListKeyDown(event: KeyboardEvent<HTMLUListElement>) {
+    const list = listRef.current;
+    if (!list) return;
+    const buttons = [...list.querySelectorAll<HTMLButtonElement>('button.device')];
+    const index = buttons.findIndex((button) => button === document.activeElement);
+    if (index < 0) return;
+    let next;
+    switch (event.key) {
+      case 'ArrowDown': next = buttons[index + 1]; break;
+      case 'ArrowUp': next = buttons[index - 1]; break;
+      case 'Home': next = buttons[0]; break;
+      case 'End': next = buttons[buttons.length - 1]; break;
+      default: return;
+    }
+    if (next) {
+      event.preventDefault();
+      next.focus();
+    }
+  }
+
+  function handleSidebarKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.key === 'Escape' && compact && shown) {
+      event.preventDefault();
+      onHide();
+    }
+  }
+
+  return (
+    <>
+      <nav
+        ref={sidebarRef}
+        id="sidebar"
+        className="sidebar"
+        aria-label="Devices"
+        inert={!shown ? true : undefined}
+        onKeyDown={handleSidebarKeyDown}
+      >
+        <header className="flex flex-none items-center gap-2 h-[52px] pl-3.5 pr-2.5">
+          <div className="flex flex-1 items-center gap-2 min-w-0">
+            {connectionState.name === 'connected' && (
+              <span
+                className="w-2 h-2 rounded-full bg-success flex-none"
+                title={connectionState.message || `Connected to ${hostName}`}
+                aria-hidden="true"
+              />
+            )}
+            <h1
+              id="host-name"
+              className="flex-1 min-w-0 text-[13px] font-semibold text-secondary truncate"
+            >
+              {hostName}
+            </h1>
+          </div>
+          <MacTooltip label="Hide Sidebar">
+            <button
+              ref={hideButtonRef}
+              id="sidebar-hide"
+              type="button"
+              className="glass-button"
+              aria-label="Hide Sidebar"
+              aria-controls="sidebar"
+              aria-expanded={shown}
+              onClick={onHide}
+            >
+              <Icon name="sidebar" />
+            </button>
+          </MacTooltip>
+        </header>
+
+        <ul
+          ref={listRef}
+          id="device-list"
+          className="flex-1 min-h-0 m-0 px-2.5 pb-3 overflow-y-auto thin-scroll list-none"
+          onKeyDown={handleListKeyDown}
+        >
+          {sections.map((section, index) => {
+            const collapsed = !filtering && collapsedSections.has(section.id);
+            const limited = section.id === 'simulator'
+              && !filtering
+              && !showsAllSimulators
+              && section.devices.length > SIMULATOR_LIMIT;
+            const visibleDevices = limited
+              ? section.devices.slice(0, SIMULATOR_LIMIT)
+              : section.devices;
+            const hiddenCount = section.devices.length - visibleDevices.length;
+
+            return (
+              <li key={section.id} className={index > 0 ? 'mt-3.5' : ''}>
+                <button
+                  type="button"
+                  aria-expanded={!collapsed}
+                  onClick={() => toggleSection(section.id)}
+                  className="group/sec flex items-center justify-between w-full px-1.5 pt-0.5 pb-1 border-0 bg-transparent text-left rounded-[6px] hover:text-primary transition-colors"
+                >
+                  <h2
+                    className="text-[11px] font-semibold text-secondary tracking-[0.01em]"
+                    id={`section-${section.id}`}
+                  >
+                    {section.title}
+                  </h2>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-tertiary transition-all duration-150 ${
+                      collapsed
+                        ? '-rotate-90 opacity-100'
+                        : 'opacity-0 group-hover/sec:opacity-100'
+                    }`}
+                    strokeWidth={2}
+                    aria-hidden
+                  />
+                </button>
+
+                {!collapsed && (
+                  <ul className="m-0 p-0 list-none" aria-labelledby={`section-${section.id}`}>
+                    {visibleDevices.length > 0
+                      ? visibleDevices.map((device) => (
+                        <DeviceRow
+                          key={device.id}
+                          device={device}
+                          selected={device.id === selectedId}
+                          liveId={liveId}
+                          onSelect={onSelect}
+                          onBoot={onBoot}
+                        />
+                      ))
+                      : <EmptyPhysicalRow />}
+                    {limited && hiddenCount > 0 && (
+                      <li>
+                        <button
+                          type="button"
+                          onClick={() => setShowsAllSimulators(true)}
+                          className="w-full px-2.5 py-1.5 border-0 bg-transparent text-left text-[11px] font-medium text-secondary hover:text-primary transition-colors"
+                        >
+                          Show {hiddenCount} More
+                        </button>
+                      </li>
+                    )}
+                  </ul>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+
+        <p
+          id="device-empty"
+          className="flex-1 px-4 py-3 text-[12px] text-secondary"
+          hidden={sections.length > 0}
+        >
+          {devices.length > 0 ? 'No matching devices.' : 'No Devices'}
+        </p>
+
+        <ConnectionBanner
+          connectionState={connectionState}
+          onRetryNow={onRetryNow}
+          onOpenPairing={onOpenPairing}
+        />
+
+        {/* Bottom Filter (⌘F) pill + Sort & Show menu, matching macOS DeviceSidebar */}
+        <footer className="flex-none px-2.5 py-2.5 border-t border-separator">
+          <div className="flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-control border border-card-border focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/30 transition-colors">
+            <ListFilter className="w-3.5 h-3.5 flex-none text-secondary" strokeWidth={1.9} aria-hidden />
+            <input
+              ref={filterInputRef}
+              id="sidebar-filter"
+              type="search"
+              value={filter}
+              placeholder="Filter (⌘F)"
+              aria-label="Filter devices"
+              spellCheck={false}
+              autoComplete="off"
+              onChange={(event) => setFilter(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  setFilter('');
+                  event.currentTarget.blur();
+                }
+              }}
+              className="flex-1 min-w-0 bg-transparent border-0 outline-none text-[12px] text-primary placeholder:text-secondary [&::-webkit-search-cancel-button]:hidden"
+            />
+            {filter && (
+              <button
+                type="button"
+                aria-label="Clear Filter"
+                onClick={() => setFilter('')}
+                className="flex items-center justify-center w-4 h-4 rounded-full bg-pressed text-secondary hover:text-primary transition-colors"
+              >
+                <X className="w-2.5 h-2.5" strokeWidth={2.4} aria-hidden />
+              </button>
+            )}
+            <MacMenu
+              align="end"
+              side="top"
+              trigger={(
+                <button
+                  type="button"
+                  aria-label="Sort and Show"
+                  title="Sort and Show"
+                  className={`grid place-items-center flex-none w-5 h-5 rounded-full border-0 bg-transparent transition-colors hover:bg-hover ${
+                    groupFilter !== 'all' ? 'text-accent' : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5" strokeWidth={1.9} aria-hidden />
+                </button>
+              )}
+            >
+              <MacMenuRadioGroup
+                label="Sort By"
+                value={sortOrder}
+                options={SORT_OPTIONS}
+                onValueChange={updateSortOrder}
+              />
+              <MacMenuSeparator />
+              <MacMenuRadioGroup
+                label="Show"
+                value={groupFilter}
+                options={GROUP_OPTIONS}
+                onValueChange={updateGroupFilter}
+              />
+            </MacMenu>
+          </div>
+        </footer>
+
+        {!compact && onResizeStart && (
+          <div
+            className="resize-handle resize-handle-right"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+            onPointerDown={onResizeStart}
+          />
+        )}
+      </nav>
+
+      <div
+        id="sidebar-scrim"
+        className="sidebar-scrim"
+        hidden={!(compact && shown)}
+        onClick={onHide}
+      />
+    </>
+  );
+}

@@ -36,11 +36,17 @@ final class HeadlessController {
         var devices: () -> [DeviceDescriptor] = { [] }
         var serverStatus: () -> String = { "" }
         var socketPath: String?
+        /// Tether's own socket. When `socketPath` is another one (`tether headless --socket`), the
+        /// commands this run suggests carry `--socket` so they reach this copy.
+        var defaultSocketPath: String?
         var emit: (HeadlessEvent) -> Void
         /// Quits as Quit Tether does.
         var quit: () -> Void
         /// The run failed: the process should exit with an error status once it quits.
         var failed: () -> Void = {}
+        /// Turns remote control in a web browser on for this run (`--remote-browser`); nil when
+        /// this Tether cannot.
+        var startRemoteBrowser: (@MainActor (HeadlessOptions.RemoteBrowser) async throws -> BrowserAccessForRun)?
     }
 
     let options: HeadlessOptions
@@ -118,6 +124,7 @@ final class HeadlessController {
                 ? " Answers: y, a, d, n, done, status, quit."
                 : " Answer approvals and requests from the Mac notifications."
             emit(.started, message, fields)
+            startRemoteBrowser()
         case .failed(let reason) where !hasStarted:
             emit(.error, "The MCP server could not start: \(reason)")
             dependencies.failed()
@@ -127,6 +134,71 @@ final class HeadlessController {
         default:
             break
         }
+    }
+
+    /// `--remote-browser`: turns browser access on and says how to reach the page. Prints no
+    /// pairing code: a code lasts five minutes and five tries and would sit in the log, so the page
+    /// is given here and `tether remote browser` opens a code when someone is ready to use it. A
+    /// failure (the page's port is taken) is an error line; the run goes on without it.
+    private func startRemoteBrowser() {
+        guard let remote = options.remoteBrowser else { return }
+        guard let start = dependencies.startRemoteBrowser else {
+            emit(.error, "Remote control in a web browser is not available in this Tether.", ["about": .string("remote_browser")])
+            return
+        }
+        Task { [weak self] in
+            do {
+                let access = try await start(remote)
+                self?.remoteBrowserStarted(access)
+            } catch {
+                self?.emit(
+                    .error, "Remote control in a web browser could not start: \(error.localizedDescription)",
+                    ["about": .string("remote_browser")]
+                )
+            }
+        }
+    }
+
+    private func remoteBrowserStarted(_ access: BrowserAccessForRun) {
+        let page = access.page.absoluteString
+        let asksFirst = !options.allowedTools.contains("start_browser_pairing")
+        var lines = [
+            "Remote control in a web browser is on until Tether quits: \(page)",
+            "From another machine: \(access.sshForward), then open \(page) there.",
+        ]
+        lines += access.networkPages.map { "On this network: \($0.absoluteString)" }
+        if let fingerprint = access.certificateFingerprint { lines.append("Certificate SHA-256: \(fingerprint)") }
+        if let problem = access.networkProblem { lines.append("On this network: not available: \(problem)") }
+        if !access.allowedHosts.isEmpty { lines.append("Proxy host names: \(access.allowedHosts.joined(separator: ", "))") }
+        lines.append(
+            "For a pairing code, run \(pairingCommand)"
+                + (asksFirst ? "; it asks here first, since start_browser_pairing is not in --allow." : ".")
+        )
+        var fields: [String: HeadlessEvent.Value] = [
+            "page": .string(page), "port": .int(Int(access.port)), "ssh_forward": .string(access.sshForward),
+            "network": .strings(access.networkPages.map(\.absoluteString)), "allowed_hosts": .strings(access.allowedHosts),
+            "remote_on_for_run": .bool(access.isOnForThisRun), "pairing_command": .string(pairingCommand),
+            "pairing_asks_first": .bool(asksFirst),
+        ]
+        if let fingerprint = access.certificateFingerprint { fields["certificate_fingerprint"] = .string(fingerprint) }
+        if let problem = access.networkProblem { fields["network_problem"] = .string(problem) }
+        emit(.remote, lines.joined(separator: "\n          "), fields)
+    }
+
+    /// `tether remote browser`, with `--socket` when this run serves another socket than Tether's own.
+    var pairingCommand: String {
+        guard let socket = dependencies.socketPath, socket != dependencies.defaultSocketPath else {
+            return "tether remote browser"
+        }
+        return "tether remote browser --socket \(Self.shellWord(socket))"
+    }
+
+    /// `word` as one argument for a POSIX shell: as it is when it holds nothing the shell treats
+    /// specially, otherwise in single quotes.
+    static func shellWord(_ word: String) -> String {
+        let plain = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+:@%,=")
+        if !word.isEmpty, word.unicodeScalars.allSatisfy(plain.contains) { return word }
+        return "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     func stopped() {
@@ -214,6 +286,8 @@ final class HeadlessController {
         let choices: String
         if request.erasesData {
             choices = "y allow once · n deny (it erases data, so it is asked every time)"
+        } else if request.askedEveryTime, !request.canStopAsking {
+            choices = "y allow once · n deny (asked every time and never saved; only --allow \(request.tool) skips the question)"
         } else if request.askedEveryTime {
             // No `a`: the run is never allowed for a request asked every time.
             choices = offersDontAskAgain
@@ -345,6 +419,11 @@ final class HeadlessController {
         guard let key = target(number, word: "a", accepts: { if case .approval = $0 { true } else { false } }),
               case .approval(let id) = key, let request = approvals.requests.first(where: { $0.id == id })
         else { return }
+        if request.askedEveryTime, !request.erasesData, !request.canStopAsking {
+            let label = numbers[key].map { "#\($0)" } ?? "This request"
+            emit(.reply, "\(label) is asked every time and never saved, so there is no a. Type y to allow it once or n to deny.")
+            return
+        }
         if request.canStopAsking {
             let label = numbers[key].map { "#\($0)" } ?? "This request"
             emit(.reply, "\(label) is asked every time, so there is no a. Type y to allow it once, "
@@ -365,6 +444,8 @@ final class HeadlessController {
         guard approvals.policy.canDontAskAgain(request) else {
             if request.erasesData {
                 emit(.reply, "\(label) erases data, so it is asked every time and d is not offered. Type y or n.")
+            } else if request.askedEveryTime, !request.canStopAsking {
+                emit(.reply, "\(label) is never saved, so d is not offered. Type y or n.")
             } else if request.askedEveryTime {
                 emit(.reply, "d is not offered for \(label): \(request.client.name) has not said who it is, so there is no agent to remember. Type y or n.")
             } else {

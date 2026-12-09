@@ -266,6 +266,7 @@ async fn a_script_is_asked_every_time_whatever_the_session_was_told() {
     );
     for request in &asked {
         assert!(request.asked_every_time);
+        assert!(request.can_stop_asking);
         assert!(!request.erases_data);
         assert_eq!(request.action_key, "evaluate_webview_js");
     }

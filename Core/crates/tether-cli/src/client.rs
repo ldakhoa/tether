@@ -1,11 +1,14 @@
-//! A minimal MCP client: newline-delimited JSON-RPC over the socket. Only what the command
-//! needs (initialize, tools/list, tools/call), so there is no SDK to bring in.
+//! A minimal JSON-RPC client for Tether's Unix socket and HTTP bridge.
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use http::HeaderValue;
 use serde_json::{Value, json};
+
+use crate::http_client::HttpClient;
+use crate::remote_connect::RemoteUrl;
 
 /// Printed lines are cut here, so a screenshot's base64 does not flood `--verbose`.
 const VERBOSE_LINE_LIMIT: usize = 600;
@@ -25,39 +28,83 @@ pub enum RpcError {
 }
 
 pub struct Client {
-    stream: UnixStream,
-    buffer: Vec<u8>,
+    transport: Transport,
     next_id: i64,
     verbose: bool,
+}
+
+enum Transport {
+    Socket(Socket),
+    Http(Box<HttpClient>),
+}
+
+struct Socket {
+    stream: UnixStream,
+    buffer: Vec<u8>,
 }
 
 impl Client {
     pub fn new(stream: UnixStream, verbose: bool) -> Self {
         Self {
-            stream,
-            buffer: Vec::new(),
+            transport: Transport::Socket(Socket {
+                stream,
+                buffer: Vec::new(),
+            }),
             next_id: 1,
             verbose,
         }
     }
 
-    fn trace(&self, arrow: &str, line: &[u8]) {
-        if !self.verbose {
-            return;
-        }
-        let text = String::from_utf8_lossy(line);
-        if text.chars().count() > VERBOSE_LINE_LIMIT {
-            let head: String = text.chars().take(VERBOSE_LINE_LIMIT).collect();
-            eprintln!("{arrow} {head}… ({} bytes)", line.len());
-        } else {
-            eprintln!("{arrow} {text}");
+    pub fn remote(
+        url: RemoteUrl,
+        authorization: HeaderValue,
+        verbose: bool,
+    ) -> Result<Self, RpcError> {
+        Ok(Self {
+            transport: Transport::Http(Box::new(HttpClient::new(url, authorization)?)),
+            next_id: 1,
+            verbose,
+        })
+    }
+
+    pub fn set_protocol(&mut self, version: &str) {
+        if let Transport::Http(http) = &mut self.transport {
+            http.set_protocol(version);
         }
     }
 
-    fn send(&mut self, message: &Value) -> Result<(), RpcError> {
-        let mut line =
-            serde_json::to_vec(message).map_err(|e| RpcError::Protocol(e.to_string()))?;
+    pub fn is_remote(&self) -> bool {
+        matches!(self.transport, Transport::Http(_))
+    }
+    fn trace(&self, arrow: &str, line: &[u8]) {
+        trace(self.verbose, arrow, line);
+    }
+
+    fn send(&mut self, message: &Value, timeout: Duration) -> Result<(), RpcError> {
+        let line = serde_json::to_vec(message).map_err(|e| RpcError::Protocol(e.to_string()))?;
         self.trace("→", &line);
+        match &mut self.transport {
+            Transport::Socket(socket) => socket.send(line),
+            Transport::Http(http) => http.post(line, timeout).map(|_| ()),
+        }
+    }
+}
+
+fn trace(verbose: bool, arrow: &str, line: &[u8]) {
+    if !verbose {
+        return;
+    }
+    let text = String::from_utf8_lossy(line);
+    if text.chars().count() > VERBOSE_LINE_LIMIT {
+        let head: String = text.chars().take(VERBOSE_LINE_LIMIT).collect();
+        eprintln!("{arrow} {head}… ({} bytes)", line.len());
+    } else {
+        eprintln!("{arrow} {text}");
+    }
+}
+
+impl Socket {
+    fn send(&mut self, mut line: Vec<u8>) -> Result<(), RpcError> {
         line.push(b'\n');
         self.stream
             .write_all(&line)
@@ -70,7 +117,7 @@ impl Client {
             })
     }
 
-    fn read_message(&mut self, deadline: Instant) -> Result<Value, RpcError> {
+    fn read_message(&mut self, deadline: Instant, verbose: bool) -> Result<Value, RpcError> {
         loop {
             if let Some(end) = self.buffer.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = self.buffer.drain(..=end).collect();
@@ -78,7 +125,7 @@ impl Client {
                 if line.is_empty() {
                     continue;
                 }
-                self.trace("←", line);
+                trace(verbose, "←", line);
                 return serde_json::from_slice(line)
                     .map_err(|e| RpcError::Protocol(format!("not JSON: {e}")));
             }
@@ -109,7 +156,27 @@ impl Client {
             }
         }
     }
+}
 
+/// Reads the result or JSON-RPC error of a request whose ID has already been checked.
+fn result(message: Value) -> Result<Value, RpcError> {
+    if let Some(error) = message.get("error") {
+        return Err(RpcError::Server {
+            code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
+            message: error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error")
+                .to_owned(),
+        });
+    }
+    message
+        .get("result")
+        .cloned()
+        .ok_or_else(|| RpcError::Protocol("a reply with neither result nor error".into()))
+}
+
+impl Client {
     /// Sends a request and waits for its answer. Gives up (and tells the server to stop) when
     /// `timeout` runs out.
     pub fn request(
@@ -120,14 +187,35 @@ impl Client {
     ) -> Result<Value, RpcError> {
         let id = self.next_id;
         self.next_id += 1;
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        if let Transport::Http(http) = &mut self.transport {
+            let body =
+                serde_json::to_vec(&request).map_err(|e| RpcError::Protocol(e.to_string()))?;
+            trace(self.verbose, "→", &body);
+            let response = http.post(body, timeout)?;
+            self.trace("←", &response);
+            let response: Value = serde_json::from_slice(&response)
+                .map_err(|e| RpcError::Protocol(format!("not JSON: {e}")))?;
+            if response.get("id") != Some(&json!(id)) {
+                return Err(RpcError::Protocol(
+                    "reply ID does not match the request".into(),
+                ));
+            }
+            return result(response);
+        }
+
+        self.send(&request, timeout)?;
         let deadline = Instant::now() + timeout;
         loop {
-            let message = match self.read_message(deadline) {
+            let Transport::Socket(socket) = &mut self.transport else {
+                unreachable!("HTTP request handled above");
+            };
+            let message = match socket.read_message(deadline, self.verbose) {
                 Err(RpcError::TimedOut) => {
                     let _ = self.notify(
                         "notifications/cancelled",
                         json!({"requestId": id, "reason": "tether: timed out waiting for the answer"}),
+                        timeout,
                     );
                     return Err(RpcError::TimedOut);
                 }
@@ -135,34 +223,29 @@ impl Client {
             };
             // A request from the server (ping): answer it so it does not wait on us.
             if let (Some(method), Some(request_id)) = (message.get("method"), message.get("id")) {
-                if method == "ping" {
-                    self.send(&json!({"jsonrpc": "2.0", "id": request_id, "result": {}}))?;
+                let answer = if method == "ping" {
+                    json!({"jsonrpc": "2.0", "id": request_id, "result": {}})
                 } else {
-                    self.send(&json!({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "Method not found"}}))?;
-                }
+                    json!({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "Method not found"}})
+                };
+                self.send(&answer, timeout)?;
                 continue;
             }
-            if message.get("id") != Some(&json!(id)) {
-                continue; // a notification, or an answer to something we stopped waiting for
+            if message.get("id") == Some(&json!(id)) {
+                return result(message);
             }
-            if let Some(error) = message.get("error") {
-                return Err(RpcError::Server {
-                    code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
-                    message: error
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("unknown error")
-                        .to_owned(),
-                });
-            }
-            return message
-                .get("result")
-                .cloned()
-                .ok_or_else(|| RpcError::Protocol("a reply with neither result nor error".into()));
         }
     }
 
-    pub fn notify(&mut self, method: &str, params: Value) -> Result<(), RpcError> {
-        self.send(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
+    pub fn notify(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<(), RpcError> {
+        self.send(
+            &json!({"jsonrpc": "2.0", "method": method, "params": params}),
+            timeout,
+        )
     }
 }

@@ -361,6 +361,26 @@ public final class AppActionsModel {
     // MARK: Permissions
 
     public var privacyService: PrivacyService = .location
+    public private(set) var permissionEntries: [AppPermissionEntry]?
+    public private(set) var permissionReadError: String?
+    private var permissionReadID: UUID?
+
+    public func loadPermissions() async {
+        permissionEntries = nil
+        permissionReadError = nil
+        guard !isAndroid, supports(.permissions), let actionsSession, let bundleID = targetBundleID else { return }
+        let requestID = UUID()
+        permissionReadID = requestID
+        do {
+            let snapshot = try await actionsSession.listPermissions(for: bundleID)
+            guard permissionReadID == requestID, targetBundleID == bundleID, !Task.isCancelled else { return }
+            permissionEntries = snapshot.entries
+        } catch is CancellationError {
+        } catch {
+            guard permissionReadID == requestID, targetBundleID == bundleID, !Task.isCancelled else { return }
+            permissionReadError = describe(error)
+        }
+    }
 
     public var canChangePermission: Bool { supports(.permissions) && targetApp != nil && !isRunning(.permission) }
 
@@ -371,6 +391,7 @@ public final class AppActionsModel {
         await run(.permission, done: "\(change.pastTense) \(label) for \(app.name)") {
             try await actionsSession.changePermission(change, of: service, for: app.bundleID)
         }
+        await loadPermissions()
     }
 
     // MARK: Status bar

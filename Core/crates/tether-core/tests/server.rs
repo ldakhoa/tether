@@ -154,7 +154,26 @@ async fn handshake_tools_and_calls() {
 
     let tools = client.request("tools/list", json!({})).await;
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 60);
+    for name in [
+        "list_app_permissions",
+        "set_ca_debug",
+        "simulate_memory_warning",
+        "add_media",
+        "paste_text",
+        "get_camera_feed",
+        "list_cameras",
+    ] {
+        assert!(
+            tools.iter().any(|tool| tool["name"] == name),
+            "missing {name}"
+        );
+    }
+    let settle = tools.iter().find(|t| t["name"] == "settle").unwrap();
+    assert_eq!(settle["annotations"]["readOnlyHint"], true);
+    assert_eq!(
+        settle["inputSchema"]["properties"]["timeout_ms"]["maximum"],
+        30_000
+    );
     let tap = tools.iter().find(|t| t["name"] == "tap").unwrap();
     assert_eq!(tap["inputSchema"]["type"], "object");
     assert_eq!(tap["annotations"]["readOnlyHint"], false);

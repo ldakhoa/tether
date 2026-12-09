@@ -8,7 +8,17 @@
 use serde::{Deserialize, Serialize};
 
 /// The version this build speaks best.
-pub const PROTOCOL_VERSION: u16 = 1;
+///
+/// - 1: devices, streams, input, screenshots.
+/// - 2: adds tool calls (`ListTools`, `CallTool` and their replies), which a client sends only
+///   on a session that settled on 2 or later.
+/// - 3: adds foldable stream state, fold requests and touches tied to the displayed screen.
+///   Only used on a session that settled on 3 or later.
+/// - 4: adds host-rendered 3D foldable model frames (`ConfigureFoldableModel`, `FoldableModelAck`,
+///   `FoldableModelFrame`, `FoldableModelUnavailable`) for clients that warp live video onto the
+///   3D shell.
+/// - 5: adds `VideoCodec::Mjpeg` for clients without H.264 decoding or hosts without hardware video encoding. Adds browser media upload chunks.
+pub const PROTOCOL_VERSION: u16 = 5;
 /// The oldest version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 

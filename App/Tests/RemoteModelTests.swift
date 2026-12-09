@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TetherCore
 import TetherRemoteHost
 @testable import Tether
 
@@ -18,6 +19,14 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         try? await Task.sleep(for: .milliseconds(10))
     }
     return condition()
+}
+
+/// The addresses a model asked to open, in place of the default browser.
+private final class OpenedURLs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [URL] = []
+    var urls: [URL] { lock.withLock { stored } }
+    func add(_ url: URL) { lock.withLock { stored.append(url) } }
 }
 
 @MainActor
@@ -146,6 +155,176 @@ struct RemoteModelTests {
         #expect(model.statusText.hasSuffix("no devices connected"))
     }
 
+    @Test func browserAccessFollowsTheServer() async {
+        let model = RemoteModel(service: FakeRemoteControl(), store: nil)
+        model.load()
+        #expect(model.browser == .off)
+        model.setEnabled(true)
+        #expect(await eventually { model.browser.isRunning })
+        #expect(model.browserText == "localhost:\(Tether.identity.remoteBrowserPort)")
+        model.setEnabled(false)
+        #expect(await eventually { model.browser == .off })
+    }
+
+    @Test func openInBrowserHandsOverThePairingURLWithoutTheSheet() async throws {
+        let opened = OpenedURLs()
+        let model = RemoteModel(service: FakeRemoteControl(), store: nil, openURL: { opened.add($0) })
+        model.setEnabled(true)
+        #expect(await eventually { model.browser.isRunning })
+        model.openInBrowser()
+        let url = try #require(opened.urls.first)
+        #expect(opened.urls.count == 1)
+        #expect(url.absoluteString == "http://localhost:\(Tether.identity.remoteBrowserPort)/#pair=\(FakeRemoteControl.demoCode)")
+        #expect(!model.isPairing)
+        #expect(await eventually { if case .open = model.pairing { true } else { false } })
+        #expect(model.browserFailure == nil)
+    }
+
+    @Test func aBrowserFailureShowsItsMessageAndDisablesOpening() async {
+        let opened = OpenedURLs()
+        let model = RemoteModel(service: FakeRemoteControl(browserError: "port 48632 is in use"), store: nil, openURL: { opened.add($0) })
+        model.setEnabled(true)
+        #expect(await eventually { model.status.isRunning && model.browser == .failed("port 48632 is in use") })
+        #expect(model.browserText == "Not available: port 48632 is in use")
+        #expect(!model.browser.isRunning)
+        model.openInBrowser()
+        #expect(opened.urls.isEmpty)
+        #expect(model.health == .ok)
+    }
+
+    @Test func nothingOpensWhileRemoteControlIsOff() {
+        let opened = OpenedURLs()
+        let model = RemoteModel(service: FakeRemoteControl(), store: nil, openURL: { opened.add($0) })
+        model.load()
+        model.openInBrowser()
+        #expect(opened.urls.isEmpty)
+        #expect(model.browserText == "Off")
+    }
+
+    @Test func extraBrowserAddressesAreAppliedAtOnceAndRemembered() async {
+        let defaults = scratchDefaults()
+        let fake = FakeRemoteControl()
+        let model = RemoteModel(service: fake, store: defaults)
+        #expect(model.browserAllowedHostsText.isEmpty)
+        #expect(fake.browserAllowedHosts.isEmpty)
+
+        model.setEnabled(true)
+        #expect(await eventually { model.browser.isRunning })
+        model.setBrowserAllowedHosts(text: "mac-name.example.ts.net, proxy.example.com:8443 not_a_name")
+        #expect(fake.browserAllowedHosts == ["mac-name.example.ts.net", "proxy.example.com:8443", "not_a_name"])
+        #expect(model.browserAllowedHosts.names.map(\.description) == ["mac-name.example.ts.net", "proxy.example.com:8443"])
+        #expect(model.browserAllowedHosts.invalid == ["not_a_name"])
+        #expect(defaults.string(forKey: Preferences.remoteBrowserAllowedHosts) == "mac-name.example.ts.net, proxy.example.com:8443 not_a_name")
+
+        // The next launch gives them to the server before it starts.
+        let nextService = FakeRemoteControl()
+        let next = RemoteModel(service: nextService, store: defaults)
+        #expect(next.browserAllowedHostsText == "mac-name.example.ts.net, proxy.example.com:8443 not_a_name")
+        #expect(nextService.browserAllowedHosts == ["mac-name.example.ts.net", "proxy.example.com:8443", "not_a_name"])
+        #expect(next.browserAllowedHosts.invalid == ["not_a_name"])
+
+        model.setBrowserAllowedHosts(text: "")
+        #expect(fake.browserAllowedHosts.isEmpty)
+        #expect(model.browserAllowedHosts == BrowserHostList())
+        #expect(defaults.object(forKey: Preferences.remoteBrowserAllowedHosts) == nil)
+    }
+
+    @Test func theDemoAndTestsRememberNoAddresses() {
+        let model = RemoteModel(service: FakeRemoteControl(), store: nil)
+        model.setBrowserAllowedHosts(text: "mac-name.example.ts.net")
+        #expect(model.browserAllowedHosts.names.map(\.description) == ["mac-name.example.ts.net"])
+        #expect(RemoteModel(service: FakeRemoteControl(), store: nil).browserAllowedHostsText.isEmpty)
+    }
+
+    @Test func networkAccessIsOffByDefaultThenServesTheAddressAndFingerprint() async {
+        let defaults = scratchDefaults()
+        let fake = FakeRemoteControl()
+        let model = RemoteModel(service: fake, store: defaults)
+        model.load()
+        #expect(!model.allowsBrowserNetwork)
+        #expect(!fake.allowsBrowserNetwork)
+        #expect(model.browserNetworkText == "Other devices on this network open the page over HTTPS")
+        #expect(model.browserNetworkFingerprint == nil)
+
+        model.setAllowsBrowserNetwork(true)
+        #expect(fake.allowsBrowserNetwork)
+        #expect(defaults.bool(forKey: Preferences.remoteBrowserNetworkEnabled))
+        #expect(model.browserNetworkText == "Starts when remote control is on")
+
+        model.setEnabled(true)
+        #expect(await eventually { model.browserNetwork.isRunning })
+        let port = Tether.identity.remoteBrowserSecurePort
+        #expect(model.browserNetworkText == "https://demo-mac.local:\(port)/")
+        #expect(model.browserNetworkOtherAddresses == ["https://192.0.2.4:\(port)/"])
+        #expect(model.browserNetworkFingerprint == FakeRemoteControl.networkAccess.certificateFingerprint)
+        // "Open in Browser" still opens the page on this Mac.
+        #expect(model.browserText == "localhost:\(Tether.identity.remoteBrowserPort)")
+
+        // The next launch gives the choice to the server before it starts.
+        let nextService = FakeRemoteControl()
+        let next = RemoteModel(service: nextService, store: defaults)
+        #expect(next.allowsBrowserNetwork)
+        #expect(nextService.allowsBrowserNetwork)
+
+        model.setAllowsBrowserNetwork(false)
+        #expect(!fake.allowsBrowserNetwork)
+        #expect(defaults.object(forKey: Preferences.remoteBrowserNetworkEnabled) == nil)
+        #expect(await eventually { model.browserNetwork == .off })
+        #expect(model.browserNetworkFingerprint == nil)
+        #expect(model.browser.isRunning)
+    }
+
+    @Test func browserToolsAreOnByDefaultAndTurningThemOffIsRemembered() {
+        let defaults = scratchDefaults()
+        let fake = FakeRemoteControl()
+        let model = RemoteModel(service: fake, store: defaults)
+        #expect(model.allowsBrowserTools)
+        #expect(fake.allowsBrowserTools)
+        #expect(defaults.object(forKey: Preferences.remoteBrowserToolsEnabled) == nil)
+
+        model.setAllowsBrowserTools(false)
+        #expect(!fake.allowsBrowserTools)
+        #expect(defaults.object(forKey: Preferences.remoteBrowserToolsEnabled) as? Bool == false)
+
+        // The next launch gives the choice to the server before it starts.
+        let nextService = FakeRemoteControl()
+        let next = RemoteModel(service: nextService, store: defaults)
+        #expect(!next.allowsBrowserTools)
+        #expect(!nextService.allowsBrowserTools)
+
+        model.setAllowsBrowserTools(true)
+        #expect(fake.allowsBrowserTools)
+        #expect(defaults.object(forKey: Preferences.remoteBrowserToolsEnabled) == nil)
+    }
+
+    @Test func aNetworkFailureShowsItsMessageAndLeavesTheBrowserPage() async {
+        let model = RemoteModel(service: FakeRemoteControl(networkError: "port 48634 is in use"), store: nil)
+        model.setAllowsBrowserNetwork(true)
+        model.setEnabled(true)
+        #expect(await eventually { model.browserNetwork == .failed("port 48634 is in use") })
+        #expect(model.browserNetworkText == "Not available: port 48634 is in use")
+        #expect(model.browserNetworkFingerprint == nil)
+        #expect(model.browser.isRunning)
+
+        let noBrowser = RemoteModel(service: FakeRemoteControl(browserError: "port 48632 is in use"), store: nil)
+        noBrowser.setAllowsBrowserNetwork(true)
+        noBrowser.setEnabled(true)
+        #expect(await eventually { noBrowser.browser == .failed("port 48632 is in use") })
+        #expect(noBrowser.browserNetwork == .off)
+        #expect(noBrowser.browserNetworkText == "Not available: the browser page is not running")
+    }
+
+    @Test func networkAccessFollowsTheServer() async {
+        let model = RemoteModel(service: FakeRemoteControl(), store: nil)
+        model.setAllowsBrowserNetwork(true)
+        model.setEnabled(true)
+        #expect(await eventually { model.browserNetwork.isRunning })
+        model.setEnabled(false)
+        #expect(await eventually { model.browserNetwork == .off })
+        // The demo remembers nothing.
+        #expect(!RemoteModel(service: FakeRemoteControl(), store: nil).allowsBrowserNetwork)
+    }
+
     @Test func theDemoEnvironmentUsesTheFake() {
         #expect(AppEnvironment.demo().remoteControl is FakeRemoteControl)
     }
@@ -155,5 +334,184 @@ struct RemoteModelTests {
         #expect(image.width == image.height)
         #expect(image.width >= 21 * 8)
         #expect(PairingSheet.spaced("428913") == "428 913")
+    }
+}
+
+/// Browser pairing started by `tether remote browser`, an agent's `start_browser_pairing` or
+/// `tether headless --remote-browser`: on until Tether quits, never saved.
+@MainActor
+struct RemoteForThisRunTests {
+    @Test func pairingTurnsRemoteOnForTheRunAndSavesNothing() async throws {
+        let defaults = scratchDefaults()
+        let fake = FakeRemoteControl.demo()
+        let model = RemoteModel(service: fake, store: defaults)
+        let pairing = try await model.startBrowserPairing(network: true, extraHosts: ["Mac.example.ts.net"])
+
+        #expect(pairing.code == FakeRemoteControl.demoCode)
+        #expect(pairing.attemptsLeft == 5)
+        #expect(pairing.expiresAt > Date())
+        #expect(pairing.link.absoluteString == "\(FakeRemoteControl.browserPage.absoluteString)#pair=\(FakeRemoteControl.demoCode)")
+        #expect(pairing.access.page == FakeRemoteControl.browserPage)
+        #expect(pairing.access.port == Tether.identity.remoteBrowserPort)
+        #expect(pairing.access.sshForward == "ssh -L \(Tether.identity.remoteBrowserPort):localhost:\(Tether.identity.remoteBrowserPort) <this Mac>")
+        #expect(pairing.access.networkPages == FakeRemoteControl.networkAccess.pageURLs)
+        #expect(pairing.networkLinks.map(\.absoluteString) == FakeRemoteControl.networkAccess.pageURLs.map { "\($0.absoluteString)#pair=\(FakeRemoteControl.demoCode)" })
+        #expect(pairing.access.certificateFingerprint == FakeRemoteControl.networkAccess.certificateFingerprint)
+        #expect(pairing.access.networkProblem == nil)
+        #expect(pairing.access.allowedHosts == ["mac.example.ts.net"])
+        #expect(pairing.access.isOnForThisRun)
+
+        // On, serving the page on the network with the extra name, and none of it saved.
+        #expect(model.isEnabled)
+        #expect(model.isOnForThisRun)
+        #expect(model.servesBrowserNetwork)
+        #expect(!model.allowsBrowserNetwork)
+        #expect(fake.allowsBrowserNetwork)
+        #expect(fake.browserAllowedHosts == ["mac.example.ts.net"])
+        #expect(model.browserAllowedHostsText.isEmpty)
+        #expect(defaults.object(forKey: Preferences.remoteControlEnabled) == nil)
+        #expect(defaults.object(forKey: Preferences.remoteBrowserNetworkEnabled) == nil)
+        #expect(defaults.object(forKey: Preferences.remoteBrowserAllowedHosts) == nil)
+        let forThisRun = try #require(model.forThisRunText)
+        #expect(forThisRun.hasPrefix("On until Tether quits, for browser pairing from an agent or the tether command: remote control, the page on this network"))
+        #expect(forThisRun.hasSuffix("and mac.example.ts.net."))
+        // No sheet: the code is for a browser elsewhere.
+        #expect(!model.isPairing)
+
+        // The next launch is back to the person's settings.
+        let next = RemoteModel(service: FakeRemoteControl(), store: defaults)
+        #expect(!next.isEnabled)
+        #expect(!next.allowsBrowserNetwork)
+    }
+
+    @Test func whenThePersonHadItOnNothingIsForTheRun() async throws {
+        let model = RemoteModel(service: FakeRemoteControl(), store: nil)
+        model.setEnabled(true)
+        #expect(await eventually { model.browser.isRunning })
+        let pairing = try await model.startBrowserPairing()
+        #expect(!pairing.access.isOnForThisRun)
+        #expect(pairing.access.networkPages.isEmpty)
+        #expect(pairing.access.certificateFingerprint == nil)
+        #expect(model.forThisRunText == nil)
+    }
+
+    @Test func aSecondCallReturnsTheOpenCodeInsteadOfReplacingIt() async throws {
+        let fake = FakeRemoteControl()
+        let model = RemoteModel(service: fake, store: nil)
+        let first = try await model.startBrowserPairing()
+        let again = try await model.startBrowserPairing()
+        #expect(fake.pairingsOpened == 1)
+        #expect(again.code == first.code)
+        #expect(again.expiresAt == first.expiresAt)
+        #expect(again.link == first.link)
+
+        // Once it has run out, a new one opens.
+        fake.expirePairing()
+        #expect(await eventually { model.pairing == .expired })
+        _ = try await model.startBrowserPairing()
+        #expect(fake.pairingsOpened == 2)
+    }
+
+    @Test func thePairingSheetsCodeIsNeverReplaced() async {
+        let fake = FakeRemoteControl()
+        let model = RemoteModel(service: fake, store: nil)
+        model.setEnabled(true)
+        #expect(await eventually { model.browser.isRunning })
+        model.load()
+        model.beginPairing()
+        #expect(await eventually { if case .open = model.pairing { true } else { false } })
+        await #expect(throws: RemoteRefusal("The pairing sheet in Settings \u{25B8} Remote is open for the iPhone app, so no browser code was opened; ask again once it is closed.")) {
+            try await model.startBrowserPairing(network: true, extraHosts: ["mac.example.ts.net"])
+        }
+        #expect(fake.pairingsOpened == 1)
+        #expect(model.isPairing)
+        // Refused before anything was turned on.
+        #expect(!model.browserNetworkForThisRun)
+        #expect(model.browserHostsForThisRun.isEmpty)
+        #expect(!fake.allowsBrowserNetwork)
+    }
+
+    @Test func anotherOpenCodeIsRefusedAndLeftAsItIs() async {
+        let fake = FakeRemoteControl()
+        let model = RemoteModel(service: fake, store: nil, openURL: { _ in })
+        model.setEnabled(true)
+        #expect(await eventually { model.browser.isRunning })
+        // Open in Browser in Settings opens a code without the sheet.
+        model.openInBrowser()
+        #expect(fake.pairingsOpened == 1)
+        await #expect(throws: RemoteRefusal("Another pairing code is open on this Mac, from Settings \u{25B8} Remote, and was left as it is; ask again once it is used, cancelled or expired (within five minutes).")) {
+            try await model.startBrowserPairing()
+        }
+        #expect(fake.pairingsOpened == 1)
+        if case .open = fake.pairingState {} else { Issue.record("the open code was closed") }
+    }
+
+    @Test func aTakenPortIsTheErrorAndRemoteGoesBackOff() async {
+        let fake = FakeRemoteControl(browserError: "Address already in use")
+        let model = RemoteModel(service: fake, store: nil)
+        await #expect(throws: RemoteRefusal("The browser page could not start on port \(Tether.identity.remoteBrowserPort): Address already in use")) {
+            try await model.startBrowserPairing()
+        }
+        #expect(!model.isEnabled)
+        #expect(!model.isOnForThisRun)
+        #expect(await eventually { fake.status == .stopped })
+    }
+
+    @Test func aServerThatCannotStartIsTheError() async {
+        let model = RemoteModel(service: FakeRemoteControl(startError: "port in use"), store: nil)
+        do {
+            _ = try await model.startBrowserAccessForThisRun()
+            Issue.record("expected a refusal")
+        } catch {
+            #expect(error.localizedDescription.hasPrefix("Remote control could not start:"))
+        }
+        #expect(!model.isEnabled)
+    }
+
+    @Test func aBadHostIsRefusedBeforeAnythingStarts() async {
+        let fake = FakeRemoteControl()
+        let model = RemoteModel(service: fake, store: nil)
+        do {
+            _ = try await model.startBrowserPairing(extraHosts: ["not_a_name"])
+            Issue.record("expected a refusal")
+        } catch {
+            #expect(error.localizedDescription.contains("is not a host name"))
+        }
+        #expect(!model.isEnabled)
+        #expect(fake.status == .stopped)
+        #expect(fake.browserAllowedHosts.isEmpty)
+    }
+
+    @Test func aNetworkFailureIsAProblemBesideThePageThatWorks() async throws {
+        let model = RemoteModel(service: FakeRemoteControl(networkError: "the certificate could not be made"), store: nil)
+        let access = try await model.startBrowserAccessForThisRun(network: true)
+        #expect(access.page == FakeRemoteControl.browserPage)
+        #expect(access.networkPages.isEmpty)
+        #expect(access.networkProblem == "the certificate could not be made")
+    }
+
+    @Test func thePersonsChoicesReplaceTheRunsAndKeepItsNames() async throws {
+        let defaults = scratchDefaults()
+        let fake = FakeRemoteControl()
+        let model = RemoteModel(service: fake, store: defaults)
+        _ = try await model.startBrowserAccessForThisRun(network: true, extraHosts: ["mac.example.ts.net"])
+
+        // Editing the names in Settings keeps this run's after the person's.
+        model.setBrowserAllowedHosts(text: "proxy.example.com")
+        #expect(fake.browserAllowedHosts == ["proxy.example.com", "mac.example.ts.net"])
+        #expect(model.browserAllowedHosts.names.map(\.description) == ["proxy.example.com"])
+
+        // Turning the network switch off stops it, saves nothing new and ends this run's.
+        model.setAllowsBrowserNetwork(false)
+        #expect(!fake.allowsBrowserNetwork)
+        #expect(!model.browserNetworkForThisRun)
+        #expect(defaults.object(forKey: Preferences.remoteBrowserNetworkEnabled) == nil)
+
+        // The switch off is the person's: remembered, as before.
+        model.setEnabled(false)
+        #expect(!model.isOnForThisRun)
+        #expect(await eventually { fake.status == .stopped })
+        #expect(defaults.object(forKey: Preferences.remoteControlEnabled) as? Bool == false)
+        #expect(model.forThisRunText == "On until Tether quits, for browser pairing from an agent or the tether command: mac.example.ts.net.")
     }
 }

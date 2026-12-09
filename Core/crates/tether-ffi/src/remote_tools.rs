@@ -1,0 +1,123 @@
+//! The tools a paired remote client (the browser page) may call, for `TetherRemoteHost`. The
+//! list and its limits live in `tether_core::tools::remote`; this only carries calls across.
+
+use std::time::Duration;
+
+use tether_core::host::AgentClient;
+use tether_core::tools::remote::RemoteTools;
+use tether_core::tools::{Content, ToolFailure};
+use tokio_util::sync::CancellationToken;
+
+use crate::on_runtime;
+use crate::server::FfiAgentServer;
+
+/// A tool a remote client may call.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRemoteTool {
+    pub name: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRemoteToolImage {
+    pub mime_type: String,
+    pub data: Vec<u8>,
+}
+
+/// What a remote call produced. `is_error`: the tool ran and reports a failure in `text`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRemoteToolOutput {
+    pub text: String,
+    pub images: Vec<FfiRemoteToolImage>,
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum FfiRemoteToolError {
+    /// Not a tool, an argument or a device a remote client may use.
+    #[error("{message}")]
+    Refused { message: String },
+    /// The tool ran and failed, or took too long.
+    #[error("{message}")]
+    Failed { message: String },
+    #[error("Cancelled.")]
+    Cancelled,
+}
+
+impl From<ToolFailure> for FfiRemoteToolError {
+    fn from(failure: ToolFailure) -> Self {
+        match failure {
+            ToolFailure::Invalid(message) => Self::Refused { message },
+            ToolFailure::Failed(message) | ToolFailure::Denied(message) => Self::Failed { message },
+            ToolFailure::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+/// The names `tether_core` knows, so the app's tests can check its own lists against them.
+#[uniffi::export]
+pub fn ffi_tool_names() -> Vec<String> {
+    tether_core::tools::Tool::ALL
+        .iter()
+        .map(|tool| tool.name().to_owned())
+        .collect()
+}
+
+#[uniffi::export]
+impl FfiAgentServer {
+    /// The tools a remote client may call on this server's devices.
+    pub fn remote_tools(&self) -> Vec<FfiRemoteTool> {
+        RemoteTools::new(self.tool_host())
+            .tools()
+            .into_iter()
+            .map(|tool| FfiRemoteTool {
+                name: tool.name().to_owned(),
+                title: tool.title().to_owned(),
+            })
+            .collect()
+    }
+
+    /// Runs one remote call on `device_id`, recorded in the activity list as `client_name`'s.
+    /// Never asks the person: a tool that would is not on the list. Dropping the call (cancelling
+    /// the Swift task) cancels it.
+    pub async fn call_remote_tool(
+        &self,
+        client_id: String,
+        client_name: String,
+        device_id: String,
+        tool: String,
+        arguments_json: String,
+        timeout: Duration,
+    ) -> Result<FfiRemoteToolOutput, FfiRemoteToolError> {
+        let tools = RemoteTools::new(self.tool_host());
+        let cancel = CancellationToken::new();
+        let _cancel_when_dropped = cancel.clone().drop_guard();
+        let client = AgentClient {
+            id: client_id,
+            name: client_name,
+            version: None,
+        };
+        let output = on_runtime(async move {
+            tools
+                .call(client, &device_id, &tool, &arguments_json, timeout, cancel)
+                .await
+        })
+        .await?;
+        let mut text = Vec::new();
+        let mut images = Vec::new();
+        for content in output.content {
+            match content {
+                Content::Text(line) => text.push(line),
+                Content::Image { data, mime_type } => images.push(FfiRemoteToolImage {
+                    mime_type: mime_type.to_owned(),
+                    data,
+                }),
+            }
+        }
+        Ok(FfiRemoteToolOutput {
+            text: text.join("\n"),
+            images,
+            is_error: output.is_error,
+        })
+    }
+}

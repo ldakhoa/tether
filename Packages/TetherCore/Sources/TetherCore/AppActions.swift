@@ -125,6 +125,39 @@ public enum PrivacyService: String, Sendable, Codable, CaseIterable {
     case motion
     case reminders
     case siri
+    case camera
+    case notifications
+    case notificationsCritical = "notifications-critical"
+    case photosLimited = "photos-limited"
+    case speech
+    case faceID = "face-id"
+    case userTracking = "user-tracking"
+    case homeKit = "home-kit"
+}
+
+/// A recorded app permission decision.
+public struct AppPermissionEntry: Codable, Sendable, Equatable {
+    public let bundleID: String
+    public let service: PrivacyService
+    public let authorization: String
+    public let authValue: Int?
+    public let authVersion: Int?
+
+    public init(bundleID: String, service: PrivacyService, authorization: String, authValue: Int? = nil, authVersion: Int? = nil) {
+        self.bundleID = bundleID
+        self.service = service
+        self.authorization = authorization
+        self.authValue = authValue
+        self.authVersion = authVersion
+    }
+}
+
+public struct AppPermissionsSnapshot: Codable, Sendable, Equatable {
+    public let entries: [AppPermissionEntry]
+
+    public init(entries: [AppPermissionEntry]) {
+        self.entries = entries
+    }
 }
 
 /// What to do with an app's answer to a permission prompt.
@@ -317,6 +350,8 @@ public protocol AppActionsSession: DeviceSession {
     /// app and is accepted only with `.reset`. The device may quit the app when it is running.
     func changePermission(_ change: PermissionChange, of service: PrivacyService, for bundleID: String?) async throws
 
+    func listPermissions(for bundleID: String?) async throws -> AppPermissionsSnapshot
+
     /// What the status bar is overridden with now. Nil when it shows the real values, or when
     /// the device cannot say.
     func statusBarOverride() async throws -> StatusBarOverride?
@@ -346,6 +381,10 @@ public protocol AppActionsSession: DeviceSession {
 }
 
 extension AppActionsSession {
+    public func listPermissions(for bundleID: String?) async throws -> AppPermissionsSnapshot {
+        throw DeviceError.unsupported("listing permissions")
+    }
+
     // A session adopts these only when its device can read an app's preferences; the rest of
     // `AppActionsSession` does not wait for it.
     public func userDefaults(of bundleID: String, in domain: String?) async throws -> [DefaultsDomainContents] {

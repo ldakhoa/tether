@@ -32,7 +32,9 @@ pub const DEFAULT_SPEED: f64 = 10.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingsCall {
-    Get,
+    Get {
+        json: bool,
+    },
     Set(DeviceSetting),
     /// `posture` or `hinge_angle` on a foldable.
     Fold(FoldRequest),
@@ -110,6 +112,12 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
     );
     let mut required: Vec<&str> = Vec::new();
     match tool {
+        Tool::GetDeviceSettings => {
+            properties.insert(
+                "format".into(),
+                json!({"type": "string", "enum": ["text", "json"], "description": "Output format. Default text."}),
+            );
+        }
         Tool::SetDeviceSetting => {
             required.extend(["setting", "value"]);
             let names = setting_names();
@@ -176,7 +184,9 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
 impl SettingsCall {
     pub fn parse(tool: Tool, args: &Args) -> Result<Self, ToolFailure> {
         Ok(match tool {
-            Tool::GetDeviceSettings => Self::Get,
+            Tool::GetDeviceSettings => Self::Get {
+                json: args.choice("format", &["text", "json"])? == Some("json"),
+            },
             Tool::ClearLocation => Self::ClearLocation,
             Tool::SetDeviceSetting => match parse_fold(args)? {
                 Some(request) => Self::Fold(request),
@@ -209,7 +219,7 @@ impl SettingsCall {
     /// The line shown in the activity feed while the call runs.
     pub fn summary(&self) -> String {
         match self {
-            Self::Get => "Read device settings".into(),
+            Self::Get { .. } => "Read device settings".into(),
             Self::Set(setting) => format!(
                 "Set {} to {}",
                 setting.key().tool_name(),
@@ -470,7 +480,7 @@ pub async fn run(
     call: &SettingsCall,
 ) -> Result<ToolOutput, ToolFailure> {
     match call {
-        SettingsCall::Get => get(session, device).await,
+        SettingsCall::Get { json } => get(session, device, *json).await,
         SettingsCall::Set(setting) => {
             let key = setting.key();
             let support = session.settings_support().await;
@@ -656,6 +666,7 @@ async fn require_location(
 async fn get(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
+    json: bool,
 ) -> Result<ToolOutput, ToolFailure> {
     let (state, read_error) = match session.settings().await {
         Ok(state) => (state, None),
@@ -663,6 +674,73 @@ async fn get(
         Err(error) => (DeviceSettingsState::default(), Some(error)),
     };
     let support = session.settings_support().await;
+    if json {
+        let settings: Map<String, Value> = SettingKey::ALL
+            .into_iter()
+            .map(|key| {
+                let value = match key {
+                    SettingKey::Appearance => json!(state.appearance.map(Appearance::as_str)),
+                    SettingKey::ContentSize => json!(state.content_size.map(ContentSize::as_str)),
+                    SettingKey::IncreaseContrast => json!(state.increase_contrast),
+                    SettingKey::ReduceMotion => json!(state.reduce_motion),
+                    SettingKey::ReduceTransparency => json!(state.reduce_transparency),
+                    SettingKey::ShowBorders => json!(state.show_borders),
+                    SettingKey::VoiceOver => json!(state.voice_over),
+                    SettingKey::SlowAnimations => json!(state.slow_animations),
+                    SettingKey::ColorFilter => json!(state.color_filter.map(ColorFilter::as_str)),
+                    SettingKey::LiquidGlass => json!(state.liquid_glass),
+                    SettingKey::Volume => json!(state.volume),
+                    SettingKey::SimulatedLocation => {
+                        json!(state.simulated_location.map(|location| {
+                        json!({ "latitude": location.latitude, "longitude": location.longitude })
+                    }))
+                    }
+                };
+                let choices = match key {
+                    SettingKey::Appearance => Appearance::ALL.map(Appearance::as_str).to_vec(),
+                    SettingKey::ContentSize => ContentSize::names(),
+                    SettingKey::ColorFilter => ColorFilter::ALL.map(ColorFilter::as_str).to_vec(),
+                    _ => Vec::new(),
+                };
+                (
+                    key.tool_name().into(),
+                    json!({
+                        "value": value,
+                        "supported": support.is_supported(key),
+                        "reason": support.reason(key),
+                        "choices": choices,
+                    }),
+                )
+            })
+            .collect();
+        let locale = session.locale().await;
+        if matches!(locale, Err(DeviceError::Cancelled)) {
+            return Err(ToolFailure::Cancelled);
+        }
+        let locale_json = match locale {
+            Ok(locale) => json!({
+                "language": locale.language,
+                "region": locale.region,
+                "supported": true,
+                "reason": Value::Null,
+            }),
+            Err(error) => json!({
+                "language": Value::Null,
+                "region": Value::Null,
+                "supported": false,
+                "reason": error.to_string(),
+            }),
+        };
+        return Ok(ToolOutput::text(
+            json!({
+                "settings": settings,
+                "locale": locale_json,
+                "liquidGlassTintOnly": state.liquid_glass_tint_only,
+                "readError": read_error.map(|error| error.to_string()),
+            })
+            .to_string(),
+        ));
+    }
     let mut lines = vec![format!("Settings of {}:", device.name)];
     let mut cannot = Vec::new();
     for key in SettingKey::ALL {

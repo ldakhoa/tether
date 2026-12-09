@@ -1,0 +1,190 @@
+import CoreGraphics
+import Foundation
+import IOSurface
+import Testing
+import TetherCore
+import TetherCoreTesting
+
+/// Pixels of a frame, read back from its surface.
+private func barPosition(in frame: DisplayFrame, row: Int) -> Int? {
+    let surface = frame.surface
+    surface.lock(options: .readOnly, seed: nil)
+    defer { surface.unlock(options: .readOnly, seed: nil) }
+    let line = surface.baseAddress + row * surface.bytesPerRow
+    let isBar = { (x: Int) -> Bool in line.load(fromByteOffset: x * 4, as: UInt32.self) == FakeDisplay.animationBarPixel }
+    let width = surface.width
+    // The bar's start: a bar pixel whose left neighbour (wrapping) is not one.
+    return (0..<width).first { isBar($0) && !isBar(($0 + width - 1) % width) }
+}
+
+private func pixel(_ x: Int, _ y: Int, in frame: DisplayFrame) -> UInt32 {
+    let surface = frame.surface
+    surface.lock(options: .readOnly, seed: nil)
+    defer { surface.unlock(options: .readOnly, seed: nil) }
+    return (surface.baseAddress + y * surface.bytesPerRow).load(fromByteOffset: x * 4, as: UInt32.self)
+}
+
+/// A frame as read the moment it arrived: a surface is reused six frames later, so a frame is
+/// only worth reading while it is fresh.
+private struct Received {
+    var frame: DisplayFrame
+    var barLeft: Int?
+    /// The pixel at column 5, row 200, which the scrolling rows change and the bar does not cover early on.
+    var sample: UInt32
+}
+
+/// Collects frames for `seconds`.
+private func collect(from display: FakeDisplay, seconds: Double) async -> [Received] {
+    let deadline = ContinuousClock.now + .seconds(seconds)
+    let task = Task { () -> [Received] in
+        var received: [Received] = []
+        for await frame in display.frames() {
+            received.append(Received(frame: frame, barLeft: barPosition(in: frame, row: 100), sample: pixel(5, 200, in: frame)))
+        }
+        return received
+    }
+    try? await Task.sleep(until: deadline, clock: .continuous)
+    task.cancel()
+    return await task.value
+}
+
+@Suite struct FakeDisplayAnimationTests {
+    private func makeDisplay() -> FakeDisplay {
+        FakeDisplay(pixelSize: CGSize(width: 240, height: 480), scale: 2)
+    }
+
+    @Test func aDisplayThatIsNotAnimatedPublishesOnlyItsFirstPicture() async {
+        let display = makeDisplay()
+        #expect(!display.isAnimating)
+        #expect(display.animationStatistics == nil)
+        let frames = await collect(from: display, seconds: 0.3)
+        #expect(frames.count == 1)
+        #expect(frames.first?.frame.sequence == 1)
+    }
+
+    @Test func publishesFramesAtTheRateAndNumbersThemInOrder() async {
+        let display = makeDisplay()
+        display.startAnimating(framesPerSecond: 60)
+        let frames = await collect(from: display, seconds: 2)
+        display.stopAnimating()
+        #expect(!display.isAnimating)
+        // The subscription replays the latest frame, then each new one. A consumer may skip a
+        // frame under load, but never sees one twice or out of order.
+        let sequences = frames.map(\.frame.sequence)
+        #expect(sequences == sequences.sorted())
+        #expect(Set(sequences).count == sequences.count)
+        let span = Double(sequences.last! - sequences.first!)
+        #expect(span >= 100 && span <= 130, "published \(span) frames in about 2 s at 60 a second")
+        #expect(frames.count >= 100)
+    }
+
+    @Test func runsAtOneHundredTwentyFramesASecond() async {
+        let display = makeDisplay()
+        display.startAnimating(framesPerSecond: 120)
+        let frames = await collect(from: display, seconds: 2)
+        display.stopAnimating()
+        let span = Double(frames.last!.frame.sequence - frames.first!.frame.sequence)
+        #expect(span >= 200 && span <= 260, "published \(span) frames in about 2 s at 120 a second")
+    }
+
+    @Test func theBarAdvancesTheSameAmountEveryFrame() async {
+        let display = makeDisplay()
+        display.startAnimating(framesPerSecond: 60)
+        let frames = await collect(from: display, seconds: 1)
+        display.stopAnimating()
+        let surfaceWidth = frames[0].frame.surface.width
+        var checked = 0
+        for (earlier, later) in zip(frames, frames.dropFirst()) {
+            // A consumer under load may skip frames: the bar moved by that many steps.
+            let gap = Int(later.frame.sequence - earlier.frame.sequence)
+            guard gap >= 1 else { continue }
+            guard let from = earlier.barLeft, let to = later.barLeft else {
+                Issue.record("no bar in a frame")
+                continue
+            }
+            #expect((to - from + surfaceWidth) % surfaceWidth == gap * FakeDisplay.animationBarStep % surfaceWidth)
+            checked += 1
+        }
+        #expect(checked > 20)
+    }
+
+    @Test func consecutiveFramesDifferInTheirRows() async {
+        let display = makeDisplay()
+        display.startAnimating(framesPerSecond: 60)
+        let frames = await collect(from: display, seconds: 0.5)
+        display.stopAnimating()
+        // Column 5 is clear of the bar for the first frames; the scrolling rows change it.
+        let pixels = Set(frames.prefix(4).map(\.sample))
+        #expect(pixels.count > 1)
+    }
+
+    @Test func aTouchShowsOnTheMovingPictureAndPublishesNothingOnItsOwn() async {
+        let display = makeDisplay()
+        display.startAnimating(framesPerSecond: 30)
+        let before = display.animationStatistics?.frames ?? 0
+        display.render(touch: CGPoint(x: 60, y: 100))
+        let after = display.animationStatistics?.frames ?? 0
+        #expect(after - before <= 1)
+        let frames = await collect(from: display, seconds: 0.3)
+        display.stopAnimating()
+        // The disc's centre, in pixels, is orange; the bar is elsewhere in a frame this early.
+        let centre = pixel(120, 200, in: frames.last!.frame)
+        #expect(centre == 0xFFFF_9E0A || centre == FakeDisplay.animationBarPixel)
+    }
+
+    @Test func theSourceHoldsItsRate() async {
+        let display = FakeDisplay(pixelSize: CGSize(width: 1206, height: 2622), scale: 3)
+        display.startAnimating(framesPerSecond: 120)
+        let started = ContinuousClock.now
+        try? await Task.sleep(for: .seconds(3))
+        let elapsed = ContinuousClock.now - started
+        let statistics = display.animationStatistics
+        display.stopAnimating()
+        let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+        let rate = Double(statistics?.frames ?? 0) / seconds
+        #expect(abs(rate - 120) / 120 < 0.03, "\(rate) frames a second, statistics \(String(describing: statistics))")
+    }
+
+    @Test func jitterDeliversFramesUnevenlyButKeepsTheRateAndTheSteps() async {
+        let display = makeDisplay()
+        display.startAnimating(framesPerSecond: 60, jitterMilliseconds: 6)
+        let frames = await collect(from: display, seconds: 2)
+        let statistics = display.animationStatistics
+        display.stopAnimating()
+        let sequences = frames.map(\.frame.sequence)
+        #expect(sequences == sequences.sorted())
+        let span = Double(sequences.last! - sequences.first!)
+        #expect(span >= 100 && span <= 130, "published \(span) frames in about 2 s at 60 a second")
+        // Some frame was held back by a good part of the 6 ms, none by more.
+        let longest = statistics?.longestDelayMicros ?? 0
+        #expect(longest > 3000 && longest <= 6000, "longest delay \(longest) µs")
+        #expect(statistics?.missedTicks == 0)
+        let surfaceWidth = frames[0].frame.surface.width
+        for (earlier, later) in zip(frames, frames.dropFirst()) {
+            let gap = Int(later.frame.sequence - earlier.frame.sequence)
+            guard gap >= 1, let from = earlier.barLeft, let to = later.barLeft else { continue }
+            #expect((to - from + surfaceWidth) % surfaceWidth == gap * FakeDisplay.animationBarStep % surfaceWidth)
+        }
+    }
+
+    @Test func withoutJitterNoFrameIsHeldBack() async {
+        let display = makeDisplay()
+        display.startAnimating(framesPerSecond: 60)
+        try? await Task.sleep(for: .seconds(0.3))
+        #expect(display.animationStatistics?.longestDelayMicros == 0)
+        display.stopAnimating()
+    }
+
+    @Test func aSessionAnimatesItsDisplaysAndABackendAnimatesItsSessions() async throws {
+        let backend = FakeBackend()
+        backend.setAnimation(framesPerSecond: 60)
+        let session = try await backend.openSession(for: "FAKE-IPHONE")
+        let fake = try #require(session as? FakeSession)
+        #expect(fake.fakeDisplay.isAnimating)
+        fake.fakeDisplay.stopAnimating()
+
+        let still = FakeBackend()
+        let stillSession = try #require(try await still.openSession(for: "FAKE-IPHONE") as? FakeSession)
+        #expect(!stillSession.fakeDisplay.isAnimating)
+    }
+}
