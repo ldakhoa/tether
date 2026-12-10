@@ -130,7 +130,15 @@ tether remote browser                         # a link and a code for remote con
 Every tool has a command of its own, and `tether <command> --help` shows an example. `tether tools`
 lists the tools, `tether tools <tool>` shows one with its arguments and `tether call <tool>
 key=value …` runs any of them by name. Exit statuses tell a failed tool (1) from Tether not running
-(3) and from a person declining an approval (4), so a script can stop instead of retrying.
+(3), from a person declining an approval (4) and from nobody being there to approve (7), so a
+script can stop instead of retrying.
+
+Without the app, a `tether` command typed in a terminal asks its approvals there when nobody
+watches the daemon (a detached or auto-started one): the same question as the app's sheet,
+answered on the keyboard, never by piped input or by the tool's arguments. Run with no terminal,
+as an agent's subprocess or a script, it is refused with exit status 7, and so is an agent
+connected to the daemon over MCP; `request_user` works the same way. Actions that erase data are
+asked every time and never pre-approved.
 
 Run `tether tunnel` on the Mac to use those tools from another machine. The tunnel prints an HTTPS
 URL and a bearer token. On the client, set `TETHER_AUTH_TOKEN` and run `tether connect <url>` to save
@@ -492,7 +500,8 @@ server at `/.tether/` using [`Tools/tether-middleware`](Tools/tether-middleware/
 ### 3. Run the CLI and daemon only (without the browser page)
 
 Pass `--no-web` when you only want the CLI and MCP server (approvals are answered in the terminal,
-or pass `--detached --allow all` for CI):
+or pass `--detached --allow all` for CI; `--allow` covers only that daemon, and never actions that
+erase data):
 
 ```sh
 tether serve --no-web                          # foreground daemon on the default socket

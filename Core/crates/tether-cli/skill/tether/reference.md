@@ -427,7 +427,10 @@ with buttons; whichever answer comes first wins and the other goes away.
 Options: `--allow all` or `--allow open_url,install_app` runs those tools without asking for this
 run (an action that erases data still asks; `--allow all` leaves out `evaluate_webview_js`,
 `write_app_file` with `source` and `start_browser_pairing`, so name them to allow them; an
-unknown name is refused with the valid ones listed); `--json` prints one JSON object per line; `--verbose` adds the app's log;
+unknown name is refused with the valid ones listed; it covers only this daemon, and only the
+tools named); `--detached` reads nothing from stdin, so what `--allow` leaves out is asked in the
+terminal of the `tether` command that made the call, when a person typed it there, and refused
+otherwise with exit status 7; `--json` prints one JSON object per line; `--verbose` adds the app's log;
 `--device-set <path>` selects the CoreSimulator device set for the run.
 `--no-notifications` answers only in the terminal; `--socket <path>` sets where the MCP server
 listens. It is a Unix socket, not a port: only processes on this Mac that can open the file

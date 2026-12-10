@@ -87,9 +87,9 @@ Set `TETHER_MCP_NO_LAUNCH=1` to disable auto-launch and require a daemon you sta
 | `--socket <path>` | MCP Unix socket path (default: `$TETHER_MCP_SOCKET` or Tether's default socket; max 103 UTF-8 bytes) |
 | `--device-set <path>` | CoreSimulator device set path (default: `$TETHER_SIM_DEVICE_SET` or the system set) |
 | `--state-dir <path>` | Directory for daemon state and outputs |
-| `--allow <list>` | Pre-approve comma-separated tools/actions, or `all` for ordinary prompts |
+| `--allow <list>` | Pre-approve comma-separated tools/actions for this run, or `all` for ordinary prompts; never actions that erase data |
 | `--demo` | Serve synthetic demo devices without simulators |
-| `--detached` | Apply approval policy without reading stdin |
+| `--detached` | Read nothing from stdin: what `--allow` does not cover is asked in the terminal of the `tether` command that made the call, or refused (exit status 7) |
 | `--json` | Emit newline-delimited JSON events on stdout |
 | `--web`, `--remote-browser` | Serve the paired browser UI on loopback |
 | `--web-port <port>` | Browser UI port (default `48632`, `0` picks a free port; implies `--web`) |

@@ -151,14 +151,14 @@ as a result. Use refs on added elements for the next gesture.
 ## 8. When a tool needs the person's approval
 
 `install_app`, `uninstall_app`, `delete_simulator`, `wipe_emulator_data`, `open_url`, `download_app_data`,
-`write_app_file`, `build_and_run`, `lookin_modify_view`, `set_tether_setting`, `unpair_device`, `start_browser_pairing` and `network_start` make Tether ask the person (in its window, or
-in a terminal or a notification when headless) and wait for their answer. That wait is normal.
+`write_app_file`, `build_and_run`, `lookin_modify_view`, `set_tether_setting`, `unpair_device`, `start_browser_pairing` and `network_start` make Tether ask the person (in its window, the daemon's terminal, a notification, or the
+terminal a person typed the `tether` command in) and wait for their answer. That wait is normal.
 
 If the result starts with "The user declined to ", the person said no. **Stop.** Do not retry,
 do not reword the request, and do not do the same thing another way (another tool, a shell
 `xcrun simctl`, a different path). Tell the person what you wanted to do and why, and ask how
-they want to continue. If nobody answered at all, the tool says so and nothing ran; tell
-the person and ask whether to try again.
+they want to continue. If nobody answered, or the result starts with "Nobody is here to " (nobody watches Tether and your command has no terminal
+to ask in), nothing ran: tell the person what to run themselves; never restart Tether with `--allow` to get past it.
 
 ## 9. Hand the device to the person
 
@@ -167,7 +167,7 @@ sign-in, a purchase, a captcha, unlocking a phone. Do not try to defeat or guess
 Call `request_user` with `message` (one sentence: what they should do, such as "Approve the
 purchase with Face ID"), the `device`, and `reason` (`authentication`, `device_locked` or
 `other`). It waits until they say it is done, however long that takes. After "done", read the
-screen again (section 4) before you go on. If they decline, stop and ask how to continue.
+screen again (section 4) before you go on. If they decline, or nobody is there, stop and ask how to continue.
 `handle_alert` never answers a prompt like these: when `get_alert` says only the person can
 answer it, ask with `request_user`.
 
@@ -234,8 +234,8 @@ Every tool has a command (reference.md); `tether call <tool> key=value …` (or 
 and `tether <command> --help` shows an example. Texts name commands, not tools (`--json` keeps the tool's own). Results go to stdout; images are saved to files and the path is printed.
 
 Exit status: 0 success; 1 the tool failed or timed out; 2 bad usage; 3 Tether is not running or its server is off;
-4 the person declined an approval (stop, as in section 8); 5 this Tether lacks the tool; 6 another Tether already runs.
-In a script, treat 4 as final, not as something to retry. Commands start Tether when needed (not `tether status`, `tether mcp`, `tether logs` or with `--no-launch`); `--device` picks a booted device. `tether app open|quit`, `tether headless` and `tether mcp on|off|setup` act on Tether itself: only when asked.
+4 the person declined an approval (stop, as in section 8); 5 this Tether lacks the tool; 6 another Tether already runs;
+7 nobody is there to approve or take over (section 8). In a script, treat 4 and 7 as final, not as something to retry. Commands start Tether when needed (not `tether status`, `tether mcp`, `tether logs` or with `--no-launch`); `--device` picks a booted device. `tether app open|quit`, `tether headless` and `tether mcp on|off|setup` act on Tether itself: only when asked.
 
 On simulators, use `tether permissions` to read or change app permissions, `tether camera` to set the feed or mirroring and `tether ca-debug` for rendering overlays; on simulators and Android, `tether memory-warning` to exercise memory pressure handling and `tether add-media` to import photos or videos. Select a CoreSimulator device set with `tether headless --device-set <path>`. `tether paste` asks before writing Unicode text to the device's pasteboard or clipboard; Xcode may sync a simulator's to the Mac clipboard.
 `tether headless` runs Tether in a terminal with no window, printing one line per event; approvals and requests are answered there or from Mac notifications. `tether remote browser` opens browser pairing on the running Tether and prints a link with the code in it, an SSH forward and the code's expiry (`--json` for one object); a code lasts five minutes, so run it when someone is ready to pair. On a Mac nobody sits at, start Tether with `tether headless --remote-browser --allow start_browser_pairing`.
