@@ -1,5 +1,5 @@
 //! `NOT_STANDALONE` names exactly what a server without the app's parts turns down: no window,
-//! none of Tether.app's settings, no one to hand over to and no network recorder.
+//! none of Tether.app's settings, and no one to hand over to.
 
 mod common;
 
@@ -40,6 +40,9 @@ fn standalone() -> Harness {
         ));
         host.browser = Some(Arc::new(
             tether_core::browser_host::fake::FakeBrowserHost::default(),
+        ));
+        host.network = Some(Arc::new(
+            tether_core::network::fake::FakeNetworkHost::default(),
         ));
         host.build_history = Some(Arc::new(BuildHistory::new(HistoryConfig {
             store: scratch_dir("standalone").join("builds.jsonl"),

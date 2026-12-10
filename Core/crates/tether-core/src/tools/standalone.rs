@@ -1,6 +1,6 @@
 //! The tools that need Tether.app. Every other tool works on the standalone host too
 //! (`tether-daemon`, which `tether serve` runs). That host has no window, none of the app's
-//! settings, no one watching to hand over to and no network recorder.
+//! settings and no one watching to hand over to.
 //!
 //! A new tool works there, or is listed here with the reason. `tests/standalone.rs` holds this
 //! list to what a server without those parts refuses, and `Packages/TetherDaemon` to what the
@@ -18,7 +18,6 @@ pub enum Refusal {
 }
 
 const WINDOW: &str = "It changes what Tether's window shows.";
-const NETWORK: &str = "The standalone host does not record network traffic.";
 const APP: &str = "It reads or changes Tether.app itself.";
 
 pub const NOT_STANDALONE: &[(Tool, Refusal, &str)] = &[
@@ -45,12 +44,4 @@ pub const NOT_STANDALONE: &[(Tool, Refusal, &str)] = &[
     (Tool::GetTetherSettings, Refusal::NotListed, APP),
     (Tool::SetTetherSetting, Refusal::NotListed, APP),
     (Tool::ExportDiagnostics, Refusal::NotListed, APP),
-    (Tool::NetworkStart, Refusal::NotListed, NETWORK),
-    (Tool::NetworkStop, Refusal::NotListed, NETWORK),
-    (Tool::NetworkStatus, Refusal::NotListed, NETWORK),
-    (Tool::NetworkRequests, Refusal::NotListed, NETWORK),
-    (Tool::NetworkRequest, Refusal::NotListed, NETWORK),
-    (Tool::NetworkClear, Refusal::NotListed, NETWORK),
-    (Tool::NetworkExportHar, Refusal::NotListed, NETWORK),
-    (Tool::NetworkSetConditions, Refusal::NotListed, NETWORK),
 ];
