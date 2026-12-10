@@ -38,8 +38,13 @@ const GESTURE_TIMEOUT: Opt = Opt::value(
     "With --settle, maximum wait for a quiet UI in milliseconds. Default 3000, maximum 30000. Otherwise, connection deadline in seconds.",
 );
 
-/// The command that calls each tool, for the tools that have one of their own; the words are
-/// what to type after `tether`. A tool left out is reached with `tether call <tool>`.
+/// Tools that deliberately have no command of their own, each with why. Every other tool in the
+/// catalog has an entry in [`TOOL_COMMANDS`]; a test holds the two to that.
+#[cfg(test)]
+const NO_COMMAND: &[(&str, &str)] = &[];
+
+/// The command that calls each tool; the words are what to type after `tether`. A tool left out
+/// is reached with `tether call <tool>`.
 const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("set_app_permission", "permissions grant|revoke|reset"),
     ("list_app_permissions", "permissions list"),
@@ -116,6 +121,22 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("network_set_conditions", "network conditions"),
     ("list_schemes", "schemes"),
     ("build_and_run", "build-run"),
+    ("build_history", "builds"),
+    ("screenshot", "screenshot"),
+    ("save_screenshot", "save-screenshot"),
+    ("tap", "tap"),
+    ("double_tap", "double-tap"),
+    ("long_press", "long-press"),
+    ("swipe", "swipe"),
+    ("drag", "drag"),
+    ("pinch", "pinch"),
+    ("scroll", "scroll"),
+    ("type_text", "type"),
+    ("fill", "fill"),
+    ("rotate", "rotate"),
+    ("batch", "batch"),
+    ("request_user", "ask"),
+    ("start_browser_pairing", "remote browser"),
     ("get_device_settings", "device-settings"),
     ("set_device_setting", "device-settings set"),
     ("set_location", "location set"),
@@ -133,6 +154,13 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("get_user_defaults", "defaults"),
     ("set_user_default", "defaults <bundle-id> set"),
     ("delete_user_default", "defaults <bundle-id> delete"),
+    ("accessibility_audit", "audit"),
+    ("lookin_status", "views status"),
+    ("lookin_hierarchy", "views tree"),
+    ("lookin_view_attributes", "views attributes"),
+    ("lookin_view_image", "views image"),
+    ("lookin_find_views", "views find"),
+    ("lookin_modify_view", "views modify"),
 ];
 
 /// How to run `tool` from the command line: its own command in backticks, or `tether call` for
@@ -2152,6 +2180,186 @@ fn defaults(p: &Parsed) -> Built {
     }
 }
 
+// MARK: Inspecting
+
+fn audit(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    set_text(
+        &mut args,
+        "label",
+        p.positionals.first().map(String::as_str),
+    );
+    set_text(&mut args, "identifier", p.value("id"));
+    if let Some(area) = p.value("area") {
+        let parts: Vec<&str> = area.split(',').collect();
+        let [x, y, width, height] = parts.as_slice() else {
+            return Err("--area must be x,y,width,height in points".into());
+        };
+        args.insert(
+            "area".into(),
+            json!({
+                "x": number_value(number(x, "--area")?),
+                "y": number_value(number(y, "--area")?),
+                "width": number_value(number(width, "--area")?),
+                "height": number_value(number(height, "--area")?),
+            }),
+        );
+    }
+    if p.has("no-contrast") {
+        args.insert("contrast".into(), json!(false));
+    }
+    set_flag(&mut args, "largest_text", p.has("largest-text"));
+    json_format(p, &mut args);
+    plan("accessibility_audit", args)
+}
+
+fn views(p: &Parsed) -> Built {
+    let action = p.positionals.first().map_or("status", String::as_str);
+    let mut args = Map::new();
+    set_text(&mut args, "bundle_id", p.value("bundle-id"));
+    let check = |allowed: &[&str]| only(p, VIEWS_OPTIONS, &format!("views {action}"), allowed);
+    match action {
+        "status" => {
+            check(&[])?;
+            at_most(p, 1)?;
+            json_format(p, &mut args);
+            plan("lookin_status", args)
+        }
+        "tree" => {
+            check(&["bundle-id", "root", "depth", "hidden", "no-text", "limit"])?;
+            at_most(p, 1)?;
+            set_text(&mut args, "root", p.value("root"));
+            set(&mut args, "max_depth", opt_whole(p, "depth")?);
+            set_flag(&mut args, "include_hidden", p.has("hidden"));
+            if p.has("no-text") {
+                args.insert("include_text".into(), json!(false));
+            }
+            set(&mut args, "limit", opt_whole(p, "limit")?);
+            json_format(p, &mut args);
+            plan("lookin_hierarchy", args)
+        }
+        "attributes" => {
+            check(&["bundle-id"])?;
+            at_most(p, 2)?;
+            let id = positional(p, 1, "view id (see `tether views tree`)")?;
+            args.insert("id".into(), json!(id));
+            json_format(p, &mut args);
+            plan("lookin_view_attributes", args)
+        }
+        "image" => {
+            check(&["bundle-id", "no-subviews", "output"])?;
+            match &p.positionals[1..] {
+                [] => {}
+                [id] => {
+                    args.insert("id".into(), json!(id));
+                }
+                ids => {
+                    args.insert("ids".into(), json!(ids));
+                }
+            }
+            if p.has("no-subviews") {
+                args.insert("include_subviews".into(), json!(false));
+            }
+            json_format(p, &mut args);
+            let mut built = plan("lookin_view_image", args)?;
+            built.save_to = p.value("output").map(str::to_owned);
+            Ok(built)
+        }
+        "find" => {
+            check(&[
+                "bundle-id",
+                "class",
+                "text",
+                "accessibility",
+                "view-controller",
+                "hidden",
+                "visible",
+                "zero-size",
+                "limit",
+            ])?;
+            at_most(p, 1)?;
+            set_text(&mut args, "class", p.value("class"));
+            set_text(&mut args, "text", p.value("text"));
+            set_text(&mut args, "accessibility", p.value("accessibility"));
+            set_text(&mut args, "view_controller", p.value("view-controller"));
+            if p.has("hidden") && p.has("visible") {
+                return Err("use --hidden or --visible, not both".into());
+            }
+            if p.has("hidden") || p.has("visible") {
+                args.insert("hidden".into(), json!(p.has("hidden")));
+            }
+            set_flag(&mut args, "zero_size", p.has("zero-size"));
+            set(&mut args, "limit", opt_whole(p, "limit")?);
+            plan("lookin_find_views", args)
+        }
+        "modify" => {
+            check(&["bundle-id"])?;
+            let id = positional(p, 1, "view id (see `tether views tree`)")?;
+            let attribute = positional(p, 2, "attribute (see `tether views attributes`)")?;
+            let raw = positional(p, 3, "value")?;
+            at_most(p, 4)?;
+            // The tool reads words itself; only a rectangle or a point needs to be JSON.
+            let value = if raw.starts_with(['{', '[']) {
+                serde_json::from_str(raw)
+                    .map_err(|e| format!("the value is not valid JSON: {e}"))?
+            } else {
+                json!(raw)
+            };
+            args.insert("id".into(), json!(id));
+            args.insert("attribute".into(), json!(attribute));
+            args.insert("value".into(), value);
+            json_format(p, &mut args);
+            plan("lookin_modify_view", args)
+        }
+        other => Err(format!(
+            "unknown action \"{other}\"; use status, tree, attributes, image, find or modify"
+        )),
+    }
+}
+
+fn builds(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    for key in ["scheme", "project", "since", "kind", "result", "action"] {
+        set_text(&mut args, key, p.value(key));
+    }
+    set(&mut args, "limit", opt_whole(p, "limit")?);
+    plan("build_history", args)
+}
+
+fn ask(p: &Parsed) -> Built {
+    positional(p, 0, "message for the person")?;
+    let mut args = Map::new();
+    args.insert("message".into(), json!(p.positionals.join(" ")));
+    if let Some(reason) = p.value("reason") {
+        args.insert(
+            "reason".into(),
+            json!(snake(std::slice::from_ref(&reason.to_owned()))),
+        );
+    }
+    plan("request_user", args)
+}
+
+/// The steps of a batch from a file or stdin: the list itself, or an object holding `steps`.
+fn batch(p: &Parsed) -> Built {
+    let source = positional(p, 0, "file of steps (JSON), or - for stdin")?;
+    let args = match serde_json::from_str::<Value>(&read_source(source)?) {
+        Ok(Value::Array(steps)) => Map::from_iter([("steps".into(), Value::Array(steps))]),
+        Ok(Value::Object(args)) if args.contains_key("steps") => args,
+        Ok(_) => {
+            return Err("the file must hold a list of steps, or an object with \"steps\"".into());
+        }
+        Err(e) => return Err(format!("{source} is not valid JSON: {e}")),
+    };
+    plan("batch", args)
+}
+
+fn save_screenshot(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    let path = p.positionals.first().map(|path| absolute(path));
+    set_text(&mut args, "path", path.as_deref());
+    plan("save_screenshot", args)
+}
+
 // MARK: The table
 
 const ID: Opt = Opt::value(
@@ -2314,6 +2522,38 @@ const DEFAULTS_OPTIONS: &[Opt] = &[
     ),
 ];
 
+/// Every option `tether views` takes; each action takes some of them.
+const VIEWS_OPTIONS: &[Opt] = &[
+    Opt::value(
+        "bundle-id",
+        "bundle-id",
+        "The app to look at. Optional when one app embeds the inspection server.",
+    ),
+    Opt::value("root", "id", "tree: start at this view."),
+    Opt::value("depth", "levels", "tree: how many levels to show."),
+    Opt::flag(
+        "hidden",
+        "tree: include hidden views. find: only hidden ones.",
+    ),
+    Opt::flag("visible", "find: only views that are not hidden."),
+    Opt::flag("no-text", "tree: leave out the text views show."),
+    Opt::value("limit", "count", "tree, find: how many views at most."),
+    Opt::flag("no-subviews", "image: the view without what it holds."),
+    OUTPUT,
+    Opt::value("class", "name", "find: class name containing this."),
+    Opt::value("text", "text", "find: shown text containing this."),
+    Opt::value(
+        "accessibility",
+        "text",
+        "find: accessibility label or identifier containing this.",
+    ),
+    Opt::value(
+        "view-controller",
+        "name",
+        "find: views of view controllers whose class contains this.",
+    ),
+    Opt::flag("zero-size", "find: only views with no width or height."),
+];
 const OUTPUT: Opt = Opt::value(
     "output",
     "file",
@@ -2716,6 +2956,21 @@ pub static COMMANDS: &[Cmd] = &[
         example: "tether diagnostics\n  tether diagnostics --output ./reports",
         build: diagnostics,
     },
+    Cmd {
+        name: "ask",
+        group: Group::Control,
+        summary: "Hand over to the person for something only they can do, and wait.",
+        usage: "<message> [--reason <why>]",
+        options: &[Opt::value(
+            "reason",
+            "why",
+            "authentication, device-locked or other. Default other.",
+        )],
+        max_positionals: usize::MAX,
+        notes: "For Face ID, a passcode, signing in, a purchase or a captcha. Tether shows the message beside the device and the command waits until the person says they are done; raise --timeout if that may take more than five minutes. It needs Tether's window: the standalone host has no one watching and refuses.",
+        example: "tether ask \"Sign in with the test account, then press Done\" --reason authentication",
+        build: ask,
+    },
     // Devices
     Cmd {
         name: "devices",
@@ -3109,6 +3364,59 @@ The emulator must be stopped. Without <device>, --device or $TETHER_DEVICE names
     },
     // Touch and keys
     Cmd {
+        name: "save-screenshot",
+        group: Group::Screen,
+        summary: "Keep a full-resolution screenshot on the Mac running Tether; print its path.",
+        usage: "[<file.png|folder>]",
+        options: &[],
+        max_positionals: 1,
+        notes: "Without a path the file goes to Pictures/Tether. To get the image where this command runs, use `tether screenshot -o`.",
+        example: "tether save-screenshot\n  tether save-screenshot ~/Desktop/home.png",
+        build: save_screenshot,
+    },
+    Cmd {
+        name: "audit",
+        group: Group::Screen,
+        summary: "Check the screen for accessibility problems.",
+        usage: "[<label> | --id <identifier>] [--area x,y,w,h]",
+        options: &[
+            Opt::value("id", "identifier", "Only the element with this identifier."),
+            Opt::value(
+                "area",
+                "x,y,w,h",
+                "Only this part of the screen, in points.",
+            ),
+            Opt::flag("no-contrast", "Skip the contrast check."),
+            Opt::flag(
+                "largest-text",
+                "Also look at the screen at the largest text size, then put the size back.",
+            ),
+        ],
+        max_positionals: 1,
+        notes: "It reports missing or code-like labels, small touch targets, low contrast and, with --largest-text, layout that breaks.",
+        example: "tether audit\n  tether audit --largest-text",
+        build: audit,
+    },
+    Cmd {
+        name: "views",
+        group: Group::Screen,
+        summary: "See and change an app's UIKit view hierarchy.",
+        usage: "[status] | tree | attributes <id> | image [<id>…] | find | modify <id> <attribute> <value>",
+        options: VIEWS_OPTIONS,
+        max_positionals: usize::MAX,
+        notes: "  status      Which running apps can be inspected (they embed LookinServer in Debug builds).
+  tree        The views as indented text, each with its id, class and frame.
+  attributes  Everything about one view, and which attributes modify can change.
+  image       A picture of the screen or of views (-o saves it).
+  find        Views by class, text, accessibility name or view controller.
+  modify      Change one attribute while the app runs (asks you in Tether first). A rectangle
+              or point is JSON, such as '{\"x\":0,\"y\":0,\"width\":100,\"height\":44}'.
+
+Ids are the numbers tree prints; leave out the # in a shell, where it starts a comment.",
+        example: "tether views tree --depth 4\n  tether views attributes 42\n  tether views modify 42 hidden true",
+        build: views,
+    },
+    Cmd {
         name: "tap",
         group: Group::Touch,
         summary: "Tap an element or a point.",
@@ -3380,6 +3688,17 @@ The emulator must be stopped. Without <device>, --device or $TETHER_DEVICE names
         build: fill,
     },
     // Apps
+    Cmd {
+        name: "batch",
+        group: Group::Touch,
+        summary: "Run many tool steps in one call, from a JSON file.",
+        usage: "<file.json|->",
+        options: &[],
+        max_positionals: 1,
+        notes: "The file holds a list of steps, each {\"tool\": <name>, \"arguments\": {…}}, or an object with that list as \"steps\". The steps run in order on one device and stop at the first failure; a step that needs approval is asked about as usual.",
+        example: "tether batch steps.json",
+        build: batch,
+    },
     Cmd {
         name: "apps",
         group: Group::Apps,
@@ -3758,6 +4077,29 @@ options marked with its name.",
         notes: "Tether asks the person at the Mac to approve; the command waits for the answer (and for the build). On failure the compiler errors are printed and the exit status is 1.",
         example: "tether build-run ~/code/Notes --scheme Notes",
         build: build_run,
+    },
+    Cmd {
+        name: "builds",
+        group: Group::Build,
+        summary: "Show how long past builds on this Mac took and whether they succeeded.",
+        usage: "[--scheme <name>] [--since <when>]",
+        options: &[
+            Opt::value("scheme", "name", "Only this scheme."),
+            Opt::value("project", "name", "Only this project."),
+            Opt::value("since", "when", "today, 7d, 12h or a date."),
+            Opt::value("kind", "kind", "clean, incremental or unknown."),
+            Opt::value("result", "result", "succeeded or failed."),
+            Opt::value(
+                "action",
+                "action",
+                "build, test, archive, analyze, clean or other.",
+            ),
+            Opt::value("limit", "count", "How many builds to list."),
+        ],
+        max_positionals: 0,
+        notes: "",
+        example: "tether builds --since 7d\n  tether builds --scheme Notes --result failed",
+        build: builds,
     },
     // Agent setup
     Cmd {
@@ -4720,6 +5062,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_tool_has_a_command_or_a_reason_not_to() {
+        for tool in tether_core::tools::Tool::ALL {
+            let name = tool.name();
+            let listed = TOOL_COMMANDS.iter().any(|(listed, _)| *listed == name);
+            let excused = NO_COMMAND.iter().any(|(excused, _)| *excused == name);
+            assert!(
+                listed || excused,
+                "{name} has no `tether` command. Add one to COMMANDS in commands.rs and list it in \
+                 TOOL_COMMANDS, or add {name} to NO_COMMAND with the reason it needs none."
+            );
+            assert!(
+                !(listed && excused),
+                "{name} has a command now: take it off NO_COMMAND"
+            );
+        }
+        for (name, reason) in NO_COMMAND {
+            assert!(
+                tether_core::tools::Tool::from_name(name).is_some(),
+                "{name} on NO_COMMAND is not a tool"
+            );
+            assert!(!reason.is_empty(), "say why {name} has no command");
+        }
+    }
+
     /// The command line `words` calls `tool` with exactly `args`.
     fn maps(words: &[&str], tool: &str, args: Value) {
         assert_eq!(
@@ -4961,6 +5328,179 @@ mod tests {
         );
         assert!(refused("defaults", &[app, "set", "key"]).contains("value"));
         assert!(refused("defaults", &[app, "get", "--type", "bool"]).contains("--type"));
+    }
+
+    #[test]
+    fn audit_and_views() {
+        maps(&["audit"], "accessibility_audit", json!({}));
+        maps(
+            &[
+                "audit",
+                "Sign In",
+                "--area",
+                "0,10,100,200",
+                "--no-contrast",
+                "--largest-text",
+            ],
+            "accessibility_audit",
+            json!({
+                "label": "Sign In",
+                "area": {"x": 0, "y": 10, "width": 100, "height": 200},
+                "contrast": false,
+                "largest_text": true,
+            }),
+        );
+        maps(
+            &["audit", "--id", "form", "--json"],
+            "accessibility_audit",
+            json!({"identifier": "form", "format": "json"}),
+        );
+        assert!(refused("audit", &["--area", "1,2"]).contains("x,y,width,height"));
+
+        maps(&["views"], "lookin_status", json!({}));
+        maps(
+            &[
+                "views",
+                "tree",
+                "--bundle-id",
+                "com.example.A",
+                "--root",
+                "4",
+                "--depth",
+                "3",
+                "--hidden",
+                "--no-text",
+                "--limit",
+                "20",
+            ],
+            "lookin_hierarchy",
+            json!({
+                "bundle_id": "com.example.A", "root": "4", "max_depth": 3,
+                "include_hidden": true, "include_text": false, "limit": 20,
+            }),
+        );
+        maps(
+            &["views", "attributes", "42"],
+            "lookin_view_attributes",
+            json!({"id": "42"}),
+        );
+        maps(&["views", "image"], "lookin_view_image", json!({}));
+        maps(
+            &["views", "image", "3", "--no-subviews"],
+            "lookin_view_image",
+            json!({"id": "3", "include_subviews": false}),
+        );
+        maps(
+            &["views", "image", "3", "4"],
+            "lookin_view_image",
+            json!({"ids": ["3", "4"]}),
+        );
+        assert_eq!(
+            built("views", &["image", "-o", "view.png"])
+                .unwrap()
+                .save_to
+                .as_deref(),
+            Some("view.png")
+        );
+        maps(
+            &[
+                "views",
+                "find",
+                "--class",
+                "UILabel",
+                "--text",
+                "Hi",
+                "--accessibility",
+                "title",
+                "--view-controller",
+                "Home",
+                "--visible",
+                "--zero-size",
+                "--limit",
+                "5",
+            ],
+            "lookin_find_views",
+            json!({
+                "class": "UILabel", "text": "Hi", "accessibility": "title",
+                "view_controller": "Home", "hidden": false, "zero_size": true, "limit": 5,
+            }),
+        );
+        maps(
+            &["views", "modify", "42", "hidden", "true"],
+            "lookin_modify_view",
+            json!({"id": "42", "attribute": "hidden", "value": "true"}),
+        );
+        maps(
+            &[
+                "views",
+                "modify",
+                "42",
+                "frame",
+                r#"{"x":1,"y":2,"width":3,"height":4}"#,
+            ],
+            "lookin_modify_view",
+            json!({"id": "42", "attribute": "frame", "value": {"x": 1, "y": 2, "width": 3, "height": 4}}),
+        );
+        assert!(refused("views", &["status", "--depth", "1"]).contains("--depth"));
+        assert!(refused("views", &["find", "--hidden", "--visible"]).contains("not both"));
+    }
+
+    #[test]
+    fn builds_ask_batch_and_save_screenshot() {
+        maps(&["builds"], "build_history", json!({}));
+        maps(
+            &[
+                "builds",
+                "--scheme",
+                "Notes",
+                "--project",
+                "Notes",
+                "--since",
+                "7d",
+                "--kind",
+                "clean",
+                "--result",
+                "failed",
+                "--action",
+                "test",
+                "--limit",
+                "5",
+            ],
+            "build_history",
+            json!({
+                "scheme": "Notes", "project": "Notes", "since": "7d", "kind": "clean",
+                "result": "failed", "action": "test", "limit": 5,
+            }),
+        );
+        maps(
+            &["ask", "Sign", "in", "--reason", "device-locked"],
+            "request_user",
+            json!({"message": "Sign in", "reason": "device_locked"}),
+        );
+        assert!(refused("ask", &[]).starts_with("missing message"));
+
+        let file = std::env::temp_dir().join(format!("tether-batch-{}.json", std::process::id()));
+        let path = file.to_str().unwrap();
+        let steps = json!([{"tool": "tap", "arguments": {"label": "OK"}}]);
+        std::fs::write(&file, steps.to_string()).unwrap();
+        maps(&["batch", path], "batch", json!({"steps": steps}));
+        std::fs::write(&file, json!({"steps": steps, "device": "A"}).to_string()).unwrap();
+        maps(
+            &["batch", path],
+            "batch",
+            json!({"steps": steps, "device": "A"}),
+        );
+        std::fs::write(&file, "{}").unwrap();
+        assert!(refused("batch", &[path]).contains("steps"));
+        std::fs::remove_file(&file).unwrap();
+        assert!(refused("batch", &[path]).contains("could not read"));
+
+        maps(&["save-screenshot"], "save_screenshot", json!({}));
+        maps(
+            &["save-screenshot", "/tmp/a.png"],
+            "save_screenshot",
+            json!({"path": "/tmp/a.png"}),
+        );
     }
 
     #[test]

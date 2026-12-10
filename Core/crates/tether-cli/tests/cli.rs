@@ -1269,7 +1269,7 @@ mod alerts {
         let (world, host) = showing(passcode());
         let ran = world.tether(&["alert", "accept"]);
         assert_eq!(ran.code, 1, "{}", ran.stderr);
-        assert!(ran.stderr.contains("request_user"), "{}", ran.stderr);
+        assert!(ran.stderr.contains("`tether ask`"), "{}", ran.stderr);
         assert!(host.answers().is_empty());
     }
 
