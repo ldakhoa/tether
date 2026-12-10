@@ -130,6 +130,9 @@ tether remote browser
 tether remote browser --tunnel
 ```
 
+The page lists devices in Recent order, as the app's sidebar does: the daemon keeps when each
+device was last used in `RecentDevices.json` in its state folder.
+
 ## Network capture
 
 The daemon runs the same capture proxy as the app, so the `network_*` tools and `tether network`

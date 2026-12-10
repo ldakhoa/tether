@@ -56,7 +56,12 @@ public enum Daemon {
         })
         let recordings = IndexedRecordingService(recorder)
         let rollingBuffer = RollingBufferStore(registry: registry)
-        let browser = await DaemonBrowser(options: options, registry: registry, state: state)
+        let recency = DeviceRecency(
+            file: state.appending(path: "RecentDevices.json"),
+            simulatorDevices: options.demo ? nil : options.deviceSet
+                ?? URL.libraryDirectory.appending(path: "Developer/CoreSimulator/Devices")
+        )
+        let browser = await DaemonBrowser(options: options, registry: registry, state: state, recency: recency)
         let server = TetherAgentServer(
             registry: registry, approvals: approvals, recording: recordings,
             rollingBuffer: rollingBuffer,
@@ -87,6 +92,10 @@ public enum Daemon {
         _ = await registry.refresh()
         let avds = try await avdsToBoot(options.bootAVDs, in: registry)
         await temporary.deleteLeftovers(using: registry)
+        // Noted whether or not a browser is listening, so what the CLI boots counts too.
+        let updates = registry.deviceUpdates()
+        let noting = Task { for await devices in updates { await recency.note(devices) } }
+        defer { noting.cancel() }
         await browser.attach(server)
         var access: DaemonBrowser.Access?
         var pairing: AgentBrowserPairing?

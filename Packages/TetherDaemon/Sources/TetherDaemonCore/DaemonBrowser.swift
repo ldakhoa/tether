@@ -20,15 +20,17 @@ final class DaemonBrowser: AgentBrowserControl {
     private let options: DaemonOptions
     private let registry: DeviceRegistry
     private let store: any RemoteSecureStore
+    private let recency: DeviceRecency
     private weak var agent: TetherAgentServer?
     private var remote: RemoteControlServer?
     private var starting: Task<Void, any Error>?
     private var closed = false
     private var pairingExpiry: (code: String, date: Date)?
 
-    init(options: DaemonOptions, registry: DeviceRegistry, state: URL) {
+    init(options: DaemonOptions, registry: DeviceRegistry, state: URL, recency: DeviceRecency) {
         self.options = options
         self.registry = registry
+        self.recency = recency
         if options.keychain {
             store = KeychainSecureStore(service: RemoteControlServer.keychainService)
         } else {
@@ -91,6 +93,7 @@ final class DaemonBrowser: AgentBrowserControl {
         // Off unless asked for: captured traffic shows a paired browser the credentials apps send.
         host.setBrowserNetworkCaptureRefusal(Self.captureTurnedOff)
         host.setAllowsBrowserNetworkCapture(options.browserNetworkCapture)
+        host.setDeviceOrder { [recency] devices in await recency.ordered(devices) }
         remote = host
         return host
     }

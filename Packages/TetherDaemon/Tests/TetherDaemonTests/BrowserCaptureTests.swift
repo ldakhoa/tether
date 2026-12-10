@@ -47,6 +47,39 @@ private let iPhone = "FAKE-IPHONE"
     try await daemon.stop()
 }
 
+@Test func aBrowserGetsTheRecentOrderTheDaemonKeptFromEarlierRuns() async throws {
+    let state = URL(filePath: "/tmp/td-state-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: state) }
+    try FileManager.default.createDirectory(at: state, withIntermediateDirectories: false)
+    // What an earlier run left: the iPhone used later than anything this run does.
+    let file = state.appending(path: "RecentDevices.json")
+    try JSONEncoder().encode([iPhone: 9_000_000_000.0]).write(to: file)
+
+    let daemon = try TestDaemon(arguments: [
+        "--web-api-only", "--web-port", "0", "--pair", "--state-dir", state.path,
+    ])
+    _ = try await daemon.event("started")
+    let client = try TestMCP(socket: daemon.socket)
+    _ = try client.initialize()
+    let boot = try client.call("boot_device", arguments: ["device": "FAKE-IPAD"])
+    #expect(boot["isError"] as? Bool != true)
+
+    let browser = try await pairedBrowser(daemon)
+    var order: [String] = []
+    for await devices in browser.deviceUpdates() {
+        order = devices.map(\.id)
+        if devices.contains(where: { $0.id == "FAKE-IPAD" && $0.state == .booted }) { break }
+    }
+    // Both are running, and by name the iPad would come first.
+    #expect(order == [iPhone, "FAKE-IPAD", "FAKE-PHONE"])
+    browser.close()
+    try await daemon.stop()
+
+    let used = try JSONDecoder().decode([String: Double].self, from: Data(contentsOf: file))
+    #expect(used[iPhone] == 9_000_000_000.0)
+    #expect(used["FAKE-IPAD"] != nil)
+}
+
 /// Pairs with the daemon over its WebSocket as the page does.
 private func pairedBrowser(_ daemon: TestDaemon) async throws -> RemoteSession {
     let pairing = try await daemon.event("pairing")
