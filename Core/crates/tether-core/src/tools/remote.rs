@@ -8,6 +8,7 @@
 //! person's approval. Each tool also takes only the arguments listed with it, so a listed tool
 //! cannot be stretched (`launch_app` takes no environment, which on a simulator could load code
 //! into the app). `batch` is not listed, so no call reaches another tool through it.
+//! `system_action` takes `shake` only, which the page offers as More Actions ▸ Shake.
 //!
 //! Calls run through [`ToolSession`] like an agent's, so they appear in the activity list under
 //! the client's name and wait for the device's turn like any other call.
@@ -47,7 +48,7 @@ impl RemoteTool {
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 32] = [
+pub const REMOTE_TOOLS: [RemoteTool; 33] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "format"],
@@ -67,6 +68,10 @@ pub const REMOTE_TOOLS: [RemoteTool; 32] = [
     RemoteTool {
         tool: Tool::HideKeyboard,
         arguments: &[],
+    },
+    RemoteTool {
+        tool: Tool::SystemAction,
+        arguments: &["action"],
     },
     RemoteTool {
         tool: Tool::ListApps,
@@ -280,6 +285,13 @@ pub fn remote_arguments(
             ));
         }
     }
+    if spec.tool == Tool::SystemAction
+        && arguments.get("action").and_then(Value::as_str) != Some("shake")
+    {
+        return Err(ToolFailure::Invalid(
+            "system_action: a browser may only shake the device.".into(),
+        ));
+    }
     arguments.insert("device".into(), Value::String(device_id.to_owned()));
     Ok((spec, arguments))
 }
@@ -368,6 +380,7 @@ mod tests {
                 "shutdown_device",
                 "go_back",
                 "hide_keyboard",
+                "system_action",
                 "list_apps",
                 "launch_app",
                 "terminate_app",
@@ -492,6 +505,29 @@ mod tests {
                 "{arguments}"
             );
         }
+    }
+
+    #[test]
+    fn the_only_system_action_is_a_shake() {
+        for arguments in [
+            "{}",
+            r#"{"action":"control_center"}"#,
+            r#"{"action":"notification_center"}"#,
+            r#"{"action":"spotlight"}"#,
+            r#"{"action":"toggle_mute"}"#,
+            r#"{"action":"SHAKE"}"#,
+            r#"{"action":["shake"]}"#,
+        ] {
+            let error = remote_arguments("system_action", "A", arguments).unwrap_err();
+            assert!(
+                matches!(&error, ToolFailure::Invalid(m) if m.contains("only shake")),
+                "{arguments}: {error:?}"
+            );
+        }
+        let (spec, arguments) =
+            remote_arguments("system_action", "A", r#"{"action":"shake"}"#).unwrap();
+        assert_eq!(spec.tool, Tool::SystemAction);
+        assert_eq!(arguments["action"], "shake");
     }
 
     #[test]

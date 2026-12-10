@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { Connection } from './lib/connection.ts';
 import { Credentials } from './lib/credentials.ts';
-import { describeState } from './lib/devices.ts';
+import { canShake, describeState, isShakeShortcut } from './lib/devices.ts';
 import { foldableDisplayLabel } from './lib/frame.ts';
 import { InputController } from './lib/input.ts';
 import { Mirror } from './lib/mirror.ts';
@@ -661,6 +661,7 @@ export function App() {
     [devices, selectedId],
   );
   const connected = connectionState.name === 'connected';
+  const canShakeSelected = Boolean(selectedDevice && canShake(selectedDevice)) && toolNameSet.has('system_action');
   const liveDevice = !gridActive && connected && selectedDevice?.state === 'booted' ? selectedDevice : null;
   const activeCapabilities = connected && mirrorView.deviceId === selectedDevice?.id
     ? mirrorView.capabilities
@@ -1142,6 +1143,19 @@ export function App() {
     }
   }, [showToast]);
 
+  const shake = useCallback(async () => {
+    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const connection = connectionRef.current;
+    if (!device || !connection) return;
+    try {
+      const result = await connection.request((requestId) =>
+        callToolMessage(requestId, device.id, 'system_action', { action: 'shake' }));
+      replyText(result, 'shake reply');
+    } catch (error) {
+      showToast(errorMessage(error));
+    }
+  }, [showToast]);
+
   const shutdownDevice = useCallback(async (device: Device) => {
     const connection = connectionRef.current;
     if (!connection) return;
@@ -1241,6 +1255,22 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [gridActive, inspectorAvailable, capturesKeyboard, toggleTools]);
 
+  // ⌃⌘Z shakes, as in the Mac app. It is taken before the screen's own key handling would send it
+  // to the device; while the keyboard is captured, it is the device's like every other key.
+  useEffect(() => {
+    if (gridActive || capturesKeyboard || !canShakeSelected) return undefined;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (!isShakeShortcut(event)) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, dialog[open]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) void shake();
+    };
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
+  }, [gridActive, capturesKeyboard, canShakeSelected, shake]);
+
   return (
     <MacTooltipProvider>
       {/* The light on a running device's screen in the sidebar's glyphs. */}
@@ -1313,6 +1343,8 @@ export function App() {
             onGoBack={() => void goBack()}
             canHideKeyboard={canHideKeyboard}
             onHideKeyboard={() => void hideKeyboard()}
+            canShake={canShakeSelected}
+            onShake={() => void shake()}
             onCopyScreen={() => void copyScreen()}
             onPressButton={pressButton}
             onReconnect={reconnectMirror}

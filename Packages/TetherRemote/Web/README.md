@@ -164,6 +164,9 @@ reports gesture events. The page does not zoom while the pointer is on the pictu
 while dragging pinches about the centre of the screen. Pinching and scrolling outside the device
 picture keep their usual behavior in the browser.
 
+**More Actions ▸ Shake** (⌃⌘Z, while the keyboard is not captured) shakes an iPhone or iPad
+simulator. It calls `system_action`, so it is there only while the debugging tools are allowed.
+
 Use **Grid View** in the title bar to see running devices together. Each page shows up to four
 live previews. Select a card or **Focus** to control that device, or use the card's **Shut Down**
 action for a simulator or emulator. The section below the previews offers **Boot** for stopped

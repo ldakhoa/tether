@@ -16,6 +16,7 @@ import {
   Power,
   RefreshCw,
   Sun,
+  Vibrate,
   Volume1,
   Volume2,
 } from 'lucide-react';
@@ -79,6 +80,8 @@ interface TitlebarProps {
   onGoBack: () => void;
   canHideKeyboard: boolean;
   onHideKeyboard: () => void;
+  canShake: boolean;
+  onShake: () => void;
   onCopyScreen: () => void;
   onPressButton: (button: HardwareButton) => void;
   onReconnect: () => void;
@@ -137,6 +140,8 @@ export function Titlebar({
   onGoBack,
   canHideKeyboard,
   onHideKeyboard,
+  canShake,
+  onShake,
   onCopyScreen,
   onPressButton,
   onReconnect,
@@ -376,6 +381,18 @@ export function Titlebar({
                   onClick={() => onPressButton('volumeDown')}
                 />
                 <MacMenuSeparator />
+                {canShake && (
+                  <>
+                    <MacMenuItem
+                      icon={<Vibrate className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                      label="Shake"
+                      shortcut="⌃⌘Z"
+                      disabled={device.state !== 'booted'}
+                      onClick={onShake}
+                    />
+                    <MacMenuSeparator />
+                  </>
+                )}
                 <MacMenuItem
                   icon={<RefreshCw className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                   label="Reconnect"

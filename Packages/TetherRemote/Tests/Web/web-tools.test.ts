@@ -13,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as tools from '../../Web/src/lib/tools.ts';
 import * as frame from '../../Web/src/lib/frame.ts';
+import { canShake, isShakeShortcut } from '../../Web/src/lib/devices.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const web = join(here, '../../Web/src');
@@ -44,6 +45,23 @@ const TREE = {
   },
   omitted: 0,
 };
+
+check('offers Shake on iPhone and iPad simulators only, with the Mac app’s shortcut', () => {
+  assert.ok(canShake({ kind: 'simulator', platform: 'ios' }));
+  assert.ok(canShake({ kind: 'simulator', platform: 'ipadOs' }));
+  for (const device of [
+    { kind: 'physical', platform: 'ios' }, { kind: 'emulator', platform: 'android' },
+    { kind: 'physical', platform: 'android' }, { kind: 'simulator', platform: 'watchOs' },
+    { kind: 'simulator', platform: 'tvOs' }, { kind: 'simulator', platform: 'visionOs' },
+  ] as const) assert.ok(!canShake(device), `${device.kind} ${device.platform}`);
+  const chord = { code: 'KeyZ', metaKey: true, ctrlKey: true, altKey: false, shiftKey: false };
+  assert.ok(isShakeShortcut(chord));
+  // ⌘Z and ⇧⌘Z are Undo and Redo, ⌃Z is the device's.
+  assert.ok(!isShakeShortcut({ ...chord, ctrlKey: false }));
+  assert.ok(!isShakeShortcut({ ...chord, ctrlKey: false, shiftKey: true }));
+  assert.ok(!isShakeShortcut({ ...chord, metaKey: false }));
+  assert.ok(!isShakeShortcut({ ...chord, code: 'KeyX' }));
+});
 
 check('shows the tabs whose tools the host offers, and none without tools', () => {
   const all = ['get_device_settings', 'describe_ui', 'list_apps', 'launch_app', 'terminate_app', 'read_logs', 'send_push_notification'].map((name) => ({ name, title: name }));

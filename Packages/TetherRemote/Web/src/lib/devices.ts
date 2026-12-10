@@ -36,6 +36,17 @@ export interface DeviceSection {
   devices: Device[];
 }
 
+/** Whether the device can be shaken: an iPhone or iPad simulator. Real devices, Android and the
+ *  other Apple platforms have no way to. */
+export function canShake(device: Pick<Device, 'kind' | 'platform'>): boolean {
+  return device.kind === 'simulator' && (device.platform === 'ios' || device.platform === 'ipadOs');
+}
+
+/** ⌃⌘Z, Shake in the Mac app's Device menu. */
+export function isShakeShortcut(event: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>): boolean {
+  return event.code === 'KeyZ' && event.metaKey && event.ctrlKey && !event.altKey && !event.shiftKey;
+}
+
 /** "iOS 26.3 Simulator" */
 export function describePlatform(device: Pick<Device, 'platform' | 'osVersion' | 'kind'>): string {
   const platform = PLATFORMS[device.platform] ?? device.platform;

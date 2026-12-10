@@ -32,6 +32,7 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "read_logs", title: "Read the log"),
             RemoteTool(name: "list_crash_reports", title: "List crash reports"),
             RemoteTool(name: "read_crash_report", title: "Read crash report"),
+            RemoteTool(name: "system_action", title: "System action"),
         ]
     }
 
@@ -91,6 +92,13 @@ final class DemoToolRunner: RemoteToolRunner {
                 original: arguments["raw"] as? Bool == true ? String(decoding: data, as: UTF8.self) : nil
             )
             return RemoteToolOutput(text: Self.json(report))
+        case "system_action":
+            guard arguments["action"] as? String == "shake" else {
+                return RemoteToolOutput(text: "system_action: a browser may only shake the device.", isError: true)
+            }
+            try await session.perform(.shake)
+            append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Shaken for \(call.clientName)"))
+            return RemoteToolOutput(text: "Shook the device.")
         default:
             throw RemoteToolRefusal("\"\(call.tool)\" is not one of the tools a browser may call.")
         }

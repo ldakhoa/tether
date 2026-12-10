@@ -8,6 +8,7 @@ use common::*;
 use serde_json::Value;
 use tether_core::host::{ActivityOutcome, AgentClient};
 use tether_core::locale::{DeviceLocale, LocaleChange};
+use tether_core::model::SystemAction;
 use tether_core::testing::FakeEvent;
 use tether_core::tools::ToolFailure;
 use tether_core::tools::remote::RemoteTools;
@@ -231,6 +232,27 @@ async fn tools_outside_the_list_never_reach_the_device() {
 }
 
 #[tokio::test]
+async fn a_browser_shakes_the_device_and_does_no_other_system_action() {
+    let h = Harness::new(vec![]);
+    let refused = call(&h, "system_action", r#"{"action":"toggle_mute"}"#).await;
+    assert!(
+        matches!(refused, Err(ToolFailure::Invalid(_))),
+        "{refused:?}"
+    );
+    assert!(h.phone().events().is_empty(), "{:?}", h.phone().events());
+
+    let output = call(&h, "system_action", r#"{"action":"shake"}"#)
+        .await
+        .unwrap();
+    assert_eq!(output.joined_text(), "Shook the device.");
+    assert_eq!(
+        h.phone().events(),
+        [FakeEvent::SystemAction(SystemAction::Shake)]
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
 async fn a_slow_call_stops_at_its_timeout() {
     let h = Harness::new(vec![]);
     let result = RemoteTools::new(h.host.clone())
@@ -265,6 +287,7 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "shutdown_device",
             "go_back",
             "hide_keyboard",
+            "system_action",
             "list_apps",
             "launch_app",
             "terminate_app",
