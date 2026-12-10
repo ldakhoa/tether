@@ -117,6 +117,7 @@ tether status-bar clean                       # 9:41 and full bars, for screensh
 tether push com.example.app --title Hello     # a push notification on a simulator
 tether defaults com.example.app               # what the app saved in UserDefaults
 tether emulator duplicate "Pixel 9" "Clean"   # copy, edit or wipe a stopped emulator
+tether snapshots save "Signed in"             # a running emulator's state, to load back later
 tether audit --largest-text                   # accessibility problems on this screen
 tether views tree --depth 4                   # live UIKit views of apps with LookinServer
 tether logs --level error --last 60
@@ -200,7 +201,7 @@ reverse proxy.
 | Tab | What it does |
 | --- | --- |
 | Info | Model, OS, connection, identifier, and how the mirror is running (engine, resolution, frame rate). |
-| Device Settings | Appearance, Liquid Glass, text size, accessibility options (reduce motion, slow animations, high contrast, colour filters), volume, simulated location and route playback, language and region; an Android emulator's battery (level, charger, status, health), the speed and latency of its whole network link, and its cellular radio (data and voice state, signal strength), plus calls and text messages that arrive on it. |
+| Device Settings | Appearance, Liquid Glass, text size, accessibility options (reduce motion, slow animations, high contrast, colour filters), volume, simulated location and route playback, language and region; an Android emulator's battery (level, charger, status, health), the speed and latency of its whole network link, and its cellular radio (data and voice state, signal strength), plus calls and text messages that arrive on it, and the snapshots of a running one: save its state under a name, load a snapshot back or delete one, each after you confirm it. |
 | Apps | Choose **Add Apps…** or drop builds onto the device mirror or Apps tab to install. Use an `.app` or `.ipa` built for the selected Apple device, or an `.apk` for Android. Launch, terminate, uninstall, or download an app's data. |
 | Reports | The system log with process and level filters, pause and follow; crash reports summarised to the exception and the crashed thread. |
 | Network | App Metrics shows live URLSession summaries from opted-in Debug apps on iOS simulators. Proxy captures HTTP and HTTPS headers and bodies, exports HAR and cURL, and can slow or fail traffic. |
@@ -319,6 +320,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | Network capture | [App Metrics](#urlsession-metrics-on-ios-simulators) or automatically routed Proxy | You set the proxy and trust the certificate on the device; Tether lists the steps (a browser cannot start it) | Routed automatically | Routed automatically via `adb reverse` (a browser cannot start it) |
 | Rotate | Yes | No | Yes | Yes (via `user_rotation`) |
 | Edit hardware settings, duplicate | No | No | While shut down (Mac app, browser page and agents) | No |
+| Snapshots | No | No | While running: list, save, load and delete (the browser page lists and saves only; agents must ask you before loading or deleting) | No |
 | Foldables | iPhone Duo, with Xcode 27 or later | No | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend | Live posture & Cover/Inner display tracking + 3D bend |
 | Build & Run | Xcode projects | Xcode projects | Android Gradle projects | Android Gradle projects |
 | App actions | Push, rich permissions (TCC, notifications, location) & listing, status bar, keychain, CA debug overlays, memory warning, media import, Unicode paste | No | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste |
