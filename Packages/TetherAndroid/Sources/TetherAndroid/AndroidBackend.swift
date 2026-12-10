@@ -173,13 +173,24 @@ public final class AndroidBackend: DeviceBackend {
         try await boot(id, consolePort: nil)
     }
 
+    /// `options.coldBoot` starts the emulator without its saved state; `slim` does not apply.
+    public func boot(_ id: DeviceID, options: BootOptions) async throws {
+        try await boot(id, consolePort: nil, coldBoot: options.coldBoot)
+    }
+
     /// Starts the AVD without a window and waits until Android has finished booting.
-    /// - Parameter consolePort: The console port to use; by default the first free one of
-    ///   `consolePorts`.
-    public func boot(_ id: DeviceID, consolePort: Int?, timeout: Duration = .seconds(300)) async throws {
+    /// - Parameters:
+    ///   - consolePort: The console port to use; by default the first free one of `consolePorts`.
+    ///   - coldBoot: Boot Android from the start instead of resuming the state the emulator saved
+    ///     when it last stopped (`-no-snapshot-load`). It still saves its state when it stops.
+    ///     Refused for an emulator that is already running.
+    public func boot(_ id: DeviceID, consolePort: Int?, coldBoot: Bool = false, timeout: Duration = .seconds(300)) async throws {
         let sdk = try sdkOrThrow()
         guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
         if let running = AndroidSDK.runningEmulators().first(where: { $0.avdName == avd.name }) {
+            if coldBoot {
+                throw DeviceError.operationFailed("\(avd.displayName) is already running. Shut it down first to start it with a cold boot.")
+            }
             try await waitUntilBooted(running, name: avd.displayName, timeout: timeout)
             return
         }
@@ -195,7 +206,7 @@ public final class AndroidBackend: DeviceBackend {
         state.withLock { _ = $0.booting.insert(avd.name) }
         defer { state.withLock { _ = $0.booting.remove(avd.name) } }
 
-        let process = try launchEmulator(sdk: sdk, avd: avd, consolePort: port, grpcPort: grpcPort)
+        let process = try launchEmulator(sdk: sdk, avd: avd, consolePort: port, grpcPort: grpcPort, coldBoot: coldBoot)
         let deadline = ContinuousClock.now + timeout
         // Wait for the emulator to announce itself, then for Android.
         var running: RunningEmulator?
@@ -218,15 +229,25 @@ public final class AndroidBackend: DeviceBackend {
         }
     }
 
-    private func launchEmulator(sdk: AndroidSDK, avd: AVD, consolePort: Int, grpcPort: Int) throws -> Process {
-        let process = Process()
-        process.executableURL = sdk.emulatorURL
-        process.arguments = [
-            "-avd", avd.name, "-no-window", "-no-audio", "-no-boot-anim",
+    /// What the emulator is started with: no window, no audio, the console and gRPC ports, and
+    /// with `coldBoot`, `-no-snapshot-load`, which boots Android from the start and still saves
+    /// the state when the emulator stops.
+    static func emulatorArguments(avdName: String, consolePort: Int, grpcPort: Int, coldBoot: Bool) -> [String] {
+        var arguments = [
+            "-avd", avdName, "-no-window", "-no-audio", "-no-boot-anim",
             "-port", String(consolePort), "-grpc", String(grpcPort),
             // The emulator listens for gRPC on every interface; the token keeps others out.
             "-grpc-use-token",
         ]
+        if coldBoot { arguments.append("-no-snapshot-load") }
+        return arguments
+    }
+
+    private func launchEmulator(sdk: AndroidSDK, avd: AVD, consolePort: Int, grpcPort: Int, coldBoot: Bool) throws -> Process {
+        let process = Process()
+        process.executableURL = sdk.emulatorURL
+        process.arguments = Self.emulatorArguments(
+            avdName: avd.name, consolePort: consolePort, grpcPort: grpcPort, coldBoot: coldBoot)
         var environment = ProcessInfo.processInfo.environment
         environment["ANDROID_AVD_HOME"] = sdk.avdHome.path
         environment["ANDROID_SDK_ROOT"] = sdk.root.path

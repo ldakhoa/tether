@@ -48,6 +48,8 @@ pub trait FfiDeviceHost: Send + Sync {
     async fn devices(&self, refresh: bool) -> Result<Vec<FfiDevice>, FfiDeviceError>;
     /// Returns once the device is booted.
     async fn boot(&self, device_id: String) -> Result<(), FfiDeviceError>;
+    /// Starts a stopped Android emulator without its saved state and returns once it is booted.
+    async fn cold_boot(&self, device_id: String) -> Result<(), FfiDeviceError>;
     async fn shutdown(&self, device_id: String) -> Result<(), FfiDeviceError>;
     /// Opens (or finds) the registry's shared session for a booted device, so that `session`
     /// returns it.
@@ -374,6 +376,10 @@ impl DeviceBackend for DeviceHostBackend {
 
     async fn boot(&self, id: &str) -> DeviceResult<()> {
         Ok(self.0.boot(id.to_owned()).await?)
+    }
+
+    async fn cold_boot(&self, id: &str) -> DeviceResult<()> {
+        Ok(self.0.cold_boot(id.to_owned()).await?)
     }
 
     async fn shutdown(&self, id: &str) -> DeviceResult<()> {

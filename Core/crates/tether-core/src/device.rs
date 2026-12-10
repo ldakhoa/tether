@@ -847,6 +847,12 @@ pub trait DeviceBackend: Send + Sync {
         Err(DeviceError::Unsupported("booting".into()))
     }
 
+    /// Starts a stopped Android emulator without its saved state (a cold boot) and returns once
+    /// it is ready. Other devices have no saved state to leave out.
+    async fn cold_boot(&self, _id: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("cold booting".into()))
+    }
+
     async fn shutdown(&self, _id: &str) -> DeviceResult<()> {
         Err(DeviceError::Unsupported("shutting down".into()))
     }
@@ -928,6 +934,10 @@ impl DeviceRegistry {
 
     pub async fn boot(&self, id: &str) -> DeviceResult<()> {
         self.backend_owning(id).await?.boot(id).await
+    }
+
+    pub async fn cold_boot(&self, id: &str) -> DeviceResult<()> {
+        self.backend_owning(id).await?.cold_boot(id).await
     }
 
     pub async fn shutdown(&self, id: &str) -> DeviceResult<()> {

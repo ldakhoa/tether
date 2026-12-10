@@ -20,9 +20,9 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
    `state="booted"` it shows only what is running.
 2. If exactly one device is booted, every tool uses it and you can leave out `device`. If more
    than one is booted, pass `device` (an id or a name; an id is never ambiguous) on every call.
-3. If the device you need is shut down, `boot_device` it; it returns when the device is ready.
-   Boot only what the task needs and leave a device the person already had running as it was.
-   `shutdown_device` is for a device you booted and are done with, and only if the task is over.
+3. If the device you need is shut down, `boot_device` it; it returns when the device is ready (`cold_boot` starts an
+   Android emulator without its saved state, if that is stuck). Boot only what the task needs and leave a device the
+   person already had running as it was. `shutdown_device` is for a device you booted and are done with, if the task is over.
 4. A real iPhone must be paired and unlocked. If it is locked, use `request_user` (section 9).
 5. `create_simulator` makes a shut-down simulator from a device type (`model`, such as "iPhone 17 Pro", or the Android
    profile "Pixel 9" for an emulator, and optionally `os_version`; `list_simulator_models` lists them); `boot_device`

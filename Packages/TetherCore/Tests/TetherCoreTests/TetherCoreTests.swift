@@ -642,6 +642,13 @@ private final class OneFingerSession: DeviceSession, @unchecked Sendable {
         #expect(try await session.refreshOrientation() == .portrait)
     }
 
+    @Test func bootOptionsSavedBeforeColdBootStillDecode() throws {
+        let old = try JSONDecoder().decode(BootOptions.self, from: Data(#"{"slim":true}"#.utf8))
+        #expect(old == BootOptions(slim: true, coldBoot: false))
+        let cold = BootOptions(coldBoot: true)
+        #expect(try JSONDecoder().decode(BootOptions.self, from: JSONEncoder().encode(cold)) == cold)
+    }
+
     @Test func slimIsRememberedWhileTheDeviceRuns() async throws {
         let registry = DeviceRegistry(backends: [FakeBackend()])
         try await registry.boot("FAKE-IPAD", options: BootOptions(slim: true))

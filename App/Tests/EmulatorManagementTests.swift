@@ -63,4 +63,20 @@ struct EmulatorManagementTests {
         #expect(devices.errorMessage?.contains("Test RUNNING") == true)
         #expect(revealed.count == 1)
     }
+
+    @Test func coldBootIsOfferedForAndroidEmulatorsAndBootsWithoutTheSavedState() async throws {
+        let (model, backend) = await model()
+        let devices = model.devices
+        func offered(_ id: String) throws -> Bool { devices.offersColdBoot(try #require(devices.device(DeviceID(id)))) }
+        #expect(try offered("EMU"))
+        #expect(try !offered("SIM"))
+        #expect(try !offered("PHONE"))
+
+        devices.coldBoot("EMU")
+        try await eventually { backend.bootOptions["EMU"] != nil }
+        #expect(backend.bootOptions["EMU"]?.coldBoot == true)
+        devices.boot("SIM")
+        try await eventually { backend.bootOptions["SIM"] != nil }
+        #expect(backend.bootOptions["SIM"]?.coldBoot == false)
+    }
 }

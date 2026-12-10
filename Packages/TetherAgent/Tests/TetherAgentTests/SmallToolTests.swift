@@ -178,6 +178,23 @@ struct SmallToolTests {
         #expect(fixture.approvals.requests.isEmpty)
     }
 
+    @Test func bootDeviceWithColdBootReachesTheRegistryAsAColdBoot() async throws {
+        let emulator = DeviceDescriptor(
+            id: "Test_Pixel", name: "Test Pixel", kind: .emulator, platform: .android, osVersion: "16",
+            modelName: "Pixel 9", state: .shutdown, backendID: "android")
+        let android = FakeBackend(id: "android", displayName: "Android", devices: [emulator])
+        let fixture = Fixture(registryBackends: { [$0, android] })
+        let client = try await fixture.started()
+        defer { client.close() }
+
+        let result = try await client.call("boot_device", ["device": "Test Pixel", "cold_boot": true])
+        #expect(!result.isError, "\(result.text)")
+        #expect(android.bootOptions["Test_Pixel"]?.coldBoot == true)
+        _ = try await client.call("shutdown_device", ["device": "Test Pixel"])
+        _ = try await client.call("boot_device", ["device": "Test Pixel"])
+        #expect(android.bootOptions["Test_Pixel"]?.coldBoot == false)
+    }
+
     @Test func listSimulatorModelsSaysWhyAndroidCannotBeMadeWithoutASystemImage() async throws {
         let fixture = Fixture(registryBackends: { [$0, Self.androidBackend(images: false)] })
         let client = try await fixture.started()

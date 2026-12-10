@@ -6,9 +6,19 @@ public struct BootOptions: Hashable, Sendable, Codable {
     /// Start without the background services testing does not use (Siri, Spotlight indexing,
     /// iCloud, News…), which makes a simulator boot faster and use less memory.
     public var slim: Bool
+    /// Start an Android emulator without the state it saved when it last shut down, as after a
+    /// restart. Other devices have no saved state and ignore it.
+    public var coldBoot: Bool
 
-    public init(slim: Bool = false) {
+    public init(slim: Bool = false, coldBoot: Bool = false) {
         self.slim = slim
+        self.coldBoot = coldBoot
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        slim = try container.decodeIfPresent(Bool.self, forKey: .slim) ?? false
+        coldBoot = try container.decodeIfPresent(Bool.self, forKey: .coldBoot) ?? false
     }
 }
 

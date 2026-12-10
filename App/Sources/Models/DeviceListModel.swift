@@ -313,6 +313,16 @@ final class DeviceListModel {
         perform(on: id, failure: "Could not start the device") { try await $0.boot(id, options: options) }
     }
 
+    /// Starts a stopped Android emulator without the state it saved when it last shut down.
+    func coldBoot(_ id: DeviceID) {
+        perform(on: id, failure: "Could not start the emulator") { try await $0.boot(id, options: BootOptions(coldBoot: true)) }
+    }
+
+    /// Whether the context menu offers Cold Boot: for a stopped Android emulator Tether manages.
+    func offersColdBoot(_ device: DeviceDescriptor) -> Bool {
+        device.kind == .emulator && device.platform == .android && canManage(device)
+    }
+
     func shutdown(_ id: DeviceID) {
         perform(on: id, failure: "Could not shut down the device") { try await $0.shutdown(id) }
     }

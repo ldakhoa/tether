@@ -657,7 +657,9 @@ impl Tool {
             Self::ListDevices => {
                 "List the simulators and devices Tether can control, with each one's id, name, kind, platform, OS version and state."
             }
-            Self::BootDevice => "Boot a simulator or device and return once it is ready to use.",
+            Self::BootDevice => {
+                "Boot a simulator or device and return once it is ready to use. An Android emulator resumes from the state it saved when it shut down; with cold_boot it starts without it, which helps when that state is stuck."
+            }
             Self::ShutdownDevice => "Shut down a simulator or device.",
             Self::Screenshot => {
                 "Take a screenshot of the device; by default one image pixel is one point, so coordinates read from the image can be passed straight to tap."
@@ -1047,9 +1049,19 @@ impl Tool {
                 )]),
                 &[],
             ),
-            Self::BootDevice | Self::ShutdownDevice => {
-                object(props(&[("device", required_device)]), &["device"])
-            }
+            Self::BootDevice => object(
+                props(&[
+                    ("device", required_device),
+                    (
+                        "cold_boot",
+                        boolean(
+                            "Android emulators only: start without the state saved when it last shut down, as after a restart. Default false.",
+                        ),
+                    ),
+                ]),
+                &["device"],
+            ),
+            Self::ShutdownDevice => object(props(&[("device", required_device)]), &["device"]),
             Self::Screenshot => object(
                 with_device(props(&[
                     (

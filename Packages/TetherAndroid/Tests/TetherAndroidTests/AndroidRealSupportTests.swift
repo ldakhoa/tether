@@ -513,4 +513,16 @@ struct AndroidAVDCreationTests {
         #expect(AndroidAVDFiles.setting("avd.ini.displayname", to: "New", in: "AvdId=A\n") == "AvdId=A\navd.ini.displayname=New\n")
         #expect(AndroidAVDFiles.setting("avd.ini.displayname", to: "New", in: "") == "avd.ini.displayname=New\n")
     }
+
+    @Test func aColdBootPassesNoSnapshotLoadAndAPlainBootDoesNot() {
+        let plain = AndroidBackend.emulatorArguments(avdName: "TetherTest_Pixel", consolePort: 5600, grpcPort: 8600, coldBoot: false)
+        #expect(plain == [
+            "-avd", "TetherTest_Pixel", "-no-window", "-no-audio", "-no-boot-anim",
+            "-port", "5600", "-grpc", "8600", "-grpc-use-token",
+        ])
+        let cold = AndroidBackend.emulatorArguments(avdName: "TetherTest_Pixel", consolePort: 5600, grpcPort: 8600, coldBoot: true)
+        #expect(cold == plain + ["-no-snapshot-load"])
+        // Never the flags that would throw the saved state away or skip saving it.
+        #expect(!cold.contains("-no-snapshot") && !cold.contains("-no-snapshot-save") && !cold.contains("-wipe-data"))
+    }
 }

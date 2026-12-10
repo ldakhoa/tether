@@ -114,7 +114,10 @@ pub enum ToolCall {
     ListDevices {
         booted_only: bool,
     },
-    BootDevice,
+    BootDevice {
+        /// Start an Android emulator without its saved state.
+        cold: bool,
+    },
     ShutdownDevice,
     Screenshot {
         resolution: ImageResolution,
@@ -550,7 +553,9 @@ impl ToolCall {
             },
             Tool::BootDevice => {
                 args.required_string("device")?;
-                Self::BootDevice
+                Self::BootDevice {
+                    cold: args.bool("cold_boot")?.unwrap_or(false),
+                }
             }
             Tool::ShutdownDevice => {
                 args.required_string("device")?;
@@ -1072,7 +1077,8 @@ impl ToolCall {
                     "List devices".into()
                 }
             }
-            Self::BootDevice => "Boot device".into(),
+            Self::BootDevice { cold: false } => "Boot device".into(),
+            Self::BootDevice { cold: true } => "Cold boot device".into(),
             Self::ShutdownDevice => "Shut down device".into(),
             Self::Screenshot { .. } => "Take screenshot".into(),
             Self::SaveScreenshot { .. } => "Save screenshot".into(),

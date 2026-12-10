@@ -34,6 +34,10 @@ final class RegistryDeviceHost: FfiDeviceHost {
         try await bridging { try await registry.boot(DeviceID(deviceId)) }
     }
 
+    func coldBoot(deviceId: String) async throws {
+        try await bridging { try await registry.boot(DeviceID(deviceId), options: BootOptions(coldBoot: true)) }
+    }
+
     func shutdown(deviceId: String) async throws {
         try await bridging { try await registry.shutdown(DeviceID(deviceId)) }
     }

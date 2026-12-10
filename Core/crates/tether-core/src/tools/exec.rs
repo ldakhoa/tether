@@ -67,12 +67,23 @@ impl Executor<'_> {
                 }
                 return Ok(ToolOutput::text(schemes.join("\n")));
             }
-            ToolCall::BootDevice => {
+            ToolCall::BootDevice { cold: false } => {
                 let device = require(device)?;
                 self.host.registry.boot(&device.id).await?;
                 self.retire_refs(&device.id);
                 return Ok(ToolOutput::text(format!("Booted {}.", device.name))
                     .with_summary(format!("Boot {}", device.name)));
+            }
+            ToolCall::BootDevice { cold: true } => {
+                let device = require(device)?;
+                check_cold_boot(device)?;
+                self.host.registry.cold_boot(&device.id).await?;
+                self.retire_refs(&device.id);
+                return Ok(ToolOutput::text(format!(
+                    "Booted {} cold, without its saved state.",
+                    device.name
+                ))
+                .with_summary(format!("Cold boot {}", device.name)));
             }
             ToolCall::ShutdownDevice => {
                 let device = require(device)?;
@@ -642,7 +653,7 @@ impl Executor<'_> {
             }
             ToolCall::ListDevices { .. }
             | ToolCall::ListSchemes { .. }
-            | ToolCall::BootDevice
+            | ToolCall::BootDevice { .. }
             | ToolCall::ShutdownDevice
             | ToolCall::RequestUser { .. }
             | ToolCall::Batch { .. }
@@ -1739,4 +1750,22 @@ pub fn log_line(entry: &LogEntry) -> String {
     line.push(' ');
     line.push_str(&entry.message);
     line
+}
+
+/// A cold boot starts a stopped Android emulator without the state it saved when it last shut
+/// down. Anything else is refused with a sentence that says why, before anything happens.
+fn check_cold_boot(device: &DeviceDescriptor) -> Result<(), ToolFailure> {
+    if device.kind != DeviceKind::Emulator {
+        return Err(ToolFailure::Failed(format!(
+            "cold_boot is for Android emulators, and {} is not one; boot_device without it starts it.",
+            device.name
+        )));
+    }
+    if matches!(device.state, DeviceState::Booted | DeviceState::Booting) {
+        return Err(ToolFailure::Failed(format!(
+            "{} is already running, so it cannot boot cold; shutdown_device first, then boot_device with cold_boot.",
+            device.name
+        )));
+    }
+    Ok(())
 }

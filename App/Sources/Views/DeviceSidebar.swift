@@ -242,6 +242,11 @@ struct DeviceContextMenu: View {
             } else {
                 Button("Start") { devices.boot(device.id) }
                     .disabled(device.state != .shutdown || busy)
+                if devices.offersColdBoot(device) {
+                    // Boots Android from the start instead of resuming its saved state.
+                    Button("Cold Boot") { devices.coldBoot(device.id) }
+                        .disabled(device.state != .shutdown || busy)
+                }
             }
         }
     }

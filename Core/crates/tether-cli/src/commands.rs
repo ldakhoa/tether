@@ -855,7 +855,11 @@ fn device_argument_in(
 }
 
 fn boot(p: &Parsed) -> Built {
-    plan("boot_device", device_argument(p)?)
+    let mut args = device_argument(p)?;
+    if p.has("cold") {
+        args.insert("cold_boot".into(), json!(true));
+    }
+    plan("boot_device", args)
 }
 
 fn shutdown(p: &Parsed) -> Built {
@@ -2284,8 +2288,11 @@ pub static COMMANDS: &[Cmd] = &[
         name: "boot",
         group: Group::Devices,
         summary: "Boot a device and wait until it is ready.",
-        usage: "<device>",
-        options: &[],
+        usage: "<device> [--cold]",
+        options: &[Opt::flag(
+            "cold",
+            "Android emulators: start without the state saved when it last shut down.",
+        )],
         max_positionals: 1,
         notes: "",
         example: "tether boot \"iPhone 17\"",
@@ -4591,6 +4598,21 @@ mod tests {
             built("simulator", &["run", "--device", "x", "--", "ls"])
                 .unwrap_err()
                 .starts_with("--device makes no sense here")
+        );
+    }
+
+    #[test]
+    fn boot_cold_asks_for_a_cold_boot() {
+        assert_eq!(
+            tool_and_args("boot", &["Test Pixel", "--cold"]),
+            (
+                "boot_device".into(),
+                json!({"device": "Test Pixel", "cold_boot": true})
+            )
+        );
+        assert_eq!(
+            tool_and_args("boot", &["Test Pixel"]),
+            ("boot_device".into(), json!({"device": "Test Pixel"}))
         );
     }
 

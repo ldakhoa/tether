@@ -9,7 +9,9 @@ Tether may offer more tools than this file lists.
 ## Devices
 
 - `list_devices`: `state` (`booted` | `all`).
-- `boot_device`, `shutdown_device`: `device`*.
+- `boot_device`: `device`*, `cold_boot` (Android emulators only: start without the state saved
+  when it last shut down; refused while it runs).
+- `shutdown_device`: `device`*.
 - `create_simulator`: `name`*, `model`* (a device type name or identifier, or an Android profile
   such as `Pixel 9`), `os_version` (such as `26.3`, or an Android system image id), `temporary`
   (default false). Creates it shut down. An Android emulator's AVD ID is made from the name (other
@@ -289,7 +291,7 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 
 | Command | Tool |
 | --- | --- |
-| `tether devices [--booted]`, `tether boot <device>`, `tether shutdown <device>`, `tether sim-create <name> --model <type> [--os v]`, `tether sim-delete <device>`, `tether sim-models` | `list_devices`, `boot_device`, `shutdown_device`, `create_simulator`, `delete_simulator`, `list_simulator_models` |
+| `tether devices [--booted]`, `tether boot <device> [--cold]`, `tether shutdown <device>`, `tether sim-create <name> --model <type> [--os v]`, `tether sim-delete <device>`, `tether sim-models` | `list_devices`, `boot_device`, `shutdown_device`, `create_simulator`, `delete_simulator`, `list_simulator_models` |
 | `tether simulator run [--model <type>] [--os v] [--name n] [--keep] -- <command…>` | `create_simulator` (temporary), `boot_device`, then the command with `TETHER_DEVICE=<id>`, then `delete_simulator` |
 | `tether devices select [<device>]`, `tether devices remove <device>`, `tether devices unpair <device>`, `tether mirror start\|stop\|reconnect [<device>]` | `select_device`, `remove_device_from_list`, `unpair_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` |
 | `tether screenshot [-o file]`, `tether elements [--interactive] [--refs [--all]]` | `screenshot`, `describe_ui` |

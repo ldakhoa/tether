@@ -13,6 +13,7 @@ public final class FakeBackend: DeviceBackend {
 
     private struct State {
         var folders: [DeviceID: URL] = [:]
+        var bootOptions: [DeviceID: BootOptions] = [:]
         var devices: [DeviceDescriptor]
         var sessions: [DeviceID: FakeSession] = [:]
         var createdCount = 0
@@ -103,7 +104,11 @@ public final class FakeBackend: DeviceBackend {
         try await boot(id, options: BootOptions())
     }
 
+    /// The options each device was last booted with.
+    public var bootOptions: [DeviceID: BootOptions] { state.withLock { $0.bootOptions } }
+
     public func boot(_ id: DeviceID, options: BootOptions) async throws {
+        state.withLock { $0.bootOptions[id] = options }
         try update(id) { device in
             device.state = .booted
             device.unavailabilityReason = nil

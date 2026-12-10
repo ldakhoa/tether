@@ -1548,6 +1548,8 @@ pub struct FakeBackend {
     created_temporary: Mutex<Vec<String>>,
     /// The ids of every device deleted.
     deleted: Mutex<Vec<String>>,
+    /// The ids of every device started with a cold boot.
+    cold_booted: Mutex<Vec<String>>,
     /// What the catalog says of Android: nothing (no SDK), or the SDK with or without images.
     android: Mutex<FakeAndroid>,
 }
@@ -1661,6 +1663,7 @@ impl FakeBackend {
             created: Mutex::new(Vec::new()),
             created_temporary: Mutex::new(Vec::new()),
             deleted: Mutex::new(Vec::new()),
+            cold_booted: Mutex::new(Vec::new()),
             android: Mutex::new(FakeAndroid::NoSdk),
         }
     }
@@ -1683,6 +1686,11 @@ impl FakeBackend {
     /// The ids of the devices deleted through this backend.
     pub fn deleted(&self) -> Vec<String> {
         self.deleted.lock().unwrap().clone()
+    }
+
+    /// The ids of the devices started with a cold boot through this backend.
+    pub fn cold_booted(&self) -> Vec<String> {
+        self.cold_booted.lock().unwrap().clone()
     }
 
     pub fn id(&self) -> &str {
@@ -1754,6 +1762,12 @@ impl DeviceBackend for FakeBackend {
             d.state = DeviceState::Booted;
             d.unavailability_reason = None;
         })
+    }
+
+    async fn cold_boot(&self, id: &str) -> DeviceResult<()> {
+        self.boot(id).await?;
+        self.cold_booted.lock().unwrap().push(id.into());
+        Ok(())
     }
 
     async fn shutdown(&self, id: &str) -> DeviceResult<()> {
