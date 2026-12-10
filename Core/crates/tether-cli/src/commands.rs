@@ -116,6 +116,23 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("network_set_conditions", "network conditions"),
     ("list_schemes", "schemes"),
     ("build_and_run", "build-run"),
+    ("get_device_settings", "device-settings"),
+    ("set_device_setting", "device-settings set"),
+    ("set_location", "location set"),
+    ("clear_location", "location clear"),
+    ("play_route", "location route"),
+    ("send_push_notification", "push"),
+    ("set_status_bar", "status-bar set"),
+    ("clear_status_bar", "status-bar clear"),
+    ("reset_keychain", "keychain reset"),
+    ("incoming_call", "incoming-call"),
+    ("incoming_sms", "sms"),
+    ("edit_emulator", "emulator edit"),
+    ("duplicate_emulator", "emulator duplicate"),
+    ("wipe_emulator_data", "emulator wipe"),
+    ("get_user_defaults", "defaults"),
+    ("set_user_default", "defaults <bundle-id> set"),
+    ("delete_user_default", "defaults <bundle-id> delete"),
 ];
 
 /// How to run `tool` from the command line: its own command in backticks, or `tether call` for
@@ -1776,6 +1793,365 @@ fn build_run(p: &Parsed) -> Built {
     plan("build_and_run", args)
 }
 
+// MARK: Reading arguments for commands with actions
+
+fn at_most(p: &Parsed, count: usize) -> Result<(), String> {
+    match p.positionals.get(count) {
+        Some(word) => Err(format!("unexpected argument \"{word}\"")),
+        None => Ok(()),
+    }
+}
+
+/// Each action of a command takes some of its options; one it does not take is a mistake, not
+/// ignored.
+fn only(p: &Parsed, options: &[Opt], action: &str, allowed: &[&str]) -> Result<(), String> {
+    for option in options {
+        let given = p.value(option.long).is_some() || p.has(option.long);
+        if given && !allowed.contains(&option.long) {
+            return Err(format!("--{} does not apply to {action}", option.long));
+        }
+    }
+    Ok(())
+}
+
+/// With `--json`, ask the tool for its answer as JSON too.
+fn json_format(p: &Parsed, args: &mut Map<String, Value>) {
+    if p.has("json") {
+        args.insert("format".into(), json!("json"));
+    }
+}
+
+/// The device a command names as `word`, or by `--device` or `TETHER_DEVICE`.
+fn named_device(p: &Parsed, word: Option<&String>) -> Result<Map<String, Value>, String> {
+    let name = word
+        .map(String::as_str)
+        .or_else(|| p.value("device"))
+        .map(str::to_owned)
+        .or_else(crate::simulator_run::device_from_environment)
+        .ok_or("missing device (a name or id from `tether devices`)")?;
+    Ok(Map::from_iter([("device".into(), json!(name))]))
+}
+
+/// The text of `source`: standard input for `-`, else the file there.
+fn read_source(source: &str) -> Result<String, String> {
+    if source == "-" {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+            .map_err(|e| format!("could not read UTF-8 text from stdin: {e}"))?;
+        Ok(text)
+    } else {
+        std::fs::read_to_string(source).map_err(|e| format!("could not read {source}: {e}"))
+    }
+}
+
+// MARK: Device settings and simulated hardware
+
+fn device_settings(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    match p.positionals.first().map_or("get", String::as_str) {
+        "get" => {
+            at_most(p, 1)?;
+            json_format(p, &mut args);
+            plan("get_device_settings", args)
+        }
+        "set" => {
+            let setting = positional(p, 1, "setting (`tether device-settings` lists them)")?;
+            let value = positional(p, 2, "value")?;
+            at_most(p, 3)?;
+            let setting = snake(std::slice::from_ref(&setting.to_owned()));
+            // `half-open` is the tool's `half_open`; other values keep their own spelling.
+            let value = if setting == "posture" {
+                snake(std::slice::from_ref(&value.to_owned()))
+            } else {
+                value.to_owned()
+            };
+            args.insert("setting".into(), json!(setting));
+            args.insert("value".into(), json!(value));
+            plan("set_device_setting", args)
+        }
+        other => Err(format!("unknown action \"{other}\"; use get or set")),
+    }
+}
+
+/// `latitude,longitude` in degrees.
+fn coordinate(latitude: &str, longitude: &str) -> Result<Value, String> {
+    Ok(json!({
+        "latitude": number_value(number(latitude, "latitude")?),
+        "longitude": number_value(number(longitude, "longitude")?),
+    }))
+}
+
+fn coordinate_pair(text: &str) -> Result<Value, String> {
+    let (latitude, longitude) = text
+        .split_once(',')
+        .ok_or_else(|| format!("\"{text}\" is not latitude,longitude, for example 51.5,-0.12"))?;
+    coordinate(latitude, longitude)
+}
+
+fn location(p: &Parsed) -> Built {
+    let action = positional(p, 0, "action: set, clear or route")?;
+    match action {
+        "set" => {
+            only(p, LOCATION_OPTIONS, "location set", &[])?;
+            let first = positional(p, 1, "latitude and longitude")?;
+            let place = if first.contains(',') {
+                at_most(p, 2)?;
+                coordinate_pair(first)?
+            } else {
+                at_most(p, 3)?;
+                coordinate(first, positional(p, 2, "longitude")?)?
+            };
+            let Value::Object(args) = place else {
+                return Err("latitude and longitude are needed".into());
+            };
+            plan("set_location", args)
+        }
+        "clear" => {
+            only(p, LOCATION_OPTIONS, "location clear", &[])?;
+            at_most(p, 1)?;
+            plan("clear_location", Map::new())
+        }
+        "route" => {
+            let mut words: Vec<String> = p.positionals[1..].to_vec();
+            if let Some(source) = p.value("file") {
+                if !words.is_empty() {
+                    return Err("give the points or --file, not both".into());
+                }
+                words = read_source(source)?
+                    .split(|c: char| c.is_whitespace() || c == ';')
+                    .filter(|word| !word.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+            }
+            if words.len() < 2 {
+                return Err("a route needs at least two points as latitude,longitude".into());
+            }
+            let points: Vec<Value> = words
+                .iter()
+                .map(|word| coordinate_pair(word))
+                .collect::<Result<_, _>>()?;
+            let mut args = Map::new();
+            args.insert("points".into(), Value::Array(points));
+            set(&mut args, "speed", opt_number(p, "speed")?);
+            plan("play_route", args)
+        }
+        other => Err(format!(
+            "unknown action \"{other}\"; use set, clear or route"
+        )),
+    }
+}
+
+/// Whether a lone argument of `tether push` is the payload rather than the app to notify.
+fn looks_like_payload(text: &str) -> bool {
+    text == "-"
+        || text.trim_start().starts_with('{')
+        || text.ends_with(".json")
+        || text.ends_with(".apns")
+        || Path::new(text).is_file()
+}
+
+/// A notification payload: JSON written out, a file, or `-` for standard input.
+fn payload(source: &str) -> Result<Value, String> {
+    let text = if source.trim_start().starts_with('{') {
+        source.to_owned()
+    } else {
+        read_source(source)?
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(object @ Value::Object(_)) => Ok(object),
+        Ok(_) => Err("the payload must be a JSON object with an \"aps\" object".into()),
+        Err(e) => Err(format!("the payload is not valid JSON: {e}")),
+    }
+}
+
+fn push(p: &Parsed) -> Built {
+    let mut alert = Map::new();
+    set_text(&mut alert, "title", p.value("title"));
+    set_text(&mut alert, "subtitle", p.value("subtitle"));
+    set_text(&mut alert, "body", p.value("body"));
+    let mut aps = Map::new();
+    if !alert.is_empty() {
+        aps.insert("alert".into(), Value::Object(alert));
+    }
+    set(&mut aps, "badge", opt_whole(p, "badge")?);
+    set_text(&mut aps, "sound", p.value("sound"));
+    let (bundle, body) = if aps.is_empty() {
+        match p.positionals.as_slice() {
+            [bundle, source] => (Some(bundle.as_str()), payload(source)?),
+            [source] if looks_like_payload(source) => (None, payload(source)?),
+            [] | [_] => {
+                return Err(
+                    "missing payload: a JSON file, JSON, - for stdin, or --title and --body".into(),
+                );
+            }
+            [_, _, extra, ..] => return Err(format!("unexpected argument \"{extra}\"")),
+        }
+    } else {
+        if p.positionals.len() > 1 {
+            return Err("give a payload or --title, --body, --badge and --sound, not both".into());
+        }
+        let bundle = positional(p, 0, "bundle id")?;
+        (Some(bundle), json!({"aps": aps}))
+    };
+    let mut args = Map::new();
+    args.insert("payload".into(), body);
+    set_text(&mut args, "bundle_id", bundle);
+    plan("send_push_notification", args)
+}
+
+fn status_bar(p: &Parsed) -> Built {
+    let action = positional(p, 0, "action: clean, set or clear")?;
+    at_most(p, 1)?;
+    let mut args = Map::new();
+    match action {
+        "clear" => {
+            only(p, STATUS_BAR_OPTIONS, "status-bar clear", &[])?;
+            plan("clear_status_bar", args)
+        }
+        "clean" | "set" => {
+            set_flag(&mut args, "clean", action == "clean");
+            set_text(&mut args, "time", p.value("time"));
+            set_text(&mut args, "data_network", p.value("data-network"));
+            set_text(&mut args, "wifi_mode", p.value("wifi-mode"));
+            set(&mut args, "wifi_bars", opt_whole(p, "wifi-bars")?);
+            set_text(&mut args, "cellular_mode", p.value("cellular-mode"));
+            set(&mut args, "cellular_bars", opt_whole(p, "cellular-bars")?);
+            set_text(&mut args, "operator_name", p.value("operator"));
+            set_text(&mut args, "battery_state", p.value("battery-state"));
+            set(&mut args, "battery_level", opt_whole(p, "battery-level")?);
+            if args.is_empty() {
+                return Err("say what to show, for example --time 9:41, or use clean".into());
+            }
+            plan("set_status_bar", args)
+        }
+        other => Err(format!(
+            "unknown action \"{other}\"; use clean, set or clear"
+        )),
+    }
+}
+
+fn keychain(p: &Parsed) -> Built {
+    let action = positional(p, 0, "action: reset")?;
+    if action != "reset" {
+        return Err(format!("unknown action \"{action}\"; use reset"));
+    }
+    at_most(p, 1)?;
+    plan("reset_keychain", Map::new())
+}
+
+fn incoming_call(p: &Parsed) -> Built {
+    let first = positional(p, 0, "phone number")?;
+    let (action, number) = if matches!(first, "ring" | "end") {
+        at_most(p, 2)?;
+        (first, positional(p, 1, "phone number")?)
+    } else {
+        at_most(p, 1)?;
+        ("ring", first)
+    };
+    plan(
+        "incoming_call",
+        Map::from_iter([
+            ("action".into(), json!(action)),
+            ("number".into(), json!(number)),
+        ]),
+    )
+}
+
+fn sms(p: &Parsed) -> Built {
+    let number = positional(p, 0, "phone number it comes from")?;
+    positional(p, 1, "message text")?;
+    plan(
+        "incoming_sms",
+        Map::from_iter([
+            ("number".into(), json!(number)),
+            ("text".into(), json!(p.positionals[1..].join(" "))),
+        ]),
+    )
+}
+
+fn emulator(p: &Parsed) -> Built {
+    let action = positional(p, 0, "action: edit, duplicate or wipe")?;
+    match action {
+        "edit" => {
+            at_most(p, 2)?;
+            let mut args = named_device(p, p.positionals.get(1))?;
+            set_text(&mut args, "name", p.value("name"));
+            set(&mut args, "memory_mb", opt_whole(p, "memory")?);
+            set(&mut args, "cores", opt_whole(p, "cores")?);
+            set_text(&mut args, "boot", p.value("boot"));
+            json_format(p, &mut args);
+            plan("edit_emulator", args)
+        }
+        "duplicate" => {
+            only(p, EMULATOR_OPTIONS, "emulator duplicate", &[])?;
+            at_most(p, 3)?;
+            // `duplicate <device> <name>`, or the name alone with --device.
+            let (device, name) = if p.positionals.len() > 2 {
+                (p.positionals.get(1), positional(p, 2, "name for the copy")?)
+            } else {
+                (None, positional(p, 1, "name for the copy")?)
+            };
+            let mut args = named_device(p, device)?;
+            args.insert("name".into(), json!(name));
+            plan("duplicate_emulator", args)
+        }
+        "wipe" => {
+            only(p, EMULATOR_OPTIONS, "emulator wipe", &[])?;
+            at_most(p, 2)?;
+            plan("wipe_emulator_data", named_device(p, p.positionals.get(1))?)
+        }
+        other => Err(format!(
+            "unknown action \"{other}\"; use edit, duplicate or wipe"
+        )),
+    }
+}
+
+// MARK: App preferences
+
+fn defaults(p: &Parsed) -> Built {
+    let bundle = positional(p, 0, "bundle id")?;
+    let action = p.positionals.get(1).map_or("get", String::as_str);
+    let mut args = Map::new();
+    args.insert("bundle_id".into(), json!(bundle));
+    set_text(&mut args, "domain", p.value("domain"));
+    match action {
+        "get" => {
+            only(p, DEFAULTS_OPTIONS, "defaults get", &["domain"])?;
+            at_most(p, 3)?;
+            set_text(&mut args, "key", p.positionals.get(2).map(String::as_str));
+            json_format(p, &mut args);
+            plan("get_user_defaults", args)
+        }
+        "set" => {
+            let key = positional(p, 2, "key")?;
+            let raw = positional(p, 3, "value")?;
+            at_most(p, 4)?;
+            let kind = p.value("type");
+            // Text, a date and base64 data stay as typed; anything else is read as JSON when it
+            // is JSON (true, 3, 1.5, [1,2]) and as text when it is not.
+            let value = if matches!(kind, Some("string" | "date" | "data")) {
+                json!(raw)
+            } else {
+                serde_json::from_str(raw).unwrap_or_else(|_| json!(raw))
+            };
+            args.insert("key".into(), json!(key));
+            args.insert("value".into(), value);
+            set_text(&mut args, "type", kind);
+            plan("set_user_default", args)
+        }
+        "delete" => {
+            only(p, DEFAULTS_OPTIONS, "defaults delete", &["domain"])?;
+            let key = positional(p, 2, "key")?;
+            at_most(p, 3)?;
+            args.insert("key".into(), json!(key));
+            plan("delete_user_default", args)
+        }
+        other => Err(format!(
+            "unknown action \"{other}\"; use get, set or delete"
+        )),
+    }
+}
+
 // MARK: The table
 
 const ID: Opt = Opt::value(
@@ -1876,6 +2252,68 @@ const NETWORK_OPTIONS: &[Opt] = &[
 ];
 
 const SUBMIT: Opt = Opt::flag("submit", "Press Return afterwards.");
+
+const LOCATION_OPTIONS: &[Opt] = &[
+    Opt::value(
+        "speed",
+        "m/s",
+        "route: speed in metres per second. Default 10; walking is about 1.4.",
+    ),
+    Opt::value(
+        "file",
+        "file",
+        "route: read the points from this file (- for stdin), as latitude,longitude words.",
+    ),
+];
+
+const STATUS_BAR_OPTIONS: &[Opt] = &[
+    Opt::value("time", "time", "The time shown, for example 9:41."),
+    Opt::value(
+        "data-network",
+        "name",
+        "The data network beside the signal bars, for example wifi, lte or 5g.",
+    ),
+    Opt::value("wifi-mode", "mode", "searching, failed or active."),
+    Opt::value("wifi-bars", "0-3", "Wi-Fi signal bars."),
+    Opt::value(
+        "cellular-mode",
+        "mode",
+        "notSupported, searching, failed or active.",
+    ),
+    Opt::value("cellular-bars", "0-4", "Cellular signal bars."),
+    Opt::value("operator", "name", "Carrier name; \"\" shows none."),
+    Opt::value(
+        "battery-state",
+        "state",
+        "charging, charged or discharging.",
+    ),
+    Opt::value("battery-level", "0-100", "Battery percentage."),
+];
+
+const EMULATOR_OPTIONS: &[Opt] = &[
+    Opt::value("name", "name", "edit: the emulator's new name."),
+    Opt::value("memory", "MB", "edit: memory in megabytes, 512 to 65536."),
+    Opt::value("cores", "count", "edit: processor cores, 1 to 64."),
+    Opt::value(
+        "boot",
+        "quick|cold",
+        "edit: resume the saved state at start, or boot from cold every time.",
+    ),
+];
+
+const DEFAULTS_OPTIONS: &[Opt] = &[
+    Opt::value(
+        "domain",
+        "name",
+        "Another preference domain of the app, such as an app group.",
+    ),
+    Opt::value(
+        "type",
+        "type",
+        "set: string, integer, real, bool, date, data, array or dictionary. Default: from the value.",
+    ),
+];
+
 const OUTPUT: Opt = Opt::value(
     "output",
     "file",
@@ -2418,6 +2856,88 @@ pub static COMMANDS: &[Cmd] = &[
         build: mirror,
     },
     Cmd {
+        name: "device-settings",
+        group: Group::Devices,
+        summary: "Read a device's appearance, accessibility, battery and network settings, or change one.",
+        usage: "[get] | set <setting> <value>",
+        options: &[],
+        max_positionals: 3,
+        notes: "get lists every setting the device has, with the value to give set. set takes appearance, text-size, increase-contrast, reduce-motion, reduce-transparency, show-borders, voice-over, slow-animations, color-filter, liquid-glass, volume, posture, hinge-angle, and on an Android emulator battery-level, charger, battery-status, battery-health, network-speed, network-latency, cellular-data, cellular-voice and signal-strength. `tether tools set_device_setting` lists the values each accepts; a device without a setting refuses it.",
+        example: "tether device-settings\n  tether device-settings set appearance dark\n  tether device-settings set text-size accessibility-large",
+        build: device_settings,
+    },
+    Cmd {
+        name: "location",
+        group: Group::Devices,
+        summary: "Set the location a device reports, play a route, or go back to the real one.",
+        usage: "set <latitude> <longitude> | clear | route <lat,lon> <lat,lon>…",
+        options: LOCATION_OPTIONS,
+        max_positionals: usize::MAX,
+        notes: "Simulators and Android emulators. set also takes the two numbers as one word, 51.5,-0.12. route moves from point to point and returns at once; clear stops it.",
+        example: "tether location set 51.5007 -0.1246\n  tether location route 37.3349,-122.009 37.3317,-122.0301 --speed 1.4\n  tether location clear",
+        build: location,
+    },
+    Cmd {
+        name: "status-bar",
+        group: Group::Devices,
+        summary: "Override what the status bar shows, for screenshots, or show the real one again.",
+        usage: "clean | set <options> | clear",
+        options: STATUS_BAR_OPTIONS,
+        max_positionals: 1,
+        notes: "clean shows 9:41 with full signal and battery, and any option replaces that part of it. set shows exactly the options given and the real value for the rest. clear removes every override. Simulators and Android devices.",
+        example: "tether status-bar clean\n  tether status-bar set --time 12:00 --battery-level 40\n  tether status-bar clear",
+        build: status_bar,
+    },
+    Cmd {
+        name: "keychain",
+        group: Group::Devices,
+        summary: "Empty a simulator's keychain (asks you in Tether first).",
+        usage: "reset",
+        options: &[],
+        max_positionals: 1,
+        notes: "Every app on the simulator loses the passwords and tokens it saved. It cannot be undone, so it is asked about every time.",
+        example: "tether keychain reset",
+        build: keychain,
+    },
+    Cmd {
+        name: "incoming-call",
+        group: Group::Devices,
+        summary: "Ring an Android emulator with a phone call, or end it.",
+        usage: "[ring] <number> | end <number>",
+        options: &[],
+        max_positionals: 2,
+        notes: "Android emulators only. The number is the caller: digits, with an optional + in front.",
+        example: "tether incoming-call +15555550100\n  tether incoming-call end +15555550100",
+        build: incoming_call,
+    },
+    Cmd {
+        name: "sms",
+        group: Group::Devices,
+        summary: "Send an SMS to an Android emulator.",
+        usage: "<number> <text>",
+        options: &[],
+        max_positionals: usize::MAX,
+        notes: "Android emulators only. The number is the sender.",
+        example: "tether sms +15555550100 \"Your code is 123456\"",
+        build: sms,
+    },
+    Cmd {
+        name: "emulator",
+        group: Group::Devices,
+        summary: "Change, copy or wipe a stopped Android emulator.",
+        usage: "edit [<device>] | duplicate [<device>] <name> | wipe [<device>]",
+        options: EMULATOR_OPTIONS,
+        max_positionals: 3,
+        notes: "  edit       Change the name, memory, cores or how it boots, for its next start. With no
+             option it prints the current values.
+  duplicate  Copy it, with its data, under a new name.
+  wipe       Erase everything on it (asks you in Tether first, every time).
+
+The emulator must be stopped. Without <device>, --device or $TETHER_DEVICE names it.",
+        example: "tether emulator edit \"Pixel 9\" --memory 4096 --boot cold\n  tether emulator duplicate \"Pixel 9\" \"Pixel 9 clean\"\n  tether emulator wipe \"Pixel 9 clean\"",
+        build: emulator,
+    },
+    Cmd {
         name: "screenshot",
         group: Group::Screen,
         summary: "Save a screenshot; print the file's path.",
@@ -2752,7 +3272,7 @@ pub static COMMANDS: &[Cmd] = &[
         usage: "<closed|half-open|open|degrees>",
         options: &[],
         max_positionals: 1,
-        notes: "closed lights the cover display, half-open and open (180°) the inner one; a number sets the hinge from 0 (closed) to 180 (flat). It waits for the display to change and prints the posture, the hinge angle and the display in use; coordinates for touches are on that display. `tether call get_device_settings` reads them without changing anything. Works on foldable Android emulators (dual-display and sub-region) and iPhone Duo simulators (Xcode 27+); non-foldable devices refuse it.",
+        notes: "closed lights the cover display, half-open and open (180°) the inner one; a number sets the hinge from 0 (closed) to 180 (flat). It waits for the display to change and prints the posture, the hinge angle and the display in use; coordinates for touches are on that display. `tether device-settings` reads them without changing anything. Works on foldable Android emulators (dual-display and sub-region) and iPhone Duo simulators (Xcode 27+); non-foldable devices refuse it.",
         example: "tether fold open\n  tether fold 90",
         build: fold,
     },
@@ -3172,6 +3692,38 @@ Recorded traffic is shown as the app sent it, credentials included. Each action 
 options marked with its name.",
         example: "tether network start\n  tether network requests --status error\n  tether network request 12 --curl\n  tether network conditions 3g",
         build: network,
+    },
+    Cmd {
+        name: "push",
+        group: Group::Apps,
+        summary: "Deliver a push notification to an app on a simulator.",
+        usage: "<bundle-id> (<payload.json|JSON|-> | --title <t> --body <b>)",
+        options: &[
+            Opt::value("title", "text", "Alert title, instead of a payload."),
+            Opt::value("subtitle", "text", "Alert subtitle."),
+            Opt::value("body", "text", "Alert body."),
+            Opt::value("badge", "count", "Badge number."),
+            Opt::value(
+                "sound",
+                "name",
+                "Sound name; default plays the standard one.",
+            ),
+        ],
+        max_positionals: 2,
+        notes: "The payload is what a push server would send, with an \"aps\" object. A payload that names its app under \"Simulator Target Bundle\" needs no bundle id.",
+        example: "tether push com.example.notes --title \"Hello\" --body \"World\"\n  tether push com.example.notes notification.apns",
+        build: push,
+    },
+    Cmd {
+        name: "defaults",
+        group: Group::Apps,
+        summary: "Read, set or delete what an app saved in its preferences (UserDefaults).",
+        usage: "<bundle-id> [get [<key>] | set <key> <value> | delete <key>]",
+        options: DEFAULTS_OPTIONS,
+        max_positionals: 4,
+        notes: "Simulators. set reads true, 3, 1.5 and JSON lists and objects as those types and anything else as text; --type says otherwise. An app that read a preference at launch keeps the old value until `tether launch --restart` starts it again.",
+        example: "tether defaults com.example.notes\n  tether defaults com.example.notes set onboardingDone false\n  tether defaults com.example.notes delete lastSync",
+        build: defaults,
     },
     // Build
     Cmd {
@@ -4168,6 +4720,249 @@ mod tests {
         }
     }
 
+    /// The command line `words` calls `tool` with exactly `args`.
+    fn maps(words: &[&str], tool: &str, args: Value) {
+        assert_eq!(
+            tool_and_args(words[0], &words[1..]),
+            (tool.to_owned(), args),
+            "tether {}",
+            words.join(" ")
+        );
+    }
+
+    #[test]
+    fn device_settings_and_location() {
+        maps(&["device-settings"], "get_device_settings", json!({}));
+        maps(
+            &["device-settings", "get", "--json"],
+            "get_device_settings",
+            json!({"format": "json"}),
+        );
+        maps(
+            &["device-settings", "set", "text-size", "large"],
+            "set_device_setting",
+            json!({"setting": "text_size", "value": "large"}),
+        );
+        maps(
+            &["device-settings", "set", "posture", "Half-Open"],
+            "set_device_setting",
+            json!({"setting": "posture", "value": "half_open"}),
+        );
+        // Values with a hyphen of their own keep it.
+        maps(
+            &["device-settings", "set", "battery-status", "not-charging"],
+            "set_device_setting",
+            json!({"setting": "battery_status", "value": "not-charging"}),
+        );
+        assert!(refused("device-settings", &["set", "volume"]).contains("value"));
+        assert!(refused("device-settings", &["reset"]).contains("get or set"));
+
+        maps(
+            &["location", "set", "51.5", "-0.12"],
+            "set_location",
+            json!({"latitude": 51.5, "longitude": -0.12}),
+        );
+        maps(
+            &["location", "set", "-33.86,151.2"],
+            "set_location",
+            json!({"latitude": -33.86, "longitude": 151.2}),
+        );
+        maps(&["location", "clear"], "clear_location", json!({}));
+        maps(
+            &["location", "route", "-1,2", "3,-4", "--speed", "1.4"],
+            "play_route",
+            json!({"points": [
+                {"latitude": -1, "longitude": 2},
+                {"latitude": 3, "longitude": -4},
+            ], "speed": 1.4}),
+        );
+        let file = std::env::temp_dir().join(format!("tether-route-{}.txt", std::process::id()));
+        std::fs::write(&file, "1,2\n3,4\n").unwrap();
+        maps(
+            &["location", "route", "--file", file.to_str().unwrap()],
+            "play_route",
+            json!({"points": [
+                {"latitude": 1, "longitude": 2},
+                {"latitude": 3, "longitude": 4},
+            ]}),
+        );
+        std::fs::remove_file(file).unwrap();
+        assert!(refused("location", &["route", "1,2"]).contains("two points"));
+        assert!(refused("location", &["set", "1"]).contains("longitude"));
+        assert!(refused("location", &["clear", "--speed", "2"]).contains("--speed"));
+    }
+
+    #[test]
+    fn push_status_bar_and_keychain() {
+        let aps = json!({"aps": {"alert": {"title": "Hi", "body": "There"}, "badge": 2}});
+        maps(
+            &[
+                "push",
+                "com.example.A",
+                "--title",
+                "Hi",
+                "--body",
+                "There",
+                "--badge",
+                "2",
+            ],
+            "send_push_notification",
+            json!({"bundle_id": "com.example.A", "payload": aps}),
+        );
+        maps(
+            &["push", "com.example.A", r#"{"aps":{}}"#],
+            "send_push_notification",
+            json!({"bundle_id": "com.example.A", "payload": {"aps": {}}}),
+        );
+        // A payload that names its app needs no bundle id.
+        maps(
+            &[
+                "push",
+                r#"{"aps":{},"Simulator Target Bundle":"com.example.A"}"#,
+            ],
+            "send_push_notification",
+            json!({"payload": {"aps": {}, "Simulator Target Bundle": "com.example.A"}}),
+        );
+        assert!(refused("push", &["com.example.A"]).starts_with("missing payload"));
+        assert!(refused("push", &["com.example.A", "{"]).contains("not valid JSON"));
+        assert!(
+            refused("push", &["com.example.A", "x.json", "--title", "Hi"]).contains("not both")
+        );
+
+        maps(
+            &["status-bar", "clean"],
+            "set_status_bar",
+            json!({"clean": true}),
+        );
+        maps(
+            &[
+                "status-bar",
+                "set",
+                "--time",
+                "12:00",
+                "--data-network",
+                "5g",
+                "--wifi-mode",
+                "active",
+                "--wifi-bars",
+                "2",
+                "--cellular-mode",
+                "notSupported",
+                "--cellular-bars",
+                "4",
+                "--operator",
+                "",
+                "--battery-state",
+                "charging",
+                "--battery-level",
+                "40",
+            ],
+            "set_status_bar",
+            json!({
+                "time": "12:00", "data_network": "5g", "wifi_mode": "active", "wifi_bars": 2,
+                "cellular_mode": "notSupported", "cellular_bars": 4, "operator_name": "",
+                "battery_state": "charging", "battery_level": 40,
+            }),
+        );
+        maps(&["status-bar", "clear"], "clear_status_bar", json!({}));
+        assert!(refused("status-bar", &["set"]).contains("what to show"));
+        assert!(refused("status-bar", &["clear", "--time", "1:00"]).contains("--time"));
+
+        maps(&["keychain", "reset"], "reset_keychain", json!({}));
+        assert!(refused("keychain", &[]).starts_with("missing action"));
+        assert!(refused("keychain", &["empty"]).contains("use reset"));
+    }
+
+    #[test]
+    fn calls_texts_and_emulators() {
+        let number = "+15555550100";
+        maps(
+            &["incoming-call", number],
+            "incoming_call",
+            json!({"action": "ring", "number": number}),
+        );
+        maps(
+            &["incoming-call", "end", number],
+            "incoming_call",
+            json!({"action": "end", "number": number}),
+        );
+        assert!(refused("incoming-call", &["end"]).contains("phone number"));
+        maps(
+            &["sms", number, "code", "123"],
+            "incoming_sms",
+            json!({"number": number, "text": "code 123"}),
+        );
+        assert!(refused("sms", &[number]).contains("message"));
+
+        maps(
+            &[
+                "emulator", "edit", "Pixel", "--memory", "4096", "--cores", "4", "--boot", "cold",
+            ],
+            "edit_emulator",
+            json!({"device": "Pixel", "memory_mb": 4096, "cores": 4, "boot": "cold"}),
+        );
+        maps(
+            &["emulator", "edit", "--device", "Pixel", "--name", "Other"],
+            "edit_emulator",
+            json!({"device": "Pixel", "name": "Other"}),
+        );
+        maps(
+            &["emulator", "duplicate", "Pixel", "Copy"],
+            "duplicate_emulator",
+            json!({"device": "Pixel", "name": "Copy"}),
+        );
+        maps(
+            &["emulator", "duplicate", "Copy", "--device", "Pixel"],
+            "duplicate_emulator",
+            json!({"device": "Pixel", "name": "Copy"}),
+        );
+        maps(
+            &["emulator", "wipe", "Pixel"],
+            "wipe_emulator_data",
+            json!({"device": "Pixel"}),
+        );
+        assert!(refused("emulator", &["wipe", "Pixel", "--memory", "512"]).contains("--memory"));
+        assert!(refused("emulator", &["delete"]).contains("edit, duplicate or wipe"));
+    }
+
+    #[test]
+    fn app_preferences() {
+        let app = "com.example.A";
+        maps(
+            &["defaults", app],
+            "get_user_defaults",
+            json!({"bundle_id": app}),
+        );
+        maps(
+            &["defaults", app, "get", "flag", "--domain", "group.example"],
+            "get_user_defaults",
+            json!({"bundle_id": app, "key": "flag", "domain": "group.example"}),
+        );
+        for (raw, kind, value) in [
+            ("true", None, json!(true)),
+            ("3", None, json!(3)),
+            ("[1,2]", None, json!([1, 2])),
+            ("1.2.3", None, json!("1.2.3")),
+            ("42", Some("string"), json!("42")),
+            ("7", Some("real"), json!(7)),
+        ] {
+            let mut words = vec!["defaults", app, "set", "key", raw];
+            let mut expected = json!({"bundle_id": app, "key": "key", "value": value});
+            if let Some(kind) = kind {
+                words.extend(["--type", kind]);
+                expected["type"] = json!(kind);
+            }
+            maps(&words, "set_user_default", expected);
+        }
+        maps(
+            &["defaults", app, "delete", "key"],
+            "delete_user_default",
+            json!({"bundle_id": app, "key": "key"}),
+        );
+        assert!(refused("defaults", &[app, "set", "key"]).contains("value"));
+        assert!(refused("defaults", &[app, "get", "--type", "bool"]).contains("--type"));
+    }
+
     #[test]
     fn each_tool_command_is_a_real_command_for_a_real_tool() {
         let tools: Vec<&str> = tether_core::tools::Tool::ALL
@@ -4187,7 +4982,11 @@ mod tests {
         );
         assert_eq!(
             command_for_tool("set_device_setting"),
-            "`tether call set_device_setting`"
+            "`tether device-settings set`"
+        );
+        assert_eq!(
+            command_for_tool("no_such_tool"),
+            "`tether call no_such_tool`"
         );
         // Spot checks that a command really reaches its tool.
         for (command, args, tool) in [

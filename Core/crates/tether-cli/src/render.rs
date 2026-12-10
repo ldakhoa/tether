@@ -295,10 +295,9 @@ mod tests {
             ),
             "No element with label \"x\" is on screen. Call `tether elements` to see what is available."
         );
-        // A tool without a command of its own is reached through `tether call`.
         assert_eq!(
             use_commands("Use set_device_setting, then list_apps."),
-            "Use `tether call set_device_setting`, then `tether apps`."
+            "Use `tether device-settings set`, then `tether apps`."
         );
         // Names without an underscore are plain words, arguments are not tools, and longer
         // words that hold a tool's name are left alone.

@@ -216,8 +216,9 @@ impl Parsed {
     }
 }
 
+/// A number, or numbers joined by commas such as a coordinate.
 fn looks_like_number(text: &str) -> bool {
-    text.parse::<f64>().is_ok()
+    text.split(',').all(|part| part.parse::<f64>().is_ok())
 }
 
 /// Reads `args` against `options`. Negative numbers are arguments, not options.
