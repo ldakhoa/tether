@@ -3,6 +3,7 @@
 import { Power } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { FormEvent } from 'react';
+import { shutDownPrompt } from '../lib/deviceActions.ts';
 import type { Device } from '../types.ts';
 
 export function ShutdownDialog({ device, onClose, onConfirm }: {
@@ -13,6 +14,7 @@ export function ShutdownDialog({ device, onClose, onConfirm }: {
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const prompt = shutDownPrompt(device ?? { name: '' });
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -47,10 +49,10 @@ export function ShutdownDialog({ device, onClose, onConfirm }: {
           </div>
           <div className="min-w-0">
             <h2 id="shutdown-title" className="text-[14px] font-semibold text-primary break-words">
-              Shut Down “{device?.name}”?
+              {prompt.title}
             </h2>
             <p id="shutdown-message" className="mt-1 text-[12px] leading-relaxed text-secondary">
-              Apps running on it, and any agent using it, will stop.
+              {prompt.message}
             </p>
           </div>
         </div>

@@ -40,7 +40,7 @@ import {
   volumeFrom,
 } from './lib/deviceActions.ts';
 import type { RowAction, SystemActionName } from './lib/deviceActions.ts';
-import { RenameDeviceDialog, ShutDownDialog } from './components/DeviceRowDialogs.tsx';
+import { RenameDeviceDialog } from './components/DeviceRowDialogs.tsx';
 import type { DeviceAction } from './components/Sidebar.tsx';
 import { PairDialog } from './components/PairDialog.tsx';
 import { ScreenshotDialog } from './components/ScreenshotDialog.tsx';
@@ -264,7 +264,6 @@ export function App() {
   const [editingEmulator, setEditingEmulator] = useState<Device | null>(null);
   const [duplicatingEmulator, setDuplicatingEmulator] = useState<Device | null>(null);
   const [renamingDevice, setRenamingDevice] = useState<Device | null>(null);
-  const [confirmingShutDown, setConfirmingShutDown] = useState<Device | null>(null);
   /** The device whose mirror the person stopped; it stays stopped until Start Mirroring. */
   const [stoppedMirrorId, setStoppedMirrorId] = useState<string | null>(null);
   const stoppedMirrorIdRef = useRef<string | null>(null);
@@ -1394,7 +1393,7 @@ export function App() {
           if (done) void bootDevice(device);
         });
         break;
-      case 'shutDown': setConfirmingShutDown(device); break;
+      case 'shutDown': askToShutDown(device); break;
     }
   };
   runRowActionRef.current = runRowAction;
@@ -1760,11 +1759,6 @@ export function App() {
           setRenamingDevice(null);
           showToast(message);
         }}
-      />
-      <ShutDownDialog
-        device={confirmingShutDown}
-        onClose={() => setConfirmingShutDown(null)}
-        onShutDown={(device) => void shutdownDevice(device)}
       />
       {viewInspectorOpen && !gridActive && (
         <ViewInspector

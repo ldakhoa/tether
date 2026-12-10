@@ -1,12 +1,12 @@
-// The sheets a sidebar row's context menu opens, following Tether Mac's: Rename… for a stopped
-// Android emulator (through `edit_emulator`, which changes only its name when given only a name),
-// and the confirmation before Shut Down…. The rules live in lib/deviceActions.ts.
+// The sheet a sidebar row's context menu opens, following Tether Mac's: Rename… for a stopped
+// Android emulator (through `edit_emulator`, which changes only its name when given only a name).
+// The rules live in lib/deviceActions.ts; Shut Down… asks through ShutdownDialog.
 
-import { Pencil, Power } from 'lucide-react';
+import { Pencil } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { Device } from '../types.ts';
-import { renameArguments, renameProblem, shutDownPrompt } from '../lib/deviceActions.ts';
+import { renameArguments, renameProblem } from '../lib/deviceActions.ts';
 import { EDIT_TOOL } from '../lib/emulatorEdit.ts';
 import { MAX_SIMULATOR_NAME } from '../lib/newSimulator.ts';
 import { replyText } from '../lib/tools.ts';
@@ -92,43 +92,6 @@ export function RenameDeviceDialog({ device, onClose, callDeviceTool, onRenamed 
         </div>
         <ErrorBox message={error} />
         <Footer busy={renaming} busyLabel="Renaming…" action="Rename" ready={ready} onClose={onClose} />
-      </form>
-    </dialog>
-  );
-}
-
-export function ShutDownDialog({ device, onClose, onShutDown }: {
-  /** The device to shut down; the alert is shown while there is one. */
-  device: Device | null;
-  onClose: () => void;
-  onShutDown: (device: Device) => void;
-}) {
-  const dialogRef = useModal(device !== null);
-  const prompt = shutDownPrompt(device ?? { name: '' });
-
-  function handleSubmit(event: FormEvent) {
-    event.preventDefault();
-    if (device) onShutDown(device);
-    onClose();
-  }
-
-  return (
-    <dialog
-      ref={dialogRef}
-      id="shut-down-device-dialog"
-      className="dialog"
-      role="alertdialog"
-      aria-labelledby="shut-down-device-title"
-      onClose={onClose}
-    >
-      <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
-        <Header
-          id="shut-down-device-title"
-          icon={<Power className="w-4.5 h-4.5" strokeWidth={1.85} aria-hidden />}
-          title={prompt.title}
-          subtitle={prompt.message}
-        />
-        <Footer busy={false} busyLabel="" action="Shut Down" ready={device !== null} onClose={onClose} />
       </form>
     </dialog>
   );
