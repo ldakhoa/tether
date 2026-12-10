@@ -74,7 +74,8 @@ type LoadState =
   | { phase: 'background'; name: string; message: string }
   | { phase: 'failed'; message: string }
   | { phase: 'notRunning' }
-  | { phase: 'unavailable' };
+  | { phase: 'unavailable' }
+  | { phase: 'disconnected' };
 
 interface Note {
   text: string;
@@ -221,7 +222,8 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
     const generation = ++loadGeneration.current;
     const current = () => generation === loadGeneration.current;
     if (!lookinOffered && !elementsOffered) {
-      setState({ phase: 'unavailable' });
+      // With no tools at all the page has lost the host; it reads again when the list returns.
+      setState({ phase: tools.size === 0 ? 'disconnected' : 'unavailable' });
       return;
     }
     if (!device || !running) {
@@ -291,7 +293,7 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
     } finally {
       if (current()) setReloading(false);
     }
-  }, [call, device, deviceName, elementsOffered, lookinOffered, readElements, readHierarchy, running, show]);
+  }, [call, device, deviceName, elementsOffered, lookinOffered, readElements, readHierarchy, running, show, tools]);
 
   // Read the hierarchy on opening, and again when the device starts or stops.
   useEffect(() => {
@@ -732,6 +734,15 @@ function EmptyState({ state, deviceName, onRetry }: { state: LoadState; deviceNa
       return <Unavailable icon={<TriangleAlert />} title="The Views Could Not Be Read" message={state.message} onRetry={onRetry} />;
     case 'notRunning':
       return <Unavailable icon={<Smartphone />} title="Device Not Running" message={`Start ${deviceName} to inspect its views.`} />;
+    case 'disconnected':
+      return (
+        <Unavailable
+          icon={<Layers />}
+          title="Not Connected to Tether"
+          message="The views are read again when the page reconnects."
+          onRetry={onRetry}
+        />
+      );
     case 'unavailable':
       return (
         <Unavailable

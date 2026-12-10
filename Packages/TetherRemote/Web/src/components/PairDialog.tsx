@@ -99,6 +99,7 @@ export function PairDialog({ open, state, normalizeCode, onSubmit }: PairDialogP
         <p id="pair-description" className="text-[12.5px] leading-relaxed text-secondary">
           In Tether on the Mac, open <strong className="font-medium text-primary">Settings ▸ Remote</strong>,
           click <strong className="font-medium text-primary">Pair a Device…</strong>, and enter the code it shows.
+          Without the app, run <code className="whitespace-nowrap">tether remote browser</code> on the Mac for the code.
         </p>
         <label htmlFor="pair-code" className="visually-hidden">Pairing code</label>
         <input
