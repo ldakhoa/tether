@@ -61,6 +61,8 @@ let usage = """
       call <avd> <number>                      ring the emulator; end-call <avd> <number> ends it
       sms <avd> <number> <text>                deliver a text message to the emulator
       finger <avd> <1-10>                      touch the emulator's fingerprint sensor
+      snapshots <avd> [list|save|load|delete <name>|thumbnail <name> <out.png>]
+                                               list, save, load or delete a running emulator's snapshots
       add-media <avd> <file…>                  photos and videos into the device's media library
       location <avd> set <lat> <lon>
       watch-frames <avd> [seconds]
@@ -450,6 +452,35 @@ func run(_ arguments: [String]) async throws {
     case "paste":
         let text = arguments.dropFirst(2).joined(separator: " ")
         try await withSession(try argument(1, arguments)) { session in try await session.pasteText(text, insert: true) }
+    case "snapshots":
+        let action = arguments.count > 2 ? arguments[2] : "list"
+        try await withSession(try argument(1, arguments)) { session in
+            switch action {
+            case "list":
+                for snapshot in try await session.snapshots() {
+                    let date = snapshot.createdAt.map { ISO8601DateFormatter().string(from: $0) } ?? "-"
+                    print("\(snapshot.id)\t\(snapshot.name)\t\(date)\t\(snapshot.sizeBytes.map(String.init) ?? "-")\t\(snapshot.status.rawValue)")
+                }
+            case "save":
+                let saved = try await session.saveSnapshot(named: try argument(3, arguments))
+                print("saved \(saved.name) as \(saved.id) (\(saved.sizeBytes.map(String.init) ?? "?") bytes)")
+            case "load":
+                try await session.loadSnapshot(named: try argument(3, arguments))
+                print("loaded \(arguments[3])")
+            case "delete":
+                try await session.deleteSnapshot(named: try argument(3, arguments))
+                print("deleted \(arguments[3])")
+            case "thumbnail":
+                let name = try argument(3, arguments)
+                guard let snapshot = EmulatorSnapshotName.find(name, in: try await session.snapshots()),
+                    let png = try await session.snapshotThumbnail(snapshot)
+                else { fail("no thumbnail") }
+                try png.write(to: URL(filePath: try argument(4, arguments)))
+                print("wrote \(png.count) bytes")
+            default:
+                throw UsageError()
+            }
+        }
     case "memory-warning":
         try await withSession(try argument(1, arguments)) { session in try await session.simulateMemoryWarning() }
     case "call", "end-call":

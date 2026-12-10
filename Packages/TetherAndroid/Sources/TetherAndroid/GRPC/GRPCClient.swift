@@ -66,12 +66,15 @@ final class GRPCClient: Sendable {
 
     // MARK: Calls
 
-    /// Calls a unary method and returns the response message.
-    func unary(_ method: String, _ request: Data = Data(), timeout: Duration = .seconds(10)) async throws -> Data {
+    /// Calls a unary method of `service` (the emulator controller unless another is named) and
+    /// returns the response message.
+    func unary(
+        _ method: String, _ request: Data = Data(), service: String = GRPCClient.service, timeout: Duration = .seconds(10)
+    ) async throws -> Data {
         let result = AsyncResult<Data>()
         let response = Mutex<Data?>(nil)
         let streamID = try start(
-            method, request,
+            method, request, service: service,
             onMessage: { message in response.withLock { if $0 == nil { $0 = message } } },
             onEnd: { error in
                 if let error {
@@ -93,6 +96,7 @@ final class GRPCClient: Sendable {
     func start(
         _ method: String,
         _ request: Data,
+        service: String = GRPCClient.service,
         onMessage: @escaping @Sendable (Data) -> Void,
         onEnd: @escaping @Sendable ((any Error)?) -> Void
     ) throws -> UInt32 {
@@ -102,7 +106,7 @@ final class GRPCClient: Sendable {
             state.calls[state.nextStreamID] = Call(onMessage: onMessage, onEnd: onEnd)
             return state.nextStreamID
         }
-        var frames = Self.frame(.headers, flags: 0x4, stream: streamID, payload: headerBlock(path: "/\(Self.service)/\(method)"))
+        var frames = Self.frame(.headers, flags: 0x4, stream: streamID, payload: headerBlock(path: "/\(service)/\(method)"))
         var message = Data([0])
         message.appendBE(UInt32(request.count))
         message.append(request)

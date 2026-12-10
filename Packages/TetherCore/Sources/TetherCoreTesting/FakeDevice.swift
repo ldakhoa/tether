@@ -415,6 +415,10 @@ public final class FakeSession: DeviceSession {
         /// Nil removes every status bar override.
         case statusBar(StatusBarOverride?)
         case keychainReset
+        /// A snapshot saved, loaded or deleted, by the name it was asked for.
+        case snapshotSaved(String)
+        case snapshotLoaded(String)
+        case snapshotDeleted(String)
     }
 
     private struct State {
@@ -438,6 +442,8 @@ public final class FakeSession: DeviceSession {
         /// Set by `makeTwoScreenFoldable` or `makeFoldable(..., inner:)`: the second screen, and whether it is the one shown.
         var innerScreen: InnerScreen?
         var unsupportedSettings: [DeviceSettingKey: String] = [:]
+        /// An emulator's snapshots, newest first.
+        var snapshots: [EmulatorSnapshot] = []
         var settings = DeviceSettingsState(
             appearance: .light, contentSize: .large, increaseContrast: false, reduceMotion: false,
             reduceTransparency: false, showBorders: false, voiceOver: false, slowAnimations: false, colorFilter: ColorFilter.none,
@@ -1285,5 +1291,75 @@ extension DeviceSettingsState {
         case .simulatedLocation: copy.simulatedLocation = nil
         }
         return copy
+    }
+}
+
+// MARK: Emulator snapshots
+
+/// An emulator keeps its snapshots in memory, newest first; any other device has none.
+extension FakeSession: EmulatorSnapshotSession {
+    public var snapshotsUnsupportedReason: String? {
+        device.kind == .emulator ? nil : "Only Android emulators keep snapshots; \(device.name) is not one."
+    }
+
+    /// Replaces the emulator's snapshots.
+    public func setSnapshots(_ snapshots: [EmulatorSnapshot]) {
+        state.withLock { $0.snapshots = snapshots }
+    }
+
+    public func snapshots() async throws -> [EmulatorSnapshot] {
+        try requireSnapshots()
+        return state.withLock { $0.snapshots }
+    }
+
+    public func snapshotThumbnail(_ snapshot: EmulatorSnapshot) async throws -> Data? { nil }
+
+    @discardableResult
+    public func saveSnapshot(named name: String) async throws -> EmulatorSnapshot {
+        try requireSnapshots()
+        let name = try EmulatorSnapshotName.check(name)
+        return try state.withLock { state in
+            if EmulatorSnapshotName.isTaken(name, in: state.snapshots) {
+                throw DeviceError.operationFailed("\(device.name) already has a snapshot named “\(name)”.")
+            }
+            let snapshot = EmulatorSnapshot(
+                id: EmulatorSnapshotName.id(for: name, taken: state.snapshots.map(\.id)), name: name,
+                createdAt: Date(timeIntervalSince1970: 1_765_000_000), sizeBytes: 2_000_000_000, status: .compatible)
+            state.snapshots.insert(snapshot, at: 0)
+            state.events.append(.snapshotSaved(name))
+            return snapshot
+        }
+    }
+
+    public func loadSnapshot(named name: String) async throws {
+        try requireSnapshots()
+        try state.withLock { state in
+            guard let found = EmulatorSnapshotName.find(name, in: state.snapshots) else {
+                throw DeviceError.operationFailed("\(device.name) has no snapshot named “\(name)”.")
+            }
+            for index in state.snapshots.indices {
+                if state.snapshots[index].id == found.id {
+                    state.snapshots[index].status = .loaded
+                } else if state.snapshots[index].status == .loaded {
+                    state.snapshots[index].status = .compatible
+                }
+            }
+            state.events.append(.snapshotLoaded(name))
+        }
+    }
+
+    public func deleteSnapshot(named name: String) async throws {
+        try requireSnapshots()
+        try state.withLock { state in
+            guard let found = EmulatorSnapshotName.find(name, in: state.snapshots) else {
+                throw DeviceError.operationFailed("\(device.name) has no snapshot named “\(name)”.")
+            }
+            state.snapshots.removeAll { $0.id == found.id }
+            state.events.append(.snapshotDeleted(name))
+        }
+    }
+
+    private func requireSnapshots() throws {
+        if snapshotsUnsupportedReason != nil { throw DeviceError.unsupported("snapshots") }
     }
 }
