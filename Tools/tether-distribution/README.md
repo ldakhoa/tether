@@ -2,7 +2,8 @@
 
 The package runs on Apple silicon with macOS 26 or later. It includes the CLI, daemon, MCP helper,
 the simulator camera library and browser assets, so the host can run without `Tether.app`. iOS
-simulators still use Xcode on the host.
+simulators still use Xcode on the host. Network capture is built in; paired browsers are offered it
+only when the host is started with `tether serve --browser-network-capture`.
 
 Install it from the `ldakhoa/tether` Homebrew tap and start the host:
 

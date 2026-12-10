@@ -117,8 +117,11 @@ export interface NetworkDetail extends NetworkEntry {
   curl: string | null;
 }
 
-/** Why the tab cannot capture: the Mac's setting is off, or this host has no capture at all. */
-export type NetworkUnavailable = 'off' | 'unsupported';
+/**
+ * Why the tab cannot capture: the Mac's setting is off, a standalone host was started without
+ * browser capture, or this host offers none.
+ */
+export type NetworkUnavailable = 'off' | 'off-standalone' | 'unsupported';
 
 // MARK: Reading
 
@@ -256,6 +259,7 @@ export function parseNetworkDetail(result: RemoteResult): NetworkDetail {
 /** Why a network call was refused, when it says the tab cannot capture here; null otherwise. */
 export function networkUnavailable(message: string): NetworkUnavailable | null {
   if (message.includes('Allow Network Capture in the Browser')) return 'off';
+  if (message.includes('--browser-network-capture')) return 'off-standalone';
   if (/not one of the tools|not available in this Tether|Debugging tools in the browser are turned off/.test(message)) {
     return 'unsupported';
   }

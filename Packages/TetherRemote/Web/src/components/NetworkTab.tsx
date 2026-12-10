@@ -341,17 +341,16 @@ export function NetworkTab({ callTool, device, active }: NetworkTabProps) {
     return <Placeholder title="Network" text="Reading the capture status…" busy />;
   }
   if (phase.kind === 'unavailable') {
-    return phase.reason === 'off' ? (
+    return phase.reason !== 'unsupported' ? (
       <Placeholder
         title="Network Capture Is Off"
-        text="To see this device’s traffic here, turn on Allow Network Capture in the Browser in the Remote pane of Tether’s settings on the Mac."
+        text={phase.reason === 'off'
+          ? 'To see this device’s traffic here, turn on Allow Network Capture in the Browser in the Remote pane of Tether’s settings on the Mac.'
+          : <>To see this device’s traffic here, restart the host with <code className="whitespace-nowrap">tether serve --browser-network-capture</code>. Captured traffic shows passwords and tokens as the device’s apps send them, to every paired browser.</>}
         action={<button type="button" className="push-button small" onClick={() => void load()}>Check Again</button>}
       />
     ) : (
-      <Placeholder
-        title="Network Capture Unavailable"
-        text="This host does not capture network traffic. The Tether app on a Mac does; the standalone tether serve has no capture proxy."
-      />
+      <Placeholder title="Network Capture Unavailable" text="This host does not offer network capture to the browser." />
     );
   }
   if (phase.kind === 'error') {
@@ -388,7 +387,7 @@ export function NetworkTab({ callTool, device, active }: NetworkTabProps) {
         icon
         title="Network Capture"
         text={physical
-          ? `A browser can start capture only on a simulator or an emulator. Start it for ${device.name} from the Network tab of Tether on the Mac, and its requests appear here.`
+          ? `A browser can start capture only on a simulator or an emulator. Start it for ${device.name} on the host Mac, from the Network tab of Tether or with tether network start, and its requests appear here.`
           : `See the requests ${device.name} makes, with their headers, bodies and timing. Tether routes its traffic through a proxy on the Mac and reads HTTPS with a certificate of its own.`}
         notice={notice}
         action={!physical && (
@@ -541,7 +540,7 @@ function FooterButton({ label, disabled, onClick, children }: {
 
 function Placeholder({ title, text, icon, busy, error, notice, action }: {
   title: string;
-  text: string;
+  text: React.ReactNode;
   icon?: boolean;
   busy?: boolean;
   error?: boolean;

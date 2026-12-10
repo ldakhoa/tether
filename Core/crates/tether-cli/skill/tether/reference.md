@@ -224,7 +224,10 @@ tether buffer stop
 Simulators and Android emulators are routed automatically. On an emulator Tether puts its
 certificate in the system store when the image allows root (google_apis images do), so HTTPS is
 read in apps that trust system certificates; otherwise `network_status` gives the person one
-step, after which only apps that trust user certificates (such as Chrome) are read.
+step, after which only apps that trust user certificates (such as Chrome) are read. On a
+simulator, only apps launched after `network_start` are routed, and Safari and web views never
+are. The standalone daemon records the same way, with a certificate of its own in its state
+folder; its browser page is offered capture only with `tether serve --browser-network-capture`.
 
 - `network_start`, `network_stop`, `network_clear`.
 - `network_status`: `format` (`text` | `json`).
@@ -443,7 +446,9 @@ tether serve --no-web --device-set /tmp/sims --http-port 48630
 
 Options for `tether serve` include `--no-web` (MCP socket only), `--http-port <port>` (authenticated
 loopback HTTP MCP bridge), `--device-set <path>`, `--state-dir <path>`, `--allow all|<tools>`,
-`--demo`, `--detached`, `--json` and `--socket <path>`.
+`--demo`, `--detached`, `--json` and `--socket <path>`. The network tools work with either host;
+`--browser-network-capture` also offers them to paired browsers, which then see the credentials
+apps send.
 
 For an Android host, use `tether serve --android-only --boot-avd <avd-id>`. You can repeat
 `--boot-avd` or boot an emulator from another terminal with `tether boot <avd-id>`. Use

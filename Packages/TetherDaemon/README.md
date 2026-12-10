@@ -94,6 +94,7 @@ Set `TETHER_MCP_NO_LAUNCH=1` to disable auto-launch and require a daemon you sta
 | `--web`, `--remote-browser` | Serve the paired browser UI on loopback |
 | `--web-port <port>` | Browser UI port (default `48632`, `0` picks a free port; implies `--web`) |
 | `--network` | Also serve the browser page over HTTPS on the local network (implies `--web`) |
+| `--browser-network-capture` | Let paired browsers use the Network tab, which shows the credentials apps send (off by default) |
 | `--allow-host <list>` | Accept additional reverse-proxy hostnames, comma-separated or repeated (implies `--web`) |
 | `--pair` | Open a browser pairing code at startup and print its link (implies `--web`) |
 | `--keychain` | Store remote keys and pairings in Keychain instead of the daemon state directory |
@@ -110,6 +111,7 @@ tether serve                                          # http://localhost:48632/#
 tether serve --port 48635                             # custom port
 tether serve --web-root /path/to/tether/web            # static assets installed elsewhere
 tether serve --network                                # LAN HTTPS + self-signed cert fingerprint
+tether serve --browser-network-capture                # network capture in the page
 tether serve --tunnel                                 # cloudflared quick tunnel
 tether serve --public-origin https://sim.example.com  # existing HTTPS reverse proxy
 tether serve --http-port 48630                        # browser UI + loopback HTTP MCP bridge
@@ -127,6 +129,17 @@ tether-daemon --web --pair --allow start_browser_pairing
 tether remote browser
 tether remote browser --tunnel
 ```
+
+## Network capture
+
+The daemon runs the same capture proxy as the app, so the `network_*` tools and `tether network`
+work without it. Its root certificate and each device's last port are in `Network/`, and the library
+that routes a simulator's apps in `NetworkRouting/`, both in the state folder
+(`~/Library/Application Support/Tether/standalone` unless `--state-dir` says otherwise), apart from
+the app's. Stopping the daemon takes routed devices off the proxy.
+
+A paired browser is offered capture only with `--browser-network-capture`; without it the page's
+Network tab says how to turn it on. Captured traffic includes passwords and tokens.
 
 ## Simulator camera
 

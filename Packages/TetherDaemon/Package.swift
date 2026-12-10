@@ -28,7 +28,11 @@ let package = Package(
         .executableTarget(name: "tether-daemon", dependencies: ["TetherDaemonCore"], swiftSettings: warnings),
         .testTarget(
             name: "TetherDaemonTests",
-            dependencies: ["TetherDaemonCore", "tether-daemon", .product(name: "TetherCore", package: "TetherCore")],
+            dependencies: [
+                "TetherDaemonCore", "tether-daemon", .product(name: "TetherCore", package: "TetherCore"),
+                // Pairs with a running daemon as a browser does.
+                .product(name: "TetherRemoteClient", package: "TetherRemote"),
+            ],
             swiftSettings: warnings
         ),
     ],

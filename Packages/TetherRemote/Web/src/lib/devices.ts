@@ -115,8 +115,8 @@ export function inDisplayOrder(a: Device, b: Device): number {
 }
 
 /**
- * `list` in the order it arrived from the host, which the Mac app sends as its own Recent order
- * (a host without one sends each kind by name), for `recent`; else sorted here.
+ * `list` in the order it arrived from the host for `recent`, since the Mac app and the standalone
+ * host both send their Recent order; else sorted here.
  */
 function sortDevices(list: Device[], order: DeviceSortOrder): Device[] {
   if (order === 'recent') {

@@ -113,6 +113,7 @@ check('reads a request with headers, bodies, curl and its image', () => {
 
 check('a refusal says whether capture is off or not offered here', () => {
   assert.equal(network.networkUnavailable('Network capture in the browser is turned off on the Mac (Settings > Remote > Allow Network Capture in the Browser).'), 'off');
+  assert.equal(network.networkUnavailable('Network capture in the browser is off on this host. Restart it with `tether serve --browser-network-capture` to turn it on.'), 'off-standalone');
   assert.equal(network.networkUnavailable('network_status is not one of the tools this host offers.'), 'unsupported');
   assert.equal(network.networkUnavailable('network_status is not available in this Tether.'), 'unsupported');
   assert.equal(network.networkUnavailable('No device is booted.'), null);

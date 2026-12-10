@@ -683,6 +683,7 @@ fn serve(p: &Parsed) -> Built {
         public_origin: browser.public_origin,
         demo: p.has("demo"),
         detached: p.has("detached"),
+        browser_network_capture: p.has("browser-network-capture"),
     }))
     .without_launch())
 }
@@ -2101,7 +2102,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "serve",
         group: Group::Control,
         summary: "Run Tether's standalone CLI and browser web daemon without Tether.app.",
-        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
+        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
         options: &[
             Opt::value(
                 "port",
@@ -2124,6 +2125,10 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag(
                 "network",
                 "Also serve the browser page over HTTPS on this Mac's local network.",
+            ),
+            Opt::flag(
+                "browser-network-capture",
+                "Let paired browsers capture network traffic; it shows the credentials apps send.",
             ),
             Opt::value(
                 "allow-host",
@@ -3683,6 +3688,7 @@ mod tests {
                 public_origin: None,
                 demo: true,
                 detached: true,
+                browser_network_capture: false,
             })
         );
         assert_eq!(
@@ -3692,6 +3698,7 @@ mod tests {
                     "--port",
                     "48635",
                     "--network",
+                    "--browser-network-capture",
                     "--public-origin",
                     "https://sim.example.com"
                 ]
@@ -3718,6 +3725,7 @@ mod tests {
                 ),
                 demo: false,
                 detached: false,
+                browser_network_capture: true,
             })
         );
         assert!(

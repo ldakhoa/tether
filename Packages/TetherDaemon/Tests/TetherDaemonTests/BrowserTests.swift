@@ -26,6 +26,14 @@ import TetherDaemonCore
     }
 }
 
+@Test func browserCaptureIsAnOptionOfItsOwn() throws {
+    #expect(try !DaemonOptions.parse([], environment: [:]).browserNetworkCapture)
+    let options = try DaemonOptions.parse(["--browser-network-capture"], environment: [:])
+    // It does not start the page; it also covers one started later by start_browser_pairing.
+    #expect(options.browserNetworkCapture && !options.web && !options.network)
+    #expect(try !DaemonOptions.parse(["--network"], environment: [:]).browserNetworkCapture)
+}
+
 @Test func onlyExplicitPairingAllowBypassesPrompt() {
     let request = ApprovalRequest(
         client: AgentClient(name: "test"), tool: "start_browser_pairing", title: "Pair?",

@@ -1,0 +1,68 @@
+import Foundation
+import Network
+import Testing
+@testable import TetherRemoteClient
+
+private let iPhone = "FAKE-IPHONE"
+
+@Test func aPairedBrowserHasNoNetworkCaptureByDefault() async throws {
+    let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--pair"])
+    let browser = try await pairedBrowser(daemon)
+    let tools = try await browser.tools().map(\.name)
+    #expect(tools.contains("describe_ui"))
+    #expect(!tools.contains { $0.hasPrefix("network_") })
+    do {
+        _ = try await browser.callTool("network_status", on: iPhone)
+        Issue.record("A browser read the capture although it was not allowed.")
+    } catch RemoteSessionError.failed(let error) {
+        #expect(error.message.contains("tether serve --browser-network-capture"))
+    }
+    browser.close()
+    try await daemon.stop()
+}
+
+@Test func theCaptureFlagGivesAPairedBrowserTheNetworkTools() async throws {
+    let state = URL(filePath: "/tmp/td-state-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: state) }
+    let daemon = try TestDaemon(arguments: [
+        "--web-api-only", "--web-port", "0", "--pair", "--browser-network-capture", "--state-dir", state.path,
+    ])
+    _ = try await daemon.event("browser_network_capture")
+    let browser = try await pairedBrowser(daemon)
+    let tools = try await browser.tools().map(\.name)
+    // All but the one that writes a file on the host: the page builds its HAR itself.
+    #expect(Set(tools.filter { $0.hasPrefix("network_") }) == networkTools.subtracting(["network_export_har"]))
+
+    let started = try await browser.callTool("network_start", on: iPhone)
+    #expect(!started.isError, "\(started.text)")
+    let status = try await browser.callTool("network_status", on: iPhone, argumentsJSON: #"{"format":"json"}"#)
+    let object = try #require(JSONSerialization.jsonObject(with: Data(status.text.utf8)) as? [String: Any])
+    #expect(object["capturing"] as? Bool == true)
+    // The certificate the proxy signs with is kept with the daemon's own state.
+    let kept = try FileManager.default.contentsOfDirectory(atPath: state.appending(path: "Network").path)
+    #expect(kept.contains { $0.hasSuffix(".pem") }, "\(kept)")
+    let stopped = try await browser.callTool("network_stop", on: iPhone)
+    #expect(!stopped.isError, "\(stopped.text)")
+    browser.close()
+    try await daemon.stop()
+}
+
+/// Pairs with the daemon over its WebSocket as the page does.
+private func pairedBrowser(_ daemon: TestDaemon) async throws -> RemoteSession {
+    let pairing = try await daemon.event("pairing")
+    let port = try #require(pairing["port"].flatMap(UInt16.init))
+    let code = try #require(pairing["code"])
+    let credentials = try ClientCredentials(store: MemorySecureStore(), deviceName: "Test Browser")
+    let options = NWProtocolWebSocket.Options(.version13)
+    options.autoReplyPing = true
+    options.setAdditionalHeaders([("Origin", "http://localhost:\(port)")])
+    let parameters = NWParameters(tls: nil, tcp: NWProtocolTCP.Options())
+    parameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
+    let url = try #require(URL(string: "ws://localhost:\(port)/ws"))
+    return try await RemoteSession.open(
+        endpoint: .hostPort(host: "127.0.0.1", port: try #require(NWEndpoint.Port(rawValue: port))),
+        connection: try RemoteClientConnection.pair(config: credentials.config, code: code),
+        credentials: credentials, timeout: .seconds(10),
+        channel: RemoteChannel(connection: NWConnection(to: .url(url), using: parameters), framing: .webSocket)
+    )
+}

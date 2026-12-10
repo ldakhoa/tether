@@ -386,8 +386,9 @@ Network Conditions applies a preset or custom values with `network_set_condition
 The Mac's **Allow Network Capture in the Browser** setting, on at first, controls the tab; with it
 off the tab says where to turn it on. A capture a browser started stops a minute after the last
 browser connection closes, so a reload keeps it; captures started on the Mac are left alone.
-`tether serve` has no capture proxy, so its page shows the tab as unavailable. The parsing,
-merging and labels are in `src/lib/network.ts`, with no DOM, and its tests are in
+A standalone host captures too, but its page is offered the tab's tools only when it was started
+with `tether serve --browser-network-capture`; without it the tab says so. The parsing, merging
+and labels are in `src/lib/network.ts`, with no DOM, and its tests are in
 `Tests/Web/web-network.test.ts`.
 
 ## Measuring the stream

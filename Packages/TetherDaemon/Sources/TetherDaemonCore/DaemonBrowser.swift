@@ -13,6 +13,10 @@ final class DaemonBrowser: AgentBrowserControl {
         let networkProblem: String?
     }
 
+    /// What a browser is told while capture is off. The page recognizes the option's name.
+    nonisolated static let captureTurnedOff =
+        "Network capture in the browser is off on this host. Restart it with `tether serve --browser-network-capture` to turn it on."
+
     private let options: DaemonOptions
     private let registry: DeviceRegistry
     private let store: any RemoteSecureStore
@@ -84,6 +88,9 @@ final class DaemonBrowser: AgentBrowserControl {
             browserAllowedHosts: options.allowedHosts, allowsBrowserNetwork: options.network,
             toolRunner: AgentToolRunner(server: agent)
         )
+        // Off unless asked for: captured traffic shows a paired browser the credentials apps send.
+        host.setBrowserNetworkCaptureRefusal(Self.captureTurnedOff)
+        host.setAllowsBrowserNetworkCapture(options.browserNetworkCapture)
         remote = host
         return host
     }

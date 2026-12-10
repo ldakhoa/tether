@@ -37,7 +37,15 @@ public enum Daemon {
         try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { if scratch { try? FileManager.default.removeItem(at: state) } }
 
-        let registry = DeviceRegistry(backends: backends(for: options))
+        let registry = DeviceRegistry(backends: backends(for: options, state: state))
+        // The standalone host's own capture proxy. Its certificate and ports stay in the state
+        // folder, so they are never the app's.
+        var network: ProxyNetworkCaptureService?
+        do {
+            network = try ProxyNetworkCaptureService(dataDirectory: state.appending(path: "Network"))
+        } catch {
+            output.emit("error", "Network capture is unavailable: \(error.localizedDescription)")
+        }
         let temporary = TemporarySimulatorRecord(fileURL: state.appending(path: "TemporarySimulators.json"))
         let lookin = LookinClient()
         let recorder = SurfaceRecorder(options: {
@@ -66,7 +74,7 @@ public enum Daemon {
                 downloadsFolder: state.appending(path: "Downloads"),
                 derivedDataFolder: state.appending(path: "Builds"),
                 cachesFolder: state.appending(path: "Caches"),
-                lookin: lookin, prompts: PromptRecognizer(), webInspector: WebInspectorClient(),
+                lookin: lookin, network: network, prompts: PromptRecognizer(), webInspector: WebInspectorClient(),
                 browser: browser, headless: true, temporarySimulators: temporary,
                 buildHistoryStore: state.appending(path: "BuildHistory.json")
             )
@@ -94,6 +102,9 @@ public enum Daemon {
         output.emit("started", "Tether daemon listening on \(options.socket.path)", fields: ["socket": options.socket.path])
         if let pairing { DaemonBrowser.reportPairing(pairing, apiOnly: options.webAPIOnly, output: output) }
         if let access { DaemonBrowser.reportAccess(access, apiOnly: options.webAPIOnly, output: output) }
+        if options.browserNetworkCapture {
+            output.emit("browser_network_capture", "Paired browsers can capture network traffic, which shows credentials as apps sent them.")
+        }
 
         let boot: Task<Void, Never>? = avds.isEmpty ? nil : Task {
             for avd in avds {
@@ -136,6 +147,9 @@ public enum Daemon {
         await approvals.close()
         await server.stop()
         await browser.stop()
+        for (device, error) in await network?.stopAllCaptures() ?? [:] {
+            output.emit("error", "\(device.rawValue) may still be set to use the capture proxy: \(error.localizedDescription)")
+        }
         await rollingBuffer.stopAll()
         await recorder.stopAll()
         await lookin.disconnectAll()
@@ -143,7 +157,7 @@ public enum Daemon {
         output.emit("stopped", "Tether daemon stopped.")
     }
 
-    private static func backends(for options: DaemonOptions) -> [any DeviceBackend] {
+    private static func backends(for options: DaemonOptions, state: URL) -> [any DeviceBackend] {
         if options.demo {
             if options.androidOnly || !options.bootAVDs.isEmpty {
                 let avds = [
@@ -157,7 +171,9 @@ public enum Daemon {
             return [FakeBackend()]
         }
         let android: [any DeviceBackend] = [AndroidBackend(), AndroidPhysicalBackend()]
-        return options.androidOnly ? android : [SimulatorBackend(deviceSetPath: options.deviceSet)] + android
+        if options.androidOnly { return android }
+        let simulators = SimulatorBackend(deviceSetPath: options.deviceSet, networkRouteDirectory: state.appending(path: "NetworkRouting"))
+        return [simulators] + android
     }
 
     private static func avdsToBoot(_ names: [String], in registry: DeviceRegistry) async throws -> [DeviceDescriptor] {
@@ -173,4 +189,10 @@ public enum Daemon {
         }
         return targets
     }
+}
+
+/// Demo devices take a route as simulators and emulators do, so a demo capture listens on loopback
+/// only and asks nothing of this Mac's network.
+extension FakeSession: @retroactive NetworkRoutingSession {
+    public func setNetworkRoute(_ route: NetworkRoute?) async throws {}
 }

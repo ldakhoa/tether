@@ -165,8 +165,8 @@ export function availableTabs(tools: readonly Pick<RemoteTool, 'name'>[] | undef
     names.has(tab.tool)
     || (tab.id === 'logs' && canReadReports(names))
     || (tab.id === 'actions' && canRunAppActions(names))
-    // Also shown by a Tether host that leaves network capture out (turned off on the Mac, or a
-    // host without a capture proxy), so the tab can say why.
+    // Also shown by a Tether host that leaves network capture out (turned off on the host), so
+    // the tab can say why.
     || (tab.id === 'network' && names.has('describe_ui'))
   )).map((tab) => tab.id);
 }

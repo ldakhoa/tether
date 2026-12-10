@@ -35,6 +35,7 @@ pub struct Request {
     pub android_only: bool,
     pub boot_avds: Vec<String>,
     pub network: bool,
+    pub browser_network_capture: bool,
     pub allow_hosts: Vec<String>,
     pub tunnel: bool,
     pub public_origin: Option<RemoteUrl>,
@@ -126,6 +127,9 @@ pub fn plan(
     }
     if request.detached {
         arguments.push("--detached".into());
+    }
+    if request.browser_network_capture {
+        arguments.push("--browser-network-capture".into());
     }
     if request.web {
         if request.web_port.is_some()
@@ -627,6 +631,7 @@ mod tests {
                 public_origin: None,
                 demo: true,
                 detached: true,
+                browser_network_capture: true,
             },
             true,
             &fake_machine(socket.clone(), false),
@@ -647,6 +652,7 @@ mod tests {
                 "open_url,install_app",
                 "--demo",
                 "--detached",
+                "--browser-network-capture",
                 "--web",
                 "--pair",
                 "--web-port",

@@ -36,11 +36,14 @@ public final class SimulatorSession: DeviceSession {
     let bootTime: String?
     /// Where crash reports are looked for; tests point it at a folder of their own.
     let crashReportsDirectory: URL
+    /// Where the library that routes this simulator's apps through a capture proxy is built.
+    let networkRouteDirectory: URL
     private var guest: SimulatorGuest { SimulatorGuest(simctl: simctl, udid: device.id.rawValue) }
 
     init(
         device: DeviceDescriptor, bridgeDevice: TSBDevice, display: SimulatorDisplay?, hid: TSBHIDClient?, orientation: OrientationMonitor?, simctl: Simctl,
-        crashReportsDirectory: URL = SimulatorCrashReports.defaultDirectory, displayScale: Double = 0, isFoldable: Bool = false
+        crashReportsDirectory: URL = SimulatorCrashReports.defaultDirectory, displayScale: Double = 0, isFoldable: Bool = false,
+        networkRouteDirectory: URL = NetworkRouteLibrary.defaultDirectory
     ) {
         self.device = device
         self.orientationMonitor = orientation
@@ -50,6 +53,7 @@ public final class SimulatorSession: DeviceSession {
         self.hid = hid
         self.simctl = simctl
         self.crashReportsDirectory = crashReportsDirectory
+        self.networkRouteDirectory = networkRouteDirectory
         self.bootTime = SimulatorBootState.bootTime(dataPath: bridgeDevice.info().dataPath)
 
         var capabilities: DeviceCapabilities = [.uiTree, .apps, .openURL, .systemActions, .settings, .appData, .diagnosticReports, .logs]

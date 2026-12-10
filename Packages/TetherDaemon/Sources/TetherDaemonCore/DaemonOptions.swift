@@ -24,6 +24,7 @@ public struct DaemonOptions: Sendable {
     public private(set) var webRoot: URL?
     public private(set) var webAPIOnly = false
     public private(set) var network = false
+    public private(set) var browserNetworkCapture = false
     public private(set) var allowedHosts: [String] = []
     public private(set) var pair = false
     public private(set) var keychain = false
@@ -47,6 +48,8 @@ public struct DaemonOptions: Sendable {
           --web-root <path>    Serve built browser assets from this directory
           --web-api-only       Serve /config.json and /ws for a separately hosted page
           --network            Also serve the page over HTTPS on the local network
+          --browser-network-capture
+                               Let paired browsers capture network traffic, which shows credentials
           --allow-host <list>  Accept additional reverse proxy hosts, comma-separated or repeated
           --pair               Open a browser pairing code at startup
           --keychain           Store remote keys and pairings in Keychain
@@ -109,6 +112,8 @@ public struct DaemonOptions: Sendable {
             case "--network":
                 options.network = true
                 options.web = true
+            // Not a reason to start the page: it also covers one that start_browser_pairing starts.
+            case "--browser-network-capture": options.browserNetworkCapture = true
             case "--allow-host":
                 let entries = try value().components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
                 guard entries.allSatisfy({ entry in

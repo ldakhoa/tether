@@ -660,7 +660,7 @@ impl RemoteTools {
                 .map_err(|error| ToolFailure::Failed(error.to_string()))?;
             if device.kind == DeviceKind::Physical {
                 return Err(ToolFailure::Invalid(format!(
-                    "network_start: a browser may start capture only on a simulator or an emulator. Start it for {} from the Network tab of Tether on the Mac.",
+                    "network_start: a browser may start capture only on a simulator or an emulator. Start it for {} on the host Mac, from the Network tab of Tether or with `tether network start`.",
                     device.name
                 )));
             }

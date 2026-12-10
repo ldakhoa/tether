@@ -252,9 +252,11 @@ reverse proxy.
   URL, Copy as cURL, header copies, Save Body… and Export HAR…, which the page builds and the
   browser saves; Settings ▸ Remote ▸ Allow Network Capture in the Browser turns it off,
   and a capture the browser started stops a minute after the last browser leaves. `tether serve`
-  has no capture proxy, and its page says so. The page's screenshots can include the device
-  frame, and a recording made from the browser is saved on the Mac and downloaded by the browser
-  that made it, with nothing else on the Mac reachable that way.
+  captures too, for the CLI and agents; because captured traffic shows credentials, its page offers
+  capture only when it is started with `--browser-network-capture`, and otherwise says so. The
+  page's screenshots can include the device frame, and a recording made from the browser is saved
+  on the Mac and downloaded by the browser that made it, with nothing else on the Mac reachable
+  that way.
 - **Themes**: 27 built-in colour themes and your own, imported and exported as JSON files.
 - **Diagnostics export** for bug reports, with names, paths and device identifiers scrubbed.
 - No analytics and no account. The only server Tether calls on its own is GitHub, to check for
@@ -451,6 +453,7 @@ tether serve                                          # browser page on :48632 +
 tether serve --demo                                   # try it with synthetic devices, no simulator needed
 tether serve --port 48635                             # custom browser port (0 picks a free port)
 tether serve --network                                # also serve over LAN HTTPS + print cert fingerprint
+tether serve --browser-network-capture                # let paired browsers capture network traffic
 tether serve --tunnel                                 # expose browser page via cloudflared quick tunnel
 tether serve --public-origin https://sim.example.com  # use an existing HTTPS reverse proxy (e.g. Tailscale Serve)
 tether serve --http-port 48630                        # browser page + remote HTTP MCP bridge together
@@ -508,6 +511,29 @@ export TETHER_MCP_SOCKET=/tmp/tether-standalone/mcp.sock
 export TETHER_MCP_NO_LAUNCH=1
 tether-daemon --detached --allow all
 ```
+
+### Capture network traffic without the app
+
+The standalone host has the same capture proxy as the app. The `tether network` commands and the
+`network_*` tools work against it, and `network_start` asks in the daemon's terminal first (or pass
+`--allow network_start`):
+
+```sh
+tether network start
+tether network requests
+tether network request <id>
+tether network har --path traffic.har
+tether network stop
+```
+
+It signs HTTPS with a certificate of its own, kept in the daemon's state folder
+(`~/Library/Application Support/Tether/standalone`, or `--state-dir`), which starting a capture
+adds to a simulator's or a rooted emulator's trust store; the Mac's keychain is not touched. On a
+simulator, only apps launched after the capture started are routed, and Safari and web views never
+are. Stop the capture, or the daemon, before using the device without it.
+
+Paired browsers are not given capture unless the host is started with
+`--browser-network-capture`: what it records includes the passwords and tokens apps send.
 
 ### Host Android emulators and connected devices
 

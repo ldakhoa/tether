@@ -14,6 +14,7 @@ import Testing
     let names = try #require(tools["tools"] as? [[String: Any]]).compactMap { $0["name"] as? String }
     #expect(names.contains("list_devices"))
     #expect(names.contains("start_recording"))
+    #expect(Set(names.filter { $0.hasPrefix("network_") }) == networkTools)
     let devices = try client.call("list_devices")
     #expect(devices["isError"] as? Bool != true)
     #expect(String(decoding: try JSONSerialization.data(withJSONObject: devices), as: UTF8.self).contains("Fake iPhone"))
@@ -39,6 +40,12 @@ import Testing
     #expect(back["isError"] as? Bool != true)
     try await daemon.stop()
 }
+
+/// Every network tool: the daemon has a capture proxy of its own.
+let networkTools: Set<String> = [
+    "network_start", "network_stop", "network_status", "network_requests", "network_request",
+    "network_clear", "network_set_conditions", "network_export_har",
+]
 
 private final class BundleMarker: NSObject {}
 

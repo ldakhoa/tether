@@ -68,7 +68,7 @@ extension SimulatorSession: NetworkRoutingSession {
             throw DeviceError.operationFailed("The certificate \(route.certificateURL.path) does not exist, so \(device.name) cannot trust it.")
         }
 
-        let library = try await NetworkRouteLibrary.ensureBuilt(developerDirectory: simctl.developerDirectory)
+        let library = try await NetworkRouteLibrary.ensureBuilt(in: networkRouteDirectory, developerDirectory: simctl.developerDirectory)
 
         let trust = try await simctl.run(["keychain", udid, "add-root-cert", route.certificateURL.path], timeout: .seconds(60))
         guard trust.succeeded else {

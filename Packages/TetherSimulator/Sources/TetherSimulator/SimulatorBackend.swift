@@ -38,6 +38,7 @@ public final class SimulatorBackend: DeviceBackend {
 
     private let developerDirectoryOverride: URL?
     private let deviceSetPathOverride: URL?
+    private let networkRouteDirectory: URL?
     private let state = Mutex(State())
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
     /// Coalesces bursts of CoreSimulator notifications into one snapshot.
@@ -48,9 +49,13 @@ public final class SimulatorBackend: DeviceBackend {
     ///   `DEVELOPER_DIR`, then `xcode-select -p`, then /Applications/Xcode.app.
     /// - Parameter deviceSetPath: An existing CoreSimulator device set directory. Defaults to
     ///   `TETHER_SIM_DEVICE_SET` when set, or the default CoreSimulator device set.
-    public init(developerDirectory: URL? = nil, deviceSetPath: URL? = nil) {
+    /// - Parameter networkRouteDirectory: Where the library that routes a simulator's apps through
+    ///   a capture proxy is built. Defaults to Tether's folder in Application Support; a host with
+    ///   a state folder of its own passes one inside it.
+    public init(developerDirectory: URL? = nil, deviceSetPath: URL? = nil, networkRouteDirectory: URL? = nil) {
         self.developerDirectoryOverride = developerDirectory
         self.deviceSetPathOverride = deviceSetPath
+        self.networkRouteDirectory = networkRouteDirectory
     }
 
     deinit {
@@ -182,7 +187,8 @@ public final class SimulatorBackend: DeviceBackend {
         let integrated = (try? await runBlocking { try TSBDisplay.integratedDisplays(of: device) }) ?? []
         return SimulatorSession(
             device: descriptor, bridgeDevice: device, display: display, hid: hid, orientation: orientation, simctl: connection.simctl,
-            displayScale: info.mainScreenScale, isFoldable: integrated.count > 1)
+            displayScale: info.mainScreenScale, isFoldable: integrated.count > 1,
+            networkRouteDirectory: networkRouteDirectory ?? NetworkRouteLibrary.defaultDirectory)
     }
 
     // MARK: Connecting

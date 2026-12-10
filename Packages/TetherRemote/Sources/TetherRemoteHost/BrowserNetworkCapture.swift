@@ -24,6 +24,7 @@ final class BrowserNetworkCapture: Sendable {
 
     private struct State {
         var allowed = false
+        var refusal = BrowserNetworkCapture.turnedOff
         var grace: Duration = .seconds(60)
         /// Device id to the paired browser that started its capture.
         var owners: [String: String] = [:]
@@ -36,6 +37,12 @@ final class BrowserNetworkCapture: Sendable {
     var allowed: Bool {
         get { state.withLock { $0.allowed } }
         set { state.withLock { $0.allowed = newValue } }
+    }
+
+    /// What a browser is told while capture is not allowed.
+    var refusal: String {
+        get { state.withLock { $0.refusal } }
+        set { state.withLock { $0.refusal = newValue } }
     }
 
     var grace: Duration {
@@ -52,7 +59,7 @@ final class BrowserNetworkCapture: Sendable {
     /// which browser started or stopped a capture.
     func run(_ call: RemoteToolCall, on runner: any RemoteToolRunner) async throws -> RemoteToolOutput {
         guard Self.isNetworkTool(call.tool) else { return try await runner.call(call) }
-        guard allowed else { throw RemoteToolRefusal(Self.turnedOff, code: .unsupported) }
+        guard allowed else { throw RemoteToolRefusal(refusal, code: .unsupported) }
         var call = call
         call.allowsNetworkCapture = true
         var wasCapturing: Bool?

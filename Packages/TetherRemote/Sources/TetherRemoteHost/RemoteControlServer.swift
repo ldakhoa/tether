@@ -776,6 +776,12 @@ public final class RemoteControlServer: Sendable {
         if !allowed { stopBrowserCaptures() }
     }
 
+    /// What a browser is told when it asks for capture while it is not allowed. By default it
+    /// names the app's setting; a host without the app says how it is turned on there.
+    public func setBrowserNetworkCaptureRefusal(_ message: String) {
+        browserCapture.refusal = message
+    }
+
     /// How long after a browser's last connection closes the captures it started are stopped,
     /// if it has not come back: long enough for a reload or a short drop. For tests.
     func setBrowserCaptureGrace(_ grace: Duration) {
