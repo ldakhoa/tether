@@ -414,7 +414,7 @@ second for the same window:
 | Scenario | What happens | What it shows |
 | --- | --- | --- |
 | `idle` | the stream alone | the pipeline's own smoothness |
-| `drag` | a pointer drag sweeping up and down the screen, 90 moves a second | the cost of input handling and re-rendering on the stream |
+| `drag` | a pointer drag sweeping up and down the screen, 90 moves a second (`--drag-rate`) | the cost of input handling and re-rendering on the stream |
 | `ui-churn` | every half second: open or close the tools inspector, zoom in, out and to fit, open and close a menu | the cost of the page's own re-rendering and animation |
 | `duo-fold` | the demo iPhone Duo, Open and Closed every two seconds | the 3D model's frames (skipped when the host has no Xcode foldable model) |
 | `stall` | a timer blocks the main thread for 100 ms once a second | a check of the instrument itself |
@@ -436,6 +436,19 @@ page's animation frames are not a real display's refresh. Chrome, the host and t
 folders are removed when the run ends, also after a failure or an interrupt. `--help` lists the
 options. Use `--duo-screenshots <dir>` to capture the mirror in both settled poses and while
 folding in a separate headless session with still demo video. The benchmark never touches the Tether app on the Mac, its settings or its pairing.
+
+### The standalone daemon
+
+`Scripts/bench-web.sh --standalone` checks the page against `tether-daemon`, the program
+`tether serve` starts, without the Mac app. It builds the page and the daemon, then starts the
+daemon with demo devices (`--demo`) on a free port, with a temporary state folder and a Unix socket
+of its own, serving the page just built (`--web-root`), so a running Tether app or daemon is not
+touched. The demo devices redraw only when touched, so the one scenario, `standalone-drag`, selects
+the demo iPhone, waits for its picture and drags up and down it for `--seconds` after a `--warmup`
+drag. Video arrives only if the page's touches reach the device. The run is marked invalid, with
+exit status 2, unless the page went live, received and presented at least 20 frames a second during
+the drag, and logged no console errors. The daemon prints no stream statistics, so the report has
+the page's figures only.
 
 ### A real simulator
 

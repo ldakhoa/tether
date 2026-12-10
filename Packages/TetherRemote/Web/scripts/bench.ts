@@ -22,6 +22,11 @@
 // the `TetherTest-` devices, booted by `Scripts/with-simulator.sh`, which holds the machine-wide
 // simulator slot for the run; the runner refuses to start without it.
 //
+// With `--standalone` the source is the standalone daemon `tether-daemon` in demo mode, the program
+// `tether serve` starts, on a port, a socket and a state folder of its own, serving the page built
+// from this checkout. Its demo devices redraw only when touched, so the one scenario,
+// `standalone-drag`, drags on the page: video arrives only if the touches reach the device.
+//
 // Needs Node.js 22.18 or later (WebSocket and fetch are built in; the DevTools Protocol is
 // spoken directly, so there is no dependency).
 
@@ -38,12 +43,17 @@ import { quantile } from '../src/lib/bench.ts';
 
 const ROOT = resolve(import.meta.dirname, '../../../..');
 const REMOTE_PACKAGE = join(ROOT, 'Packages/TetherRemote');
+const DAEMON_PACKAGE = join(ROOT, 'Packages/TetherDaemon');
+/** Where `Scripts/build-remote-core.sh` puts the built page. */
+const WEB_ROOT = join(REMOTE_PACKAGE, 'Sources/TetherRemoteHost/Web');
 
 /** The scenarios against the demo host. */
 export const DEMO_SCENARIOS = ['idle', 'drag', 'ui-churn', 'duo-fold', 'stall', 'jitter'] as const;
 /** The scenarios against a real simulator (`--simulator`). */
 export const SIMULATOR_SCENARIOS = ['sim-animation', 'sim-scroll', 'sim-pause', 'sim-detail', 'sim-detail-text', 'sim-duo-fold'] as const;
-const SCENARIOS = [...DEMO_SCENARIOS, ...SIMULATOR_SCENARIOS] as const;
+/** The scenarios against the standalone daemon (`--standalone`). */
+export const STANDALONE_SCENARIOS = ['standalone-drag'] as const;
+const SCENARIOS = [...DEMO_SCENARIOS, ...SIMULATOR_SCENARIOS, ...STANDALONE_SCENARIOS] as const;
 type ScenarioName = (typeof SCENARIOS)[number];
 
 /** Only simulators with this name prefix are ever driven (see Scripts/with-simulator.sh). */
@@ -60,6 +70,8 @@ const USAGE = `usage: Scripts/bench-web.sh [options]
   --animate <fps>      frames a second of the demo devices' pictures (default 60)
   --jitter <ms>        how late, at most, the jitter scenario's host delivers each frame
                        (default 8; the other scenarios' host delivers on time)
+  --drag-rate <n>      pointer moves a second in the scenarios that drag (default 90, between
+                       the 60 and 120 a person's dragging produces on a 60 Hz and a 120 Hz display)
   --scenarios <list>   comma-separated subset of ${DEMO_SCENARIOS.join(', ')} against the demo
                        host (default: all), or of ${SIMULATOR_SCENARIOS.join(', ')} with
                        --simulator (default: all; sim-duo-fold needs an iPhone Duo)
@@ -68,7 +80,10 @@ const USAGE = `usage: Scripts/bench-web.sh [options]
                        and booted, so start the run as
                          Scripts/with-simulator.sh <udid> Scripts/heavy.sh Scripts/bench-web.sh --simulator <udid>
                        after building with --build-only. Implies --no-build and --no-30fps-check
-  --build-only         build the page and the host, then stop
+  --standalone         measure the standalone daemon (tether-daemon --demo) instead of the demo
+                       host: the one scenario ${STANDALONE_SCENARIOS.join(', ')} drags on its demo iPhone.
+                       Implies --no-30fps-check; --animate and --jitter do not apply
+  --build-only         build the page and the host (with --standalone, the daemon), then stop
   --no-30fps-check     skip the extra idle run at 30 frames a second
   --no-build           use the host and page as already built
   --chrome <path>      Google Chrome's executable (default: $TETHER_BENCH_CHROME, else
@@ -87,12 +102,16 @@ export interface Options {
   warmup: number;
   animate: number;
   jitter: number;
+  /** Pointer moves a second in the scenarios that drag. */
+  dragRate: number;
   scenarios: ScenarioName[];
   check30: boolean;
   build: boolean;
   buildOnly: boolean;
   /** The simulator to measure, in place of the demo host. */
   simulator?: string;
+  /** Measure the standalone daemon, in place of the demo host. */
+  standalone?: boolean;
   chrome: string;
   duoScreenshots?: string;
   /** A folder to keep each scenario's recorded timeline in. */
@@ -113,6 +132,7 @@ export function parseOptions(argv: string[]): Options {
     warmup: 4,
     animate: 60,
     jitter: 8,
+    dragRate: 90,
     scenarios: [...DEMO_SCENARIOS],
     check30: true,
     build: true,
@@ -136,6 +156,7 @@ export function parseOptions(argv: string[]): Options {
       case '--warmup': options.warmup = Number(value(argument)); break;
       case '--animate': options.animate = Number(value(argument)); break;
       case '--jitter': options.jitter = Number(value(argument)); break;
+      case '--drag-rate': options.dragRate = Number(value(argument)); break;
       case '--scenarios': {
         const names = value(argument).split(',').map((name) => name.trim()).filter(Boolean);
         if (names.length === 0) fail('--scenarios needs at least one scenario');
@@ -153,6 +174,7 @@ export function parseOptions(argv: string[]): Options {
         options.simulator = udid.toUpperCase();
         break;
       }
+      case '--standalone': options.standalone = true; break;
       case '--build-only': options.buildOnly = true; break;
       case '--no-30fps-check': options.check30 = false; break;
       case '--no-build': options.build = false; break;
@@ -170,7 +192,19 @@ export function parseOptions(argv: string[]): Options {
     }
   }
   const simulatorNames = SIMULATOR_SCENARIOS as readonly string[];
-  if (options.simulator) {
+  const standaloneNames = STANDALONE_SCENARIOS as readonly string[];
+  if (!options.standalone) {
+    const standaloneOnly = options.scenarios.filter((name) => standaloneNames.includes(name));
+    if (standaloneOnly.length > 0) fail(`${standaloneOnly.join(', ')} measures the standalone daemon: pass --standalone`);
+  }
+  if (options.standalone) {
+    if (options.simulator) fail('--standalone and --simulator measure different hosts: pass one of them');
+    if (options.duoScreenshots) fail('--duo-screenshots needs the development host: leave out --standalone');
+    if (!scenariosGiven) options.scenarios = [...STANDALONE_SCENARIOS];
+    const others = options.scenarios.filter((name) => !standaloneNames.includes(name));
+    if (others.length > 0) fail(`${others.join(', ')} measure another host; with --standalone use ${STANDALONE_SCENARIOS.join(', ')}`);
+    options.check30 = false;
+  } else if (options.simulator) {
     // A real simulator is measured with the scenarios made for one, on a host that is already built.
     if (!scenariosGiven) options.scenarios = [...SIMULATOR_SCENARIOS];
     const demoOnly = options.scenarios.filter((name) => !simulatorNames.includes(name));
@@ -185,6 +219,7 @@ export function parseOptions(argv: string[]): Options {
     if (!Number.isFinite(number) || number <= 0) fail(`${name} takes a positive number`);
   }
   if (!Number.isFinite(options.jitter) || options.jitter < 0) fail('--jitter takes a number of milliseconds');
+  if (!Number.isFinite(options.dragRate) || options.dragRate < 1 || options.dragRate > 1000) fail('--drag-rate takes a number of moves a second, from 1 to 1000');
   if (options.chrome.endsWith('.app')) options.chrome = join(options.chrome, 'Contents/MacOS/Google Chrome');
   if (!options.out) {
     const stamp = new Date().toISOString().replace(/[:T]/g, '-').replace(/\..*/, '');
@@ -260,20 +295,23 @@ function run(command: string, args: string[], cwd: string): void {
   execFileSync(command, args, { cwd, stdio: 'inherit' });
 }
 
-function build(): void {
+function build(standalone = false): void {
   const heavy = join(ROOT, 'Scripts/heavy.sh');
+  // The daemon also links the agent server, which needs the Rust core and its bindings.
+  if (standalone) run(heavy, [join(ROOT, 'Scripts/build-core.sh')], ROOT);
   run(heavy, [join(ROOT, 'Scripts/build-remote-core.sh')], ROOT);
-  run(heavy, ['swift', 'build', '-j', '8', '--product', 'tether-remote-host'], REMOTE_PACKAGE);
+  const [product, folder] = standalone ? ['tether-daemon', DAEMON_PACKAGE] : ['tether-remote-host', REMOTE_PACKAGE];
+  run(heavy, ['swift', 'build', '-j', '8', '--product', product], folder);
 }
 
-function hostBinary(): string {
-  const binPath = execFileSync('swift', ['build', '--product', 'tether-remote-host', '--show-bin-path'], {
-    cwd: REMOTE_PACKAGE,
+function builtBinary(folder: string, product: string, what: string): string {
+  const binPath = execFileSync('swift', ['build', '--product', product, '--show-bin-path'], {
+    cwd: folder,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],
   }).trim();
-  const binary = join(binPath, 'tether-remote-host');
-  if (!existsSync(binary)) fail(`the host is not built: ${binary} is missing (run without --no-build)`);
+  const binary = join(binPath, product);
+  if (!existsSync(binary)) fail(`the ${what} is not built: ${binary} is missing (run without --no-build)`);
   return binary;
 }
 
@@ -395,6 +433,95 @@ async function startHost(
   }
   if (!host.code) fail(`the host did not open pairing in time:\n${host.output.slice(-20).join('\n')}`);
   return host;
+}
+
+// MARK: Standalone daemon
+
+/** The longest Unix socket path the daemon accepts, in bytes. */
+export const SOCKET_PATH_LIMIT = 103;
+
+/** Why the daemon cannot listen on this socket path, or null when it can. */
+export function socketPathRefusal(path: string): string | null {
+  const bytes = Buffer.byteLength(path, 'utf8');
+  if (bytes <= SOCKET_PATH_LIMIT) return null;
+  return `the daemon's socket path is ${bytes} bytes long, and a Unix socket path holds at most ${SOCKET_PATH_LIMIT}: ${path}\nSet TMPDIR to a shorter folder and run again.`;
+}
+
+/**
+ * The arguments that start the daemon with demo devices, on a port, a state folder and a socket of
+ * the runner's own. Without them it would use the person's socket and state folder.
+ */
+export function daemonArguments(port: number, stateDir: string, socket: string, webRoot: string): string[] {
+  return [
+    '--demo', '--web', '--web-port', String(port), '--web-root', webRoot, '--pair',
+    '--state-dir', stateDir, '--socket', socket, '--detached', '--json',
+  ];
+}
+
+export interface Pairing {
+  /** The page's address with the code in its fragment. */
+  url: string;
+  code: string;
+  port: number;
+}
+
+/** The `pairing` event in one line of the daemon's `--json` output, or null for any other line. */
+export function parsePairingEvent(line: string): Pairing | null {
+  let record: unknown;
+  try { record = JSON.parse(line); } catch { return null; }
+  const { event, url, code, port } = (record ?? {}) as Record<string, unknown>;
+  if (event !== 'pairing' || typeof url !== 'string' || typeof code !== 'string' || !url || !code) return null;
+  const number = Number(port);
+  if (!Number.isInteger(number) || number <= 0 || number > 65535) return null;
+  return { url, code, port: number };
+}
+
+/** The pairing link with the page's frame recorder turned on. */
+export function benchLink(pairingUrl: string): string {
+  const url = new URL(pairingUrl);
+  url.search = '?bench';
+  return url.href;
+}
+
+/** Starts the daemon and waits for it to open pairing. It prints no stream statistics. */
+async function startDaemon(binary: string): Promise<{ host: Host; link: string }> {
+  const folder = makeTemporaryFolder('daemon');
+  const stateDir = join(folder, 'state');
+  mkdirSync(stateDir);
+  const socket = join(folder, 'mcp.sock');
+  const refusal = socketPathRefusal(socket);
+  if (refusal) fail(refusal);
+  const port = await freePort();
+  const child = spawn(binary, daemonArguments(port, stateDir, socket, WEB_ROOT), { stdio: ['ignore', 'pipe', 'pipe'] });
+  cleanups.push(() => stopProcess(child));
+  const host: Host = { port, seconds: [], model: [], output: [], code: '', child };
+  let link = '';
+  // Each stream is split into lines by itself, so that a message on one cannot break an event on the other.
+  for (const stream of [child.stdout, child.stderr]) {
+    let pending = '';
+    stream.on('data', (chunk: Buffer) => {
+      const lines = (pending + chunk.toString('utf8')).split('\n');
+      pending = lines.pop() ?? '';
+      for (const line of lines) {
+        host.output.push(line);
+        if (host.output.length > 2000) host.output.shift();
+        const pairing = parsePairingEvent(line);
+        if (pairing) {
+          host.code = pairing.code;
+          link = benchLink(pairing.url);
+        }
+      }
+    });
+  }
+  let exited: string | null = null;
+  child.once('exit', (code, signal) => { exited = `exited with ${code ?? signal}`; });
+  const deadline = Date.now() + 30_000;
+  while (!link && Date.now() < deadline) {
+    if (exited) fail(`the daemon ${exited}:\n${host.output.slice(-20).join('\n')}`);
+    await sleep(100);
+  }
+  if (!link) fail(`the daemon did not open pairing in time:\n${host.output.slice(-20).join('\n')}`);
+  return { host, link };
 }
 
 // MARK: Simulator
@@ -742,6 +869,8 @@ export interface ScenarioResult {
   content?: ReturnType<typeof summariseContent>;
   /** The simulator this ran against (simulator runs). */
   simulator?: SimulatorInfo;
+  /** How the page fared against the standalone daemon (`--standalone` runs). */
+  standalone?: { live: boolean; consoleErrors: string[] };
 }
 
 export interface HostWindow {
@@ -987,27 +1116,34 @@ async function idle(context: Context, name = 'idle', contentMode = ''): Promise<
 
 async function drag(context: Context, name = 'drag', warmupSeconds = 0, contentMode = ''): Promise<ScenarioResult> {
   const { page } = context;
-  if (warmupSeconds > 0) await dragSweep(page, warmupSeconds);
-  return await measure(context, name, async () => ({ input: await dragSweep(page, context.options.seconds) }), contentMode);
+  // The warm-up leaves the counting of moves to the measured sweep: a second counter on the page
+  // would count every move twice.
+  const rate = context.options.dragRate;
+  if (warmupSeconds > 0) await dragSweep(page, warmupSeconds, rate, false);
+  return await measure(context, name, async () => ({ input: await dragSweep(page, context.options.seconds, rate) }), contentMode);
 }
 
-/** Drags the pointer up and down the screen for `seconds`; returns how many moves were sent and handled. */
-async function dragSweep(page: Page, seconds: number) {
+/**
+ * Drags the pointer up and down the screen for `seconds`, `rate` moves a second; returns how many
+ * moves were sent and handled.
+ */
+async function dragSweep(page: Page, seconds: number, rate: number, countMoves = true) {
   const box = await page.evaluate<{ x: number; y: number; width: number; height: number } | null>(`(() => {
     // The 2D picture, or the stage when the Duo's 3D shell is shown instead.
     const screen = document.querySelector('#screen');
     const element = screen && !screen.hidden ? screen : document.querySelector('#stage');
     if (!element || element.hidden) return null;
     const rect = element.getBoundingClientRect();
-    globalThis.__benchMoves = 0;
-    document.querySelector('#stage').addEventListener('pointermove', () => { globalThis.__benchMoves += 1; });
+    if (${countMoves}) {
+      globalThis.__benchMoves = 0;
+      document.querySelector('#stage').addEventListener('pointermove', () => { globalThis.__benchMoves += 1; });
+    }
     return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
   })()`);
   if (!box) throw new Error('the screen is not shown');
   const centerX = box.x + box.width / 2;
   const centerY = box.y + box.height / 2;
   const amplitude = box.height * 0.3;
-  const rate = 90; // moves a second, between the 60 and 120 a person's scrolling produces
   const interval = 1000 / rate;
   await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: centerX, y: centerY });
   await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: centerX, y: centerY, button: 'left', buttons: 1, clickCount: 1 });
@@ -1191,6 +1327,14 @@ function get(object: any, path: string): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+/**
+ * The fewest frames a second the page must receive and present while it drags on the daemon's demo
+ * device. The picture is still until a touch redraws it, so frames arrive only while touches get
+ * through. A third of the stream's 60 a second leaves room for a busy Mac, and is far more than
+ * the odd frame a click or a resize would bring.
+ */
+export const STANDALONE_FRAME_FLOOR = 20;
+
 /** The instrument's own checks: if one fails, the numbers are not to be trusted. */
 export function instrumentChecks(results: ScenarioResult[]): Check[] {
   const checks: Check[] = [];
@@ -1249,6 +1393,27 @@ export function instrumentChecks(results: ScenarioResult[]): Check[] {
       name: 'a 30 a second stream is reported as about 30 presented a second',
       ok: presented >= 27 && presented <= 33,
       detail: `${presented.toFixed(1)} presented a second (the host's source: ${source === null ? 'unknown' : source.toFixed(1)} a second)`,
+    });
+  }
+  const daemon = results.find((result) => result.standalone);
+  if (daemon?.standalone) {
+    const { live, consoleErrors } = daemon.standalone;
+    checks.push({
+      name: 'the page went live against the daemon',
+      ok: live,
+      detail: live ? 'the stage showed the demo iPhone\'s video' : daemon.skipped ?? 'the stream never went live',
+    });
+    const received = get(daemon.page, 'rates.received') ?? 0;
+    const presented = get(daemon.page, 'rates.presented') ?? 0;
+    checks.push({
+      name: 'frames were received and presented during the drag',
+      ok: received >= STANDALONE_FRAME_FLOOR && presented >= STANDALONE_FRAME_FLOOR,
+      detail: `${received.toFixed(1)} received and ${presented.toFixed(1)} presented a second (at least ${STANDALONE_FRAME_FLOOR} of each; the picture changes only when a touch reaches the device)${daemon.skipped ? `; ${daemon.skipped}` : ''}`,
+    });
+    checks.push({
+      name: 'the page logged no console errors',
+      ok: consoleErrors.length === 0,
+      detail: consoleErrors.length === 0 ? 'none' : consoleErrors.slice(0, 5).join(' | '),
     });
   }
   return checks;
@@ -1499,6 +1664,7 @@ async function describeEnvironment(chrome: Chrome, page: Page, options: Options)
 
 function limitsOf(environment: Record<string, any>, results: ScenarioResult[]): string[] {
   if (environment.simulator) return simulatorLimits(environment);
+  if (results.some((result) => result.standalone)) return standaloneLimits(environment);
   const idleResult = results.find((result) => result.name === 'idle' && result.page);
   const rate = idleResult ? get(idleResult.page, 'rates.animationFrames') : null;
   const decoding = environment.videoDecoding ?? {};
@@ -1511,6 +1677,18 @@ function limitsOf(environment: Record<string, any>, results: ScenarioResult[]): 
     'Capture times are the host\'s clock converted with the clock estimate the protocol already makes from pings; its error (a millisecond or so) shifts latency figures but not intervals or cadence error.',
     'The picture is a synthetic bar and scrolling rows on a fake device: encode cost and bitrate differ from a real simulator\'s, and the host\'s pacing sees a perfectly regular source.',
     'The host and Chrome share this Mac with whatever else runs on it; the figures include that noise. Run more than once and compare medians.',
+  ];
+}
+
+function standaloneLimits(environment: Record<string, any>): string[] {
+  const decoding = environment.videoDecoding ?? {};
+  return [
+    `Whether Chrome decoded in hardware or in software is not observable from the page: it reports that hardware decoding ${decoding['prefer-hardware'] === true ? 'is' : 'is not'} supported for this configuration.`,
+    'A headless page\'s animation frames come from a timer, not from a real display\'s refresh, so they show when the page could have drawn, not what a screen showed; presentation time is the animation frame\'s timestamp, not the moment pixels left the GPU.',
+    'The daemon prints no stream statistics, so there are no host figures: only what the page saw.',
+    'The picture is a demo device\'s still screen with a dot where it is touched, redrawn on each touch: the frame rate follows the drag, and encode cost and bitrate say nothing about a real device.',
+    'Capture times are the host\'s clock converted with the estimate the protocol makes from pings; its error shifts latency figures but not intervals or cadence error.',
+    'The daemon and Chrome share this Mac with whatever else runs on it; the figures include that noise. Run more than once and compare medians.',
   ];
 }
 
@@ -1536,9 +1714,11 @@ async function main(): Promise<void> {
   const options = parseOptions(argv);
   const startedAt = new Date().toISOString();
   try {
-    if (options.build || options.buildOnly) build();
+    if (options.build || options.buildOnly) build(options.standalone);
     if (options.buildOnly) return;
-    const binary = hostBinary();
+    const binary = options.standalone
+      ? builtBinary(DAEMON_PACKAGE, 'tether-daemon', 'daemon')
+      : builtBinary(REMOTE_PACKAGE, 'tether-remote-host', 'host');
     let simulator: SimulatorInfo | undefined;
     if (options.simulator) {
       const info = simulatorInfo(options.simulator);
@@ -1576,8 +1756,36 @@ async function main(): Promise<void> {
       await stopProcess(host.child);
     }
 
+    // The standalone daemon, as `tether serve --demo` runs it.
+    if (options.standalone) {
+      const { host, link } = await startDaemon(binary);
+      const page = await Page.open(chrome.cdp, options.viewport);
+      await page.send('Page.navigate', { url: link });
+      await page.waitFor(`typeof tetherBench === 'object'`, 'the page to load', 30_000);
+      environment = await describeEnvironment(chrome, page, options);
+      const name = 'standalone-drag';
+      let live = false;
+      let result: ScenarioResult;
+      try {
+        await selectDevice(page, 'FAKE-IPHONE');
+        // The picture is still until it is touched: the first one is enough to be live.
+        await page.waitFor(`document.querySelector('#stage')?.dataset.live === 'true'`, 'the stream to go live', 45_000);
+        live = true;
+        await settle(page);
+        // The warm-up has to drag, or nothing is sent. It leaves the counting of moves to the
+        // measured sweep: a second counter on the page would count every move twice.
+        await dragSweep(page, options.warmup, options.dragRate, false);
+        result = await drag({ page, host, options, animate: 0 }, name);
+      } catch (error) {
+        result = { name, skipped: `failed: ${error instanceof Error ? error.message : error}` };
+      }
+      results.push({ ...result, standalone: { live, consoleErrors: [...page.consoleErrors] } });
+      await page.close();
+      await stopProcess(host.child);
+    }
+
     // The main run: the demo devices animate at the chosen rate.
-    if (!simulator) {
+    if (!simulator && !options.standalone) {
       const host = await startHost(binary, options.animate, `${options.animate}`);
       const page = await Page.open(chrome.cdp, options.viewport);
       await page.send('Page.navigate', { url: `http://localhost:${host.port}/?bench#pair=${encodeURIComponent(host.code)}` });

@@ -7,6 +7,7 @@
 #   Scripts/bench-web.sh --out report.json     save it there
 #   Scripts/bench-web.sh --help                every option
 #   Scripts/bench-web.sh --build-only          build the page and the host, then stop
+#   Scripts/bench-web.sh --standalone          measure the standalone daemon (tether-daemon --demo)
 #   Scripts/with-simulator.sh <udid> Scripts/heavy.sh Scripts/bench-web.sh --simulator <udid>
 #                                              measure a TetherTest- simulator instead of the demo host
 #
