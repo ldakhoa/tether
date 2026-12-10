@@ -221,7 +221,7 @@ private struct DeviceSettingsContent: View {
         systemImage: String,
         field: DeviceSettingsModel.SettingField,
         range: ClosedRange<Double>,
-        step: Double,
+        step: Double?,
         value: @escaping () -> Double,
         valueTitle: (Double) -> String = { "\(Int(($0 * 100).rounded())) percent" },
         setting: @escaping (Double) -> DeviceSetting
@@ -239,13 +239,15 @@ private struct DeviceSettingsContent: View {
         )
         let shown = valueTitle(binding.wrappedValue)
         return settingRow(title, systemImage: systemImage, field: field) {
-            Slider(value: binding, in: range, step: step) { Text(title) } onEditingChanged: { editing in
-                if editing {
-                    editingSliders.insert(field)
+            Group {
+                if let step {
+                    Slider(value: binding, in: range, step: step) { Text(title) } onEditingChanged: { editing in
+                        sliderEditingChanged(field, editing: editing, setting: setting)
+                    }
                 } else {
-                    editingSliders.remove(field)
-                    if let newValue = dragged.removeValue(forKey: field) {
-                        Task { await model.apply(setting(newValue)) }
+                    // Without ticks: a step of one percent would draw a hundred of them.
+                    Slider(value: binding, in: range) { Text(title) } onEditingChanged: { editing in
+                        sliderEditingChanged(field, editing: editing, setting: setting)
                     }
                 }
             }
@@ -253,6 +255,17 @@ private struct DeviceSettingsContent: View {
             .frame(minWidth: 80, maxWidth: 150)
             .help(shown)
             .accessibilityValue(shown)
+        }
+    }
+
+    private func sliderEditingChanged(_ field: DeviceSettingsModel.SettingField, editing: Bool, setting: @escaping (Double) -> DeviceSetting) {
+        if editing {
+            editingSliders.insert(field)
+        } else {
+            editingSliders.remove(field)
+            if let newValue = dragged.removeValue(forKey: field) {
+                Task { await model.apply(setting(newValue)) }
+            }
         }
     }
 
@@ -375,7 +388,7 @@ private struct DeviceSettingsContent: View {
         let title = model.title(for: field)
         switch field {
         case .batteryLevel:
-            sliderRow(title, systemImage: batteryImage, field: .batteryLevel, range: 0...100, step: 1,
+            sliderRow(title, systemImage: batteryImage, field: .batteryLevel, range: 0...100, step: nil,
                       value: { Double(model.state?.batteryLevel ?? 100) },
                       valueTitle: { "\(Int($0.rounded()))%" }) { .batteryLevel(Int($0.rounded())) }
         case .charger:

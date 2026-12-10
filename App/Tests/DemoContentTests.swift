@@ -60,6 +60,27 @@ struct DemoAppActionsTests {
         try renderInWindow(tab, size: CGSize(width: 280, height: 708), name: "demo-app-actions-dark")
     }
 
+    /// The Settings tab of an Android emulator, with its Battery and Emulated Network sections,
+    /// for review; written to `TETHER_SNAPSHOT_DIR` as the App Actions tab is.
+    @Test func anEmulatorsSettingsTabRendersItsBatteryAndNetworkLink() async throws {
+        let session = FakeSession(device: DeviceDescriptor(
+            id: "00000000-0000-0000-0000-00000000A001", name: "Test Pixel", kind: .emulator, platform: .android,
+            osVersion: "15", modelName: "Pixel 9", state: .booted, backendID: "android"
+        ))
+        for setting: DeviceSetting in [
+            .batteryLevel(37), .charger(.none), .batteryStatus(.discharging),
+            .networkSpeed(NetworkSpeed.preset("edge")!),
+            .networkLatency(NetworkLatency(minimumMilliseconds: 100, maximumMilliseconds: 300)),
+        ] {
+            try await session.apply(setting)
+        }
+        let model = DeviceSettingsModel(session: session)
+        await model.refresh()
+        #expect(model.state?.batteryLevel == 37)
+        let tab = DeviceSettingsTab(model: model).background(Color(nsColor: .windowBackgroundColor))
+        try renderInWindow(tab, size: CGSize(width: 280, height: 1100), name: "emulator-settings-dark")
+    }
+
     /// A SwiftUI view is drawn partly by AppKit, which `ImageRenderer` leaves out: render a
     /// hosting view's layer in a window that is never shown.
     private func renderInWindow(_ view: some View, size: CGSize, name: String) throws {
