@@ -339,6 +339,8 @@ final class DeviceListModel {
         defer { transitioning.remove(id) }
         do {
             try await registry.configureEmulator(id, configuration)
+            // Show the new name at once instead of waiting for the registry's next update.
+            apply(await registry.devices())
             return nil
         } catch {
             return error.localizedDescription

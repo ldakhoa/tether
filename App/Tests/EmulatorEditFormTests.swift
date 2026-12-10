@@ -51,7 +51,8 @@ struct EmulatorEditFormTests {
 
     @Test func sizesReadAsPeopleWriteThem() {
         #expect(EditEmulatorForm.sizeLabel(megabytes: 512) == "512 MB")
-        #expect(EditEmulatorForm.sizeLabel(megabytes: 1536) == "1.5 GB")
+        // The decimal separator follows the person's region.
+        #expect(EditEmulatorForm.sizeLabel(megabytes: 1536) == "\(1.5.formatted()) GB")
         #expect(EditEmulatorForm.sizeLabel(megabytes: 6144) == "6 GB")
     }
 
