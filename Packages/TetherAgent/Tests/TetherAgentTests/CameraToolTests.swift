@@ -140,13 +140,18 @@ struct CameraToolTests {
         #expect(setup.session.calls.isEmpty)
     }
 
-    @Test func aDeviceWithoutTheCameraSaysSo() async throws {
-        let setup = setup(unsupportedReason: "The simulator camera works on iPhone and iPad simulators only.")
+    @Test func aDeviceWithoutTheCameraSaysWhy() async throws {
+        let reason = "Tether’s simulator camera library is missing from this build."
+        let setup = setup(unsupportedReason: reason)
         let client = try await setup.fixture.started()
         defer { client.close() }
-        let result = try await client.call("set_camera_feed", ["source": "off"])
-        #expect(result.isError)
-        #expect(result.text.contains("does not support it"), "\(result.text)")
+        for result in [
+            try await client.call("set_camera_feed", ["source": "off"]),
+            try await client.call("get_camera_feed", [:]),
+        ] {
+            #expect(result.isError)
+            #expect(result.text.contains(reason), "\(result.text)")
+        }
         #expect(setup.session.calls.isEmpty)
     }
 }

@@ -3,9 +3,9 @@ import TetherCore
 internal import TetherCoreFFI
 
 // The simulator-camera half of `FfiSessionHost`: `TetherCore.CameraFeedSession`'s source and
-// launch calls. A session that is not a `CameraFeedSession`, or that cannot have the camera,
-// throws the same `unsupported` error a missing capability does; the core turns that into a
-// sentence that names the device.
+// launch calls. A session that is not a `CameraFeedSession` throws the same `unsupported` error a
+// missing capability does; the core turns that into a sentence that names the device. One that
+// cannot have the camera says why itself.
 //
 // The core names a Mac camera the way the agent did, by name or id; this side matches it against
 // the cameras macOS lists, so a wrong name comes back with the right ones.
@@ -82,8 +82,11 @@ extension SessionAdapter {
 
     /// The session as a `CameraFeedSession` that can have the camera.
     private func cameraSession() throws -> any CameraFeedSession {
-        guard let camera = session as? any CameraFeedSession, camera.cameraFeedUnsupportedReason == nil else {
+        guard let camera = session as? any CameraFeedSession else {
             throw FfiDeviceError.Unsupported(operation: "the simulator camera")
+        }
+        if let reason = camera.cameraFeedUnsupportedReason {
+            throw FfiDeviceError.OperationFailed(message: reason)
         }
         return camera
     }

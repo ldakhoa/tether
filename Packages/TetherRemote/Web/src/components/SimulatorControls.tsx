@@ -22,6 +22,9 @@ export function SimulatorControls({ callTool, toolNames, memoryWarningOnly = fal
   const canSetDebug = !memoryWarningOnly && toolNames.has('set_ca_debug');
   const canWarn = toolNames.has('simulate_memory_warning');
   const [camera, setCamera] = useState<ReturnType<typeof parseCameraFeed> | null>(null);
+  // Why the camera's state could not be read. It stays in the camera's own card: the read is the
+  // page's, not something the person asked for.
+  const [cameraProblem, setCameraProblem] = useState('');
   const [debug, setDebug] = useState<Partial<Record<CADebugOption, boolean>>>({});
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
@@ -44,8 +47,14 @@ export function SimulatorControls({ callTool, toolNames, memoryWarningOnly = fal
   }, []);
 
   const readCamera = useCallback(async (current: () => boolean) => {
-    const next = parseCameraFeed(await callTool('get_camera_feed'));
-    if (current()) setCamera(next);
+    try {
+      const next = parseCameraFeed(await callTool('get_camera_feed'));
+      if (!current()) return;
+      setCamera(next);
+      setCameraProblem('');
+    } catch (failure) {
+      if (current()) setCameraProblem(errorMessage(failure));
+    }
   }, [callTool]);
 
   useEffect(() => {
@@ -80,12 +89,14 @@ export function SimulatorControls({ callTool, toolNames, memoryWarningOnly = fal
     <>
       {(canReadCamera || canSetCamera) && (
         <MacCollapsibleCard ariaLabelledBy="simulator-camera" title="Simulator Camera"
-          icon={<Camera className="w-[15px] h-[15px]" aria-hidden />} summary={camera?.source.replaceAll('_', ' ')}>
+          icon={<Camera className="w-[15px] h-[15px]" aria-hidden />}
+          summary={cameraProblem ? 'Unavailable' : camera?.source.replaceAll('_', ' ')}>
+          {cameraProblem && <p id="camera-problem" className="text-[11.5px] text-secondary break-words">{cameraProblem}</p>}
           {canReadCamera && (
             <button type="button" className="push-button small" disabled={busy}
               onClick={() => void run(readCamera)}>Refresh Camera</button>
           )}
-          {canSetCamera && (
+          {canSetCamera && !cameraProblem && (
             <>
               <div className="flex gap-1.5">
                 <button type="button" className="push-button small" aria-pressed={camera?.source === 'placeholder'}
