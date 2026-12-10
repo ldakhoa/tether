@@ -1160,9 +1160,15 @@ impl Tool {
                         ),
                     ),
                     (
+                        "reading_order",
+                        boolean(
+                            "List what VoiceOver (TalkBack on Android) would stop on, in the order it reads them, with what it says and where its double tap lands. Not with refs or interactive_only. Default false.",
+                        ),
+                    ),
+                    (
                         "format",
                         choice(
-                            "text (default): one line per element. json: an object with screen (width, height) and root, a tree of elements with role, label, value, identifier, hint, frame (x, y, width, height), enabled, traits and children; with interactive_only or refs, elements, a flat list of them.",
+                            "text (default): one line per element. json: an object with screen (width, height) and root, a tree of elements with role, label, value, identifier, hint, frame (x, y, width, height), enabled, traits and children; with interactive_only or refs, elements, a flat list of them; with reading_order, reader and stops (announcement, label, value, traits, hint, heading, frame, activation_point).",
                             &["text", "json"],
                         ),
                     ),

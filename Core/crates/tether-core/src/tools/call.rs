@@ -130,6 +130,8 @@ pub enum ToolCall {
         interactive_only: bool,
         refs: bool,
         include_offscreen: bool,
+        /// What VoiceOver or TalkBack would read, in order, instead of the tree.
+        reading_order: bool,
         /// `format: "json"`: structured output instead of lines.
         json: bool,
     },
@@ -583,12 +585,23 @@ impl ToolCall {
                 }
                 Self::SaveScreenshot { path }
             }
-            Tool::DescribeUi => Self::DescribeUi {
-                interactive_only: args.bool("interactive_only")?.unwrap_or(false),
-                refs: args.bool("refs")?.unwrap_or(false),
-                include_offscreen: args.bool("include_offscreen")?.unwrap_or(false),
-                json: args.choice("format", &["text", "json"])? == Some("json"),
-            },
+            Tool::DescribeUi => {
+                let interactive_only = args.bool("interactive_only")?.unwrap_or(false);
+                let refs = args.bool("refs")?.unwrap_or(false);
+                let reading_order = args.bool("reading_order")?.unwrap_or(false);
+                if reading_order && (refs || interactive_only) {
+                    return Err(ToolFailure::Invalid(
+                        "describe_ui: \"reading_order\" lists what the screen reader stops on, so it takes neither \"refs\" nor \"interactive_only\".".into(),
+                    ));
+                }
+                Self::DescribeUi {
+                    interactive_only,
+                    refs,
+                    include_offscreen: args.bool("include_offscreen")?.unwrap_or(false),
+                    reading_order,
+                    json: args.choice("format", &["text", "json"])? == Some("json"),
+                }
+            }
             Tool::Settle => Self::Settle(settle_options(false)?),
             Tool::Tap => Self::Tap {
                 target: target()?,

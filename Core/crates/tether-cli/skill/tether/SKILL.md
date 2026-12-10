@@ -32,9 +32,9 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 
 ## 2. Look before you act
 
-- Start with `describe_ui` for roles, labels, values, identifiers and frames. Use `refs=true`
-  to get short refs such as `@e2`, `interactive_only=true` to focus on controls, and
-  `include_offscreen=true` with refs to also see elements outside the visible area.
+- Start with `describe_ui` for roles, labels, values, identifiers and frames. Use `refs=true` to
+  get refs such as `@e2`, `interactive_only=true` for controls, `include_offscreen=true` with refs
+  for off-screen elements, and `reading_order=true` for what VoiceOver reads, in order.
 - `screenshot` returns an image, which costs far more to read and gives you pixels, not labels.
   Use it when the question is how something looks (layout, colour, an icon, a map, an image,
   a game) or when `describe_ui` shows nothing useful (a custom-drawn or remote view).

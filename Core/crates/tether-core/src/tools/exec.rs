@@ -13,6 +13,7 @@ use super::call::{
 use super::navigation::{self, NavigationCall};
 use super::session::unless_cancelled;
 use super::{Content, ToolFailure, ToolHost, ToolOutput, settle};
+use crate::accessibility::voiceover;
 use crate::ax_refs::{self, RefError, SnapshotFilter};
 use crate::build::{BuildEvent, BuildRequest, install_and_launch};
 use crate::crash;
@@ -174,10 +175,22 @@ impl Executor<'_> {
                 interactive_only,
                 refs,
                 include_offscreen,
+                reading_order,
                 json,
             } => {
                 let tree = session.ui_tree().await?;
-                let text = if *refs {
+                let text = if *reading_order {
+                    let reader = if device.platform == DevicePlatform::Android {
+                        "TalkBack"
+                    } else {
+                        "VoiceOver"
+                    };
+                    if *json {
+                        voiceover::describe_json(&tree, reader)
+                    } else {
+                        voiceover::describe(&tree, reader)
+                    }
+                } else if *refs {
                     let snapshot = ax_refs::lock(&self.host.ax_refs)
                         .entry(device.id.clone())
                         .or_default()

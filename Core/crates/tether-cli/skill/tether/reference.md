@@ -76,6 +76,9 @@ Tether may offer more tools than this file lists.
 - `describe_ui`: `interactive_only`, `format` (`text` | `json`), `refs` (default false),
   `include_offscreen` (default false, applies with refs). Ref mode lists elements in tree order
   with their refs, roles, frames and centers, and sets the baseline for the device's next diff.
+  `reading_order` (default false, not with `refs` or `interactive_only`) lists what VoiceOver
+  (TalkBack on Android) stops on, in the order it reads them, with what it says and the point its
+  double tap lands on; it is worked out from the tree, so an app's own reading order may differ.
 - `settle`: `timeout_ms` (default 3000, max 30000), `format` (`text` | `json`).
   Returns settled, waited_ms, reason (ax-quiet, frames-quiet or timeout), and a diff from the
   last ref snapshot or diff. The added and removed lists contain elements with refs. The
@@ -341,7 +344,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether devices [--booted]`, `tether boot <device> [--cold]`, `tether shutdown <device>`, `tether sim-create <name> --model <type> [--os v]`, `tether sim-delete <device>`, `tether sim-models` | `list_devices`, `boot_device`, `shutdown_device`, `create_simulator`, `delete_simulator`, `list_simulator_models` |
 | `tether simulator run [--model <type>] [--os v] [--name n] [--keep] -- <command…>` | `create_simulator` (temporary), `boot_device`, then the command with `TETHER_DEVICE=<id>`, then `delete_simulator` |
 | `tether devices select [<device>]`, `tether devices remove <device>`, `tether devices unpair <device>`, `tether mirror start\|stop\|reconnect [<device>]` | `select_device`, `remove_device_from_list`, `unpair_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` |
-| `tether screenshot [-o file]`, `tether elements [--interactive] [--refs [--all]]` | `screenshot`, `describe_ui` |
+| `tether screenshot [-o file]`, `tether elements [--interactive] [--refs [--all]] [--reading-order]` | `screenshot`, `describe_ui` |
 | `tether settle [--timeout <ms>] [--json]` | `settle` |
 | `tether tap @eN`, `tether double-tap @eN`, `tether long-press @eN` (each accepts `--settle [--timeout <ms>]`) | `tap`, `double_tap`, `long_press` |
 | `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `swipe`, `drag`, `scroll`, `pinch` |

@@ -107,6 +107,9 @@ final class DemoToolRunner: RemoteToolRunner {
         switch call.tool {
         case "describe_ui":
             let root = try await session.uiTree()
+            if arguments["reading_order"] as? Bool == true {
+                return RemoteToolOutput(text: Self.json(DemoReadingOrder(root)))
+            }
             return RemoteToolOutput(text: Self.json(DemoTree(screen: .init(root.frame.size), root: DemoElement(root))))
         case "list_apps":
             let running = Set((try? await session.runningApps()) ?? []).union(launched.withLock { $0 })
@@ -492,6 +495,45 @@ private struct DemoElement: Encodable {
         enabled = element.isEnabled
         traits = element.traits
         children = element.children.map(DemoElement.init)
+    }
+}
+
+/// `describe_ui` with `reading_order` and `format` json, in the core's shape. The core works the
+/// order out as VoiceOver does; the demo's screen only needs its elements top to bottom.
+private struct DemoReadingOrder: Encodable {
+    struct Stop: Encodable {
+        struct Point: Encodable { var x, y: Double }
+        var announcement: String
+        var label, value, hint: String?
+        var traits: [String]
+        var heading: Bool
+        var frame: DemoElement.Frame
+        var activation_point: Point
+    }
+    var screen: DemoTree.Size
+    var reader = "VoiceOver"
+    var stops: [Stop]
+    var omitted = 0
+
+    init(_ root: UIElement) {
+        func leaves(_ element: UIElement) -> [UIElement] {
+            element.children.isEmpty ? [element] : element.children.flatMap(leaves)
+        }
+        screen = DemoTree.Size(root.frame.size)
+        stops = root.children.flatMap(leaves)
+            .filter { !$0.frame.isEmpty }
+            .sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
+            .map { element in
+                let heading = element.role == "Heading" || element.traits.contains("header")
+                let kind = heading ? "Heading" : element.role == "StaticText" ? nil : element.role
+                let element = DemoElement(element)
+                return Stop(
+                    announcement: [element.label, element.value, kind].compactMap(\.self).joined(separator: ", "),
+                    label: element.label, value: element.value, hint: element.hint,
+                    traits: [kind].compactMap(\.self), heading: heading, frame: element.frame,
+                    activation_point: .init(
+                        x: element.frame.x + element.frame.width / 2, y: element.frame.y + element.frame.height / 2))
+            }
     }
 }
 

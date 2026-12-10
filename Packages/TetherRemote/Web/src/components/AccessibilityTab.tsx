@@ -1,6 +1,6 @@
-// Accessibility Audit inspector tab matching Tether Mac's AccessibilityTab: checks labels,
-// touch targets, contrast, images, duplicate labels and largest text size, with live issue
-// highlights on the mirrored screen.
+// The Accessibility inspector tab, matching Tether Mac's AccessibilityTab: an audit of labels,
+// touch targets, contrast, images, duplicate labels and largest text size with live issue
+// highlights on the mirrored screen, and the screen-reader navigator (ReadingOrder.tsx).
 
 import { AlertCircle, AlertTriangle, Check, CheckCircle2, Contrast, Copy, Info, Loader2, Scan, Type } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -14,15 +14,20 @@ import type {
   CallTool,
   ElementHighlight,
   ElementTree,
+  Point,
   Size,
 } from '../types.ts';
-import { MacSection } from '../ui/MacControls.tsx';
+import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
+import { ReadingOrder } from './ReadingOrder.tsx';
 
 interface AccessibilityTabProps {
   callTool: CallTool;
   fallbackScreen: Size | null;
+  /** Names the navigator TalkBack. */
+  android: boolean;
+  onTap: (point: Point, treeScreen: Size) => boolean;
   onHighlightChange: (highlight: ElementHighlight | null) => void;
 }
 
@@ -75,7 +80,11 @@ function summarizeReport(report: AccessibilityAuditReport): string {
   return parts.join(', ');
 }
 
-export function AccessibilityTab({ callTool, fallbackScreen, onHighlightChange }: AccessibilityTabProps) {
+export function AccessibilityTab({ callTool, fallbackScreen, android, onTap, onHighlightChange }: AccessibilityTabProps) {
+  const [section, setSection] = useState<'audit' | 'reader'>('audit');
+  // The navigator is made when first asked for, and kept so it holds its place.
+  const [readerOpened, setReaderOpened] = useState(false);
+  const reader = android ? 'TalkBack' : 'VoiceOver';
   const [checksLargestText, setChecksLargestText] = useState(false);
   const [checksContrast, setChecksContrast] = useState(true);
   const [auditing, setAuditing] = useState(false);
@@ -98,7 +107,7 @@ export function AccessibilityTab({ callTool, fallbackScreen, onHighlightChange }
 
   // While something is outlined, look now and then at whether its screen is still the one shown.
   useEffect(() => {
-    if (!audited || !outlined.length) return;
+    if (section !== 'audit' || !audited || !outlined.length) return;
     let current = true;
     let timer: ReturnType<typeof setTimeout>;
     const check = async () => {
@@ -115,13 +124,15 @@ export function AccessibilityTab({ callTool, fallbackScreen, onHighlightChange }
       current = false;
       clearTimeout(timer);
     };
-  }, [audited, outlined, callTool]);
+  }, [section, audited, outlined, callTool]);
 
   // Clear highlight on unmount.
   useEffect(() => () => onHighlightChange(null), [onHighlightChange]);
 
   // Publish the outlines onto the mirrored canvas, unless their screen has gone.
   useEffect(() => {
+    // The navigator outlines its own element.
+    if (section !== 'audit') return;
     if (!report || !treeScreen || moved || !outlined.length) {
       onHighlightChange(null);
       return;
@@ -134,7 +145,7 @@ export function AccessibilityTab({ callTool, fallbackScreen, onHighlightChange }
       severity: chosen?.severity,
       extraFrames: outlined.slice(1),
     });
-  }, [report, treeScreen, selectedId, showsAll, moved, outlined, onHighlightChange]);
+  }, [section, report, treeScreen, selectedId, showsAll, moved, outlined, onHighlightChange]);
 
   const grouped = useMemo(() => {
     if (!report) return [];
@@ -179,136 +190,163 @@ export function AccessibilityTab({ callTool, fallbackScreen, onHighlightChange }
 
   return (
     <div className="flex flex-1 flex-col gap-3 min-h-0 overflow-y-auto thin-scroll pb-3">
-      <section className="mac-card px-2.5 divide-y divide-separator" aria-label="Audit options">
-        <div className="flex items-center justify-between gap-2 min-h-[36px] py-1">
-          <MacTooltip label="Temporarily switches to the largest accessibility text size, audits, and restores it">
-            <span className="inline-flex items-center gap-2 text-[12px] text-primary">
-              <Type className="w-[15px] h-[15px] text-secondary" strokeWidth={1.75} aria-hidden />
-              Largest Text Size
-            </span>
-          </MacTooltip>
-          <MacSwitch
-            ariaLabel="Check with largest text size"
-            checked={checksLargestText}
-            disabled={auditing}
-            onCheckedChange={setChecksLargestText}
-          />
-        </div>
+      <MacSegmentedControl
+        ariaLabel="Section"
+        value={section}
+        options={[{ value: 'audit', label: 'Audit' }, { value: 'reader', label: reader }]}
+        onChange={(next) => {
+          if (next === 'reader') {
+            setReaderOpened(true);
+            onHighlightChange(null);
+          }
+          setSection(next);
+        }}
+      />
 
-        <div className="flex items-center justify-between gap-2 min-h-[36px] py-1">
-          <span className="inline-flex items-center gap-2 text-[12px] text-primary">
-            <Contrast className="w-[15px] h-[15px] text-secondary" strokeWidth={1.75} aria-hidden />
-            Check Contrast
-          </span>
-          <MacSwitch
-            ariaLabel="Estimate text contrast"
-            checked={checksContrast}
-            disabled={auditing}
-            onCheckedChange={setChecksContrast}
-          />
-        </div>
-
-        <div className="py-2.5">
-          <button
-            type="button"
-            className="push-button primary w-full h-[28px]"
-            disabled={auditing}
-            onClick={() => void runAudit()}
-          >
-            {auditing ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />
-                Auditing…
-              </>
-            ) : (
-              'Run Audit'
-            )}
-          </button>
-        </div>
-      </section>
-
-      {error && (
-        <p className="px-2.5 py-1.5 rounded-[8px] bg-error/12 border border-error/25 text-[11.5px] text-error break-words" role="alert">
-          {error}
-        </p>
+      {readerOpened && (
+        <ReadingOrder
+          active={section === 'reader'}
+          reader={reader}
+          callTool={callTool}
+          onTap={onTap}
+          onHighlightChange={onHighlightChange}
+        />
       )}
 
-      {!report && !auditing && (
-        <p className="px-1 text-[11.5px] leading-relaxed text-secondary">
-          Checks the screen the device shows now: labels, touch targets, text contrast, images and repeated labels.
-        </p>
-      )}
-
-      {report && moved && outlined.length > 0 && (
-        <p id="audit-moved" className="px-1 text-[11.5px] leading-relaxed text-secondary" role="status">
-          The screen has changed since this audit, so its issues are not outlined. Run it again.
-        </p>
-      )}
-
-      {report && (
+      {section === 'audit' && (
         <>
-          <section className="mac-card px-2.5 divide-y divide-separator" aria-label="Audit summary">
-            <div className="flex items-center justify-between gap-2 min-h-[36px] py-1.5">
-              <span className="inline-flex items-center gap-2 text-[12px] font-medium text-primary min-w-0">
-                {report.issues.length === 0
-                  ? <CheckCircle2 className="w-4 h-4 text-success flex-none" strokeWidth={1.9} aria-hidden />
-                  : <AlertTriangle className="w-4 h-4 text-warning flex-none" strokeWidth={1.9} aria-hidden />}
-                <span className="truncate">{summarizeReport(report)}</span>
-              </span>
-              {report.text && (
-                <MacTooltip label={copied ? 'Copied' : 'Copy Report as Text'}>
-                  <button
-                    type="button"
-                    aria-label="Copy report"
-                    onClick={copyReport}
-                    className="grid place-items-center flex-none w-6 h-6 rounded-[6px] text-secondary hover:text-primary hover:bg-hover transition-colors"
-                  >
-                    {copied
-                      ? <Check className="w-3.5 h-3.5 text-success" strokeWidth={2.2} aria-hidden />
-                      : <Copy className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
-                  </button>
-                </MacTooltip>
-              )}
+          <section className="mac-card px-2.5 divide-y divide-separator" aria-label="Audit options">
+            <div className="flex items-center justify-between gap-2 min-h-[36px] py-1">
+              <MacTooltip label="Temporarily switches to the largest accessibility text size, audits, and restores it">
+                <span className="inline-flex items-center gap-2 text-[12px] text-primary">
+                  <Type className="w-[15px] h-[15px] text-secondary" strokeWidth={1.75} aria-hidden />
+                  Largest Text Size
+                </span>
+              </MacTooltip>
+              <MacSwitch
+                ariaLabel="Check with largest text size"
+                checked={checksLargestText}
+                disabled={auditing}
+                onCheckedChange={setChecksLargestText}
+              />
             </div>
 
             <div className="flex items-center justify-between gap-2 min-h-[36px] py-1">
               <span className="inline-flex items-center gap-2 text-[12px] text-primary">
-                <Scan className="w-[15px] h-[15px] text-secondary" strokeWidth={1.75} aria-hidden />
-                Show All on Canvas
+                <Contrast className="w-[15px] h-[15px] text-secondary" strokeWidth={1.75} aria-hidden />
+                Check Contrast
               </span>
               <MacSwitch
-                ariaLabel="Show all issues on canvas"
-                checked={showsAll}
-                disabled={report.issues.length === 0}
-                onCheckedChange={setShowsAll}
+                ariaLabel="Estimate text contrast"
+                checked={checksContrast}
+                disabled={auditing}
+                onCheckedChange={setChecksContrast}
               />
+            </div>
+
+            <div className="py-2.5">
+              <button
+                type="button"
+                className="push-button primary w-full h-[28px]"
+                disabled={auditing}
+                onClick={() => void runAudit()}
+              >
+                {auditing ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden />
+                    Auditing…
+                  </>
+                ) : (
+                  'Run Audit'
+                )}
+              </button>
             </div>
           </section>
 
-          {grouped.map((group) => (
-            <MacSection key={group.key} title={`${group.title} (${group.issues.length})`}>
-              <ul className="m-0 p-1 list-none divide-y divide-separator">
-                {group.issues.map((issue) => (
-                  <IssueRow
-                    key={issue.id}
-                    issue={issue}
-                    selected={issue.id === selectedId}
-                    onSelect={() => {
-                      setShowsAll(false);
-                      setSelectedId((prev) => (prev === issue.id ? null : issue.id));
-                    }}
-                  />
-                ))}
-              </ul>
-            </MacSection>
-          ))}
+          {error && (
+            <p className="px-2.5 py-1.5 rounded-[8px] bg-error/12 border border-error/25 text-[11.5px] text-error break-words" role="alert">
+              {error}
+            </p>
+          )}
 
-          {report.notes.length > 0 && (
-            <div className="flex flex-col gap-1 px-1 text-[10.5px] leading-relaxed text-tertiary">
-              {report.notes.map((note, idx) => (
-                <p key={idx}>{note}</p>
+          {!report && !auditing && (
+            <p className="px-1 text-[11.5px] leading-relaxed text-secondary">
+              Checks the screen the device shows now: labels, touch targets, text contrast, images and repeated labels.
+            </p>
+          )}
+
+          {report && moved && outlined.length > 0 && (
+            <p id="audit-moved" className="px-1 text-[11.5px] leading-relaxed text-secondary" role="status">
+              The screen has changed since this audit, so its issues are not outlined. Run it again.
+            </p>
+          )}
+
+          {report && (
+            <>
+              <section className="mac-card px-2.5 divide-y divide-separator" aria-label="Audit summary">
+                <div className="flex items-center justify-between gap-2 min-h-[36px] py-1.5">
+                  <span className="inline-flex items-center gap-2 text-[12px] font-medium text-primary min-w-0">
+                    {report.issues.length === 0
+                      ? <CheckCircle2 className="w-4 h-4 text-success flex-none" strokeWidth={1.9} aria-hidden />
+                      : <AlertTriangle className="w-4 h-4 text-warning flex-none" strokeWidth={1.9} aria-hidden />}
+                    <span className="truncate">{summarizeReport(report)}</span>
+                  </span>
+                  {report.text && (
+                    <MacTooltip label={copied ? 'Copied' : 'Copy Report as Text'}>
+                      <button
+                        type="button"
+                        aria-label="Copy report"
+                        onClick={copyReport}
+                        className="grid place-items-center flex-none w-6 h-6 rounded-[6px] text-secondary hover:text-primary hover:bg-hover transition-colors"
+                      >
+                        {copied
+                          ? <Check className="w-3.5 h-3.5 text-success" strokeWidth={2.2} aria-hidden />
+                          : <Copy className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                      </button>
+                    </MacTooltip>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 min-h-[36px] py-1">
+                  <span className="inline-flex items-center gap-2 text-[12px] text-primary">
+                    <Scan className="w-[15px] h-[15px] text-secondary" strokeWidth={1.75} aria-hidden />
+                    Show All on Canvas
+                  </span>
+                  <MacSwitch
+                    ariaLabel="Show all issues on canvas"
+                    checked={showsAll}
+                    disabled={report.issues.length === 0}
+                    onCheckedChange={setShowsAll}
+                  />
+                </div>
+              </section>
+
+              {grouped.map((group) => (
+                <MacSection key={group.key} title={`${group.title} (${group.issues.length})`}>
+                  <ul className="m-0 p-1 list-none divide-y divide-separator">
+                    {group.issues.map((issue) => (
+                      <IssueRow
+                        key={issue.id}
+                        issue={issue}
+                        selected={issue.id === selectedId}
+                        onSelect={() => {
+                          setShowsAll(false);
+                          setSelectedId((prev) => (prev === issue.id ? null : issue.id));
+                        }}
+                      />
+                    ))}
+                  </ul>
+                </MacSection>
               ))}
-            </div>
+
+              {report.notes.length > 0 && (
+                <div className="flex flex-col gap-1 px-1 text-[10.5px] leading-relaxed text-tertiary">
+                  {report.notes.map((note, idx) => (
+                    <p key={idx}>{note}</p>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </>
       )}

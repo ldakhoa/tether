@@ -80,6 +80,7 @@ import type {
   Rect,
   RemoteTool,
   Screenshot,
+  Point,
   Size,
   StageMessage,
 } from './types.ts';
@@ -1071,6 +1072,8 @@ export function App() {
     inspectApiRef.current?.hover(null);
   }, []);
 
+  const tapScreen = useCallback((point: Point, treeScreen: Size) => inputRef.current?.tapAt(point, treeScreen) ?? false, []);
+
   // Stage overlay message.
   const stageMessage = useMemo<StageMessage>(() => {
     if (fatalError) {
@@ -1755,6 +1758,7 @@ export function App() {
           inspecting={inspecting}
           onSetInspecting={setInspecting}
           onHighlightChange={handleHighlightChange}
+          onTapScreen={tapScreen}
           inspectApiRef={inspectApiRef}
           onResizeStart={(event) => startPanelResize('inspector', event)}
         />

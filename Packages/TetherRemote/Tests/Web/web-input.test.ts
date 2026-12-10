@@ -583,3 +583,26 @@ test('Show Touches is told where the fingers are, and while it is off nothing is
   // The device still gets every finger.
   assert.equal(f.touches().filter(({ phase }) => phase === 'moved').length, 4);
 });
+
+test('a tap the page makes goes where the element is, however the screen is turned', (t) => {
+  const f = fixture(t);
+  assert.equal(f.input.tapAt({ x: 25, y: 150 }, { width: 100, height: 200 }), true);
+  t.mock.timers.tick(100);
+  assert.deepEqual(f.touches().map((touch) => [touch.phase, touch.x, touch.y]), [['began', 0.25, 0.75], ['ended', 0.25, 0.75]]);
+
+  f.sent.length = 0;
+  f.mirror.orientation = 'landscapeLeft';
+  assert.equal(f.input.tapAt({ x: 50, y: 25 }, { width: 200, height: 100 }), true);
+  t.mock.timers.tick(100);
+  const turned = f.touches()[0];
+  assert.deepEqual(
+    [turned.x, turned.y],
+    [wasm.viewToNative(50, 25, 200, 100, 100, 200, 'landscapeLeft', true).x,
+      wasm.viewToNative(50, 25, 200, 100, 100, 200, 'landscapeLeft', true).y],
+  );
+
+  f.sent.length = 0;
+  f.input.setHeld(true);
+  assert.equal(f.input.tapAt({ x: 1, y: 1 }, { width: 200, height: 100 }), false);
+  assert.equal(f.sent.length, 0);
+});

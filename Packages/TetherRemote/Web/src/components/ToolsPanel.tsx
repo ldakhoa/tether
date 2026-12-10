@@ -20,6 +20,7 @@ import type {
   MirrorView,
   Orientation,
   RemoteTool,
+  Point,
   Size,
 } from '../types.ts';
 import {
@@ -154,6 +155,8 @@ interface ToolsPanelProps {
   inspecting: boolean;
   onSetInspecting: (value: boolean) => void;
   onHighlightChange: (value: ElementHighlight | null) => void;
+  /** Taps a point of the element tree's screen; false when the screen takes no touch now. */
+  onTapScreen: (point: Point, treeScreen: Size) => boolean;
   inspectApiRef: RefObject<InspectAPI | null>;
   onResizeStart?: (event: React.PointerEvent<HTMLDivElement>) => void;
 }
@@ -190,6 +193,7 @@ export function ToolsPanel({
   inspecting,
   onSetInspecting,
   onHighlightChange,
+  onTapScreen,
   inspectApiRef,
   onResizeStart,
 }: ToolsPanelProps) {
@@ -1194,6 +1198,8 @@ export function ToolsPanel({
               key={deviceId}
               callTool={callTool}
               fallbackScreen={uprightScreen}
+              android={device?.platform === 'android'}
+              onTap={onTapScreen}
               onHighlightChange={onHighlightChange}
             />
           </section>

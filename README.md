@@ -205,7 +205,7 @@ reverse proxy.
 | Network | App Metrics shows live URLSession summaries from opted-in Debug apps on iOS simulators. Proxy captures HTTP and HTTPS headers and bodies, exports HAR and cURL, and can slow or fail traffic. |
 | Build & Run | Builds an Xcode or Android Gradle project onto the device and runs it, with a history of builds: count, median time, clean against incremental, failures. |
 | App Actions | Send a push notification (iOS simulators), grant or revoke runtime permissions, override the status bar, reset the keychain (iOS simulators). |
-| Accessibility | Audits the screen for missing labels, small touch targets, low text contrast, unlabelled images and repeated labels, at the largest text size too; shows the order VoiceOver reads it in. |
+| Accessibility | Audits the screen for missing labels, small touch targets, low text contrast, unlabelled images and repeated labels, at the largest text size too; steps through the screen in the order VoiceOver reads it, outlining each element, tapping it and reading it aloud. The browser page does both. |
 | Agent | The MCP server's switch, connected agents and what they did on this device. |
 
 ### Inspect views and web pages
@@ -222,7 +222,8 @@ reverse proxy.
     can control show accessibility elements too, each drawn with its part of the screen.
   - The browser page has it too (More Actions ▸ Inspect Views…), read-only: apps that include
     LookinServer in 3D or 2D with their outline and properties, and accessibility elements cut from
-    a screenshot for any other app or device.
+    a screenshot for any other app or device, with the same choice of levels, hidden views and
+    clipped content.
 - **Web Inspector** (Device ▸ Inspect Web Views…): the Web Views window lists the Safari pages and
   inspectable web views of an iPhone or iPad simulator by app, and opens Safari's own Web
   Inspector on any of them in a Tether window. The inspector's element picker works on the mirror:

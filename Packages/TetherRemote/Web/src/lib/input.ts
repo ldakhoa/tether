@@ -3,6 +3,7 @@
 import { isModifierUsage, modifierBits, usageForCode } from './hid.ts';
 import { PINCH_SLOP, pinchFingers, pinchStartSpan, pinchWheelFactor } from './pinch.ts';
 import { crownTurnForKey, crownTurnForWheel, type CrownTurn } from './crown.ts';
+import { elementRect } from './tools.ts';
 import type { Connection } from './connection.ts';
 import type { Mirror, TouchTarget } from './mirror.ts';
 import type { Orientation, Point, Protocol, Rect, Size, TouchIndicator } from '../types.ts';
@@ -16,6 +17,8 @@ const DEVICE_COMMAND_KEYS = new Set([
 type TouchPhase = 'began' | 'moved' | 'ended' | 'cancelled';
 
 const WHEEL_IDLE_MS = 120;
+/** How long a tap the page makes stays down. */
+const TAP_MS = 60;
 const WHEEL_LINE_PX = 16;
 const HOME_WHEEL_THRESHOLD = 28;
 const HOME_WHEEL_COOLDOWN_MS = 180;
@@ -227,6 +230,31 @@ export class InputController {
   #isStale(gesture: { target: TouchTarget; streamId: number | null; orientation: Orientation; model3D: boolean }): boolean {
     return !sameTarget(gesture.target, this.#mirror.touchTarget) || gesture.streamId !== this.#mirror.streamId
       || gesture.orientation !== this.#mirror.orientation || gesture.model3D !== this.#mirror.isModel3D;
+  }
+
+  /**
+   * Taps a point of the screen as the element tree gives it (upright points of a `treeScreen`
+   * sized screen), the way a finger on the mirrored screen would. False when no touch can be
+   * sent now.
+   */
+  tapAt(point: Point, treeScreen: Size): boolean {
+    const target = this.#mirror.touchTarget;
+    const info = this.#mirror.info;
+    if (this.#held || !target || !info || !this.#mirror.capabilities?.touch) return false;
+    const turns = this.#protocol.quarterTurns(this.#mirror.orientation);
+    const picture = {
+      x: 0, y: 0,
+      width: turns % 2 ? info.pointHeight : info.pointWidth,
+      height: turns % 2 ? info.pointWidth : info.pointHeight,
+    };
+    const at = elementRect({ ...point, width: 0, height: 0 }, treeScreen, picture, turns);
+    const native = this.#protocol.viewToNative(at.x, at.y, picture.width, picture.height, info.pointWidth,
+      info.pointHeight, this.#mirror.orientation, true);
+    if (!native) return false;
+    const touch = (phase: TouchPhase) => this.#send({ ...target, touches: [{ finger: 0, phase, x: native.x, y: native.y }] });
+    touch('began');
+    setTimeout(() => touch('ended'), TAP_MS);
+    return true;
   }
 
   // MARK: Pointer

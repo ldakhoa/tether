@@ -346,10 +346,18 @@ The tools answer agents, so some of their replies name the tool or argument to u
 shows those in its own words (`src/lib/wording.ts`); its tests fail when a sentence it rewords is
 no longer in the tools' source.
 
-## Accessibility Audit
+## Accessibility
 
-An audit's issues are outlined on the live screen. While one is, the page reads the screen's
-elements every couple of seconds and takes the outlines away once the device shows something else.
+The Accessibility tab has the Mac's two sections. An audit's issues are outlined on the live screen.
+While one is, the page reads the screen's elements every couple of seconds and takes the outlines
+away once the device shows something else.
+
+The second section, VoiceOver (TalkBack on Android), lists the screen in the order the screen
+reader would read it (`describe_ui` with `reading_order`) and outlines the current element. While it
+has the focus, ← and → step, ↑ and ↓ jump between headings, Home and End go to the ends, Return or
+Space taps the element (as a touch on the mirrored screen) and R reads the screen again. Speak reads
+each announcement with the browser's voice. The order is worked out from the accessibility tree; it
+is not the real screen reader.
 
 ## View Inspector
 

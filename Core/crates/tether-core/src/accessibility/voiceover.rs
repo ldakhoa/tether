@@ -20,9 +20,16 @@
 //! element ("Button", "Heading", …) and "Dimmed" when it is disabled; the hint follows after a
 //! pause.
 
+use serde_json::json;
+
 use super::roles::{self, Kind};
 use crate::model::{Point, Rect, UiElement};
-use crate::ui::fold;
+use crate::ui::{fold, format};
+
+/// At most this many stops are written; the rest are counted.
+const MAX_STOPS: usize = 500;
+/// At most this many characters of a label, value, hint or announcement are written.
+const MAX_STOP_TEXT: usize = 500;
 
 /// One element VoiceOver stops on.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +75,74 @@ pub fn stops(root: &UiElement) -> Vec<Stop<'_>> {
             is_heading: roles::is_heading(element),
         })
         .collect()
+}
+
+/// The reading order as text, one numbered line per stop with the point to tap. `reader` is the
+/// screen reader's name, "VoiceOver" or "TalkBack".
+pub fn describe(root: &UiElement, reader: &str) -> String {
+    let found = stops(root);
+    if found.is_empty() {
+        return format!("Nothing on screen for {reader} to read.");
+    }
+    let mut lines = vec![format!(
+        "{reader}'s reading order, {} element{}, worked out from the accessibility tree (an app that sets its own order may be read differently). The point after each is where {reader}'s double tap lands.",
+        found.len(),
+        if found.len() == 1 { "" } else { "s" }
+    )];
+    for (index, stop) in found.iter().take(MAX_STOPS).enumerate() {
+        let point = stop.activation_point();
+        lines.push(format!(
+            "{}. {} · tap {}, {}",
+            index + 1,
+            cut(&stop.announcement.text).replace('\n', " "),
+            format::number(point.x),
+            format::number(point.y)
+        ));
+    }
+    if found.len() > MAX_STOPS {
+        lines.push(format!("[{} more not shown.]", found.len() - MAX_STOPS));
+    }
+    lines.join("\n")
+}
+
+/// The reading order as JSON: `screen` (`width`, `height`), `reader`, `stops` and `omitted`.
+/// Each stop has `announcement` (everything said), `label`, `value`, `traits`, `hint`,
+/// `heading`, `frame` and `activation_point`, in display points.
+pub fn describe_json(root: &UiElement, reader: &str) -> String {
+    let found = stops(root);
+    let written: Vec<serde_json::Value> = found
+        .iter()
+        .take(MAX_STOPS)
+        .map(|stop| {
+            let said = &stop.announcement;
+            let frame = stop.element.frame;
+            let point = stop.activation_point();
+            let mut object = json!({
+                "announcement": cut(&said.text),
+                "traits": said.traits,
+                "heading": stop.is_heading,
+                "frame": { "x": frame.x, "y": frame.y, "width": frame.width, "height": frame.height },
+                "activation_point": { "x": point.x, "y": point.y },
+            });
+            for (key, text) in [("label", &said.label), ("value", &said.value), ("hint", &said.hint)] {
+                if let Some(text) = text {
+                    object[key] = json!(cut(text));
+                }
+            }
+            object
+        })
+        .collect();
+    json!({
+        "screen": { "width": root.frame.width, "height": root.frame.height },
+        "reader": reader,
+        "omitted": found.len() - written.len(),
+        "stops": written,
+    })
+    .to_string()
+}
+
+fn cut(text: &str) -> String {
+    text.chars().take(MAX_STOP_TEXT).collect()
 }
 
 /// Whether VoiceOver would stop on `element` itself (rather than on its children or not at all).
@@ -443,6 +518,32 @@ mod tests {
         );
         assert_eq!(selected.traits, ["Selected", "Button"]);
         assert_eq!(selected.text, "Selected, Week, Button");
+    }
+
+    #[test]
+    fn the_order_is_written_for_agents_and_as_json() {
+        let text = describe(&settings(), "VoiceOver");
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].starts_with("VoiceOver's reading order, 8 elements"));
+        assert_eq!(lines[4], "4. Settings, Heading · tap 82.5, 141.5");
+        assert_eq!(lines.len(), 9);
+
+        let json: serde_json::Value =
+            serde_json::from_str(&describe_json(&settings(), "TalkBack")).unwrap();
+        assert_eq!(json["reader"], "TalkBack");
+        assert_eq!(json["screen"]["width"], 402.0);
+        assert_eq!(json["omitted"], 0);
+        assert_eq!(json["stops"].as_array().unwrap().len(), 8);
+        assert_eq!(json["stops"][3]["heading"], true);
+        assert_eq!(json["stops"][3]["announcement"], "Settings, Heading");
+        assert_eq!(json["stops"][4]["label"], "General");
+        assert_eq!(json["stops"][4]["activation_point"]["y"], 415.0);
+        assert!(json["stops"][4].get("value").is_none());
+
+        assert_eq!(
+            describe(&screen(Vec::new()), "VoiceOver"),
+            "Nothing on screen for VoiceOver to read."
+        );
     }
 
     #[test]

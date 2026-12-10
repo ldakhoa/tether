@@ -1001,9 +1001,15 @@ fn elements(p: &Parsed) -> Built {
     if p.has("refs") {
         args.insert("refs".into(), json!(true));
         set_flag(&mut args, "include_offscreen", p.has("all"));
-        if p.has("json") {
-            args.insert("format".into(), json!("json"));
+    }
+    if p.has("reading-order") {
+        if p.has("refs") || p.has("interactive") {
+            return Err("--reading-order takes neither --refs nor --interactive".into());
         }
+        args.insert("reading_order".into(), json!(true));
+    }
+    if p.has("json") && (p.has("refs") || p.has("reading-order")) {
+        args.insert("format".into(), json!("json"));
     }
     plan("describe_ui", args)
 }
@@ -3215,7 +3221,7 @@ The emulator must be stopped. Without <device>, --device or $TETHER_DEVICE names
         name: "elements",
         group: Group::Screen,
         summary: "Describe the UI on screen, with optional element refs.",
-        usage: "[--interactive] [--refs [--all]]",
+        usage: "[--interactive] [--refs [--all]] [--reading-order]",
         options: &[
             Opt::flag(
                 "interactive",
@@ -3226,9 +3232,13 @@ The emulator must be stopped. Without <device>, --device or $TETHER_DEVICE names
                 "all",
                 "With --refs, include elements outside the visible area.",
             ),
+            Opt::flag(
+                "reading-order",
+                "List what VoiceOver or TalkBack would read, in order, with where its double tap lands.",
+            ),
         ],
         max_positionals: 0,
-        notes: "Refs belong to the device. Use them before the screen changes.",
+        notes: "Refs belong to the device. Use them before the screen changes. --reading-order takes neither --refs nor --interactive.",
         example: "tether elements --refs",
         build: elements,
     },

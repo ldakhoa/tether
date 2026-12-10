@@ -151,7 +151,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 pub const REMOTE_TOOLS: [RemoteTool; 54] = [
     RemoteTool {
         tool: Tool::DescribeUi,
-        arguments: &["interactive_only", "format"],
+        arguments: &["interactive_only", "reading_order", "format"],
     },
     RemoteTool {
         tool: Tool::AccessibilityAudit,
