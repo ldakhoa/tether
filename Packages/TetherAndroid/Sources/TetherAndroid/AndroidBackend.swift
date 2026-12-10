@@ -27,6 +27,8 @@ public final class AndroidBackend: DeviceBackend {
         var sdk: Result<AndroidSDK, SetupFailure>?
         var booted: Set<Int32> = []
         var booting: Set<String> = []
+        /// AVDs being duplicated: not started, edited or duplicated again until the copy ends.
+        var copying: Set<String> = []
         var pollTask: Task<Void, Never>?
     }
 
@@ -187,6 +189,9 @@ public final class AndroidBackend: DeviceBackend {
     public func boot(_ id: DeviceID, consolePort: Int?, coldBoot: Bool = false, timeout: Duration = .seconds(300)) async throws {
         let sdk = try sdkOrThrow()
         guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        if state.withLock({ $0.copying.contains(avd.name) }) {
+            throw DeviceError.operationFailed("\(avd.displayName) is being duplicated. Start it once the copy is done.")
+        }
         if let running = AndroidSDK.runningEmulators().first(where: { $0.avdName == avd.name }) {
             if coldBoot {
                 throw DeviceError.operationFailed("\(avd.displayName) is already running. Shut it down first to start it with a cold boot.")
@@ -475,6 +480,9 @@ public final class AndroidBackend: DeviceBackend {
     public func deleteDevice(_ id: DeviceID) async throws {
         let sdk = try sdkOrThrow()
         guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        if state.withLock({ $0.copying.contains(avd.name) }) {
+            throw DeviceError.operationFailed("\(avd.displayName) is being duplicated. Delete it once the copy is done.")
+        }
         if AndroidSDK.runningEmulators().contains(where: { $0.avdName == avd.name }) {
             try await shutdown(id)
         }
@@ -510,6 +518,147 @@ public final class AndroidBackend: DeviceBackend {
                 throw DeviceError.operationFailed("Could not wipe \(avd.displayName): \(error.localizedDescription)")
             }
         }
+    }
+
+    /// Refuses an AVD that is running, starting or being copied: its files are in use.
+    private func checkStopped(_ avd: AVD, before action: String, allowingCopy: Bool = false) throws {
+        let isRunning = AndroidSDK.runningEmulators().contains { $0.avdName == avd.name }
+        let (isStarting, isCopying) = state.withLock { ($0.booting.contains(avd.name), $0.copying.contains(avd.name)) }
+        if let refusal = Self.busyRefusal(
+            name: avd.displayName, action: action, isRunning: isRunning || isStarting, isCopying: isCopying && !allowingCopy)
+        {
+            throw DeviceError.operationFailed(refusal)
+        }
+    }
+
+    /// Why an AVD's files can't be changed or copied now, or nil when they can.
+    static func busyRefusal(name: String, action: String, isRunning: Bool, isCopying: Bool) -> String? {
+        if isRunning { return "\(name) is running. Shut it down before \(action)." }
+        if isCopying { return "\(name) is being duplicated. Try again once the copy is done." }
+        return nil
+    }
+
+    /// The settings Edit… shows, read from the AVD's `config.ini`.
+    public func emulatorConfiguration(_ id: DeviceID) async throws -> EmulatorConfiguration {
+        let sdk = try sdkOrThrow()
+        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        return AndroidAVDFiles.configuration(from: avd.config, name: avd.displayName)
+    }
+
+    /// Writes the settings that differ from the AVD's current ones to its `config.ini`, each as
+    /// one line, leaving every other line as it was; they take effect when the emulator next
+    /// starts. A changed memory or core count makes the emulator's saved state unusable, so the
+    /// next start is a cold boot, which the emulator chooses itself. Refused while the emulator
+    /// runs, and for another internal storage size (see `EmulatorConfiguration`).
+    public func configureEmulator(_ id: DeviceID, _ configuration: EmulatorConfiguration) async throws {
+        let sdk = try sdkOrThrow()
+        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        try checkStopped(avd, before: "editing it")
+        let current = AndroidAVDFiles.configuration(from: avd.config, name: avd.displayName)
+        var wanted = configuration
+        wanted.name = try AndroidAVDFiles.checkedDisplayName(configuration.name)
+        try AndroidAVDFiles.check(wanted, against: current)
+        let url = avd.folderURL.appending(path: "config.ini")
+        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let edited = AndroidAVDFiles.edited(text, from: current, to: wanted)
+        guard edited != text else { return }
+        do {
+            try edited.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            throw DeviceError.operationFailed("Could not save the settings of \(avd.displayName): \(error.localizedDescription)")
+        }
+    }
+
+    /// Copies a stopped AVD under a new name and AVD ID: its folder, apart from saved snapshots,
+    /// lock files and the files the emulator writes afresh at each start
+    /// (`AndroidAVDFiles.duplicatedItems`), with `AvdId`, the display name and any path into the
+    /// old folder changed in the copy's `config.ini`, and a new `<id>.ini` pointing at it. The
+    /// copy starts with a cold boot, keeping the original's apps and data. Files are cloned
+    /// where the disk allows, so the copy takes no space until either changes.
+    ///
+    /// Never overwrites: an AVD ID that is taken (the file system ignores case) is refused. The
+    /// folder is copied under a hidden name and renamed when complete, and the `.ini` is written
+    /// last, so an interrupted copy never lists as an emulator; cancelling removes it.
+    public func duplicateDevice(
+        _ id: DeviceID, name: String, progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> DeviceDescriptor {
+        let sdk = try sdkOrThrow()
+        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        try checkStopped(avd, before: "duplicating it")
+        let displayName = try AndroidAVDFiles.checkedDisplayName(name)
+        guard let newID = AndroidAVDFiles.avdID(from: displayName) else {
+            throw DeviceError.operationFailed("An Android emulator's name needs at least one letter or digit to make its AVD ID from.")
+        }
+        let fileManager = FileManager.default
+        let ini = sdk.avdHome.appending(path: "\(newID).ini")
+        let folder = sdk.avdHome.appending(path: "\(newID).avd", directoryHint: .isDirectory)
+        let taken = sdk.avds().contains { $0.name.caseInsensitiveCompare(newID) == .orderedSame }
+        guard !taken, !fileManager.fileExists(atPath: ini.path), !fileManager.fileExists(atPath: folder.path) else {
+            throw DeviceError.operationFailed("An Android emulator with the AVD ID \(newID) already exists. Choose another name.")
+        }
+        let names = try fileManager.contentsOfDirectory(atPath: avd.folderURL.path)
+        let items = AndroidAVDFiles.duplicatedItems(in: names)
+        for item in items where item.hasSuffix(".qcow2") {
+            let backing = AndroidAVDFiles.qcow2BackingFile(at: avd.folderURL.appending(path: item))
+            if let backing, backing.hasPrefix("/") {
+                throw DeviceError.operationFailed(
+                    "\(avd.displayName) can't be duplicated: its \(item) refers to its folder by a full path, which the copy would share.")
+            }
+        }
+
+        let claimed = state.withLock { $0.copying.insert(avd.name).inserted }
+        guard claimed else {
+            throw DeviceError.operationFailed("\(avd.displayName) is already being duplicated.")
+        }
+        defer { state.withLock { _ = $0.copying.remove(avd.name) } }
+        // Checked again now that nothing else can start it.
+        try checkStopped(avd, before: "duplicating it", allowingCopy: true)
+
+        let staging = sdk.avdHome.appending(path: ".\(newID).avd.copying-\(UUID().uuidString)", directoryHint: .isDirectory)
+        var finished = false
+        defer {
+            if !finished {
+                try? fileManager.removeItem(at: staging)
+            }
+        }
+        let sizes = items.map { AndroidAVDFiles.byteCount(of: avd.folderURL.appending(path: $0)) }
+        let total = max(sizes.reduce(0, +), 1)
+        var copied: Int64 = 0
+        progress(0)
+        do {
+            try fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
+            for (item, size) in zip(items, sizes) {
+                try Task.checkCancellation()
+                try fileManager.copyItem(at: avd.folderURL.appending(path: item), to: staging.appending(path: item))
+                copied += size
+                progress(Double(copied) / Double(total))
+            }
+            try Task.checkCancellation()
+            let configURL = staging.appending(path: "config.ini")
+            let config = (try? String(contentsOf: configURL, encoding: .utf8)) ?? ""
+            try AndroidAVDFiles.duplicatedConfig(
+                config, id: newID, displayName: displayName, from: avd.folderURL.path(percentEncoded: false),
+                to: folder.path(percentEncoded: false)
+            ).write(to: configURL, atomically: true, encoding: .utf8)
+            let pointer = (try? String(contentsOf: avd.iniURL, encoding: .utf8))
+                ?? AndroidAVDFiles.pointer(folder: folder, avdHome: sdk.avdHome, apiLevel: avd.apiLevel ?? 0)
+            try fileManager.moveItem(at: staging, to: folder)
+            do {
+                try AndroidAVDFiles.duplicatedPointer(pointer, folder: folder).write(to: ini, atomically: true, encoding: .utf8)
+            } catch {
+                try? fileManager.removeItem(at: folder)
+                throw error
+            }
+            finished = true
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as DeviceError {
+            throw error
+        } catch {
+            throw DeviceError.operationFailed("Could not duplicate \(avd.displayName): \(error.localizedDescription)")
+        }
+        guard let copy = sdk.avd(named: newID) else { throw DeviceError.operationFailed("The copy could not be read back.") }
+        return Self.descriptor(for: copy, emulator: nil, isBooted: false, isStarting: false)
     }
 
     /// The AVD's `.avd` folder, where its disk images, snapshots and `config.ini` live.
@@ -601,6 +750,145 @@ enum AndroidAVDFiles {
         if lines.last == "" { lines.removeLast() }
         lines.append("\(key)=\(value)")
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    // MARK: Editing
+
+    /// Edit…'s settings as `config` (a parsed `config.ini`) holds them. A missing or unreadable
+    /// value reads as the emulator's own default where it has one.
+    static func configuration(from config: [String: String], name: String) -> EmulatorConfiguration {
+        let memory = config["hw.ramSize"].flatMap { megabytes($0, bareUnit: 1 << 20) } ?? 2048
+        let cores = config["hw.cpu.ncore"].flatMap { Int($0) } ?? 4
+        let storage = config["disk.dataPartition.size"].flatMap { megabytes($0, bareUnit: 1) } ?? 6144
+        let cold = config["fastboot.forceColdBoot"]?.lowercased() == "yes"
+        return EmulatorConfiguration(
+            name: name, memoryMB: memory, cores: cores, storageMB: storage, bootOption: cold ? .coldBoot : .quickBoot)
+    }
+
+    /// A size from `config.ini` in megabytes: "2048M", "2G", "512MB" or a bare number of
+    /// `bareUnit` bytes (megabytes for `hw.ramSize`, bytes for `disk.dataPartition.size`).
+    static func megabytes(_ text: String, bareUnit: Int64) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces).uppercased()
+        let units: [(String, Int64)] = [("TB", 1 << 40), ("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10), ("T", 1 << 40), ("G", 1 << 30), ("M", 1 << 20), ("K", 1 << 10)]
+        var number = trimmed
+        var unit = bareUnit
+        if let match = units.first(where: { trimmed.hasSuffix($0.0) }) {
+            number = String(trimmed.dropLast(match.0.count)).trimmingCharacters(in: .whitespaces)
+            unit = match.1
+        }
+        guard let value = Int64(number), value > 0 else { return nil }
+        let (bytes, overflow) = value.multipliedReportingOverflow(by: unit)
+        guard !overflow else { return nil }
+        return Int(bytes >> 20)
+    }
+
+    /// Throws when `wanted` is outside what an emulator can run with, or changes the internal
+    /// storage, which the emulator resizes by dropping recent data.
+    static func check(_ wanted: EmulatorConfiguration, against current: EmulatorConfiguration) throws {
+        // Only what changes is checked, so an emulator made with more cores than this Mac has
+        // can still be renamed.
+        guard wanted.memoryMB == current.memoryMB || EmulatorConfiguration.memoryRange.contains(wanted.memoryMB) else {
+            throw DeviceError.operationFailed(
+                "An emulator's memory must be from \(EmulatorConfiguration.memoryRange.lowerBound) to \(EmulatorConfiguration.memoryRange.upperBound) MB.")
+        }
+        let maxCores = max(ProcessInfo.processInfo.activeProcessorCount, 1)
+        guard wanted.cores == current.cores || (1...maxCores).contains(wanted.cores) else {
+            throw DeviceError.operationFailed("An emulator can have from 1 to \(maxCores) processor cores on this Mac.")
+        }
+        guard wanted.storageMB == current.storageMB else {
+            throw DeviceError.operationFailed(
+                "An emulator's internal storage can't be changed here: resizing it loses data. Make a new emulator with the size you need instead.")
+        }
+    }
+
+    /// `text`, a `config.ini`, with the keys of each setting that differs between `old` and `new`
+    /// set to the new value. Settings that did not change, and every other line, stay as written.
+    static func edited(_ text: String, from old: EmulatorConfiguration, to new: EmulatorConfiguration) -> String {
+        var text = text
+        if new.name != old.name { text = setting("avd.ini.displayname", to: new.name, in: text) }
+        if new.memoryMB != old.memoryMB { text = setting("hw.ramSize", to: String(new.memoryMB), in: text) }
+        if new.cores != old.cores { text = setting("hw.cpu.ncore", to: String(new.cores), in: text) }
+        if new.bootOption != old.bootOption {
+            let cold = new.bootOption == .coldBoot
+            text = setting("fastboot.forceColdBoot", to: cold ? "yes" : "no", in: text)
+            text = setting("fastboot.forceFastBoot", to: cold ? "no" : "yes", in: text)
+            text = setting("fastboot.forceChosenSnapshotBoot", to: "no", in: text)
+        }
+        return text
+    }
+
+    // MARK: Duplicating
+
+    /// Of the names in an `.avd` folder, those Duplicate copies: everything but the saved
+    /// snapshots (the copy starts with a cold boot), lock files, and the files the emulator
+    /// writes afresh at each start (`hardware-qemu.ini`, which holds the folder's full path,
+    /// `emu-launch-params.txt`, `read-snapshot.txt`).
+    static func duplicatedItems(in names: [String]) -> [String] {
+        let skipped: Set<String> = ["snapshots", "hardware-qemu.ini", "emu-launch-params.txt", "read-snapshot.txt", ".DS_Store"]
+        return names.filter { name in
+            !skipped.contains(name) && !name.hasSuffix(".lock") && !name.hasPrefix(".")
+        }.sorted()
+    }
+
+    /// The copy's `config.ini`: `AvdId` and the display name are the copy's, and any value that
+    /// is a path into the original's folder points into the copy's instead.
+    static func duplicatedConfig(_ text: String, id: String, displayName: String, from oldFolder: String, to newFolder: String) -> String {
+        let old = oldFolder.hasSuffix("/") ? String(oldFolder.dropLast()) : oldFolder
+        let new = newFolder.hasSuffix("/") ? String(newFolder.dropLast()) : newFolder
+        var lines = text.components(separatedBy: "\n")
+        for index in lines.indices {
+            let line = lines[index]
+            guard !line.trimmingCharacters(in: .whitespaces).hasPrefix("#"), let equals = line.firstIndex(of: "=") else { continue }
+            let key = line[..<equals].trimmingCharacters(in: .whitespaces)
+            let value = line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+            let ending = value.hasSuffix("\r") ? "\r" : ""
+            let bare = ending.isEmpty ? value : String(value.dropLast())
+            if bare == old || bare.hasPrefix(old + "/") {
+                lines[index] = "\(key)=\(new)\(bare.dropFirst(old.count))\(ending)"
+            }
+        }
+        var result = lines.joined(separator: "\n")
+        result = setting("AvdId", to: id, in: result)
+        return setting("avd.ini.displayname", to: displayName, in: result)
+    }
+
+    /// The copy's `<id>.ini`: the original's, pointing at the copy's folder.
+    static func duplicatedPointer(_ text: String, folder: URL) -> String {
+        let pointed = setting("path", to: folder.path(percentEncoded: false), in: text)
+        return setting("path.rel", to: "avd/\(folder.lastPathComponent)", in: pointed)
+    }
+
+    /// The file a qcow2 overlay reads unchanged blocks from, as its header names it; nil when the
+    /// file is not a qcow2 image or has none. The emulator names a file beside the overlay
+    /// ("userdata-qemu.img"), which a copy of the folder keeps working with.
+    static func qcow2BackingFile(at url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 20), header.count == 20,
+            header.prefix(4) == Data([0x51, 0x46, 0x49, 0xFB])
+        else { return nil }
+        let offset = header[8..<16].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        let length = header[16..<20].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        guard offset > 0, length > 0, length < 4096 else { return nil }
+        guard (try? handle.seek(toOffset: offset)) != nil, let name = try? handle.read(upToCount: Int(length)) else { return nil }
+        return String(data: name, encoding: .utf8)
+    }
+
+    /// The bytes in a file, or in the files of a folder and its subfolders, for progress.
+    static func byteCount(of url: URL) -> Int64 {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return 0 }
+        guard isDirectory.boolValue else {
+            return Int64((try? url.resourceValues(forKeys: Set(keys)).fileSize) ?? 0)
+        }
+        var total: Int64 = 0
+        let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys)
+        while let file = enumerator?.nextObject() as? URL {
+            let values = try? file.resourceValues(forKeys: Set(keys))
+            if values?.isRegularFile == true { total += Int64(values?.fileSize ?? 0) }
+        }
+        return total
     }
 
     static func pointer(folder: URL, avdHome: URL, apiLevel: Int) -> String {

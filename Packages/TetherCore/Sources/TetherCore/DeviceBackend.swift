@@ -47,6 +47,17 @@ public protocol DeviceBackend: AnyObject, Sendable {
     /// The folder on this Mac that holds the device's files (an Android emulator's `.avd`
     /// folder), for Show in Finder; nil when the backend has none to show.
     func deviceFolder(_ id: DeviceID) async -> URL?
+    /// What Edit… shows for a stopped Android emulator: the settings in its `config.ini`.
+    func emulatorConfiguration(_ id: DeviceID) async throws -> EmulatorConfiguration
+    /// Writes the settings that differ from the emulator's current ones to its `config.ini`, for
+    /// its next start. Refuses a running emulator and a change of internal storage, which loses data.
+    func configureEmulator(_ id: DeviceID, _ configuration: EmulatorConfiguration) async throws
+    /// Copies a stopped Android emulator, with its apps, data and settings, under a new name and
+    /// AVD ID, and returns the copy. `progress` hears the share copied so far, from 0 to 1.
+    /// Cancelling the task stops the copy and removes what was copied.
+    func duplicateDevice(
+        _ id: DeviceID, name: String, progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> DeviceDescriptor
 
     // MARK: Pairing
 
@@ -93,6 +104,20 @@ extension DeviceBackend {
     }
 
     public func deviceFolder(_ id: DeviceID) async -> URL? { nil }
+
+    public func emulatorConfiguration(_ id: DeviceID) async throws -> EmulatorConfiguration {
+        throw DeviceError.unsupported("editing devices")
+    }
+
+    public func configureEmulator(_ id: DeviceID, _ configuration: EmulatorConfiguration) async throws {
+        throw DeviceError.unsupported("editing devices")
+    }
+
+    public func duplicateDevice(
+        _ id: DeviceID, name: String, progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> DeviceDescriptor {
+        throw DeviceError.unsupported("duplicating devices")
+    }
 
     public func unpairDevice(_ id: DeviceID) async throws {
         throw DeviceError.unsupported("unpairing")

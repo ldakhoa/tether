@@ -14,6 +14,10 @@ let usage = """
                                                foldable-pixel, foldable-book, foldable-flip;
                                                image: a path from `images`, newest native by default)
       delete <avd>                             stops it first; removes exactly that AVD
+      config <avd>                             the settings Edit… shows
+      edit <avd> key=value...                  change name, memory (MB), cores or boot
+                                               (quickBoot, coldBoot)
+      duplicate <avd> <name>                   copy a stopped AVD under a new name
       boot <avd> [console-port]                start without a window and wait until booted
       shutdown <avd>
       fold <device> <posture|degrees>          closed, half_open, open, or 0..180 on a foldable
@@ -181,6 +185,33 @@ func run(_ arguments: [String]) async throws {
         }
         let device = try await backend.createDevice(name: try argument(1, arguments), templateID: profile, runtimeID: image)
         print("created \(device.id) (\(device.modelName), Android \(device.osVersion), \(image))")
+    case "config":
+        let configuration = try await backend.emulatorConfiguration(DeviceID(try argument(1, arguments)))
+        print(
+            "name \(configuration.name)\nmemory \(configuration.memoryMB) MB\ncores \(configuration.cores)\n"
+                + "storage \(configuration.storageMB) MB\nboot \(configuration.bootOption.rawValue)")
+    case "edit":
+        let id = DeviceID(try argument(1, arguments))
+        var configuration = try await backend.emulatorConfiguration(id)
+        for pair in arguments.dropFirst(2) {
+            let parts = pair.split(separator: "=", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { fail("Expected key=value, got \(pair).") }
+            switch parts[0] {
+            case "name": configuration.name = parts[1]
+            case "memory": configuration.memoryMB = Int(parts[1]) ?? configuration.memoryMB
+            case "cores": configuration.cores = Int(parts[1]) ?? configuration.cores
+            case "storage": configuration.storageMB = Int(parts[1]) ?? configuration.storageMB
+            case "boot": configuration.bootOption = .init(rawValue: parts[1]) ?? configuration.bootOption
+            default: fail("Unknown setting \(parts[0]): name, memory, cores or boot.")
+            }
+        }
+        try await backend.configureEmulator(id, configuration)
+        print("saved")
+    case "duplicate":
+        let copy = try await backend.duplicateDevice(DeviceID(try argument(1, arguments)), name: try argument(2, arguments)) { share in
+            print(String(format: "copied %.0f%%", share * 100))
+        }
+        print("duplicated as \(copy.id) (\(copy.name))")
     case "delete":
         try await backend.deleteDevice(DeviceID(try argument(1, arguments)))
         print("deleted \(arguments[1])")

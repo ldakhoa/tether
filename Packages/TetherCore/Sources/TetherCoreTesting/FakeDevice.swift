@@ -15,6 +15,7 @@ public final class FakeBackend: DeviceBackend {
         var folders: [DeviceID: URL] = [:]
         var bootOptions: [DeviceID: BootOptions] = [:]
         var wiped: [DeviceID] = []
+        var configurations: [DeviceID: EmulatorConfiguration] = [:]
         var devices: [DeviceDescriptor]
         var sessions: [DeviceID: FakeSession] = [:]
         var createdCount = 0
@@ -206,6 +207,65 @@ public final class FakeBackend: DeviceBackend {
             guard device.state == .shutdown else { throw DeviceError.operationFailed("\(device.name) is running. Shut it down first.") }
             state.wiped.append(id)
         }
+    }
+
+    /// An emulator's settings as Edit… shows them: what `configureEmulator` last wrote, or 2 GB
+    /// of memory, 4 cores, 6 GB of storage and quick boot. Anything but an emulator is
+    /// refused, as by a real backend.
+    public func emulatorConfiguration(_ id: DeviceID) async throws -> EmulatorConfiguration {
+        try state.withLock { state in
+            guard let device = state.devices.first(where: { $0.id == id }) else { throw DeviceError.deviceNotFound(id.rawValue) }
+            guard device.kind == .emulator else { throw DeviceError.unsupported("editing devices") }
+            return state.configurations[id]
+                ?? EmulatorConfiguration(
+                    name: device.name, memoryMB: 2048, cores: 4, storageMB: 6144, bootOption: .quickBoot)
+        }
+    }
+
+    /// Keeps the settings and the name; a running emulator or another storage size is refused.
+    public func configureEmulator(_ id: DeviceID, _ configuration: EmulatorConfiguration) async throws {
+        let current = try await emulatorConfiguration(id)
+        try state.withLock { state in
+            guard let device = state.devices.first(where: { $0.id == id }) else { throw DeviceError.deviceNotFound(id.rawValue) }
+            guard device.state == .shutdown else { throw DeviceError.operationFailed("\(device.name) is running. Shut it down first.") }
+            guard configuration.storageMB == current.storageMB else {
+                throw DeviceError.operationFailed("An emulator's internal storage can't be changed here.")
+            }
+            state.configurations[id] = configuration
+        }
+        try update(id) { $0.name = configuration.name }
+    }
+
+    /// Adds a stopped copy whose id is made from the name as an AVD ID is, after telling
+    /// `progress` halfway and done. A running emulator and a taken AVD ID are refused.
+    public func duplicateDevice(
+        _ id: DeviceID, name: String, progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> DeviceDescriptor {
+        let avdID = name.split(whereSeparator: { !($0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0))) })
+            .joined(separator: "_")
+        let (copy, devices) = try state.withLock { state -> (DeviceDescriptor, [DeviceDescriptor]) in
+            guard let device = state.devices.first(where: { $0.id == id }) else { throw DeviceError.deviceNotFound(id.rawValue) }
+            guard device.kind == .emulator else { throw DeviceError.unsupported("duplicating devices") }
+            guard device.state == .shutdown else { throw DeviceError.operationFailed("\(device.name) is running. Shut it down first.") }
+            guard !avdID.isEmpty, !state.devices.contains(where: { $0.id.rawValue.caseInsensitiveCompare(avdID) == .orderedSame }) else {
+                throw DeviceError.operationFailed("An Android emulator with the AVD ID \(avdID) already exists. Choose another name.")
+            }
+            let copy = DeviceDescriptor(
+                id: DeviceID(avdID), name: name, kind: device.kind, platform: device.platform, osVersion: device.osVersion,
+                modelName: device.modelName, modelIdentifier: device.modelIdentifier, state: .shutdown,
+                backendID: device.backendID, formFactor: device.formFactor)
+            state.devices.append(copy)
+            if let configuration = state.configurations[id] {
+                state.configurations[copy.id] = configuration
+                state.configurations[copy.id]?.name = name
+            }
+            return (copy, state.devices)
+        }
+        progress(0.5)
+        try Task.checkCancellation()
+        progress(1)
+        changes.send(devices)
+        return copy
     }
 
     /// Gives a device a folder for `deviceFolder(_:)`, which is nil until then.

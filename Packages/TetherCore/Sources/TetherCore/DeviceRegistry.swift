@@ -177,6 +177,26 @@ public actor DeviceRegistry {
         await refresh()
     }
 
+    /// The settings Edit… shows for a stopped Android emulator.
+    public func emulatorConfiguration(_ id: DeviceID) async throws -> EmulatorConfiguration {
+        try await backend(owning: id).emulatorConfiguration(id)
+    }
+
+    /// Writes an Android emulator's changed settings for its next start.
+    public func configureEmulator(_ id: DeviceID, _ configuration: EmulatorConfiguration) async throws {
+        try await backend(owning: id).configureEmulator(id, configuration)
+        await refresh()
+    }
+
+    /// Copies a stopped Android emulator under a new name; see `DeviceBackend.duplicateDevice`.
+    public func duplicateDevice(
+        _ id: DeviceID, name: String, progress: @escaping @Sendable (Double) -> Void = { _ in }
+    ) async throws -> DeviceDescriptor {
+        let copy = try await backend(owning: id).duplicateDevice(id, name: name, progress: progress)
+        await refresh()
+        return copy
+    }
+
     /// The folder that holds the device's files, for Show in Finder; nil when there is none.
     public func deviceFolder(_ id: DeviceID) async -> URL? {
         guard let backend = try? await backend(owning: id) else { return nil }

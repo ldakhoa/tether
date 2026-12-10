@@ -227,3 +227,43 @@ public struct BackendCatalog: Identifiable, Hashable, Sendable {
         self.catalog = catalog
     }
 }
+
+/// The settings of an Android emulator that Edit… can change after it is made, as its
+/// `config.ini` holds them. They take effect the next time the emulator starts.
+///
+/// The internal storage is shown but not changed: the emulator grows the data partition when
+/// its size goes up, but drops what was written since the data image was made (checked on API
+/// 29), so a larger size is only safe together with a wipe. The starting orientation
+/// (`hw.initialOrientation`) is left out because Tether runs emulators without a window, and a
+/// windowless emulator starts upright whatever it says.
+public struct EmulatorConfiguration: Hashable, Sendable {
+    /// How the emulator starts (`fastboot.forceColdBoot`, `fastboot.forceFastBoot`).
+    public enum BootOption: String, Hashable, Sendable, CaseIterable {
+        /// Resume the state saved when it last stopped, and save it again when it stops.
+        case quickBoot
+        /// Start Android from the beginning every time.
+        case coldBoot
+    }
+
+    /// The name the device list shows (`avd.ini.displayname`).
+    public var name: String
+    /// Memory (`hw.ramSize`), in megabytes.
+    public var memoryMB: Int
+    /// Processor cores (`hw.cpu.ncore`).
+    public var cores: Int
+    /// The size of the internal storage, the data partition (`disk.dataPartition.size`), in
+    /// megabytes. Read only; see above.
+    public var storageMB: Int
+    public var bootOption: BootOption
+
+    public init(name: String, memoryMB: Int, cores: Int, storageMB: Int, bootOption: BootOption) {
+        self.name = name
+        self.memoryMB = memoryMB
+        self.cores = cores
+        self.storageMB = storageMB
+        self.bootOption = bootOption
+    }
+
+    /// The memory an emulator may have, in megabytes.
+    public static let memoryRange = 512...65_536
+}
