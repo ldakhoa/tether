@@ -54,6 +54,7 @@ import { Icon } from './Icon.tsx';
 import { NetworkTab } from './NetworkTab.tsx';
 import { WebViewsTab } from './WebViewsTab.tsx';
 import { forPeople } from '../lib/wording.ts';
+import { rereadTree } from '../lib/screenCheck.ts';
 import { appScopeOptions, appsInList, isDeveloperApp } from '../lib/apps.ts';
 import type { AppScope } from '../lib/apps.ts';
 import { AppRow } from './AppRow.tsx';
@@ -61,6 +62,8 @@ import { UserDefaultsView } from './UserDefaultsView.tsx';
 import { AppFilesView } from './AppFilesView.tsx';
 
 const TAB_KEY = 'tether.remote.toolsTab';
+/** How often the Elements tab reads the screen again while an element is outlined or picked. */
+const SCREEN_CHECK_MS = 2000;
 
 const REPORT_SECTIONS = [
   { value: 'logs', label: 'Logs' },
@@ -412,6 +415,38 @@ export function ToolsPanel({
       document.removeEventListener('visibilitychange', syncPolling);
     };
   }, [logsActive, device, logsFollow, refreshLogs]);
+
+  // While an element is outlined or the picker is on, read the screen again every few seconds, as
+  // the Accessibility tab does, so that the outline goes when the screen changes and the picker
+  // chooses among what is shown now (a search field's suggestions cover the list below them).
+  useEffect(() => {
+    if (!shown || activeTab !== 'elements' || !tree || !device || mirrorStatus !== 'live') return undefined;
+    if (!selectedPath && !inspecting) return undefined;
+    let current = true;
+    let timer = 0;
+    const check = async () => {
+      if (document.visibilityState === 'visible' && !treeBusy) {
+        try {
+          const now = parseTree(await callTool('describe_ui', { format: 'json' }));
+          const next = current ? rereadTree(tree, now, selectedPath) : null;
+          if (next) {
+            setTree(next.tree);
+            setSelectedPath(next.selectedPath);
+            setHoverPath(null);
+            setTreeStatus(next.tree.omitted ? `${next.tree.omitted} more elements are not shown.` : '');
+          }
+        } catch {
+          // A failed read leaves the tree as it was; Refresh Elements shows the error.
+        }
+      }
+      if (current) timer = window.setTimeout(check, SCREEN_CHECK_MS);
+    };
+    timer = window.setTimeout(check, SCREEN_CHECK_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [shown, activeTab, tree, device, mirrorStatus, selectedPath, inspecting, treeBusy, callTool]);
 
   // Hovering while inspecting needs a tree to pick from.
   useEffect(() => {
