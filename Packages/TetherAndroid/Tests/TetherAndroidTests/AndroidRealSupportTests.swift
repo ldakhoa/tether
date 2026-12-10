@@ -471,4 +471,41 @@ struct AndroidAVDCreationTests {
             #expect("\(error)".contains("letter or digit"), "\(error)")
         }
     }
+
+    @Test func renamingChangesOnlyTheDisplayNameAndKeepsTheAVDID() async throws {
+        let (sdk, base) = try makeSDK()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let backend = AndroidBackend(sdk: sdk)
+        let image = try #require(try await backend.catalog().runtimes.first)
+        let created = try await backend.createDevice(name: "TetherTest Pixel", templateID: "pixel-9", runtimeID: image.id)
+        let config = sdk.avdHome.appending(path: "TetherTest_Pixel.avd/config.ini")
+        let before = try String(contentsOf: config, encoding: .utf8)
+
+        try await backend.renameDevice(created.id, to: "  Renamed Phone ")
+        let after = try String(contentsOf: config, encoding: .utf8)
+        // Read back from the files, as the device list does after a reload.
+        let reloaded = try #require(sdk.avd(named: "TetherTest_Pixel"))
+        #expect(reloaded.displayName == "Renamed Phone")
+        #expect(reloaded.config["AvdId"] == "TetherTest_Pixel")
+        #expect(FileManager.default.fileExists(atPath: sdk.avdHome.appending(path: "TetherTest_Pixel.ini").path))
+        // Only the one line changed.
+        let changed = zip(before.split(separator: "\n"), after.split(separator: "\n")).filter { $0 != $1 }
+        #expect(changed.map(\.1) == ["avd.ini.displayname=Renamed Phone"])
+        #expect(before.split(separator: "\n").count == after.split(separator: "\n").count)
+
+        for bad in ["   ", "Two\nLines"] {
+            await #expect(throws: DeviceError.self) { try await backend.renameDevice(created.id, to: bad) }
+        }
+        #expect(try String(contentsOf: config, encoding: .utf8) == after)
+        await #expect(throws: DeviceError.self) { try await backend.renameDevice(DeviceID("Nope"), to: "X") }
+    }
+
+    @Test func aSettingIsReplacedInPlaceOrAppended() {
+        let text = "AvdId=A\r\n# avd.ini.displayname=old comment\r\navd.ini.displayname = Old\r\nhw.lcd.width=1\r\n"
+        #expect(
+            AndroidAVDFiles.setting("avd.ini.displayname", to: "New", in: text)
+                == "AvdId=A\r\n# avd.ini.displayname=old comment\r\navd.ini.displayname=New\r\nhw.lcd.width=1\r\n")
+        #expect(AndroidAVDFiles.setting("avd.ini.displayname", to: "New", in: "AvdId=A\n") == "AvdId=A\navd.ini.displayname=New\n")
+        #expect(AndroidAVDFiles.setting("avd.ini.displayname", to: "New", in: "") == "avd.ini.displayname=New\n")
+    }
 }

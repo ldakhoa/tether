@@ -463,6 +463,24 @@ public final class AndroidBackend: DeviceBackend {
         try FileManager.default.removeItem(at: avd.folderURL)
         try FileManager.default.removeItem(at: avd.iniURL)
     }
+
+    /// Changes the name the device list shows, `avd.ini.displayname` in the AVD's `config.ini`.
+    /// The AVD ID and its files stay as they are, so whatever starts the emulator by its ID keeps
+    /// working. As when creating one, two emulators may share a name but never an AVD ID. A
+    /// running emulator keeps running; the list shows the new name straight away.
+    public func renameDevice(_ id: DeviceID, to name: String) async throws {
+        let sdk = try sdkOrThrow()
+        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        let name = try AndroidAVDFiles.checkedDisplayName(name)
+        let config = avd.folderURL.appending(path: "config.ini")
+        let text = (try? String(contentsOf: config, encoding: .utf8)) ?? ""
+        do {
+            try AndroidAVDFiles.setting("avd.ini.displayname", to: name, in: text)
+                .write(to: config, atomically: true, encoding: .utf8)
+        } catch {
+            throw DeviceError.operationFailed("Could not rename \(avd.displayName): \(error.localizedDescription)")
+        }
+    }
 }
 
 /// The two files that make an AVD.
@@ -490,6 +508,35 @@ enum AndroidAVDFiles {
         let cleaned = result.trimmingCharacters(in: CharacterSet(charactersIn: "_."))
         guard cleaned.contains(where: { $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
         return cleaned
+    }
+
+    /// A display name as `config.ini` can hold it: trimmed, not empty, on one line.
+    static func checkedDisplayName(_ name: String) throws -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw DeviceError.operationFailed("A device needs a name.") }
+        guard !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            throw DeviceError.operationFailed("An Android emulator's name must be on one line.")
+        }
+        return trimmed
+    }
+
+    /// `text`, an `.ini` file, with `key` set to `value`: the line that sets it now says `value`,
+    /// or a line is added at the end when none does. Every other line stays as it was.
+    static func setting(_ key: String, to value: String, in text: String) -> String {
+        var lines = text.components(separatedBy: "\n")
+        let index = lines.firstIndex { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.hasPrefix("#"), let equals = trimmed.firstIndex(of: "=") else { return false }
+            return trimmed[..<equals].trimmingCharacters(in: .whitespaces) == key
+        }
+        if let index {
+            let ending = lines[index].hasSuffix("\r") ? "\r" : ""
+            lines[index] = "\(key)=\(value)\(ending)"
+            return lines.joined(separator: "\n")
+        }
+        if lines.last == "" { lines.removeLast() }
+        lines.append("\(key)=\(value)")
+        return lines.joined(separator: "\n") + "\n"
     }
 
     static func pointer(folder: URL, avdHome: URL, apiLevel: Int) -> String {

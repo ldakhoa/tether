@@ -166,8 +166,8 @@ reverse proxy.
 - Real iPhones, iPads and Android devices (USB and Wireless Debugging), iOS, iPadOS and watchOS
   simulators, and Android emulators (phones, tablets, book foldables and flip foldables) in one
   sidebar, with sorting, a filter and sections you can collapse.
-- Create, boot, shut down and delete simulators and Android emulators without opening Xcode or
-  Android Studio.
+- Create, rename, boot, shut down and delete simulators and Android emulators without opening
+  Xcode or Android Studio.
 - A device that cannot be used says why and how to fix it (not paired, Developer Mode off, USB
   debugging unauthorized, locked since it restarted, out of reach).
 
