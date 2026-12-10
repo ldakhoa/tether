@@ -95,7 +95,7 @@ function InfoRow({ label, value, mono = false, action }: {
       <span className="text-[12px] text-primary flex-none">{label}</span>
       <div className="flex items-center justify-end gap-1.5 min-w-0">
         <span
-          className={`text-right text-secondary break-all select-text ${mono ? 'font-mono text-[10.5px]' : 'text-[12px] tabular-nums'}`}
+          className={`text-right text-secondary select-text ${mono ? 'break-all font-mono text-[10.5px]' : 'break-words text-[12px] tabular-nums'}`}
         >
           {value}
         </span>
