@@ -39,7 +39,7 @@ pub const NOT_STANDALONE: &[(Tool, Refusal, &str)] = &[
     (
         Tool::RequestUser,
         Refusal::WhenCalled,
-        "No one is watching to hand over to.",
+        "No one is there to hand over to unless a person watches the terminal.",
     ),
     (Tool::GetTetherSettings, Refusal::NotListed, APP),
     (Tool::SetTetherSetting, Refusal::NotListed, APP),

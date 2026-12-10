@@ -76,7 +76,7 @@ async fn a_listed_tool_that_cannot_work_says_so_when_called() {
             continue;
         }
         let (arguments, says): (Value, &str) = match tool {
-            Tool::RequestUser => (json!({"message": "Sign in"}), "no one is watching"),
+            Tool::RequestUser => (json!({"message": "Sign in"}), "Nobody is here to take over"),
             Tool::OpenWebInspector => (json!({"device": "FAKE-IPHONE"}), "running headless"),
             _ => panic!(
                 "{}: add the call that shows its refusal to this test",
