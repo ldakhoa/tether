@@ -29,6 +29,9 @@ const REWORDINGS: ReadonlyArray<[RegExp, string]> = [
   [/then call list_webviews, as the page's id changes\./g, 'then refresh the web views.'],
   [/with scroll \(or evaluate_webview_js with scrollIntoView\) and inspect it again\./g, 'and inspect it again.'],
   [/ \(describe_ui shows what is on screen\)/g, ''],
+  [/; describe_ui shows what is on screen\./g, '.'],
+  [/Pass a selector instead\./g, 'Inspect it by CSS selector instead.'],
+  [/ Tap it with tap at this point\./g, ''],
   [/read the markup with get_webview_html, or check with evaluate_webview_js and document\.querySelectorAll\./g,
     "check it against the page's HTML."],
   // Network capture

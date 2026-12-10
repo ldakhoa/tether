@@ -78,9 +78,10 @@ With Node.js, `npx @ldakhoa1/tether` starts the same host without installing any
   text (`describe_ui`), taps by label or identifier instead of guessing pixels, waits for elements
   instead of sleeping (`wait_for`), fills forms, runs a batch of steps, builds and runs a project,
   reads logs and crash reports, captures network traffic, finds an element in a web view by CSS
-  selector and reads the page's HTML and console, reads and changes live UIKit views (through
-  [LookinServer](https://github.com/QMUI/LookinServer)), feeds an image, a video or a Mac camera
-  to a simulator's camera, folds an iPhone Duo, and sets location, language and device settings.
+  selector or screen point and reads the page's HTML and console, reads and changes live UIKit
+  views (through [LookinServer](https://github.com/QMUI/LookinServer)), feeds an image, a video or
+  a Mac camera to a simulator's camera, folds an iPhone Duo, and sets location, language and device
+  settings.
 - **You stay in charge.** The server is off until you turn it on, and it listens on a Unix socket
   on your Mac, not on the network. Installing or removing an app, deleting a simulator, opening a
   URL, running a script in a web page, writing an app's files and similar actions ask you first.
@@ -257,7 +258,8 @@ reverse proxy.
   unless the run was started with `--allow start_browser_pairing`, and nothing of it is saved in
   Settings. Beside the mirror, the page has a panel of debugging tools: the screen's element tree
   (pick an element on the mirror to see its label, identifier, type and frame), read-only WebKit
-  inspection (page list, console, DOM HTML and CSS selector highlighting), installed apps with
+  inspection (page list, console, DOM HTML, CSS selector highlighting and picking an element by
+  pointing at the mirror), installed apps with
   the Mac's scopes, launch and quit controls, Copy Bundle Identifier, read-only views of an app's
   User Defaults (on a simulator) and data container (on a simulator or emulator, with downloads),
   simulator permissions for the app in front, camera placeholder/mirroring and Core Animation debug

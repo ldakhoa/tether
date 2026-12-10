@@ -327,7 +327,7 @@ pub const REMOTE_TOOLS: [RemoteTool; 54] = [
     },
     RemoteTool {
         tool: Tool::InspectWebviewElement,
-        arguments: &["page", "selector"],
+        arguments: &["page", "selector", "x", "y"],
     },
     // Which app is in front, for the page's App Actions to start on.
     RemoteTool {

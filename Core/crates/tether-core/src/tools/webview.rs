@@ -32,14 +32,23 @@ const RESULT_LENGTH: usize = 20_000;
 /// How much of a script the approval question and the activity line show.
 const SHOWN_EXPRESSION: usize = 200;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Which element `inspect_webview_element` looks at.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ElementTarget {
+    /// The first match of a CSS selector.
+    Selector(String),
+    /// What is drawn at a point of the screen, in the device's points.
+    Point { x: f64, y: f64 },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum WebCall {
     /// `list_webviews`.
     List,
     /// `inspect_webview_element`.
     Element {
         page: Option<String>,
-        selector: String,
+        target: ElementTarget,
     },
     /// `get_webview_html`.
     Html {
@@ -143,7 +152,7 @@ pub fn description(tool: Tool) -> &'static str {
             "List the web content a simulator can inspect: Safari tabs and the web views inside apps (hybrid apps, in-app browsers, login and payment pages), grouped by app, each with the id to pass as page to the other web tools, its kind, title and URL. Use it first when the screen shows web content, because the accessibility tree is thin inside a web view. When nothing is listed it says why: nothing is open in Safari, or an app's web view is not inspectable (the app must set isInspectable = true on the WKWebView, which debug builds usually do). Works on iOS-family simulators, not on real devices or Android yet."
         }
         Tool::InspectWebviewElement => {
-            "Find the first element a CSS selector matches in a web view and report its tag, attributes, visible text, its rectangle in the page, how many elements match, and the screen point to tap in the device's points, worked out from where the web view is on screen. Use it on web content instead of guessing coordinates from a screenshot: call this, then tap at the returned point. An element outside the visible part of the page has no tap point; the result says which way to scroll. When the web view's frame cannot be found in the accessibility tree the result gives the rectangle in the page and says no tap point could be worked out. page is an id from list_webviews (or a bundle id, or part of the page's URL or title) and may be left out when the simulator has exactly one web view. Attaches for the call and detaches. Works on iOS-family simulators, not on real devices or Android yet."
+            "Find the first element a CSS selector matches in a web view (or, with x and y instead of selector, the element drawn at that point of the screen, with a selector that finds it again) and report its tag, attributes, visible text, its rectangle in the page, how many elements match, and the screen point to tap in the device's points, worked out from where the web view is on screen. Use it on web content instead of guessing coordinates from a screenshot: call this, then tap at the returned point. An element outside the visible part of the page has no tap point; the result says which way to scroll. When the web view's frame cannot be found in the accessibility tree the result gives the rectangle in the page and says no tap point could be worked out. page is an id from list_webviews (or a bundle id, or part of the page's URL or title) and may be left out when the simulator has exactly one web view. Attaches for the call and detaches. Works on iOS-family simulators, not on real devices or Android yet."
         }
         Tool::GetWebviewHtml => {
             "Read the outer HTML of the first element a CSS selector matches in a web view, or of the whole document when selector is left out, cut to max_length characters (20000 by default, with a note when cut). Use it to see what a page really contains: forms, link targets, data attributes, text the accessibility tree leaves out. Prefer a selector on a big page. page is an id from list_webviews (or a bundle id, or part of the page's URL or title) and may be left out when the simulator has exactly one web view. Works on iOS-family simulators, not on real devices or Android yet."
@@ -176,10 +185,17 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
     let mut required: Vec<&str> = Vec::new();
     match tool {
         Tool::InspectWebviewElement => {
-            required.push("selector");
             properties.insert(
                 "selector".into(),
-                json!({"type": "string", "description": "A CSS selector, such as \"#checkout\" or \"button[type=submit]\". The first match is inspected."}),
+                json!({"type": "string", "description": "A CSS selector, such as \"#checkout\" or \"button[type=submit]\". The first match is inspected. Give this, or x and y."}),
+            );
+            properties.insert(
+                "x".into(),
+                json!({"type": "number", "description": "With y, instead of selector: a point on the screen in the device's points. The element of the web view drawn there is inspected."}),
+            );
+            properties.insert(
+                "y".into(),
+                json!({"type": "number", "description": "See x."}),
             );
         }
         Tool::GetWebviewHtml => {
@@ -225,10 +241,23 @@ pub fn parse(tool: Tool, args: &Args) -> Result<WebCall, ToolFailure> {
         .filter(|p| !p.is_empty());
     match tool {
         Tool::ListWebviews => Ok(WebCall::List),
-        Tool::InspectWebviewElement => Ok(WebCall::Element {
-            page,
-            selector: args.required_string("selector")?,
-        }),
+        Tool::InspectWebviewElement => {
+            let target = match (
+                args.non_empty("selector")?,
+                args.number("x")?,
+                args.number("y")?,
+            ) {
+                (Some(selector), None, None) => ElementTarget::Selector(selector),
+                (None, Some(x), Some(y)) => ElementTarget::Point { x, y },
+                (None, None, None) => return Err(args.required_error("selector")),
+                (None, None, Some(_)) => return Err(args.required_error("x")),
+                (None, Some(_), None) => return Err(args.required_error("y")),
+                (Some(_), _, _) => {
+                    return Err(args.invalid("selector", "left out when x and y are given"));
+                }
+            };
+            Ok(WebCall::Element { page, target })
+        }
         Tool::GetWebviewHtml => Ok(WebCall::Html {
             page,
             selector: args.non_empty("selector")?,
@@ -258,9 +287,18 @@ pub fn parse(tool: Tool, args: &Args) -> Result<WebCall, ToolFailure> {
 pub fn summary(call: &WebCall) -> String {
     match call {
         WebCall::List => "List web views".into(),
-        WebCall::Element { selector, .. } => {
-            format!("Inspect “{}” in a web view", shorten(selector, 80))
-        }
+        WebCall::Element {
+            target: ElementTarget::Selector(selector),
+            ..
+        } => format!("Inspect “{}” in a web view", shorten(selector, 80)),
+        WebCall::Element {
+            target: ElementTarget::Point { x, y },
+            ..
+        } => format!(
+            "Inspect the element at {}, {} in a web view",
+            number(*x),
+            number(*y)
+        ),
         WebCall::Html {
             selector: Some(selector),
             ..
@@ -427,12 +465,21 @@ fn viewport_side(element: &WebElement) -> &'static str {
 }
 
 /// The element as `inspect_webview_element` shows it.
-pub fn format_element(element: &WebElement, selector: &str, device: &str) -> String {
+pub fn format_element(element: &WebElement, target: &ElementTarget, device: &str) -> String {
+    let found = match target {
+        ElementTarget::Selector(selector) => format!("the first match for \"{selector}\""),
+        ElementTarget::Point { x, y } => {
+            format!("the element at x {}, y {}", number(*x), number(*y))
+        }
+    };
     let mut lines = vec![format!(
-        "<{}> on {} on {device}, the first match for \"{selector}\".",
+        "<{}> on {} on {device}, {found}.",
         element.tag.to_lowercase(),
         page_text(&element.page)
     )];
+    if let Some(selector) = &element.selector {
+        lines.push(format!("selector: {selector}"));
+    }
     if element.matches > 1 {
         lines.push(format!(
             "matches: {} elements match; this is the first. Make the selector more specific if it is not the one you mean.",
@@ -648,6 +695,12 @@ fn failure(error: WebError, device: &str) -> ToolFailure {
         WebError::ElementNotFound(selector) => ToolFailure::Failed(format!(
             "No element matches \"{selector}\" in the page. The page may still be loading or the selector may be wrong: read the markup with get_webview_html, or check with evaluate_webview_js and document.querySelectorAll."
         )),
+        WebError::NothingAtPoint => ToolFailure::Failed(format!(
+            "No element of the web view is at that point on {device}. The point may be outside the web view; describe_ui shows what is on screen."
+        )),
+        WebError::FrameNotFound => ToolFailure::Failed(format!(
+            "Where the web view is on the screen of {device} could not be worked out from the accessibility tree, so a point cannot be placed in the page. Pass a selector instead."
+        )),
         WebError::TimedOut(what) => ToolFailure::Failed(format!(
             "Timed out waiting for {what} on {device}. The page may be busy or loading; try again, or reload the page or relaunch the app."
         )),
@@ -719,8 +772,19 @@ pub async fn run(
                 }),
             )
         }
-        WebCall::Element { page, selector } => {
-            let element = guarded(web.element(id, page.as_deref(), selector), shown).await?;
+        WebCall::Element { page, target } => {
+            let element = match target {
+                ElementTarget::Selector(selector) => {
+                    guarded(web.element(id, page.as_deref(), selector), shown).await?
+                }
+                ElementTarget::Point { x, y } => {
+                    guarded(web.element_at(id, page.as_deref(), *x, *y), shown).await?
+                }
+            };
+            let selector = match target {
+                ElementTarget::Selector(selector) => selector.as_str(),
+                ElementTarget::Point { .. } => element.selector.as_deref().unwrap_or(&element.tag),
+            };
             let summary = match (&element.tap_point, element.in_view) {
                 (Some(point), _) => format!(
                     "Inspected “{}”: tap at {}, {}",
@@ -731,7 +795,7 @@ pub async fn run(
                 (None, false) => format!("Inspected “{}”: out of view", shorten(selector, 60)),
                 (None, true) => format!("Inspected “{}”: no tap point", shorten(selector, 60)),
             };
-            Ok(ToolOutput::text(format_element(&element, selector, shown)).with_summary(summary))
+            Ok(ToolOutput::text(format_element(&element, target, shown)).with_summary(summary))
         }
         WebCall::Html {
             page,
@@ -806,6 +870,10 @@ mod tests {
         }
     }
 
+    fn selector(text: &str) -> ElementTarget {
+        ElementTarget::Selector(text.into())
+    }
+
     fn element() -> WebElement {
         WebElement {
             page: page("PID:1/1"),
@@ -848,6 +916,7 @@ mod tests {
                 height: 60.0,
             }),
             tap_point: Some(WebPoint { x: 100.0, y: 352.0 }),
+            selector: None,
         }
     }
 
@@ -869,7 +938,7 @@ mod tests {
 
     #[test]
     fn an_element_with_a_tap_point_says_where_to_tap() {
-        let text = format_element(&element(), "#target", "Fake iPhone");
+        let text = format_element(&element(), &selector("#target"), "Fake iPhone");
         assert!(text.starts_with("<button> on PID:1/1 (Fixture (dev.example.Fixture), \"Web Fixture\", http://127.0.0.1:8000/index.html) on Fake iPhone, the first match for \"#target\"."), "{text}");
         assert!(
             text.contains("attributes: id=\"target\" class=\"primary\""),
@@ -890,7 +959,7 @@ mod tests {
         found.web_view_frame = None;
         found.screen_rect = None;
         found.tap_point = None;
-        let text = format_element(&found, "#target", "Fake iPhone");
+        let text = format_element(&found, &selector("#target"), "Fake iPhone");
         assert!(
             text.contains("rect in the page (CSS pixels): x 40"),
             "{text}"
@@ -907,7 +976,7 @@ mod tests {
         found.in_view = false;
         found.tap_point = None;
         found.rect.y = 3000.0;
-        let text = format_element(&found, "#far", "Fake iPhone");
+        let text = format_element(&found, &selector("#far"), "Fake iPhone");
         assert!(
             text.contains("in view: no. The element is below the visible part"),
             "{text}"
@@ -915,14 +984,14 @@ mod tests {
         assert!(text.contains("Scroll it into view"), "{text}");
         assert!(!text.contains("tap_point: x"), "{text}");
         found.rect.y = -500.0;
-        assert!(format_element(&found, "#far", "d").contains("is above the visible"));
+        assert!(format_element(&found, &selector("#far"), "d").contains("is above the visible"));
     }
 
     #[test]
     fn many_matches_are_counted() {
         let mut found = element();
         found.matches = 4;
-        let text = format_element(&found, ".note", "Fake iPhone");
+        let text = format_element(&found, &selector(".note"), "Fake iPhone");
         assert!(
             text.contains("matches: 4 elements match; this is the first."),
             "{text}"
@@ -1081,7 +1150,7 @@ mod tests {
         assert!(
             WebCall::Element {
                 page: None,
-                selector: "a".into()
+                target: selector("a")
             }
             .approval("c", "d")
             .is_none()

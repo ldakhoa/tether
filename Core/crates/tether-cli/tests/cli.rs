@@ -1321,6 +1321,7 @@ mod web_views {
             }),
             screen_rect: None,
             tap_point: Some(WebPoint { x: 100.0, y: 352.0 }),
+            selector: None,
         }
     }
 
@@ -1397,6 +1398,20 @@ mod web_views {
         let calls = host.calls();
         assert_eq!(calls[0].page.as_deref(), Some("PID:7/1"));
         assert_eq!(calls[0].argument.as_deref(), Some("#target"));
+    }
+
+    #[test]
+    fn web_element_reads_what_is_at_a_point() {
+        let (world, host) = with_page(ApprovalDecision::Deny);
+        let mut found = target();
+        found.selector = Some("#target".into());
+        host.element_for("100,352", found);
+        let ran = world.tether(&["web-element", "--x", "100", "--y", "352"]);
+        assert_eq!(ran.code, 0, "{}", ran.stderr);
+        assert!(ran.stdout.contains("selector: #target"), "{}", ran.stdout);
+        assert_eq!(host.calls()[0].operation, "element_at");
+        let half = world.tether(&["web-element", "#target", "--x", "1"]);
+        assert_eq!(half.code, 2, "{}", half.stderr);
     }
 
     #[test]

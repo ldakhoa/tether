@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Synchronization
 import TetherCore
 internal import TetherCoreFFI
 import TetherWebInspector
@@ -16,6 +17,17 @@ final class WebInspectorAdapter: FfiWebInspectorHost {
     private let service: any WebInspectorService
     private let sessions: Sessions
     private let consoleSettle: Duration
+    /// Where a page's web view was found for a point, kept while point lookups keep coming: they
+    /// follow one another while a person points at the screen, and reading the tree is slow.
+    private let pointFrames = Mutex<[String: PointFrame]>([:])
+    private static let pointFrameLifetime: Duration = .seconds(5)
+
+    private struct PointFrame {
+        var frame: CGRect
+        /// The visual viewport's size then; a page laid out anew is looked for again.
+        var viewportSize: CGSize
+        var used: ContinuousClock.Instant
+    }
 
     /// - Parameter consoleSettle: How long a console read waits after attaching, so the page can
     ///   replay what it logged before.
@@ -44,23 +56,54 @@ final class WebInspectorAdapter: FfiWebInspectorHost {
                 let ids = try await session.querySelectorAll(selector)
                 guard let first = ids.first else { throw WebInspectorError.elementNotFound(selector) }
                 let element = try await session.element(nodeID: first)
-                let visible = element.rect.visibleRect != nil
-                let frame = await webViewFrame(deviceId, session: session, element: element)
-                let screenRect = frame.map { WebScreenMapping.screenRect(of: element.rect, contentFrame: $0) }
-                let tap = frame.flatMap { WebScreenMapping.tapPoint(of: element.rect, contentFrame: $0) }
-                let viewport = element.rect.viewport
-                return FfiWebElement(
-                    page: FfiWebPage(found), tag: element.nodeName,
-                    attributes: element.attributes.map { FfiWebAttribute(name: $0.name, value: $0.value) },
-                    text: element.text, rect: FfiWebRect(element.rect.rect),
-                    viewport: FfiWebViewport(
-                        width: viewport.innerWidth, height: viewport.innerHeight, scrollX: viewport.scrollX,
-                        scrollY: viewport.scrollY),
-                    matches: UInt32(clamping: ids.count), inView: visible,
-                    webViewFrame: frame.map(FfiWebRect.init), screenRect: screenRect.map(FfiWebRect.init),
-                    tapPoint: tap.map { FfiWebPoint(x: $0.x, y: $0.y) })
+                let frame = await webViewFrame(
+                    deviceId, session: session, viewport: element.rect.viewport,
+                    samples: WebViewFrameFinder.samples(of: element))
+                return Self.record(element, page: found, matches: ids.count, frame: frame)
             }
         }
+    }
+
+    func elementAt(deviceId: String, page: String?, x: Double, y: Double) async throws -> FfiWebElement {
+        try await inspecting {
+            try await withPage(deviceId, page) { session, found in
+                let viewport = try await session.viewport()
+                guard let frame = await pointFrame(deviceId, found, session: session, viewport: viewport) else {
+                    throw FfiWebError.FrameNotFound
+                }
+                guard
+                    let point = WebScreenMapping.viewportPoint(
+                        of: CGPoint(x: x, y: y), viewport: viewport, contentFrame: frame)
+                else { throw FfiWebError.NothingAtPoint }
+                let result = try await session.evaluate(WebPointScript.selector(at: point))
+                guard !result.wasThrown, let selector = result.value?.stringValue, !selector.isEmpty else {
+                    throw FfiWebError.NothingAtPoint
+                }
+                let ids = try await session.querySelectorAll(selector)
+                guard let first = ids.first else { throw FfiWebError.NothingAtPoint }
+                let element = try await session.element(nodeID: first)
+                return Self.record(element, page: found, matches: ids.count, frame: frame, selector: selector)
+            }
+        }
+    }
+
+    /// An element as the core reads it, placed on the screen when the web view's frame is known.
+    private static func record(
+        _ element: WebElement, page: WebInspectorPage, matches: Int, frame: CGRect?, selector: String? = nil
+    ) -> FfiWebElement {
+        let screenRect = frame.map { WebScreenMapping.screenRect(of: element.rect, contentFrame: $0) }
+        let tap = frame.flatMap { WebScreenMapping.tapPoint(of: element.rect, contentFrame: $0) }
+        let viewport = element.rect.viewport
+        return FfiWebElement(
+            page: FfiWebPage(page), tag: element.nodeName,
+            attributes: element.attributes.map { FfiWebAttribute(name: $0.name, value: $0.value) },
+            text: element.text, rect: FfiWebRect(element.rect.rect),
+            viewport: FfiWebViewport(
+                width: viewport.innerWidth, height: viewport.innerHeight, scrollX: viewport.scrollX,
+                scrollY: viewport.scrollY),
+            matches: UInt32(clamping: matches), inView: element.rect.visibleRect != nil,
+            webViewFrame: frame.map(FfiWebRect.init), screenRect: screenRect.map(FfiWebRect.init),
+            tapPoint: tap.map { FfiWebPoint(x: $0.x, y: $0.y) }, selector: selector)
     }
 
     func html(deviceId: String, page: String?, selector: String?) async throws -> FfiWebHtml {
@@ -162,7 +205,10 @@ final class WebInspectorAdapter: FfiWebInspectorHost {
     /// accessibility tree when it has one; the tree of a simulator usually shows the page's content
     /// without the web view around it, and then the frame is worked out from where the page's text
     /// and controls appear in the tree. Nil when the device cannot show a tree or neither works.
-    private func webViewFrame(_ deviceId: String, session page: any WebPageSession, element: WebElement) async -> CGRect? {
+    private func webViewFrame(
+        _ deviceId: String, session page: any WebPageSession, viewport: WebViewport,
+        samples own: [WebViewFrameFinder.Sample] = []
+    ) async -> CGRect? {
         guard let device = try? await sessions(DeviceID(deviceId)), device.capabilities.contains(.uiTree) else { return nil }
         // The first read on a simulator that has just started can fail while it turns accessibility on.
         var tree = try? await device.uiTree()
@@ -171,14 +217,30 @@ final class WebInspectorAdapter: FfiWebInspectorHost {
             tree = try? await device.uiTree()
         }
         guard let tree else { return nil }
-        let viewport = element.rect.viewport
         if let frame = WebViewFrameFinder.frame(in: tree, viewport: viewport) { return frame }
         guard let result = try? await page.evaluate(WebViewFrameFinder.sampleScript), !result.wasThrown,
             let text = result.value?.stringValue,
             let samples = WebViewFrameFinder.samples(fromJSON: text)
         else { return nil }
         return WebViewFrameFinder.calibratedFrame(
-            in: tree, samples: samples + WebViewFrameFinder.samples(of: element), viewport: viewport)
+            in: tree, samples: samples + own, viewport: viewport)
+    }
+
+    /// `webViewFrame` for a point lookup, from the lookup before when that was just now.
+    private func pointFrame(
+        _ deviceId: String, _ page: WebInspectorPage, session: any WebPageSession, viewport: WebViewport
+    ) async -> CGRect? {
+        let key = deviceId + "|" + page.id
+        let size = CGSize(width: viewport.visualWidth, height: viewport.visualHeight)
+        let now = ContinuousClock.now
+        let known = pointFrames.withLock { $0[key] }
+        if let known, known.viewportSize == size, now - known.used < Self.pointFrameLifetime {
+            pointFrames.withLock { $0[key]?.used = now }
+            return known.frame
+        }
+        guard let frame = await webViewFrame(deviceId, session: session, viewport: viewport) else { return nil }
+        pointFrames.withLock { $0[key] = PointFrame(frame: frame, viewportSize: size, used: .now) }
+        return frame
     }
 
     // MARK: Errors
@@ -196,6 +258,39 @@ final class WebInspectorAdapter: FfiWebInspectorHost {
         } catch {
             throw FfiWebError.Failed(message: error.localizedDescription)
         }
+    }
+}
+
+/// What a point lookup runs in the page. Only numbers are put into it, so a caller cannot choose
+/// what runs.
+enum WebPointScript {
+    /// A CSS selector that finds the element drawn at `point` of the layout viewport, as short as
+    /// stays unique.
+    static func selector(at point: CGPoint) -> String {
+        """
+        (function (x, y) {
+          var node = document.elementFromPoint(x, y);
+          var parts = [];
+          while (node && node.nodeType === 1) {
+            if (node.id) {
+              var byID = '#' + CSS.escape(node.id);
+              if (document.querySelectorAll(byID).length === 1) { parts.unshift(byID); break; }
+            }
+            var part = CSS.escape(node.localName);
+            var parent = node.parentElement;
+            if (parent) {
+              var same = Array.prototype.filter.call(parent.children, function (child) {
+                return child.localName === node.localName;
+              });
+              if (same.length > 1) part += ':nth-of-type(' + (same.indexOf(node) + 1) + ')';
+            }
+            parts.unshift(part);
+            if (parts.length > 1 && document.querySelectorAll(parts.join(' > ')).length === 1) break;
+            node = parent;
+          }
+          return parts.join(' > ');
+        })(\(Double(point.x)), \(Double(point.y)))
+        """
     }
 }
 

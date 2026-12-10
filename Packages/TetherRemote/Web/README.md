@@ -164,9 +164,9 @@ reports gesture events. The page does not zoom while the pointer is on the pictu
 while dragging pinches about the centre of the screen. Pinching and scrolling outside the device
 picture keep their usual behavior in the browser.
 
-While the Elements tab's element picker, the **Measure** tool or the **Magnifier** is on, the screen
-belongs to that tool: clicks, drags, scrolling, pinching, keys and paste on it do not reach the
-device.
+While the Elements tab's element picker, the Web Views tab's **Select Element**, the **Measure**
+tool or the **Magnifier** is on, the screen belongs to that tool: clicks, drags, scrolling,
+pinching, keys and paste on it do not reach the device.
 
 The **Magnifier** (Design Tools) works as the Mac's: a loupe follows the pointer and shows the
 device pixels under it enlarged, from the decoded frame rather than the scaled picture, with the
@@ -358,6 +358,15 @@ has the focus, ← and → step, ↑ and ↓ jump between headings, Home and End
 Space taps the element (as a touch on the mirrored screen) and R reads the screen again. Speak reads
 each announcement with the browser's voice. The order is worked out from the accessibility tree; it
 is not the real screen reader.
+
+## Web Views
+
+On a simulator, the Web Views tab lists the inspectable Safari pages and web views, reads a page's
+console and HTML, and finds an element by CSS selector. **Select Element** picks one by pointing, as
+the Mac app's element picker does: the element under the pointer is outlined on the live screen,
+and a click shows its details and puts a selector for it in the CSS Selector field. Both are
+`inspect_webview_element`, here with a screen point; the page runs no script of its own choosing.
+Each point is a round trip to the simulator, so the outline follows the pointer a moment behind.
 
 ## View Inspector
 

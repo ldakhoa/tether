@@ -87,6 +87,7 @@ fn button(in_view: bool) -> WebElement {
             height: 60.0,
         }),
         tap_point: in_view.then_some(WebPoint { x: 100.0, y: 352.0 }),
+        selector: None,
     }
 }
 
@@ -402,6 +403,38 @@ async fn inspect_webview_element_gives_the_point_to_tap() {
 }
 
 #[tokio::test]
+async fn inspect_webview_element_finds_what_is_at_a_point() {
+    let s = setup();
+    let mut found = button(true);
+    found.selector = Some("#target".into());
+    s.web.element_for("100,352", found);
+    let text =
+        s.h.text("inspect_webview_element", json!({"x": 100, "y": 352}))
+            .await;
+    assert!(text.contains("the element at x 100, y 352."), "{text}");
+    assert!(text.contains("\nselector: #target\n"), "{text}");
+    let calls = s.web.calls();
+    let call = calls.last().unwrap();
+    assert_eq!(
+        (call.operation, call.argument.as_deref()),
+        ("element_at", Some("100,352"))
+    );
+    let line = s.h.feed.finished().last().unwrap().clone();
+    assert_eq!(line.summary, "Inspected “#target”: tap at 100, 352");
+    // Reading what is at a point asks nobody.
+    assert!(s.h.approvals.asked_titles().is_empty());
+
+    let message = failure(
+        s.h.call("inspect_webview_element", json!({"x": 1, "y": 1}))
+            .await,
+    );
+    assert!(
+        message.starts_with("No element of the web view is at that point on Fake iPhone."),
+        "{message}"
+    );
+}
+
+#[tokio::test]
 async fn an_element_below_the_fold_says_to_scroll_and_one_without_a_frame_says_why() {
     let s = setup();
     s.web.element_for("#far", button(false));
@@ -658,6 +691,12 @@ async fn arguments_are_checked_before_the_host_is_asked() {
         ("inspect_webview_element", json!({})),
         ("inspect_webview_element", json!({"selector": ""})),
         ("inspect_webview_element", json!({"selector": 1})),
+        ("inspect_webview_element", json!({"x": 10})),
+        ("inspect_webview_element", json!({"y": 10})),
+        (
+            "inspect_webview_element",
+            json!({"selector": "a", "x": 10, "y": 10}),
+        ),
         ("get_webview_html", json!({"max_length": 0})),
         ("get_webview_html", json!({"max_length": 2.5})),
         ("get_webview_html", json!({"selector": 4})),
@@ -737,10 +776,12 @@ fn the_catalog_describes_the_tools() {
             tool.name()
         );
     }
-    assert_eq!(
-        serde_json::Value::Object(Tool::InspectWebviewElement.input_schema())["required"],
-        json!(["selector"])
-    );
+    // Either a selector or a point, so the schema requires neither.
+    let element = serde_json::Value::Object(Tool::InspectWebviewElement.input_schema());
+    assert!(element["required"].is_null());
+    for key in ["selector", "x", "y"] {
+        assert!(element["properties"][key].is_object(), "{key}");
+    }
     assert_eq!(
         serde_json::Value::Object(Tool::EvaluateWebviewJs.input_schema())["required"],
         json!(["expression"])

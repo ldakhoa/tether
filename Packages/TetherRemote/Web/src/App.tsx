@@ -83,6 +83,7 @@ import type {
   Point,
   Size,
   StageMessage,
+  StagePicker,
 } from './types.ts';
 
 interface FoldRequest {
@@ -303,7 +304,9 @@ export function App() {
     canZoomOut: true,
   });
   const [inspecting, setInspecting] = useState(false);
-  const stageMode: StageMode = inspecting ? 'inspect'
+  // The Web Views tab's element picker, which takes the stage the way Inspect does.
+  const [stagePicker, setStagePicker] = useState<StagePicker | null>(null);
+  const stageMode: StageMode = inspecting || stagePicker ? 'inspect'
     : designTools.measuring ? 'measure' : designTools.magnifying ? 'magnify' : null;
   const stageModeRef = useRef(stageMode);
   stageModeRef.current = stageMode;
@@ -1024,7 +1027,7 @@ export function App() {
   }, [recording, showToast]);
 
   // Inspect layer pointer mapping.
-  const inspectTreePoint = useCallback((event: Pick<PointerEvent, 'clientX' | 'clientY'>, tree: ElementTree) => {
+  const inspectTreePoint = useCallback((event: Pick<PointerEvent, 'clientX' | 'clientY'>, tree: Pick<ElementTree, 'screen'>) => {
     const mirror = mirrorRef.current;
     const protocol = protocolRef.current;
     const stage = stageRef.current;
@@ -1046,17 +1049,26 @@ export function App() {
 
   const handleInspectMove = useCallback((event: ReactPointerEvent) => {
     event.stopPropagation();
+    if (stagePicker) {
+      stagePicker.move(inspectTreePoint(event, stagePicker));
+      return;
+    }
     const api = inspectApiRef.current;
     const tree = api?.getTree();
     if (!api || !tree) return;
     const point = inspectTreePoint(event, tree);
     api.hover(point ? deepestAt(tree.root, point.x, point.y)?.path ?? null : null);
-  }, [inspectTreePoint]);
+  }, [inspectTreePoint, stagePicker]);
 
   const handleInspectDown = useCallback(async (event: ReactPointerEvent) => {
     event.preventDefault();
     event.stopPropagation();
     if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (stagePicker) {
+      const point = inspectTreePoint(event, stagePicker);
+      if (point) stagePicker.pick(point);
+      return;
+    }
     const api = inspectApiRef.current;
     if (!api) return;
     const savedEvent = { clientX: event.clientX, clientY: event.clientY };
@@ -1066,11 +1078,12 @@ export function App() {
     const element = point ? deepestAt(refreshed.root, point.x, point.y) : null;
     setInspecting(false);
     if (element) api.select(element.path);
-  }, [inspectTreePoint]);
+  }, [inspectTreePoint, stagePicker]);
 
   const handleInspectLeave = useCallback(() => {
+    stagePicker?.move(null);
     inspectApiRef.current?.hover(null);
-  }, []);
+  }, [stagePicker]);
 
   const tapScreen = useCallback((point: Point, treeScreen: Size) => inputRef.current?.tapAt(point, treeScreen) ?? false, []);
 
@@ -1757,6 +1770,7 @@ export function App() {
           mirrorStatus={mirrorView.status}
           inspecting={inspecting}
           onSetInspecting={setInspecting}
+          onStagePicker={setStagePicker}
           onHighlightChange={handleHighlightChange}
           onTapScreen={tapScreen}
           inspectApiRef={inspectApiRef}

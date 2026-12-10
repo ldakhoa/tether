@@ -54,6 +54,8 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "shutdown_device", title: "Shut down device"),
             RemoteTool(name: "edit_emulator", title: "Edit emulator"),
             RemoteTool(name: "duplicate_emulator", title: "Duplicate emulator"),
+            RemoteTool(name: "list_webviews", title: "List web views"),
+            RemoteTool(name: "inspect_webview_element", title: "Inspect web view element"),
             RemoteTool(name: "lookin_status", title: "Find apps to inspect"),
             RemoteTool(name: "lookin_hierarchy", title: "Read the view hierarchy"),
             RemoteTool(name: "lookin_view_attributes", title: "Read a view's attributes"),
@@ -111,6 +113,11 @@ final class DemoToolRunner: RemoteToolRunner {
                 return RemoteToolOutput(text: Self.json(DemoReadingOrder(root)))
             }
             return RemoteToolOutput(text: Self.json(DemoTree(screen: .init(root.frame.size), root: DemoElement(root))))
+        case "list_webviews":
+            return DemoWebViews.listing(device: "the demo device")
+        case "inspect_webview_element":
+            let screen = try await session.uiTree().frame.size
+            return try DemoWebViews.inspect(arguments, device: "the demo device", screen: screen)
         case "list_apps":
             let running = Set((try? await session.runningApps()) ?? []).union(launched.withLock { $0 })
             let includeSystem = arguments["include_system"] as? Bool ?? false

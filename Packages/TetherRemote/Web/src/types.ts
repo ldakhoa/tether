@@ -262,6 +262,14 @@ export interface TouchIndicator {
   y: number;
 }
 
+/** Chooses a point on the mirrored screen while the stage keeps input from the device. */
+export interface StagePicker {
+  /** The screen's size in the device's points, the space `move` and `pick` are given in. */
+  screen: Size;
+  move: (point: Point | null) => void;
+  pick: (point: Point) => void;
+}
+
 export interface InspectAPI {
   getTree: () => ElementTree | null;
   refreshTree: () => Promise<ElementTree | null>;

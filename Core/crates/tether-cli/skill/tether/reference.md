@@ -140,8 +140,9 @@ page's URL or title; leave it out when the simulator has one web view.
 
 - `list_webviews`: `device`. Every inspectable page by app: id, kind, title, URL. An empty list
   says why.
-- `inspect_webview_element`: `selector`* (CSS), `page`, `device`. The first match's tag,
-  attributes, text, rectangle in the page, match count and the point to tap in device points.
+- `inspect_webview_element`: `selector` (CSS) or `x` and `y` (a screen point), `page`, `device`.
+  The first match's, or the element at the point's, tag, attributes, text, rectangle in the page,
+  match count and the point to tap in device points; by point, a selector that finds it again.
 - `get_webview_html`: `selector`, `max_length` (characters, default 20000), `page`, `device`.
   The outer HTML of the first match, or of the document.
 - `get_webview_console`: `limit` (the newest, default 100), `page`, `device`. The page's console
@@ -350,7 +351,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `swipe`, `drag`, `scroll`, `pinch` |
 | `tether type [--clear]`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether fold <closed\|half-open\|open\|degrees>`, `tether back`, `tether hide-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `set_device_setting`, `go_back`, `hide_keyboard` |
 | `tether alert [<action>]` | `get_alert`, `handle_alert` |
-| `tether webviews`, `tether webviews open [id]`, `tether web-element <selector> [--page]`, `tether web-html [selector] [--page] [--max]`, `tether web-console [--page] [--limit]`, `tether web-eval <expression> [--page]` | `list_webviews`, `open_web_inspector`, `inspect_webview_element`, `get_webview_html`, `get_webview_console`, `evaluate_webview_js` |
+| `tether webviews`, `tether webviews open [id]`, `tether web-element <selector> \| --x --y [--page]`, `tether web-html [selector] [--page] [--max]`, `tether web-console [--page] [--limit]`, `tether web-eval <expression> [--page]` | `list_webviews`, `open_web_inspector`, `inspect_webview_element`, `get_webview_html`, `get_webview_console`, `evaluate_webview_js` |
 | `tether wait-for <label> [--gone] [--within s]` | `wait_for` |
 | `tether apps [--system] [--running]`, `tether launch`, `tether terminate`, `tether install`, `tether uninstall`, `tether open-url`, `tether foreground` | `list_apps`, `launch_app`, `terminate_app`, `install_app`, `uninstall_app`, `open_url`, `get_foreground_app` |
 | `tether crashes [--wait s]`, `tether crash <id> \| --latest [--app name] [--wait s]`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |

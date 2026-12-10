@@ -22,6 +22,7 @@ import type {
   RemoteTool,
   Point,
   Size,
+  StagePicker,
 } from '../types.ts';
 import {
   LOG_LIMIT,
@@ -154,6 +155,7 @@ interface ToolsPanelProps {
   mirrorStatus: MirrorStatus;
   inspecting: boolean;
   onSetInspecting: (value: boolean) => void;
+  onStagePicker: (picker: StagePicker | null) => void;
   onHighlightChange: (value: ElementHighlight | null) => void;
   /** Taps a point of the element tree's screen; false when the screen takes no touch now. */
   onTapScreen: (point: Point, treeScreen: Size) => boolean;
@@ -192,6 +194,7 @@ export function ToolsPanel({
   mirrorStatus,
   inspecting,
   onSetInspecting,
+  onStagePicker,
   onHighlightChange,
   onTapScreen,
   inspectApiRef,
@@ -1169,6 +1172,7 @@ export function ToolsPanel({
               toolNames={toolNames}
               screen={uprightScreen}
               onHighlightChange={onHighlightChange}
+              onStagePicker={onStagePicker}
             />
           </section>
         )}

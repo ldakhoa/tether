@@ -101,7 +101,7 @@ prompt. They work on iOS family devices, not on Android yet.
 
 Web content (Safari, a hybrid app, an in-app browser) is thin in the accessibility tree. On a
 simulator, `list_webviews` shows what can be inspected and gives each page an id for `page`.
-`inspect_webview_element` finds an element by CSS `selector` and returns the point to tap in
+`inspect_webview_element` finds an element by CSS `selector` (or at `x`, `y`) with its point in
 device points: call it, then `tap` at that point, instead of guessing coordinates from a
 screenshot. `get_webview_html` and `get_webview_console` read the markup and the page's console.
 `evaluate_webview_js` runs a script in the page, as whoever is signed in there, so the person is

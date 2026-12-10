@@ -135,6 +135,36 @@ struct WebInspectorTests {
         #expect(attached.count == 1 && attached.allSatisfy { $0.isClosed })
     }
 
+    @Test func aPointIsPlacedInThePageAndTheElementThereDescribed() async throws {
+        let service = FakeWebInspectorService()
+        // Screen point (200, 287) is 62 points below the top of the page's (200, 225).
+        let script = WebPointScript.selector(at: CGPoint(x: 200, y: 225))
+        _ = Self.fixturePage(service) { $0.evaluations[script] = JSEvaluation(type: "string", value: "#go") }
+        let (fixture, client) = try await started(service)
+        defer { client.close(); withExtendedLifetime(fixture) {} }
+        let result = try await client.call("inspect_webview_element", ["device": "FAKE-IPHONE", "x": 200, "y": 287])
+        #expect(!result.isError, "\(result.text)")
+        #expect(result.text.contains("the element at x 200, y 287."), "\(result.text)")
+        #expect(result.text.contains("selector: #go"), "\(result.text)")
+        #expect(result.text.contains("element on the screen (points): x 100, y 262, width 200, height 50"), "\(result.text)")
+        #expect(service.sessions.allSatisfy { $0.isClosed })
+
+        // The status bar is outside the web view.
+        let outside = try await client.call("inspect_webview_element", ["device": "FAKE-IPHONE", "x": 20, "y": 20])
+        #expect(outside.isError)
+        #expect(outside.text.contains("No element of the web view is at that point"), "\(outside.text)")
+    }
+
+    @Test func aPointNeedsTheWebViewOnTheScreen() async throws {
+        let service = FakeWebInspectorService()
+        _ = Self.fixturePage(service)
+        let (fixture, client) = try await started(service, tree: Self.tree(webView: nil))
+        defer { client.close(); withExtendedLifetime(fixture) {} }
+        let result = try await client.call("inspect_webview_element", ["device": "FAKE-IPHONE", "x": 200, "y": 287])
+        #expect(result.isError)
+        #expect(result.text.contains("could not be worked out"), "\(result.text)")
+    }
+
     @Test func theFrameScalesWithTheWebViewsWidth() async throws {
         // The same page shown 804 points wide: every CSS pixel is two points.
         let service = FakeWebInspectorService()

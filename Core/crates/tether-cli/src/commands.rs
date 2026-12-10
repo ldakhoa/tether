@@ -1269,11 +1269,27 @@ fn webviews(p: &Parsed) -> Built {
 
 fn web_element(p: &Parsed) -> Built {
     let selector = words(p);
-    if selector.trim().is_empty() {
-        return Err("missing CSS selector, for example \"#checkout\"".into());
-    }
     let mut args = Map::new();
-    args.insert("selector".into(), json!(selector));
+    match (
+        selector.trim().is_empty(),
+        opt_number(p, "x")?,
+        opt_number(p, "y")?,
+    ) {
+        (false, None, None) => {
+            args.insert("selector".into(), json!(selector));
+        }
+        (true, Some(x), Some(y)) => {
+            args.insert("x".into(), x);
+            args.insert("y".into(), y);
+        }
+        (true, None, None) => {
+            return Err(
+                "missing CSS selector, for example \"#checkout\" (or a point with --x and --y)"
+                    .into(),
+            );
+        }
+        _ => return Err("give a CSS selector, or a point with both --x and --y".into()),
+    }
     set_text(&mut args, "page", p.value("page"));
     plan("inspect_webview_element", args)
 }
@@ -3317,12 +3333,12 @@ The emulator must be stopped. Without <device>, --device or $TETHER_DEVICE names
     Cmd {
         name: "web-element",
         group: Group::Screen,
-        summary: "Find an element in a web view by CSS selector and print where to tap it.",
-        usage: "<selector> [--page <id>]",
-        options: &[PAGE],
+        summary: "Find an element in a web view by CSS selector or point and print where to tap it.",
+        usage: "(<selector> | --x <x> --y <y>) [--page <id>]",
+        options: &[PAGE, X, Y],
         max_positionals: usize::MAX,
-        notes: "Prints the element's tag, attributes, text, its rectangle in the page, how many elements match and the point to tap in the device's points; pass that point to `tether tap --x --y`. An element out of view says so; scroll first. Simulators only.",
-        example: "tether web-element \"#checkout\"\n  tether web-element \"button[type=submit]\" --page com.example.app",
+        notes: "Prints the element's tag, attributes, text, its rectangle in the page, how many elements match and the point to tap in the device's points; pass that point to `tether tap --x --y`. An element out of view says so; scroll first. With --x and --y (device points) it reports the element drawn there and a selector that finds it again. Simulators only.",
+        example: "tether web-element \"#checkout\"\n  tether web-element --x 200 --y 400 --page com.example.app",
         build: web_element,
     },
     Cmd {

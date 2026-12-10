@@ -126,6 +126,8 @@ pub struct WebElement {
     pub screen_rect: Option<WebRect>,
     /// Where to tap the element, in points: the centre of its visible part.
     pub tap_point: Option<WebPoint>,
+    /// A CSS selector that finds the element again, when it was asked for by a point.
+    pub selector: Option<String>,
 }
 
 /// The outer HTML of an element or the document.
@@ -188,6 +190,10 @@ pub enum WebError {
         pages: Vec<WebPage>,
     },
     ElementNotFound(String),
+    /// The point asked about is outside the web view, or no element is there.
+    NothingAtPoint,
+    /// Where the web view is on the screen is not known, so a point cannot be placed in the page.
+    FrameNotFound,
     TimedOut(String),
     /// The page took the command and never answered: its web content process crashed, hung or
     /// was suspended.
@@ -216,6 +222,8 @@ impl fmt::Display for WebError {
             }
             Self::PageNotFound { query, .. } => write!(f, "No inspectable page matches {query}."),
             Self::ElementNotFound(selector) => write!(f, "No element matches {selector}."),
+            Self::NothingAtPoint => f.write_str("No element of the web view is at that point."),
+            Self::FrameNotFound => f.write_str("The web view was not found on the screen."),
             Self::TimedOut(what) => write!(f, "Timed out waiting for {what}."),
             Self::PageNotAnswering => f.write_str("The page did not answer."),
             Self::PageClosed => f.write_str("The page closed while attached."),
@@ -244,6 +252,16 @@ pub trait WebInspectorHost: Send + Sync {
         device_id: &str,
         page: Option<&str>,
         selector: &str,
+    ) -> WebResult<WebElement>;
+
+    /// The element drawn at `x`, `y` of the screen (in the device's points), with a selector
+    /// that finds it again.
+    async fn element_at(
+        &self,
+        device_id: &str,
+        page: Option<&str>,
+        x: f64,
+        y: f64,
     ) -> WebResult<WebElement>;
 
     /// The outer HTML of the first match of `selector`, or of the document.
@@ -313,7 +331,7 @@ pub mod fake {
             self.state().listings.insert(device_id.into(), listing);
         }
 
-        /// The element the selector finds on any page.
+        /// The element the selector finds on any page. For `element_at`, the point as "x,y".
         pub fn element_for(&self, selector: &str, element: WebElement) {
             self.state().elements.insert(selector.into(), element);
         }
@@ -413,6 +431,25 @@ pub mod fake {
                 .get(selector)
                 .cloned()
                 .ok_or_else(|| WebError::ElementNotFound(selector.into()))?;
+            element.page = found;
+            Ok(element)
+        }
+
+        async fn element_at(
+            &self,
+            device_id: &str,
+            page: Option<&str>,
+            x: f64,
+            y: f64,
+        ) -> WebResult<WebElement> {
+            let point = format!("{x},{y}");
+            let found = self.begin(device_id, "element_at", page, Some(&point))?;
+            let mut element = self
+                .state()
+                .elements
+                .get(&point)
+                .cloned()
+                .ok_or(WebError::NothingAtPoint)?;
             element.page = found;
             Ok(element)
         }

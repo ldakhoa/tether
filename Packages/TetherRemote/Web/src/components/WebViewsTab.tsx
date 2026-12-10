@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { filterWebConsole, parseWebElementFrame, parseWebViews } from '../lib/simulatorTools.ts';
 import { replyText } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
-import type { CallTool, ElementHighlight, Rect, Size } from '../types.ts';
+import type { CallTool, ElementHighlight, Rect, Size, StagePicker } from '../types.ts';
+import { hoverQueue, parsePickedElement } from '../lib/webPicker.ts';
 import { forPeople } from '../lib/wording.ts';
 
 interface WebViewsTabProps {
@@ -10,9 +11,11 @@ interface WebViewsTabProps {
   toolNames: ReadonlySet<string>;
   screen: Size | null;
   onHighlightChange: (highlight: ElementHighlight | null) => void;
+  /** Takes the mirrored screen for picking an element, or gives it back (null). */
+  onStagePicker: (picker: StagePicker | null) => void;
 }
 
-export function WebViewsTab({ callTool, toolNames, screen, onHighlightChange }: WebViewsTabProps) {
+export function WebViewsTab({ callTool, toolNames, screen, onHighlightChange, onStagePicker }: WebViewsTabProps) {
   const [pages, setPages] = useState<ReturnType<typeof parseWebViews>>([]);
   const [page, setPage] = useState('');
   const [selector, setSelector] = useState('');
@@ -22,6 +25,9 @@ export function WebViewsTab({ callTool, toolNames, screen, onHighlightChange }: 
   const [frame, setFrame] = useState<Rect | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [picking, setPicking] = useState(false);
+  const [hovered, setHovered] = useState<Rect | null>(null);
+  const [pickNote, setPickNote] = useState('');
   const generation = useRef(0);
 
   const run = useCallback(async (tool: string, args: Record<string, unknown> = {}) => {
@@ -42,7 +48,11 @@ export function WebViewsTab({ callTool, toolNames, screen, onHighlightChange }: 
       } else {
         // Markup is the page's own text; everything else may tell an agent what to call next.
         setOutput(tool === 'get_webview_html' ? text : forPeople(text));
-        if (tool === 'inspect_webview_element') setFrame(parseWebElementFrame(text));
+        if (tool === 'inspect_webview_element') {
+          setFrame(parseWebElementFrame(text));
+          // Picked by pointing: its selector goes in the field, ready for Read HTML.
+          if ('x' in args) setSelector(parsePickedElement(text).selector);
+        }
       }
     } catch (failure) {
       if (current === generation.current) setError(errorMessage(failure));
@@ -57,9 +67,48 @@ export function WebViewsTab({ callTool, toolNames, screen, onHighlightChange }: 
   }, [run]);
 
   useEffect(() => {
-    onHighlightChange(frame && screen ? { frame, treeScreen: screen, isHover: false } : null);
+    const shown = picking ? hovered : frame;
+    onHighlightChange(shown && screen ? { frame: shown, treeScreen: screen, isHover: picking } : null);
     return () => onHighlightChange(null);
-  }, [frame, screen, onHighlightChange]);
+  }, [picking, hovered, frame, screen, onHighlightChange]);
+
+  // While picking, the mirrored screen belongs to this tab: pointing outlines the element under
+  // the pointer, a click chooses it, and nothing reaches the device.
+  const screenWidth = screen?.width ?? 0;
+  const screenHeight = screen?.height ?? 0;
+  useEffect(() => {
+    if (!picking || !page || !screenWidth || !screenHeight) return undefined;
+    const queue = hoverQueue(
+      async (point) => parsePickedElement(replyText(
+        await callTool('inspect_webview_element', { page, x: point.x, y: point.y }), 'WebKit reply')),
+      (found, failure) => {
+        setHovered(found?.frame ?? null);
+        setPickNote(failure ? forPeople(errorMessage(failure)) : '');
+      },
+    );
+    onStagePicker({
+      screen: { width: screenWidth, height: screenHeight },
+      move: queue.move,
+      pick: (point) => {
+        setPicking(false);
+        void run('inspect_webview_element', { page, x: Math.round(point.x), y: Math.round(point.y) });
+      },
+    });
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPicking(false);
+    };
+    document.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => {
+      queue.stop();
+      document.removeEventListener('keydown', onKeyDown, { capture: true });
+      onStagePicker(null);
+      setHovered(null);
+      setPickNote('');
+    };
+  }, [picking, page, screenWidth, screenHeight, callTool, run, onStagePicker]);
 
   const trimmedSelector = selector.trim();
   const shownOutput = consoleShown ? filterWebConsole(output, level) : output;
@@ -72,6 +121,7 @@ export function WebViewsTab({ callTool, toolNames, screen, onHighlightChange }: 
         <label className="flex flex-col gap-1 text-[11px] text-secondary">
           Page
           <select className="mac-input w-full" value={page} disabled={busy} onChange={(event) => {
+            setPicking(false);
             setPage(event.target.value);
             setOutput('');
             setFrame(null);
@@ -118,7 +168,18 @@ export function WebViewsTab({ callTool, toolNames, screen, onHighlightChange }: 
               Inspect Element
             </button>
           )}
+          {toolNames.has('inspect_webview_element') && screen && (
+            <button type="button" className="push-button small" disabled={busy} aria-pressed={picking}
+              onClick={() => setPicking(!picking)}>
+              Select Element
+            </button>
+          )}
         </div>
+      )}
+      {picking && (
+        <p className="text-[11px] text-secondary break-words" role="status">
+          {pickNote || 'Point at the mirrored screen and click an element. Nothing reaches the device; press Escape to stop.'}
+        </p>
       )}
       {busy && <p className="text-[11px] text-secondary" role="status">Reading WebKit…</p>}
       {error && <p className="text-[11px] text-error break-words" role="alert">{error}</p>}

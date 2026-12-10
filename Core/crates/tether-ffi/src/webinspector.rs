@@ -82,6 +82,8 @@ pub struct FfiWebElement {
     pub web_view_frame: Option<FfiWebRect>,
     pub screen_rect: Option<FfiWebRect>,
     pub tap_point: Option<FfiWebPoint>,
+    /// A selector for the element, when it was asked for by a point.
+    pub selector: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -135,6 +137,10 @@ pub enum FfiWebError {
     },
     #[error("No element matches {selector}.")]
     ElementNotFound { selector: String },
+    #[error("No element of the web view is at that point.")]
+    NothingAtPoint,
+    #[error("The web view was not found on the screen.")]
+    FrameNotFound,
     #[error("Timed out waiting for {what}.")]
     TimedOut { what: String },
     #[error("The page did not answer.")]
@@ -173,6 +179,13 @@ pub trait FfiWebInspectorHost: Send + Sync {
         device_id: String,
         page: Option<String>,
         selector: String,
+    ) -> Result<FfiWebElement, FfiWebError>;
+    async fn element_at(
+        &self,
+        device_id: String,
+        page: Option<String>,
+        x: f64,
+        y: f64,
     ) -> Result<FfiWebElement, FfiWebError>;
     async fn html(
         &self,
@@ -282,6 +295,7 @@ impl From<FfiWebElement> for WebElement {
             web_view_frame: e.web_view_frame.map(Into::into),
             screen_rect: e.screen_rect.map(Into::into),
             tap_point: e.tap_point.map(Into::into),
+            selector: e.selector,
         }
     }
 }
@@ -343,6 +357,8 @@ impl From<FfiWebError> for WebError {
                 pages: pages.into_iter().map(Into::into).collect(),
             },
             FfiWebError::ElementNotFound { selector } => Self::ElementNotFound(selector),
+            FfiWebError::NothingAtPoint => Self::NothingAtPoint,
+            FfiWebError::FrameNotFound => Self::FrameNotFound,
             FfiWebError::TimedOut { what } => Self::TimedOut(what),
             FfiWebError::PageNotAnswering => Self::PageNotAnswering,
             FfiWebError::PageClosed => Self::PageClosed,
@@ -372,6 +388,20 @@ impl WebInspectorHost for WebInspectorHostAdapter {
         Ok(self
             .0
             .element(device_id.into(), page.map(Into::into), selector.into())
+            .await?
+            .into())
+    }
+
+    async fn element_at(
+        &self,
+        device_id: &str,
+        page: Option<&str>,
+        x: f64,
+        y: f64,
+    ) -> WebResult<WebElement> {
+        Ok(self
+            .0
+            .element_at(device_id.into(), page.map(Into::into), x, y)
             .await?
             .into())
     }
@@ -462,6 +492,7 @@ mod tests {
             }),
             screen_rect: None,
             tap_point: Some(FfiWebPoint { x: 10.0, y: 20.0 }),
+            selector: Some("#go".into()),
         }
     }
 
@@ -479,6 +510,7 @@ mod tests {
         assert_eq!(core.web_view_frame.unwrap().y, 100.0);
         assert!(core.screen_rect.is_none());
         assert_eq!(core.tap_point.unwrap(), WebPoint { x: 10.0, y: 20.0 });
+        assert_eq!(core.selector.as_deref(), Some("#go"));
     }
 
     #[test]
