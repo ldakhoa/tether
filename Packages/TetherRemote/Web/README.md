@@ -267,7 +267,9 @@ and keeps its edits and copies in memory; it also answers `boot_device`, with or
 The paired browser's Reports inspector shows recent logs and reads the device's crash, hang and
 diagnostic reports when the host offers `list_crash_reports` and `read_crash_report`. The report
 list can be filtered by kind and by text. Select a report for the exception and stack summary
-when available, then choose Show Original to read the first 64 KB of the original report.
+when available, then choose Show Original to read the first 64 KB of the original report. Save As…
+saves the original report through the browser, under the report's name; a report longer than
+64 KB is saved cut, and the page says so.
 The Mac's **Allow Debugging Tools in the Browser** setting controls access to this inspector.
 
 ## Apps

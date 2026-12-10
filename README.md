@@ -243,7 +243,7 @@ reverse proxy.
   User Defaults (on a simulator) and data container (on a simulator or emulator, with downloads),
   simulator permissions for the app in front, camera placeholder/mirroring and Core Animation debug
   overlays, and Reports. Reports shows recent logs and lets you filter crash, hang and
-  diagnostic reports and read their summaries or originals. Settings shows the device's appearance,
+  diagnostic reports, read their summaries or originals and save them. Settings shows the device's appearance,
   accessibility options, sound and simulated location (preset places, coordinates or a GPX route),
   with controls for the options that device supports. The panel uses the browser's paired access, and each call shows in
   the activity list under the browser's name. Settings ▸ Remote ▸ Allow Debugging Tools in the

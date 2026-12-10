@@ -1,8 +1,9 @@
 // Diagnostic Reports view inside the Reports inspector tab: crash/hang/diagnostic list
 // with kind filter, chevron disclosure rows, and formatted summary / raw report viewer.
 
-import { AlertTriangle, ArrowLeft, Check, ChevronRight, Copy, FileText } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, ChevronRight, Copy, Download, FileText } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { safeFileName, saveBlob } from '../lib/saving.ts';
 import { filterReports, parseReport, parseReports } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool } from '../types.ts';
@@ -182,6 +183,29 @@ function ReportDetail({ report, callTool, onBack }: { report: Report; callTool: 
     }).catch(() => {});
   }
 
+  const [saving, setSaving] = useState(false);
+  const [saveNote, setSaveNote] = useState('');
+
+  // Save As…: the original report, as the Mac saves the file, written by this browser. The host
+  // sends at most 64 KB of it, so a longer report is saved cut and the note says so.
+  async function saveReport() {
+    setSaving(true);
+    setSaveNote('');
+    try {
+      const original = detail?.original != null
+        ? detail
+        : parseReport(await callTool('read_crash_report', { id: report.id, format: 'json', raw: true }));
+      if (original.original == null) throw new Error('Tether sent no original report.');
+      saveBlob(new Blob([original.original], { type: 'text/plain' }), safeFileName(report.name, 'Report.txt'));
+      if (original.originalTruncated) setSaveNote('Saved the first 64 KB of the report.');
+    } catch (failure) {
+      if (failure instanceof Error && failure.name === 'StaleReply') return;
+      setSaveNote(`Not saved. ${errorMessage(failure)}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   useEffect(() => {
     let current = true;
     async function load() {
@@ -219,6 +243,19 @@ function ReportDetail({ report, callTool, onBack }: { report: Report; callTool: 
                 {copied
                   ? <Check className="w-3 h-3 text-success" strokeWidth={2.2} aria-hidden />
                   : <Copy className="w-3 h-3" strokeWidth={1.85} aria-hidden />}
+              </button>
+            </MacTooltip>
+          )}
+          {detail && (
+            <MacTooltip label="Save As…">
+              <button
+                className="push-button small px-2"
+                type="button"
+                aria-label="Save As…"
+                disabled={saving}
+                onClick={() => void saveReport()}
+              >
+                <Download className="w-3 h-3" strokeWidth={1.9} aria-hidden />
               </button>
             </MacTooltip>
           )}
@@ -265,6 +302,7 @@ function ReportDetail({ report, callTool, onBack }: { report: Report; callTool: 
             )}
           </>
         )}
+        {saveNote && <p className="text-[11px] text-tertiary" role="status">{saveNote}</p>}
         {error
           ? <p className="text-[11.5px] text-error" role="alert">{error}</p>
           : (!detail || needsOriginal) && (
