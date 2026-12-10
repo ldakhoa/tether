@@ -285,10 +285,11 @@ public enum PhysicalMapping {
             ["--liquid-glass-opacity", String(min(max(value, 0), 1))]
         case .colorFilter(let filter):
             filter == .none ? ["--color-filter", "off"] : ["--color-filter", "on", "--color-filter-type", filter.rawValue]
-        // VoiceOver, slow animations, volume, audio routes and the emulator's battery and
-        // network link have no devicectl setting.
+        // VoiceOver, slow animations, volume, audio routes and the emulator's battery, network
+        // link and cellular radio have no devicectl setting.
         case .voiceOver, .slowAnimations, .volume, .audioOutput, .audioInput,
-            .batteryLevel, .charger, .batteryStatus, .batteryHealth, .networkSpeed, .networkLatency:
+            .batteryLevel, .charger, .batteryStatus, .batteryHealth, .networkSpeed, .networkLatency,
+            .cellularData, .cellularVoice, .signalStrength:
             []
         }
     }

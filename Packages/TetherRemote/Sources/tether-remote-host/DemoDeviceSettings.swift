@@ -3,7 +3,7 @@ import TetherCore
 
 /// get_device_settings and set_device_setting for the demo host, over the fake devices'
 /// settings, in the JSON the Mac app sends: appearance, text size, volume, and an Android
-/// emulator's battery and network link. The Mac app accepts more settings and spellings than
+/// emulator's battery, network link and cellular radio. The Mac app accepts more settings and spellings than
 /// this; the demo takes what the page sends.
 enum DemoDeviceSettings {
     private static let keys: [(name: String, key: DeviceSettingKey)] = [
@@ -16,6 +16,9 @@ enum DemoDeviceSettings {
         ("battery_health", .batteryHealth),
         ("network_speed", .networkSpeed),
         ("network_latency", .networkLatency),
+        ("cellular_data", .cellularData),
+        ("cellular_voice", .cellularVoice),
+        ("signal_strength", .signalStrength),
     ]
 
     static func read(_ session: any DeviceSession) async throws -> String {
@@ -55,6 +58,13 @@ enum DemoDeviceSettings {
         case .batteryHealth: text.flatMap(BatteryHealth.init(rawValue:)).map(DeviceSetting.batteryHealth)
         case .networkSpeed: speed(text, number).map(DeviceSetting.networkSpeed)
         case .networkLatency: latency(text, number).map(DeviceSetting.networkLatency)
+        case .cellularData: text.flatMap(CellularState.init(rawValue:)).map(DeviceSetting.cellularData)
+        case .cellularVoice: text.flatMap(CellularState.init(rawValue:)).map(DeviceSetting.cellularVoice)
+        case .signalStrength:
+            number.flatMap { value in
+                value.rounded() == value && CellularState.signalStrengths.contains(Int(exactly: value) ?? -1)
+                    ? .signalStrength(Int(value)) : nil
+            }
         default: nil
         }
         guard let setting else {
@@ -109,6 +119,9 @@ enum DemoDeviceSettings {
         case .networkLatency: state.networkLatency.map {
             ["preset": $0.presetName as Any? ?? NSNull(), "minimum_ms": $0.minimumMilliseconds, "maximum_ms": $0.maximumMilliseconds]
         }
+        case .cellularData: state.cellularData?.rawValue
+        case .cellularVoice: state.cellularVoice?.rawValue
+        case .signalStrength: state.signalStrength
         default: nil
         }
         return value ?? NSNull()
@@ -123,6 +136,7 @@ enum DemoDeviceSettings {
         case .batteryHealth: BatteryHealth.allCases.map(\.rawValue)
         case .networkSpeed: NetworkSpeed.presets.map(\.name)
         case .networkLatency: NetworkLatency.presets.map(\.name)
+        case .cellularData, .cellularVoice: CellularState.allCases.map(\.rawValue)
         default: []
         }
     }

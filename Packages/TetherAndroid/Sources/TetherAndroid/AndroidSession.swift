@@ -60,6 +60,8 @@ public final class AndroidSession: DeviceSession {
         var activeDisplay: (any DeviceDisplay)?
         var androidDisplay: AndroidDisplay?
         var simulatedLocation: GeoLocation?
+        /// The signal strength last asked for, which the device takes a while to show.
+        var requestedSignal: (level: Int, at: ContinuousClock.Instant)?
         var statusBarOverride: StatusBarOverride?
         var reversedProxyPort: Int?
         var routeTask: Task<Void, Never>?
@@ -1492,7 +1494,27 @@ public final class AndroidSession: DeviceSession {
             settings.networkSpeed = status.speed
             settings.networkLatency = status.latency
         }
+        if !isPhysicalDevice, let console, let reply = try? await console.commandAsync("gsm status") {
+            let cellular = EmulatorConsoleCommands.cellularStatus(reply)
+            settings.cellularData = cellular.data
+            settings.cellularVoice = cellular.voice
+            settings.signalStrength = await signalStrength()
+        }
         return settings
+    }
+
+    /// How long a new signal strength takes to reach the device: the emulator's radio reports its
+    /// strength every 15 seconds.
+    static let signalSettleTime = Duration.seconds(15)
+
+    /// The strength the device shows; for `signalSettleTime` after a change, the one asked for.
+    /// The console cannot report it.
+    private func signalStrength() async -> Int? {
+        if let requested = state.withLock({ $0.requestedSignal }), ContinuousClock.now - requested.at < Self.signalSettleTime {
+            return requested.level
+        }
+        let output = try? await adb.shell("dumpsys telephony.registry | grep -m1 'mSignalStrength='", timeout: .seconds(10)).output
+        return output.flatMap(AndroidParsing.signalLevel)
     }
 
     // MARK: Emulated battery and network link
@@ -1562,6 +1584,17 @@ public final class AndroidSession: DeviceSession {
             }
         support[.networkSpeed] = link
         support[.networkLatency] = link
+        let cellular: SettingSupport =
+            if isPhysicalDevice {
+                .unsupported(reason: "A real Android device has its own cellular radio; only an emulator's can be set.")
+            } else if console != nil {
+                .supported
+            } else {
+                .unsupported(reason: "The emulator's console is not reachable.")
+            }
+        for key in [DeviceSettingKey.cellularData, .cellularVoice, .signalStrength] {
+            support[key] = cellular
+        }
         support[.simulatedLocation] =
             controller != nil || console != nil
             ? .supported
@@ -1636,6 +1669,16 @@ public final class AndroidSession: DeviceSession {
             guard !isPhysicalDevice, let console else { throw DeviceError.unsupported("delaying the network link of a real device") }
             guard latency.isValid else { throw DeviceError.operationFailed("A network latency is 0 to \(NetworkLatency.maximumMilliseconds) ms, the minimum no more than the maximum.") }
             _ = try await console.commandAsync(EmulatorConsoleCommands.delay(latency))
+        case .cellularData, .cellularVoice, .signalStrength:
+            guard !isPhysicalDevice, let console else { throw DeviceError.unsupported("setting the cellular radio of a real device") }
+            if case .signalStrength(let level) = setting, !CellularState.signalStrengths.contains(level) {
+                throw DeviceError.operationFailed("A signal strength is 0 to 4.")
+            }
+            guard let command = EmulatorConsoleCommands.cellular(setting) else { return }
+            _ = try await console.commandAsync(command)
+            if case .signalStrength(let level) = setting {
+                state.withLock { $0.requestedSignal = (level, .now) }
+            }
         default:
             throw DeviceError.unsupported("this setting on Android")
         }

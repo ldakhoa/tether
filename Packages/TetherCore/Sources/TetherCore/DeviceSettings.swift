@@ -92,6 +92,21 @@ public enum BatteryHealth: String, Sendable, Codable, CaseIterable {
     case failure
 }
 
+/// How an emulator's cellular radio is registered, for data or for voice.
+public enum CellularState: String, Sendable, Codable, CaseIterable {
+    /// On the SIM's own network.
+    case home
+    case roaming
+    case searching
+    /// The network refused the registration.
+    case denied
+    /// Not registered at all.
+    case off
+
+    /// The signal strengths an emulator can be told to report, in Android's levels from none up.
+    public static let signalStrengths = 0...4
+}
+
 /// How fast an Android emulator's own network link carries all of its traffic, in kilobits per
 /// second each way. 0 means no limit. This is the emulator's link, not the capture proxy's
 /// conditions, which slow only captured requests.
@@ -213,6 +228,11 @@ public enum DeviceSetting: Hashable, Sendable, Codable {
     /// An Android emulator's own network link, which every connection goes through.
     case networkSpeed(NetworkSpeed)
     case networkLatency(NetworkLatency)
+    /// An Android emulator's cellular radio, as data registers on it.
+    case cellularData(CellularState)
+    case cellularVoice(CellularState)
+    /// An emulated signal strength, one of `CellularState.signalStrengths`.
+    case signalStrength(Int)
 }
 
 /// What the device's settings are now. A nil field means the device cannot report or change it.
@@ -240,6 +260,10 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
     public var batteryHealth: BatteryHealth?
     public var networkSpeed: NetworkSpeed?
     public var networkLatency: NetworkLatency?
+    public var cellularData: CellularState?
+    public var cellularVoice: CellularState?
+    /// The signal level the device shows, one of `CellularState.signalStrengths`.
+    public var signalStrength: Int?
 
     public init(
         appearance: Appearance? = nil,
@@ -262,7 +286,10 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         batteryStatus: BatteryStatus? = nil,
         batteryHealth: BatteryHealth? = nil,
         networkSpeed: NetworkSpeed? = nil,
-        networkLatency: NetworkLatency? = nil
+        networkLatency: NetworkLatency? = nil,
+        cellularData: CellularState? = nil,
+        cellularVoice: CellularState? = nil,
+        signalStrength: Int? = nil
     ) {
         self.appearance = appearance
         self.contentSize = contentSize
@@ -285,6 +312,9 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         self.batteryHealth = batteryHealth
         self.networkSpeed = networkSpeed
         self.networkLatency = networkLatency
+        self.cellularData = cellularData
+        self.cellularVoice = cellularVoice
+        self.signalStrength = signalStrength
     }
 
     /// The state after `setting` is applied.
@@ -311,6 +341,10 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         case .batteryHealth(let value): copy.batteryHealth = value
         case .networkSpeed(let value): copy.networkSpeed = value
         case .networkLatency(let value): copy.networkLatency = value
+        case .cellularData(let value): copy.cellularData = value
+        case .cellularVoice(let value): copy.cellularVoice = value
+        case .signalStrength(let value):
+            copy.signalStrength = min(max(value, CellularState.signalStrengths.lowerBound), CellularState.signalStrengths.upperBound)
         }
         return copy
     }
@@ -358,6 +392,9 @@ public enum DeviceSettingKey: String, Sendable, Codable, CodingKeyRepresentable,
     case batteryHealth
     case networkSpeed
     case networkLatency
+    case cellularData
+    case cellularVoice
+    case signalStrength
     /// `setSimulatedLocation(_:)` and `playRoute(_:speed:)`.
     case simulatedLocation
 }
@@ -385,6 +422,9 @@ extension DeviceSetting {
         case .batteryHealth: .batteryHealth
         case .networkSpeed: .networkSpeed
         case .networkLatency: .networkLatency
+        case .cellularData: .cellularData
+        case .cellularVoice: .cellularVoice
+        case .signalStrength: .signalStrength
         }
     }
 }
@@ -413,6 +453,9 @@ extension DeviceSettingsState {
         case .batteryHealth: batteryHealth != nil
         case .networkSpeed: networkSpeed != nil
         case .networkLatency: networkLatency != nil
+        case .cellularData: cellularData != nil
+        case .cellularVoice: cellularVoice != nil
+        case .signalStrength: signalStrength != nil
         case .simulatedLocation: simulatedLocation != nil
         }
     }
@@ -457,13 +500,14 @@ public struct DeviceSettingsSupport: Hashable, Sendable, Codable {
 
     public var supportedKeys: [DeviceSettingKey] { DeviceSettingKey.allCases.filter(isSupported) }
 
-    /// The emulated battery and network link, which only an Android emulator has.
+    /// The emulated battery, network link and cellular radio, which only an Android emulator has.
     public static let emulatorOnlyKeys: [DeviceSettingKey] = [
         .batteryLevel, .charger, .batteryStatus, .batteryHealth, .networkSpeed, .networkLatency,
+        .cellularData, .cellularVoice, .signalStrength,
     ]
 
     /// Why a device that is not an Android emulator cannot change `emulatorOnlyKeys`.
-    public static let noEmulatedBatteryReason = "Only an Android emulator has an emulated battery and network link."
+    public static let noEmulatedBatteryReason = "Only an Android emulator has an emulated battery, network link and cellular radio."
 
     /// Every setting unsupported for the same reason.
     public static func none(reason: String) -> DeviceSettingsSupport {

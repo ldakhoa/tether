@@ -181,7 +181,7 @@ reverse proxy.
 | Tab | What it does |
 | --- | --- |
 | Info | Model, OS, connection, identifier, and how the mirror is running (engine, resolution, frame rate). |
-| Device Settings | Appearance, Liquid Glass, text size, accessibility options (reduce motion, slow animations, high contrast, colour filters), volume, simulated location and route playback, language and region; an Android emulator's battery (level, charger, status, health) and the speed and latency of its whole network link. |
+| Device Settings | Appearance, Liquid Glass, text size, accessibility options (reduce motion, slow animations, high contrast, colour filters), volume, simulated location and route playback, language and region; an Android emulator's battery (level, charger, status, health), the speed and latency of its whole network link, and its cellular radio (data and voice state, signal strength). |
 | Apps | Choose **Add Apps…** or drop builds onto the device mirror or Apps tab to install. Use an `.app` or `.ipa` built for the selected Apple device, or an `.apk` for Android. Launch, terminate, uninstall, or download an app's data. |
 | Reports | The system log with process and level filters, pause and follow; crash reports summarised to the exception and the crashed thread. |
 | Network | App Metrics shows live URLSession summaries from opted-in Debug apps on iOS simulators. Proxy captures HTTP and HTTPS headers and bodies, exports HAR and cURL, and can slow or fail traffic. |
@@ -280,7 +280,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | CLI from another machine | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` |
 | Apps and crash reports | Yes | Yes | Yes | Yes |
 | Logs | Yes | Not yet | Yes | Yes |
-| Device settings, simulated location | Yes (volume is the simulator's own, on top of the Mac's; 0 mutes it) | Yes | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume, location & routes, battery, network speed & latency) | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume) |
+| Device settings, simulated location | Yes (volume is the simulator's own, on top of the Mac's; 0 mutes it) | Yes | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume, location & routes, battery, network speed & latency, cellular state) | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume) |
 | Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No | No |
 | Network capture | [App Metrics](#urlsession-metrics-on-ios-simulators) or automatically routed Proxy | You set the proxy and trust the certificate on the device; Tether lists the steps (a browser cannot start it) | Routed automatically | Routed automatically via `adb reverse` (a browser cannot start it) |
 | Rotate | Yes | No | Yes | Yes (via `user_rotation`) |

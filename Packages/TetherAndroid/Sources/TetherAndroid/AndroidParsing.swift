@@ -4,6 +4,22 @@ import TetherCore
 
 /// Parsers for what Android's tools print, kept free of I/O so they are tested from fixtures.
 public enum AndroidParsing {
+    /// The signal level the device shows, 0 to 4, from the current `mSignalStrength=` line of
+    /// `dumpsys telephony.registry`. That line lists every radio technology; `primary=` names the
+    /// one in use. Nil when the line carries no levels (Android 9 and earlier).
+    static func signalLevel(_ line: String) -> Int? {
+        guard let start = line.range(of: "mSignalStrength=") else { return nil }
+        let text = line[start.upperBound...]
+        var scope = text
+        if let primary = text.firstMatch(of: /primary=(CellSignalStrength\w+)/)?.1,
+            let named = text.range(of: "=\(primary):")
+        {
+            let rest = text[named.upperBound...]
+            scope = rest[..<(rest.firstRange(of: /,(m[A-Z]\w*=|primary=)/)?.lowerBound ?? rest.endIndex)]
+        }
+        return scope.matches(of: /\b(?:mLevel|level)\s*=\s*([0-4])\b/).compactMap { Int($0.1) }.max()
+    }
+
     // MARK: Files
 
     /// `key=value` and `key = value` lines (AVD and SDK `.ini`/`.properties` files).

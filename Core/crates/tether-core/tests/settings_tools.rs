@@ -105,6 +105,9 @@ fn the_new_tools_are_described_for_an_agent_and_need_no_approval() {
             "battery_health",
             "network_speed",
             "network_latency",
+            "cellular_data",
+            "cellular_voice",
+            "signal_strength",
             "posture",
             "hinge_angle"
         ]
@@ -156,10 +159,10 @@ async fn reads_every_setting_and_what_is_supported() {
             // The sample device is an iPhone simulator, whose volume is its own.
             "volume: 0.5 (the simulator's own volume, applied on top of the Mac's volume; 0 mutes it)",
             "location: not simulated (the device uses its own)",
-            // The sample device has no emulated battery or network link, and cannot read or
-            // change its language and region.
+            // The sample device has no emulated hardware, and cannot read or change its
+            // language and region.
             "This device cannot change:",
-            "- battery_level, charger, battery_status, battery_health, network_speed, network_latency: Only an Android emulator has an emulated battery and network link.",
+            "- battery_level, charger, battery_status, battery_health, network_speed, network_latency, cellular_data, cellular_voice, signal_strength: Only an Android emulator has an emulated battery, network link and cellular radio.",
             "- language and region: this device does not support it.",
             "Change one with set_device_setting; use set_location, clear_location and play_route for the location.",
         ],
@@ -1124,10 +1127,10 @@ async fn wait_for_still_matches_label_and_identifier_and_wants_exactly_one() {
     }
 }
 
-// MARK: An emulator's battery and network link
+// MARK: An emulator's battery, network link and cellular radio
 
-/// The fake as an Android emulator: it reports a battery and a network link, so it can change
-/// them.
+/// The fake as an Android emulator: it reports a battery, a network link and a cellular radio,
+/// so it can change them.
 fn emulator(h: &Harness) {
     h.phone().set_settings(DeviceSettingsState {
         battery_level: Some(100),
@@ -1136,6 +1139,9 @@ fn emulator(h: &Harness) {
         battery_health: Some(BatteryHealth::Good),
         network_speed: Some(NetworkSpeed::new(0.0, 0.0)),
         network_latency: Some(NetworkLatency::new(0, 0)),
+        cellular_data: Some(CellularState::Home),
+        cellular_voice: Some(CellularState::Home),
+        signal_strength: Some(4),
         ..h.phone().settings_now()
     });
 }
@@ -1236,6 +1242,84 @@ async fn an_emulator_s_network_link_is_shaped_and_said_to_differ_from_capture() 
 }
 
 #[tokio::test]
+async fn an_emulator_s_cellular_radio_is_read_and_set() {
+    let h = Harness::new(vec![]);
+    emulator(&h);
+    let text = h.text("get_device_settings", json!({})).await;
+    for line in [
+        "cellular_data: home",
+        "cellular_voice: home",
+        "signal_strength: 4",
+    ] {
+        assert!(text.contains(&format!("\n{line}\n")), "{line}: {text}");
+    }
+
+    let text = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "cellular_data", "value": "Roaming"}),
+        )
+        .await;
+    assert!(
+        text.contains("The device reports cellular_data: roaming."),
+        "{text}"
+    );
+    assert!(text.contains("may still show home service"), "{text}");
+    let text = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "cellular_voice", "value": "denied"}),
+        )
+        .await;
+    assert!(
+        text.contains("The device reports cellular_voice: denied."),
+        "{text}"
+    );
+    assert!(text.contains("no service for data and voice"), "{text}");
+
+    // A new strength is not on the device yet, so the answer says so instead of reading back.
+    let text = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "signal_strength", "value": "2"}),
+        )
+        .await;
+    assert!(text.starts_with("Set signal_strength to 2 on "), "{text}");
+    assert!(text.contains("up to 15 seconds"), "{text}");
+    assert!(!text.contains("The device reports"), "{text}");
+
+    let now = h.phone().settings_now();
+    assert_eq!(now.cellular_data, Some(CellularState::Roaming));
+    assert_eq!(now.cellular_voice, Some(CellularState::Denied));
+    assert_eq!(now.signal_strength, Some(2));
+
+    let json_text = h
+        .text("get_device_settings", json!({"format": "json"}))
+        .await;
+    let value: Value = serde_json::from_str(&json_text).unwrap();
+    let settings = &value["settings"];
+    assert_eq!(settings["cellular_data"]["value"], json!("roaming"));
+    assert_eq!(
+        settings["cellular_voice"]["choices"],
+        json!(["home", "roaming", "searching", "denied", "off"])
+    );
+    assert_eq!(settings["signal_strength"]["value"], json!(2));
+    assert_eq!(settings["signal_strength"]["supported"], json!(true));
+
+    let sent = changes(&h).len();
+    for arguments in [
+        json!({"setting": "signal_strength", "value": 5}),
+        json!({"setting": "signal_strength", "value": -1}),
+        json!({"setting": "signal_strength", "value": 2.5}),
+        json!({"setting": "cellular_data", "value": "unregistered"}),
+        json!({"setting": "cellular_voice", "value": true}),
+    ] {
+        invalid(h.call("set_device_setting", arguments).await);
+    }
+    assert_eq!(changes(&h).len(), sent);
+}
+
+#[tokio::test]
 async fn a_simulator_cannot_change_the_emulator_s_battery() {
     let h = Harness::new(vec![]);
     let message = failure(
@@ -1246,7 +1330,7 @@ async fn a_simulator_cannot_change_the_emulator_s_battery() {
         .await,
     );
     assert!(
-        message.contains(" cannot change battery_level: Only an Android emulator has an emulated battery and network link. It can change: appearance,"),
+        message.contains(" cannot change battery_level: Only an Android emulator has an emulated battery, network link and cellular radio. It can change: appearance,"),
         "{message}"
     );
     let json_text = h

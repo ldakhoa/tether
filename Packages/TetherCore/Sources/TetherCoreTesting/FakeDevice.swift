@@ -490,7 +490,7 @@ public final class FakeSession: DeviceSession {
         self.fakeDisplay = FakeDisplay(pixelSize: pixelSize, scale: scale)
         let pointSize = CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
         var state = State(uiTree: Self.sampleTree(pointSize: pointSize), apps: Self.sampleApps)
-        // An emulator has a battery and a network link of its own, as an Android emulator does.
+        // An emulator has a battery, a network link and a cellular radio, as an Android emulator does.
         if device.kind == .emulator {
             state.settings.batteryLevel = 100
             state.settings.charger = .ac
@@ -498,6 +498,9 @@ public final class FakeSession: DeviceSession {
             state.settings.batteryHealth = .good
             state.settings.networkSpeed = .unlimited
             state.settings.networkLatency = NetworkLatency.none
+            state.settings.cellularData = .home
+            state.settings.cellularVoice = .home
+            state.settings.signalStrength = CellularState.signalStrengths.upperBound
         }
         self.state = Mutex(state)
     }
@@ -1266,6 +1269,9 @@ extension DeviceSettingsState {
         case .batteryHealth: copy.batteryHealth = nil
         case .networkSpeed: copy.networkSpeed = nil
         case .networkLatency: copy.networkLatency = nil
+        case .cellularData: copy.cellularData = nil
+        case .cellularVoice: copy.cellularVoice = nil
+        case .signalStrength: copy.signalStrength = nil
         case .simulatedLocation: copy.simulatedLocation = nil
         }
         return copy

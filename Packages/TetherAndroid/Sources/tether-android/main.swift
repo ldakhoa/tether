@@ -54,6 +54,8 @@ let usage = """
       set <avd> batteryLevel <0-100>           and charger none|ac, batteryStatus <status>,
                                                batteryHealth <health> on an emulator
       set <avd> networkSpeed <preset|up:down>  kbps; networkLatency <preset|min:max> in ms
+      set <avd> cellularData|cellularVoice <home|roaming|searching|denied|off>
+      set <avd> signalStrength <0-4>
       paste <avd> <text>                       put text on the device clipboard and paste it
       memory-warning <avd>                     tell the foreground app memory is critically low
       add-media <avd> <file…>                  photos and videos into the device's media library
@@ -380,6 +382,9 @@ func run(_ arguments: [String]) async throws {
             if let speed = settings.networkSpeed, let latency = settings.networkLatency {
                 print("network speed \(speed.presetName ?? "\(speed.uploadKbps):\(speed.downloadKbps) kbps"), latency \(latency.presetName ?? "\(latency.minimumMilliseconds):\(latency.maximumMilliseconds) ms")")
             }
+            if let data = settings.cellularData, let voice = settings.cellularVoice {
+                print("cellular data \(data.rawValue), voice \(voice.rawValue), signal \(settings.signalStrength.map(String.init) ?? "?")")
+            }
         }
     case "set":
         let name = try argument(2, arguments)
@@ -426,6 +431,15 @@ func run(_ arguments: [String]) async throws {
             } else {
                 throw UsageError()
             }
+        case "cellularData":
+            guard let cellular = CellularState(rawValue: value) else { throw UsageError() }
+            setting = .cellularData(cellular)
+        case "cellularVoice":
+            guard let cellular = CellularState(rawValue: value) else { throw UsageError() }
+            setting = .cellularVoice(cellular)
+        case "signalStrength":
+            guard let level = Int(value) else { throw UsageError() }
+            setting = .signalStrength(level)
         default:
             throw UsageError()
         }

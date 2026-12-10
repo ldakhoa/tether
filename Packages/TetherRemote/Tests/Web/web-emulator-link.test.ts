@@ -2,9 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   batteryChoiceLabel,
+  cellularStateLabel,
   customLatency,
   customSpeed,
   latencyLabel,
+  SIGNAL_LEVELS,
+  SIGNAL_RECHECK_MS,
+  signalLevelLabel,
   speedLabel,
   speedPresetOrder,
 } from '../../Web/src/lib/emulatorLink.ts';
@@ -15,6 +19,20 @@ test('battery choices read as the Mac inspector names them', () => {
   assert.equal(batteryChoiceLabel('battery_status', 'not-charging'), 'Not Charging');
   assert.equal(batteryChoiceLabel('battery_health', 'overvoltage'), 'Over Voltage');
   assert.equal(batteryChoiceLabel('battery_health', 'something-new'), 'something-new');
+});
+
+test('the cellular states and signal levels read as the Mac inspector names them', () => {
+  assert.deepEqual(
+    ['home', 'roaming', 'searching', 'denied', 'off'].map(cellularStateLabel),
+    ['Home', 'Roaming', 'Searching', 'Denied', 'Off'],
+  );
+  assert.equal(cellularStateLabel('something-new'), 'something-new');
+  assert.deepEqual(SIGNAL_LEVELS, [0, 1, 2, 3, 4]);
+  assert.equal(signalLevelLabel(0), '0 (None)');
+  assert.equal(signalLevelLabel(4), '4 (Great)');
+  assert.equal(signalLevelLabel(7), '7');
+  // The page reads the settings again only after the device has had time to show the change.
+  assert.ok(SIGNAL_RECHECK_MS > 15_000);
 });
 
 test('the network link reads as its preset or its custom values', () => {

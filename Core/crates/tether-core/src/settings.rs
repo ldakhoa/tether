@@ -193,6 +193,42 @@ impl BatteryHealth {
     }
 }
 
+/// How an emulator's cellular radio is registered, for data or for voice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CellularState {
+    /// On the SIM's own network.
+    Home,
+    Roaming,
+    Searching,
+    /// The network refused the registration.
+    Denied,
+    /// Not registered at all.
+    Off,
+}
+
+impl CellularState {
+    pub const ALL: [Self; 5] = [
+        Self::Home,
+        Self::Roaming,
+        Self::Searching,
+        Self::Denied,
+        Self::Off,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Home => "home",
+            Self::Roaming => "roaming",
+            Self::Searching => "searching",
+            Self::Denied => "denied",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// The strongest cellular signal, in Android's levels from 0 (none) up.
+pub const MAX_SIGNAL_STRENGTH: u8 = 4;
+
 /// The highest speed an emulated network link accepts, in kilobits per second.
 pub const MAX_NETWORK_KBPS: f64 = 10_000_000.0;
 /// The longest latency an emulated network link accepts, in milliseconds.
@@ -399,6 +435,11 @@ pub enum DeviceSetting {
     /// An Android emulator's own network link, which every connection goes through.
     NetworkSpeed(NetworkSpeed),
     NetworkLatency(NetworkLatency),
+    /// An Android emulator's cellular radio, as data registers on it.
+    CellularData(CellularState),
+    CellularVoice(CellularState),
+    /// An emulated signal strength, 0 to [`MAX_SIGNAL_STRENGTH`].
+    SignalStrength(u8),
 }
 
 /// Names one setting, for asking a device whether it supports it. The order is the order
@@ -422,12 +463,15 @@ pub enum SettingKey {
     BatteryHealth,
     NetworkSpeed,
     NetworkLatency,
+    CellularData,
+    CellularVoice,
+    SignalStrength,
     /// `set_simulated_location` and `play_route`.
     SimulatedLocation,
 }
 
 impl SettingKey {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 21] = [
         Self::Appearance,
         Self::ContentSize,
         Self::IncreaseContrast,
@@ -445,6 +489,9 @@ impl SettingKey {
         Self::BatteryHealth,
         Self::NetworkSpeed,
         Self::NetworkLatency,
+        Self::CellularData,
+        Self::CellularVoice,
+        Self::SignalStrength,
         Self::SimulatedLocation,
     ];
 
@@ -469,18 +516,24 @@ impl SettingKey {
             Self::BatteryHealth => "battery_health",
             Self::NetworkSpeed => "network_speed",
             Self::NetworkLatency => "network_latency",
+            Self::CellularData => "cellular_data",
+            Self::CellularVoice => "cellular_voice",
+            Self::SignalStrength => "signal_strength",
             Self::SimulatedLocation => "location",
         }
     }
 
-    /// The emulated battery and network link, which only an Android emulator has.
-    pub const EMULATOR_ONLY: [Self; 6] = [
+    /// The emulated battery, network link and cellular radio, which only an Android emulator has.
+    pub const EMULATOR_ONLY: [Self; 9] = [
         Self::BatteryLevel,
         Self::Charger,
         Self::BatteryStatus,
         Self::BatteryHealth,
         Self::NetworkSpeed,
         Self::NetworkLatency,
+        Self::CellularData,
+        Self::CellularVoice,
+        Self::SignalStrength,
     ];
 
     /// The settings `set_device_setting` changes, which is every one but the location.
@@ -511,6 +564,9 @@ impl DeviceSetting {
             Self::BatteryHealth(_) => SettingKey::BatteryHealth,
             Self::NetworkSpeed(_) => SettingKey::NetworkSpeed,
             Self::NetworkLatency(_) => SettingKey::NetworkLatency,
+            Self::CellularData(_) => SettingKey::CellularData,
+            Self::CellularVoice(_) => SettingKey::CellularVoice,
+            Self::SignalStrength(_) => SettingKey::SignalStrength,
         }
     }
 
@@ -533,6 +589,8 @@ impl DeviceSetting {
             Self::BatteryHealth(value) => value.as_str().into(),
             Self::NetworkSpeed(speed) => speed.describe(),
             Self::NetworkLatency(latency) => latency.describe(),
+            Self::CellularData(value) | Self::CellularVoice(value) => value.as_str().into(),
+            Self::SignalStrength(level) => level.to_string(),
         }
     }
 }
@@ -573,6 +631,10 @@ pub struct DeviceSettingsState {
     pub battery_health: Option<BatteryHealth>,
     pub network_speed: Option<NetworkSpeed>,
     pub network_latency: Option<NetworkLatency>,
+    pub cellular_data: Option<CellularState>,
+    pub cellular_voice: Option<CellularState>,
+    /// The signal level the device shows, 0 to 4.
+    pub signal_strength: Option<u8>,
     /// The place the device is told it is at; `None` when it uses its own location.
     pub simulated_location: Option<GeoLocation>,
 }
@@ -607,6 +669,9 @@ impl DeviceSettingsState {
             SettingKey::BatteryHealth => self.battery_health.map(|v| v.as_str().into()),
             SettingKey::NetworkSpeed => self.network_speed.map(|v| v.describe()),
             SettingKey::NetworkLatency => self.network_latency.map(|v| v.describe()),
+            SettingKey::CellularData => self.cellular_data.map(|v| v.as_str().into()),
+            SettingKey::CellularVoice => self.cellular_voice.map(|v| v.as_str().into()),
+            SettingKey::SignalStrength => self.signal_strength.map(|v| v.to_string()),
             SettingKey::SimulatedLocation => self.simulated_location.map(|l| l.describe()),
         }
     }

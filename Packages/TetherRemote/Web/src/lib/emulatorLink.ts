@@ -1,5 +1,5 @@
-// What the Settings tab shows and sends for an Android emulator's battery and network link,
-// kept apart from the components so the page tests can check it.
+// What the Settings tab shows and sends for an Android emulator's battery, network link and
+// cellular radio, kept apart from the components so the page tests can check it.
 
 /** `network_speed` as `get_device_settings` reports it in JSON. */
 export interface NetworkSpeedValue {
@@ -46,6 +46,32 @@ const SPEED_LABELS: Record<string, string> = {
   evdo: 'EVDO',
 };
 const LATENCY_LABELS: Record<string, string> = { none: 'None', umts: 'UMTS', edge: 'EDGE', gsm: 'GSM' };
+const CELLULAR_LABELS: Record<string, string> = {
+  home: 'Home',
+  roaming: 'Roaming',
+  searching: 'Searching',
+  denied: 'Denied',
+  off: 'Off',
+};
+const SIGNAL_NAMES = ['None', 'Poor', 'Moderate', 'Good', 'Great'];
+
+/** The signal strengths `signal_strength` takes, weakest first. */
+export const SIGNAL_LEVELS = SIGNAL_NAMES.map((_, level) => level);
+
+/** How long after a new signal strength the settings are read again: the device takes up to
+ * 15 seconds to show it, and may not keep it. */
+export const SIGNAL_RECHECK_MS = 16_000;
+
+/** A menu title for how data or voice is registered. */
+export function cellularStateLabel(state: string) {
+  return CELLULAR_LABELS[state] ?? state;
+}
+
+/** "0 (None)" to "4 (Great)", with Android's names for the levels. */
+export function signalLevelLabel(level: number) {
+  const name = SIGNAL_NAMES[level];
+  return name ? `${level} (${name})` : String(level);
+}
 
 /** A menu title for one of the battery settings' choices. */
 export function batteryChoiceLabel(setting: 'charger' | 'battery_status' | 'battery_health', choice: string) {

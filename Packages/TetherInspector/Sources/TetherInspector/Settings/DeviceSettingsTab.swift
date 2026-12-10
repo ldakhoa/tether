@@ -94,11 +94,15 @@ private struct DeviceSettingsContent: View {
                         if !model.availableNetworkLinkFields.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 InspectorCard("Emulated Network") { networkLinkRows }
-                                Text("Slows all of the emulator’s traffic. The Network tab’s conditions slow only the requests it captures.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.horizontal, 4)
+                                footnote("Slows all of the emulator’s traffic. The Network tab’s conditions slow only the requests it captures.")
+                            }
+                        }
+                        if !model.availableCellularFields.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                InspectorCard("Cellular") { cellularRows }
+                                if model.availableCellularFields.contains(.signalStrength) {
+                                    footnote("The device takes up to 15 seconds to show a new signal strength. Newer system images drift back to full strength, and may show 0 or 1 only briefly.")
+                                }
                             }
                         }
                     }
@@ -113,6 +117,15 @@ private struct DeviceSettingsContent: View {
             }
         }
         .fileDialogMessage("Choose a GPX file with a track or a route.")
+    }
+
+    /// A note under a card.
+    private func footnote(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 4)
     }
 
     // MARK: Display and accessibility
@@ -504,6 +517,55 @@ private struct DeviceSettingsContent: View {
             .help("The delay the emulator’s network link adds to every packet.")
             .popover(isPresented: $isEditingNetworkLatency, arrowEdge: .leading) {
                 NetworkLatencyEditor(model: model) { isEditingNetworkLatency = false }
+            }
+        }
+    }
+
+    // MARK: Emulated cellular radio
+
+    @ViewBuilder
+    private var cellularRows: some View {
+        let fields = model.availableCellularFields
+        ForEach(Array(fields.enumerated()), id: \.element) { index, field in
+            if index > 0 { RowDivider() }
+            cellularRow(for: field)
+        }
+    }
+
+    @ViewBuilder
+    private func cellularRow(for field: DeviceSettingsModel.SettingField) -> some View {
+        switch field {
+        case .cellularData:
+            registrationRow(field, systemImage: "antenna.radiowaves.left.and.right", keyPath: \.cellularData, apply: DeviceSetting.cellularData)
+        case .cellularVoice:
+            registrationRow(field, systemImage: "phone", keyPath: \.cellularVoice, apply: DeviceSetting.cellularVoice)
+        case .signalStrength:
+            let title = model.title(for: field)
+            settingRow(title, systemImage: "cellularbars", field: field) {
+                InspectorPopUp(
+                    title, selection: binding(\.signalStrength, default: CellularState.signalStrengths.upperBound, apply: DeviceSetting.signalStrength),
+                    valueTitle: DeviceSettingsModel.signalTitle(model.state?.signalStrength ?? CellularState.signalStrengths.upperBound)
+                ) {
+                    ForEach(Array(CellularState.signalStrengths), id: \.self) { Text(DeviceSettingsModel.signalTitle($0)).tag($0) }
+                }
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    /// The pop-up for how data or voice is registered.
+    private func registrationRow(
+        _ field: DeviceSettingsModel.SettingField, systemImage: String,
+        keyPath: KeyPath<DeviceSettingsState, CellularState?>, apply: @escaping (CellularState) -> DeviceSetting
+    ) -> some View {
+        let title = model.title(for: field)
+        return settingRow(title, systemImage: systemImage, field: field) {
+            InspectorPopUp(
+                title, selection: binding(keyPath, default: .home, apply: apply),
+                valueTitle: DeviceSettingsModel.title(for: model.state?[keyPath: keyPath] ?? .home)
+            ) {
+                ForEach(CellularState.allCases, id: \.self) { Text(DeviceSettingsModel.title(for: $0)).tag($0) }
             }
         }
     }

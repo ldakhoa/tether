@@ -4,9 +4,9 @@
 //! The audio routes are not here: the core has no tool for them (see `tether_core::settings`).
 
 use tether_core::settings::{
-    Appearance, BatteryHealth, BatteryStatus, Charger, ColorFilter, ContentSize, DeviceSetting,
-    DeviceSettingsState, DeviceSettingsSupport, GeoLocation, NetworkLatency, NetworkSpeed,
-    SettingKey, SettingSupport,
+    Appearance, BatteryHealth, BatteryStatus, CellularState, Charger, ColorFilter, ContentSize,
+    DeviceSetting, DeviceSettingsState, DeviceSettingsSupport, GeoLocation, NetworkLatency,
+    NetworkSpeed, SettingKey, SettingSupport,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -185,6 +185,23 @@ const HEALTHS: [(FfiBatteryHealth, BatteryHealth); 5] = [
     (FfiBatteryHealth::Failure, BatteryHealth::Failure),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiCellularState {
+    Home,
+    Roaming,
+    Searching,
+    Denied,
+    Off,
+}
+
+const CELLULAR_STATES: [(FfiCellularState, CellularState); 5] = [
+    (FfiCellularState::Home, CellularState::Home),
+    (FfiCellularState::Roaming, CellularState::Roaming),
+    (FfiCellularState::Searching, CellularState::Searching),
+    (FfiCellularState::Denied, CellularState::Denied),
+    (FfiCellularState::Off, CellularState::Off),
+];
+
 /// Converts both ways through a table of pairs, so every case is listed once.
 macro_rules! paired {
     ($ffi:ty, $core:ty, $table:ident) => {
@@ -213,6 +230,7 @@ macro_rules! paired {
 paired!(FfiCharger, Charger, CHARGERS);
 paired!(FfiBatteryStatus, BatteryStatus, STATUSES);
 paired!(FfiBatteryHealth, BatteryHealth, HEALTHS);
+paired!(FfiCellularState, CellularState, CELLULAR_STATES);
 
 /// An Android emulator's network speed in kbps each way; 0 is no limit.
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
@@ -299,6 +317,9 @@ pub enum FfiDeviceSetting {
     BatteryHealth { value: FfiBatteryHealth },
     NetworkSpeed { value: FfiNetworkSpeed },
     NetworkLatency { value: FfiNetworkLatency },
+    CellularData { value: FfiCellularState },
+    CellularVoice { value: FfiCellularState },
+    SignalStrength { level: u8 },
 }
 
 impl From<DeviceSetting> for FfiDeviceSetting {
@@ -337,6 +358,13 @@ impl From<DeviceSetting> for FfiDeviceSetting {
             DeviceSetting::NetworkLatency(value) => Self::NetworkLatency {
                 value: value.into(),
             },
+            DeviceSetting::CellularData(value) => Self::CellularData {
+                value: value.into(),
+            },
+            DeviceSetting::CellularVoice(value) => Self::CellularVoice {
+                value: value.into(),
+            },
+            DeviceSetting::SignalStrength(level) => Self::SignalStrength { level },
         }
     }
 }
@@ -362,6 +390,9 @@ pub struct FfiSettingsState {
     pub battery_health: Option<FfiBatteryHealth>,
     pub network_speed: Option<FfiNetworkSpeed>,
     pub network_latency: Option<FfiNetworkLatency>,
+    pub cellular_data: Option<FfiCellularState>,
+    pub cellular_voice: Option<FfiCellularState>,
+    pub signal_strength: Option<u8>,
     pub simulated_location: Option<FfiGeoLocation>,
 }
 
@@ -386,6 +417,9 @@ impl From<FfiSettingsState> for DeviceSettingsState {
             battery_health: state.battery_health.map(Into::into),
             network_speed: state.network_speed.map(Into::into),
             network_latency: state.network_latency.map(Into::into),
+            cellular_data: state.cellular_data.map(Into::into),
+            cellular_voice: state.cellular_voice.map(Into::into),
+            signal_strength: state.signal_strength,
             simulated_location: state.simulated_location.map(Into::into),
         }
     }
@@ -411,6 +445,9 @@ pub enum FfiSettingKey {
     BatteryHealth,
     NetworkSpeed,
     NetworkLatency,
+    CellularData,
+    CellularVoice,
+    SignalStrength,
     SimulatedLocation,
 }
 
@@ -434,6 +471,9 @@ impl From<FfiSettingKey> for SettingKey {
             FfiSettingKey::BatteryHealth => Self::BatteryHealth,
             FfiSettingKey::NetworkSpeed => Self::NetworkSpeed,
             FfiSettingKey::NetworkLatency => Self::NetworkLatency,
+            FfiSettingKey::CellularData => Self::CellularData,
+            FfiSettingKey::CellularVoice => Self::CellularVoice,
+            FfiSettingKey::SignalStrength => Self::SignalStrength,
             FfiSettingKey::SimulatedLocation => Self::SimulatedLocation,
         }
     }
@@ -509,6 +549,27 @@ mod tests {
         assert_eq!(
             FfiDeviceSetting::from(DeviceSetting::BatteryLevel(5)),
             FfiDeviceSetting::BatteryLevel { percent: 5 }
+        );
+    }
+
+    #[test]
+    fn cellular_values_round_trip() {
+        for value in CellularState::ALL {
+            assert_eq!(CellularState::from(FfiCellularState::from(value)), value);
+        }
+        let state: DeviceSettingsState = FfiSettingsState {
+            cellular_data: Some(FfiCellularState::Roaming),
+            cellular_voice: Some(FfiCellularState::Off),
+            signal_strength: Some(2),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!(state.cellular_data, Some(CellularState::Roaming));
+        assert_eq!(state.cellular_voice, Some(CellularState::Off));
+        assert_eq!(state.signal_strength, Some(2));
+        assert_eq!(
+            FfiDeviceSetting::from(DeviceSetting::SignalStrength(3)),
+            FfiDeviceSetting::SignalStrength { level: 3 }
         );
     }
 

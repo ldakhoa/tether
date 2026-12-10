@@ -102,6 +102,10 @@ public final class DeviceSettingsModel {
     private var pendingSettings: [DeviceSetting] = []
     @ObservationIgnored private var settingsTask: Task<Void, Never>?
     @ObservationIgnored private var settingsRevision = 0
+    @ObservationIgnored private var signalCheck: Task<Void, Never>?
+    /// How long after a new signal strength the settings are read again: the device takes up to
+    /// 15 seconds to show it, and may not keep it.
+    @ObservationIgnored var signalCheckDelay = Duration.seconds(16)
 
     public var latitudeText = ""
     public var longitudeText = ""
@@ -116,6 +120,7 @@ public final class DeviceSettingsModel {
         case appearance, liquidGlass, colorFilter, contentSize, reduceMotion, increaseContrast
         case showBorders, reduceTransparency, voiceOver, slowAnimations, volume, audioOutput, audioInput
         case batteryLevel, charger, batteryStatus, batteryHealth, networkSpeed, networkLatency
+        case cellularData, cellularVoice, signalStrength
 
         public init(_ setting: DeviceSetting) {
             switch setting {
@@ -138,6 +143,9 @@ public final class DeviceSettingsModel {
             case .batteryHealth: self = .batteryHealth
             case .networkSpeed: self = .networkSpeed
             case .networkLatency: self = .networkLatency
+            case .cellularData: self = .cellularData
+            case .cellularVoice: self = .cellularVoice
+            case .signalStrength: self = .signalStrength
             }
         }
 
@@ -163,6 +171,9 @@ public final class DeviceSettingsModel {
             case .batteryHealth: state.batteryHealth != nil
             case .networkSpeed: state.networkSpeed != nil
             case .networkLatency: state.networkLatency != nil
+            case .cellularData: state.cellularData != nil
+            case .cellularVoice: state.cellularVoice != nil
+            case .signalStrength: state.signalStrength != nil
             }
         }
     }
@@ -237,6 +248,12 @@ public final class DeviceSettingsModel {
         return [SettingField.networkSpeed, .networkLatency].filter { canChange($0) }
     }
 
+    /// The emulator's cellular radio: how data and voice are registered, and its signal strength.
+    public var availableCellularFields: [SettingField] {
+        guard supportsSettings else { return [] }
+        return [SettingField.cellularData, .cellularVoice, .signalStrength].filter { canChange($0) }
+    }
+
     /// Whether the Location card is shown: omitted whenever the device cannot simulate location.
     public var showsLocationCard: Bool { supportsLocation }
 
@@ -246,7 +263,7 @@ public final class DeviceSettingsModel {
     /// Whether at least one setting or location control is available to show.
     public var hasAvailableControls: Bool {
         !availableDisplayFields.isEmpty || showsLocationCard || !availableSoundFields.isEmpty
-            || !availableBatteryFields.isEmpty || !availableNetworkLinkFields.isEmpty
+            || !availableBatteryFields.isEmpty || !availableNetworkLinkFields.isEmpty || !availableCellularFields.isEmpty
     }
 
     /// Platform-idiomatic row title for `field`.
@@ -272,6 +289,9 @@ public final class DeviceSettingsModel {
             case .batteryHealth: "Health"
             case .networkSpeed: "Speed"
             case .networkLatency: "Latency"
+            case .cellularData: "Data"
+            case .cellularVoice: "Voice"
+            case .signalStrength: "Signal"
             }
         }
         return switch field {
@@ -294,7 +314,30 @@ public final class DeviceSettingsModel {
         case .batteryHealth: "Health"
         case .networkSpeed: "Speed"
         case .networkLatency: "Latency"
+        case .cellularData: "Data"
+        case .cellularVoice: "Voice"
+        case .signalStrength: "Signal"
         }
+    }
+
+    // MARK: Emulated cellular radio
+
+    /// "Home", "Roaming", "Searching", "Denied" or "Off".
+    public static func title(for state: CellularState) -> String {
+        switch state {
+        case .home: "Home"
+        case .roaming: "Roaming"
+        case .searching: "Searching"
+        case .denied: "Denied"
+        case .off: "Off"
+        }
+    }
+
+    /// "0 (None)" to "4 (Great)", with Android's names for the levels.
+    public static func signalTitle(_ level: Int) -> String {
+        let names = ["None", "Poor", "Moderate", "Good", "Great"]
+        guard names.indices.contains(level) else { return String(level) }
+        return "\(level) (\(names[level]))"
     }
 
     // MARK: Emulated network link
@@ -420,6 +463,7 @@ public final class DeviceSettingsModel {
                 do {
                     try await session.apply(setting)
                     confirmedState = confirmedState?.applying(setting)
+                    if setting.key == .signalStrength { checkSignalLater() }
                 } catch {
                     errorMessage = describe(error)
                 }
@@ -427,6 +471,17 @@ public final class DeviceSettingsModel {
             }
             await refresh()
         } while !pendingSettings.isEmpty
+    }
+
+    /// Reads the settings again once the device has had time to take a new signal strength.
+    private func checkSignalLater() {
+        signalCheck?.cancel()
+        let delay = signalCheckDelay
+        signalCheck = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await self?.refresh()
+        }
     }
 
     // MARK: Location

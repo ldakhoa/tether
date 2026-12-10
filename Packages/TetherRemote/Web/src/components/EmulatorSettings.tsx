@@ -1,14 +1,18 @@
-// The Settings tab's Battery and Emulated Network sections: what an Android emulator's battery
-// reports, and how its own network link is slowed. Both go through set_device_setting.
+// The Settings tab's Battery, Emulated Network and Cellular sections: what an Android emulator's
+// battery reports, how its own network link is slowed, and what its cellular radio reports. All
+// of them go through set_device_setting.
 
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   batteryChoiceLabel,
+  cellularStateLabel,
   customLatency,
   customSpeed,
   latencyLabel,
   latencyPresetLabel,
+  SIGNAL_LEVELS,
+  signalLevelLabel,
   speedLabel,
   speedPresetLabel,
   speedPresetOrder,
@@ -139,6 +143,99 @@ export function BatteryControls({ level, charger, status, health, editable, busy
       {shown(charger) && <BatteryChoice name="charger" icon="plug" label="Charger" setting={charger} editable={editable} busy={busy} onApply={onApply} />}
       {shown(status) && <BatteryChoice name="battery_status" icon="bolt" label="Status" setting={status} editable={editable} busy={busy} onApply={onApply} />}
       {shown(health) && <BatteryChoice name="battery_health" icon="battery" label="Health" setting={health} editable={editable} busy={busy} onApply={onApply} />}
+    </section>
+  );
+}
+
+/** A row whose value is picked from a menu, or only read when it cannot be changed. */
+function MenuRow({ icon, label, value, choices, title, reason, editable, busy, onPick }: {
+  icon: string;
+  label: string;
+  value: string | null;
+  choices: string[];
+  title: (choice: string) => string;
+  reason: string | null;
+  editable: boolean;
+  busy: boolean;
+  onPick: (choice: string) => void;
+}) {
+  if (!editable) {
+    return <ReadOnly icon={icon} label={label} text={value === null ? 'Unavailable' : title(value)} reason={reason} />;
+  }
+  return (
+    <div className="flex items-center justify-between gap-2 min-h-[35px] py-1">
+      <Label icon={icon} label={label} />
+      <MacSelect
+        variant="inline"
+        ariaLabel={label}
+        value={value}
+        options={choices.map((choice) => ({ value: choice, label: title(choice) }))}
+        placeholder="Unknown"
+        disabled={busy}
+        className="max-w-[54%]"
+        onValueChange={onPick}
+      />
+    </div>
+  );
+}
+
+export function CellularControls({ data, voice, signal, editable, busy, onApply }: {
+  data?: EmulatorSetting<string>;
+  voice?: EmulatorSetting<string>;
+  signal?: EmulatorSetting<number>;
+  editable: boolean;
+  busy: boolean;
+  onApply: Apply;
+}) {
+  return (
+    <section className="mac-card px-2.5" aria-label="Cellular">
+      <div className="divide-y divide-separator">
+        {shown(data) && (
+          <MenuRow
+            icon="network"
+            label="Data"
+            value={data.value}
+            choices={data.choices}
+            title={cellularStateLabel}
+            reason={data.reason}
+            editable={editable && data.supported}
+            busy={busy}
+            onPick={(state) => onApply('cellular_data', state)}
+          />
+        )}
+        {shown(voice) && (
+          <MenuRow
+            icon="phone"
+            label="Voice"
+            value={voice.value}
+            choices={voice.choices}
+            title={cellularStateLabel}
+            reason={voice.reason}
+            editable={editable && voice.supported}
+            busy={busy}
+            onPick={(state) => onApply('cellular_voice', state)}
+          />
+        )}
+        {shown(signal) && (
+          <MenuRow
+            icon="status-bar"
+            label="Signal"
+            value={signal.value === null ? null : String(signal.value)}
+            choices={SIGNAL_LEVELS.map(String)}
+            title={(level) => signalLevelLabel(Number(level))}
+            reason={signal.reason}
+            editable={editable && signal.supported}
+            busy={busy}
+            onPick={(level) => onApply('signal_strength', Number(level))}
+          />
+        )}
+      </div>
+      {shown(signal) && signal.supported && (
+        <p className="pb-2 text-[11px] text-secondary">
+          The device takes up to 15 seconds to show a new signal strength. Newer system images drift back to full
+          strength, and may show 0 or 1 only briefly.
+        </p>
+      )}
     </section>
   );
 }

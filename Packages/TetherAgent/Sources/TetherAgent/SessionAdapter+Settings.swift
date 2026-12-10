@@ -228,6 +228,32 @@ extension FfiNetworkLatency {
     }
 }
 
+extension CellularState {
+    init(_ value: FfiCellularState) {
+        self =
+            switch value {
+            case .home: .home
+            case .roaming: .roaming
+            case .searching: .searching
+            case .denied: .denied
+            case .off: .off
+            }
+    }
+}
+
+extension FfiCellularState {
+    init(_ value: CellularState) {
+        self =
+            switch value {
+            case .home: .home
+            case .roaming: .roaming
+            case .searching: .searching
+            case .denied: .denied
+            case .off: .off
+            }
+    }
+}
+
 extension DeviceSetting {
     init(_ setting: FfiDeviceSetting) {
         self =
@@ -249,6 +275,9 @@ extension DeviceSetting {
             case .batteryHealth(let value): .batteryHealth(BatteryHealth(value))
             case .networkSpeed(let value): .networkSpeed(NetworkSpeed(value))
             case .networkLatency(let value): .networkLatency(NetworkLatency(value))
+            case .cellularData(let value): .cellularData(CellularState(value))
+            case .cellularVoice(let value): .cellularVoice(CellularState(value))
+            case .signalStrength(let level): .signalStrength(Int(level))
             }
     }
 }
@@ -274,6 +303,9 @@ extension FfiSettingsState {
             batteryHealth: state.batteryHealth.map(FfiBatteryHealth.init),
             networkSpeed: state.networkSpeed.map(FfiNetworkSpeed.init),
             networkLatency: state.networkLatency.map(FfiNetworkLatency.init),
+            cellularData: state.cellularData.map(FfiCellularState.init),
+            cellularVoice: state.cellularVoice.map(FfiCellularState.init),
+            signalStrength: state.signalStrength.map { UInt8(clamping: $0) },
             simulatedLocation: state.simulatedLocation.map(FfiGeoLocation.init)
         )
     }
@@ -300,6 +332,9 @@ extension FfiSettingKey {
         case .batteryHealth: self = .batteryHealth
         case .networkSpeed: self = .networkSpeed
         case .networkLatency: self = .networkLatency
+        case .cellularData: self = .cellularData
+        case .cellularVoice: self = .cellularVoice
+        case .signalStrength: self = .signalStrength
         case .simulatedLocation: self = .simulatedLocation
         case .audioOutput, .audioInput: return nil
         }

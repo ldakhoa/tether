@@ -112,8 +112,9 @@ enum SimulatorSettings {
             try await SimulatorVolume.set(value, control: volume)
         case .voiceOver, .colorFilter:
             throw DeviceError.unsupported(unsupportedReason(for: setting) ?? "this setting")
-        case .batteryLevel, .charger, .batteryStatus, .batteryHealth, .networkSpeed, .networkLatency:
-            throw DeviceError.unsupported("an emulated battery or network link (only Android emulators have them)")
+        case .batteryLevel, .charger, .batteryStatus, .batteryHealth, .networkSpeed, .networkLatency,
+            .cellularData, .cellularVoice, .signalStrength:
+            throw DeviceError.unsupported("an emulated battery, network link or cellular radio (only Android emulators have them)")
         }
     }
 

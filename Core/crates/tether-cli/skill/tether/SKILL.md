@@ -201,7 +201,7 @@ to code: use it to try a value, then make the change in the source.
 
 `get_device_settings` first (devices differ), then `set_device_setting` with `setting` and `value`
 for Dark Mode, large text, an accessibility option, a fold (`posture`, `hinge_angle`), an Android
-emulator's battery (`battery_level`, `charger`) or slowed link (`network_speed`, `network_latency`);
+emulator's battery (`battery_level`), slowed link (`network_speed`) or cellular radio (`signal_strength`);
 `volume` 0 mutes a simulator's apps, not the Mac. `set_location`, `clear_location` and `play_route`
 simulate where the device is. Settings stay until changed back: restore them when the task ends.
 

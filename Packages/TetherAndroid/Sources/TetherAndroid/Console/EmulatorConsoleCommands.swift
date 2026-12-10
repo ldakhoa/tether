@@ -1,7 +1,7 @@
 import Foundation
 import TetherCore
 
-/// The emulator console's `network` and `power` commands, as text to send and replies to read.
+/// The emulator console's `network`, `power` and `gsm` commands, as text to send and replies to read.
 /// Kept apart from the connection so tests can check them without an emulator.
 enum EmulatorConsoleCommands {
     // MARK: Network link
@@ -51,6 +51,38 @@ enum EmulatorConsoleCommands {
     /// `14.4`, `500`.
     private static func number(_ value: Double) -> String {
         value == value.rounded() ? String(Int(value)) : String(format: "%.1f", value)
+    }
+
+    // MARK: Cellular radio
+
+    /// The console command for one cellular setting; nil for any other setting.
+    static func cellular(_ setting: DeviceSetting) -> String? {
+        switch setting {
+        case .cellularData(let state): "gsm data \(state.rawValue)"
+        case .cellularVoice(let state): "gsm voice \(state.rawValue)"
+        case .signalStrength(let level):
+            "gsm signal-profile \(min(max(level, CellularState.signalStrengths.lowerBound), CellularState.signalStrengths.upperBound))"
+        default: nil
+        }
+    }
+
+    /// Reads `gsm status`:
+    ///
+    ///     gsm voice state: home
+    ///     gsm data state:  home
+    ///
+    /// The console calls `off` "unregistered". A state it cannot name reads as nil.
+    static func cellularStatus(_ text: String) -> (data: CellularState?, voice: CellularState?) {
+        func state(_ label: String) -> CellularState? {
+            for line in text.split(whereSeparator: \.isNewline) {
+                let trimmed = line.trimmingCharacters(in: .whitespaces).lowercased()
+                guard trimmed.hasPrefix(label + ":") else { continue }
+                let word = trimmed.dropFirst(label.count + 1).trimmingCharacters(in: .whitespaces)
+                return word == "unregistered" ? .off : CellularState(rawValue: word)
+            }
+            return nil
+        }
+        return (data: state("gsm data state"), voice: state("gsm voice state"))
     }
 
     // MARK: Battery

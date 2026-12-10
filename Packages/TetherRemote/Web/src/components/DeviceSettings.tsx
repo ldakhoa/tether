@@ -4,6 +4,7 @@
 
 import { Loader2, Play, Trash2, Upload } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SIGNAL_RECHECK_MS } from '../lib/emulatorLink.ts';
 import type { NetworkLatencyValue, NetworkSpeedValue } from '../lib/emulatorLink.ts';
 import { buildStatusBarArgs, parseJSON, replyText } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
@@ -13,7 +14,7 @@ import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
-import { BatteryControls, NetworkLinkControls, shown } from './EmulatorSettings.tsx';
+import { BatteryControls, CellularControls, NetworkLinkControls, shown } from './EmulatorSettings.tsx';
 import type { EmulatorSetting } from './EmulatorSettings.tsx';
 import { Icon } from './Icon.tsx';
 import { SimulatorControls } from './SimulatorControls.tsx';
@@ -46,6 +47,9 @@ interface Snapshot {
     battery_health?: EmulatorSetting<string>;
     network_speed?: EmulatorSetting<NetworkSpeedValue>;
     network_latency?: EmulatorSetting<NetworkLatencyValue>;
+    cellular_data?: EmulatorSetting<string>;
+    cellular_voice?: EmulatorSetting<string>;
+    signal_strength?: EmulatorSetting<number>;
   };
   locale?: LocaleState;
   liquidGlassTintOnly: boolean;
@@ -115,6 +119,7 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const request = useRef(0);
+  const signalCheck = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const sync = useCallback(async (tool?: string, args?: Record<string, unknown>) => {
     const current = ++request.current;
@@ -145,14 +150,23 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
 
   useEffect(() => {
     void sync();
-    return () => { request.current += 1; };
+    return () => {
+      request.current += 1;
+      clearTimeout(signalCheck.current);
+    };
   }, [sync]);
 
   const settings = state?.settings;
   const location = state?.settings.location;
   const volume = state?.settings.volume;
   const canChange = toolNames.has('set_device_setting');
-  const apply = (setting: string, value: string | number | boolean) => void sync('set_device_setting', { setting, value });
+  const apply = (setting: string, value: string | number | boolean) => {
+    void sync('set_device_setting', { setting, value });
+    if (setting === 'signal_strength') {
+      clearTimeout(signalCheck.current);
+      signalCheck.current = setTimeout(() => void sync(), SIGNAL_RECHECK_MS);
+    }
+  };
 
   const visibleDisplayFields = useMemo(() => {
     if (!state) return [];
@@ -252,6 +266,17 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
               <NetworkLinkControls
                 speed={settings.network_speed}
                 latency={settings.network_latency}
+                editable={canChange}
+                busy={busy}
+                onApply={apply}
+              />
+            )}
+
+            {[settings.cellular_data, settings.cellular_voice, settings.signal_strength].some(shown) && (
+              <CellularControls
+                data={settings.cellular_data}
+                voice={settings.cellular_voice}
+                signal={settings.signal_strength}
                 editable={canChange}
                 busy={busy}
                 onApply={apply}

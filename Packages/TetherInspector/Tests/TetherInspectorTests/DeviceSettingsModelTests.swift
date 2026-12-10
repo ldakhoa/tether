@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import TetherCore
 import TetherCoreTesting
-import TetherInspector
+@testable import TetherInspector
 import TetherInspectorTesting
 
 @MainActor
@@ -88,7 +88,7 @@ import TetherInspectorTesting
         #expect(model.errorMessage == "Not now.")
     }
 
-    /// A fake Android emulator, which has a battery and a network link of its own.
+    /// A fake Android emulator, which has a battery, a network link and a cellular radio.
     private func emulator() -> FakeSession {
         FakeSession(device: DeviceDescriptor(
             id: "00000000-0000-0000-0000-00000000A001", name: "Test Pixel", kind: .emulator, platform: .android,
@@ -103,6 +103,9 @@ import TetherInspectorTesting
         .batteryHealth(.overheat),
         .networkSpeed(NetworkSpeed(uploadKbps: 1000, downloadKbps: 500)),
         .networkLatency(NetworkLatency(minimumMilliseconds: 150, maximumMilliseconds: 550)),
+        .cellularData(.roaming),
+        .cellularVoice(.searching),
+        .signalStrength(1),
     ])
     func emulatorBatteryAndNetworkLink(_ setting: DeviceSetting) async throws {
         let session = emulator()
@@ -110,6 +113,7 @@ import TetherInspectorTesting
         await model.refresh()
         #expect(model.availableBatteryFields == [.batteryLevel, .charger, .batteryStatus, .batteryHealth])
         #expect(model.availableNetworkLinkFields == [.networkSpeed, .networkLatency])
+        #expect(model.availableCellularFields == [.cellularData, .cellularVoice, .signalStrength])
         await model.apply(setting)
         #expect(session.events == [.setting(setting)])
         #expect(model.state == (try await session.settings()))
@@ -121,8 +125,28 @@ import TetherInspectorTesting
         await model.refresh()
         #expect(model.availableBatteryFields.isEmpty)
         #expect(model.availableNetworkLinkFields.isEmpty)
+        #expect(model.availableCellularFields.isEmpty)
         let support = await base.settingsSupport()
         #expect(support.reason(for: .networkSpeed) == DeviceSettingsSupport.noEmulatedBatteryReason)
+    }
+
+    @Test func aNewSignalStrengthIsReadAgainOnceTheDeviceHasHadTimeToShowIt() async throws {
+        let session = emulator()
+        let model = DeviceSettingsModel(session: session, audioDevices: devices)
+        model.signalCheckDelay = .milliseconds(20)
+        await model.refresh()
+        await model.apply(.signalStrength(0))
+        #expect(model.state?.signalStrength == 0)
+        // The device drifts back to full strength on its own.
+        try await session.apply(.signalStrength(4))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.state?.signalStrength != 4, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.state?.signalStrength == 4)
+        #expect(DeviceSettingsModel.signalTitle(0) == "0 (None)")
+        #expect(DeviceSettingsModel.signalTitle(4) == "4 (Great)")
+        #expect(CellularState.allCases.map(DeviceSettingsModel.title(for:)) == ["Home", "Roaming", "Searching", "Denied", "Off"])
     }
 
     @Test func customNetworkValuesAreCheckedBeforeTheyAreSent() async {

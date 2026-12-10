@@ -86,10 +86,10 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::GetDeviceSettings => {
-            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass, volume, an Android emulator's battery and network link, and the simulated location) and say which of them this device can change; simulators, emulators and physical phones differ, so call it before set_device_setting. An iPhone or iPad simulator's volume is its own level, applied on top of the Mac's volume; 0 means it is muted. On a foldable (iPhone Duo or foldable Android) it also gives the posture and the display in use (Cover when closed, Inner when open), whose size coordinates are in."
+            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass, volume, an Android emulator's battery, network link and cellular radio, and the simulated location) and say which of them this device can change; simulators, emulators and physical phones differ, so call it before set_device_setting. An iPhone or iPad simulator's volume is its own level, applied on top of the Mac's volume; 0 means it is muted. On a foldable (iPhone Duo or foldable Android) it also gives the posture and the display in use (Cover when closed, Inner when open), whose size coordinates are in."
         }
         Tool::SetDeviceSetting => {
-            "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text, with an accessibility option on or with its animations slowed to watch a transition. On an Android emulator, battery_level, charger, battery_status and battery_health set what its battery reports, and network_speed and network_latency slow its whole network link. On a foldable (iPhone Duo or foldable Android) posture and hinge_angle fold or unfold it, which switches between the cover and the inner display. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back. To keep an iPhone or iPad simulator quiet, set volume to 0: it mutes the simulator's apps without touching the Mac's volume or other apps, until the simulator restarts."
+            "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text, with an accessibility option on or with its animations slowed to watch a transition. On an Android emulator, battery_level, charger, battery_status and battery_health set what its battery reports, network_speed and network_latency slow its whole network link, and cellular_data, cellular_voice and signal_strength set what its cellular radio reports. On a foldable (iPhone Duo or foldable Android) posture and hinge_angle fold or unfold it, which switches between the cover and the inner display. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back. To keep an iPhone or iPad simulator quiet, set volume to 0: it mutes the simulator's apps without touching the Mac's volume or other apps, until the simulator restarts."
         }
         Tool::SetLocation => {
             "Tell the device it is at a latitude and longitude, so apps that use location see that place; it stays until clear_location or another location replaces it."
@@ -129,7 +129,7 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             properties.insert(
                 "value".into(),
                 json!({"description": format!(
-                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over and slow_animations: true or false (slow_animations plays animations ten times slower on simulators and Android devices). color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1 (volume 0 mutes; an iPhone or iPad simulator's volume moves in sixteenths). posture (foldables): \"closed\", \"half_open\" or \"open\". hinge_angle (foldables): degrees from 0 (closed) to 180 (flat). battery_level (Android emulators): percent from 0 to 100. charger: \"none\" or \"ac\". battery_status: \"unknown\", \"charging\", \"discharging\", \"not-charging\" or \"full\". battery_health: \"good\", \"overheat\", \"dead\", \"overvoltage\" or \"failure\". network_speed (Android emulators): a preset (gsm, hscsd, gprs, umts, edge, hsdpa, lte, evdo or full for no limit), kbps for both ways, or \"upload:download\" in kbps. network_latency: a preset (none, umts, edge or gsm), milliseconds, or \"minimum:maximum\" in milliseconds."
+                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over and slow_animations: true or false (slow_animations plays animations ten times slower on simulators and Android devices). color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1 (volume 0 mutes; an iPhone or iPad simulator's volume moves in sixteenths). posture (foldables): \"closed\", \"half_open\" or \"open\". hinge_angle (foldables): degrees from 0 (closed) to 180 (flat). battery_level (Android emulators): percent from 0 to 100. charger: \"none\" or \"ac\". battery_status: \"unknown\", \"charging\", \"discharging\", \"not-charging\" or \"full\". battery_health: \"good\", \"overheat\", \"dead\", \"overvoltage\" or \"failure\". network_speed (Android emulators): a preset (gsm, hscsd, gprs, umts, edge, hsdpa, lte, evdo or full for no limit), kbps for both ways, or \"upload:download\" in kbps. network_latency: a preset (none, umts, edge or gsm), milliseconds, or \"minimum:maximum\" in milliseconds. cellular_data and cellular_voice (Android emulators): \"home\", \"roaming\", \"searching\", \"denied\" or \"off\". signal_strength (Android emulators): a level from 0 (none) to 4, which the device takes up to 15 seconds to show."
                 )}),
             );
         }
@@ -440,6 +440,37 @@ fn parse_setting(args: &Args) -> Result<DeviceSetting, ToolFailure> {
                 ))
             })?)
         }
+        SettingKey::CellularData | SettingKey::CellularVoice => {
+            let chosen = one_of(&CellularState::ALL.map(CellularState::as_str))?;
+            let state = CellularState::ALL
+                .into_iter()
+                .find(|c| c.as_str() == chosen)
+                .expect("listed");
+            if key == SettingKey::CellularData {
+                DeviceSetting::CellularData(state)
+            } else {
+                DeviceSetting::CellularVoice(state)
+            }
+        }
+        SettingKey::SignalStrength => {
+            let number = match value {
+                Value::Number(n) => n.as_f64(),
+                Value::String(s) => s.trim().parse::<f64>().ok(),
+                _ => None,
+            };
+            match number {
+                Some(n)
+                    if (0.0..=f64::from(MAX_SIGNAL_STRENGTH)).contains(&n) && n.fract() == 0.0 =>
+                {
+                    DeviceSetting::SignalStrength(n as u8)
+                }
+                _ => {
+                    return Err(wrong(&format!(
+                        "a whole number from 0 to {MAX_SIGNAL_STRENGTH}"
+                    )));
+                }
+            }
+        }
         SettingKey::SimulatedLocation => unreachable!("not a changeable setting"),
     })
 }
@@ -613,6 +644,12 @@ pub async fn run(
             let name = key.tool_name();
             let value = setting.value_text();
             let mut text = format!("Set {name} to {value} on {}.", device.name);
+            if matches!(setting, DeviceSetting::SignalStrength(_)) {
+                // Reading it back now would only repeat the request: the device is not there yet.
+                text.push_str(SIGNAL_STRENGTH_NOTE);
+                return Ok(ToolOutput::text(text)
+                    .with_summary(format!("Set {name} to {value} on {}", device.name)));
+            }
             // Ask the device what it holds now, so the agent hears what really happened.
             let simulator_volume =
                 matches!(setting, DeviceSetting::Volume(_)) && is_ios_simulator(device);
@@ -651,6 +688,19 @@ pub async fn run(
                 text.push_str(
                     " It shapes all of the emulator's traffic until it is set back (network_speed full, network_latency none) or the emulator restarts; network_set_conditions slows only requests that go through the capture proxy.",
                 );
+            }
+            if let DeviceSetting::CellularData(cellular) | DeviceSetting::CellularVoice(cellular) =
+                setting
+            {
+                match cellular {
+                    CellularState::Roaming => text.push_str(
+                        " The device may still show home service, because the emulated network belongs to the SIM's own carrier.",
+                    ),
+                    CellularState::Searching | CellularState::Denied | CellularState::Off => text.push_str(
+                        " The device then shows no service for data and voice alike; set both back to home when you are done.",
+                    ),
+                    CellularState::Home => {}
+                }
             }
             if matches!(setting, DeviceSetting::SlowAnimations(true)) {
                 text.push_str(
@@ -754,6 +804,9 @@ async fn fold(
     Ok(ToolOutput::text(text).with_summary(format!("Set {what} on {}", device.name)))
 }
 
+/// What follows a new signal strength.
+const SIGNAL_STRENGTH_NOTE: &str = " The device takes up to 15 seconds to show it. Recent system images then let the strength drift back towards 4, and may show 0 and 1 only briefly; get_device_settings reads what the device shows (for the first 15 seconds, the level asked for).";
+
 /// Half of one step of an iOS simulator's volume, which the volume buttons move in sixteenths.
 const SIMULATOR_VOLUME_HALF_STEP: f64 = 0.5 / 16.0;
 
@@ -837,6 +890,13 @@ async fn get(
                             "maximum_ms": latency.maximum_ms,
                         })))
                     }
+                    SettingKey::CellularData => {
+                        json!(state.cellular_data.map(CellularState::as_str))
+                    }
+                    SettingKey::CellularVoice => {
+                        json!(state.cellular_voice.map(CellularState::as_str))
+                    }
+                    SettingKey::SignalStrength => json!(state.signal_strength),
                     SettingKey::SimulatedLocation => {
                         json!(state.simulated_location.map(|location| {
                         json!({ "latitude": location.latitude, "longitude": location.longitude })
@@ -856,6 +916,9 @@ async fn get(
                     }
                     SettingKey::NetworkSpeed => NetworkSpeed::preset_names(),
                     SettingKey::NetworkLatency => NetworkLatency::preset_names(),
+                    SettingKey::CellularData | SettingKey::CellularVoice => {
+                        CellularState::ALL.map(CellularState::as_str).to_vec()
+                    }
                     _ => Vec::new(),
                 };
                 (
