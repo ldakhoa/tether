@@ -243,7 +243,8 @@ The Mac's **Allow Debugging Tools in the Browser** setting controls access to th
 The Settings tab shows the selected device's appearance, text size, accessibility settings,
 Liquid Glass, sound volume, an Android emulator's battery, network speed and latency and cellular state, simulated location (fixed coordinate or GPX route of up to 500 points),
 device language and region (`set_device_language`), and status bar overrides including the 9:41
-preset (`set_status_bar`, `clear_status_bar`). The Apps tab adds an **Actions** view for simulator
+preset (`set_status_bar`, `clear_status_bar`). A GPX route the page started is named, with its
+points and speed, until a place is set or cleared; **Stop** clears it. The Apps tab adds an **Actions** view for simulator
 push notifications (`send_push_notification`) and privacy permissions (`set_app_permission`). When
 an Android emulator is selected, the Settings tab can also ring it with a call, end that call and
 deliver a text message (`incoming_call`, `incoming_sms`). When

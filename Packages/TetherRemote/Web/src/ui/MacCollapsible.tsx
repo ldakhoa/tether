@@ -24,7 +24,8 @@ export function MacCollapsibleCard({
   children,
 }: MacCollapsibleCardProps) {
   return (
-    <section className="mac-card overflow-hidden" aria-labelledby={ariaLabelledBy}>
+    // Never squeezed by a scrolling column: with the overflow hidden that cuts off what is inside.
+    <section className="mac-card flex-none overflow-hidden" aria-labelledby={ariaLabelledBy}>
       <Collapsible.Root defaultOpen={defaultOpen}>
         <div className="flex items-center gap-1.5 min-h-[36px] px-2.5 py-1">
           <Collapsible.Trigger className="group flex flex-1 items-center gap-2 min-w-0 py-0.5 text-left rounded-[6px] hover:text-primary transition-colors">

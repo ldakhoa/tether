@@ -2,10 +2,12 @@
 // with macOS switches, pop-up selects and ticked sliders, plus collapsible Location, Sound,
 // Language & Region and Status Bar sections.
 
-import { Loader2, Play, Trash2, Upload } from 'lucide-react';
+import { Loader2, Play, Square, Trash2, Upload } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SIGNAL_RECHECK_MS } from '../lib/emulatorLink.ts';
 import type { NetworkLatencyValue, NetworkSpeedValue } from '../lib/emulatorLink.ts';
+import { playingRoute, routeStatus, setPlayingRoute } from '../lib/routes.ts';
+import type { PlayingRoute } from '../lib/routes.ts';
 import { buildStatusBarArgs, parseJSON, replyText } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool, Device, RemoteResult } from '../types.ts';
@@ -122,6 +124,7 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
   const request = useRef(0);
   const signalCheck = useRef<ReturnType<typeof setTimeout>>(undefined);
 
+  /** Makes a change, if given one, and reads the settings again. True when the change was made. */
   const sync = useCallback(async (tool?: string, args?: Record<string, unknown>) => {
     const current = ++request.current;
     setBusy(true);
@@ -133,13 +136,13 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
         replyText(await callTool(tool, args), 'settings reply');
         applied = true;
       }
-      if (current !== request.current) return;
+      if (current !== request.current) return applied;
       const snapshot = parseSettings(await callTool('get_device_settings', { format: 'json' }));
-      if (current !== request.current) return;
+      if (current !== request.current) return applied;
       setState(snapshot);
       setStatus(tool ? 'Settings updated.' : '');
     } catch (failure) {
-      if (failure instanceof Error && failure.name === 'StaleReply') return;
+      if (failure instanceof Error && failure.name === 'StaleReply') return applied;
       if (current === request.current) {
         setStatus('');
         setError(applied ? `Change sent. Refresh failed. ${errorMessage(failure)}` : errorMessage(failure));
@@ -147,6 +150,7 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
     } finally {
       if (current === request.current) setBusy(false);
     }
+    return applied;
   }, [callTool]);
 
   useEffect(() => {
@@ -290,7 +294,7 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
 
             {location && location.supported && (
               <LocationControls
-                key={`${location.value?.latitude},${location.value?.longitude}`}
+                deviceId={device.id}
                 setting={location}
                 toolNames={toolNames}
                 busy={busy}
@@ -300,7 +304,6 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
 
             {state.locale && state.locale.supported && toolNames.has('set_device_language') && (
               <LocaleControls
-                key={`${state.locale.language ?? ''}-${state.locale.region ?? ''}`}
                 locale={state.locale}
                 busy={busy}
                 sync={sync}
@@ -531,9 +534,9 @@ async function gpxPoints(file: File): Promise<Coordinates[]> {
   }));
 }
 
-function LocationControls({ setting, toolNames, busy, sync }: {
-  setting: Setting<Coordinates>; toolNames: ReadonlySet<string>; busy: boolean;
-  sync: (tool: string, args?: Record<string, unknown>) => Promise<void>;
+function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
+  deviceId: string; setting: Setting<Coordinates>; toolNames: ReadonlySet<string>; busy: boolean;
+  sync: (tool: string, args?: Record<string, unknown>) => Promise<boolean>;
 }) {
   const [latitude, setLatitude] = useState(String(setting.value?.latitude ?? ''));
   const [longitude, setLongitude] = useState(String(setting.value?.longitude ?? ''));
@@ -541,8 +544,29 @@ function LocationControls({ setting, toolNames, busy, sync }: {
   const [speed, setSpeed] = useState('10.8');
   const [parsing, setParsing] = useState(false);
   const [error, setError] = useState('');
+  const [route, setRoute] = useState(() => playingRoute(deviceId));
   const fileRead = useRef(0);
   useEffect(() => () => { fileRead.current += 1; }, []);
+  // A new place from the device fills the fields. The card stays as it is, open or closed.
+  const place = setting.value;
+  useEffect(() => {
+    if (!place) return;
+    setLatitude(String(place.latitude));
+    setLongitude(String(place.longitude));
+  }, [place?.latitude, place?.longitude]);
+
+  function noteRoute(next: PlayingRoute | null) {
+    setPlayingRoute(deviceId, next);
+    setRoute(next);
+  }
+
+  async function clearLocation() {
+    setError('');
+    if (!await sync('clear_location')) return;
+    noteRoute(null);
+    setLatitude('');
+    setLongitude('');
+  }
   const canSet = setting.supported && toolNames.has('set_location');
   const canClear = setting.supported && toolNames.has('clear_location');
   const canPlay = setting.supported && toolNames.has('play_route');
@@ -550,9 +574,11 @@ function LocationControls({ setting, toolNames, busy, sync }: {
 
   const summary = !setting.supported
     ? 'Unavailable'
-    : setting.value
-      ? `${setting.value.latitude.toFixed(2)}, ${setting.value.longitude.toFixed(2)}`
-      : 'None';
+    : route
+      ? route.name
+      : setting.value
+        ? `${setting.value.latitude.toFixed(2)}, ${setting.value.longitude.toFixed(2)}`
+        : 'None';
 
   async function playRoute(file: File) {
     const current = ++fileRead.current;
@@ -560,7 +586,9 @@ function LocationControls({ setting, toolNames, busy, sync }: {
     setError('');
     try {
       const points = await gpxPoints(file);
-      if (fileRead.current === current) await sync('play_route', { points, speed: Number(speed) / 3.6 });
+      if (fileRead.current !== current) return;
+      if (!await sync('play_route', { points, speed: Number(speed) / 3.6 })) return;
+      noteRoute({ name: file.name, points: points.length, speed: Number(speed) });
     } catch (failure) {
       if (fileRead.current === current) setError(errorMessage(failure));
     } finally {
@@ -584,7 +612,8 @@ function LocationControls({ setting, toolNames, busy, sync }: {
           onSubmit={(event) => {
             event.preventDefault();
             setError('');
-            void sync('set_location', { latitude: Number(latitude), longitude: Number(longitude) });
+            void sync('set_location', { latitude: Number(latitude), longitude: Number(longitude) })
+              .then((set) => { if (set) noteRoute(null); });
           }}
         >
           <div className="grid grid-cols-2 gap-1.5">
@@ -630,7 +659,7 @@ function LocationControls({ setting, toolNames, busy, sync }: {
                   className="push-button small"
                   aria-label="Clear Location"
                   disabled={locked}
-                  onClick={() => void sync('clear_location')}
+                  onClick={() => void clearLocation()}
                 >
                   <Trash2 className="w-3 h-3" strokeWidth={1.9} aria-hidden />
                   Clear
@@ -682,8 +711,24 @@ function LocationControls({ setting, toolNames, busy, sync }: {
           </div>
         </form>
       )}
+      {route && (
+        <div className="flex items-center gap-1.5">
+          <span id="route-status" className="flex-1 min-w-0 text-[11px] text-secondary break-words" role="status">
+            {routeStatus(route)}
+          </span>
+          {canClear && (
+            <MacTooltip label="Stops the route and gives the device its own location back">
+              <button type="button" id="route-stop" className="push-button small" disabled={locked}
+                onClick={() => void clearLocation()}>
+                <Square className="w-3 h-3 fill-current" strokeWidth={2} aria-hidden />
+                Stop
+              </button>
+            </MacTooltip>
+          )}
+        </div>
+      )}
       {!canSet && canClear && (
-        <button type="button" className="push-button small" disabled={locked} onClick={() => void sync('clear_location')}>
+        <button type="button" className="push-button small" disabled={locked} onClick={() => void clearLocation()}>
           Clear Location
         </button>
       )}
@@ -707,10 +752,14 @@ const LOCALE_PRESETS: readonly [string, string, string][] = [
 function LocaleControls({ locale, busy, sync }: {
   locale: LocaleState;
   busy: boolean;
-  sync: (tool: string, args?: Record<string, unknown>) => Promise<void>;
+  sync: (tool: string, args?: Record<string, unknown>) => Promise<boolean>;
 }) {
   const [language, setLanguage] = useState(locale.language ?? '');
   const [region, setRegion] = useState(locale.region ?? '');
+  useEffect(() => {
+    setLanguage(locale.language ?? '');
+    setRegion(locale.region ?? '');
+  }, [locale.language, locale.region]);
   const presetOptions = useMemo(
     () => LOCALE_PRESETS.map(([lang, reg, label]) => ({ value: `${lang}|${reg}`, label })),
     [],
@@ -844,7 +893,7 @@ function StatusBarControls({ isAndroid, toolNames, busy, sync }: {
   isAndroid: boolean;
   toolNames: ReadonlySet<string>;
   busy: boolean;
-  sync: (tool: string, args?: Record<string, unknown>) => Promise<void>;
+  sync: (tool: string, args?: Record<string, unknown>) => Promise<unknown>;
 }) {
   const [time, setTime] = useState('9:41');
   const [dataNetwork, setDataNetwork] = useState('');

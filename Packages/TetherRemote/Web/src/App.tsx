@@ -9,6 +9,7 @@ import { canShake, canTouchFingerprint, describeState, isShakeShortcut } from '.
 import { foldableDisplayLabel } from './lib/frame.ts';
 import { InputController } from './lib/input.ts';
 import { acceptsMedia } from './lib/mediaUpload.ts';
+import { keepRoutes } from './lib/routes.ts';
 import { normalizeText, typingRefusal } from './lib/typing.ts';
 import { Mirror } from './lib/mirror.ts';
 import { loadProtocol } from './lib/protocol.ts';
@@ -1278,6 +1279,10 @@ export function App() {
   }, [canShutdown, showToast]);
 
   const askToShutDown = useCallback((device: Device) => setShutdownAsked(device.id), []);
+  useEffect(() => {
+    keepRoutes(new Set(devices.filter((device) => device.state === 'booted').map((device) => device.id)));
+  }, [devices]);
+
   // Gone when the device stops or leaves the list while the question is up.
   const shutdownCandidate = devices.find((device) => device.id === shutdownAsked && device.state === 'booted') ?? null;
 
