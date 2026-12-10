@@ -592,6 +592,9 @@ public final class SimulatorSession: DeviceSession {
     /// `SimulatorGuest.passwordAutoFillKey`). Otherwise the first character typed into a sign-up
     /// form's password field brings up iOS's "Use Strong Password?" sheet, which takes the focus,
     /// so the rest of the text is lost and both password fields end up holding one character.
+    ///
+    /// A Tab, or a Return that ends the text, waits for what came before it (see `submitPause`):
+    /// a field can still be taking that in, and submitting then loses the end of the text.
     public func typeText(_ text: String) async throws {
         guard capabilities.contains(.keyboard) else { throw DeviceError.unsupported("keyboard input") }
         guard let strokes = USKeyboardLayout.keystrokes(for: text) else {
@@ -604,7 +607,7 @@ public final class SimulatorSession: DeviceSession {
         let turnedOffNow = platform == .iOS || platform == .iPadOS || platform == .visionOS
             ? await GuestPreparation.passwordAutoFill.prepare(guest) : false
         guard turnedOffNow, let first = strokes.first else {
-            for stroke in strokes { try await press(stroke) }
+            try await type(strokes)
             return
         }
         // A field that took the focus before AutoFill Passwords was turned off still offers a
@@ -615,10 +618,31 @@ public final class SimulatorSession: DeviceSession {
         if let tree = try? await uiTree(), let close = StrongPasswordSheet.closeButton(in: tree) {
             try await tap(at: CGPoint(x: close.frame.midX, y: close.frame.midY))
             try await Task.sleep(for: .milliseconds(600))
-            for stroke in strokes { try await press(stroke) }
+            try await type(strokes)
         } else {
-            for stroke in strokes.dropFirst() { try await press(stroke) }
+            try await type(strokes, from: 1)
         }
+    }
+
+    private func type(_ strokes: [Keystroke], from start: Int = 0) async throws {
+        for index in strokes.indices.dropFirst(start) {
+            if let pause = Self.submitPause(before: index, in: strokes) { try await Task.sleep(for: pause) }
+            try await press(strokes[index])
+        }
+    }
+
+    /// How long to wait before the keystroke at `index`, so that a field has what was typed into
+    /// it before a Tab leaves it or a closing Return submits it. A simulator takes characters in
+    /// far more slowly than they can be sent (about one every 50 ms in Safari's address bar,
+    /// which submitted "re" of a longer search when Return followed at once), so the wait grows
+    /// with the length of the run. A Return with more text after it is a line break: no wait.
+    static func submitPause(before index: Int, in strokes: [Keystroke]) -> Duration? {
+        let submits: Set<HIDKey> = [.returnKey, .tab]
+        guard index > 0, submits.contains(strokes[index].key), !submits.contains(strokes[index - 1].key),
+              strokes[index].key == .tab || strokes[index...].allSatisfy({ submits.contains($0.key) })
+        else { return nil }
+        let run = strokes[..<index].reversed().prefix { !submits.contains($0.key) }.count
+        return .milliseconds(min(max(run * 100, 500), 5000))
     }
 
     public func pressButton(_ button: HardwareButton) async throws {

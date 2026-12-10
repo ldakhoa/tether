@@ -334,3 +334,25 @@ struct SimulatorSettingsSupportTests {
         #expect(state.applying(.liquidGlass(0.3)).liquidGlass == 0)
     }
 }
+
+struct TypingPauseTests {
+    private func pauses(_ text: String) throws -> [Int: Duration] {
+        let strokes = try #require(USKeyboardLayout.keystrokes(for: text))
+        return Dictionary(uniqueKeysWithValues: strokes.indices.compactMap { index in
+            SimulatorSession.submitPause(before: index, in: strokes).map { (index, $0) }
+        })
+    }
+
+    @Test func waitsBeforeAClosingReturnForAsLongAsTheTextNeeds() throws {
+        #expect(try pauses("example.com\n") == [11: .milliseconds(1100)])
+        #expect(try pauses("go\n") == [2: .milliseconds(500)])
+        #expect(try pauses(String(repeating: "a", count: 200) + "\n") == [200: .seconds(5)])
+        #expect(try pauses("done\n\n") == [4: .milliseconds(500)])
+    }
+
+    @Test func waitsBeforeEveryTabButNotAtALineBreak() throws {
+        #expect(try pauses("someone\tsecret\n") == [7: .milliseconds(700), 14: .milliseconds(600)])
+        #expect(try pauses("first line\nsecond line").isEmpty)
+        #expect(try pauses("\nexample.com").isEmpty)
+    }
+}
