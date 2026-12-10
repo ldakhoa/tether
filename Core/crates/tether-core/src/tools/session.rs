@@ -21,6 +21,7 @@ use crate::host::{
     HandoffRequest,
 };
 use crate::model::{DeviceDescriptor, DeviceKind, DevicePlatform};
+use crate::terminal::{CallerTerminal, NOBODY_HERE_PREFIX, Question, Reply};
 use crate::window::WindowAction;
 
 pub struct ToolSession {
@@ -32,6 +33,10 @@ pub struct ToolSession {
     owner: crate::temporary::Owner,
     /// Set by [`ToolSession::return_app_files`].
     returns_app_files: AtomicBool,
+    /// The person at the caller's own terminal, asked when the host has nobody to ask. Set only
+    /// for an agent connection whose client declared one ([`crate::terminal`]); never for a
+    /// paired browser.
+    terminal: Mutex<Option<Arc<dyn CallerTerminal>>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -104,6 +109,35 @@ impl ToolSession {
             approved: Mutex::new(HashSet::new()),
             owner,
             returns_app_files: AtomicBool::new(false),
+            terminal: Mutex::new(None),
+        }
+    }
+
+    /// Lets this session ask the person at the caller's terminal when the host has nobody to ask.
+    /// Only the MCP connection does this, for a client that declared
+    /// [`crate::terminal::CAPABILITY`].
+    pub fn attach_terminal(&self, terminal: Arc<dyn CallerTerminal>) {
+        *locked(&self.terminal) = Some(terminal);
+    }
+
+    /// Whether a caller's terminal is attached.
+    pub fn has_terminal(&self) -> bool {
+        locked(&self.terminal).is_some()
+    }
+
+    /// Puts `question` to the caller's terminal, within the approval timeout. `None` when there
+    /// is no terminal or nobody answered it after all.
+    async fn ask_terminal(&self, question: Question) -> Result<Option<Reply>, ToolFailure> {
+        let Some(terminal) = locked(&self.terminal).clone() else {
+            return Ok(None);
+        };
+        let timeout = self.host.approval_timeout;
+        match unless_cancelled(tokio::time::timeout(timeout, terminal.ask(question))).await? {
+            Ok(reply) => Ok(reply),
+            Err(_) => Err(ToolFailure::Failed(format!(
+                "Nobody answered in the terminal within {}, so it did not run.",
+                describe_duration(timeout)
+            ))),
         }
     }
 
@@ -507,13 +541,21 @@ impl ToolSession {
             id: uuid::Uuid::new_v4().to_string(),
             client: self.client(),
             tool: tool.name().to_owned(),
-            title: approval.title,
-            detail: Some(approval.detail),
+            title: approval.title.clone(),
+            detail: Some(approval.detail.clone()),
             device_id: device.map(|d| d.id.clone()),
             erases_data: tool.erases_data(),
             asked_every_time: !remembered,
             action_key: tool.action_key(copies_mac_file).to_owned(),
             can_stop_asking: asking.can_stop_asking(),
+        };
+        let allow_hint = launch_allow_hint(&request, tool);
+        let question = Question::Approve {
+            client: request.client.name.clone(),
+            tool: request.tool.clone(),
+            title: approval.title,
+            detail: Some(approval.detail),
+            erases_data: request.erases_data,
         };
         let timeout = self.host.approval_timeout;
         // Dropping the provider's future withdraws the question, on timeout and on cancel alike.
@@ -547,6 +589,22 @@ impl ToolSession {
                 note("allowed because Ask Before Risky Actions is off".into());
                 Ok(())
             }
+            // Asked once and answered once: a yes in the terminal is never remembered, so it
+            // cannot stand for a later call from another client of the same host.
+            Ok(ApprovalDecision::NobodyToAsk) => match self.ask_terminal(question).await? {
+                Some(Reply::Yes) => {
+                    note("allowed in the caller's terminal".into());
+                    Ok(())
+                }
+                Some(Reply::No) => Err(ToolFailure::Denied(format!(
+                    "The user declined to {}.",
+                    approval.what
+                ))),
+                None => Err(ToolFailure::Failed(nobody_to_approve(
+                    &approval.what,
+                    allow_hint.as_deref(),
+                ))),
+            },
         }
     }
 
@@ -558,11 +616,6 @@ impl ToolSession {
         reason: HandoffReason,
         device: Option<&DeviceDescriptor>,
     ) -> Result<ToolOutput, ToolFailure> {
-        let Some(handoff) = self.host.handoff.as_ref() else {
-            return Err(ToolFailure::Failed(
-                "Tether cannot hand over to the user here: no one is watching.".into(),
-            ));
-        };
         let request = HandoffRequest {
             id: uuid::Uuid::new_v4().to_string(),
             client: Some(self.client()),
@@ -572,7 +625,26 @@ impl ToolSession {
             created_at: SystemTime::now(),
         };
         // No timeout: a person may take a while. The agent cancels the call to withdraw it.
-        match unless_cancelled(handoff.request_user(request)).await? {
+        let mut outcome = match self.host.handoff.as_ref() {
+            Some(handoff) => unless_cancelled(handoff.request_user(request)).await?,
+            None => HandoffOutcome::NobodyThere,
+        };
+        let terminal = locked(&self.terminal).clone();
+        if outcome == HandoffOutcome::NobodyThere
+            && let Some(terminal) = terminal
+        {
+            let question = Question::HandOver {
+                client: self.client().name,
+                device: device.map(|d| d.name.clone()),
+                message: message.to_owned(),
+            };
+            outcome = match unless_cancelled(terminal.ask(question)).await? {
+                Some(Reply::Yes) => HandoffOutcome::Done,
+                Some(Reply::No) => HandoffOutcome::Declined,
+                None => HandoffOutcome::NobodyThere,
+            };
+        }
+        match outcome {
             HandoffOutcome::Done => Ok(ToolOutput::text(
                 "The user says it is done. Take a screenshot or read the UI to see where things are now.",
             )
@@ -583,6 +655,9 @@ impl ToolSession {
             HandoffOutcome::Cancelled => {
                 Err(ToolFailure::Failed("The request was withdrawn before the user answered.".into()))
             }
+            HandoffOutcome::NobodyThere => Err(ToolFailure::Failed(format!(
+                "{NOBODY_HERE_PREFIX}take over: nobody is watching Tether, and this connection has no terminal to ask in. Ask the person yourself, or have them run `tether serve` in a terminal they watch."
+            ))),
         }
     }
 
@@ -662,6 +737,38 @@ impl ToolSession {
             summary: None,
             is_error: false,
         })
+    }
+}
+
+/// The launch option that answers `request` ahead of time on a host that takes one (the standalone
+/// daemon's and `tether headless`'s `--allow`), or `None` when only a person may allow it, each
+/// time. Mirrors the daemon's policy: a remembered tool is allowed by its name (or `all`); of the
+/// tools asked about every time, only those the person may stop being asked about, and browser
+/// pairing, by their action key; never one that erases data.
+fn launch_allow_hint(request: &ApprovalRequest, tool: Tool) -> Option<String> {
+    if request.erases_data {
+        return None;
+    }
+    if !request.asked_every_time {
+        return Some(format!("--allow {} (or --allow all)", request.tool));
+    }
+    (request.can_stop_asking || tool == Tool::StartBrowserPairing)
+        .then(|| format!("--allow {}", request.action_key))
+}
+
+/// Why a call that needs approval did not run when nobody could be asked. Never says the person
+/// declined.
+fn nobody_to_approve(what: &str, allow_hint: Option<&str>) -> String {
+    let start = format!(
+        "{NOBODY_HERE_PREFIX}approve the request to {what}: nobody is watching Tether, and this connection has no terminal to ask in."
+    );
+    match allow_hint {
+        Some(hint) => format!(
+            "{start} Run the command yourself in a terminal, where you are asked, or start Tether's daemon with {hint}."
+        ),
+        None => format!(
+            "{start} Only a person can allow this, each time: run the command yourself in a terminal, where you are asked."
+        ),
     }
 }
 

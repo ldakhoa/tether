@@ -122,8 +122,10 @@ public final class TetherAgentServer: AgentServer {
     ///   - registry: Where devices and their sessions come from.
     ///   - approvals: Asked before `install_app`, `uninstall_app`, `open_url`,
     ///     `download_app_data`, `build_and_run`, `lookin_modify_view`, `network_start` and `evaluate_webview_js` run. Cancelling its task withdraws the question.
-    ///   - handoff: Asked when an agent calls `request_user`. Nil: the tool reports that nobody
-    ///     is watching.
+    ///     An ``AttendanceAwareApprovalProvider`` may say nobody is there instead of refusing.
+    ///   - handoff: Asked when an agent calls `request_user`. Nil, or an
+    ///     ``AttendanceAwareHandoffProvider`` with nobody there: the caller's own terminal is asked
+    ///     if it has one, and otherwise the tool reports that nobody is here to take over.
     ///   - recording: Serves `start_recording` and `stop_recording`. Nil: they report that
     ///     recording is unavailable.
     ///   - rollingBuffer: Serves the opt-in rolling frame buffer tools.

@@ -239,6 +239,8 @@ impl World for Live {
         if result.get("isError").and_then(Value::as_bool) == Some(true) {
             let code = if text.starts_with(render::DECLINED_PREFIX) {
                 exit::DECLINED
+            } else if text.starts_with(render::NOBODY_HERE_PREFIX) {
+                exit::NOBODY_HERE
             } else {
                 exit::FAILED
             };

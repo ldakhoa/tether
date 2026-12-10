@@ -94,10 +94,16 @@ pub enum ApprovalDecision {
     /// risky actions. Runs the call once; the activity list says why it ran. Never for a request
     /// with `asked_every_time`.
     AllowedWithoutAsking,
+    /// Nobody is there to ask, and no earlier choice or launch option answers the request: a
+    /// standalone daemon with no terminal, for example. Not a refusal: the server then asks the
+    /// caller's own terminal if it has one ([`crate::terminal`]), and otherwise fails the call
+    /// saying that nobody was there, never that the person declined.
+    NobodyToAsk,
 }
 
 /// Asks the user. Dropping the future withdraws the question (the server does that when the
-/// agent goes away or nobody answers in time).
+/// agent goes away or nobody answers in time). A provider with nobody to ask answers
+/// [`ApprovalDecision::NobodyToAsk`], not `Deny`.
 #[async_trait]
 pub trait ApprovalProvider: Send + Sync {
     async fn decide(&self, request: ApprovalRequest) -> ApprovalDecision;
@@ -139,6 +145,9 @@ pub enum HandoffOutcome {
     Done,
     Declined,
     Cancelled,
+    /// Nobody is there to take over (a standalone daemon with no terminal). As with
+    /// [`ApprovalDecision::NobodyToAsk`], the server then tries the caller's own terminal.
+    NobodyThere,
 }
 
 /// Asks the user to take over. Dropping the future withdraws the request.

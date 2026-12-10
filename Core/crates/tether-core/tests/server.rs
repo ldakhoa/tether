@@ -475,3 +475,84 @@ async fn disconnect_all_without_a_running_server_does_nothing() {
     assert_eq!(s.server.status(), ServerStatus::Running { client_count: 0 });
     s.server.stop().await;
 }
+
+impl Client {
+    /// The next message from the server, whatever it is.
+    async fn next_message(&mut self) -> Value {
+        let line = tokio::time::timeout(Duration::from_secs(10), self.lines.next_line())
+            .await
+            .expect("a message in time")
+            .unwrap()
+            .expect("the connection stays open");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    async fn handshake_with(path: &std::path::Path, capabilities: Value) -> Self {
+        let mut client = Self::connect(path).await;
+        client
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": capabilities,
+                    "clientInfo": {"name": "tether-cli", "version": "9.9"}
+                }),
+            )
+            .await;
+        client
+            .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .await;
+        client
+    }
+}
+
+/// A host with nobody to ask (a detached daemon) asks the terminal of a client that declared one,
+/// over the client's own connection, and refuses honestly for a client that did not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_with_nobody_asks_the_callers_terminal_over_the_wire() {
+    let s = setup(vec![Some(ApprovalDecision::NobodyToAsk); 3]);
+    s.server.start().await.unwrap();
+    let mut cli = Client::handshake_with(
+        &s.path,
+        json!({"experimental": {tether_core::terminal::CAPABILITY: {}}}),
+    )
+    .await;
+    for (reply, expected) in [
+        ("yes", "Opened https://example.com."),
+        ("no", "The user declined to open https://example.com."),
+    ] {
+        let id = cli
+            .send_request(
+                "tools/call",
+                json!({"name": "open_url", "arguments": {"url": "https://example.com"}}),
+            )
+            .await;
+        let question = cli.next_message().await;
+        assert_eq!(question["method"], tether_core::terminal::METHOD);
+        assert_eq!(question["params"]["kind"], "approve");
+        assert_eq!(question["params"]["tool"], "open_url");
+        assert!(
+            question["params"]["title"]
+                .as_str()
+                .unwrap()
+                .starts_with("Open https://example.com on ")
+        );
+        cli.send(json!({"jsonrpc": "2.0", "id": question["id"], "result": {"answer": reply}}))
+            .await;
+        assert_eq!(text_of(&cli.response(id).await), expected);
+    }
+
+    // An agent's client, even one that shows MCP forms, did not declare a terminal: nothing is
+    // sent to it, and it is told nobody was there.
+    let mut agent = Client::handshake_with(&s.path, json!({"elicitation": {}})).await;
+    let refused = agent
+        .call("open_url", json!({"url": "https://example.com"}))
+        .await;
+    assert_eq!(refused["result"]["isError"], true);
+    let text = text_of(&refused);
+    assert!(
+        text.starts_with("Nobody is here to approve the request to open https://example.com:"),
+        "{text}"
+    );
+    s.server.stop().await;
+}

@@ -22,6 +22,9 @@ pub mod exit {
     pub const MISSING_TOOL: i32 = 5;
     /// `tether headless`: another Tether already serves the socket.
     pub const ALREADY_RUNNING: i32 = 6;
+    /// The call needs a person (an approval or `request_user`) and nobody could be asked: no
+    /// Tether window, no terminal for the daemon, and this command not run in a terminal.
+    pub const NOBODY_HERE: i32 = 7;
 }
 
 /// An error that ends the command: what to say on stderr, and the exit code.
@@ -43,7 +46,8 @@ impl Failure {
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// The tools that make Tether ask the person first. The server does not say so in `tools/list`,
-/// so this only decides whether to print the "waiting for approval" line.
+/// so this only decides whether to print the "asking for approval" line. Who is asked (the
+/// window, the daemon's terminal or this one) is up to the server.
 pub const ASKS_FIRST: &[&str] = &[
     "install_app",
     "uninstall_app",
@@ -160,20 +164,16 @@ impl Session {
         stream: std::os::unix::net::UnixStream,
         options: &Options,
     ) -> Result<Self, Failure> {
-        Self::start_client(Client::new(stream, options.verbose), options.timeout)
+        let mut client = Client::new(stream, options.verbose);
+        if crate::terminal::available() {
+            client.set_asker(Box::new(crate::terminal::Tty));
+        }
+        Self::start_client(client, options.timeout)
     }
 
     fn start_client(mut client: Client, timeout: Duration) -> Result<Self, Failure> {
         let server_info = client
-            .request(
-                "initialize",
-                json!({
-                    "protocolVersion": PROTOCOL_VERSION,
-                    "capabilities": {},
-                    "clientInfo": {"name": "tether-cli", "version": env!("CARGO_PKG_VERSION")},
-                }),
-                timeout,
-            )
+            .request("initialize", initialize_params(client.can_ask()), timeout)
             .map_err(|e| failure_of(e, "the handshake", timeout))?;
         if let Some(version) = server_info.get("protocolVersion").and_then(Value::as_str) {
             client.set_protocol(version);
@@ -231,8 +231,10 @@ impl Session {
 
     /// Calls a tool and returns its result as received (`content`, maybe `isError`).
     pub fn call(&mut self, name: &str, arguments: Map<String, Value>) -> Result<Value, Failure> {
-        if ASKS_FIRST.contains(&name) {
-            eprintln!("Waiting for approval in Tether…");
+        if name == "request_user" {
+            eprintln!("Waiting for the person…");
+        } else if ASKS_FIRST.contains(&name) {
+            eprintln!("Asking for approval…");
         }
         let timeout = self.timeout;
         self.client
@@ -243,6 +245,21 @@ impl Session {
             )
             .map_err(|e| failure_of(e, &format!("the call to {name}"), timeout))
     }
+}
+
+/// The `initialize` request's params. With a person at this command's terminal it declares
+/// [`tether_core::terminal::CAPABILITY`], so a Tether with nobody else to ask asks here.
+pub fn initialize_params(terminal: bool) -> Value {
+    let capabilities = if terminal {
+        json!({"experimental": {tether_core::terminal::CAPABILITY: {}}})
+    } else {
+        json!({})
+    };
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "capabilities": capabilities,
+        "clientInfo": {"name": "tether-cli", "version": env!("CARGO_PKG_VERSION")},
+    })
 }
 
 /// Whether the schema of `tool` lists an argument called `name`.

@@ -27,9 +27,11 @@ Exit codes:
   1  the tool reported an error, or Tether did not answer within --timeout
   2  bad usage: an unknown command or option, a missing or wrong argument
   3  Tether is not running, not reachable, or its MCP server is off
-  4  you declined an approval in Tether
+  4  you declined an approval (in Tether, or in this terminal)
   5  the running Tether does not have the tool the command needs
-  6  tether headless: another Tether already serves the socket";
+  6  tether headless: another Tether already serves the socket
+  7  it needs a person (an approval, or request_user) and nobody could be asked:
+     no Tether window, no terminal for the daemon, and this command not run in one";
 
 pub fn overview(commands: &[Cmd]) -> String {
     let mut text = String::new();
@@ -49,7 +51,7 @@ pub fn overview(commands: &[Cmd]) -> String {
         text.push('\n');
     }
     text.push_str("  -V, --version               Print the version.\n");
-    text.push_str("\nTether asks you in its window before it installs, removes, opens URLs, copies app data,\nchanges its settings or builds; the command waits for your answer, up to --timeout.\n");
+    text.push_str("\nTether asks you before it installs, removes, opens URLs, copies app data, changes its\nsettings or builds: in its window, in the terminal `tether serve` runs in, or, with neither,\nin the terminal you run the command in (never from piped input). The command waits for your\nanswer, up to --timeout. With nobody to ask it fails with exit code 7.\n");
     text.push_str("\nImages in a result (screenshots) are saved to files, never printed.\n");
     text.push('\n');
     text.push_str(EXIT_CODES);

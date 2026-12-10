@@ -22,6 +22,7 @@ pub mod simulator_run;
 pub mod skill;
 pub mod spec;
 pub mod status;
+pub mod terminal;
 pub mod tunnel;
 
 use std::time::Duration;

@@ -1,0 +1,243 @@
+//! Answering Tether's questions in the terminal this command runs in.
+//!
+//! When the Tether that serves the socket has nobody to ask (a standalone daemon started in the
+//! background, or by this very command), it asks the caller instead, over the same connection
+//! ([`tether_core::terminal`]). This command offers that only when a person is plainly here: its
+//! standard input and standard error are both a terminal and `/dev/tty` opens. It then asks on
+//! `/dev/tty` itself, never on standard input, and throws away anything typed before the question
+//! appeared, so input prepared in advance cannot answer it. Run from a script, a pipe or an agent's
+//! shell, it offers nothing and the call fails with exit code 7.
+
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, IsTerminal, Write};
+use std::os::fd::AsRawFd;
+
+use tether_core::terminal::{Question, Reply};
+
+/// Where a question is shown and answered.
+pub trait Console {
+    fn show(&mut self, text: &str);
+    /// One line, without its newline; `None` at end of input.
+    fn read_line(&mut self) -> Option<String>;
+}
+
+/// Answers a question from the server, or `None` when nobody can answer.
+pub trait Asker: Send {
+    fn ask(&mut self, question: &Question) -> Option<Reply>;
+}
+
+/// Whether a person is at this command's terminal.
+pub fn available() -> bool {
+    std::io::stdin().is_terminal()
+        && std::io::stderr().is_terminal()
+        && OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .is_ok()
+}
+
+/// The controlling terminal, opened for each question.
+pub struct Tty;
+
+impl Asker for Tty {
+    fn ask(&mut self, question: &Question) -> Option<Reply> {
+        let mut console = TtyConsole::open()?;
+        answer(question, &mut console)
+    }
+}
+
+struct TtyConsole {
+    write: File,
+    read: BufReader<File>,
+}
+
+impl TtyConsole {
+    fn open() -> Option<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .ok()?;
+        // Typed before the question was shown: not an answer to it.
+        // SAFETY: tcflush on a descriptor this function owns.
+        unsafe {
+            libc::tcflush(file.as_raw_fd(), libc::TCIFLUSH);
+        }
+        Some(Self {
+            write: file.try_clone().ok()?,
+            read: BufReader::new(file),
+        })
+    }
+}
+
+impl Console for TtyConsole {
+    fn show(&mut self, text: &str) {
+        let _ = self.write.write_all(text.as_bytes());
+        let _ = self.write.flush();
+    }
+
+    fn read_line(&mut self) -> Option<String> {
+        let mut line = String::new();
+        match self.read.read_line(&mut line) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(line.trim().to_owned()),
+        }
+    }
+}
+
+/// How many unreadable answers before giving up as if nobody were there.
+const ATTEMPTS: usize = 3;
+
+/// Shows `question` on `console` and reads the answer. An approval is allowed only by "y" or
+/// "yes"; Return alone declines. A hand-over is done on Return (or "done"), declined by "n".
+pub fn answer(question: &Question, console: &mut dyn Console) -> Option<Reply> {
+    match question {
+        Question::Approve {
+            title,
+            detail,
+            erases_data,
+            ..
+        } => {
+            let mut text = format!("\n{title}\n");
+            if let Some(detail) = detail {
+                text.push_str(&format!("{detail}\n"));
+            }
+            if *erases_data {
+                text.push_str("This cannot be undone.\n");
+            }
+            console.show(&text);
+            for _ in 0..ATTEMPTS {
+                console.show("Allow it this once? [y/N] ");
+                match console.read_line()?.to_lowercase().as_str() {
+                    "y" | "yes" => return Some(Reply::Yes),
+                    "" | "n" | "no" => return Some(Reply::No),
+                    _ => console.show("Type y to allow it or n to decline.\n"),
+                }
+            }
+            None
+        }
+        Question::HandOver {
+            client,
+            device,
+            message,
+        } => {
+            let target = device
+                .as_deref()
+                .map(|name| format!(" on {name}"))
+                .unwrap_or_default();
+            console.show(&format!("\n{client} needs you{target}: {message}\n"));
+            for _ in 0..ATTEMPTS {
+                console.show("Press Return when you are done, or type n if you will not: ");
+                match console.read_line()?.to_lowercase().as_str() {
+                    "" | "done" | "y" | "yes" => return Some(Reply::Yes),
+                    "n" | "no" => return Some(Reply::No),
+                    _ => console.show("Press Return when done, or type n.\n"),
+                }
+            }
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    /// A terminal that answers from a script and records what it was shown.
+    #[derive(Default)]
+    pub struct FakeConsole {
+        pub lines: VecDeque<String>,
+        pub shown: String,
+    }
+
+    impl FakeConsole {
+        pub fn typing(lines: &[&str]) -> Self {
+            Self {
+                lines: lines.iter().map(|l| (*l).to_owned()).collect(),
+                shown: String::new(),
+            }
+        }
+    }
+
+    impl Console for FakeConsole {
+        fn show(&mut self, text: &str) {
+            self.shown.push_str(text);
+        }
+        fn read_line(&mut self) -> Option<String> {
+            self.lines.pop_front()
+        }
+    }
+
+    pub fn open_url() -> Question {
+        Question::Approve {
+            client: "tether-cli".into(),
+            tool: "open_url".into(),
+            title: "Open https://example.com on Test iPhone?".into(),
+            detail: Some("tether-cli wants to open this URL.".into()),
+            erases_data: false,
+        }
+    }
+
+    #[test]
+    fn an_approval_shows_the_sheet_and_takes_only_yes_as_yes() {
+        let mut console = FakeConsole::typing(&["y"]);
+        assert_eq!(answer(&open_url(), &mut console), Some(Reply::Yes));
+        assert!(
+            console
+                .shown
+                .contains("Open https://example.com on Test iPhone?\n")
+        );
+        assert!(
+            console
+                .shown
+                .contains("tether-cli wants to open this URL.\n")
+        );
+        assert!(console.shown.contains("[y/N]"));
+
+        for no in ["n", "no", ""] {
+            let mut console = FakeConsole::typing(&[no]);
+            assert_eq!(answer(&open_url(), &mut console), Some(Reply::No), "{no:?}");
+        }
+        // Anything else is asked again; three times, then nobody answered.
+        let mut console = FakeConsole::typing(&["always", "YES"]);
+        assert_eq!(answer(&open_url(), &mut console), Some(Reply::Yes));
+        let mut console = FakeConsole::typing(&["a", "a", "a", "y"]);
+        assert_eq!(answer(&open_url(), &mut console), None);
+        // The terminal closed: nobody.
+        assert_eq!(answer(&open_url(), &mut FakeConsole::default()), None);
+    }
+
+    #[test]
+    fn an_erasing_call_says_it_cannot_be_undone() {
+        let question = Question::Approve {
+            client: "tether-cli".into(),
+            tool: "delete_simulator".into(),
+            title: "Delete TetherTest-A?".into(),
+            detail: None,
+            erases_data: true,
+        };
+        let mut console = FakeConsole::typing(&["n"]);
+        assert_eq!(answer(&question, &mut console), Some(Reply::No));
+        assert!(console.shown.contains("This cannot be undone."));
+    }
+
+    #[test]
+    fn a_hand_over_waits_for_return() {
+        let question = Question::HandOver {
+            client: "tether-cli".into(),
+            device: Some("Test iPhone".into()),
+            message: "Sign in".into(),
+        };
+        let mut console = FakeConsole::typing(&[""]);
+        assert_eq!(answer(&question, &mut console), Some(Reply::Yes));
+        assert!(
+            console
+                .shown
+                .contains("tether-cli needs you on Test iPhone: Sign in")
+        );
+        let mut console = FakeConsole::typing(&["n"]);
+        assert_eq!(answer(&question, &mut console), Some(Reply::No));
+    }
+}

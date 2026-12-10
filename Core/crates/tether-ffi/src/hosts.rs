@@ -1035,6 +1035,10 @@ pub enum FfiApprovalDecision {
     Deny,
     AllowedEarlier,
     AllowedWithoutAsking,
+    /// Nobody is there to ask (a standalone daemon with no terminal): the server asks the
+    /// caller's terminal if it has one, and otherwise fails the call without saying anyone
+    /// declined.
+    NobodyToAsk,
 }
 
 /// Asks the user to approve a call. Cancelling the task withdraws the question.
@@ -1056,6 +1060,7 @@ impl ApprovalProvider for ApprovalAdapter {
             FfiApprovalDecision::Deny => ApprovalDecision::Deny,
             FfiApprovalDecision::AllowedEarlier => ApprovalDecision::AllowedEarlier,
             FfiApprovalDecision::AllowedWithoutAsking => ApprovalDecision::AllowedWithoutAsking,
+            FfiApprovalDecision::NobodyToAsk => ApprovalDecision::NobodyToAsk,
         }
     }
 }
@@ -1099,6 +1104,8 @@ pub enum FfiHandoffOutcome {
     Done,
     Declined,
     Cancelled,
+    /// Nobody is there to take over; the server tries the caller's terminal next.
+    NobodyThere,
 }
 
 /// Asks the user to take over. Cancelling the task withdraws the request.
@@ -1117,6 +1124,7 @@ impl HandoffProvider for HandoffAdapter {
             FfiHandoffOutcome::Done => HandoffOutcome::Done,
             FfiHandoffOutcome::Declined => HandoffOutcome::Declined,
             FfiHandoffOutcome::Cancelled => HandoffOutcome::Cancelled,
+            FfiHandoffOutcome::NobodyThere => HandoffOutcome::NobodyThere,
         }
     }
 }

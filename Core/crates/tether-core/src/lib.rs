@@ -5,6 +5,8 @@
 //! - [`tools`]: the MCP tools, from argument validation to execution.
 //! - [`server`]: the MCP server on a Unix socket, one session per connection.
 //! - [`statefile`]: tells the stdio helper whether the server is off or not running.
+//! - [`terminal`]: asking the person at the caller's own terminal when the host has nobody to
+//!   ask, and failing honestly when there is nobody at all.
 //! - [`temporary`]: which agent connection made which temporary simulator, to delete it with the
 //!   connection.
 //! - [`crash`], [`build`]: crash summaries and Build & Run.
@@ -51,6 +53,7 @@ pub mod server;
 pub mod settings;
 pub mod statefile;
 pub mod temporary;
+pub mod terminal;
 pub mod tools;
 pub mod ui;
 pub mod upright;

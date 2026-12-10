@@ -572,11 +572,7 @@ fn a_declined_approval_exits_4() {
     let ran = world.tether(&["install", "Notes.app"]);
     assert_eq!(ran.code, 4, "{}", ran.stderr);
     assert!(ran.stdout.is_empty());
-    assert!(
-        ran.stderr.contains("Waiting for approval in Tether"),
-        "{}",
-        ran.stderr
-    );
+    assert!(ran.stderr.contains("Asking for approval"), "{}", ran.stderr);
     assert!(
         ran.stderr.contains("The user declined to"),
         "{}",
@@ -1006,11 +1002,7 @@ fn app_commands_reach_their_tools() {
     std::fs::create_dir(world.folder().join("Notes.app")).unwrap();
     let ran = world.tether(&["install", "Notes.app"]);
     assert_eq!(ran.code, 0, "{}", ran.stderr);
-    assert!(
-        ran.stderr.contains("Waiting for approval in Tether"),
-        "{}",
-        ran.stderr
-    );
+    assert!(ran.stderr.contains("Asking for approval"), "{}", ran.stderr);
     let installed = world
         .events()
         .into_iter()
@@ -1073,11 +1065,7 @@ fn build_commands_name_their_tools() {
     assert!(ran.stderr.contains("no-such-project"), "{}", ran.stderr);
     let ran = world.tether(&["build-run", "no-such-project", "--scheme", "App"]);
     assert_eq!(ran.code, 1, "{}", ran.stderr);
-    assert!(
-        ran.stderr.contains("Waiting for approval in Tether"),
-        "{}",
-        ran.stderr
-    );
+    assert!(ran.stderr.contains("Asking for approval"), "{}", ran.stderr);
     let denying = World::start(ApprovalDecision::Deny);
     assert_eq!(denying.tether(&["build-run", "no-such-project"]).code, 4);
 }
@@ -2482,11 +2470,7 @@ fn remote_browser_prints_the_links_and_the_forward() {
         ran.stdout
     );
     assert!(ran.stdout.contains("Code:      428913"), "{}", ran.stdout);
-    assert!(
-        ran.stderr.contains("Waiting for approval in Tether"),
-        "{}",
-        ran.stderr
-    );
+    assert!(ran.stderr.contains("Asking for approval"), "{}", ran.stderr);
 
     // --json: the same data as one object, not the MCP result around it.
     let value = world

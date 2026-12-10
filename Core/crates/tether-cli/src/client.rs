@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::http_client::HttpClient;
 use crate::remote_connect::RemoteUrl;
+use crate::terminal::Asker;
 
 /// Printed lines are cut here, so a screenshot's base64 does not flood `--verbose`.
 const VERBOSE_LINE_LIMIT: usize = 600;
@@ -31,6 +32,9 @@ pub struct Client {
     transport: Transport,
     next_id: i64,
     verbose: bool,
+    /// Answers the server's questions for the person at this command's terminal
+    /// ([`tether_core::terminal::METHOD`]); `None` when nobody is there.
+    asker: Option<Box<dyn Asker>>,
 }
 
 enum Transport {
@@ -52,7 +56,43 @@ impl Client {
             }),
             next_id: 1,
             verbose,
+            asker: None,
         }
+    }
+
+    /// Lets the server ask the person at this command's terminal. Only for the socket: the HTTP
+    /// transport cannot carry a request from the server.
+    pub fn set_asker(&mut self, asker: Box<dyn Asker>) {
+        if matches!(self.transport, Transport::Socket(_)) {
+            self.asker = Some(asker);
+        }
+    }
+
+    /// Whether the server may ask this command's person ([`Client::set_asker`]).
+    pub fn can_ask(&self) -> bool {
+        self.asker.is_some()
+    }
+
+    /// The reply to a server request: ping, a question for the person at this terminal, or
+    /// "method not found".
+    fn answer_server(&mut self, method: &Value, id: &Value, params: Option<&Value>) -> Value {
+        if method == "ping" {
+            return json!({"jsonrpc": "2.0", "id": id, "result": {}});
+        }
+        if method == tether_core::terminal::METHOD
+            && let Some(asker) = self.asker.as_mut()
+        {
+            let question = params.and_then(|p| {
+                serde_json::from_value::<tether_core::terminal::Question>(p.clone()).ok()
+            });
+            return match question.and_then(|q| asker.ask(&q)) {
+                Some(answer) => json!({"jsonrpc": "2.0", "id": id, "result":
+                    tether_core::terminal::Answer { answer }}),
+                None => json!({"jsonrpc": "2.0", "id": id, "error":
+                    {"code": -32603, "message": "Nobody answered in the terminal."}}),
+            };
+        }
+        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}})
     }
 
     pub fn remote(
@@ -64,6 +104,7 @@ impl Client {
             transport: Transport::Http(Box::new(HttpClient::new(url, authorization)?)),
             next_id: 1,
             verbose,
+            asker: None,
         })
     }
 
@@ -133,9 +174,17 @@ impl Socket {
                 .checked_duration_since(Instant::now())
                 .filter(|d| !d.is_zero())
                 .ok_or(RpcError::TimedOut)?;
-            self.stream
+            // macOS refuses the option (EINVAL) once the peer has closed its end; what it sent
+            // before closing is still there to read, and the read after it ends at once.
+            match self
+                .stream
                 .set_read_timeout(Some(remaining.max(Duration::from_millis(1))))
-                .map_err(|e| RpcError::Io(e.to_string()))?;
+            {
+                Err(e) if e.kind() != std::io::ErrorKind::InvalidInput => {
+                    return Err(RpcError::Io(e.to_string()));
+                }
+                _ => {}
+            }
             let mut chunk = vec![0u8; 64 * 1024];
             match self.stream.read(&mut chunk) {
                 Ok(0) => return Err(RpcError::Closed),
@@ -205,7 +254,7 @@ impl Client {
         }
 
         self.send(&request, timeout)?;
-        let deadline = Instant::now() + timeout;
+        let mut deadline = Instant::now() + timeout;
         loop {
             let Transport::Socket(socket) = &mut self.transport else {
                 unreachable!("HTTP request handled above");
@@ -221,13 +270,12 @@ impl Client {
                 }
                 other => other?,
             };
-            // A request from the server (ping): answer it so it does not wait on us.
+            // A request from the server (ping, a question for the person): answer it so it does
+            // not wait on us. Time spent waiting for the person does not count against `timeout`.
             if let (Some(method), Some(request_id)) = (message.get("method"), message.get("id")) {
-                let answer = if method == "ping" {
-                    json!({"jsonrpc": "2.0", "id": request_id, "result": {}})
-                } else {
-                    json!({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "Method not found"}})
-                };
+                let asked = Instant::now();
+                let answer = self.answer_server(method, request_id, message.get("params"));
+                deadline += asked.elapsed();
                 self.send(&answer, timeout)?;
                 continue;
             }
@@ -247,5 +295,100 @@ impl Client {
             &json!({"jsonrpc": "2.0", "method": method, "params": params}),
             timeout,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::answer;
+    use crate::terminal::tests::{FakeConsole, open_url};
+    use std::io::{BufRead, BufReader};
+    use tether_core::terminal::{METHOD, Question, Reply};
+
+    /// Answers from a fake terminal, as the real one does from `/dev/tty`.
+    struct Scripted(FakeConsole);
+
+    impl Asker for Scripted {
+        fn ask(&mut self, question: &Question) -> Option<Reply> {
+            answer(question, &mut self.0)
+        }
+    }
+
+    /// Plays a server that puts `question` to the client in the middle of a call, then replies
+    /// to the call with what the client answered. Returns that answer.
+    fn serve_one_question(stream: UnixStream, question: Value) -> std::thread::JoinHandle<Value> {
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut write = stream;
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let call: Value = serde_json::from_str(&line).unwrap();
+            let ask = json!({"jsonrpc": "2.0", "id": 77, "method": METHOD, "params": question});
+            writeln!(write, "{ask}").unwrap();
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            let done = json!({"jsonrpc": "2.0", "id": call["id"], "result": {"content": []}});
+            writeln!(write, "{done}").unwrap();
+            reply
+        })
+    }
+
+    fn call_with(asker: Option<FakeConsole>, question: Value) -> Value {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let server = serve_one_question(theirs, question);
+        let mut client = Client::new(ours, false);
+        if let Some(console) = asker {
+            client.set_asker(Box::new(Scripted(console)));
+        }
+        client
+            .request(
+                "tools/call",
+                json!({"name": "open_url"}),
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn the_person_at_the_terminal_answers_the_servers_question() {
+        let question = serde_json::to_value(open_url()).unwrap();
+        let yes = call_with(Some(FakeConsole::typing(&["y"])), question.clone());
+        assert_eq!(
+            yes,
+            json!({"jsonrpc": "2.0", "id": 77, "result": {"answer": "yes"}})
+        );
+        let no = call_with(Some(FakeConsole::typing(&["n"])), question.clone());
+        assert_eq!(no["result"], json!({"answer": "no"}));
+        // The terminal closed before an answer: an error, which the server reads as nobody.
+        let gone = call_with(Some(FakeConsole::default()), question.clone());
+        assert!(gone.get("error").is_some(), "{gone}");
+        // Without a person at the terminal the client does not know the method at all.
+        let none = call_with(None, question);
+        assert_eq!(none["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn only_a_terminal_declares_the_capability() {
+        let with = crate::session::initialize_params(true);
+        assert_eq!(
+            with["capabilities"],
+            json!({"experimental": {tether_core::terminal::CAPABILITY: {}}})
+        );
+        let without = crate::session::initialize_params(false);
+        assert_eq!(without["capabilities"], json!({}));
+        // Never the generic MCP form capability, which an agent's own client could answer.
+        assert!(with["capabilities"].get("elicitation").is_none());
+    }
+
+    #[test]
+    fn the_http_transport_never_asks() {
+        let url = crate::remote_connect::RemoteUrl::parse("https://example.com/mcp").unwrap();
+        let mut client =
+            Client::remote(url, HeaderValue::from_static("Bearer x"), false).expect("a client");
+        client.set_asker(Box::new(Scripted(FakeConsole::typing(&["y"]))));
+        assert!(!client.can_ask());
     }
 }

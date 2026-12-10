@@ -13,6 +13,9 @@ use crate::session::exit;
 /// refused hand-off. It reports both as an ordinary tool error, so the words are all there is.
 pub const DECLINED_PREFIX: &str = "The user declined to ";
 
+/// How the server words a call that needed a person when nobody could be asked.
+pub use tether_core::terminal::NOBODY_HERE_PREFIX;
+
 pub struct Output<'a> {
     pub tool: &'a str,
     pub json: bool,
@@ -144,7 +147,8 @@ fn write_text(to_stderr: bool, text: &str) {
 /// tool is the thing to call; on the command line the thing to run is `tether elements`, or
 /// `tether call <tool>` for a tool without a command. Only whole words that are tool names with
 /// an underscore are changed: `tap` and `type` are plain words too, and `include_system` is an
-/// argument, not a tool. A name already inside backticks is replaced inside them.
+/// argument, not a tool. A name already inside backticks is replaced inside them, and a name
+/// after `--allow ` is kept, since that option takes tool names.
 pub fn use_commands(text: &str) -> String {
     let names: Vec<&str> = tether_core::tools::Tool::ALL
         .iter()
@@ -159,7 +163,8 @@ pub fn use_commands(text: &str) -> String {
         let end = from.find(|c: char| !is_word(c)).unwrap_or(from.len());
         let (word, after) = from.split_at(end);
         result.push_str(before);
-        if names.contains(&word) {
+        // `--allow open_url` names the tool for `tether serve --allow`, which takes tool names.
+        if names.contains(&word) && !result.ends_with("--allow ") {
             let command = crate::commands::command_for_tool(word);
             let in_ticks = before.ends_with('`') && after.starts_with('`');
             if in_ticks {
@@ -229,6 +234,11 @@ pub fn show(result: &Value, output: &Output) -> i32 {
         .is_some_and(|t| t.starts_with(DECLINED_PREFIX))
     {
         exit::DECLINED
+    } else if texts
+        .first()
+        .is_some_and(|t| t.starts_with(NOBODY_HERE_PREFIX))
+    {
+        exit::NOBODY_HERE
     } else {
         exit::FAILED
     };
@@ -300,7 +310,26 @@ mod tests {
     }
 
     #[test]
+    fn nobody_to_ask_has_its_own_exit_code() {
+        let nobody = json!({"isError": true, "content": [{"type": "text", "text":
+            "Nobody is here to approve the request to open https://example.com: nobody is watching Tether."}]});
+        let output = Output {
+            tool: "open_url",
+            json: true,
+            save_to: None,
+            path_only: false,
+        };
+        assert_eq!(show(&nobody, &output), exit::NOBODY_HERE);
+        assert_ne!(exit::NOBODY_HERE, exit::DECLINED);
+    }
+
+    #[test]
     fn tool_names_become_commands() {
+        // `tether serve --allow` takes tool names, so the name after it stays one.
+        assert_eq!(
+            use_commands("start the daemon with --allow open_url (or --allow all)."),
+            "start the daemon with --allow open_url (or --allow all)."
+        );
         assert_eq!(
             use_commands(
                 "No element with label \"x\" is on screen. Call describe_ui to see what is available."

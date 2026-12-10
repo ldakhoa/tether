@@ -128,6 +128,12 @@ impl ServerHandler for Connection {
                 .filter(|v| !v.is_empty())
                 .map(String::as_str),
         );
+        // The `tether` command declares this only when a person is at its terminal; the server
+        // then asks there when the host has nobody to ask (see `crate::terminal`).
+        if crate::terminal::declared(&request.capabilities) {
+            self.session
+                .attach_terminal(crate::terminal::PeerTerminal::new(context.peer.clone()));
+        }
         self.negotiate_initialize(&request)
     }
 

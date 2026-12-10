@@ -103,6 +103,23 @@ final class RegistryDeviceHost: FfiDeviceHost {
     }
 }
 
+/// An approval provider that can say nobody is there to ask, which is not a refusal. The server
+/// then asks the terminal of the `tether` command that made the call, if it has one, and otherwise
+/// fails the call saying nobody was there (never that the person declined). The standalone daemon
+/// is one: without a terminal of its own it has nobody to ask.
+public protocol AttendanceAwareApprovalProvider: ApprovalProvider {
+    /// The decision, or nil when nobody is there to ask and nothing decided ahead of time
+    /// (a launch option) answers the request.
+    func decideIfAttended(_ request: ApprovalRequest) async -> ApprovalDecision?
+}
+
+/// A hand-off provider that can say nobody is there to take over. As with
+/// ``AttendanceAwareApprovalProvider``, the server then tries the caller's terminal.
+public protocol AttendanceAwareHandoffProvider: HandoffProvider {
+    /// The outcome, or nil when nobody is there to take over.
+    func requestUserIfAttended(_ request: HandoffRequest) async -> HandoffOutcome?
+}
+
 final class ApprovalAdapter: FfiApprovalHost {
     private let provider: any ApprovalProvider
 
@@ -112,14 +129,19 @@ final class ApprovalAdapter: FfiApprovalHost {
 
     /// The core cancels this task when the agent goes away or nobody answers in time.
     func decide(request: FfiApprovalRequest) async -> FfiApprovalDecision {
-        let decision = await provider.decide(
-            ApprovalRequest(
-                id: UUID(coreID: request.id), client: AgentClient(request.client), tool: request.tool,
-                title: request.title, detail: request.detail, deviceID: request.deviceId.map { DeviceID($0) },
-                erasesData: request.erasesData, askedEveryTime: request.askedEveryTime, actionKey: request.actionKey,
-                canStopAsking: request.canStopAsking
-            )
+        let request = ApprovalRequest(
+            id: UUID(coreID: request.id), client: AgentClient(request.client), tool: request.tool,
+            title: request.title, detail: request.detail, deviceID: request.deviceId.map { DeviceID($0) },
+            erasesData: request.erasesData, askedEveryTime: request.askedEveryTime, actionKey: request.actionKey,
+            canStopAsking: request.canStopAsking
         )
+        let decision: ApprovalDecision
+        if let attended = provider as? any AttendanceAwareApprovalProvider {
+            guard let answer = await attended.decideIfAttended(request) else { return .nobodyToAsk }
+            decision = answer
+        } else {
+            decision = await provider.decide(request)
+        }
         return switch decision {
         case .allowOnce: .allowOnce
         case .allowForSession: .allowForSession
@@ -145,13 +167,18 @@ final class HandoffAdapter: FfiHandoffHost {
             case .deviceLocked: .deviceLocked
             case .authentication: .authentication
             }
-        let outcome = await provider.requestUser(
-            HandoffRequest(
-                id: UUID(coreID: request.id), client: request.client.map(AgentClient.init),
-                deviceID: request.deviceId.map { DeviceID($0) }, reason: reason, message: request.message,
-                createdAt: request.createdAt
-            )
+        let request = HandoffRequest(
+            id: UUID(coreID: request.id), client: request.client.map(AgentClient.init),
+            deviceID: request.deviceId.map { DeviceID($0) }, reason: reason, message: request.message,
+            createdAt: request.createdAt
         )
+        let outcome: HandoffOutcome
+        if let attended = provider as? any AttendanceAwareHandoffProvider {
+            guard let answer = await attended.requestUserIfAttended(request) else { return .nobodyThere }
+            outcome = answer
+        } else {
+            outcome = await provider.requestUser(request)
+        }
         return switch outcome {
         case .done: .done
         case .declined: .declined

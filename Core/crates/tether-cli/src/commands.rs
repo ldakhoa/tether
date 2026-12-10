@@ -2839,7 +2839,7 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::value(
                 "allow",
                 "all|tools",
-                "Pre-approve named tools (or all) for this run.",
+                "Let these tools run without asking anyone, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source and start_browser_pairing: name those to allow them). Tools that erase data are never pre-approved: each call asks here, or in the terminal of the tether command that made it.",
             ),
             Opt::value(
                 "http-port",
@@ -2854,7 +2854,7 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag("demo", "Serve fake demo devices instead of real devices."),
             Opt::flag(
                 "detached",
-                "Use the approval policy without reading interactive answers from stdin.",
+                "Read no answers from stdin: what --allow does not cover is asked in the terminal of the tether command that made the call, or refused.",
             ),
         ],
         max_positionals: 0,
