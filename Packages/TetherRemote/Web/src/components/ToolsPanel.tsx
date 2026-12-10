@@ -283,6 +283,13 @@ export function ToolsPanel({
     return result;
   }, [connection, deviceId]);
 
+  const readScreenshot = useCallback(async (id: string) => {
+    if (!connection) throw new Error('No device is shown.');
+    const result = await connection.request((requestId) => ({ type: 'screenshot', requestId, deviceId: id }));
+    if (result.type !== 'screenshot') throw new Error('Tether sent no picture.');
+    return result.png;
+  }, [connection]);
+
   const refreshTree = useCallback(async () => {
     if (!device) return null;
     setTreeBusy(true);
@@ -656,6 +663,7 @@ export function ToolsPanel({
             device={selectedDevice}
             mirrorView={mirrorView}
             stats={stats}
+            readScreenshot={readScreenshot}
             booting={booting}
             canShutdown={toolNames.has('shutdown_device')}
             shuttingDown={shuttingDown}

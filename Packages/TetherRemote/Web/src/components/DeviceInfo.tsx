@@ -2,10 +2,11 @@
 // active foldable posture, screen resolution, live stream metrics, and Reconnect / Boot / Shut Down.
 
 import { Check, Copy, Play, Power, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { describeState } from '../lib/devices.ts';
 import { postureAngle } from '../lib/frame.ts';
-import type { Device, MirrorStatisticsView, MirrorView } from '../types.ts';
+import { displayPixels, formatScreen, pngSize } from '../lib/screenInfo.ts';
+import type { Device, MirrorStatisticsView, MirrorView, Size } from '../types.ts';
 import { MacSection } from '../ui/MacControls.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 
@@ -13,6 +14,8 @@ interface DeviceInfoProps {
   device: Device | null;
   mirrorView: MirrorView;
   stats: MirrorStatisticsView | null;
+  /** A PNG of the device's screen, for its size in pixels. */
+  readScreenshot: (deviceId: string) => Promise<Uint8Array>;
   booting: boolean;
   canShutdown: boolean;
   shuttingDown: boolean;
@@ -49,20 +52,31 @@ const POSTURE_LABELS: Record<string, string> = {
   open: 'Inner',
 };
 
-function formatScreenInfo(view: MirrorView, device: Device): string | null {
-  const info = view.info;
-  if (!info || !info.pointWidth || !info.pointHeight) return null;
-  const turned = view.orientation === 'landscapeLeft' || view.orientation === 'landscapeRight';
-  const ptW = Math.round(turned ? info.pointHeight : info.pointWidth);
-  const ptH = Math.round(turned ? info.pointWidth : info.pointHeight);
-  const pxW = Math.round(turned ? info.height : info.width);
-  const pxH = Math.round(turned ? info.width : info.height);
-  const scale = info.pointWidth > 0 ? Math.round((info.width / info.pointWidth) * 10) / 10 : 0;
-  const unit = device.platform === 'android' ? 'dp' : 'pt';
-  const density = scale > 0
-    ? (device.platform === 'android' ? `, ${Math.round(scale * 160)} dpi` : `, @${scale}x`)
-    : '';
-  return `${ptW} × ${ptH} ${unit}, ${pxW} × ${pxH} px${density}`;
+/** Each display's pixels, once read: they do not change while the page is open. */
+const knownPixels = new Map<string, Size>();
+
+/** The pixels of the display `points` describes, from one screenshot of it. */
+function useDisplayPixels(
+  deviceId: string | undefined,
+  points: Size | null,
+  readScreenshot: DeviceInfoProps['readScreenshot'],
+): Size | null {
+  const key = deviceId && points ? `${deviceId} ${points.width}×${points.height}` : null;
+  const [, setRead] = useState(0);
+  // The key stands for the points, which are a new object each time.
+  useEffect(() => {
+    if (!key || !deviceId || !points || knownPixels.has(key)) return;
+    let current = true;
+    readScreenshot(deviceId).then((png) => {
+      const picture = pngSize(png);
+      const pixels = picture && displayPixels(picture, points);
+      if (!pixels) return;
+      knownPixels.set(key, pixels);
+      if (current) setRead((count) => count + 1);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [key, deviceId, readScreenshot]);
+  return (key && knownPixels.get(key)) || null;
 }
 
 function identifierLabel(device: Device): string {
@@ -95,6 +109,7 @@ export function DeviceInfo({
   device,
   mirrorView,
   stats,
+  readScreenshot,
   booting,
   canShutdown,
   shuttingDown,
@@ -103,6 +118,9 @@ export function DeviceInfo({
   onShutdown,
 }: DeviceInfoProps) {
   const [copiedId, setCopiedId] = useState(false);
+  const info = device && mirrorView.deviceId === device.id ? mirrorView.info : null;
+  const points = info?.pointWidth && info.pointHeight ? { width: info.pointWidth, height: info.pointHeight } : null;
+  const pixels = useDisplayPixels(device?.id, points, readScreenshot);
 
   if (!device) {
     return (
@@ -113,7 +131,7 @@ export function DeviceInfo({
   }
 
   const isSelectedMirror = mirrorView.deviceId === device.id;
-  const screenText = isSelectedMirror ? formatScreenInfo(mirrorView, device) : null;
+  const screenText = points ? formatScreen(device.platform, points, pixels) : null;
   const posture = isSelectedMirror ? mirrorView.posture : null;
   const angle = postureAngle(posture);
   const displayText = posture

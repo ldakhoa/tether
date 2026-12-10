@@ -172,6 +172,9 @@ the characters of a US keyboard, as in the Mac app, because anything else would 
 its pasteboard, which Xcode syncs to the Mac's clipboard; the page names the characters and types
 nothing. Android devices and real iPhones and iPads take any text.
 
+The Info tab's **Screen** row gives the display's size in points and in its own pixels, as the Mac's
+does. The video may be scaled, so the pixels come from one screenshot of the display.
+
 **More Actions ▸ Shake** (⌃⌘Z, while the keyboard is not captured) shakes an iPhone or iPad
 simulator. It calls `system_action`, so it is there only while the debugging tools are allowed.
 
