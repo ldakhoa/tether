@@ -51,6 +51,8 @@ fn node(parent: Option<u32>, view: u64, chain: &[&str], frame: Rect) -> LookinNo
         ivar_names: vec![],
         special_trace: None,
         custom_title: None,
+        background_alpha: None,
+        can_capture_image: true,
     }
 }
 
@@ -272,6 +274,219 @@ async fn images_of_one_view_or_the_screen() {
     let screen = s.h.call("lookin_view_image", json!({})).await.unwrap();
     assert!(screen.joined_text().starts_with("The screen of Notes Demo"));
     assert_eq!(s.lookin.images(), [(Some(21), false), (None, true)]);
+}
+
+#[tokio::test]
+async fn status_as_json() {
+    let s = setup(vec![]);
+    s.h.text("launch_app", json!({"bundle_id": "com.example.Notes"}))
+        .await;
+    let value: serde_json::Value =
+        serde_json::from_str(&s.h.text("lookin_status", json!({"format": "json"})).await).unwrap();
+    assert_eq!(value["device"], "Fake iPhone");
+    assert_eq!(value["foreground"], "com.example.Notes");
+    assert_eq!(
+        value["apps"][0],
+        json!({
+            "name": "Notes Demo", "bundleId": "com.example.Notes", "displayName": "Notes Demo (com.example.Notes)",
+            "serverVersion": "1.2.8", "protocolVersion": 7, "supported": true, "inBackground": false,
+            "foreground": true, "screen": {"width": 402.0, "height": 874.0},
+        })
+    );
+    assert!(value["setup"].as_str().unwrap().contains("LookinServer"));
+
+    let empty = Harness::with(vec![], |host| {
+        host.lookin = Some(Arc::new(FakeLookinHost::default()))
+    });
+    let value: serde_json::Value =
+        serde_json::from_str(&empty.text("lookin_status", json!({"format": "json"})).await)
+            .unwrap();
+    assert_eq!(value["apps"], json!([]));
+    assert_eq!(value["foreground"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn the_hierarchy_as_json() {
+    let s = setup(vec![]);
+    let value: serde_json::Value = serde_json::from_str(
+        &s.h.text(
+            "lookin_hierarchy",
+            json!({"format": "json", "include_hidden": true}),
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(
+        value["app"],
+        json!({"name": "Notes Demo", "bundleId": "com.example.Notes"})
+    );
+    assert_eq!(value["screen"], json!({"width": 402.0, "height": 874.0}));
+    assert_eq!(value["total"], 6);
+    assert_eq!(value["omitted"], 0);
+    let views = value["views"].as_array().unwrap();
+    let ids: Vec<u64> = views.iter().map(|v| v["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids, [1, 10, 20, 30, 40, 50]);
+    assert_eq!(views[0]["parent"], serde_json::Value::Null);
+    assert_eq!(views[0]["keyWindow"], true);
+    assert_eq!(views[0]["classChain"], json!(["UIWindow", "UIView"]));
+    assert_eq!(views[1]["viewController"], "NotesViewController");
+    let label = &views[2];
+    assert_eq!(label["parent"], 10);
+    assert_eq!(label["layer"], 21);
+    assert_eq!(label["depth"], 2);
+    assert_eq!(label["text"], "Notes");
+    assert_eq!(label["identifier"], "title");
+    assert_eq!(label["ivars"], json!(["NotesViewController._titleLabel"]));
+    assert_eq!(
+        label["frame"],
+        json!({"x": 16.0, "y": 150.0, "width": 200.0, "height": 21.0})
+    );
+    // The root's bounds are scrolled by 50, which moves its subviews up on screen.
+    assert_eq!(
+        label["screen"],
+        json!({"x": 16.0, "y": 100.0, "width": 200.0, "height": 21.0})
+    );
+    assert_eq!(label["canDraw"], true);
+    // A secure field says so and carries no text.
+    assert_eq!(views[3]["secure"], true);
+    assert_eq!(views[3]["placeholder"], "Password");
+    assert!(views[3].get("text").is_none());
+    assert_eq!(views[4]["hidden"], true);
+    assert_eq!(views[4]["effectivelyHidden"], true);
+
+    let visible: serde_json::Value = serde_json::from_str(
+        &s.h.text("lookin_hierarchy", json!({"format": "json", "limit": 2}))
+            .await,
+    )
+    .unwrap();
+    assert_eq!(visible["views"].as_array().unwrap().len(), 2);
+    assert_eq!(visible["total"], 5);
+    assert_eq!(visible["omitted"], 3);
+    assert_eq!(visible["hiddenLeftOut"], 1);
+}
+
+#[tokio::test]
+async fn attributes_as_json_in_groups() {
+    let s = setup(vec![]);
+    let value: serde_json::Value = serde_json::from_str(
+        &s.h.text(
+            "lookin_view_attributes",
+            json!({"id": "#20", "format": "json"}),
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(value["view"]["id"], 20);
+    assert_eq!(value["view"]["parent"], 10);
+    let groups = value["groups"].as_array().unwrap();
+    let titles: Vec<&str> = groups.iter().map(|g| g["id"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["l", "vl", "lb"]);
+    assert_eq!(groups[0]["title"], "Layout");
+    assert_eq!(
+        groups[0]["attributes"][0],
+        json!({
+            "id": "l_f_f", "name": "frame", "type": 20,
+            "value": {"type": "rect", "x": 16.0, "y": 150.0, "width": 200.0, "height": 21.0},
+            "display": "{x 16, y 150, width 200, height 21}",
+        })
+    );
+    assert_eq!(groups[1]["attributes"][2]["value"]["hex"], "#FFFFFF");
+    assert_eq!(
+        groups[2]["attributes"][0]["value"],
+        json!({"type": "text", "value": "Notes"})
+    );
+    assert_eq!(
+        value["settable"],
+        json!(["hidden", "alpha", "frame", "background_color", "text"])
+    );
+}
+
+#[tokio::test]
+async fn a_secure_fields_text_attribute_is_never_shown() {
+    let s = setup(vec![]);
+    let attribute = LookinAttribute {
+        group: "tf".into(),
+        section: "tf_t".into(),
+        identifier: "tf_t_t".into(),
+        title: None,
+        attr_type: 24,
+        value: LookinValue::Text("hunter2".into()),
+    };
+    s.lookin.set_attributes(31, vec![attribute]);
+    let text =
+        s.h.text("lookin_view_attributes", json!({"id": "#30"}))
+            .await;
+    assert!(!text.contains("hunter2"), "{text}");
+    assert!(text.contains("(secure)"), "{text}");
+    let value =
+        s.h.text(
+            "lookin_view_attributes",
+            json!({"id": "#30", "format": "json"}),
+        )
+        .await;
+    assert!(!value.contains("hunter2"), "{value}");
+    let value: serde_json::Value = serde_json::from_str(&value).unwrap();
+    assert_eq!(
+        value["groups"][0]["attributes"][0]["value"],
+        json!({"type": "secure"})
+    );
+}
+
+#[tokio::test]
+async fn several_images_in_one_call() {
+    let s = setup(vec![]);
+    let output =
+        s.h.call(
+            "lookin_view_image",
+            json!({"ids": ["#20", 10, "#999"], "include_subviews": false, "format": "json"}),
+        )
+        .await
+        .unwrap();
+    let Content::Text(text) = &output.content[0] else {
+        panic!("the text comes first: {:?}", output.content);
+    };
+    let value: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        value["images"],
+        json!([
+            {"id": 20, "image": 0, "width": 1, "height": 1},
+            {"id": 10, "image": 1, "width": 1, "height": 1},
+        ])
+    );
+    assert_eq!(value["failed"][0]["id"], 999);
+    assert_eq!(value["remaining"], json!([]));
+    let images = output
+        .content
+        .iter()
+        .filter(|c| matches!(c, Content::Image { .. }))
+        .count();
+    assert_eq!(images, 2);
+    assert_eq!(s.lookin.images(), [(Some(21), false), (Some(11), false)]);
+    assert_eq!(output.summary.as_deref(), Some("Render 3 views"));
+
+    // Past 3 MB, the rest wait for another call; the first is drawn however large.
+    s.lookin.set_image_size(2 * 1024 * 1024);
+    let output =
+        s.h.call(
+            "lookin_view_image",
+            json!({"ids": ["#20", "#10", "#30"], "format": "json"}),
+        )
+        .await
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&output.joined_text()).unwrap();
+    assert_eq!(value["images"].as_array().unwrap().len(), 1);
+    assert_eq!(value["remaining"], json!([10, 30]));
+    assert_eq!(output.content.len(), 2);
+
+    let both =
+        s.h.call("lookin_view_image", json!({"id": "#20", "ids": ["#10"]}))
+            .await;
+    assert!(matches!(both, Err(ToolFailure::Invalid(_))), "{both:?}");
+    let too_many: Vec<u64> = (0..33).collect();
+    let many =
+        s.h.call("lookin_view_image", json!({"ids": too_many}))
+            .await;
+    assert!(matches!(many, Err(ToolFailure::Invalid(_))), "{many:?}");
 }
 
 #[tokio::test]

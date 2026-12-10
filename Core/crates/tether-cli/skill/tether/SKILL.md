@@ -193,8 +193,8 @@ header carries one without printing it.
 For UIKit apps built with LookinServer in Debug builds: `lookin_status` says which running apps
 expose it. `lookin_hierarchy` reads the live view tree (ids like `#42`, classes, frames, view
 controllers), `lookin_find_views` finds views by class, text, accessibility or view controller,
-`lookin_view_attributes` reads one view fully, `lookin_view_image` renders one view or the
-screen. `lookin_modify_view` changes an attribute live, asks the person first, and is not saved
+`lookin_view_attributes` reads one view fully, `lookin_view_image` renders one view, several
+(`ids`) or the screen. `lookin_modify_view` changes an attribute live, asks the person first, and is not saved
 to code: use it to try a value, then make the change in the source.
 
 ## 12. Settings, language and location

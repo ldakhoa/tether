@@ -69,6 +69,11 @@ pub struct LookinNode {
     /// LookinServer's note on its role, e.g. `cell.backgroundView`.
     pub special_trace: Option<String>,
     pub custom_title: Option<String>,
+    /// The alpha of the view's or layer's background colour, `None` when it has none: a view
+    /// with a visible background draws something itself.
+    pub background_alpha: Option<f64>,
+    /// Whether LookinServer will render an image of it.
+    pub can_capture_image: bool,
 }
 
 impl LookinNode {
@@ -258,6 +263,7 @@ pub mod fake {
         changes: Vec<LookinChange>,
         reads: Vec<LookinPropertyRequest>,
         images: Vec<(Option<u64>, bool)>,
+        image_size: Option<usize>,
     }
 
     const SETTERS: [(&str, &str); 5] = [
@@ -296,6 +302,12 @@ pub mod fake {
             self.state()
                 .properties
                 .insert(LookinPropertyRequest { oid, property }, value.into());
+        }
+
+        /// Makes each image this many bytes long (padded after the PNG header), to fill a
+        /// reply's budget.
+        pub fn set_image_size(&self, bytes: usize) {
+            self.state().image_size = Some(bytes);
         }
 
         /// Every call fails with `error` until cleared with `None`.
@@ -377,9 +389,14 @@ pub mod fake {
             with_sublayers: bool,
         ) -> LookinResult<LookinImage> {
             self.check()?;
-            self.state().images.push((layer_oid, with_sublayers));
+            let mut state = self.state();
+            state.images.push((layer_oid, with_sublayers));
+            let mut png = Self::PNG.to_vec();
+            if let Some(size) = state.image_size {
+                png.resize(size.max(png.len()), 0);
+            }
             Ok(LookinImage {
-                png: Self::PNG.to_vec(),
+                png,
                 pixel_width: 1,
                 pixel_height: 1,
             })

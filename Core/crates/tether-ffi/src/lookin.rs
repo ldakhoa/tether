@@ -45,6 +45,9 @@ pub struct FfiLookinNode {
     pub ivar_names: Vec<String>,
     pub special_trace: Option<String>,
     pub custom_title: Option<String>,
+    /// The alpha of its background colour; `None` when it has none.
+    pub background_alpha: Option<f64>,
+    pub can_capture_image: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
@@ -268,6 +271,8 @@ impl From<FfiLookinNode> for LookinNode {
             ivar_names: n.ivar_names,
             special_trace: n.special_trace,
             custom_title: n.custom_title,
+            background_alpha: n.background_alpha,
+            can_capture_image: n.can_capture_image,
         }
     }
 }

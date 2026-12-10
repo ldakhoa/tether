@@ -788,7 +788,7 @@ impl Tool {
                 "Read every attribute LookinServer reports for one view by id (frame, colours, alpha, fonts, constraints, text and more), and which of them lookin_modify_view can change."
             }
             Self::LookinViewImage => {
-                "Render one view by id as LookinServer draws it, with or without its subviews, or the app's whole screen when no id is given; returns a PNG."
+                "Render one view by id as LookinServer draws it, with or without its subviews, or the app's whole screen when no id is given; returns a PNG. With ids, renders several views in one call."
             }
             Self::LookinFindViews => {
                 "Find views in an app's live hierarchy by class, text, accessibility identifier or label, view controller, hidden state or zero size; returns matching views with ids."
@@ -1010,6 +1010,10 @@ impl Tool {
         );
         let view_id =
             string("View id from lookin_hierarchy or lookin_find_views, such as \"#42\".");
+        let lookin_format = choice(
+            "text (default) for reading, or json for a program: one JSON object with the same facts.",
+            &["text", "json"],
+        );
         let with_device = |mut properties: Map<String, Value>| {
             properties.insert("device".into(), device.clone());
             properties
@@ -1426,10 +1430,13 @@ impl Tool {
                 with_device(props(&[("url", string("The URL to open."))])),
                 &["url"],
             ),
-            Self::GetForegroundApp
-            | Self::StopRecording
-            | Self::RecordingStatus
-            | Self::LookinStatus => object(with_device(Map::new()), &[]),
+            Self::GetForegroundApp | Self::StopRecording | Self::RecordingStatus => {
+                object(with_device(Map::new()), &[])
+            }
+            Self::LookinStatus => object(
+                with_device(props(&[("format", lookin_format.clone())])),
+                &[],
+            ),
             Self::LookinHierarchy => object(
                 with_device(props(&[
                     ("bundle_id", lookin_app.clone()),
@@ -1455,6 +1462,7 @@ impl Tool {
                         "limit",
                         integer("At most this many views, 1 to 2000. Default 300."),
                     ),
+                    ("format", lookin_format.clone()),
                 ])),
                 &[],
             ),
@@ -1462,6 +1470,7 @@ impl Tool {
                 with_device(props(&[
                     ("bundle_id", lookin_app.clone()),
                     ("id", view_id.clone()),
+                    ("format", lookin_format.clone()),
                 ])),
                 &["id"],
             ),
@@ -1473,9 +1482,17 @@ impl Tool {
                         string("View id such as \"#42\". Omit for the whole screen."),
                     ),
                     (
+                        "ids",
+                        array(
+                            json!({"type": "string"}),
+                            "Several view ids instead of id, up to 32: one image each, in order, until the images reach 3 MB; the reply lists the ids left for another call.",
+                        ),
+                    ),
+                    (
                         "include_subviews",
                         boolean("Draw the view's subviews too. Default true."),
                     ),
+                    ("format", lookin_format.clone()),
                 ])),
                 &[],
             ),

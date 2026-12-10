@@ -212,10 +212,13 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 
 ## View inspection (offered when Tether has LookinServer access)
 
-- `lookin_status`.
-- `lookin_hierarchy`: `bundle_id`, `root`, `max_depth`, `include_hidden`, `include_text`, `limit`.
-- `lookin_view_attributes`: `bundle_id`, `id`*.
-- `lookin_view_image`: `bundle_id`, `id`, `include_subviews`.
+- `lookin_status`: `format` (`text` | `json`).
+- `lookin_hierarchy`: `bundle_id`, `root`, `max_depth`, `include_hidden`, `include_text`, `limit`,
+  `format` (`text` | `json`).
+- `lookin_view_attributes`: `bundle_id`, `id`*, `format` (`text` | `json`).
+- `lookin_view_image`: `bundle_id`, `id` or `ids` (up to 32 views, one image each, until the
+  images reach 3 MB; the rest are listed for another call), `include_subviews`, `format`
+  (`text` | `json`).
 - `lookin_find_views`: `bundle_id`, `class`, `text`, `accessibility`, `view_controller`,
   `hidden`, `zero_size`, `limit`.
 - `lookin_modify_view`: `bundle_id`, `id`*, `attribute`*, `value`*.

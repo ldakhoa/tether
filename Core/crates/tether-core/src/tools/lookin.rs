@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use super::args::Args;
 use super::catalog::Tool;
@@ -27,9 +27,17 @@ pub struct FindQuery {
     pub zero_size: Option<bool>,
 }
 
+/// The most views `lookin_view_image` draws in one call (`ids`).
+pub const MAX_IMAGE_IDS: usize = 32;
+/// Once the images drawn in one call add up to this many bytes of PNG, the rest of `ids` are
+/// left for another call and listed as `remaining`.
+pub const IMAGE_BYTES_PER_CALL: usize = 3 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum LookinCall {
-    Status,
+    Status {
+        json: bool,
+    },
     Hierarchy {
         app: Option<String>,
         root: Option<u64>,
@@ -37,15 +45,20 @@ pub enum LookinCall {
         include_hidden: bool,
         include_text: bool,
         limit: usize,
+        json: bool,
     },
     Attributes {
         app: Option<String>,
         id: u64,
+        json: bool,
     },
     Image {
         app: Option<String>,
         id: Option<u64>,
+        /// Several views at once, each alone or with its subviews as `include_subviews` says.
+        ids: Vec<u64>,
         include_subviews: bool,
+        json: bool,
     },
     Find {
         app: Option<String>,
@@ -305,8 +318,9 @@ fn settable_for(identifier: &str) -> Option<&'static Settable> {
 impl LookinCall {
     pub fn parse(tool: Tool, args: &Args) -> Result<Self, ToolFailure> {
         let app = args.non_empty("bundle_id")?;
+        let json = args.choice("format", &["text", "json"])? == Some("json");
         Ok(match tool {
-            Tool::LookinStatus => Self::Status,
+            Tool::LookinStatus => Self::Status { json },
             Tool::LookinHierarchy => Self::Hierarchy {
                 app,
                 root: view_id(args, "root")?,
@@ -314,16 +328,29 @@ impl LookinCall {
                 include_hidden: args.bool("include_hidden")?.unwrap_or(false),
                 include_text: args.bool("include_text")?.unwrap_or(true),
                 limit: args.int("limit", 1, 2000)?.unwrap_or(300) as usize,
+                json,
             },
             Tool::LookinViewAttributes => Self::Attributes {
                 app,
                 id: view_id(args, "id")?.ok_or_else(|| args.required_error("id"))?,
+                json,
             },
-            Tool::LookinViewImage => Self::Image {
-                app,
-                id: view_id(args, "id")?,
-                include_subviews: args.bool("include_subviews")?.unwrap_or(true),
-            },
+            Tool::LookinViewImage => {
+                let id = view_id(args, "id")?;
+                let ids = view_ids(args, "ids")?;
+                if id.is_some() && !ids.is_empty() {
+                    return Err(ToolFailure::Invalid(
+                        "lookin_view_image: give id or ids, not both.".into(),
+                    ));
+                }
+                Self::Image {
+                    app,
+                    id,
+                    ids,
+                    include_subviews: args.bool("include_subviews")?.unwrap_or(true),
+                    json,
+                }
+            }
             Tool::LookinFindViews => {
                 let query = FindQuery {
                     class: args.non_empty("class")?,
@@ -376,11 +403,16 @@ impl LookinCall {
 
     pub fn summary(&self) -> String {
         match self {
-            Self::Status => "Check view inspection".into(),
+            Self::Status { .. } => "Check view inspection".into(),
             Self::Hierarchy { root: Some(id), .. } => format!("Read views under #{id}"),
             Self::Hierarchy { .. } => "Read view hierarchy".into(),
             Self::Attributes { id, .. } => format!("Read attributes of #{id}"),
             Self::Image { id: Some(id), .. } => format!("Render view #{id}"),
+            Self::Image { ids, .. } if !ids.is_empty() => format!(
+                "Render {} {}",
+                ids.len(),
+                if ids.len() == 1 { "view" } else { "views" }
+            ),
             Self::Image { id: None, .. } => "Render the app's screen".into(),
             Self::Find { .. } => "Find views".into(),
             Self::Modify {
@@ -435,6 +467,36 @@ fn view_id(args: &Args, key: &str) -> Result<Option<u64>, ToolFailure> {
         }
         Some(_) => Err(invalid()),
     }
+}
+
+/// An array of view ids, each as `view_id` takes them; at most `MAX_IMAGE_IDS`.
+fn view_ids(args: &Args, key: &str) -> Result<Vec<u64>, ToolFailure> {
+    let invalid = || {
+        args.invalid(
+            key,
+            &format!("an array of at most {MAX_IMAGE_IDS} view ids such as [\"#42\", \"#43\"]"),
+        )
+    };
+    let Some(value) = args.value(key) else {
+        return Ok(Vec::new());
+    };
+    let items = value.as_array().ok_or_else(invalid)?;
+    if items.len() > MAX_IMAGE_IDS {
+        return Err(invalid());
+    }
+    let mut ids = Vec::with_capacity(items.len());
+    for item in items {
+        let id = match item {
+            Value::Number(number) => number.as_u64(),
+            Value::String(text) => text.trim().trim_start_matches('#').parse().ok(),
+            _ => None,
+        }
+        .ok_or_else(invalid)?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 /// The value for `attribute` from the agent's JSON, or what was expected.
@@ -906,8 +968,8 @@ pub async fn run(
     }
     let physical = device.kind == DeviceKind::Physical;
     let apps = guarded(lookin.apps(&device.id, physical)).await?;
-    if let LookinCall::Status = call {
-        return Ok(status(host, device, &apps).await);
+    if let LookinCall::Status { json } = call {
+        return Ok(status(host, device, &apps, *json).await);
     }
     let wanted = match call {
         LookinCall::Hierarchy { app, .. }
@@ -915,7 +977,7 @@ pub async fn run(
         | LookinCall::Image { app, .. }
         | LookinCall::Find { app, .. }
         | LookinCall::Modify { app, .. } => app.as_deref(),
-        LookinCall::Status => None,
+        LookinCall::Status { .. } => None,
     };
     let app = select_app(host, device, apps, wanted).await?;
     let nodes = guarded(lookin.hierarchy(&app)).await?;
@@ -930,13 +992,14 @@ pub async fn run(
     };
 
     match call {
-        LookinCall::Status => unreachable!("handled above"),
+        LookinCall::Status { .. } => unreachable!("handled above"),
         LookinCall::Hierarchy {
             root,
             max_depth,
             include_hidden,
             include_text,
             limit,
+            json,
             ..
         } => {
             let scope: &[Placed] = match root {
@@ -962,6 +1025,35 @@ pub async fn run(
             } else {
                 HashMap::new()
             };
+            if *json {
+                let views: Vec<Value> = shown
+                    .iter()
+                    .map(|p| {
+                        let parent = p.node.parent.and_then(|i| placed.get(i as usize));
+                        view_json(
+                            p,
+                            parent,
+                            p.node.view_oid.and_then(|oid| texts.get(&oid)),
+                            base,
+                        )
+                    })
+                    .collect();
+                let screen = screen_size(&app, &placed);
+                let value = json!({
+                    "app": app_json(&app),
+                    "device": device.name,
+                    "screen": {"width": screen.0, "height": screen.1},
+                    "views": views,
+                    "total": visible.len(),
+                    "omitted": visible.len() - shown.len(),
+                    "hiddenLeftOut": if *include_hidden { 0 } else { hidden_count },
+                });
+                return Ok(ToolOutput::text(value.to_string()).with_summary(format!(
+                    "Read {} views of {}",
+                    visible.len(),
+                    app.display_name()
+                )));
+            }
             let mut lines = vec![format!(
                 "{} on {}: {} {}{}. Ids (#) are for the other lookin_ tools; frames are (x,y width×height) in screen points.",
                 app.display_name(),
@@ -993,10 +1085,31 @@ pub async fn run(
                 app.display_name()
             )))
         }
-        LookinCall::Attributes { id, .. } => {
+        LookinCall::Attributes { id, json, .. } => {
             let target = node(*id)?;
             let attributes = guarded(lookin.attributes(&app, target.node.layer_oid)).await?;
             let texts = read_text(lookin, &app, &[target.node], true).await?;
+            let text = target.node.view_oid.and_then(|oid| texts.get(&oid));
+            let secure = text.is_some_and(|t| t.secure);
+            let settable: Vec<&str> = SETTABLE
+                .iter()
+                .filter(|s| {
+                    attributes
+                        .iter()
+                        .any(|a| s.identifiers.contains(&a.identifier.as_str()))
+                })
+                .filter(|s| s.target == Target::Layer || target.node.view_oid.is_some())
+                .map(|s| s.name)
+                .collect();
+            if *json {
+                let parent = target.node.parent.and_then(|i| placed.get(i as usize));
+                let value = json!({
+                    "view": view_json(&target, parent, text, 0),
+                    "groups": attribute_groups_json(&attributes, secure),
+                    "settable": settable,
+                });
+                return Ok(ToolOutput::text(value.to_string()));
+            }
             let mut lines = vec![format!(
                 "{}{}",
                 line(
@@ -1009,17 +1122,7 @@ pub async fn run(
                     String::new()
                 }
             )];
-            lines.extend(attribute_lines(&attributes));
-            let settable: Vec<&str> = SETTABLE
-                .iter()
-                .filter(|s| {
-                    attributes
-                        .iter()
-                        .any(|a| s.identifiers.contains(&a.identifier.as_str()))
-                })
-                .filter(|s| s.target == Target::Layer || target.node.view_oid.is_some())
-                .map(|s| s.name)
-                .collect();
+            lines.extend(attribute_lines(&attributes, secure));
             if !settable.is_empty() {
                 lines.push(format!(
                     "lookin_modify_view can change: {}.",
@@ -1028,6 +1131,12 @@ pub async fn run(
             }
             Ok(ToolOutput::text(lines.join("\n")))
         }
+        LookinCall::Image {
+            ids,
+            include_subviews,
+            json,
+            ..
+        } if !ids.is_empty() => images(lookin, &app, &placed, ids, *include_subviews, *json).await,
         LookinCall::Image {
             id,
             include_subviews,
@@ -1208,7 +1317,15 @@ pub async fn run(
     }
 }
 
-fn attribute_lines(attributes: &[LookinAttribute]) -> Vec<String> {
+/// A secure text field's text, which is never shown.
+const SECURE_TEXT: &str = "tf_t_t";
+
+/// The attribute's value, unless it is the text of a secure text field.
+fn shown_value(attribute: &LookinAttribute, secure: bool) -> Option<&LookinValue> {
+    (!(secure && attribute.identifier == SECURE_TEXT)).then_some(&attribute.value)
+}
+
+fn attribute_lines(attributes: &[LookinAttribute], secure: bool) -> Vec<String> {
     let mut lines = Vec::new();
     let mut group = None;
     for attribute in attributes {
@@ -1221,9 +1338,278 @@ fn attribute_lines(attributes: &[LookinAttribute]) -> Vec<String> {
             .clone()
             .or_else(|| settable_for(&attribute.identifier).map(|s| s.name.to_owned()))
             .unwrap_or_else(|| attribute.identifier.clone());
-        lines.push(format!("  {name}: {}", describe(&attribute.value)));
+        let value = shown_value(attribute, secure).map_or_else(|| "(secure)".into(), describe);
+        lines.push(format!("  {name}: {value}"));
     }
     lines
+}
+
+// MARK: JSON
+
+fn rect_json(rect: Rect) -> Value {
+    json!({"x": rect.x, "y": rect.y, "width": rect.width, "height": rect.height})
+}
+
+fn app_json(app: &LookinApp) -> Value {
+    json!({"name": app.name, "bundleId": app.bundle_id})
+}
+
+/// The screen in points: the app's, else the windows' extent.
+fn screen_size(app: &LookinApp, placed: &[Placed]) -> (f64, f64) {
+    if let (Some(width), Some(height)) = (app.screen_width, app.screen_height)
+        && width > 0.0
+        && height > 0.0
+    {
+        return (width, height);
+    }
+    let (mut width, mut height) = (0.0_f64, 0.0_f64);
+    for p in placed.iter().filter(|p| p.depth == 0) {
+        width = width.max(p.screen.x + p.screen.width);
+        height = height.max(p.screen.y + p.screen.height);
+    }
+    (width, height)
+}
+
+/// One view for `format: "json"`: ids, class, frames (in its parent and on screen), state,
+/// what owns it, and the text read for it. Absent facts are left out.
+fn view_json(
+    placed: &Placed,
+    parent: Option<&Placed>,
+    text: Option<&ViewText>,
+    base: usize,
+) -> Value {
+    let node = placed.node;
+    let mut view = Map::new();
+    let mut put = |key: &str, value: Value| {
+        view.insert(key.into(), value);
+    };
+    put("id", json!(node.id()));
+    if node.view_oid.is_some() {
+        put("layer", json!(node.layer_oid));
+    }
+    put("parent", json!(parent.map(|p| p.node.id())));
+    put("class", json!(node.class_name));
+    let chain: Vec<&str> = node
+        .class_chain
+        .iter()
+        .map(String::as_str)
+        .filter(|c| !matches!(*c, "NSObject" | "UIResponder"))
+        .collect();
+    put("classChain", json!(chain));
+    put("frame", rect_json(node.frame));
+    put("bounds", rect_json(node.bounds));
+    put("screen", rect_json(placed.screen));
+    put("depth", json!(placed.depth.saturating_sub(base)));
+    put("hidden", json!(node.hidden));
+    put("alpha", json!(node.alpha));
+    put("effectivelyHidden", json!(placed.hidden));
+    if node.is_key_window {
+        put("keyWindow", json!(true));
+    }
+    if let Some(controller) = &node.view_controller {
+        put("viewController", json!(controller));
+    }
+    if let Some(title) = &node.custom_title {
+        put("title", json!(title));
+    }
+    if let Some(text) = text {
+        if text.secure {
+            put("secure", json!(true));
+        }
+        for (key, value) in [
+            ("text", &text.text),
+            ("placeholder", &text.placeholder),
+            ("identifier", &text.identifier),
+            ("label", &text.label),
+        ] {
+            if let Some(value) = value {
+                put(key, json!(value));
+            }
+        }
+    }
+    const NOISE: [&str; 3] = ["_layer", "_window", "_windowOfRootViewController"];
+    let ivars: Vec<&str> = node
+        .ivar_names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !NOISE.contains(&name.rsplit('.').next().unwrap_or(name)))
+        .take(8)
+        .collect();
+    if !ivars.is_empty() {
+        put("ivars", json!(ivars));
+    }
+    if let Some(trace) = &node.special_trace {
+        put("role", json!(trace));
+    }
+    if let Some(alpha) = node.background_alpha {
+        put("backgroundAlpha", json!(alpha));
+    }
+    put("canDraw", json!(node.can_capture_image));
+    Value::Object(view)
+}
+
+/// An attribute value with its kind, so a reader need not parse `display`.
+fn value_json(value: &LookinValue) -> Value {
+    match value {
+        LookinValue::None => json!({"type": "none"}),
+        LookinValue::Bool(flag) => json!({"type": "bool", "value": flag}),
+        LookinValue::Integer(number) => json!({"type": "integer", "value": number}),
+        LookinValue::Number(number) => json!({"type": "number", "value": number}),
+        LookinValue::Text(text) => json!({"type": "text", "value": text}),
+        LookinValue::Color {
+            red,
+            green,
+            blue,
+            alpha,
+        } => json!({
+            "type": "color", "red": red, "green": green, "blue": blue, "alpha": alpha,
+            "hex": describe(value),
+        }),
+        LookinValue::Rect(rect) => {
+            json!({"type": "rect", "x": rect.x, "y": rect.y, "width": rect.width, "height": rect.height})
+        }
+        LookinValue::Point { x, y } => json!({"type": "point", "x": x, "y": y}),
+        LookinValue::Size { width, height } => {
+            json!({"type": "size", "width": width, "height": height})
+        }
+        LookinValue::Insets {
+            top,
+            left,
+            bottom,
+            right,
+        } => json!({"type": "insets", "top": top, "left": left, "bottom": bottom, "right": right}),
+        LookinValue::Description(text) => {
+            json!({"type": "description", "value": describe(value), "full": text.chars().take(4000).collect::<String>()})
+        }
+    }
+}
+
+/// The attributes in LookinServer's groups, in its order. A secure text field's text is left
+/// out.
+fn attribute_groups_json(attributes: &[LookinAttribute], secure: bool) -> Value {
+    let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
+    for attribute in attributes {
+        if groups.last().is_none_or(|(id, _)| *id != attribute.group) {
+            groups.push((attribute.group.clone(), Vec::new()));
+        }
+        let (value, display) = match shown_value(attribute, secure) {
+            Some(value) => (value_json(value), describe(value)),
+            None => (json!({"type": "secure"}), "Secure".into()),
+        };
+        let mut entry = Map::new();
+        entry.insert("id".into(), json!(attribute.identifier));
+        if let Some(title) = &attribute.title {
+            entry.insert("title".into(), json!(title));
+        }
+        if let Some(settable) = settable_for(&attribute.identifier) {
+            entry.insert("name".into(), json!(settable.name));
+        }
+        entry.insert("type".into(), json!(attribute.attr_type));
+        entry.insert("value".into(), value);
+        entry.insert("display".into(), json!(display));
+        if let Some((_, list)) = groups.last_mut() {
+            list.push(Value::Object(entry));
+        }
+    }
+    Value::Array(
+        groups
+            .into_iter()
+            .map(|(id, attributes)| {
+                json!({"id": id, "title": group_name(&id), "attributes": attributes})
+            })
+            .collect(),
+    )
+}
+
+/// `lookin_view_image` with `ids`: each view drawn in turn while the images stay within
+/// `IMAGE_BYTES_PER_CALL`; the rest are listed as `remaining` for another call.
+async fn images(
+    lookin: &dyn LookinHost,
+    app: &LookinApp,
+    placed: &[Placed<'_>],
+    ids: &[u64],
+    include_subviews: bool,
+    json_output: bool,
+) -> Result<ToolOutput, ToolFailure> {
+    let mut drawn: Vec<(u64, LookinImage)> = Vec::new();
+    let mut failed: Vec<(u64, String)> = Vec::new();
+    let mut remaining: Vec<u64> = Vec::new();
+    let mut bytes = 0;
+    for (index, id) in ids.iter().enumerate() {
+        let Some(target) = find(placed, *id) else {
+            failed.push((*id, format!("There is no view #{id} now.")));
+            continue;
+        };
+        if !target.node.can_capture_image {
+            failed.push((*id, "LookinServer cannot draw it.".into()));
+            continue;
+        }
+        match guarded(lookin.image(app, Some(target.node.layer_oid), include_subviews)).await {
+            // Past the budget, the view waits for another call, unless it is the first: one
+            // view is always drawn, however large.
+            Ok(image) if !drawn.is_empty() && bytes + image.png.len() > IMAGE_BYTES_PER_CALL => {
+                remaining.extend_from_slice(&ids[index..]);
+                break;
+            }
+            Ok(image) => {
+                bytes += image.png.len();
+                drawn.push((target.node.id(), image));
+            }
+            Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
+            Err(error) => failed.push((*id, error.to_string())),
+        }
+    }
+    let text = if json_output {
+        json!({
+            "images": drawn.iter().enumerate().map(|(index, (id, image))| json!({
+                "id": id, "image": index, "width": image.pixel_width, "height": image.pixel_height,
+            })).collect::<Vec<_>>(),
+            "failed": failed.iter().map(|(id, reason)| json!({"id": id, "reason": reason})).collect::<Vec<_>>(),
+            "remaining": remaining,
+        })
+        .to_string()
+    } else {
+        let mut lines: Vec<String> = drawn
+            .iter()
+            .enumerate()
+            .map(|(index, (id, image))| {
+                format!(
+                    "Image {}: #{id}, {}×{} pixels{}.",
+                    index + 1,
+                    image.pixel_width,
+                    image.pixel_height,
+                    if include_subviews {
+                        " with its subviews"
+                    } else {
+                        " alone, without subviews"
+                    }
+                )
+            })
+            .collect();
+        lines.extend(failed.iter().map(|(id, reason)| format!("#{id}: {reason}")));
+        if !remaining.is_empty() {
+            let list: Vec<String> = remaining.iter().map(|id| format!("#{id}")).collect();
+            lines.push(format!(
+                "Not drawn, to keep the reply small; ask again for: {}.",
+                list.join(", ")
+            ));
+        }
+        lines.join("\n")
+    };
+    let mut content = vec![Content::Text(text)];
+    content.extend(drawn.into_iter().map(|(_, image)| Content::Image {
+        data: image.png,
+        mime_type: "image/png",
+    }));
+    Ok(ToolOutput {
+        content,
+        summary: Some(format!(
+            "Render {} {}",
+            ids.len(),
+            if ids.len() == 1 { "view" } else { "views" }
+        )),
+        is_error: false,
+    })
 }
 
 fn contains(haystack: &str, needle: &str) -> bool {
@@ -1378,7 +1764,53 @@ async fn select_app(
     Ok(app)
 }
 
-async fn status(host: &ToolHost, device: &DeviceDescriptor, apps: &[LookinApp]) -> ToolOutput {
+async fn status(
+    host: &ToolHost,
+    device: &DeviceDescriptor,
+    apps: &[LookinApp],
+    json_output: bool,
+) -> ToolOutput {
+    if json_output {
+        let foreground = if apps.is_empty() {
+            None
+        } else {
+            foreground_bundle(host, device).await
+        };
+        let list: Vec<Value> = apps
+            .iter()
+            .map(|app| {
+                json!({
+                    "name": app.name,
+                    "bundleId": app.bundle_id,
+                    "displayName": app.display_name(),
+                    "serverVersion": app.server_version,
+                    "protocolVersion": app.protocol_version,
+                    "supported": app.supported,
+                    "inBackground": app.in_background,
+                    "foreground": foreground.as_deref().is_some_and(|id| same_bundle(app, id)),
+                    "screen": match (app.screen_width, app.screen_height) {
+                        (Some(width), Some(height)) => json!({"width": width, "height": height}),
+                        _ => Value::Null,
+                    },
+                })
+            })
+            .collect();
+        let summary = if apps.is_empty() {
+            "No app exposes LookinServer".to_owned()
+        } else {
+            format!("{} apps expose LookinServer", apps.len())
+        };
+        return ToolOutput::text(
+            json!({
+                "device": device.name,
+                "foreground": foreground,
+                "apps": list,
+                "setup": SETUP,
+            })
+            .to_string(),
+        )
+        .with_summary(summary);
+    }
     if apps.is_empty() {
         return ToolOutput::text(format!(
             "No app on {} is exposing LookinServer. {SETUP}",
@@ -1443,6 +1875,8 @@ mod tests {
             ivar_names: vec![],
             special_trace: None,
             custom_title: None,
+            background_alpha: None,
+            can_capture_image: true,
         }
     }
 
@@ -1483,7 +1917,34 @@ mod tests {
     #[test]
     fn parses_ids_and_values() {
         let call = parse(Tool::LookinViewAttributes, json!({"id": "#42"})).unwrap();
-        assert_eq!(call, LookinCall::Attributes { app: None, id: 42 });
+        assert_eq!(
+            call,
+            LookinCall::Attributes {
+                app: None,
+                id: 42,
+                json: false
+            }
+        );
+        let json_call = parse(
+            Tool::LookinViewAttributes,
+            json!({"id": 42, "format": "json"}),
+        )
+        .unwrap();
+        assert!(matches!(
+            json_call,
+            LookinCall::Attributes { json: true, .. }
+        ));
+        assert!(parse(Tool::LookinStatus, json!({"format": "xml"})).is_err());
+        assert_eq!(
+            parse(Tool::LookinViewImage, json!({"ids": ["#3", 3, "4"]})).unwrap(),
+            LookinCall::Image {
+                app: None,
+                id: None,
+                ids: vec![3, 4],
+                include_subviews: true,
+                json: false
+            }
+        );
         assert!(parse(Tool::LookinViewAttributes, json!({"id": "abc"})).is_err());
         assert!(parse(Tool::LookinViewAttributes, json!({})).is_err());
 

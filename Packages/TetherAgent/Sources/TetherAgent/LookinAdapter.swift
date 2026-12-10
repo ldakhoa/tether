@@ -70,7 +70,8 @@ final class LookinAdapter: FfiLookinHost {
                     classChain: node.classChain, frame: FfiRect(node.frame), bounds: FfiRect(node.bounds),
                     hidden: node.isHidden, alpha: node.alpha, isKeyWindow: node.isKeyWindow,
                     viewController: node.viewController?.className, ivarNames: node.ivarNames,
-                    specialTrace: node.specialTrace, customTitle: node.customTitle))
+                    specialTrace: node.specialTrace, customTitle: node.customTitle,
+                    backgroundAlpha: node.backgroundColor?.alpha, canCaptureImage: node.canCaptureImage))
             for child in node.children { visit(child, parent: index) }
         }
         for window in hierarchy.windows { visit(window, parent: nil) }
