@@ -326,7 +326,12 @@ preset (`set_status_bar`, `clear_status_bar`). A GPX route the page started is n
 points and speed, until a place is set or cleared; **Stop** clears it. The Apps tab adds an **Actions** view for simulator
 push notifications (`send_push_notification`) and privacy permissions (`set_app_permission`). When
 an Android emulator is selected, the Settings tab can also ring it with a call, end that call and
-deliver a text message (`incoming_call`, `incoming_sms`). When
+deliver a text message (`incoming_call`, `incoming_sms`), and while it runs, list its snapshots and
+save its state as a new one (`list_emulator_snapshots`, `save_emulator_snapshot`). A name follows
+the rules for every name made from a browser, and one browser may have at most three of the
+snapshots it saved on the Mac at once. Loading a snapshot discards the emulator's state and
+deleting one loses it, so the page does neither: both are done in Tether on the Mac, which asks
+first. When
 offered, the toolbar also includes a **Record Screen** toggle (`start_recording`, `stop_recording`).
 The movie is made on the Mac, in Tether's recordings folder and in the format, frame and background
 that Tether's Capture settings choose, as the Mac's own Record button makes it; the Mac keeps it there.

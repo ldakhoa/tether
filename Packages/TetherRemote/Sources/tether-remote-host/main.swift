@@ -274,6 +274,16 @@ func demoBackend(animateFPS: Double?, jitterMilliseconds: Double) -> FakeBackend
         if device.id == watch.id {
             return FakeSession(device: device, pixelSize: CGSize(width: 416, height: 496), scale: 2)
         }
+        if device.id == emulator.id {
+            // One snapshot already saved, so the Snapshots section has something to list.
+            let session = FakeSession(device: device)
+            session.setSnapshots([
+                EmulatorSnapshot(
+                    id: "Signed_in", name: "Signed in", createdAt: Date(timeIntervalSince1970: 1_765_000_000),
+                    sizeBytes: 2_040_109_465, status: .loaded),
+            ])
+            return session
+        }
         guard device.id == duo.id else { return nil }
         let session = FakeSession(device: device, pixelSize: CGSize(width: 1398, height: 2034), scale: 3)
         let inner = FakeDisplay(pixelSize: CGSize(width: 2007, height: 2853), scale: 3, picture: .twoPanesSideways)

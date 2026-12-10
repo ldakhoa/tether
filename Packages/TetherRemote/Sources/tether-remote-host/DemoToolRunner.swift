@@ -13,6 +13,8 @@ final class DemoToolRunner: RemoteToolRunner {
     private let launched = Mutex<Set<String>>([])
     private let network = DemoNetwork()
     let recording = DemoRecording()
+    /// The snapshots each browser saved here, by client and device, for the core's limit of three.
+    private let savedSnapshots = Mutex<[String: Set<String>]>([:])
 
     init(registry: DeviceRegistry) {
         self.registry = registry
@@ -49,6 +51,8 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "simulate_memory_warning", title: "Simulate a memory warning"),
             RemoteTool(name: "incoming_call", title: "Incoming call"),
             RemoteTool(name: "incoming_sms", title: "Incoming SMS"),
+            RemoteTool(name: "list_emulator_snapshots", title: "List emulator snapshots"),
+            RemoteTool(name: "save_emulator_snapshot", title: "Save an emulator snapshot"),
             RemoteTool(name: "list_simulator_models", title: "List simulator models"),
             RemoteTool(name: "create_simulator", title: "Create simulator"),
             RemoteTool(name: "boot_device", title: "Boot device"),
@@ -214,6 +218,8 @@ final class DemoToolRunner: RemoteToolRunner {
             return RemoteToolOutput(text: "Sent a memory warning.")
         case "incoming_call", "incoming_sms":
             return try await emulatorEvent(call, arguments: arguments, session: session)
+        case "list_emulator_snapshots", "save_emulator_snapshot":
+            return await snapshots(call, arguments: arguments, session: session)
         case "get_device_settings":
             return RemoteToolOutput(text: try await DemoDeviceSettings.read(session))
         case "set_device_setting":
@@ -250,6 +256,50 @@ final class DemoToolRunner: RemoteToolRunner {
             return await recording.stop(deviceID: call.deviceID, deviceName: session.device.name)
         default:
             throw RemoteToolRefusal("\"\(call.tool)\" is not one of the tools a browser may call.")
+        }
+    }
+
+    /// Listing and saving snapshots of a running emulator, kept by the fake session in memory,
+    /// with the checks and answers of the core's `list_emulator_snapshots` and
+    /// `save_emulator_snapshot` and its limit of three snapshots saved from one browser.
+    private func snapshots(_ call: RemoteToolCall, arguments: [String: Any], session: any DeviceSession) async -> RemoteToolOutput {
+        let device = session.device
+        guard device.kind == .emulator, device.platform == .android,
+              let snapshots = session as? any EmulatorSnapshotSession
+        else {
+            return RemoteToolOutput(
+                text: "Only Android emulators have snapshots, and \(device.name) is not one.", isError: true)
+        }
+        do {
+            let current = try await snapshots.snapshots()
+            if call.tool == "list_emulator_snapshots" {
+                return RemoteToolOutput(text: Self.json(DemoSnapshotList(current)))
+            }
+            let name = (arguments["name"] as? String) ?? ""
+            if let problem = EmulatorSnapshotName.problem(name) {
+                return RemoteToolOutput(text: "save_emulator_snapshot: \(problem)", isError: true)
+            }
+            if EmulatorSnapshotName.isTaken(name, in: current) {
+                return RemoteToolOutput(
+                    text: "\(device.name) already has a snapshot named “\(name)”; choose another name.", isError: true)
+            }
+            let key = "\(call.clientName)\u{0}\(device.id.rawValue)"
+            let ids = Set(current.map(\.id))
+            let room = savedSnapshots.withLock { saved in
+                saved[key] = (saved[key] ?? []).intersection(ids)
+                return (saved[key]?.count ?? 0) < 3
+            }
+            guard room else {
+                return RemoteToolOutput(
+                    text: "This browser has saved 3 emulator snapshots that are still on the Mac, the most it may. Delete some in Tether on the Mac to make room.",
+                    isError: true)
+            }
+            let saved = try await snapshots.saveSnapshot(named: name)
+            savedSnapshots.withLock { _ = $0[key, default: []].insert(saved.id) }
+            return RemoteToolOutput(
+                text: "Saved the state of \(device.name) as the snapshot “\(saved.name)” (id \(saved.id)). load_emulator_snapshot puts it back.")
+        } catch {
+            return RemoteToolOutput(text: "\(call.tool): \(error.localizedDescription)", isError: true)
         }
     }
 
@@ -598,4 +648,25 @@ private struct DemoReportContent: Encodable {
     var summary: String
     var original: String?
     var originalTruncated = false
+}
+
+/// `list_emulator_snapshots` with `format: "json"`, as the core writes it.
+private struct DemoSnapshotList: Encodable {
+    struct Entry: Encodable {
+        var id: String
+        var name: String
+        var created_at: Int64?
+        var size_bytes: Int64?
+        var status: String
+    }
+
+    var snapshots: [Entry]
+
+    init(_ snapshots: [EmulatorSnapshot]) {
+        self.snapshots = snapshots.map {
+            Entry(
+                id: $0.id, name: $0.name, created_at: $0.createdAt.map { Int64($0.timeIntervalSince1970) },
+                size_bytes: $0.sizeBytes, status: $0.status.rawValue)
+        }
+    }
 }
