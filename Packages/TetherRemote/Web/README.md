@@ -193,6 +193,26 @@ overwritten. The page offers no delete: a person deletes simulators and emulator
 the Mac. The demo host (`tether-remote-host --demo`) answers both tools with synthetic device
 types, an Android profile and a system image.
 
+## Editing and duplicating an emulator
+
+When the host offers `edit_emulator` and `duplicate_emulator`, a shut-down Android emulator's row
+in the sidebar has a context menu (a secondary click, or a long press on a touch screen) with
+**Edit…** and **Duplicate…**, as on the Mac. Edit reads the emulator's settings with
+`edit_emulator` and `format: "json"` each time it opens: its name, **Memory** (common sizes up to
+16 GB, and the current one), **Processor** (one core up to every core of the Mac, and the current
+number), the internal **Storage**, shown but fixed because growing it loses the emulator's recent
+data, and **Boot** (Quick Boot or Cold Boot). Save sends only what changed; a new memory size or
+number of cores makes the next start a cold boot, and the sheet says so. Duplicate suggests
+"<name> Copy" (or "Copy 2" and on), shows the AVD ID the copy gets and refuses one an Android
+device in the list already has; the copy appears in the sidebar, selected and shut down.
+
+Both are device tools: the page sends them with the emulator's id. Tether takes from a browser
+only `name`, `memory_mb` (512 to 65536), `cores` (1 to 64), `boot` and `format` for an edit and
+only `name` for a copy, checks a new name as for a new simulator, and counts a copy against the
+same limit of 10. A running emulator, another kind of device and a taken AVD ID are refused, and
+neither tool erases or overwrites anything. The demo host lists a stopped emulator, Demo Pixel 9,
+and keeps its edits and copies in memory.
+
 ## Reports
 
 The paired browser's Reports inspector shows recent logs and reads the device's crash, hang and

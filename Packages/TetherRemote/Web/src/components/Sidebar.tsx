@@ -1,7 +1,9 @@
 // The sidebar: mirrors Tether Mac's DeviceSidebar — a neutral fill on the selected row,
 // collapsible sections (Devices, Simulators capped at 5 with "Show N More", Android Emulators,
-// Unavailable), double-click to boot, bottom Filter (⌘F) capsule with Sort & Show, and the Add
-// Simulator menu (New Simulator…, Start a Simulator) when Tether lets this browser make one.
+// Unavailable), double-click to boot, a context menu on a row when there is something to offer
+// (Edit… and Duplicate… for a stopped Android emulator), bottom Filter (⌘F) capsule with Sort &
+// Show, and the Add Simulator menu (New Simulator…, Start a Simulator) when Tether lets this
+// browser make one.
 
 import { ArrowUpDown, ChevronDown, ListFilter, Plus, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -17,7 +19,7 @@ import {
   inDisplayOrder,
 } from '../lib/devices.ts';
 import type { DeviceGroupFilter, DeviceSortOrder } from '../lib/devices.ts';
-import { MacMenu, MacMenuGroup, MacMenuItem, MacMenuRadioGroup, MacMenuSeparator } from '../ui/MacMenu.tsx';
+import { MacContextMenu, MacMenu, MacMenuGroup, MacMenuItem, MacMenuRadioGroup, MacMenuSeparator } from '../ui/MacMenu.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { DeviceGlyph } from './DeviceGlyph.tsx';
 import { Icon } from './Icon.tsx';
@@ -78,12 +80,19 @@ function DeviceTile({ device, status }: { device: Device | null; status: string 
   );
 }
 
-function DeviceRow({ device, selected, liveId, onSelect, onBoot }: {
+/** An item in a device row's context menu. */
+export interface DeviceAction {
+  label: string;
+  onClick: () => void;
+}
+
+function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
   device: Device;
   selected: boolean;
   liveId: string | null;
   onSelect: (id: string) => void;
   onBoot: (device: Device) => void;
+  actions: DeviceAction[];
 }) {
   const status = deviceStatus(device, liveId);
   const stateText = device.state === 'unavailable' && device.unavailabilityReason
@@ -93,43 +102,53 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot }: {
     .filter(Boolean)
     .join(' · ');
 
-  return (
-    <li>
-      <button
-        type="button"
-        className={`device group grid grid-cols-[var(--tile-size)_minmax(0,1fr)_auto] gap-2.5 items-center w-full min-h-[50px] my-0.5 px-2 py-1 rounded-[10px] border-0 text-left transition-colors ${
-          selected ? '' : 'bg-transparent hover:bg-hover active:bg-pressed'
-        }`}
-        data-device-id={device.id}
-        data-state={device.state}
-        data-status={status ?? undefined}
-        aria-current={selected ? 'true' : undefined}
-        title={details}
-        aria-label={`${device.name}, ${details}`}
-        onClick={() => onSelect(device.id)}
-        onDoubleClick={() => {
-          if (device.state === 'shutdown' && device.canBoot) onBoot(device);
-        }}
-      >
-        <DeviceTile device={device} status={status} />
-        <span className="flex flex-col gap-0.5 min-w-0">
-          <span
-            className="text-[12.5px] font-medium truncate leading-tight text-primary"
-          >
-            {device.name}
-          </span>
-          <span
-            className="text-[11px] truncate leading-tight text-secondary"
-          >
-            {describeSubtitle(device)}
-          </span>
+  const row = (
+    <button
+      type="button"
+      className={`device group grid grid-cols-[var(--tile-size)_minmax(0,1fr)_auto] gap-2.5 items-center w-full min-h-[50px] my-0.5 px-2 py-1 rounded-[10px] border-0 text-left transition-colors ${
+        selected ? '' : 'bg-transparent hover:bg-hover active:bg-pressed'
+      }`}
+      data-device-id={device.id}
+      data-state={device.state}
+      data-status={status ?? undefined}
+      aria-current={selected ? 'true' : undefined}
+      title={details}
+      aria-label={`${device.name}, ${details}`}
+      onClick={() => onSelect(device.id)}
+      onDoubleClick={() => {
+        if (device.state === 'shutdown' && device.canBoot) onBoot(device);
+      }}
+    >
+      <DeviceTile device={device} status={status} />
+      <span className="flex flex-col gap-0.5 min-w-0">
+        <span
+          className="text-[12.5px] font-medium truncate leading-tight text-primary"
+        >
+          {device.name}
         </span>
         <span
-          className="text-[11px] tabular-nums whitespace-nowrap text-secondary"
+          className="text-[11px] truncate leading-tight text-secondary"
         >
-          {device.osVersion ?? ''}
+          {describeSubtitle(device)}
         </span>
-      </button>
+      </span>
+      <span
+        className="text-[11px] tabular-nums whitespace-nowrap text-secondary"
+      >
+        {device.osVersion ?? ''}
+      </span>
+    </button>
+  );
+
+  return (
+    <li>
+      {actions.length ? (
+        <MacContextMenu trigger={row}>
+          {actions.map((action) => (
+            <MacMenuItem key={action.label} label={action.label} onClick={action.onClick} />
+          ))}
+        </MacContextMenu>
+      ) : row}
     </li>
   );
 }
@@ -219,6 +238,8 @@ interface SidebarProps {
   onOpenPairing: () => void;
   /** Opens the New Simulator sheet; absent when Tether does not let this browser make one. */
   onNewSimulator?: () => void;
+  /** What a device row's context menu offers (Edit… and Duplicate… for a stopped emulator). */
+  deviceActions?: (device: Device) => DeviceAction[];
   shown: boolean;
   compact: boolean;
   onHide: () => void;
@@ -238,6 +259,7 @@ export function Sidebar({
   onRetryNow,
   onOpenPairing,
   onNewSimulator,
+  deviceActions,
   shown,
   compact,
   onHide,
@@ -425,6 +447,7 @@ export function Sidebar({
                           liveId={liveId}
                           onSelect={onSelect}
                           onBoot={onBoot}
+                          actions={deviceActions?.(device) ?? []}
                         />
                       ))
                       : <EmptyPhysicalRow />}

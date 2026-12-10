@@ -39,6 +39,8 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "simulate_memory_warning", title: "Simulate a memory warning"),
             RemoteTool(name: "list_simulator_models", title: "List simulator models"),
             RemoteTool(name: "create_simulator", title: "Create simulator"),
+            RemoteTool(name: "edit_emulator", title: "Edit emulator"),
+            RemoteTool(name: "duplicate_emulator", title: "Duplicate emulator"),
             RemoteTool(name: "lookin_status", title: "Find apps to inspect"),
             RemoteTool(name: "lookin_hierarchy", title: "Read the view hierarchy"),
             RemoteTool(name: "lookin_view_attributes", title: "Read a view's attributes"),
@@ -79,6 +81,8 @@ final class DemoToolRunner: RemoteToolRunner {
             } catch {
                 return RemoteToolOutput(text: error.localizedDescription, isError: true)
             }
+        case "edit_emulator", "duplicate_emulator":
+            return await emulator(call, arguments: arguments)
         default:
             break
         }
@@ -165,6 +169,52 @@ final class DemoToolRunner: RemoteToolRunner {
             return try await lookin(call, arguments: arguments, session: session)
         default:
             throw RemoteToolRefusal("\"\(call.tool)\" is not one of the tools a browser may call.")
+        }
+    }
+
+    /// Edit… and Duplicate… on a stopped emulator, kept by the fake backend in memory. The
+    /// answers have the shapes the core's `edit_emulator` and `duplicate_emulator` give.
+    private func emulator(_ call: RemoteToolCall, arguments: [String: Any]) async -> RemoteToolOutput {
+        let id = DeviceID(call.deviceID)
+        guard let device = await registry.devices().first(where: { $0.id == id }) else {
+            return RemoteToolOutput(text: "\(call.tool): no device \(call.deviceID).", isError: true)
+        }
+        guard device.kind == .emulator, device.platform == .android else {
+            return RemoteToolOutput(text: "\(call.tool): only Android emulators can be changed, and \(device.name) is not one.", isError: true)
+        }
+        guard device.state == .shutdown else {
+            return RemoteToolOutput(text: "\(call.tool): \(device.name) is not shut down; shutdown_device it first.", isError: true)
+        }
+        do {
+            if call.tool == "duplicate_emulator" {
+                let name = (arguments["name"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
+                guard !name.isEmpty, name.count <= 64 else {
+                    return RemoteToolOutput(text: "duplicate_emulator: a name of 1 to 64 characters is required.", isError: true)
+                }
+                let copy = try await registry.duplicateDevice(id, name: name)
+                return RemoteToolOutput(
+                    text: "Duplicated the Android emulator \"\(device.name)\" as \"\(copy.name)\", id \(copy.id.rawValue). It is shut down; boot_device starts it, with a cold boot the first time.")
+            }
+            var settings = try await registry.emulatorConfiguration(id)
+            if let name = (arguments["name"] as? String)?.trimmingCharacters(in: .whitespaces), !name.isEmpty { settings.name = name }
+            if let memory = arguments["memory_mb"] as? Int { settings.memoryMB = min(max(memory, 512), 65_536) }
+            if let cores = arguments["cores"] as? Int { settings.cores = min(max(cores, 1), 64) }
+            if let boot = arguments["boot"] as? String { settings.bootOption = boot == "cold" ? .coldBoot : .quickBoot }
+            if settings != (try await registry.emulatorConfiguration(id)) {
+                try await registry.configureEmulator(id, settings)
+            }
+            let json: [String: Any] = [
+                "name": settings.name, "memory_mb": settings.memoryMB, "cores": settings.cores,
+                "storage_mb": settings.storageMB, "boot": settings.bootOption == .coldBoot ? "cold" : "quick", "host_cores": 8,
+            ]
+            if arguments["format"] as? String == "json" {
+                let data = (try? JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])) ?? Data()
+                return RemoteToolOutput(text: String(decoding: data, as: UTF8.self))
+            }
+            return RemoteToolOutput(
+                text: "Saved the settings of the Android emulator \(settings.name) (\(id.rawValue)) for its next start: memory \(settings.memoryMB) MB, \(settings.cores) cores.")
+        } catch {
+            return RemoteToolOutput(text: "\(call.tool): \(error.localizedDescription)", isError: true)
         }
     }
 

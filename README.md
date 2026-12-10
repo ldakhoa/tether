@@ -171,8 +171,8 @@ reverse proxy.
   when it last stopped, have its apps and data wiped once it is shut down (agents must ask you
   first, and the browser page cannot), and show its AVD folder in Finder. While it is shut down,
   Edit… changes its name, memory, processor cores and boot option (quick or cold) for its next
-  start, and Duplicate… copies it with its apps and data under a new name and AVD ID (in the Mac
-  app only).
+  start, and Duplicate… copies it with its apps and data under a new name and AVD ID, in the Mac
+  app, from the row's context menu in the browser page, and for agents without asking.
 - A device that cannot be used says why and how to fix it (not paired, Developer Mode off, USB
   debugging unauthorized, locked since it restarted, out of reach).
 
@@ -221,7 +221,8 @@ reverse proxy.
   drag-and-drop media import into simulator Photos or an Android emulator's gallery), with nothing to install. Its + menu makes a
   new iOS, iPadOS, watchOS, tvOS or visionOS simulator, or an Android emulator when the Mac has an
   Android SDK with a system image, as the Mac's New Simulator sheet does, or starts one that is
-  shut down; deleting a simulator or an emulator stays on the Mac. Allow on
+  shut down, and a stopped Android emulator's context menu has Edit… and Duplicate…; deleting a
+  simulator or an emulator stays on the Mac. Allow on
   This Network lets other machines on the same network open the page over HTTPS too, and an SSH
   forward, `tether remote browser --tunnel`, `tether serve --tunnel` (standalone without
   Tether.app), an HTTPS reverse proxy or development-server middleware (`Tools/tether-middleware`)
@@ -283,7 +284,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No | No |
 | Network capture | [App Metrics](#urlsession-metrics-on-ios-simulators) or automatically routed Proxy | You set the proxy and trust the certificate on the device; Tether lists the steps (a browser cannot start it) | Routed automatically | Routed automatically via `adb reverse` (a browser cannot start it) |
 | Rotate | Yes | No | Yes | Yes (via `user_rotation`) |
-| Edit hardware settings, duplicate | No | No | While shut down, in the Mac app | No |
+| Edit hardware settings, duplicate | No | No | While shut down (Mac app, browser page and agents) | No |
 | Foldables | iPhone Duo, with Xcode 27 or later | No | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend | Live posture & Cover/Inner display tracking + 3D bend |
 | Build & Run | Xcode projects | Xcode projects | Android Gradle projects | Android Gradle projects |
 | App actions | Push, rich permissions (TCC, notifications, location) & listing, status bar, keychain, CA debug overlays, memory warning, media import, Unicode paste | No | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste |

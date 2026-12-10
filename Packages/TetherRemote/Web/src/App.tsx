@@ -25,6 +25,8 @@ import {
 import { INSECURE_CONTEXT_MESSAGE, takePairingCode } from './lib/transport.ts';
 import { GridPanel } from './components/GridPanel.tsx';
 import { NewSimulatorDialog } from './components/NewSimulatorDialog.tsx';
+import { DuplicateEmulatorDialog, EditEmulatorDialog } from './components/EmulatorEditDialogs.tsx';
+import { canDuplicateEmulator, canEditEmulator } from './lib/emulatorEdit.ts';
 import { PairDialog } from './components/PairDialog.tsx';
 import { ScreenshotDialog } from './components/ScreenshotDialog.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
@@ -237,6 +239,9 @@ export function App() {
   const [capturesKeyboard, setCapturesKeyboard] = useState(false);
   const [typeTextOpen, setTypeTextOpen] = useState(false);
   const [newSimulatorOpen, setNewSimulatorOpen] = useState(false);
+  // The stopped Android emulator whose Edit… or Duplicate… sheet is open.
+  const [editingEmulator, setEditingEmulator] = useState<Device | null>(null);
+  const [duplicatingEmulator, setDuplicatingEmulator] = useState<Device | null>(null);
   const [viewInspectorOpen, setViewInspectorOpen] = useState(false);
   const [designTools, setDesignTools] = useState<DesignToolsState>(() => readDesignTools());
   const [screenGeometry, setScreenGeometry] = useState<{ rect: Rect | null; radius: string }>({
@@ -775,6 +780,31 @@ export function App() {
     if (!connection) throw new Error('Not connected to Tether.');
     return connection.request((requestId) => callToolMessage(requestId, '', tool, args));
   }, []);
+
+  /** Calls a tool on one device. */
+  const callDeviceTool = useCallback(async (deviceId: string, tool: string, args: Record<string, unknown>) => {
+    const connection = connectionRef.current;
+    if (!connection) throw new Error('Not connected to Tether.');
+    return connection.request((requestId) => callToolMessage(requestId, deviceId, tool, args));
+  }, []);
+
+  const deviceActions = useCallback((device: Device) => [
+    ...(canEditEmulator(device, toolNameSet)
+      ? [{ label: 'Edit…', onClick: () => setEditingEmulator(device) }] : []),
+    ...(canDuplicateEmulator(device, toolNameSet)
+      ? [{ label: 'Duplicate…', onClick: () => setDuplicatingEmulator(device) }] : []),
+  ], [toolNameSet]);
+
+  const emulatorSaved = useCallback((message: string) => {
+    setEditingEmulator(null);
+    showToast(message);
+  }, [showToast]);
+
+  /** The copy was made: select it, as after New Simulator. */
+  const emulatorDuplicated = useCallback((id: string | null) => {
+    setDuplicatingEmulator(null);
+    if (id) selectDevice(id);
+  }, [selectDevice]);
 
   /** The sheet made a simulator: select it, so it shows with Boot as soon as Tether lists it. */
   const simulatorCreated = useCallback((id: string | null) => {
@@ -1338,6 +1368,7 @@ export function App() {
           onNewSimulator={toolNameSet.has('create_simulator') && toolNameSet.has('list_simulator_models')
             ? () => setNewSimulatorOpen(true)
             : undefined}
+          deviceActions={deviceActions}
           shown={sidebarShown}
           compact={compact}
           onHide={() => showSidebar(false)}
@@ -1515,6 +1546,19 @@ export function App() {
         onClose={() => setNewSimulatorOpen(false)}
         callHostTool={callHostTool}
         onCreated={simulatorCreated}
+      />
+      <EditEmulatorDialog
+        device={editingEmulator}
+        onClose={() => setEditingEmulator(null)}
+        callDeviceTool={callDeviceTool}
+        onSaved={emulatorSaved}
+      />
+      <DuplicateEmulatorDialog
+        device={duplicatingEmulator}
+        devices={devices}
+        onClose={() => setDuplicatingEmulator(null)}
+        callDeviceTool={callDeviceTool}
+        onDuplicated={emulatorDuplicated}
       />
       {viewInspectorOpen && !gridActive && (
         <ViewInspector

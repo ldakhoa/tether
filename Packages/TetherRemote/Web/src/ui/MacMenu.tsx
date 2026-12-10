@@ -1,5 +1,6 @@
 // macOS frosted-glass popover menu built on Base UI Menu.
 
+import { ContextMenu } from '@base-ui/react/context-menu';
 import { Menu } from '@base-ui/react/menu';
 import { Check } from 'lucide-react';
 import type { ReactElement, ReactNode } from 'react';
@@ -26,6 +27,22 @@ export function MacMenu({
         </Menu.Positioner>
       </Menu.Portal>
     </Menu.Root>
+  );
+}
+
+/** The same popover opened by a secondary click (or a long press) on `trigger`. */
+export function MacContextMenu({ trigger, children }: { trigger: ReactElement; children: ReactNode }) {
+  return (
+    <ContextMenu.Root>
+      <ContextMenu.Trigger render={trigger} />
+      <ContextMenu.Portal>
+        <ContextMenu.Positioner className="z-50 outline-none">
+          <ContextMenu.Popup className="mac-popover min-w-[180px] max-w-[320px] p-1 outline-none">
+            {children}
+          </ContextMenu.Popup>
+        </ContextMenu.Positioner>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
   );
 }
 
