@@ -15,10 +15,18 @@ extension SimulatorSession: CameraFeedSession {
     static func cameraFeedUnsupportedReason(platform: DevicePlatform, library: URL?) -> String? {
         switch platform {
         case .iOS, .iPadOS:
-            library == nil ? "Tether’s simulator camera library is missing from this build. Build it with Scripts/build-sim-camera.sh." : nil
+            library == nil ? Self.cameraLibraryMissing : nil
         case .watchOS, .tvOS, .visionOS, .android:
             "The simulator camera works on iPhone and iPad simulators only."
         }
+    }
+
+    /// What is missing without the camera library, and where each kind of build keeps it.
+    private static var cameraLibraryMissing: String {
+        "Tether’s simulator camera library (\(SimulatorCameraLibrary.fileName)) was not found. A packaged tether "
+            + "(from Homebrew, npm or make standalone) ships it in bin, beside tether-daemon, and Tether.app in its "
+            + "resources. Reinstall, or build it with Scripts/build-sim-camera.sh and set "
+            + "\(SimulatorCameraLibrary.pathVariable) to the file’s path."
     }
 
     var cameraFeed: SimulatorCameraFeed {

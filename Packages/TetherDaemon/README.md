@@ -128,6 +128,12 @@ tether remote browser
 tether remote browser --tunnel
 ```
 
+## Simulator camera
+
+`set_camera_feed` and the page's camera card need `TetherSimCamera.dylib` beside `tether-daemon`,
+where `make standalone` and the Homebrew and npm packages put it. For a daemon built another way,
+build it with `Scripts/build-sim-camera.sh` and set `TETHER_SIM_CAMERA_LIBRARY` to its path.
+
 ## Remote CLI over HTTP
 
 Pass `--http-port <port>` to `tether serve` (or run `tether tunnel` against a running daemon) to expose an authenticated loopback HTTP MCP bridge:

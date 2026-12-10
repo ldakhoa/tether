@@ -604,7 +604,13 @@ struct SimulatorCameraLibraryTests {
         #expect(SimulatorSession.cameraFeedUnsupportedReason(platform: .iOS, library: library) == nil)
         #expect(SimulatorSession.cameraFeedUnsupportedReason(platform: .iPadOS, library: library) == nil)
         #expect(SimulatorSession.cameraFeedUnsupportedReason(platform: .watchOS, library: library) != nil)
-        #expect(SimulatorSession.cameraFeedUnsupportedReason(platform: .iOS, library: nil)?.contains("build-sim-camera.sh") == true)
+    }
+
+    @Test func aMissingLibraryIsNamedWithWhereABuildKeepsIt() throws {
+        let reason = try #require(SimulatorSession.cameraFeedUnsupportedReason(platform: .iOS, library: nil))
+        for part in ["TetherSimCamera.dylib", "beside tether-daemon", "TETHER_SIM_CAMERA_LIBRARY", "Scripts/build-sim-camera.sh"] {
+            #expect(reason.contains(part), "\(part)")
+        }
     }
 }
 
