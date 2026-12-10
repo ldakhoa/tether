@@ -41,6 +41,8 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "incoming_sms", title: "Incoming SMS"),
             RemoteTool(name: "list_simulator_models", title: "List simulator models"),
             RemoteTool(name: "create_simulator", title: "Create simulator"),
+            RemoteTool(name: "boot_device", title: "Boot device"),
+            RemoteTool(name: "shutdown_device", title: "Shut down device"),
             RemoteTool(name: "edit_emulator", title: "Edit emulator"),
             RemoteTool(name: "duplicate_emulator", title: "Duplicate emulator"),
             RemoteTool(name: "lookin_status", title: "Find apps to inspect"),
@@ -85,6 +87,8 @@ final class DemoToolRunner: RemoteToolRunner {
             }
         case "edit_emulator", "duplicate_emulator":
             return await emulator(call, arguments: arguments)
+        case "boot_device", "shutdown_device":
+            return await startOrStop(call, arguments: arguments)
         default:
             break
         }
@@ -143,15 +147,25 @@ final class DemoToolRunner: RemoteToolRunner {
             )
             return RemoteToolOutput(text: Self.json(report))
         case "system_action":
-            if arguments["action"] as? String == "touch_fingerprint" {
+            let name = arguments["action"] as? String
+            if name == "touch_fingerprint" {
                 return try await emulatorEvent(call, arguments: arguments, session: session)
             }
-            guard arguments["action"] as? String == "shake" else {
-                return RemoteToolOutput(text: "system_action: a browser may only shake the device or touch its fingerprint sensor.", isError: true)
+            // The same actions, and answers, as the core's `system_action` for a browser.
+            let actions: [String: (SystemAction, String)] = [
+                "control_center": (.controlCenter, "Opened Control Center."),
+                "notification_center": (.notificationCenter, "Opened Notification Center."),
+                "spotlight": (.spotlight, "Opened Spotlight."),
+                "shake": (.shake, "Shook the device."),
+            ]
+            guard let name, let entry = actions[name] else {
+                return RemoteToolOutput(
+                    text: "system_action: a browser may only open Control Center, Notification Center or Spotlight, shake the device or touch its fingerprint sensor.",
+                    isError: true)
             }
-            try await session.perform(.shake)
-            append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Shaken for \(call.clientName)"))
-            return RemoteToolOutput(text: "Shook the device.")
+            try await session.perform(entry.0)
+            append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "\(name) for \(call.clientName)"))
+            return RemoteToolOutput(text: entry.1)
         case "simulate_memory_warning":
             // The fake devices run no apps that could receive one, so the demo only logs it.
             append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Memory warning for \(call.clientName)"))
@@ -220,6 +234,39 @@ final class DemoToolRunner: RemoteToolRunner {
             }
             return RemoteToolOutput(
                 text: "Saved the settings of the Android emulator \(settings.name) (\(id.rawValue)) for its next start: memory \(settings.memoryMB) MB, \(settings.cores) cores.")
+        } catch {
+            return RemoteToolOutput(text: "\(call.tool): \(error.localizedDescription)", isError: true)
+        }
+    }
+
+    /// Start (with `cold_boot` for an emulator) and Shut Down, with the core's answers, so the
+    /// row menu's Start, Cold Boot and Restart can be tried.
+    private func startOrStop(_ call: RemoteToolCall, arguments: [String: Any]) async -> RemoteToolOutput {
+        let id = DeviceID(call.deviceID)
+        guard let device = await registry.devices().first(where: { $0.id == id }) else {
+            return RemoteToolOutput(text: "\(call.tool): no device \(call.deviceID).", isError: true)
+        }
+        do {
+            if call.tool == "shutdown_device" {
+                try await registry.shutdown(id)
+                return RemoteToolOutput(text: "Shut down \(device.name).")
+            }
+            guard arguments["cold_boot"] as? Bool == true else {
+                try await registry.boot(id)
+                return RemoteToolOutput(text: "Booted \(device.name).")
+            }
+            guard device.kind == .emulator else {
+                return RemoteToolOutput(
+                    text: "cold_boot is for Android emulators, and \(device.name) is not one; boot_device without it starts it.",
+                    isError: true)
+            }
+            guard device.state == .shutdown else {
+                return RemoteToolOutput(
+                    text: "\(device.name) is already running, so it cannot boot cold; shutdown_device first, then boot_device with cold_boot.",
+                    isError: true)
+            }
+            try await registry.boot(id, options: BootOptions(coldBoot: true))
+            return RemoteToolOutput(text: "Booted \(device.name) cold, without its saved state.")
         } catch {
             return RemoteToolOutput(text: "\(call.tool): \(error.localizedDescription)", isError: true)
         }

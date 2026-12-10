@@ -9,8 +9,17 @@
 //! so a listed tool cannot be stretched (`launch_app` takes no environment, which on a simulator
 //! could load code into the app). `batch` is not listed, so no call reaches another tool through
 //! it.
-//! `system_action` takes `shake` and `touch_fingerprint` only, which the page offers in More
-//! Actions; a browser always touches with the first finger.
+//! `system_action` takes only actions that open system UI or that a person does with their hands
+//! on the device, and that store nothing: opening Control Center (Quick Settings), Notification
+//! Center (the notification shade) or Spotlight, a shake and a touch of the fingerprint sensor.
+//! The page offers them in More Actions. A browser always touches with the first finger.
+//! `toggle_mute` stays out: it flips a setting rather than opening anything, simulators have no
+//! ring/silent switch, and the page mutes a simulator with `set_device_setting` `volume` instead.
+//!
+//! `boot_device` starts a shut-down simulator or emulator, as the protocol's own `Boot` message
+//! does; it is listed for its `cold_boot` option, which starts an Android emulator without the
+//! state it saved when it last shut down. Nothing is erased: the saved state stays on the Mac and
+//! is replaced, as after any boot, only when the emulator next shuts down.
 //!
 //! Network capture is listed but takes a second consent: the host offers and runs the
 //! `network_*` tools only when it was made with `network_capture` on, which the app does only
@@ -112,9 +121,18 @@ pub const REMOTE_HOST_TOOLS: [RemoteTool; 2] = [
     },
 ];
 
+/// The `system_action` actions a remote client may pass: see the module documentation.
+pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
+    "control_center",
+    "notification_center",
+    "spotlight",
+    "shake",
+    super::emulator_events::TOUCH_FINGERPRINT,
+];
+
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 48] = [
+pub const REMOTE_TOOLS: [RemoteTool; 49] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "format"],
@@ -126,6 +144,10 @@ pub const REMOTE_TOOLS: [RemoteTool; 48] = [
     RemoteTool {
         tool: Tool::ShutdownDevice,
         arguments: &[],
+    },
+    RemoteTool {
+        tool: Tool::BootDevice,
+        arguments: &["cold_boot"],
     },
     RemoteTool {
         tool: Tool::EditEmulator,
@@ -495,13 +517,13 @@ pub fn remote_arguments(
         }
     }
     if spec.tool == Tool::SystemAction
-        && !matches!(
-            arguments.get("action").and_then(Value::as_str),
-            Some("shake" | super::emulator_events::TOUCH_FINGERPRINT)
-        )
+        && !arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|action| REMOTE_SYSTEM_ACTIONS.contains(&action))
     {
         return Err(ToolFailure::Invalid(
-            "system_action: a browser may only shake the device or touch its fingerprint sensor."
+            "system_action: a browser may only open Control Center, Notification Center or Spotlight, shake the device or touch its fingerprint sensor."
                 .into(),
         ));
     }
@@ -735,6 +757,7 @@ mod tests {
                 "describe_ui",
                 "accessibility_audit",
                 "shutdown_device",
+                "boot_device",
                 "edit_emulator",
                 "duplicate_emulator",
                 "go_back",
@@ -882,33 +905,68 @@ mod tests {
     }
 
     #[test]
-    fn the_only_system_actions_are_a_shake_and_a_fingerprint_touch() {
+    fn the_system_actions_are_those_that_open_system_ui_or_a_person_does_by_hand() {
         for arguments in [
             "{}",
-            r#"{"action":"control_center"}"#,
-            r#"{"action":"notification_center"}"#,
-            r#"{"action":"spotlight"}"#,
-            r#"{"action":"toggle_mute"}"#,
             r#"{"action":"SHAKE"}"#,
             r#"{"action":["shake"]}"#,
             r#"{"action":"TOUCH_FINGERPRINT"}"#,
+            r#"{"action":"Control_Center"}"#,
+            r#"{"action":"toggle_mute"}"#,
+            r#"{"action":"siri"}"#,
+            r#"{"action":"erase"}"#,
+            r#"{"action":""}"#,
+            r#"{"action":null}"#,
         ] {
             let error = remote_arguments("system_action", "A", arguments).unwrap_err();
             assert!(
-                matches!(&error, ToolFailure::Invalid(m) if m.contains("only shake")),
+                matches!(&error, ToolFailure::Invalid(m) if m.contains("may only open")),
                 "{arguments}: {error:?}"
             );
+        }
+        // Every action the tool knows but the ring/silent switch, which changes a setting.
+        let mut known: Vec<&str> = crate::model::SystemAction::ALL
+            .iter()
+            .map(|action| action.tool_name())
+            .filter(|name| *name != "toggle_mute")
+            .collect();
+        known.push(super::super::emulator_events::TOUCH_FINGERPRINT);
+        assert_eq!(known, REMOTE_SYSTEM_ACTIONS);
+        for action in REMOTE_SYSTEM_ACTIONS {
+            let (spec, arguments) = remote_arguments(
+                "system_action",
+                "A",
+                &serde_json::json!({ "action": action }).to_string(),
+            )
+            .unwrap();
+            assert_eq!(spec.tool, Tool::SystemAction);
+            assert_eq!(arguments["action"], action);
+            assert_eq!(arguments.len(), 2, "{action}");
         }
         // The finger is not the browser's to choose.
         let arguments = r#"{"action":"touch_fingerprint","finger":2}"#;
         assert!(remote_arguments("system_action", "A", arguments).is_err());
-        let (_, arguments) =
-            remote_arguments("system_action", "A", r#"{"action":"touch_fingerprint"}"#).unwrap();
-        assert_eq!(arguments["action"], "touch_fingerprint");
-        let (spec, arguments) =
-            remote_arguments("system_action", "A", r#"{"action":"shake"}"#).unwrap();
-        assert_eq!(spec.tool, Tool::SystemAction);
-        assert_eq!(arguments["action"], "shake");
+    }
+
+    #[test]
+    fn a_browser_boots_with_cold_boot_and_nothing_else() {
+        for arguments in ["", "{}", r#"{"cold_boot":true}"#, r#"{"cold_boot":false}"#] {
+            let (spec, arguments) = remote_arguments("boot_device", "A", arguments).unwrap();
+            assert_eq!(spec.tool, Tool::BootDevice);
+            assert_eq!(arguments["device"], "A");
+        }
+        for arguments in [
+            r#"{"device":"B"}"#,
+            r#"{"cold_boot":true,"slim":true}"#,
+            r#"{"wipe":true}"#,
+        ] {
+            let error = remote_arguments("boot_device", "A", arguments).unwrap_err();
+            assert!(
+                matches!(&error, ToolFailure::Invalid(m) if m.contains("cannot pass")),
+                "{arguments}: {error:?}"
+            );
+        }
+        assert!(remote_arguments("boot_device", "", "{}").is_err());
     }
 
     #[test]

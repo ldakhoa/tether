@@ -272,22 +272,144 @@ async fn tools_outside_the_list_never_reach_the_device() {
 }
 
 #[tokio::test]
-async fn a_browser_shakes_the_device_and_does_no_other_system_action() {
+async fn a_browser_opens_system_ui_and_does_no_other_system_action() {
     let h = Harness::new(vec![]);
-    let refused = call(&h, "system_action", r#"{"action":"toggle_mute"}"#).await;
-    assert!(
-        matches!(refused, Err(ToolFailure::Invalid(_))),
-        "{refused:?}"
-    );
+    for arguments in [
+        r#"{"action":"toggle_mute"}"#,
+        r#"{"action":"siri"}"#,
+        r#"{"action":"erase_all_content"}"#,
+        r#"{"action":"touch_fingerprint","finger":3}"#,
+    ] {
+        let refused = call(&h, "system_action", arguments).await;
+        assert!(
+            matches!(refused, Err(ToolFailure::Invalid(_))),
+            "{arguments}: {refused:?}"
+        );
+    }
     assert!(h.phone().events().is_empty(), "{:?}", h.phone().events());
 
-    let output = call(&h, "system_action", r#"{"action":"shake"}"#)
-        .await
-        .unwrap();
-    assert_eq!(output.joined_text(), "Shook the device.");
+    for action in [
+        "control_center",
+        "notification_center",
+        "spotlight",
+        "shake",
+    ] {
+        call(&h, "system_action", &format!(r#"{{"action":"{action}"}}"#))
+            .await
+            .unwrap_or_else(|failure| panic!("{action}: {failure:?}"));
+    }
     assert_eq!(
         h.phone().events(),
-        [FakeEvent::SystemAction(SystemAction::Shake)]
+        [
+            FakeEvent::SystemAction(SystemAction::ControlCenter),
+            FakeEvent::SystemAction(SystemAction::NotificationCenter),
+            FakeEvent::SystemAction(SystemAction::Spotlight),
+            FakeEvent::SystemAction(SystemAction::Shake),
+        ]
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+/// A harness whose backend lists a shut-down Android emulator, "EMU", and the usual devices.
+fn with_an_emulator() -> Harness {
+    use std::sync::Arc;
+    use tether_core::model::{DeviceDescriptor, DeviceKind, DevicePlatform, DeviceState};
+    use tether_core::testing::{FakeBackend, sample_devices};
+    let mut devices = sample_devices("fake");
+    devices.push(DeviceDescriptor {
+        id: "EMU".into(),
+        name: "Test EMU".into(),
+        kind: DeviceKind::Emulator,
+        platform: DevicePlatform::Android,
+        os_version: "15".into(),
+        model_name: "Pixel 9".into(),
+        model_identifier: None,
+        state: DeviceState::Shutdown,
+        backend_id: "fake".into(),
+        unavailability_reason: None,
+    });
+    let backend = Arc::new(FakeBackend::with_devices("fake", devices));
+    let approvals = ScriptedApprovals::new(vec![]);
+    let feed = Arc::new(Feed::default());
+    let (host, home) = host(approvals.clone(), feed.clone(), backend.clone());
+    let host = Arc::new(host);
+    let session = tether_core::tools::ToolSession::new(host.clone(), browser());
+    Harness {
+        backend,
+        approvals,
+        feed,
+        host,
+        session,
+        home,
+    }
+}
+
+async fn call_on(
+    h: &Harness,
+    device: &str,
+    tool: &str,
+    arguments: &str,
+) -> Result<tether_core::tools::ToolOutput, ToolFailure> {
+    RemoteTools::new(h.host.clone())
+        .call(
+            browser(),
+            device,
+            tool,
+            arguments,
+            Duration::from_secs(10),
+            CancellationToken::new(),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_browser_cold_boots_a_stopped_emulator_without_asking() {
+    let h = with_an_emulator();
+    let output = call_on(&h, "EMU", "boot_device", r#"{"cold_boot":true}"#)
+        .await
+        .unwrap();
+    assert_eq!(
+        output.joined_text(),
+        "Booted Test EMU cold, without its saved state."
+    );
+    assert_eq!(h.backend.cold_booted(), ["EMU"]);
+    assert!(h.approvals.asked_titles().is_empty());
+
+    // A running one, or a simulator, is refused by the tool itself, as for an agent.
+    let running = call_on(&h, "EMU", "boot_device", r#"{"cold_boot":true}"#).await;
+    assert!(
+        matches!(&running, Err(failure) if failure.to_string().contains("already running")),
+        "{running:?}"
+    );
+    let simulator = call_on(&h, "FAKE-IPAD", "boot_device", r#"{"cold_boot":true}"#).await;
+    assert!(
+        matches!(&simulator, Err(failure) if failure.to_string().contains("Android emulators")),
+        "{simulator:?}"
+    );
+    // Booting plainly needs no option at all.
+    call_on(&h, "FAKE-IPAD", "boot_device", "{}").await.unwrap();
+    assert_eq!(h.backend.cold_booted(), ["EMU"]);
+
+    // Nothing but the option passes.
+    for arguments in [r#"{"device":"FAKE-IPAD"}"#, r#"{"slim":true}"#] {
+        let refused = call_on(&h, "EMU", "boot_device", arguments).await;
+        assert!(
+            matches!(&refused, Err(ToolFailure::Invalid(m)) if m.contains("cannot pass")),
+            "{arguments}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_browser_renames_a_stopped_emulator_with_edit_emulator_only() {
+    let h = with_an_emulator();
+    let renamed = call_on(&h, "EMU", "edit_emulator", r#"{"name":"Test Renamed"}"#).await;
+    assert!(renamed.is_ok(), "{renamed:?}");
+    // A name a browser may not give is refused before the Mac is asked.
+    let refused = call_on(&h, "EMU", "edit_emulator", r#"{"name":"bad/name"}"#).await;
+    assert!(
+        matches!(&refused, Err(ToolFailure::Invalid(m)) if m.starts_with("edit_emulator: ")),
+        "{refused:?}"
     );
     assert!(h.approvals.asked_titles().is_empty());
 }
@@ -327,6 +449,7 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "describe_ui",
             "accessibility_audit",
             "shutdown_device",
+            "boot_device",
             "edit_emulator",
             "duplicate_emulator",
             "go_back",
