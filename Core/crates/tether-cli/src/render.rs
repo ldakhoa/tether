@@ -192,9 +192,21 @@ const ARGUMENT_OPTIONS: &[(&str, &str, &str)] = &[
     ("read_crash_report", "latest", "--latest"),
 ];
 
-/// When `after` (the text following `tool`) starts with " with <argument>" for an argument in
-/// [`ARGUMENT_OPTIONS`], the option and the text after the argument.
+/// Values that tool texts name ("incoming_call and action \"end\"") and that the command line
+/// takes as a word: tool, phrase, word.
+const ARGUMENT_WORDS: &[(&str, &str, &str)] = &[("incoming_call", " and action \"end\"", "end")];
+
+/// When `after` (the text following `tool`) starts with a phrase in [`ARGUMENT_WORDS`], or with
+/// " with <argument>" for an argument in [`ARGUMENT_OPTIONS`], what the command line writes and
+/// the text after it.
 fn named_option<'a>(tool: &str, after: &'a str) -> Option<(&'static str, &'a str)> {
+    for (name, phrase, word) in ARGUMENT_WORDS {
+        if *name == tool
+            && let Some(rest) = after.strip_prefix(phrase)
+        {
+            return Some((word, rest));
+        }
+    }
     let named = after.strip_prefix(" with ")?;
     ARGUMENT_OPTIONS
         .iter()
@@ -328,6 +340,10 @@ mod tests {
             "`tether launch` with terminate_running_later"
         );
         assert_eq!(use_commands("é read_logs é"), "é `tether logs` é");
+        assert_eq!(
+            use_commands("or ended with incoming_call and action \"end\"."),
+            "or ended with `tether incoming-call end`."
+        );
     }
 
     #[test]
