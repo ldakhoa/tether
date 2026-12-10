@@ -7,6 +7,8 @@ const MEDIA_EXTENSIONS = new Set([
   'png', 'jpg', 'jpeg', 'heic', 'heif', 'tif', 'tiff', 'gif', 'bmp', 'webp', 'mov', 'mp4', 'm4v',
 ]);
 const APP_EXTENSIONS = new Set(['app', 'ipa', 'apk']);
+/** What the Import Media… file chooser offers. */
+export const MEDIA_ACCEPT = [...MEDIA_EXTENSIONS].map((extension) => `.${extension}`).join(',');
 
 /** Whether the page lets photos and videos be dropped on this device: an iPhone or iPad simulator or an Android emulator. */
 export function acceptsMedia(device: Pick<Device, 'kind' | 'platform'>) {

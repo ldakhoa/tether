@@ -7,7 +7,7 @@ import { Loader2, Smartphone } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent, PointerEvent, Ref } from 'react';
 import type { Connection } from '../lib/connection.ts';
-import { classifyDrop, MAX_MEDIA_BYTES, uploadMedia } from '../lib/mediaUpload.ts';
+import { classifyDrop, MAX_MEDIA_BYTES, MEDIA_ACCEPT, uploadMedia } from '../lib/mediaUpload.ts';
 import { errorMessage } from '../types.ts';
 import type {
   AccessibilitySeverity,
@@ -36,6 +36,7 @@ interface StageProps {
   hidden: boolean;
   connection: Connection | null;
   mediaDeviceId: string | null;
+  mediaInputRef: Ref<HTMLInputElement>;
   stageRef: Ref<HTMLDivElement>;
   canvasRef: Ref<HTMLCanvasElement>;
   modelCanvasRef: Ref<HTMLCanvasElement>;
@@ -169,6 +170,7 @@ export function Stage({
   hidden,
   connection,
   mediaDeviceId,
+  mediaInputRef,
   stageRef,
   canvasRef,
   modelCanvasRef,
@@ -216,12 +218,16 @@ export function Stage({
     };
   }, [connection, mediaDeviceId]);
 
-  async function dropMedia(event: DragEvent<HTMLDivElement>) {
+  function dropMedia(event: DragEvent<HTMLDivElement>) {
     if (!event.dataTransfer.types.includes('Files')) return;
     event.preventDefault();
     const files = Array.from(event.dataTransfer.files);
     // Some browsers expose an app bundle only as a directory in the item list.
-    const entries = Array.from(event.dataTransfer.items).map((item) => item.webkitGetAsEntry?.());
+    void importMedia(files, Array.from(event.dataTransfer.items).map((item) => item.webkitGetAsEntry?.()));
+  }
+
+  /** Sends dropped or chosen files to the device, or says why they cannot be. */
+  async function importMedia(files: File[], entries: (FileSystemEntry | null | undefined)[] = []) {
     if (files.some((file) => classifyDrop(file.name).kind === 'app')
         || entries.some((entry) => entry && classifyDrop(entry.name).kind === 'app')) {
       setDropNotice({ text: 'App installation requires approval on the Mac or via tether install.', error: true });
@@ -237,7 +243,7 @@ export function Stage({
       return classification.kind === 'media' ? [{ file, fileExtension: classification.fileExtension }] : [];
     });
     if (!media.length || media.length !== files.length || entries.some((entry) => entry?.isDirectory)) {
-      setDropNotice({ text: 'Drop supported image or video files, such as PNG, JPEG, MOV or MP4.', error: true });
+      setDropNotice({ text: 'Only image and video files can be imported, such as PNG, JPEG, MOV or MP4.', error: true });
       return;
     }
     if (files.some((file) => file.size === 0 || file.size > MAX_MEDIA_BYTES)) {
@@ -362,10 +368,26 @@ export function Stage({
           event.dataTransfer.dropEffect = 'copy';
         }
       }}
-      onDrop={(event) => void dropMedia(event)}
+      onDrop={dropMedia}
       data-live={String(mirrorStatus === 'live')}
       data-inspecting={String(mode !== null)}
     >
+      {/* Opened by More Actions ▸ Import Media… */}
+      <input
+        ref={mediaInputRef}
+        id="media-input"
+        type="file"
+        className="visually-hidden"
+        tabIndex={-1}
+        aria-hidden="true"
+        multiple
+        accept={MEDIA_ACCEPT}
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? []);
+          event.target.value = '';
+          if (files.length) void importMedia(files);
+        }}
+      />
       {dropNotice && (
         <div className="absolute bottom-3 left-1/2 z-30 flex max-w-[90%] -translate-x-1/2 items-center gap-2 rounded-lg border border-separator bg-elevated px-3 py-2 shadow-lg">
           <p className={`break-words text-[12px] ${dropNotice.error ? 'text-error' : 'text-primary'}`}

@@ -220,8 +220,9 @@ reverse proxy.
   device or a live multi-device grid, with trackpad/mouse scroll forwarding, trackpad
   pinch-to-zoom, bottom-edge scroll-up to Home, Shake, Mute, Control Center, Notification Center
   and Spotlight for iPhone and iPad simulators, Quick Settings and the notification shade for
-  Android emulators, Siri or Assistant, an orientation picker and drag-and-drop media import into
-  simulator Photos or an Android emulator's gallery), with nothing to install. Its + menu makes a
+  Android emulators, Siri or Assistant, an orientation picker and media import into simulator
+  Photos or an Android emulator's gallery, by drag and drop or More Actions ▸ Import Media…), with
+  nothing to install. Its + menu makes a
   new iOS, iPadOS, watchOS, tvOS or visionOS simulator, or an Android emulator when the Mac has an
   Android SDK with a system image, as the Mac's New Simulator sheet does, or starts a simulator or
   emulator that is shut down. A device's context menu has Reconnect, Stop Mirroring, Copy

@@ -1,13 +1,15 @@
 // The title bar above the mirror canvas, matching the Mac app's CanvasToolbar: sidebar toggle,
 // device name/system, Capture Keyboard, Zoom (Out / Fit / 1:1 / In), Design Tools, Device Frame,
 // More Actions (Type Text, Hide Keyboard, Copy Screen, Inspect Views, Show Touches, the System items,
-// Lock, Volume, Mute, Siri or Assistant, Reconnect, Boot/Shut Down, Appearance), and the Right Inspector toggle.
+// Lock, Volume, Mute, Siri or Assistant, Import Media, Reconnect, Start/Shut Down, Appearance), and
+// the Right Inspector toggle.
 
 import {
   Bell,
   ChevronLeft,
   Copy,
   Fingerprint,
+  ImagePlus,
   Keyboard,
   KeyboardOff,
   Layers3,
@@ -90,6 +92,8 @@ interface TitlebarProps {
   onToggleFrame: () => void;
   showTouches: boolean;
   onToggleShowTouches: (checked: boolean) => void;
+  /** Left out while the live device takes no photos or videos. */
+  onImportMedia?: () => void;
   onOpenTypeText: () => void;
   canGoBack: boolean;
   onGoBack: () => void;
@@ -160,6 +164,7 @@ export function Titlebar({
   onToggleFrame,
   showTouches,
   onToggleShowTouches,
+  onImportMedia,
   onOpenTypeText,
   canGoBack,
   onGoBack,
@@ -468,6 +473,16 @@ export function Titlebar({
                       label="Touch Fingerprint Sensor"
                       disabled={device.state !== 'booted'}
                       onClick={onTouchFingerprint}
+                    />
+                    <MacMenuSeparator />
+                  </>
+                )}
+                {onImportMedia && (
+                  <>
+                    <MacMenuItem
+                      icon={<ImagePlus className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                      label="Import Media…"
+                      onClick={onImportMedia}
                     />
                     <MacMenuSeparator />
                   </>

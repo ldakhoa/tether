@@ -213,6 +213,7 @@ const initialPairingCode = typeof location !== 'undefined' ? takePairingCode() :
 export function App() {
   // DOM refs for Mirror & focus management.
   const stageRef = useRef<HTMLDivElement>(null);
+  const mediaInputRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const modelCanvasRef = useRef<HTMLCanvasElement>(null);
   const modelOverlayRef = useRef<SVGSVGElement>(null);
@@ -723,6 +724,9 @@ export function App() {
   const activeCapabilities = connected && mirrorView.deviceId === selectedDevice?.id
     ? mirrorView.capabilities
     : undefined;
+  // The device photos and videos go to, when the live mirror's device takes them.
+  const mediaDeviceId = mirrorView.status === 'live' && liveDevice?.id === mirrorView.deviceId
+    && liveDevice && acceptsMedia(liveDevice) ? liveDevice.id : null;
 
   const handleThemeChange = useCallback((mode: ThemeMode) => {
     setThemeMode(mode);
@@ -1586,6 +1590,9 @@ export function App() {
             onToggleFrame={toggleFrame}
             showTouches={showTouches}
             onToggleShowTouches={toggleShowTouches}
+            onImportMedia={mediaDeviceId && (connectionRef.current?.protocolVersion ?? 0) >= 5
+              ? () => mediaInputRef.current?.click()
+              : undefined}
             onOpenTypeText={() => setTypeTextOpen(true)}
             canGoBack={canGoBack}
             onGoBack={() => void goBack()}
@@ -1620,9 +1627,8 @@ export function App() {
           <Stage
             hidden={gridActive}
             connection={connectionRef.current}
-            mediaDeviceId={mirrorView.status === 'live' && liveDevice?.id === mirrorView.deviceId
-              && liveDevice && acceptsMedia(liveDevice)
-              ? liveDevice.id : null}
+            mediaDeviceId={mediaDeviceId}
+            mediaInputRef={mediaInputRef}
             stageRef={stageRef}
             canvasRef={canvasRef}
             modelCanvasRef={modelCanvasRef}

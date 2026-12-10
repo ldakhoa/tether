@@ -294,6 +294,12 @@ push card's **Open…** button, or a drop on the card, reads a `.json` or `.apns
 browser's disk, and a payload that names an installed app under `Simulator Target Bundle` chooses
 that app.
 
+## Importing photos and videos
+
+Drop image or video files on the live mirror, or choose **Import Media…** in More Actions, to put
+them in an iPhone or iPad simulator's Photos or an Android emulator's gallery. Each file may be up
+to 25 MiB.
+
 ## Device Settings, App Actions and Recording
 
 The Settings tab shows the selected device's appearance, text size, accessibility settings,
