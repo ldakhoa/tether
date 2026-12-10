@@ -1,10 +1,15 @@
 // Glass capsules of device controls below the mirror, matching the Mac app's MirrorBottomBar:
 // [Home | Screenshot | Record], [Rotate (+ foldable posture & hinge angle)], and a compact
-// live/reconnect status pill.
+// live/reconnect status pill. The rotate button's context menu turns either way or picks an
+// orientation, as the Mac's does.
 
+import { ORIENTATIONS } from '../lib/deviceActions.ts';
 import { isAndroidFlip, postureAngle } from '../lib/frame.ts';
 import { formatDuration } from '../lib/tools.ts';
-import type { Device, DeviceCapabilities, FoldableState, HardwareButton, MirrorStatus, Posture } from '../types.ts';
+import type {
+  Device, DeviceCapabilities, FoldableState, HardwareButton, MirrorStatus, Orientation, Posture,
+} from '../types.ts';
+import { MacContextMenu, MacMenuItem, MacMenuRadioGroup, MacMenuSeparator } from '../ui/MacMenu.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { Icon } from './Icon.tsx';
@@ -31,6 +36,9 @@ interface ToolbarProps {
   onToggleRecording: () => void;
   onRotateLeft: () => void;
   onRotateRight: () => void;
+  /** The mirror's orientation, ticked in the picker. */
+  orientation: Orientation;
+  onSetOrientation: (orientation: Orientation) => void;
   onFoldPosture: (posture: Posture) => void;
   onFoldAngle: (angle: number) => void;
 }
@@ -70,6 +78,8 @@ export function Toolbar({
   onToggleRecording,
   onRotateLeft,
   onRotateRight,
+  orientation,
+  onSetOrientation,
   onFoldPosture,
   onFoldAngle,
 }: ToolbarProps) {
@@ -189,23 +199,42 @@ export function Toolbar({
         )}
       </div>
 
-      {/* Capsule 2: Rotate (click = left, Option-click = right) + foldable posture controls. */}
+      {/* Capsule 2: Rotate (click = left, Option-click = right, a context menu for either and an
+          orientation) + foldable posture controls. */}
       <div className="capsule">
-        <MacTooltip label="Rotate Left (⌥-click Right)" side="top">
-          <button
-            id="button-rotate"
-            type="button"
-            className="capsule-button"
-            aria-label="Rotate Left"
-            disabled={!capabilities?.rotation}
-            onClick={(event) => {
-              if (event.altKey) onRotateRight();
-              else onRotateLeft();
-            }}
-          >
-            <Icon name="rotate" className="icon w-4 h-4" />
-          </button>
-        </MacTooltip>
+        {(() => {
+          const rotateButton = (
+            <MacTooltip label="Rotate Left (⌥-click Right)" side="top">
+              <button
+                id="button-rotate"
+                type="button"
+                className="capsule-button"
+                aria-label="Rotate Left"
+                disabled={!capabilities?.rotation}
+                onClick={(event) => {
+                  if (event.altKey) onRotateRight();
+                  else onRotateLeft();
+                }}
+              >
+                <Icon name="rotate" className="icon w-4 h-4" />
+              </button>
+            </MacTooltip>
+          );
+          if (!capabilities?.rotation) return rotateButton;
+          return (
+            <MacContextMenu trigger={<span id="rotate-menu-trigger" className="contents">{rotateButton}</span>}>
+              <MacMenuItem label="Rotate Left" onClick={onRotateLeft} />
+              <MacMenuItem label="Rotate Right" onClick={onRotateRight} />
+              <MacMenuSeparator />
+              <MacMenuRadioGroup
+                label="Orientation"
+                value={orientation}
+                options={ORIENTATIONS}
+                onValueChange={onSetOrientation}
+              />
+            </MacContextMenu>
+          );
+        })()}
 
         {posture && (
           <div

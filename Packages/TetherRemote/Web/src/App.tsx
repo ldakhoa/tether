@@ -28,7 +28,20 @@ import { INSECURE_CONTEXT_MESSAGE, takePairingCode } from './lib/transport.ts';
 import { GridPanel } from './components/GridPanel.tsx';
 import { NewSimulatorDialog } from './components/NewSimulatorDialog.tsx';
 import { DuplicateEmulatorDialog, EditEmulatorDialog } from './components/EmulatorEditDialogs.tsx';
-import { canDuplicateEmulator, canEditEmulator } from './lib/emulatorEdit.ts';
+import {
+  BOOT_TOOL,
+  SET_SETTING_TOOL,
+  SYSTEM_ACTION_TOOL,
+  assistantButton,
+  canMute,
+  deviceRowMenu,
+  muteArguments,
+  systemMenuItems,
+  volumeFrom,
+} from './lib/deviceActions.ts';
+import type { RowAction, SystemActionName } from './lib/deviceActions.ts';
+import { RenameDeviceDialog, ShutDownDialog } from './components/DeviceRowDialogs.tsx';
+import type { DeviceAction } from './components/Sidebar.tsx';
 import { PairDialog } from './components/PairDialog.tsx';
 import { ScreenshotDialog } from './components/ScreenshotDialog.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
@@ -56,6 +69,7 @@ import type {
   HardwareButton,
   InspectAPI,
   MirrorView,
+  Orientation,
   Rect,
   RemoteTool,
   Screenshot,
@@ -249,6 +263,14 @@ export function App() {
   // The stopped Android emulator whose Edit… or Duplicate… sheet is open.
   const [editingEmulator, setEditingEmulator] = useState<Device | null>(null);
   const [duplicatingEmulator, setDuplicatingEmulator] = useState<Device | null>(null);
+  const [renamingDevice, setRenamingDevice] = useState<Device | null>(null);
+  const [confirmingShutDown, setConfirmingShutDown] = useState<Device | null>(null);
+  /** The device whose mirror the person stopped; it stays stopped until Start Mirroring. */
+  const [stoppedMirrorId, setStoppedMirrorId] = useState<string | null>(null);
+  const stoppedMirrorIdRef = useRef<string | null>(null);
+  /** Simulators this page muted, with the volume each had (null when it was not known). */
+  const [mutedVolumes, setMutedVolumes] = useState(() => new Map<string, number | null>());
+  const runRowActionRef = useRef<(device: Device, action: RowAction) => void>(() => {});
   const [viewInspectorOpen, setViewInspectorOpen] = useState(false);
   const [designTools, setDesignTools] = useState<DesignToolsState>(() => readDesignTools());
   const [screenGeometry, setScreenGeometry] = useState<{ rect: Rect | null; radius: string }>({
@@ -433,7 +455,8 @@ export function App() {
     const input = inputRef.current;
     if (!connection || !mirror || !input) return;
     const device = list.find((entry) => entry.id === chosenId) ?? null;
-    if (gridActiveRef.current || !device || device.state !== 'booted' || !connection.isConnected) {
+    if (gridActiveRef.current || !device || device.state !== 'booted' || !connection.isConnected
+      || device.id === stoppedMirrorIdRef.current) {
       if (mirror.deviceId !== null) {
         input.cancelAll();
         mirror.stop();
@@ -811,12 +834,15 @@ export function App() {
     return connection.request((requestId) => callToolMessage(requestId, deviceId, tool, args));
   }, []);
 
-  const deviceActions = useCallback((device: Device) => [
-    ...(canEditEmulator(device, toolNameSet)
-      ? [{ label: 'Edit…', onClick: () => setEditingEmulator(device) }] : []),
-    ...(canDuplicateEmulator(device, toolNameSet)
-      ? [{ label: 'Duplicate…', onClick: () => setDuplicatingEmulator(device) }] : []),
-  ], [toolNameSet]);
+  const deviceActions = useCallback((device: Device): DeviceAction[] => {
+    const mirroring = mirrorView.deviceId === device.id && mirrorView.status !== 'idle';
+    const canCopy = globalThis.isSecureContext && typeof navigator.clipboard?.writeText === 'function';
+    const busy = bootingIds.has(device.id) || shuttingDownIds.has(device.id);
+    const entries = deviceRowMenu(device, { tools: toolNameSet, mirroring, canCopy, busy });
+    return entries.map((entry) => (entry === 'separator'
+      ? entry
+      : { label: entry.label, onClick: () => runRowActionRef.current(device, entry.action) }));
+  }, [toolNameSet, mirrorView.deviceId, mirrorView.status, bootingIds, shuttingDownIds]);
 
   const emulatorSaved = useCallback((message: string) => {
     setEditingEmulator(null);
@@ -1060,6 +1086,10 @@ export function App() {
       } else {
         text = describeState(selectedDevice);
       }
+    } else if (stoppedMirrorId === selectedDevice.id) {
+      title = 'Mirroring Stopped';
+      text = 'The device keeps running, and agents can still use it.';
+      button = { label: 'Start Mirroring', action: () => runRowActionRef.current(selectedDevice, 'reconnect') };
     } else if (mirrorView.status === 'starting') {
       title = '';
       text = 'Starting the picture…';
@@ -1071,7 +1101,7 @@ export function App() {
     return { visible: Boolean(title || text), title, text, button };
   }, [
     fatalError, connected, selectedDevice, mirrorView.status, mirrorView.reason,
-    connectionState, devices.length, bootingIds, bootDevice, selectDevice,
+    connectionState, devices.length, bootingIds, bootDevice, selectDevice, stoppedMirrorId,
   ]);
 
   const toggleTools = useCallback(() => {
@@ -1260,7 +1290,7 @@ export function App() {
 
   const shutdownDevice = useCallback(async (device: Device) => {
     const connection = connectionRef.current;
-    if (!connection) return;
+    if (!connection) return false;
     setShuttingDownIds((prev) => new Set(prev).add(device.id));
     try {
       if (canShutdown) {
@@ -1269,6 +1299,7 @@ export function App() {
       } else {
         await connection.request((requestId) => ({ type: 'shutdown', requestId, deviceId: device.id }));
       }
+      return true;
     } catch (error) {
       setShuttingDownIds((prev) => {
         const next = new Set(prev);
@@ -1276,6 +1307,7 @@ export function App() {
         return next;
       });
       showToast(`${device.name} did not shut down. ${errorMessage(error)}`);
+      return false;
     }
   }, [canShutdown, showToast]);
 
@@ -1307,9 +1339,112 @@ export function App() {
     const id = selectedIdRef.current;
     const mirror = mirrorRef.current;
     if (!id || !mirror) return;
+    if (stoppedMirrorIdRef.current === id) {
+      stoppedMirrorIdRef.current = null;
+      setStoppedMirrorId(null);
+    }
     mirror.stop();
     syncMirror(devicesRef.current, id);
   }, [syncMirror]);
+
+  /** The Mac's Stop Mirroring: the picture stops and the device keeps running. */
+  const stopMirroring = useCallback((device: Device) => {
+    stoppedMirrorIdRef.current = device.id;
+    setStoppedMirrorId(device.id);
+    inputRef.current?.cancelAll();
+    if (mirrorRef.current?.deviceId === device.id) mirrorRef.current.stop();
+  }, []);
+
+  /** Starts a stopped Android emulator without its saved state. */
+  const coldBootDevice = useCallback(async (device: Device) => {
+    setBootingIds((prev) => new Set(prev).add(device.id));
+    try {
+      replyText(await callDeviceTool(device.id, BOOT_TOOL, { cold_boot: true }), 'boot reply');
+    } catch (error) {
+      setBootingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(device.id);
+        return next;
+      });
+      showToast(`${device.name} did not start. ${errorMessage(error)}`);
+    }
+  }, [callDeviceTool, showToast]);
+
+  const copyIdentifier = useCallback(async (device: Device) => {
+    try {
+      // The browser's own clipboard, on the person's click; never the Mac's.
+      await navigator.clipboard.writeText(device.id);
+    } catch (error) {
+      showToast(`Could not copy. ${errorMessage(error)}`);
+    }
+  }, [showToast]);
+
+  const runRowAction = (device: Device, action: RowAction) => {
+    switch (action) {
+      case 'reconnect': reconnectMirror(); break;
+      case 'stopMirroring': stopMirroring(device); break;
+      case 'copyIdentifier': void copyIdentifier(device); break;
+      case 'rename': setRenamingDevice(device); break;
+      case 'edit': setEditingEmulator(device); break;
+      case 'duplicate': setDuplicatingEmulator(device); break;
+      case 'start': void bootDevice(device); break;
+      case 'coldBoot': void coldBootDevice(device); break;
+      case 'restart':
+        void shutdownDevice(device).then((done) => {
+          if (done) void bootDevice(device);
+        });
+        break;
+      case 'shutDown': setConfirmingShutDown(device); break;
+    }
+  };
+  runRowActionRef.current = runRowAction;
+
+  const systemAction = useCallback(async (action: SystemActionName) => {
+    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    if (!device) return;
+    try {
+      replyText(await callDeviceTool(device.id, SYSTEM_ACTION_TOOL, { action }), 'system action reply');
+    } catch (error) {
+      showToast(errorMessage(error));
+    }
+  }, [callDeviceTool, showToast]);
+
+  /** Mute turns a simulator's volume to 0 and remembers the one it had; Unmute brings it back. */
+  const toggleMute = useCallback(async () => {
+    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    if (!device) return;
+    const muted = mutedVolumes.has(device.id);
+    try {
+      let previous: number | null = null;
+      if (!muted) {
+        previous = await callDeviceTool(device.id, 'get_device_settings', { format: 'json' })
+          .then(volumeFrom, () => null);
+      }
+      const args = muteArguments(!muted, muted ? mutedVolumes.get(device.id) ?? null : null);
+      replyText(await callDeviceTool(device.id, SET_SETTING_TOOL, args), 'volume reply');
+      setMutedVolumes((prev) => {
+        const next = new Map(prev);
+        if (muted) next.delete(device.id);
+        else next.set(device.id, previous);
+        return next;
+      });
+    } catch (error) {
+      showToast(errorMessage(error));
+    }
+  }, [callDeviceTool, mutedVolumes, showToast]);
+
+  const setOrientation = useCallback(async (orientation: Orientation) => {
+    const mirror = mirrorRef.current;
+    const connection = connectionRef.current;
+    if (!mirror?.deviceId || !connection || mirror.orientation === orientation) return;
+    try {
+      await connection.request((requestId) => ({
+        type: 'setOrientation', requestId, deviceId: mirror.deviceId, orientation,
+      }));
+    } catch (error) {
+      showToast(`The device did not turn. ${errorMessage(error)}`);
+    }
+  }, [showToast]);
 
   const startPanelResize = useCallback((side: 'sidebar' | 'inspector', event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -1461,6 +1596,11 @@ export function App() {
             onShake={() => void shake()}
             canTouchFingerprint={canTouchFingerprintSelected}
             onTouchFingerprint={() => void touchFingerprint()}
+            systemItems={selectedDevice ? systemMenuItems(selectedDevice, toolNameSet) : []}
+            onSystemAction={(action) => void systemAction(action)}
+            canMute={Boolean(selectedDevice && canMute(selectedDevice, toolNameSet))}
+            muted={Boolean(selectedDevice && mutedVolumes.has(selectedDevice.id))}
+            onToggleMute={() => void toggleMute()}
             onCopyScreen={() => void copyScreen()}
             canInspectViews={canInspect}
             onInspectViews={openViewInspector}
@@ -1548,6 +1688,8 @@ export function App() {
               onToggleRecording={toggleRecording}
               onRotateLeft={() => rotateDevice('left')}
               onRotateRight={() => rotateDevice('right')}
+              orientation={mirrorView.orientation}
+              onSetOrientation={(orientation) => void setOrientation(orientation)}
               onFoldPosture={(posture) => fold({ type: 'posture', posture })}
               onFoldAngle={(degrees) => fold({ type: 'hingeAngle', degrees })}
             />
@@ -1609,6 +1751,20 @@ export function App() {
         onClose={() => setDuplicatingEmulator(null)}
         callDeviceTool={callDeviceTool}
         onDuplicated={emulatorDuplicated}
+      />
+      <RenameDeviceDialog
+        device={renamingDevice}
+        onClose={() => setRenamingDevice(null)}
+        callDeviceTool={callDeviceTool}
+        onRenamed={(message) => {
+          setRenamingDevice(null);
+          showToast(message);
+        }}
+      />
+      <ShutDownDialog
+        device={confirmingShutDown}
+        onClose={() => setConfirmingShutDown(null)}
+        onShutDown={(device) => void shutdownDevice(device)}
       />
       {viewInspectorOpen && !gridActive && (
         <ViewInspector

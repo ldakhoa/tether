@@ -218,12 +218,15 @@ reverse proxy.
   devices over the network. Pair with a code, a QR code or a link. A browser can do it too:
   Settings ▸ Remote ▸ Open in Browser opens a page that mirrors and controls the devices (single
   device or a live multi-device grid, with trackpad/mouse scroll forwarding, trackpad
-  pinch-to-zoom, bottom-edge scroll-up to Home, Shake for iPhone and iPad simulators and
-  drag-and-drop media import into simulator Photos or an Android emulator's gallery), with nothing to install. Its + menu makes a
+  pinch-to-zoom, bottom-edge scroll-up to Home, Shake, Mute, Control Center, Notification Center
+  and Spotlight for iPhone and iPad simulators, Quick Settings and the notification shade for
+  Android emulators, Siri or Assistant, an orientation picker and drag-and-drop media import into
+  simulator Photos or an Android emulator's gallery), with nothing to install. Its + menu makes a
   new iOS, iPadOS, watchOS, tvOS or visionOS simulator, or an Android emulator when the Mac has an
-  Android SDK with a system image, as the Mac's New Simulator sheet does, or starts one that is
-  shut down, and a stopped Android emulator's context menu has Edit… and Duplicate…; deleting a
-  simulator or an emulator stays on the Mac. Allow on
+  Android SDK with a system image, as the Mac's New Simulator sheet does, or starts a simulator or
+  emulator that is shut down. A device's context menu has Reconnect, Stop Mirroring, Copy
+  Identifier, Start, Restart and Shut Down…, and for a stopped Android emulator Cold Boot,
+  Rename…, Edit… and Duplicate…; deleting or wiping a simulator or an emulator stays on the Mac. Allow on
   This Network lets other machines on the same network open the page over HTTPS too, and an SSH
   forward, `tether remote browser --tunnel`, `tether serve --tunnel` (standalone without
   Tether.app), an HTTPS reverse proxy or development-server middleware (`Tools/tether-middleware`)

@@ -182,6 +182,19 @@ On an Android emulator, **More Actions ▸ Touch Fingerprint Sensor** touches it
 finger, through the same tool. It does something only when the device has a screen lock and that
 fingerprint is enrolled.
 
+More Actions also has the Mac's system items, through `system_action` as well: **Control Center**,
+**Notification Center** and **Spotlight Search** on an iPhone or iPad simulator, and **Quick
+Settings** and **Notification Shade** on an Android emulator. Under the volume buttons are **Siri**
+(**Assistant** on Android), which presses the device's button, and, on an iPhone or iPad
+simulator, **Mute**: a simulator has no ring/silent switch, so the page turns its volume to 0 with
+`set_device_setting` and **Unmute** brings back the volume it had. A browser may pass
+`system_action` only the actions that open system UI or that a person does by hand: Control
+Center, Notification Center, Spotlight, shake and a touch of the first finger.
+
+A secondary click or long press on the rotate button opens **Rotate Left**, **Rotate Right** and an
+**Orientation** picker (Portrait, Landscape Left, Upside Down, Landscape Right) with the current
+one ticked, as on the Mac.
+
 Use **Grid View** in the title bar to see running devices together. Each page shows up to four
 live previews. Select a card or **Focus** to control that device, or use the card's **Shut Down**
 action for a simulator or emulator. The section below the previews offers **Start** for stopped
@@ -192,8 +205,9 @@ devices.
 ## New simulators
 
 When the host offers `list_simulator_models` and `create_simulator`, the sidebar's **+** menu (Add
-Simulator) has **New Simulator…** and, under **Start a Simulator**, the simulators that are shut
-down. The sheet follows the Mac's: a device type grouped by family, the OS versions that run it
+Simulator) has **New Simulator…**. Under **Start a Simulator** and **Start an Emulator** it lists
+the simulators and Android emulators that are shut down, so the menu is there whenever one is,
+even when the browser may not make one. The sheet follows the Mac's: a device type grouped by family, the OS versions that run it
 (newest first), and a name that follows the type until you type your own. When the Mac has an
 Android SDK the sheet also offers **Android** beside **Apple**, as the Mac's sheet does: a device
 profile (**Device**, with its screen under **Hardware**), an installed **System Image**, and the
@@ -210,11 +224,28 @@ overwritten. The page offers no delete: a person deletes simulators and emulator
 the Mac. The demo host (`tether-remote-host --demo`) answers both tools with synthetic device
 types, an Android profile and a system image.
 
+## A device's context menu
+
+A secondary click on a row in the sidebar, or a long press on a touch screen, opens what the Mac's
+row menu offers that is safe from a browser, in its order, leaving out what does not apply:
+
+- **Reconnect** and **Stop Mirroring** for the device being mirrored. Stop Mirroring stops the
+  picture and leaves the device running; **Start Mirroring** in its place brings it back.
+- **Copy UDID**, **Copy AVD Name** or **Copy ADB Serial**, onto the browser's own clipboard.
+- **Rename…** (below), **Edit…** and **Duplicate…** for a shut-down Android emulator.
+- **Restart** and **Shut Down…** for a running simulator or emulator, which asks first as the Mac
+  does, or **Start** for a stopped one and, for an Android emulator, **Cold Boot**, which starts it
+  without its saved state through `boot_device` with `cold_boot`. The saved state stays, and is
+  replaced as usual when the emulator next shuts down.
+
+Rename… sends `edit_emulator` only a `name`, checked as for a new simulator. A simulator's name is
+changed in Tether on the Mac. The menu never offers Delete, Wipe Data or Remove from List: what
+erases a device is left to the person at the Mac.
+
 ## Editing and duplicating an emulator
 
-When the host offers `edit_emulator` and `duplicate_emulator`, a shut-down Android emulator's row
-in the sidebar has a context menu (a secondary click, or a long press on a touch screen) with
-**Edit…** and **Duplicate…**, as on the Mac. Edit reads the emulator's settings with
+When the host offers `edit_emulator` and `duplicate_emulator`, a shut-down Android emulator's
+context menu in the sidebar has **Edit…** and **Duplicate…**, as on the Mac. Edit reads the emulator's settings with
 `edit_emulator` and `format: "json"` each time it opens: its name, **Memory** (common sizes up to
 16 GB, and the current one), **Processor** (one core up to every core of the Mac, and the current
 number), the internal **Storage**, shown but fixed because growing it loses the emulator's recent
@@ -228,7 +259,8 @@ only `name`, `memory_mb` (512 to 65536), `cores` (1 to 64), `boot` and `format` 
 only `name` for a copy, checks a new name as for a new simulator, and counts a copy against the
 same limit of 10. A running emulator, another kind of device and a taken AVD ID are refused, and
 neither tool erases or overwrites anything. The demo host lists a stopped emulator, Demo Pixel 9,
-and keeps its edits and copies in memory.
+and keeps its edits and copies in memory; it also answers `boot_device`, with or without
+`cold_boot`, and `shutdown_device`.
 
 ## Reports
 

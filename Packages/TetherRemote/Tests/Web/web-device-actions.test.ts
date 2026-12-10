@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  ORIENTATIONS,
+  UNMUTED_VOLUME,
+  assistantButton,
+  canColdBoot,
+  canMute,
+  canRename,
+  deviceRowMenu,
+  identifierLabel,
+  muteArguments,
+  renameArguments,
+  renameProblem,
+  shutDownPrompt,
+  systemMenuItems,
+  volumeFrom,
+} from '../../Web/src/lib/deviceActions.ts';
+import type { RowMenuContext, RowMenuEntry } from '../../Web/src/lib/deviceActions.ts';
+import type { Device, RemoteResult } from '../../Web/src/types.ts';
+
+const emulator = (overrides: Partial<Device> = {}): Device => ({
+  id: 'Test_Pixel',
+  name: 'Test Pixel',
+  kind: 'emulator',
+  platform: 'android',
+  state: 'shutdown',
+  canBoot: true,
+  ...overrides,
+});
+
+const simulator = (overrides: Partial<Device> = {}): Device => ({
+  id: '00000000-0000-0000-0000-00000000A001',
+  name: 'Test iPhone',
+  kind: 'simulator',
+  platform: 'ios',
+  state: 'booted',
+  canBoot: true,
+  ...overrides,
+});
+
+const phone = (overrides: Partial<Device> = {}): Device => ({
+  id: '00000000-0000-0000-0000-00000000A002',
+  name: 'Test Phone',
+  kind: 'physical',
+  platform: 'ios',
+  state: 'booted',
+  canBoot: false,
+  ...overrides,
+});
+
+const ALL_TOOLS = new Set([
+  'boot_device', 'shutdown_device', 'edit_emulator', 'duplicate_emulator', 'system_action', 'set_device_setting',
+]);
+
+const context = (overrides: Partial<RowMenuContext> = {}): RowMenuContext => ({
+  tools: ALL_TOOLS,
+  mirroring: false,
+  canCopy: true,
+  busy: false,
+  ...overrides,
+});
+
+const labels = (entries: RowMenuEntry[]) => entries.map((entry) => (entry === 'separator' ? '—' : entry.label));
+
+test('a stopped emulator offers copying, its changes and both ways to start, in the Mac order', () => {
+  assert.deepEqual(labels(deviceRowMenu(emulator(), context())), [
+    'Copy AVD Name', '—', 'Rename…', 'Edit…', 'Duplicate…', '—', 'Start', 'Cold Boot',
+  ]);
+});
+
+test('a running device being mirrored offers the mirror, Restart and Shut Down…, and nothing that changes it', () => {
+  assert.deepEqual(labels(deviceRowMenu(simulator(), context({ mirroring: true }))), [
+    'Reconnect', 'Stop Mirroring', '—', 'Copy UDID', '—', 'Restart', 'Shut Down…',
+  ]);
+  // A running emulator cannot be renamed, edited or copied: those wait until it is stopped.
+  assert.deepEqual(labels(deviceRowMenu(emulator({ state: 'booted' }), context())), [
+    'Copy AVD Name', '—', 'Restart', 'Shut Down…',
+  ]);
+});
+
+test('the menu leaves out what the host does not offer', () => {
+  const none = new Set<string>();
+  assert.deepEqual(labels(deviceRowMenu(emulator(), context({ tools: none, canCopy: false }))), ['Start']);
+  // Without boot_device there is no cold boot; Start uses the protocol's own Boot.
+  assert.deepEqual(
+    labels(deviceRowMenu(emulator(), context({ tools: new Set(['edit_emulator']), canCopy: false }))),
+    ['Rename…', 'Edit…', '—', 'Start'],
+  );
+  // A device the host cannot start or stop offers no lifecycle at all.
+  assert.deepEqual(labels(deviceRowMenu(simulator({ canBoot: false }), context({ canCopy: false }))), []);
+});
+
+test('a real device offers only copying and its mirror', () => {
+  assert.deepEqual(labels(deviceRowMenu(phone(), context({ mirroring: true }))), [
+    'Reconnect', 'Stop Mirroring', '—', 'Copy UDID',
+  ]);
+  assert.deepEqual(labels(deviceRowMenu(phone({ platform: 'android' }), context())), ['Copy ADB Serial']);
+});
+
+test('while a device starts or stops, nothing else can start or change it', () => {
+  assert.deepEqual(labels(deviceRowMenu(emulator(), context({ busy: true }))), ['Copy AVD Name']);
+  assert.deepEqual(labels(deviceRowMenu(simulator({ state: 'booting' }), context())), ['Copy UDID']);
+  // The mirror's items need a running device.
+  assert.deepEqual(labels(deviceRowMenu(simulator({ state: 'shuttingDown' }), context({ mirroring: true }))), ['Copy UDID']);
+});
+
+test('no item deletes, wipes or hides a device', () => {
+  const devices = [emulator(), emulator({ state: 'booted' }), simulator(), simulator({ state: 'shutdown' }), phone()];
+  for (const device of devices) {
+    for (const entry of deviceRowMenu(device, context({ mirroring: true }))) {
+      if (entry === 'separator') continue;
+      assert.doesNotMatch(entry.label, /Delete|Wipe|Remove|Unpair|Erase/);
+    }
+  }
+});
+
+test('Rename, Cold Boot and the identifier follow the device kind', () => {
+  assert.equal(canRename(emulator(), ALL_TOOLS), true);
+  assert.equal(canRename(emulator({ state: 'booted' }), ALL_TOOLS), false);
+  assert.equal(canRename(simulator({ state: 'shutdown' }), ALL_TOOLS), false);
+  assert.equal(canColdBoot(emulator(), ALL_TOOLS), true);
+  assert.equal(canColdBoot(emulator({ canBoot: false }), ALL_TOOLS), false);
+  assert.equal(canColdBoot(simulator({ state: 'shutdown' }), ALL_TOOLS), false);
+  assert.equal(identifierLabel(simulator()), 'UDID');
+  assert.equal(identifierLabel(emulator()), 'AVD Name');
+  assert.equal(identifierLabel(phone({ platform: 'android' })), 'ADB Serial');
+});
+
+test('Rename sends a trimmed new name that Tether would take, and nothing else', () => {
+  const device = emulator();
+  assert.deepEqual(renameArguments(device, '  Test Pixel 2 '), { name: 'Test Pixel 2' });
+  assert.equal(renameArguments(device, 'Test Pixel'), null);
+  assert.equal(renameArguments(device, '   '), null);
+  assert.equal(renameProblem(device, 'Test Pixel'), null);
+  assert.equal(renameProblem(device, ''), null);
+  assert.match(renameProblem(device, 'bad/name') ?? '', /not "\/"/);
+  assert.equal(renameArguments(device, 'bad/name'), null);
+  assert.match(renameProblem(device, 'x'.repeat(65)) ?? '', /at most 64/);
+});
+
+test('Shut Down asks as the Mac does', () => {
+  assert.deepEqual(shutDownPrompt(simulator()), {
+    title: 'Shut Down “Test iPhone”?',
+    message: 'Apps running on it, and any agent using it, will stop.',
+  });
+});
+
+test('the system items follow the Mac names for each platform and need system_action', () => {
+  const names = (device: Device, tools = ALL_TOOLS) => systemMenuItems(device, tools).map((item) => `${item.label}=${item.action}`);
+  assert.deepEqual(names(simulator()), [
+    'Control Center=control_center', 'Notification Center=notification_center', 'Spotlight Search=spotlight',
+  ]);
+  assert.deepEqual(names(simulator({ platform: 'ipadOs' })).length, 3);
+  assert.deepEqual(names(emulator({ state: 'booted' })), [
+    'Quick Settings=control_center', 'Notification Shade=notification_center',
+  ]);
+  assert.deepEqual(names(simulator({ platform: 'watchOs' })), []);
+  assert.deepEqual(names(phone()), []);
+  assert.deepEqual(names(simulator(), new Set(['set_device_setting'])), []);
+});
+
+test('Mute is offered on iPhone and iPad simulators and turns the volume down, then back', () => {
+  assert.equal(canMute(simulator(), ALL_TOOLS), true);
+  assert.equal(canMute(simulator({ platform: 'watchOs' }), ALL_TOOLS), false);
+  assert.equal(canMute(emulator({ state: 'booted' }), ALL_TOOLS), false);
+  assert.equal(canMute(phone(), ALL_TOOLS), false);
+  assert.equal(canMute(simulator(), new Set(['system_action'])), false);
+  assert.deepEqual(muteArguments(true, 0.8), { setting: 'volume', value: 0 });
+  assert.deepEqual(muteArguments(false, 0.8), { setting: 'volume', value: 0.8 });
+  assert.deepEqual(muteArguments(false, null), { setting: 'volume', value: UNMUTED_VOLUME });
+  assert.deepEqual(muteArguments(false, 0), { setting: 'volume', value: UNMUTED_VOLUME });
+});
+
+test('the volume is read from the settings JSON', () => {
+  const reply = (value: unknown): RemoteResult => ({ type: 'tool', text: JSON.stringify(value), isError: false, truncated: false });
+  assert.equal(volumeFrom(reply({ settings: { volume: { value: 0.25, supported: true } } })), 0.25);
+  assert.equal(volumeFrom(reply({ settings: { volume: { value: null } } })), null);
+  assert.equal(volumeFrom(reply({ settings: {} })), null);
+  assert.equal(volumeFrom(reply({ settings: { volume: { value: 7 } } })), null);
+});
+
+test('the assistant button is Siri on Apple devices and Assistant on Android', () => {
+  assert.deepEqual(assistantButton(simulator()), { label: 'Siri', button: 'siri' });
+  assert.deepEqual(assistantButton(emulator()), { label: 'Assistant', button: 'siri' });
+});
+
+test('the orientation picker lists the four orientations in the Mac order', () => {
+  assert.deepEqual(ORIENTATIONS.map((entry) => entry.label), ['Portrait', 'Landscape Left', 'Upside Down', 'Landscape Right']);
+  assert.deepEqual(ORIENTATIONS.map((entry) => entry.value), ['portrait', 'landscapeLeft', 'portraitUpsideDown', 'landscapeRight']);
+});

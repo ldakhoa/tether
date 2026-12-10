@@ -1,12 +1,12 @@
 // The sidebar: mirrors Tether Mac's DeviceSidebar — a neutral fill on the selected row,
 // collapsible sections (Devices, Simulators capped at 5 with "Show N More", Android Emulators,
 // Unavailable), double-click to boot, a context menu on a row when there is something to offer
-// (Edit… and Duplicate… for a stopped Android emulator), bottom Filter (⌘F) capsule with Sort &
-// Show, and the Add Simulator menu (New Simulator…, Start a Simulator) when Tether lets this
-// browser make one.
+// (see lib/deviceActions.ts), bottom Filter (⌘F) capsule with Sort & Show, and the Add Simulator
+// menu: New Simulator… when Tether lets this browser make one, then Start a Simulator and Start an
+// Emulator for the ones that are shut down.
 
 import { ArrowUpDown, ChevronDown, ListFilter, Plus, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, Ref } from 'react';
 import type { ConnectionState, Device } from '../types.ts';
 import {
@@ -80,11 +80,8 @@ function DeviceTile({ device, status }: { device: Device | null; status: string 
   );
 }
 
-/** An item in a device row's context menu. */
-export interface DeviceAction {
-  label: string;
-  onClick: () => void;
-}
+/** An item in a device row's context menu, or a line between groups. */
+export type DeviceAction = { label: string; onClick: () => void } | 'separator';
 
 function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
   device: Device;
@@ -144,9 +141,9 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
     <li>
       {actions.length ? (
         <MacContextMenu trigger={row}>
-          {actions.map((action) => (
-            <MacMenuItem key={action.label} label={action.label} onClick={action.onClick} />
-          ))}
+          {actions.map((action, index) => (action === 'separator'
+            ? <MacMenuSeparator key={`separator-${index}`} />
+            : <MacMenuItem key={action.label} label={action.label} onClick={action.onClick} />))}
         </MacContextMenu>
       ) : row}
     </li>
@@ -238,7 +235,7 @@ interface SidebarProps {
   onOpenPairing: () => void;
   /** Opens the New Simulator sheet; absent when Tether does not let this browser make one. */
   onNewSimulator?: () => void;
-  /** What a device row's context menu offers (Edit… and Duplicate… for a stopped emulator). */
+  /** What a device row's context menu offers. */
   deviceActions?: (device: Device) => DeviceAction[];
   shown: boolean;
   compact: boolean;
@@ -372,12 +369,10 @@ export function Sidebar({
               {hostName}
             </h1>
           </div>
-          {onNewSimulator && (
-            <AddSimulatorMenu devices={devices} onNewSimulator={onNewSimulator} onStart={(device) => {
-              onSelect(device.id);
-              onBoot(device);
-            }} />
-          )}
+          <AddSimulatorMenu devices={devices} onNewSimulator={onNewSimulator} onStart={(device) => {
+            onSelect(device.id);
+            onBoot(device);
+          }} />
           <MacTooltip label="Hide Sidebar">
             <button
               ref={hideButtonRef}
@@ -569,20 +564,26 @@ export function Sidebar({
   );
 }
 
-/** The Mac toolbar's Add Simulator menu: make a simulator, or start one that is shut down. */
+/** The Mac toolbar's Add Simulator menu: make a simulator, or start a simulator or an Android
+ *  emulator that is shut down. Absent when it would be empty. */
 function AddSimulatorMenu({
   devices,
   onNewSimulator,
   onStart,
 }: {
   devices: Device[];
-  onNewSimulator: () => void;
+  onNewSimulator?: () => void;
   onStart: (device: Device) => void;
 }) {
   // By name, as the Mac's menu lists them: `devices` arrives in the sidebar's Recent order.
-  const stopped = devices
-    .filter((device) => device.kind === 'simulator' && device.state === 'shutdown' && device.canBoot)
+  const stopped = (kind: Device['kind']) => devices
+    .filter((device) => device.kind === kind && device.state === 'shutdown' && device.canBoot)
     .sort(inDisplayOrder);
+  const groups = [
+    { label: 'Start a Simulator', devices: stopped('simulator') },
+    { label: 'Start an Emulator', devices: stopped('emulator') },
+  ].filter((group) => group.devices.length > 0);
+  if (!onNewSimulator && groups.length === 0) return null;
   return (
     <MacMenu
       align="end"
@@ -592,17 +593,17 @@ function AddSimulatorMenu({
         </button>
       )}
     >
-      <MacMenuItem label="New Simulator…" onClick={onNewSimulator} />
-      {stopped.length > 0 && (
-        <>
-          <MacMenuSeparator />
-          <MacMenuGroup label="Start a Simulator">
-            {stopped.map((device) => (
+      {onNewSimulator && <MacMenuItem label="New Simulator…" onClick={onNewSimulator} />}
+      {groups.map((group, index) => (
+        <Fragment key={group.label}>
+          {(onNewSimulator || index > 0) && <MacMenuSeparator />}
+          <MacMenuGroup label={group.label}>
+            {group.devices.map((device) => (
               <MacMenuItem key={device.id} label={device.name} onClick={() => onStart(device)} />
             ))}
           </MacMenuGroup>
-        </>
-      )}
+        </Fragment>
+      ))}
     </MacMenu>
   );
 }

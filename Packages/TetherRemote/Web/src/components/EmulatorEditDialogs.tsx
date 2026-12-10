@@ -43,7 +43,7 @@ const BOOT_OPTIONS: ReadonlyArray<{ value: BootOption; label: string }> = [
 ];
 
 /** Shows a `<dialog>` modally while `open`. */
-function useModal(open: boolean): RefObject<HTMLDialogElement | null> {
+export function useModal(open: boolean): RefObject<HTMLDialogElement | null> {
   const dialogRef = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -57,7 +57,7 @@ function useModal(open: boolean): RefObject<HTMLDialogElement | null> {
   return dialogRef;
 }
 
-function Header({ id, icon, title, subtitle }: { id: string; icon: ReactNode; title: string; subtitle: string }) {
+export function Header({ id, icon, title, subtitle }: { id: string; icon: ReactNode; title: string; subtitle: string }) {
   return (
     <div className="flex items-center gap-2.5">
       <div className="flex items-center justify-center w-9 h-9 rounded-xl bg-accent/14 text-accent flex-none">
@@ -71,7 +71,7 @@ function Header({ id, icon, title, subtitle }: { id: string; icon: ReactNode; ti
   );
 }
 
-function ErrorBox({ message }: { message: string | null }) {
+export function ErrorBox({ message }: { message: string | null }) {
   if (!message) return null;
   return (
     <p className="px-2.5 py-1.5 rounded-[8px] bg-error/12 border border-error/25 text-[11.5px] text-error break-words" role="alert">
@@ -80,7 +80,7 @@ function ErrorBox({ message }: { message: string | null }) {
   );
 }
 
-function Footer({ busy, busyLabel, action, ready, onClose }: {
+export function Footer({ busy, busyLabel, action, ready, onClose }: {
   busy: boolean;
   busyLabel: string;
   action: string;

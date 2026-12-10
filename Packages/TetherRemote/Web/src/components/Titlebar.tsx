@@ -1,9 +1,10 @@
 // The title bar above the mirror canvas, matching the Mac app's CanvasToolbar: sidebar toggle,
 // device name/system, Capture Keyboard, Zoom (Out / Fit / 1:1 / In), Design Tools, Device Frame,
-// More Actions (Type Text, Hide Keyboard, Copy Screen, Inspect Views, Show Touches, Lock, Volume,
-// Reconnect, Boot/Shut Down, Appearance), and the Right Inspector toggle.
+// More Actions (Type Text, Hide Keyboard, Copy Screen, Inspect Views, Show Touches, the System items,
+// Lock, Volume, Mute, Siri or Assistant, Reconnect, Boot/Shut Down, Appearance), and the Right Inspector toggle.
 
 import {
+  Bell,
   ChevronLeft,
   Copy,
   Fingerprint,
@@ -12,17 +13,23 @@ import {
   Layers3,
   LayoutGrid,
   Lock,
+  Mic,
   Monitor,
   Moon,
   Play,
   Power,
   RefreshCw,
+  Search,
+  SlidersHorizontal,
   Sun,
   Vibrate,
   Volume1,
   Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type { Ref } from 'react';
+import { assistantButton } from '../lib/deviceActions.ts';
+import type { SystemActionName, SystemMenuItem } from '../lib/deviceActions.ts';
 import { describeSystem } from '../lib/devices.ts';
 import type { StreamCodecPreference } from '../lib/streamCodec.ts';
 import type {
@@ -42,6 +49,12 @@ import {
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { DesignToolsPopover } from './DesignToolsPopover.tsx';
 import { Icon } from './Icon.tsx';
+
+const SYSTEM_ICONS: Record<SystemActionName, typeof Bell> = {
+  control_center: SlidersHorizontal,
+  notification_center: Bell,
+  spotlight: Search,
+};
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -86,6 +99,12 @@ interface TitlebarProps {
   onShake: () => void;
   canTouchFingerprint: boolean;
   onTouchFingerprint: () => void;
+  /** Control Center, Notification Center and Spotlight, as the device has them. */
+  systemItems: SystemMenuItem[];
+  onSystemAction: (action: SystemActionName) => void;
+  canMute: boolean;
+  muted: boolean;
+  onToggleMute: () => void;
   onCopyScreen: () => void;
   canInspectViews: boolean;
   onInspectViews: () => void;
@@ -150,6 +169,11 @@ export function Titlebar({
   onShake,
   canTouchFingerprint,
   onTouchFingerprint,
+  systemItems,
+  onSystemAction,
+  canMute,
+  muted,
+  onToggleMute,
   onCopyScreen,
   canInspectViews,
   onInspectViews,
@@ -378,6 +402,18 @@ export function Titlebar({
                   disabled={!capabilities?.buttons}
                   onClick={() => onPressButton('appSwitcher')}
                 />
+                {systemItems.map((item) => {
+                  const SystemIcon = SYSTEM_ICONS[item.action];
+                  return (
+                    <MacMenuItem
+                      key={item.action}
+                      icon={<SystemIcon className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                      label={item.label}
+                      disabled={device.state !== 'booted'}
+                      onClick={() => onSystemAction(item.action)}
+                    />
+                  );
+                })}
                 <MacMenuItem
                   icon={isAndroid
                     ? <Power className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />
@@ -397,6 +433,20 @@ export function Titlebar({
                   label="Volume Down"
                   disabled={!capabilities?.buttons}
                   onClick={() => onPressButton('volumeDown')}
+                />
+                {canMute && (
+                  <MacMenuItem
+                    icon={<VolumeX className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                    label={muted ? 'Unmute' : 'Mute'}
+                    disabled={device.state !== 'booted'}
+                    onClick={onToggleMute}
+                  />
+                )}
+                <MacMenuItem
+                  icon={<Mic className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                  label={assistantButton(device).label}
+                  disabled={!capabilities?.buttons}
+                  onClick={() => onPressButton(assistantButton(device).button)}
                 />
                 <MacMenuSeparator />
                 {canShake && (
