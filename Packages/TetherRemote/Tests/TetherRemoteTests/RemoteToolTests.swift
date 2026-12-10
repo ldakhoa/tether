@@ -8,7 +8,8 @@ import Testing
 @testable import TetherRemoteHost
 
 /// A tool runner with two tools: `list_apps` answers at once with what `answer` returns,
-/// `slow` waits until `release()`.
+/// `slow` waits until `release()`; and, when given, tools that act on the Mac (`hostToolNames`),
+/// which answer like `list_apps`.
 final class FakeToolRunner: RemoteToolRunner {
     private struct State {
         var calls: [RemoteToolCall] = []
@@ -17,8 +18,13 @@ final class FakeToolRunner: RemoteToolRunner {
 
     private let state = Mutex(State())
     let answer: @Sendable (RemoteToolCall) -> RemoteToolOutput
+    let hostToolNames: [String]
 
-    init(answer: @escaping @Sendable (RemoteToolCall) -> RemoteToolOutput = { _ in RemoteToolOutput(text: #"{"apps":[]}"#) }) {
+    init(
+        hostTools: [String] = [],
+        answer: @escaping @Sendable (RemoteToolCall) -> RemoteToolOutput = { _ in RemoteToolOutput(text: #"{"apps":[]}"#) }
+    ) {
+        self.hostToolNames = hostTools
         self.answer = answer
     }
 
@@ -27,7 +33,10 @@ final class FakeToolRunner: RemoteToolRunner {
 
     func tools() async -> [RemoteTool] {
         [RemoteTool(name: "list_apps", title: "List apps"), RemoteTool(name: "slow", title: "Slow")]
+            + hostToolNames.map { RemoteTool(name: $0, title: $0) }
     }
+
+    func hostTools() async -> Set<String> { Set(hostToolNames) }
 
     func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
         state.withLock { $0.calls.append(call) }
@@ -83,6 +92,41 @@ struct RemoteToolTests {
         #expect(runner.calls.isEmpty)
         // The session goes on.
         _ = try await session.callTool("list_apps", on: "FAKE-IPHONE")
+    }
+
+    @Test func aToolThatActsOnTheMacNamesNoDeviceAndADeviceToolStillNeedsOne() async throws {
+        let runner = FakeToolRunner(hostTools: ["create_simulator"])
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+
+        // A host tool runs with no device and is handed none.
+        _ = try await session.callTool("create_simulator", on: "", argumentsJSON: #"{"name":"A","model":"iPhone 17"}"#)
+        let call = try #require(runner.calls.first)
+        #expect(call.tool == "create_simulator")
+        #expect(call.deviceID.isEmpty)
+
+        // Naming a device for it is refused before it runs.
+        let named = await failure { _ = try await session.callTool("create_simulator", on: "FAKE-IPHONE") }
+        #expect(named?.message.contains("must name no device") == true)
+        // A device tool without a device is refused as before.
+        let unnamed = await failure { _ = try await session.callTool("list_apps", on: "") }
+        #expect(unnamed?.message.contains("not valid") == true)
+        #expect(runner.calls.count == 1)
+    }
+
+    @Test func aRunnerThatNamesNoHostToolsRefusesEveryCallWithoutADevice() async throws {
+        let runner = FakeToolRunner()
+        #expect(await runner.hostTools().isEmpty)
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+        for tool in ["list_apps", "slow"] {
+            #expect(await failure { _ = try await session.callTool(tool, on: "") } != nil)
+        }
+        #expect(runner.calls.isEmpty)
     }
 
     @Test func oversizedArgumentsAreRefusedWithoutRunning() async throws {

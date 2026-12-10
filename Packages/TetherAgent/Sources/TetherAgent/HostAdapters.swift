@@ -70,6 +70,14 @@ final class RegistryDeviceHost: FfiDeviceHost {
         temporary.remove(deviceId)
         sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
     }
+
+    func simulatorCatalog() async throws -> FfiSimulatorCatalog {
+        let catalogs = await registry.catalogs()
+        guard !catalogs.isEmpty else {
+            throw FfiDeviceError.BackendUnavailable(reason: "This Mac has no simulators to create devices in.")
+        }
+        return FfiSimulatorCatalog(catalogs)
+    }
 }
 
 final class ApprovalAdapter: FfiApprovalHost {

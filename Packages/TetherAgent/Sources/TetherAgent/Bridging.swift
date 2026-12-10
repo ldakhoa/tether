@@ -60,6 +60,50 @@ func bridging<T>(_ body: () async throws -> T) async throws -> T {
 
 // MARK: Devices
 
+extension FfiDevicePlatform {
+    init(_ platform: DevicePlatform) {
+        self =
+            switch platform {
+            case .iOS: .ios
+            case .iPadOS: .ipadOs
+            case .watchOS: .watchOs
+            case .tvOS: .tvOs
+            case .visionOS: .visionOs
+            case .android: .android
+            }
+    }
+}
+
+extension FfiSimulatorCatalog {
+    /// What `create_simulator` can make from `catalogs`: every device type but Android's (which
+    /// `DeviceCatalog.resolve` never picks) that an installed runtime runs, each with those
+    /// runtimes newest first, and the runtimes that run at least one of them.
+    init(_ catalogs: [BackendCatalog]) {
+        var models: [FfiSimulatorModel] = []
+        var runtimes: [FfiSimulatorRuntime] = []
+        for entry in catalogs {
+            let catalog = entry.catalog
+            let ordered = catalog.runtimes.sorted { $0.version.compare($1.version, options: .numeric) == .orderedDescending }
+            for template in catalog.templates where template.platform != .android {
+                let supported = ordered.filter { $0.supports(template) }
+                guard !supported.isEmpty else { continue }
+                models.append(
+                    FfiSimulatorModel(
+                        id: template.id, name: template.name, platform: FfiDevicePlatform(template.platform),
+                        runtimeIds: supported.map(\.id)))
+                for runtime in supported where !runtimes.contains(where: { $0.id == runtime.id }) {
+                    runtimes.append(
+                        FfiSimulatorRuntime(
+                            id: runtime.id, name: runtime.name, platform: FfiDevicePlatform(runtime.platform),
+                            version: runtime.version))
+                }
+            }
+        }
+        runtimes.sort { $0.version.compare($1.version, options: .numeric) == .orderedDescending }
+        self.init(models: models, runtimes: runtimes)
+    }
+}
+
 extension FfiDevice {
     init(_ device: DeviceDescriptor) {
         let kind: FfiDeviceKind =
@@ -68,15 +112,7 @@ extension FfiDevice {
             case .emulator: .emulator
             case .physical: .physical
             }
-        let platform: FfiDevicePlatform =
-            switch device.platform {
-            case .iOS: .ios
-            case .iPadOS: .ipadOs
-            case .watchOS: .watchOs
-            case .tvOS: .tvOs
-            case .visionOS: .visionOs
-            case .android: .android
-            }
+        let platform = FfiDevicePlatform(device.platform)
         let state: FfiDeviceState =
             switch device.state {
             case .shutdown: .shutdown

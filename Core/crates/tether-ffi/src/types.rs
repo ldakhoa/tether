@@ -52,6 +52,19 @@ pub struct FfiDevice {
     pub unavailability_reason: Option<String>,
 }
 
+impl From<FfiDevicePlatform> for model::DevicePlatform {
+    fn from(platform: FfiDevicePlatform) -> Self {
+        match platform {
+            FfiDevicePlatform::Ios => Self::Ios,
+            FfiDevicePlatform::IpadOs => Self::IpadOs,
+            FfiDevicePlatform::WatchOs => Self::WatchOs,
+            FfiDevicePlatform::TvOs => Self::TvOs,
+            FfiDevicePlatform::VisionOs => Self::VisionOs,
+            FfiDevicePlatform::Android => Self::Android,
+        }
+    }
+}
+
 impl From<FfiDevice> for model::DeviceDescriptor {
     fn from(d: FfiDevice) -> Self {
         Self {
@@ -62,14 +75,7 @@ impl From<FfiDevice> for model::DeviceDescriptor {
                 FfiDeviceKind::Emulator => model::DeviceKind::Emulator,
                 FfiDeviceKind::Physical => model::DeviceKind::Physical,
             },
-            platform: match d.platform {
-                FfiDevicePlatform::Ios => model::DevicePlatform::Ios,
-                FfiDevicePlatform::IpadOs => model::DevicePlatform::IpadOs,
-                FfiDevicePlatform::WatchOs => model::DevicePlatform::WatchOs,
-                FfiDevicePlatform::TvOs => model::DevicePlatform::TvOs,
-                FfiDevicePlatform::VisionOs => model::DevicePlatform::VisionOs,
-                FfiDevicePlatform::Android => model::DevicePlatform::Android,
-            },
+            platform: d.platform.into(),
             os_version: d.os_version,
             model_name: d.model_name,
             model_identifier: d.model_identifier,

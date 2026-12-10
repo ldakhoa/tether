@@ -1,7 +1,7 @@
 # Tether tool reference
 
 Most tools take an optional `device` (an id or name from `list_devices`; leave it out when
-exactly one device is booted). `list_devices` and `list_schemes` take none, and `boot_device`
+exactly one device is booted). `list_devices`, `list_schemes`, `list_simulator_models` and `create_simulator` take none, and `boot_device`
 and `shutdown_device` require it. Arguments marked * are required. Ask `tools/list` (or
 `tether tools --json`) for the exact schema of the Tether you are talking to: a newer
 Tether may offer more tools than this file lists.
@@ -14,6 +14,9 @@ Tether may offer more tools than this file lists.
   (such as `26.3`), `temporary` (default false). Creates it shut down. A temporary simulator is
   deleted, without asking, when the connection that made it closes, when Tether quits, and on
   Tether's next launch after a crash (by id, never by name). The result says so.
+- `list_simulator_models`: `format` (`text` | `json`). The device types `create_simulator` can
+  make, grouped by platform, each with the installed OS versions that run it, newest first. The
+  JSON gives each type's id and each runtime's id, which `model` and `os_version` also take.
 - `delete_simulator`: `device`*. Asks the person first; simulators only. A temporary simulator
   that this same connection made is deleted without asking.
 - `remove_device_from_list`: `device`*. Simulators and emulators only; not deleted, and the
@@ -273,7 +276,7 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 
 | Command | Tool |
 | --- | --- |
-| `tether devices [--booted]`, `tether boot <device>`, `tether shutdown <device>`, `tether sim-create <name> --model <type> [--os v]`, `tether sim-delete <device>` | `list_devices`, `boot_device`, `shutdown_device`, `create_simulator`, `delete_simulator` |
+| `tether devices [--booted]`, `tether boot <device>`, `tether shutdown <device>`, `tether sim-create <name> --model <type> [--os v]`, `tether sim-delete <device>`, `tether sim-models` | `list_devices`, `boot_device`, `shutdown_device`, `create_simulator`, `delete_simulator`, `list_simulator_models` |
 | `tether simulator run [--model <type>] [--os v] [--name n] [--keep] -- <command…>` | `create_simulator` (temporary), `boot_device`, then the command with `TETHER_DEVICE=<id>`, then `delete_simulator` |
 | `tether devices select [<device>]`, `tether devices remove <device>`, `tether devices unpair <device>`, `tether mirror start\|stop\|reconnect [<device>]` | `select_device`, `remove_device_from_list`, `unpair_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` |
 | `tether screenshot [-o file]`, `tether elements [--interactive] [--refs [--all]]` | `screenshot`, `describe_ui` |

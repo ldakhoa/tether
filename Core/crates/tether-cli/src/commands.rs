@@ -61,6 +61,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("shutdown_device", "shutdown"),
     ("create_simulator", "sim-create"),
     ("delete_simulator", "sim-delete"),
+    ("list_simulator_models", "sim-models"),
     ("start_mirroring", "mirror start"),
     ("stop_mirroring", "mirror stop"),
     ("reconnect_mirroring", "mirror reconnect"),
@@ -875,6 +876,14 @@ fn create_simulator(p: &Parsed) -> Built {
 
 fn delete_simulator(p: &Parsed) -> Built {
     plan("delete_simulator", device_argument(p)?)
+}
+
+fn simulator_models(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    if p.has("json") {
+        args.insert("format".into(), json!("json"));
+    }
+    plan("list_simulator_models", args)
 }
 
 fn simulator(p: &Parsed) -> Built {
@@ -2311,7 +2320,7 @@ pub static COMMANDS: &[Cmd] = &[
             ),
         ],
         max_positionals: 1,
-        notes: "`tether boot` starts the new simulator.",
+        notes: "`tether boot` starts the new simulator; `tether sim-models` lists the device types and OS versions there are.",
         example: "tether sim-create \"Checkout flow\" --model \"iPhone 17 Pro\" --os 26.3",
         build: create_simulator,
     },
@@ -2325,6 +2334,17 @@ pub static COMMANDS: &[Cmd] = &[
         notes: "Tether asks the person at the Mac to approve and names the simulator; the command waits for the answer. Exits 4 if they decline. Only simulators can be deleted, and a booted one is shut down first. A temporary simulator that this connection made (`tether simulator run`, or create_simulator with temporary) is deleted without asking.",
         example: "tether sim-delete \"Checkout flow\"",
         build: delete_simulator,
+    },
+    Cmd {
+        name: "sim-models",
+        group: Group::Devices,
+        summary: "List the simulator device types sim-create can make, with the OS versions that run each.",
+        usage: "",
+        options: &[],
+        max_positionals: 0,
+        notes: "Grouped by platform, newest OS first. A device type no installed runtime runs is left out. --json gives the ids, which sim-create takes as --model and --os too.",
+        example: "tether sim-models\n  tether sim-models --json",
+        build: simulator_models,
     },
     Cmd {
         name: "simulator",
@@ -4491,6 +4511,14 @@ mod tests {
             "missing name for the new simulator"
         );
         assert!(refused("sim-create", &["Plain"]).starts_with("missing --model"));
+        assert_eq!(
+            tool_and_args("sim-models", &[]),
+            ("list_simulator_models".into(), json!({}))
+        );
+        assert_eq!(
+            tool_and_args("sim-models", &["--json"]),
+            ("list_simulator_models".into(), json!({"format": "json"}))
+        );
         assert_eq!(
             tool_and_args("sim-delete", &["Checkout flow"]),
             (

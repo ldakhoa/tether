@@ -875,6 +875,13 @@ pub trait DeviceBackend: Send + Sync {
     async fn delete_device(&self, _id: &str) -> DeviceResult<()> {
         Err(DeviceError::Unsupported("deleting devices".into()))
     }
+
+    /// The device types and runtimes `create_simulator` can use here. Reads only.
+    async fn simulator_catalog(&self) -> DeviceResult<SimulatorCatalog> {
+        Err(DeviceError::Unsupported(
+            "listing simulator device types".into(),
+        ))
+    }
 }
 
 /// Merges every backend's devices and resolves what an agent typed to one of them.
@@ -955,6 +962,19 @@ impl DeviceRegistry {
 
     pub async fn delete_device(&self, id: &str) -> DeviceResult<()> {
         self.backend_owning(id).await?.delete_device(id).await
+    }
+
+    /// The catalog of the first backend that makes simulators, as `create_simulator` uses it.
+    pub async fn simulator_catalog(&self) -> DeviceResult<SimulatorCatalog> {
+        for backend in &self.backends {
+            match backend.simulator_catalog().await {
+                Err(DeviceError::Unsupported(_)) => continue,
+                other => return other,
+            }
+        }
+        Err(DeviceError::Unsupported(
+            "listing simulator device types".into(),
+        ))
     }
 
     async fn backend_owning(&self, id: &str) -> DeviceResult<Arc<dyn DeviceBackend>> {

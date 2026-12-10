@@ -264,7 +264,7 @@ actor HostClientSession {
         guard let runner = server.browserToolRunner else {
             return refuse(.unsupported, "Debugging tools in the browser are turned off on the Mac.")
         }
-        guard tool.utf8.count <= RemoteToolLimits.maxToolName, !deviceID.isEmpty,
+        guard tool.utf8.count <= RemoteToolLimits.maxToolName,
               deviceID.utf8.count <= RemoteToolLimits.maxDeviceID
         else {
             return refuse(.failed, "The tool or device name is not valid.")
@@ -286,6 +286,14 @@ actor HostClientSession {
             do {
                 guard await runner.tools().contains(where: { $0.name == tool }) else {
                     throw RemoteToolRefusal("\"\(tool.prefix(64))\" is not one of the tools a browser may call.")
+                }
+                // A tool that acts on the Mac is never handed a device; every other tool needs one.
+                if await runner.hostTools().contains(tool) {
+                    guard deviceID.isEmpty else {
+                        throw RemoteToolRefusal("\(tool) acts on the Mac, not on a device: the call must name no device.")
+                    }
+                } else if deviceID.isEmpty {
+                    throw RemoteToolRefusal("The tool or device name is not valid.")
                 }
                 let output = try await withTimeout(RemoteToolLimits.timeout, what: tool) { try await runner.call(call) }
                 result = .tool(RemoteToolLimits.reply(output))

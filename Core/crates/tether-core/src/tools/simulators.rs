@@ -1,5 +1,5 @@
 //! `create_simulator` and `delete_simulator`: make a simulator, and remove one with everything
-//! on it.
+//! on it; and `list_simulator_models`, which reads what `create_simulator` can make.
 //!
 //! Creating costs nothing and is undone by deleting, so it asks no one; the new simulator is
 //! left shut down, because booting it is `boot_device`'s job and takes minutes of a Mac's memory.
@@ -20,7 +20,9 @@ use serde_json::{Map, Value, json};
 use super::args::Args;
 use super::catalog::Tool;
 use super::{ToolFailure, ToolHost, ToolOutput};
-use crate::model::{DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, DeviceState};
+use crate::model::{
+    DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, DeviceState, SimulatorCatalog,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SimulatorsCall {
@@ -34,13 +36,20 @@ pub enum SimulatorsCall {
         temporary: bool,
     },
     Delete,
+    /// The device types and the runtimes that run each.
+    ListModels {
+        json: bool,
+    },
 }
 
 // MARK: Catalog entries
 
 impl Tool {
     pub fn is_simulators(self) -> bool {
-        matches!(self, Self::CreateSimulator | Self::DeleteSimulator)
+        matches!(
+            self,
+            Self::CreateSimulator | Self::DeleteSimulator | Self::ListSimulatorModels
+        )
     }
 }
 
@@ -48,6 +57,7 @@ pub fn name(tool: Tool) -> &'static str {
     match tool {
         Tool::CreateSimulator => "create_simulator",
         Tool::DeleteSimulator => "delete_simulator",
+        Tool::ListSimulatorModels => "list_simulator_models",
         other => unreachable!("{other:?} is not a simulator-management tool"),
     }
 }
@@ -56,6 +66,7 @@ pub fn title(tool: Tool) -> &'static str {
     match tool {
         Tool::CreateSimulator => "Create simulator",
         Tool::DeleteSimulator => "Delete simulator",
+        Tool::ListSimulatorModels => "List simulator models",
         other => unreachable!("{other:?} is not a simulator-management tool"),
     }
 }
@@ -63,10 +74,13 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::CreateSimulator => {
-            "Create a new simulator without starting it; boot_device starts it. model is a device type name such as \"iPhone 17 Pro\" or \"iPad (A16)\", or its identifier; os_version picks the runtime, for example \"26.3\", and defaults to the newest runtime that supports the model. A name or version that matches nothing fails with the choices there are. Returns the new simulator's id and name; pass either as device to the other tools. It stays on this Mac until delete_simulator removes it, unless temporary is true: then Tether deletes it, without asking, when this connection closes or Tether quits, and this connection may delete it early without being asked."
+            "Create a new simulator without starting it; boot_device starts it. model is a device type name such as \"iPhone 17 Pro\" or \"iPad (A16)\", or its identifier; os_version picks the runtime, for example \"26.3\", and defaults to the newest runtime that supports the model. list_simulator_models lists the device types and the runtimes that run each; a name or version that matches nothing fails with the choices there are. Returns the new simulator's id and name; pass either as device to the other tools. It stays on this Mac until delete_simulator removes it, unless temporary is true: then Tether deletes it, without asking, when this connection closes or Tether quits, and this connection may delete it early without being asked."
         }
         Tool::DeleteSimulator => {
             "Delete a simulator and everything in it, apps and data, after the user approves; this cannot be undone. A booted simulator is shut down first, and the result says so. Only simulators can be deleted: a real device or an Android emulator is refused. device is required, so a call can never delete whichever simulator happens to be booted."
+        }
+        Tool::ListSimulatorModels => {
+            "List the simulator device types create_simulator can make on this Mac, grouped by platform (iOS for iPhones, iPadOS, watchOS, tvOS, visionOS), each with the installed OS versions that can run it, newest first. A device type no installed runtime runs is left out, and so is a runtime for a type it cannot run. Takes no device. format json returns {\"models\": [{\"id\", \"name\", \"platform\", \"runtimes\": [runtime ids, newest first]}], \"runtimes\": [{\"id\", \"name\", \"platform\", \"version\"}]}; either id can be passed to create_simulator as model or os_version."
         }
         other => unreachable!("{other:?} is not a simulator-management tool"),
     }
@@ -100,6 +114,12 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             properties.insert(
                 "device".into(),
                 json!({"type": "string", "description": "Id or name of the simulator to delete, from list_devices. Required."}),
+            );
+        }
+        Tool::ListSimulatorModels => {
+            properties.insert(
+                "format".into(),
+                json!({"type": "string", "enum": ["text", "json"], "description": "text (default) or json."}),
             );
         }
         other => unreachable!("{other:?} is not a simulator-management tool"),
@@ -144,6 +164,9 @@ impl SimulatorsCall {
                 args.required_string("device")?;
                 Self::Delete
             }
+            Tool::ListSimulatorModels => Self::ListModels {
+                json: args.choice("format", &["text", "json"])? == Some("json"),
+            },
             other => unreachable!("{other:?} is not a simulator-management tool"),
         })
     }
@@ -153,6 +176,7 @@ impl SimulatorsCall {
         match self {
             Self::Create { name, .. } => format!("Create simulator {name}"),
             Self::Delete => "Delete simulator".into(),
+            Self::ListModels { .. } => "List simulator models".into(),
         }
     }
 
@@ -246,6 +270,24 @@ pub async fn run(
             ))
             .with_summary(format!("Create simulator {}", created.name)))
         }
+        SimulatorsCall::ListModels { json } => {
+            let catalog = host
+                .registry
+                .simulator_catalog()
+                .await
+                .map_err(|error| match error {
+                    DeviceError::Unsupported(_) => ToolFailure::Failed(
+                        "Simulators cannot be created here: this Mac has none.".into(),
+                    ),
+                    other => ToolFailure::from(other),
+                })?;
+            let text = if *json {
+                catalog_json(&catalog).to_string()
+            } else {
+                catalog_text(&catalog)
+            };
+            Ok(ToolOutput::text(text).with_summary("List simulator models".to_owned()))
+        }
         SimulatorsCall::Delete => {
             let device = device.ok_or_else(|| {
                 ToolFailure::Invalid("delete_simulator: \"device\" is required.".into())
@@ -270,4 +312,62 @@ pub async fn run(
             .with_summary(format!("Delete simulator {}", device.name)))
         }
     }
+}
+
+/// The new simulator's id in `create_simulator`'s answer ("…, id <id>. It is shut down…"). The
+/// last ", id " is the one: the name may hold the same words.
+pub fn created_simulator_id(answer: &str) -> Option<&str> {
+    let after = &answer[answer.rfind(", id ")? + ", id ".len()..];
+    let id = after.split_whitespace().next()?.trim_end_matches('.');
+    (!id.is_empty()).then_some(id)
+}
+
+/// `list_simulator_models` with `format` json.
+pub fn catalog_json(catalog: &SimulatorCatalog) -> Value {
+    json!({
+        "models": catalog.models.iter().map(|model| json!({
+            "id": model.id,
+            "name": model.name,
+            "platform": model.platform.as_str(),
+            "runtimes": model.runtime_ids,
+        })).collect::<Vec<_>>(),
+        "runtimes": catalog.runtimes.iter().map(|runtime| json!({
+            "id": runtime.id,
+            "name": runtime.name,
+            "platform": runtime.platform.as_str(),
+            "version": runtime.version,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// `list_simulator_models` as text: one block per platform, a line per device type with the
+/// versions that run it.
+pub fn catalog_text(catalog: &SimulatorCatalog) -> String {
+    if catalog.models.is_empty() {
+        return "No simulator can be created here: no installed simulator runtime runs any device type. Install one in Xcode > Settings > Components.".into();
+    }
+    let version = |id: &String| {
+        catalog
+            .runtimes
+            .iter()
+            .find(|runtime| &runtime.id == id)
+            .map_or_else(|| id.clone(), |runtime| runtime.version.clone())
+    };
+    let mut platforms: Vec<DevicePlatform> = Vec::new();
+    for model in &catalog.models {
+        if !platforms.contains(&model.platform) {
+            platforms.push(model.platform);
+        }
+    }
+    let mut text = String::from(
+        "Simulator device types that can be created here, each with the OS versions that run it, newest first. Pass a name as model and a version as os_version to create_simulator.",
+    );
+    for platform in platforms {
+        text.push_str(&format!("\n\n{}", platform.as_str()));
+        for model in catalog.models.iter().filter(|m| m.platform == platform) {
+            let versions: Vec<String> = model.runtime_ids.iter().map(version).collect();
+            text.push_str(&format!("\n- {}: {}", model.name, versions.join(", ")));
+        }
+    }
+    text
 }

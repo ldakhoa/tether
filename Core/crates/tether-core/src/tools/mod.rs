@@ -198,6 +198,8 @@ pub struct ToolHost {
     pub(crate) ax_refs: crate::ax_refs::RefStore,
     /// The temporary simulators agents made, and which connection made each.
     pub temporary: crate::temporary::TemporarySimulators,
+    /// The simulators each paired browser made, which bound how many it may make.
+    pub remote_simulators: remote::RemoteSimulators,
     /// How long an approval question waits for an answer before the call gives up.
     pub approval_timeout: Duration,
     pub paths: HostPaths,
@@ -250,6 +252,7 @@ impl ToolHost {
             locks: locks::DeviceLocks::default(),
             ax_refs: Default::default(),
             temporary: crate::temporary::TemporarySimulators::default(),
+            remote_simulators: remote::RemoteSimulators::default(),
             approval_timeout: Self::DEFAULT_APPROVAL_TIMEOUT,
             paths,
             headless: false,

@@ -617,6 +617,57 @@ async fn create_simulator_makes_a_shut_down_simulator_without_asking() {
 }
 
 #[tokio::test]
+async fn list_simulator_models_reads_the_catalog_without_a_device_or_a_question() {
+    let h = Harness::new(vec![]);
+    let text = h.text("list_simulator_models", json!({})).await;
+    assert!(
+        text.starts_with("Simulator device types that can be created here"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n\niOS\n- iPhone 18 Pro: 27.0\n- iPhone 17: 27.0, 26.3"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n\niPadOS\n- iPad Pro 13-inch (M5): 27.0"),
+        "{text}"
+    );
+    let json: serde_json::Value = serde_json::from_str(
+        &h.text("list_simulator_models", json!({"format": "json"}))
+            .await,
+    )
+    .unwrap();
+    assert_eq!(json["models"].as_array().unwrap().len(), 3);
+    assert_eq!(json["models"][2]["platform"], "iPadOS");
+    assert_eq!(
+        json["runtimes"][1],
+        json!({"id": "com.apple.CoreSimulator.SimRuntime.iOS-26-3", "name": "iOS 26.3", "platform": "iOS", "version": "26.3"})
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+    let flags = Tool::ListSimulatorModels.annotations();
+    assert!(flags.read_only);
+    assert!(!Tool::ListSimulatorModels.needs_approval());
+    assert!(!Tool::ListSimulatorModels.is_serialized());
+    assert!(
+        Tool::CreateSimulator
+            .description()
+            .contains("list_simulator_models")
+    );
+}
+
+#[test]
+fn the_created_simulators_id_is_read_from_the_answer() {
+    use tether_core::tools::simulators::created_simulator_id;
+    assert_eq!(
+        created_simulator_id(
+            "Created the simulator \"a, id b\" (iPhone 17 on iOS 26.3), id FAKE-1. It is shut down; boot_device starts it."
+        ),
+        Some("FAKE-1")
+    );
+    assert_eq!(created_simulator_id("Nothing was made."), None);
+}
+
+#[tokio::test]
 async fn create_simulator_without_a_runtime_leaves_the_choice_to_the_host() {
     let h = Harness::new(vec![]);
     h.text(

@@ -16,6 +16,8 @@ use crate::server::FfiAgentServer;
 pub struct FfiRemoteTool {
     pub name: String,
     pub title: String,
+    /// False for a tool that acts on the Mac (`create_simulator`): a call to it names no device.
+    pub takes_device: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -73,11 +75,12 @@ impl FfiAgentServer {
             .map(|tool| FfiRemoteTool {
                 name: tool.name().to_owned(),
                 title: tool.title().to_owned(),
+                takes_device: tool.takes_device(),
             })
             .collect()
     }
 
-    /// Runs one remote call on `device_id`, recorded in the activity list as `client_name`'s.
+    /// Runs one remote call on `device_id` (empty for a tool that takes no device), recorded in the activity list as `client_name`'s.
     /// Never asks the person: a tool that would is not on the list. Dropping the call (cancelling
     /// the Swift task) cancels it.
     pub async fn call_remote_tool(

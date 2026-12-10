@@ -10,10 +10,14 @@ public struct AgentRemoteTool: Hashable, Sendable {
     public var name: String
     /// A short title for people, e.g. "Describe UI".
     public var title: String
+    /// False for a tool that acts on the Mac rather than on a device (`create_simulator`): a call
+    /// to it names no device.
+    public var takesDevice: Bool
 
-    public init(name: String, title: String) {
+    public init(name: String, title: String, takesDevice: Bool = true) {
         self.name = name
         self.title = title
+        self.takesDevice = takesDevice
     }
 }
 
@@ -64,11 +68,12 @@ extension TetherAgentServer {
 
     /// The tools a remote client may call on this server's devices.
     public func remoteTools() -> [AgentRemoteTool] {
-        core.remoteTools().map { AgentRemoteTool(name: $0.name, title: $0.title) }
+        core.remoteTools().map { AgentRemoteTool(name: $0.name, title: $0.title, takesDevice: $0.takesDevice) }
     }
 
-    /// Runs one remote call on a device, recorded in the activity list under `clientName`. Runs
-    /// whether or not the agent socket is listening. Cancelling the task cancels the call.
+    /// Runs one remote call on a device (`deviceID` empty for a tool that takes none), recorded in
+    /// the activity list under `clientName`. Runs whether or not the agent socket is listening.
+    /// Cancelling the task cancels the call.
     public func callRemoteTool(
         clientID: String,
         clientName: String,

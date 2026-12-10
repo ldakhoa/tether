@@ -416,7 +416,8 @@ impl ParsedCall {
             | ToolCall::BuildHistory(_)
             | ToolCall::Tether(_)
             | ToolCall::Browser(_)
-            | ToolCall::Simulators(SimulatorsCall::Create { .. }) => false,
+            | ToolCall::Simulators(SimulatorsCall::Create { .. })
+            | ToolCall::Simulators(SimulatorsCall::ListModels { .. }) => false,
             ToolCall::RequestUser { .. } => self.device.is_some(),
             _ => true,
         }
@@ -894,7 +895,7 @@ impl ToolCall {
             Tool::Rotate | Tool::GoBack | Tool::HideKeyboard => {
                 Self::Navigation(NavigationCall::parse(tool, args)?)
             }
-            Tool::CreateSimulator | Tool::DeleteSimulator => {
+            Tool::CreateSimulator | Tool::DeleteSimulator | Tool::ListSimulatorModels => {
                 Self::Simulators(SimulatorsCall::parse(tool, args)?)
             }
             Tool::SelectDevice
@@ -1010,6 +1011,7 @@ impl ToolCall {
                             | Tool::RequestUser
                             | Tool::CreateSimulator
                             | Tool::DeleteSimulator
+                            | Tool::ListSimulatorModels
                             | Tool::GetTetherSettings
                             | Tool::SetTetherSetting
                             | Tool::ExportDiagnostics

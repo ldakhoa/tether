@@ -7,6 +7,7 @@ public struct RemoteToolCall: Sendable, Hashable {
     /// The paired client's identifier and the name it paired under, for the activity list.
     public var clientID: String
     public var clientName: String
+    /// Empty for a tool in `RemoteToolRunner.hostTools()`, which acts on the Mac.
     public var deviceID: String
     /// One of the names `RemoteToolRunner.tools()` listed.
     public var tool: String
@@ -58,9 +59,18 @@ public struct RemoteToolRefusal: Error, LocalizedError, Sendable, Hashable {
 public protocol RemoteToolRunner: Sendable {
     /// The tools a paired client may call.
     func tools() async -> [RemoteTool]
+    /// The names of the tools in `tools()` that act on the Mac rather than on one device (making a
+    /// simulator). A call to one names no device, and the host refuses one that does; a call to any
+    /// other tool must name a device.
+    func hostTools() async -> Set<String>
     /// Runs one call. Throws `RemoteToolRefusal` (or any error, reported as a failure) when the
     /// call did not run. Cancelled when the client goes away or the call takes too long.
     func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput
+}
+
+extension RemoteToolRunner {
+    /// No tool acts on the Mac unless a runner says so.
+    public func hostTools() async -> Set<String> { [] }
 }
 
 /// What the host accepts in a tool call and sends back.

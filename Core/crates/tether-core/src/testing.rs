@@ -1713,6 +1713,36 @@ impl DeviceBackend for FakeBackend {
         Ok(())
     }
 
+    /// Two iPhones and an iPad on iOS 27.0 and 26.3; the older iPhone also runs 26.3.
+    async fn simulator_catalog(&self) -> DeviceResult<SimulatorCatalog> {
+        let runtime = |version: &str| SimulatorRuntime {
+            id: format!(
+                "com.apple.CoreSimulator.SimRuntime.iOS-{}",
+                version.replace('.', "-")
+            ),
+            name: format!("iOS {version}"),
+            platform: DevicePlatform::Ios,
+            version: version.into(),
+        };
+        let model = |name: &str, platform: DevicePlatform, versions: &[&str]| SimulatorModel {
+            id: format!(
+                "com.apple.CoreSimulator.SimDeviceType.{}",
+                name.replace(' ', "-")
+            ),
+            name: name.into(),
+            platform,
+            runtime_ids: versions.iter().map(|v| runtime(v).id).collect(),
+        };
+        Ok(SimulatorCatalog {
+            models: vec![
+                model("iPhone 18 Pro", DevicePlatform::Ios, &["27.0"]),
+                model("iPhone 17", DevicePlatform::Ios, &["27.0", "26.3"]),
+                model("iPad Pro 13-inch (M5)", DevicePlatform::IpadOs, &["27.0"]),
+            ],
+            runtimes: vec![runtime("27.0"), runtime("26.3")],
+        })
+    }
+
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
         let device = self
             .devices

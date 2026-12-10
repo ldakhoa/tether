@@ -274,9 +274,11 @@ async fn a_slow_call_stops_at_its_timeout() {
 #[test]
 fn the_host_offers_listed_tools_supported_by_its_backends() {
     let h = Harness::new(vec![]);
+    // The tools that act on the Mac are checked in their own test below.
     let names: Vec<&str> = RemoteTools::new(h.host.clone())
         .tools()
         .iter()
+        .filter(|tool| tool.takes_device())
         .map(|tool| tool.name())
         .collect();
     assert_eq!(
@@ -351,4 +353,154 @@ async fn safe_camera_changes_do_not_ask_for_approval() {
         ));
     }
     assert!(h.approvals.asked_titles().is_empty());
+}
+
+async fn call_on_the_mac(
+    h: &Harness,
+    client: AgentClient,
+    tool: &str,
+    arguments: &str,
+) -> Result<tether_core::tools::ToolOutput, ToolFailure> {
+    RemoteTools::new(h.host.clone())
+        .call(
+            client,
+            "",
+            tool,
+            arguments,
+            Duration::from_secs(10),
+            CancellationToken::new(),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_browser_lists_simulator_models_and_creates_one_without_a_device() {
+    let h = Harness::new(vec![]);
+    let me = browser();
+    let offered: Vec<&str> = RemoteTools::new(h.host.clone())
+        .tools()
+        .iter()
+        .map(|spec| spec.name())
+        .collect();
+    assert!(offered.contains(&"list_simulator_models"), "{offered:?}");
+    assert!(offered.contains(&"create_simulator"), "{offered:?}");
+    assert!(!offered.contains(&"delete_simulator"), "{offered:?}");
+
+    let catalog: Value = serde_json::from_str(
+        &call_on_the_mac(
+            &h,
+            me.clone(),
+            "list_simulator_models",
+            r#"{"format":"json"}"#,
+        )
+        .await
+        .unwrap()
+        .joined_text(),
+    )
+    .unwrap();
+    let model = &catalog["models"][1];
+    assert_eq!(model["name"], "iPhone 17");
+    assert_eq!(model["platform"], "iOS");
+    assert_eq!(
+        model["runtimes"],
+        serde_json::json!([
+            "com.apple.CoreSimulator.SimRuntime.iOS-27-0",
+            "com.apple.CoreSimulator.SimRuntime.iOS-26-3"
+        ])
+    );
+    assert_eq!(catalog["runtimes"][0]["version"], "27.0");
+
+    let created = call_on_the_mac(
+        &h,
+        me.clone(),
+        "create_simulator",
+        r#"{"name":"TetherTest-Browser","model":"iPhone 17","os_version":"26.3"}"#,
+    )
+    .await
+    .unwrap();
+    assert!(
+        created.joined_text().contains("id FAKE-CREATED-1."),
+        "{}",
+        created.joined_text()
+    );
+    assert!(!created.joined_text().contains("temporary"));
+    assert_eq!(
+        h.backend.created(),
+        [(
+            "TetherTest-Browser".into(),
+            "iPhone 17".into(),
+            Some("26.3".into())
+        )]
+    );
+    assert!(h.backend.created_temporary().is_empty());
+    assert_eq!(h.host.remote_simulators.count(&me.id), 1);
+
+    // The same call naming a device is refused before anything is made.
+    let refused = RemoteTools::new(h.host.clone())
+        .call(
+            me.clone(),
+            "FAKE-IPHONE",
+            "create_simulator",
+            r#"{"name":"Other","model":"iPhone 17"}"#,
+            Duration::from_secs(10),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, ToolFailure::Invalid(m) if m.contains("must name no device")),
+        "{refused:?}"
+    );
+    assert_eq!(h.backend.created().len(), 1);
+}
+
+#[tokio::test]
+async fn a_browser_may_keep_only_so_many_simulators() {
+    use tether_core::tools::remote::MAX_REMOTE_SIMULATORS;
+    let h = Harness::new(vec![]);
+    let me = browser();
+    for index in 0..MAX_REMOTE_SIMULATORS {
+        let arguments = format!(r#"{{"name":"TetherTest-{index}","model":"iPhone 17"}}"#);
+        call_on_the_mac(&h, me.clone(), "create_simulator", &arguments)
+            .await
+            .unwrap();
+    }
+    let error = call_on_the_mac(
+        &h,
+        me.clone(),
+        "create_simulator",
+        r#"{"name":"One Too Many","model":"iPhone 17"}"#,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, ToolFailure::Failed(m) if m.contains("the most it may")),
+        "{error:?}"
+    );
+    assert_eq!(h.backend.created().len(), MAX_REMOTE_SIMULATORS);
+    // A simulator deleted on the Mac makes room.
+    h.host
+        .registry
+        .delete_device("FAKE-CREATED-1")
+        .await
+        .unwrap();
+    call_on_the_mac(
+        &h,
+        me.clone(),
+        "create_simulator",
+        r#"{"name":"Room Again","model":"iPhone 17"}"#,
+    )
+    .await
+    .unwrap();
+    // A failed create counts nothing.
+    let other = AgentClient::new("Other Browser");
+    let failed = call_on_the_mac(
+        &h,
+        other.clone(),
+        "create_simulator",
+        r#"{"name":"Nope","model":"Pixel 9"}"#,
+    )
+    .await;
+    assert!(failed.is_err() || failed.unwrap().is_error);
+    assert_eq!(h.host.remote_simulators.count(&other.id), 0);
 }

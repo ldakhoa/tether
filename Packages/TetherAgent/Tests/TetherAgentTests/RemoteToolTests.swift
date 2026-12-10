@@ -8,7 +8,7 @@ import TetherCore
 @Suite struct RemoteToolTests {
     @Test func theListIsShortAndEveryNameIsARealTool() {
         let fixture = Fixture()
-        let names = fixture.server.remoteTools().map(\.name)
+        let names = fixture.server.remoteTools().filter(\.takesDevice).map(\.name)
         #expect(names == [
             "describe_ui", "accessibility_audit", "shutdown_device", "go_back", "hide_keyboard", "system_action",
             "list_apps", "launch_app", "terminate_app", "read_logs", "list_crash_reports", "read_crash_report",
@@ -17,8 +17,10 @@ import TetherCore
             "start_recording", "stop_recording",
             "list_app_permissions", "set_ca_debug", "simulate_memory_warning", "get_camera_feed", "set_camera_feed",
         ])
+        let hostTools = fixture.server.remoteTools().filter { !$0.takesDevice }.map(\.name)
+        #expect(hostTools == ["list_simulator_models", "create_simulator"])
         let all = Set(TetherAgentServer.allToolNames)
-        #expect(names.allSatisfy(all.contains))
+        #expect((names + hostTools).allSatisfy(all.contains))
         #expect(all.contains("batch"))
     }
 
@@ -38,6 +40,50 @@ import TetherCore
         )
         let object = try JSONSerialization.jsonObject(with: Data(tree.text.utf8)) as? [String: Any]
         #expect(object?["root"] != nil)
+    }
+
+    @Test func aBrowserListsSimulatorModelsAndCreatesOneOnTheMacWithoutADevice() async throws {
+        let fixture = Fixture()
+        let models = try await fixture.server.callRemoteTool(
+            clientID: "browser-1", clientName: "Test Browser", deviceID: "",
+            tool: "list_simulator_models", argumentsJSON: #"{"format":"json"}"#, timeout: .seconds(10)
+        )
+        #expect(!models.isError, "\(models.text)")
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(models.text.utf8)) as? [String: Any])
+        let entries = try #require(object["models"] as? [[String: Any]])
+        let iPhone17 = try #require(entries.first { $0["name"] as? String == "iPhone 17" })
+        #expect(iPhone17["runtimes"] as? [String] == ["fake.ios-27-0", "fake.ios-26-3"])
+        let runtimes = try #require(object["runtimes"] as? [[String: Any]])
+        #expect(runtimes.compactMap { $0["version"] as? String } == ["27.0", "26.3"])
+
+        let created = try await fixture.server.callRemoteTool(
+            clientID: "browser-1", clientName: "Test Browser", deviceID: "",
+            tool: "create_simulator", argumentsJSON: #"{"name":"Made In A Browser","model":"iPhone 17","os_version":"26.3"}"#,
+            timeout: .seconds(10)
+        )
+        #expect(!created.isError, "\(created.text)")
+        #expect(created.text.contains("FAKE-NEW-1"), "\(created.text)")
+        let made = try #require(await fixture.registry.devices().first { $0.name == "Made In A Browser" })
+        #expect(made.osVersion == "26.3")
+        #expect(fixture.approvals.requests.isEmpty)
+    }
+
+    @Test func aToolOnTheMacRefusesADeviceAndADeviceToolStillNeedsOne() async throws {
+        let fixture = Fixture()
+        for (device, tool, arguments) in [
+            ("FAKE-IPHONE", "create_simulator", #"{"name":"A","model":"iPhone 17"}"#),
+            ("", "create_simulator", #"{"name":"A","model":"iPhone 17","temporary":true}"#),
+            ("", "create_simulator", #"{"name":"A\nB","model":"iPhone 17"}"#),
+            ("", "launch_app", #"{"bundle_id":"com.example.Notes"}"#),
+        ] {
+            await #expect(throws: AgentRemoteToolError.self, "\(tool) on '\(device)' \(arguments)") {
+                try await fixture.server.callRemoteTool(
+                    clientID: "browser-1", clientName: "Test Browser", deviceID: device,
+                    tool: tool, argumentsJSON: arguments, timeout: .seconds(10)
+                )
+            }
+        }
+        #expect(await fixture.registry.devices().contains { $0.name == "A" } == false)
     }
 
     @Test func batchAndUnlistedToolsAreRefused() async throws {

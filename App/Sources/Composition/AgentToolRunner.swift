@@ -19,6 +19,10 @@ final class AgentToolRunner: RemoteToolRunner {
         server.remoteTools().map { RemoteTool(name: $0.name, title: $0.title) }
     }
 
+    func hostTools() async -> Set<String> {
+        Set(server.remoteTools().filter { !$0.takesDevice }.map(\.name))
+    }
+
     func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
         do {
             let output = try await server.callRemoteTool(

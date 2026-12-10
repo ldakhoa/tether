@@ -431,6 +431,7 @@ pub enum ClientMessage {
     /// [`ReplyResult::Failed`] (version 2). Video and input keep flowing while it runs.
     CallTool {
         request_id: u32,
+        /// Empty for a tool that acts on the Mac rather than a device (making a simulator).
         device_id: String,
         /// One of the names [`ReplyResult::Tools`] listed.
         tool: String,

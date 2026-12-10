@@ -108,6 +108,41 @@ impl DeviceDescriptor {
     }
 }
 
+/// A kind of simulator this Mac can create: one of `simctl`'s device types, such as the
+/// iPhone 17 Pro.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SimulatorModel {
+    /// The device type's identifier, such as `com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro`.
+    pub id: String,
+    /// Its name, such as "iPhone 17 Pro".
+    pub name: String,
+    /// The family it belongs to: iPhones are iOS, iPads iPadOS.
+    pub platform: DevicePlatform,
+    /// The identifiers of the installed runtimes that can run it, newest first. Never empty: a
+    /// device type no installed runtime runs cannot be created and is left out.
+    pub runtime_ids: Vec<String>,
+}
+
+/// An installed simulator OS, such as iOS 27.0.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SimulatorRuntime {
+    /// Such as `com.apple.CoreSimulator.SimRuntime.iOS-27-0`.
+    pub id: String,
+    /// Such as "iOS 27.0".
+    pub name: String,
+    pub platform: DevicePlatform,
+    /// Such as "27.0" or "26.3.1".
+    pub version: String,
+}
+
+/// What `create_simulator` can make on this Mac: the device types, each with the runtimes that
+/// run it, and those runtimes, newest first. Android emulators are not in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct SimulatorCatalog {
+    pub models: Vec<SimulatorModel>,
+    pub runtimes: Vec<SimulatorRuntime>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AppInfo {
     pub bundle_id: String,

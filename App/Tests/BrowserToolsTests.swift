@@ -23,6 +23,8 @@ struct BrowserToolsTests {
         "start_recording", "stop_recording",
         "list_app_permissions", "set_ca_debug", "simulate_memory_warning", "get_camera_feed", "set_camera_feed",
     ]
+    /// The tools that act on the Mac rather than a device (the New Simulator sheet), after `listed`.
+    static let onTheMac = ["list_simulator_models", "create_simulator"]
 
     /// An agent server over fake devices, never started (the browser's calls do not need its
     /// socket), with its folders and socket in a scratch folder.
@@ -51,9 +53,9 @@ struct BrowserToolsTests {
             runner = AgentToolRunner(server: server)
         }
 
-        func call(_ tool: String, _ arguments: String = "{}") async throws -> RemoteToolOutput {
+        func call(_ tool: String, _ arguments: String = "{}", on deviceID: String = "FAKE-IPHONE") async throws -> RemoteToolOutput {
             try await runner.call(RemoteToolCall(
-                clientID: "browser-1", clientName: "Test Browser", deviceID: "FAKE-IPHONE", tool: tool, argumentsJSON: arguments
+                clientID: "browser-1", clientName: "Test Browser", deviceID: deviceID, tool: tool, argumentsJSON: arguments
             ))
         }
 
@@ -71,10 +73,27 @@ struct BrowserToolsTests {
         let fixture = await Fixture()
         defer { fixture.cleanUp() }
         let catalog = Set(TetherAgentServer.allToolNames)
-        for name in Self.listed {
+        for name in Self.listed + Self.onTheMac {
             #expect(catalog.contains(name), "\(name) is no longer a tool")
         }
-        #expect(await fixture.runner.tools().map(\.name) == Self.listed)
+        #expect(await fixture.runner.tools().map(\.name) == Self.listed + Self.onTheMac)
+        #expect(await fixture.runner.hostTools() == Set(Self.onTheMac))
+    }
+
+    @Test func aSimulatorIsMadeOnTheMacWithNoDeviceAndNotWithOne() async throws {
+        let fixture = await Fixture()
+        defer { fixture.cleanUp() }
+        let created = try await fixture.call(
+            "create_simulator", #"{"name":"Made In A Browser","model":"iPhone 17"}"#, on: "")
+        #expect(!created.isError, "\(created.text)")
+        #expect(await fixture.registry.devices().contains { $0.name == "Made In A Browser" })
+        await #expect(throws: RemoteToolRefusal.self) {
+            try await fixture.call("create_simulator", #"{"name":"Named","model":"iPhone 17"}"#)
+        }
+        await #expect(throws: RemoteToolRefusal.self) {
+            try await fixture.call("list_apps", #"{"format":"json"}"#, on: "")
+        }
+        #expect(fixture.approvals.requests.isEmpty)
     }
 
     @Test func aListedToolRunsWithoutAsking() async throws {
@@ -131,7 +150,7 @@ struct BrowserToolsTests {
         )
         defer { session.close() }
 
-        #expect(try await session.tools().map(\.name) == Self.listed)
+        #expect(try await session.tools().map(\.name) == Self.listed + Self.onTheMac)
         let tree = try await session.callTool("describe_ui", on: "FAKE-IPHONE", argumentsJSON: #"{"format":"json"}"#)
         let object = try JSONSerialization.jsonObject(with: Data(tree.text.utf8)) as? [String: Any]
         #expect(object?["root"] != nil)

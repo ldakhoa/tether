@@ -126,6 +126,25 @@ struct SmallToolTests {
         #expect(unknown.isError)
     }
 
+    @Test func listSimulatorModelsGivesEachTypeOnlyTheVersionsThatRunIt() async throws {
+        let fixture = Fixture()
+        let client = try await fixture.started()
+        defer { client.close() }
+
+        let text = try await client.call("list_simulator_models")
+        #expect(!text.isError, "\(text.text)")
+        #expect(text.text.contains("- iPad (A16): 26.3"), "\(text.text)")
+        #expect(text.text.contains("- iPhone 17: 27.0, 26.3"), "\(text.text)")
+
+        let json = try await client.call("list_simulator_models", ["format": "json"])
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(json.text.utf8)) as? [String: Any])
+        let models = try #require(object["models"] as? [[String: Any]])
+        let iPad = try #require(models.first { $0["name"] as? String == "iPad (A16)" })
+        #expect(iPad["platform"] as? String == "iPadOS")
+        #expect(iPad["runtimes"] as? [String] == ["fake.ios-26-3"])
+        #expect(fixture.approvals.requests.isEmpty)
+    }
+
     @Test func createSimulatorAsksNobodyAndDeleteSimulatorAsksByName() async throws {
         let fixture = Fixture(approvals: [.decide(.allowOnce)])
         let client = try await fixture.started()

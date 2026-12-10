@@ -67,6 +67,62 @@ pub trait FfiDeviceHost: Send + Sync {
     ) -> Result<FfiDevice, FfiDeviceError>;
     /// Deletes the device and everything on it, shutting it down first if it is running.
     async fn delete_device(&self, device_id: String) -> Result<(), FfiDeviceError>;
+    /// The device types and runtimes `create_simulator` can use, without Android's. Reads only.
+    async fn simulator_catalog(&self) -> Result<FfiSimulatorCatalog, FfiDeviceError>;
+}
+
+/// A simulator device type and the runtimes that run it: `SimulatorModel`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSimulatorModel {
+    pub id: String,
+    pub name: String,
+    pub platform: FfiDevicePlatform,
+    /// Newest first; never empty.
+    pub runtime_ids: Vec<String>,
+}
+
+/// An installed simulator runtime: `SimulatorRuntime`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSimulatorRuntime {
+    pub id: String,
+    pub name: String,
+    pub platform: FfiDevicePlatform,
+    pub version: String,
+}
+
+/// What `create_simulator` can make: `SimulatorCatalog`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiSimulatorCatalog {
+    pub models: Vec<FfiSimulatorModel>,
+    /// Newest first.
+    pub runtimes: Vec<FfiSimulatorRuntime>,
+}
+
+impl From<FfiSimulatorCatalog> for SimulatorCatalog {
+    fn from(catalog: FfiSimulatorCatalog) -> Self {
+        Self {
+            models: catalog
+                .models
+                .into_iter()
+                .map(|model| SimulatorModel {
+                    id: model.id,
+                    name: model.name,
+                    platform: model.platform.into(),
+                    runtime_ids: model.runtime_ids,
+                })
+                .collect(),
+            runtimes: catalog
+                .runtimes
+                .into_iter()
+                .map(|runtime| SimulatorRuntime {
+                    id: runtime.id,
+                    name: runtime.name,
+                    platform: runtime.platform.into(),
+                    version: runtime.version,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// One open device session: `TetherCore.DeviceSession`. Gestures the core composes from
@@ -333,6 +389,10 @@ impl DeviceBackend for DeviceHostBackend {
 
     async fn delete_device(&self, id: &str) -> DeviceResult<()> {
         Ok(self.0.delete_device(id.to_owned()).await?)
+    }
+
+    async fn simulator_catalog(&self) -> DeviceResult<SimulatorCatalog> {
+        Ok(self.0.simulator_catalog().await?.into())
     }
 }
 
@@ -1124,5 +1184,37 @@ impl ServerObserver for ObserverAdapter {
 
     fn activity(&self, activity: host::AgentActivity) {
         self.0.activity(activity.into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_simulator_catalog_crosses_with_its_platforms_and_runtimes() {
+        let catalog: SimulatorCatalog = FfiSimulatorCatalog {
+            models: vec![FfiSimulatorModel {
+                id: "com.apple.CoreSimulator.SimDeviceType.iPad-A16".into(),
+                name: "iPad (A16)".into(),
+                platform: FfiDevicePlatform::IpadOs,
+                runtime_ids: vec!["com.apple.CoreSimulator.SimRuntime.iOS-27-0".into()],
+            }],
+            runtimes: vec![FfiSimulatorRuntime {
+                id: "com.apple.CoreSimulator.SimRuntime.iOS-27-0".into(),
+                name: "iOS 27.0".into(),
+                platform: FfiDevicePlatform::Ios,
+                version: "27.0".into(),
+            }],
+        }
+        .into();
+        assert_eq!(catalog.models[0].platform, DevicePlatform::IpadOs);
+        assert_eq!(catalog.models[0].name, "iPad (A16)");
+        assert_eq!(catalog.runtimes[0].platform, DevicePlatform::Ios);
+        assert_eq!(catalog.runtimes[0].version, "27.0");
+        assert_eq!(
+            catalog.models[0].runtime_ids,
+            [catalog.runtimes[0].id.clone()]
+        );
     }
 }

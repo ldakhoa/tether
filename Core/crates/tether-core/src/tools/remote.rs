@@ -10,16 +10,29 @@
 //! into the app). `batch` is not listed, so no call reaches another tool through it.
 //! `system_action` takes `shake` only, which the page offers as More Actions ▸ Shake.
 //!
+//! Almost every listed tool acts on one device, which the call names and this module puts in the
+//! arguments. [`REMOTE_HOST_TOOLS`] act on the Mac instead and are given no device: a call to one
+//! that names a device is refused, as is a device tool that names none. They let the page make a
+//! simulator: `list_simulator_models` reads the device types and runtimes there are, and
+//! `create_simulator` makes a shut-down simulator. Creating is bounded because a paired browser
+//! can now leave something on the Mac's disk: the name is short and plain
+//! ([`check_remote_simulator_name`]), `temporary` is not offered (it ties a simulator to an agent's
+//! connection, which a remote call does not have), and one client may have at most
+//! [`MAX_REMOTE_SIMULATORS`] of the simulators it made on the Mac at once. Deleting stays out:
+//! `delete_simulator` erases data and asks the person, so the page offers no delete and the person
+//! removes a simulator in Tether on the Mac.
+//!
 //! Calls run through [`ToolSession`] like an agent's, so they appear in the activity list under
 //! the client's name and wait for the device's turn like any other call.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{Tool, ToolFailure, ToolHost, ToolOutput, ToolSession};
+use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput, ToolSession};
 use crate::device::with_cancellation;
 use crate::host::AgentClient;
 
@@ -27,9 +40,14 @@ use crate::host::AgentClient;
 pub const MAX_ARGUMENTS_BYTES: usize = 64 * 1024;
 /// The longest device identifier a remote client may send.
 const MAX_DEVICE_ID: usize = 256;
+/// The longest simulator name a remote client may give, in characters.
+pub const MAX_REMOTE_SIMULATOR_NAME: usize = 64;
+/// How many of the simulators one remote client made may be on the Mac at once.
+pub const MAX_REMOTE_SIMULATORS: usize = 10;
 
 /// A tool a remote client may call, with the arguments it may pass. The device is never one of
-/// them: it comes from the call itself.
+/// them: it comes from the call itself, or, for the tools in [`REMOTE_HOST_TOOLS`], there is
+/// none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RemoteTool {
     pub tool: Tool,
@@ -44,7 +62,27 @@ impl RemoteTool {
     pub fn title(&self) -> &'static str {
         self.tool.title()
     }
+
+    /// Whether a call names a device: false for the tools in [`REMOTE_HOST_TOOLS`], which act on
+    /// the Mac.
+    pub fn takes_device(&self) -> bool {
+        !REMOTE_HOST_TOOLS.iter().any(|spec| spec.tool == self.tool)
+    }
 }
+
+/// The tools a remote client may call that act on the Mac rather than on a device. A call to
+/// one names no device and is given none. Adding one is a security decision, as for
+/// [`REMOTE_TOOLS`].
+pub const REMOTE_HOST_TOOLS: [RemoteTool; 2] = [
+    RemoteTool {
+        tool: Tool::ListSimulatorModels,
+        arguments: &["format"],
+    },
+    RemoteTool {
+        tool: Tool::CreateSimulator,
+        arguments: &["name", "model", "os_version"],
+    },
+];
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
@@ -213,11 +251,53 @@ fn may_offer(tool: Tool) -> bool {
     !tool.needs_approval() || tool == Tool::SetCameraFeed
 }
 
+/// Every listed tool: [`REMOTE_TOOLS`], then [`REMOTE_HOST_TOOLS`].
+fn all_remote_tools() -> impl Iterator<Item = &'static RemoteTool> {
+    REMOTE_TOOLS.iter().chain(REMOTE_HOST_TOOLS.iter())
+}
+
 /// The listed tool called `name`.
 pub fn remote_tool(name: &str) -> Option<&'static RemoteTool> {
-    REMOTE_TOOLS
-        .iter()
-        .find(|spec| spec.name() == name && may_offer(spec.tool))
+    all_remote_tools().find(|spec| spec.name() == name && may_offer(spec.tool))
+}
+
+/// Checks a simulator name a remote client gave: 1 to [`MAX_REMOTE_SIMULATOR_NAME`] characters
+/// of letters, digits, single spaces and `- _ . , ( ) ' ’ +`, with no space at either end. That
+/// covers every device type's own name ("iPad Pro 13-inch (M5)", "iPhone Xʀ") and keeps out
+/// control, invisible and direction-changing characters that could make a name in Tether's
+/// window read as something else.
+pub fn check_remote_simulator_name(name: &str) -> Result<(), String> {
+    let count = name.chars().count();
+    if count == 0 || name.trim().is_empty() {
+        return Err("A simulator needs a name.".into());
+    }
+    if count > MAX_REMOTE_SIMULATOR_NAME {
+        return Err(format!(
+            "A simulator name made from a browser can be at most {MAX_REMOTE_SIMULATOR_NAME} characters long."
+        ));
+    }
+    if name.trim() != name || name.contains("  ") {
+        return Err(
+            "A simulator name cannot start or end with a space or have two spaces in a row.".into(),
+        );
+    }
+    if let Some(bad) = name.chars().find(|c| {
+        !(c.is_alphanumeric()
+            || matches!(
+                c,
+                ' ' | '-' | '_' | '.' | ',' | '(' | ')' | '\'' | '’' | '+'
+            ))
+    }) {
+        let shown = if bad.is_ascii_graphic() {
+            format!("\"{bad}\"")
+        } else {
+            format!("U+{:04X}", bad as u32)
+        };
+        return Err(format!(
+            "A simulator name can hold letters, digits, spaces and - _ . , ( ) ' + only, not {shown}."
+        ));
+    }
+    Ok(())
 }
 
 /// Checks a remote call against the list and returns the tool and the arguments to run it with:
@@ -240,8 +320,14 @@ pub fn remote_arguments(
         )));
     }
     let device_id = device_id.trim();
-    if device_id.is_empty() || device_id.len() > MAX_DEVICE_ID {
-        return Err(ToolFailure::Invalid(format!("{name}: no device given.")));
+    if spec.takes_device() {
+        if device_id.is_empty() || device_id.len() > MAX_DEVICE_ID {
+            return Err(ToolFailure::Invalid(format!("{name}: no device given.")));
+        }
+    } else if !device_id.is_empty() {
+        return Err(ToolFailure::Invalid(format!(
+            "{name} acts on the Mac, not on a device: the call must name no device."
+        )));
     }
     let mut arguments = if arguments_json.trim().is_empty() {
         Map::new()
@@ -292,7 +378,16 @@ pub fn remote_arguments(
             "system_action: a browser may only shake the device.".into(),
         ));
     }
-    arguments.insert("device".into(), Value::String(device_id.to_owned()));
+    // A missing name, or one that is not text, is left to the tool's own parsing to report.
+    if spec.tool == Tool::CreateSimulator
+        && let Some(Value::String(simulator)) = arguments.get("name")
+    {
+        check_remote_simulator_name(simulator)
+            .map_err(|reason| ToolFailure::Invalid(format!("create_simulator: {reason}")))?;
+    }
+    if spec.takes_device() {
+        arguments.insert("device".into(), Value::String(device_id.to_owned()));
+    }
     Ok((spec, arguments))
 }
 
@@ -308,8 +403,7 @@ impl RemoteTools {
 
     /// The listed tools this host offers.
     pub fn tools(&self) -> Vec<&'static RemoteTool> {
-        REMOTE_TOOLS
-            .iter()
+        all_remote_tools()
             .filter(|spec| self.host.offers(spec.tool) && may_offer(spec.tool))
             .collect()
     }
@@ -331,9 +425,23 @@ impl RemoteTools {
                 "{name} is not available in this Tether."
             )));
         }
+        // Held until the call ends, so calls running at once count against the limit too.
+        let creating = if spec.tool == Tool::CreateSimulator {
+            let existing: Vec<String> = self
+                .host
+                .registry
+                .devices(false)
+                .await
+                .into_iter()
+                .map(|device| device.id)
+                .collect();
+            Some(self.host.remote_simulators.reserve(&client.id, &existing)?)
+        } else {
+            None
+        };
         let session = ToolSession::new(Arc::clone(&self.host), client);
         let call = with_cancellation(cancel.clone(), session.call(spec.name(), &arguments));
-        tokio::select! {
+        let result = tokio::select! {
             result = call => result,
             _ = tokio::time::sleep(timeout) => {
                 cancel.cancel();
@@ -342,6 +450,88 @@ impl RemoteTools {
                     super::session::describe_duration(timeout)
                 )))
             }
+        };
+        if let (Some(reservation), Ok(output)) = (creating, &result)
+            && !output.is_error
+            && let Some(Content::Text(text)) = output.content.first()
+            && let Some(id) = super::simulators::created_simulator_id(text)
+        {
+            reservation.record(id);
+        }
+        result
+    }
+}
+
+/// The simulators each remote client made, by client id, so that one client cannot fill the
+/// Mac's disk: see [`MAX_REMOTE_SIMULATORS`]. Kept while Tether runs.
+#[derive(Default)]
+pub struct RemoteSimulators {
+    state: Mutex<HashMap<String, ClientSimulators>>,
+}
+
+#[derive(Default)]
+struct ClientSimulators {
+    /// The ids of the simulators the client made.
+    made: Vec<String>,
+    /// Calls to `create_simulator` running now.
+    running: usize,
+}
+
+impl RemoteSimulators {
+    /// Lets `client` create one more simulator when fewer than [`MAX_REMOTE_SIMULATORS`] of the
+    /// ones it made are still among `existing` (the ids on the Mac now), counting its calls
+    /// still running.
+    pub fn reserve(
+        &self,
+        client: &str,
+        existing: &[String],
+    ) -> Result<SimulatorReservation<'_>, ToolFailure> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = state.entry(client.to_owned()).or_default();
+        entry.made.retain(|id| existing.contains(id));
+        if entry.made.len() + entry.running >= MAX_REMOTE_SIMULATORS {
+            return Err(ToolFailure::Failed(format!(
+                "This browser has made {MAX_REMOTE_SIMULATORS} simulators that are still on the Mac, the most it may. Delete some in Tether on the Mac to make room."
+            )));
+        }
+        entry.running += 1;
+        Ok(SimulatorReservation {
+            owner: self,
+            client: client.to_owned(),
+        })
+    }
+
+    /// How many simulators `client` made that it still counts.
+    pub fn count(&self, client: &str) -> usize {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.get(client).map_or(0, |entry| entry.made.len())
+    }
+}
+
+/// One `create_simulator` call [`RemoteSimulators::reserve`] let through; dropping it ends the
+/// call.
+pub struct SimulatorReservation<'a> {
+    owner: &'a RemoteSimulators,
+    client: String,
+}
+
+impl SimulatorReservation<'_> {
+    /// The call made the simulator `id`.
+    pub fn record(self, id: &str) {
+        let mut state = self.owner.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .entry(self.client.clone())
+            .or_default()
+            .made
+            .push(id.to_owned());
+    }
+}
+
+impl Drop for SimulatorReservation<'_> {
+    fn drop(&mut self) {
+        let mut state = self.owner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = state.get_mut(&self.client) {
+            entry.running = entry.running.saturating_sub(1);
         }
     }
 }
@@ -556,5 +746,145 @@ mod tests {
             matches!(&error, ToolFailure::Invalid(m) if m.contains("larger")),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn host_tools_are_listed_once_and_never_ask_or_erase() {
+        let names: Vec<&str> = REMOTE_HOST_TOOLS.iter().map(RemoteTool::name).collect();
+        assert_eq!(names, ["list_simulator_models", "create_simulator"]);
+        for spec in REMOTE_HOST_TOOLS {
+            assert!(may_offer(spec.tool), "{} asks first", spec.name());
+            assert!(!spec.tool.erases_data(), "{} erases data", spec.name());
+            assert!(!spec.takes_device(), "{}", spec.name());
+            assert!(!spec.arguments.contains(&"device"), "{}", spec.name());
+            assert!(
+                !REMOTE_TOOLS.iter().any(|other| other.tool == spec.tool),
+                "{} is in both lists",
+                spec.name()
+            );
+            let schema = spec.tool.input_schema();
+            for argument in spec.arguments {
+                assert!(schema["properties"].get(*argument).is_some(), "{argument}");
+            }
+        }
+        assert!(REMOTE_TOOLS.iter().all(RemoteTool::takes_device));
+        assert!(remote_tool("delete_simulator").is_none());
+    }
+
+    #[test]
+    fn a_host_tool_is_given_no_device_and_refuses_one() {
+        let (spec, arguments) = remote_arguments(
+            "create_simulator",
+            "",
+            r#"{"name":"TetherTest-Browser","model":"iPhone 17","os_version":"27.0"}"#,
+        )
+        .unwrap();
+        assert_eq!(spec.tool, Tool::CreateSimulator);
+        assert!(!arguments.contains_key("device"));
+        assert_eq!(arguments.len(), 3);
+        let (_, arguments) = remote_arguments("list_simulator_models", "  ", "").unwrap();
+        assert!(arguments.is_empty());
+        for device in ["A", "00000000-0000-0000-0000-00000000A001"] {
+            let error = remote_arguments("list_simulator_models", device, "{}").unwrap_err();
+            assert!(
+                matches!(&error, ToolFailure::Invalid(m) if m.contains("must name no device")),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_device_tool_without_a_device_is_still_refused() {
+        for tool in ["describe_ui", "shutdown_device", "list_apps"] {
+            let error = remote_arguments(tool, "", "{}").unwrap_err();
+            assert!(
+                matches!(&error, ToolFailure::Invalid(m) if m.contains("no device given")),
+                "{tool}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_browser_cannot_make_a_temporary_simulator_or_pass_a_device() {
+        for arguments in [
+            r#"{"name":"A","model":"iPhone 17","temporary":true}"#,
+            r#"{"name":"A","model":"iPhone 17","device":"B"}"#,
+        ] {
+            let error = remote_arguments("create_simulator", "", arguments).unwrap_err();
+            assert!(
+                matches!(&error, ToolFailure::Invalid(m) if m.contains("cannot pass")),
+                "{arguments}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn simulator_names_from_a_browser_are_short_and_plain() {
+        for name in [
+            "iPhone 17 Pro",
+            "iPad Pro 13-inch (M5)",
+            "iPhone Xʀ",
+            "TetherTest-Browser_1.2",
+            "Someone’s phone, 2",
+            "Apple Watch Series 11 (46mm)",
+            "Téléphone",
+            &"x".repeat(MAX_REMOTE_SIMULATOR_NAME),
+        ] {
+            assert_eq!(check_remote_simulator_name(name), Ok(()), "{name}");
+        }
+        for (name, needle) in [
+            ("", "needs a name"),
+            ("   ", "needs a name"),
+            (" leading", "start or end"),
+            ("two  spaces", "two spaces"),
+            ("tab\there", "U+0009"),
+            ("new\nline", "U+000A"),
+            ("right\u{202E}left", "U+202E"),
+            ("zero\u{200B}width", "U+200B"),
+            ("semi;colon", "\";\""),
+            ("slash/name", "\"/\""),
+            ("face 😀", "U+1F600"),
+            (&"x".repeat(MAX_REMOTE_SIMULATOR_NAME + 1), "at most 64"),
+        ] {
+            let error = check_remote_simulator_name(name).unwrap_err();
+            assert!(error.contains(needle), "{name:?}: {error}");
+            let refused = remote_arguments(
+                "create_simulator",
+                "",
+                &serde_json::json!({"name": name, "model": "iPhone 17"}).to_string(),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&refused, ToolFailure::Invalid(m) if m.starts_with("create_simulator: ")),
+                "{refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_client_may_keep_a_bounded_number_of_simulators() {
+        let simulators = RemoteSimulators::default();
+        let mut existing = Vec::new();
+        for index in 0..MAX_REMOTE_SIMULATORS {
+            let reservation = simulators.reserve("browser", &existing).unwrap();
+            let id = format!("SIM-{index}");
+            reservation.record(&id);
+            existing.push(id);
+        }
+        assert_eq!(simulators.count("browser"), MAX_REMOTE_SIMULATORS);
+        let error = simulators.reserve("browser", &existing).err().unwrap();
+        assert!(
+            matches!(&error, ToolFailure::Failed(m) if m.contains("Delete some in Tether")),
+            "{error:?}"
+        );
+        // Another client has its own allowance.
+        drop(simulators.reserve("other", &existing).unwrap());
+        // Deleting one on the Mac makes room again.
+        existing.remove(0);
+        let again = simulators.reserve("browser", &existing).unwrap();
+        // Calls running at once count too.
+        assert!(simulators.reserve("browser", &existing).is_err());
+        drop(again);
+        assert!(simulators.reserve("browser", &existing).is_ok());
     }
 }
