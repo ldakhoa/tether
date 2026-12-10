@@ -1,0 +1,88 @@
+import Foundation
+import Testing
+@testable import TetherDaemonCore
+import TetherCore
+
+/// What a detached daemon does with calls that need a person, over its real socket.
+
+private func text(_ result: [String: Any]) -> String {
+    (result["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+}
+
+private var terminal: [String: Any] { ["experimental": ["tether/terminal": [String: Any]()]] }
+
+@Test func aDetachedDaemonRefusesHonestlyWhenNobodyCanBeAsked() async throws {
+    let daemon = try TestDaemon()
+    _ = try await daemon.event("started")
+    let agent = try TestMCP(socket: daemon.socket)
+    _ = try agent.initialize()
+
+    let opened = try agent.call("open_url", arguments: ["url": "https://example.com", "device": "Fake iPhone"])
+    #expect(opened["isError"] as? Bool == true)
+    #expect(text(opened).hasPrefix("Nobody is here to approve the request to open https://example.com:"))
+    #expect(!text(opened).contains("declined"))
+    let event = try await daemon.event("approval")
+    #expect(event["decision"] == "nobody_to_ask")
+
+    let erased = try agent.call("uninstall_app", arguments: ["bundle_id": "com.example.Notes", "device": "Fake iPhone"])
+    #expect(text(erased).contains("Only a person can allow this, each time"))
+
+    let handed = try agent.call("request_user", arguments: ["message": "Sign in"])
+    #expect(text(handed).hasPrefix("Nobody is here to take over:"))
+    try await daemon.stop()
+}
+
+@Test func aDetachedDaemonAsksTheCallersTerminal() async throws {
+    let daemon = try TestDaemon()
+    _ = try await daemon.event("started")
+    let cli = try TestMCP(socket: daemon.socket)
+    _ = try cli.initialize(capabilities: terminal)
+
+    let opened = try cli.call("open_url", arguments: ["url": "https://example.com", "device": "Fake iPhone"], answer: "yes")
+    #expect(opened["isError"] as? Bool != true, "\(text(opened))")
+    let declined = try cli.call("open_url", arguments: ["url": "https://example.com", "device": "Fake iPhone"], answer: "no")
+    #expect(text(declined) == "The user declined to open https://example.com.")
+    #expect(cli.questions.count == 2)
+    #expect(cli.questions.first?["kind"] as? String == "approve")
+    #expect((cli.questions.first?["title"] as? String)?.hasPrefix("Open https://example.com on Fake iPhone") == true)
+
+    let handed = try cli.call("request_user", arguments: ["message": "Sign in", "device": "Fake iPhone"], answer: "yes")
+    #expect(text(handed).hasPrefix("The user says it is done."))
+    #expect(cli.questions.last?["kind"] as? String == "hand_over")
+    #expect(cli.questions.last?["message"] as? String == "Sign in")
+    try await daemon.stop()
+}
+
+@Test func anAllowedToolDoesNotAskTheCallersTerminal() async throws {
+    let daemon = try TestDaemon(arguments: ["--allow", "open_url"])
+    _ = try await daemon.event("started")
+    let cli = try TestMCP(socket: daemon.socket)
+    _ = try cli.initialize(capabilities: terminal)
+    let opened = try cli.call("open_url", arguments: ["url": "https://example.com", "device": "Fake iPhone"], answer: "no")
+    #expect(opened["isError"] as? Bool != true, "\(text(opened))")
+    #expect(cli.questions.isEmpty)
+    try await daemon.stop()
+}
+
+@Test func theDaemonsTerminalTakesHandOverAnswers() async throws {
+    let handoff = DaemonHandoff(interactive: true, output: DaemonOutput(json: true))
+    #expect(await handoff.answer("") == false)
+    let done = Task { await handoff.requestUserIfAttended(HandoffRequest(message: "Sign in")) }
+    try await Task.sleep(for: .milliseconds(50))
+    // y and n belong to the approvals, even while a request waits.
+    #expect(await handoff.answer("y") == false)
+    while await handoff.answer("") == false { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(await done.value == .done)
+
+    let declined = Task { await handoff.requestUserIfAttended(HandoffRequest(message: "Pay")) }
+    while await handoff.answer("decline") == false { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(await declined.value == .declined)
+
+    let waiting = Task { await handoff.requestUserIfAttended(HandoffRequest(message: "Unlock")) }
+    try await Task.sleep(for: .milliseconds(50))
+    await handoff.close()
+    #expect(await waiting.value == nil)
+
+    let detached = DaemonHandoff(interactive: false, output: DaemonOutput(json: true))
+    #expect(await detached.requestUserIfAttended(HandoffRequest(message: "Sign in")) == nil)
+}

@@ -60,4 +60,9 @@ func rejectsInvalidArguments(arguments: [String]) {
     let detached = DaemonApprovals(policy: named, interactive: false, output: DaemonOutput(json: false))
     #expect(await detached.decide(open) == .allowedEarlier)
     #expect(await detached.decide(neverRemembered) == .deny)
+    // Nobody at the daemon's terminal is not a refusal: the server asks the caller's terminal.
+    #expect(await detached.decideIfAttended(neverRemembered) == nil)
+    #expect(await detached.decideIfAttended(erase) == nil)
+    #expect(await DaemonApprovals(policy: broad, interactive: false, output: DaemonOutput(json: false))
+        .decideIfAttended(open) == .allowedWithoutAsking)
 }

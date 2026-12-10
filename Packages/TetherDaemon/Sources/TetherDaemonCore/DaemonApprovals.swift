@@ -1,5 +1,17 @@
 import Foundation
+import TetherAgent
 import TetherCore
+
+/// Who answers an approval on the standalone daemon, in order:
+///
+/// 1. `--allow` (``DaemonApprovalPolicy``): a remembered tool by its name or `all`; a tool asked
+///    every time only by its action key, and only if the person may stop being asked about it or
+///    it is browser pairing; never a tool that erases data.
+/// 2. The daemon's own terminal, when it runs attached to one (`tether serve`): `y`, `a` (this
+///    tool for the rest of the run, not for a call asked every time) or `n` on its standard input.
+/// 3. Otherwise nobody: the daemon says so (``AttendanceAwareApprovalProvider``) rather than
+///    refusing, and the server asks the terminal of the `tether` command that made the call, if a
+///    person is at it, or fails the call saying nobody was here (the command exits with code 7).
 
 public struct DaemonApprovalPolicy: Sendable {
     public var allowAll: Bool
@@ -10,6 +22,7 @@ public struct DaemonApprovalPolicy: Sendable {
         self.allowed = allowed
     }
 
+    /// The answer `--allow` gives ahead of time, if any.
     public func automaticDecision(for request: ApprovalRequest) -> ApprovalDecision? {
         guard !request.erasesData else { return nil }
         if request.askedEveryTime {
@@ -23,10 +36,11 @@ public struct DaemonApprovalPolicy: Sendable {
     }
 }
 
-actor DaemonApprovals: ApprovalProvider {
+actor DaemonApprovals: AttendanceAwareApprovalProvider {
     private struct Pending {
         let request: ApprovalRequest
-        let continuation: CheckedContinuation<ApprovalDecision, Never>
+        /// Nil: nobody answered because the terminal closed.
+        let continuation: CheckedContinuation<ApprovalDecision?, Never>
     }
 
     private var policy: DaemonApprovalPolicy
@@ -41,14 +55,20 @@ actor DaemonApprovals: ApprovalProvider {
     }
 
     func decide(_ request: ApprovalRequest) async -> ApprovalDecision {
+        await decideIfAttended(request) ?? .deny
+    }
+
+    /// Nil when nobody is at the daemon's terminal and `--allow` does not cover the request.
+    func decideIfAttended(_ request: ApprovalRequest) async -> ApprovalDecision? {
         if let decision = policy.automaticDecision(for: request) {
             report(request, decision: decision)
             return decision
         }
-        guard interactive, !Task.isCancelled else {
-            report(request, decision: .deny)
-            return .deny
+        guard interactive else {
+            reportNobody(request)
+            return nil
         }
+        guard !Task.isCancelled else { return .deny }
 
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -72,9 +92,13 @@ actor DaemonApprovals: ApprovalProvider {
         }
     }
 
+    /// The terminal closed: questions still open go to the caller's terminal, or fail as unanswered.
     func close() {
         interactive = false
-        for item in pending { item.continuation.resume(returning: .deny) }
+        for item in pending {
+            reportNobody(item.request)
+            item.continuation.resume(returning: nil)
+        }
         pending.removeAll()
     }
 
@@ -97,6 +121,14 @@ actor DaemonApprovals: ApprovalProvider {
             report(next.request, decision: automatic)
             next.continuation.resume(returning: automatic)
         }
+    }
+
+    private func reportNobody(_ request: ApprovalRequest) {
+        output.emit(
+            "approval", "\(request.tool) approval: nobody at this terminal; asking the caller's terminal if it has one",
+            fields: ["id": request.id.uuidString, "tool": request.tool, "title": request.title,
+                     "client": request.client.name, "decision": "nobody_to_ask"]
+        )
     }
 
     private func report(_ request: ApprovalRequest, decision: ApprovalDecision? = nil) {

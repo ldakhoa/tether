@@ -139,20 +139,24 @@ final class TestMCP {
         self.handle = handle
     }
 
-    func initialize() throws -> [String: Any] {
+    /// The server's questions this client was asked (`tether/askTerminal` params), in order.
+    private(set) var questions: [[String: Any]] = []
+
+    func initialize(capabilities: [String: Any] = [:]) throws -> [String: Any] {
         let info = try request("initialize", [
-            "protocolVersion": "2025-06-18", "capabilities": [:],
+            "protocolVersion": "2025-06-18", "capabilities": capabilities,
             "clientInfo": ["name": "daemon-tests", "version": "1"],
         ])
         try send(["jsonrpc": "2.0", "method": "notifications/initialized"])
         return info
     }
 
-    func call(_ name: String, arguments: [String: Any] = [:]) throws -> [String: Any] {
-        try request("tools/call", ["name": name, "arguments": arguments])
+    /// `answer`: what to reply to a question the server puts to this client's terminal.
+    func call(_ name: String, arguments: [String: Any] = [:], answer: String? = nil) throws -> [String: Any] {
+        try request("tools/call", ["name": name, "arguments": arguments], answer: answer)
     }
 
-    func request(_ method: String, _ params: [String: Any] = [:]) throws -> [String: Any] {
+    func request(_ method: String, _ params: [String: Any] = [:], answer: String? = nil) throws -> [String: Any] {
         id += 1
         try send(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
         while true {
@@ -160,6 +164,15 @@ final class TestMCP {
                 let line = buffer[..<newline]
                 buffer.removeSubrange(...newline)
                 let response = try JSONSerialization.jsonObject(with: line) as? [String: Any]
+                if let serverMethod = response?["method"] as? String, let serverID = response?["id"] {
+                    if serverMethod == "tether/askTerminal", let answer {
+                        questions.append(response?["params"] as? [String: Any] ?? [:])
+                        try send(["jsonrpc": "2.0", "id": serverID, "result": ["answer": answer]])
+                    } else {
+                        try send(["jsonrpc": "2.0", "id": serverID, "error": ["code": -32601, "message": "Method not found"]])
+                    }
+                    continue
+                }
                 guard response?["id"] as? Int == id else { continue }
                 guard let result = response?["result"] as? [String: Any] else {
                     throw TestFailure(String(decoding: line, as: UTF8.self))

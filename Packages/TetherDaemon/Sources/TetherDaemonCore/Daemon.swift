@@ -49,6 +49,9 @@ public enum Daemon {
         } catch {
             output.emit("error", "Network capture is unavailable: \(error.localizedDescription)")
         }
+        let handoff = DaemonHandoff(interactive: interactive, output: output) { id in
+            await registry.devices().first { $0.id == id }?.name
+        }
         let temporary = TemporarySimulatorRecord(fileURL: state.appending(path: "TemporarySimulators.json"))
         let lookin = LookinClient()
         let recorder = SurfaceRecorder(options: {
@@ -63,7 +66,7 @@ public enum Daemon {
         )
         let browser = await DaemonBrowser(options: options, registry: registry, state: state, recency: recency)
         let server = TetherAgentServer(
-            registry: registry, approvals: approvals, recording: recordings,
+            registry: registry, approvals: approvals, handoff: handoff, recording: recordings,
             rollingBuffer: rollingBuffer,
             inputObserver: { deviceID, input in
                 let kind = RecordingInputEvent.Kind(rawValue: input.kind.rawValue) ?? .other
@@ -147,9 +150,11 @@ public enum Daemon {
                     stop.finish()
                     break
                 }
+                if await handoff.answer(command) { continue }
                 await approvals.answer(command)
             }
             await approvals.close()
+            await handoff.close()
         } : nil
 
         for await _ in stops {}
@@ -157,6 +162,7 @@ public enum Daemon {
         boot?.cancel()
         await boot?.value
         await approvals.close()
+        await handoff.close()
         await server.stop()
         await browser.stop()
         for (device, error) in await network?.stopAllCaptures() ?? [:] {
