@@ -132,7 +132,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 49] = [
+pub const REMOTE_TOOLS: [RemoteTool; 50] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "format"],
@@ -308,6 +308,11 @@ pub const REMOTE_TOOLS: [RemoteTool; 49] = [
     RemoteTool {
         tool: Tool::InspectWebviewElement,
         arguments: &["page", "selector"],
+    },
+    // Which app is in front, for the page's App Actions to start on.
+    RemoteTool {
+        tool: Tool::GetForegroundApp,
+        arguments: &[],
     },
     // The page's view inspector: reading an app's UIKit views through LookinServer. Changing a
     // view (`lookin_modify_view`) asks first, so it is not here; the inspector filters its own
@@ -792,6 +797,7 @@ mod tests {
                 "get_webview_console",
                 "get_webview_html",
                 "inspect_webview_element",
+                "get_foreground_app",
                 "lookin_status",
                 "lookin_hierarchy",
                 "lookin_view_attributes",

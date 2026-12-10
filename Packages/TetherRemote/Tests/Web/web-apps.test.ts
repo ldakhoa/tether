@@ -3,9 +3,16 @@
 //   /opt/homebrew/bin/node --test Packages/TetherRemote/Tests/Web/web-apps.test.ts
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { appScopeOptions, appsInList } from '../../Web/src/lib/apps.ts';
+import {
+  appScopeOptions,
+  appsInList,
+  defaultTarget,
+  parseForegroundApp,
+  targetAppGroups,
+} from '../../Web/src/lib/apps.ts';
 import type { InstalledAppEntry } from '../../Web/src/lib/tools.ts';
 
 function app(name: string, bundleId: string, flags: Partial<InstalledAppEntry> = {}): InstalledAppEntry {
@@ -54,4 +61,30 @@ test('an app without the flags counts as a developer’s when it is not a system
   ];
   assert.deepEqual(names(appsInList(plain, 'developer', '', false)), ['A']);
   assert.deepEqual(names(appsInList(plain, 'removable', '', false)), ['A']);
+});
+
+const TOOLS = new URL('../../../../Core/crates/tether-core/src/tools/', import.meta.url);
+
+test('the app in front is read from the tool’s sentence, which is still the tool’s', () => {
+  assert.ok(readFileSync(new URL('exec.rs', TOOLS), 'utf8').includes('"Foreground app: {} ({}).",'));
+  assert.equal(parseForegroundApp('Foreground app: Notes (com.example.Notes).'), 'com.example.Notes');
+  assert.equal(parseForegroundApp('Foreground app: Notes (beta) (com.example.Notes).'), 'com.example.Notes');
+  assert.equal(parseForegroundApp('No app is in the foreground (the Home Screen, or the device cannot tell).'), null);
+});
+
+test('App Actions starts on the developer’s app in front, else their first by name', () => {
+  assert.equal(defaultTarget(APPS, 'com.example.Notes10'), 'com.example.Notes10');
+  // An app in front that ships with the system, and no app in front, both leave the first by name.
+  assert.equal(defaultTarget(APPS, 'com.apple.Preferences'), 'com.example.Notes9');
+  assert.equal(defaultTarget(APPS, null), 'com.example.Notes9');
+  assert.equal(defaultTarget(APPS.filter((entry) => !entry.developer), null), null);
+});
+
+test('the target pop-up lists the developer’s apps, then the others, then the rest', () => {
+  const custom = { value: 'custom', label: 'Custom Bundle ID…' };
+  const groups = targetAppGroups(APPS, [custom]);
+  assert.deepEqual(groups.map((group) => group.label), ['Developer Apps', 'Other Apps', '']);
+  assert.deepEqual(groups[0].options.map((option) => option.label), ['Notes 9', 'notes 10']);
+  assert.deepEqual(groups[1].options.map((option) => option.label), ['Journal', 'Settings']);
+  assert.deepEqual(targetAppGroups([], [custom]), [{ label: '', options: [custom] }]);
 });

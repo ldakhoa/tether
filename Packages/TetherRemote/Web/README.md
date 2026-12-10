@@ -277,6 +277,9 @@ and the scopes of the Mac's Apps tab: All, Developer, Removable and Apple (All, 
 Removable and System on Android). A row's menu, also opened by a secondary click, copies the bundle
 identifier or package name to the browser's own clipboard.
 
+App Actions starts on the app in front when you installed it, as on the Mac (`get_foreground_app`),
+and otherwise on the first of your apps by name; its Target App pop-ups list your apps first.
+
 ## Device Settings, App Actions and Recording
 
 The Settings tab shows the selected device's appearance, text size, accessibility settings,

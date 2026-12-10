@@ -6,6 +6,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { parsePermissions } from '../lib/simulatorTools.ts';
 import type { PermissionEntry } from '../lib/simulatorTools.ts';
 import { buildPushPayload, replyText } from '../lib/tools.ts';
+import type { InstalledAppEntry } from '../lib/tools.ts';
+import { defaultTarget, parseForegroundApp, targetAppGroups } from '../lib/apps.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool, Device } from '../types.ts';
 import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
@@ -13,14 +15,9 @@ import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { forPeople } from '../lib/wording.ts';
 
-export interface AppChoice {
-  name: string;
-  bundleId: string;
-}
-
 interface AppActionsProps {
   device: Device;
-  apps: AppChoice[];
+  apps: InstalledAppEntry[];
   callTool: CallTool;
   toolNames: ReadonlySet<string>;
 }
@@ -129,21 +126,60 @@ export function AppActions({ device, apps, callTool, toolNames }: AppActionsProp
   const canPermission = toolNames.has('set_app_permission');
   const canListPermissions = device.kind === 'simulator' && toolNames.has('list_app_permissions');
   const canRelaunch = toolNames.has('launch_app');
+  const suggested = useSuggestedTarget(apps, callTool, toolNames.has('get_foreground_app'));
 
   return (
     <div className="flex flex-1 flex-col gap-3.5 min-h-0 overflow-y-auto thin-scroll pb-3">
-      {canPush && <PushNotificationCard apps={apps} callTool={callTool} />}
+      {canPush && <PushNotificationCard apps={apps} suggested={suggested} callTool={callTool} />}
       {(canPermission || canListPermissions) && (
         <PermissionsCard isAndroid={isAndroid} isSimulator={device.kind === 'simulator'} apps={apps}
-          callTool={callTool} canChange={canPermission} canList={canListPermissions} />
+          suggested={suggested} callTool={callTool} canChange={canPermission} canList={canListPermissions} />
       )}
-      {canRelaunch && <RelaunchCard isAndroid={isAndroid} apps={apps} callTool={callTool} />}
+      {canRelaunch && (
+        <RelaunchCard isAndroid={isAndroid} apps={apps} suggested={suggested} callTool={callTool} />
+      )}
     </div>
   );
 }
 
-function PushNotificationCard({ apps, callTool }: { apps: AppChoice[]; callTool: CallTool }) {
-  const [selectedBundle, setSelectedBundle] = useState(apps[0]?.bundleId ?? CUSTOM_BUNDLE);
+/**
+ * The app the cards start on until the person chooses another: the one in front, as on the Mac.
+ * Empty while the apps and the device's answer are not in yet.
+ */
+function useSuggestedTarget(apps: InstalledAppEntry[], callTool: CallTool, canAsk: boolean): string {
+  const [suggested, setSuggested] = useState('');
+  const loaded = apps.length > 0;
+  useEffect(() => {
+    if (!loaded || suggested) return undefined;
+    let current = true;
+    async function ask() {
+      let foreground: string | null = null;
+      if (canAsk) {
+        try {
+          foreground = parseForegroundApp(replyText(await callTool('get_foreground_app'), 'foreground app'));
+        } catch {
+          // A device that cannot say, which leaves the first of the developer's apps.
+        }
+      }
+      if (current) setSuggested(defaultTarget(apps, foreground) ?? '');
+    }
+    void ask();
+    return () => {
+      current = false;
+    };
+  }, [apps, loaded, suggested, callTool, canAsk]);
+  return suggested;
+}
+
+interface CardApps {
+  apps: InstalledAppEntry[];
+  suggested: string;
+  callTool: CallTool;
+}
+
+function PushNotificationCard({ apps, suggested, callTool }: CardApps) {
+  const [chosenBundle, setSelectedBundle] = useState<string | null>(null);
+  const selectedBundle = chosenBundle ?? suggested;
   const [customBundle, setCustomBundle] = useState('');
   const [mode, setMode] = useState<'form' | 'json'>('form');
   const [title, setTitle] = useState('Hello');
@@ -176,10 +212,10 @@ function PushNotificationCard({ apps, callTool }: { apps: AppChoice[]; callTool:
   const rawMode = mode === 'json';
   const bundleId = selectedBundle === CUSTOM_BUNDLE ? customBundle.trim() : selectedBundle;
 
-  const appOptions = useMemo(() => [
-    ...apps.map((app) => ({ value: app.bundleId, label: app.name || app.bundleId })),
-    { value: CUSTOM_BUNDLE, label: 'Custom Bundle ID…' },
-  ], [apps]);
+  const appGroups = useMemo(
+    () => targetAppGroups(apps, [{ value: CUSTOM_BUNDLE, label: 'Custom Bundle ID…' }]),
+    [apps],
+  );
 
   const savedOptions = useMemo(
     () => savedPayloads.map((item) => ({ value: item.id, label: item.name })),
@@ -347,7 +383,8 @@ function PushNotificationCard({ apps, callTool }: { apps: AppChoice[]; callTool:
               variant="boxed"
               ariaLabel="Target App"
               value={selectedBundle}
-              options={appOptions}
+              groups={appGroups}
+              placeholder="Choose an app…"
               disabled={busy}
               align="start"
               className="w-full"
@@ -461,15 +498,17 @@ function PushNotificationCard({ apps, callTool }: { apps: AppChoice[]; callTool:
   );
 }
 
-function PermissionsCard({ isAndroid, isSimulator, apps, callTool, canChange, canList }: {
+function PermissionsCard({ isAndroid, isSimulator, apps, suggested, callTool, canChange, canList }: {
   isAndroid: boolean;
   isSimulator: boolean;
-  apps: AppChoice[];
+  apps: InstalledAppEntry[];
+  suggested: string;
   callTool: CallTool;
   canChange: boolean;
   canList: boolean;
 }) {
-  const [selectedBundle, setSelectedBundle] = useState(apps[0]?.bundleId ?? ALL_APPS);
+  const [chosenBundle, setSelectedBundle] = useState<string | null>(null);
+  const selectedBundle = chosenBundle ?? suggested;
   const [customBundle, setCustomBundle] = useState('');
   const [service, setService] = useState(isAndroid ? 'location' : 'photos');
   const [busy, setBusy] = useState(false);
@@ -504,11 +543,10 @@ function PermissionsCard({ isAndroid, isSimulator, apps, callTool, canChange, ca
     [isAndroid, isSimulator],
   );
 
-  const appOptions = useMemo(() => [
-    ...apps.map((app) => ({ value: app.bundleId, label: app.name || app.bundleId })),
+  const appGroups = useMemo(() => targetAppGroups(apps, [
     { value: ALL_APPS, label: 'All Apps (Reset Only)' },
     { value: CUSTOM_BUNDLE, label: isAndroid ? 'Custom Package Name…' : 'Custom Bundle ID…' },
-  ], [apps, isAndroid]);
+  ]), [apps, isAndroid]);
 
   const fetchPermissions = useCallback(async () => (
     parsePermissions(await callTool('list_app_permissions'))
@@ -563,7 +601,8 @@ function PermissionsCard({ isAndroid, isSimulator, apps, callTool, canChange, ca
             variant="boxed"
             ariaLabel="Target App"
             value={selectedBundle}
-            options={appOptions}
+            groups={appGroups}
+            placeholder="Choose an app…"
             disabled={busy}
             align="start"
             className="w-full"
@@ -625,7 +664,7 @@ function PermissionsCard({ isAndroid, isSimulator, apps, callTool, canChange, ca
               <button
                 type="button"
                 className="push-button small w-full"
-                disabled={busy}
+                disabled={busy || (!bundleId && selectedBundle !== ALL_APPS)}
                 onClick={() => void applyPermission('reset')}
               >
                 Reset
@@ -681,8 +720,9 @@ function PermissionsCard({ isAndroid, isSimulator, apps, callTool, canChange, ca
   );
 }
 
-function RelaunchCard({ isAndroid, apps, callTool }: { isAndroid: boolean; apps: AppChoice[]; callTool: CallTool }) {
-  const [selectedBundle, setSelectedBundle] = useState(apps[0]?.bundleId ?? CUSTOM_BUNDLE);
+function RelaunchCard({ isAndroid, apps, suggested, callTool }: CardApps & { isAndroid: boolean }) {
+  const [chosenBundle, setSelectedBundle] = useState<string | null>(null);
+  const selectedBundle = chosenBundle ?? suggested;
   const [customBundle, setCustomBundle] = useState('');
   const [localeChoice, setLocaleChoice] = useState('device');
   const [language, setLanguage] = useState('');
@@ -707,10 +747,9 @@ function RelaunchCard({ isAndroid, apps, callTool }: { isAndroid: boolean; apps:
   }
 
   const bundleId = selectedBundle === CUSTOM_BUNDLE ? customBundle.trim() : selectedBundle;
-  const appOptions = useMemo(() => [
-    ...apps.map((app) => ({ value: app.bundleId, label: app.name || app.bundleId })),
+  const appGroups = useMemo(() => targetAppGroups(apps, [
     { value: CUSTOM_BUNDLE, label: isAndroid ? 'Custom Package Name…' : 'Custom Bundle ID…' },
-  ], [apps, isAndroid]);
+  ]), [apps, isAndroid]);
 
   const localeOptions = useMemo(
     () => RELAUNCH_LOCALES.map((entry) => ({ value: entry.value, label: entry.label })),
@@ -759,7 +798,8 @@ function RelaunchCard({ isAndroid, apps, callTool }: { isAndroid: boolean; apps:
             variant="boxed"
             ariaLabel="Target App for relaunch"
             value={selectedBundle}
-            options={appOptions}
+            groups={appGroups}
+            placeholder="Choose an app…"
             disabled={busy}
             align="start"
             className="w-full"

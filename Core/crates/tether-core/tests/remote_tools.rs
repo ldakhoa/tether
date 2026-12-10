@@ -68,6 +68,21 @@ async fn the_screen_and_the_apps_come_back_as_json() {
     assert!(ids.contains(&"com.example.Notes"), "{ids:?}");
 }
 
+/// The page's App Actions starts on this app; the page reads it out of the sentence.
+#[tokio::test]
+async fn a_browser_asks_which_app_is_in_front() {
+    let h = Harness::new(vec![]);
+    call(&h, "launch_app", r#"{"bundle_id":"com.example.Notes"}"#)
+        .await
+        .unwrap();
+    let answer = call(&h, "get_foreground_app", "").await.unwrap();
+    assert_eq!(
+        answer.joined_text(),
+        "Foreground app: Notes Demo (com.example.Notes)."
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
 #[tokio::test]
 async fn a_browser_reads_reports_that_belong_to_the_selected_device() {
     let h = Harness::new(vec![]);
@@ -480,6 +495,7 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "incoming_sms",
             "get_camera_feed",
             "set_camera_feed",
+            "get_foreground_app",
         ]
     );
 }

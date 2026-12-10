@@ -51,3 +51,38 @@ export function appsInList(
     })
     .sort(compareAppNames);
 }
+
+/** The identifier in `get_foreground_app`'s answer, or null when it names no app. */
+export function parseForegroundApp(answer: string): string | null {
+  const match = /^Foreground app: .*\(([^()\s]+)\)\.$/s.exec(answer.trim());
+  return match ? match[1] : null;
+}
+
+/**
+ * The app App Actions starts on, as on the Mac: the one in front when a developer installed it,
+ * else the first of the developer's apps by name, else none.
+ */
+export function defaultTarget(apps: readonly InstalledAppEntry[], foreground: string | null): string | null {
+  const developer = apps.filter(isDeveloperApp);
+  if (developer.some((app) => app.bundleId === foreground)) return foreground;
+  return developer.sort(compareAppNames)[0]?.bundleId ?? null;
+}
+
+/**
+ * The sections of a Target App pop-up: the developer's apps, the others, and `rest` (such as the
+ * choice to type an identifier) after them without a heading.
+ */
+export function targetAppGroups(
+  apps: readonly InstalledAppEntry[],
+  rest: readonly { value: string; label: string }[],
+): { label: string; options: { value: string; label: string }[] }[] {
+  const section = (label: string, wanted: boolean) => ({
+    label,
+    options: apps
+      .filter((app) => isDeveloperApp(app) === wanted)
+      .sort(compareAppNames)
+      .map((app) => ({ value: app.bundleId, label: app.name || app.bundleId })),
+  });
+  return [section('Developer Apps', true), section('Other Apps', false), { label: '', options: [...rest] }]
+    .filter((group) => group.options.length > 0);
+}

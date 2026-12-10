@@ -28,6 +28,7 @@ final class DemoToolRunner: RemoteToolRunner {
         [
             RemoteTool(name: "describe_ui", title: "Describe the screen"),
             RemoteTool(name: "list_apps", title: "List apps"),
+            RemoteTool(name: "get_foreground_app", title: "Foreground app"),
             RemoteTool(name: "launch_app", title: "Launch an app"),
             RemoteTool(name: "terminate_app", title: "Quit an app"),
             RemoteTool(name: "read_logs", title: "Read the log"),
@@ -108,6 +109,11 @@ final class DemoToolRunner: RemoteToolRunner {
                         developer: $0.isDeveloperApp, removable: $0.isRemovable, running: running.contains($0.bundleID))
                 }
             return RemoteToolOutput(text: Self.json(["apps": apps]))
+        case "get_foreground_app":
+            guard let app = try await session.foregroundApp() else {
+                return RemoteToolOutput(text: "No app is in the foreground (the Home Screen, or the device cannot tell).")
+            }
+            return RemoteToolOutput(text: "Foreground app: \(app.name) (\(app.bundleID)).")
         case "launch_app", "terminate_app":
             guard let bundleID = arguments["bundle_id"] as? String, !bundleID.isEmpty else {
                 return RemoteToolOutput(text: "\(call.tool): bundle_id is required.", isError: true)

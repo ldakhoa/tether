@@ -100,9 +100,11 @@ export function MacSelect({
                 ? groups.map((group, index) => (
                   <Select.Group key={group.label} className="flex flex-col gap-px">
                     {index > 0 && <div className="h-px my-1 mx-2 bg-separator" aria-hidden />}
-                    <Select.GroupLabel className="px-2 pt-1 pb-0.5 text-[11px] font-semibold text-secondary select-none">
-                      {group.label}
-                    </Select.GroupLabel>
+                    {group.label && (
+                      <Select.GroupLabel className="px-2 pt-1 pb-0.5 text-[11px] font-semibold text-secondary select-none">
+                        {group.label}
+                      </Select.GroupLabel>
+                    )}
                     {group.options.map(renderItem)}
                   </Select.Group>
                 ))
