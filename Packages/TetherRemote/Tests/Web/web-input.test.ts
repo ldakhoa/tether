@@ -526,3 +526,27 @@ test('holding the screen lifts the fingers that are down first', (t) => {
   // A scroll is the page's again.
   assert.equal(f.wheel(), false);
 });
+
+test('pasted text is prepared before it is typed, and dropped when the device cannot type it', (t) => {
+  const f = fixture(t);
+  f.input.destroy();
+  const sent = [];
+  const asked = [];
+  const input = new InputController({
+    protocol: wasm, connection: { send: (message) => sent.push(message) }, mirror: f.mirror, stage: f.stage,
+    prepareText: (text) => {
+      asked.push(text);
+      return text === 'no' ? null : text.toUpperCase();
+    },
+  } as any);
+  t.after(() => input.destroy());
+  f.mirror.capabilities = { keyboard: true };
+  (globalThis as any).document.activeElement = f.stage;
+  for (const text of ['no', 'yes']) {
+    (globalThis as any).document.dispatchEvent(Object.assign(new Event('paste', { cancelable: true }), {
+      clipboardData: { getData: () => text },
+    }));
+  }
+  assert.deepEqual(asked, ['no', 'yes']);
+  assert.deepEqual(sent, [{ type: 'text', deviceId: 'test-phone', text: 'YES' }]);
+});

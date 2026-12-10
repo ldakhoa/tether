@@ -167,6 +167,11 @@ picture keep their usual behavior in the browser.
 While the Elements tab's element picker or the **Measure** tool is on, the screen belongs to that
 tool: clicks, drags, scrolling, pinching, keys and paste on it do not reach the device.
 
+**More Actions ▸ Type Text…** and paste type a block of text on the device. A simulator takes only
+the characters of a US keyboard, as in the Mac app, because anything else would have to go through
+its pasteboard, which Xcode syncs to the Mac's clipboard; the page names the characters and types
+nothing. Android devices and real iPhones and iPads take any text.
+
 **More Actions ▸ Shake** (⌃⌘Z, while the keyboard is not captured) shakes an iPhone or iPad
 simulator. It calls `system_action`, so it is there only while the debugging tools are allowed.
 

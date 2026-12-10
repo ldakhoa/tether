@@ -84,6 +84,8 @@ export interface InputControllerOptions {
   mirror: Mirror;
   stage: HTMLElement;
   onTouchVisual?: (touches: Array<{ id: number; x: number; y: number }>) => void;
+  /** Pasted text as it is to be typed, or null when the device cannot type it. */
+  prepareText?: (text: string) => string | null;
 }
 
 export class InputController {
@@ -92,6 +94,7 @@ export class InputController {
   #mirror: Mirror;
   #stage: HTMLElement;
   #onTouchVisual?: (touches: Array<{ id: number; x: number; y: number }>) => void;
+  #prepareText?: (text: string) => string | null;
   #capturesKeyboard = false;
   #held = false;
   #pointers = new Map<number, TrackedPointer>();
@@ -102,7 +105,8 @@ export class InputController {
   #pinch: Pinch | null = null;
   #cleanups: Array<() => void> = [];
 
-  constructor({ protocol, connection, mirror, stage, onTouchVisual }: InputControllerOptions) {
+  constructor({ protocol, connection, mirror, stage, onTouchVisual, prepareText }: InputControllerOptions) {
+    this.#prepareText = prepareText;
     this.#protocol = protocol;
     this.#connection = connection;
     this.#mirror = mirror;
@@ -694,7 +698,8 @@ export class InputController {
     const text = event.clipboardData?.getData('text/plain');
     if (!text) return;
     event.preventDefault();
-    this.#send({ type: 'text', deviceId, text });
+    const typed = this.#prepareText ? this.#prepareText(text) : text;
+    if (typed !== null) this.#send({ type: 'text', deviceId, text: typed });
   }
 }
 

@@ -9,6 +9,7 @@ import { canShake, canTouchFingerprint, describeState, isShakeShortcut } from '.
 import { foldableDisplayLabel } from './lib/frame.ts';
 import { InputController } from './lib/input.ts';
 import { acceptsMedia } from './lib/mediaUpload.ts';
+import { normalizeText, typingRefusal } from './lib/typing.ts';
 import { Mirror } from './lib/mirror.ts';
 import { loadProtocol } from './lib/protocol.ts';
 import { readStreamCodec, saveStreamCodec } from './lib/streamCodec.ts';
@@ -533,6 +534,13 @@ export function App() {
         mirror,
         stage,
         onTouchVisual: (active) => setTouches(active),
+        prepareText: (text) => {
+          const typed = normalizeText(text);
+          const device = devicesRef.current.find((entry) => entry.id === mirror.deviceId);
+          const refusal = typingRefusal(device, typed);
+          if (refusal) showToast(refusal);
+          return refusal ? null : typed;
+        },
       });
       input.setHeld(stageModeRef.current !== null);
       inputRef.current = input;
@@ -1165,8 +1173,11 @@ export function App() {
   const sendText = useCallback((text: string) => {
     const mirror = mirrorRef.current;
     const connection = connectionRef.current;
-    if (!mirror?.deviceId || !connection || !text) return;
-    connection.send({ type: 'text', deviceId: mirror.deviceId, text });
+    if (!mirror?.deviceId || !connection || !text) return null;
+    const typed = normalizeText(text);
+    const refusal = typingRefusal(devicesRef.current.find((entry) => entry.id === mirror.deviceId), typed);
+    if (!refusal) connection.send({ type: 'text', deviceId: mirror.deviceId, text: typed });
+    return refusal;
   }, []);
 
   const copyScreen = useCallback(async () => {

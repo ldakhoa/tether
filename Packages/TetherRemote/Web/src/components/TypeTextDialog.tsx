@@ -1,5 +1,5 @@
-// Modal sheet for typing or pasting multi-line / Unicode text directly to the device,
-// matching Tether Mac's TypeTextSheet.
+// Modal sheet for typing or pasting a block of text on the device, matching Tether Mac's
+// TypeTextSheet: text the device cannot type is said here, and the sheet stays.
 
 import { Keyboard, Send } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -9,13 +9,15 @@ interface TypeTextDialogProps {
   open: boolean;
   deviceName: string;
   onClose: () => void;
-  onSend: (text: string) => void;
+  /** Sends the text, or says why it cannot be typed. */
+  onSend: (text: string) => string | null;
 }
 
 export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState('');
+  const [refusal, setRefusal] = useState<string | null>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -23,14 +25,17 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
     if (open) {
       if (!dialog.open) dialog.showModal();
       requestAnimationFrame(() => inputRef.current?.focus());
-    } else if (dialog.open) {
-      dialog.close();
+    } else {
+      setRefusal(null);
+      if (dialog.open) dialog.close();
     }
   }, [open]);
 
   function submit() {
     if (!text) return;
-    onSend(text);
+    const reason = onSend(text);
+    setRefusal(reason);
+    if (reason) return;
     setText('');
     onClose();
   }
@@ -67,8 +72,12 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
           ref={inputRef}
           rows={4}
           value={text}
-          placeholder="Enter or paste text (supports Unicode and multi-line)…"
-          onChange={(event) => setText(event.target.value)}
+          placeholder="Enter or paste text…"
+          aria-describedby={refusal ? 'type-text-refusal' : undefined}
+          onChange={(event) => {
+            setText(event.target.value);
+            setRefusal(null);
+          }}
           onKeyDown={(event) => {
             if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
               event.preventDefault();
@@ -77,6 +86,12 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
           }}
           className="mac-textarea font-sans text-[12.5px] min-h-[100px]"
         />
+
+        {refusal && (
+          <p id="type-text-refusal" className="text-[11.5px] leading-relaxed text-error break-words" role="alert">
+            {refusal}
+          </p>
+        )}
 
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] text-tertiary">⌘↵ to send</span>
