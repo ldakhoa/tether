@@ -177,15 +177,21 @@ devices.
 When the host offers `list_simulator_models` and `create_simulator`, the sidebar's **+** menu (Add
 Simulator) has **New Simulator…** and, under **Start a Simulator**, the simulators that are shut
 down. The sheet follows the Mac's: a device type grouped by family, the OS versions that run it
-(newest first), and a name that follows the type until you type your own. The new simulator
-appears in the sidebar, selected and shut down, with **Boot**. These two tools act on the Mac, not
-on a device: the page sends them with no device, and Tether refuses one that names a device.
+(newest first), and a name that follows the type until you type your own. When the Mac has an
+Android SDK the sheet also offers **Android** beside **Apple**, as the Mac's sheet does: a device
+profile (**Device**, with its screen under **Hardware**), an installed **System Image**, and the
+**AVD ID** made from the name when it differs from it. An SDK without a system image this Mac runs
+shows Android with the reason instead. The new simulator or emulator appears in the sidebar,
+selected and shut down, with **Boot**. These two tools act on the Mac, not on a device: the page
+sends them with no device, and Tether refuses one that names a device.
 
 Tether bounds what a browser may make: a name of at most 64 characters of letters, digits, spaces
-and `- _ . , ( ) ' ’ +`; no temporary simulators; and at most 10 simulators made by one paired
-browser that are still on the Mac at a time. The page makes Apple simulators only (no Android
-emulators) and offers no delete: a person deletes simulators in Tether on the Mac. The demo host
-(`tether-remote-host --demo`) answers both tools with synthetic device types.
+and `- _ . , ( ) ' ’ +` with at least one letter A–Z or digit (which an AVD ID is made from); no
+temporary simulators; and at most 10 simulators and emulators made by one paired browser that are
+still on the Mac at a time. A name whose AVD ID an existing emulator has is refused, never
+overwritten. The page offers no delete: a person deletes simulators and emulators in Tether on
+the Mac. The demo host (`tether-remote-host --demo`) answers both tools with synthetic device
+types, an Android profile and a system image.
 
 ## Reports
 

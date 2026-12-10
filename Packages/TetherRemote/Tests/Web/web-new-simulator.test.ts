@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   MAX_SIMULATOR_NAME,
+  avdId,
   canCreate,
   compareVersions,
   createArguments,
@@ -10,9 +11,13 @@ import {
   initialForm,
   nameProblem,
   parseSimulatorCatalog,
+  platformLabels,
+  platformsIn,
   runtimesFor,
   selectModel,
+  selectPlatform,
   setName,
+  unavailableReason,
 } from '../../Web/src/lib/newSimulator.ts';
 import type { RemoteResult } from '../../Web/src/types.ts';
 
@@ -64,9 +69,11 @@ test('each type is offered only the OS versions that run it, newest first', () =
 
 test('the form starts on the first iPhone with its newest OS and its name', () => {
   assert.deepEqual(initialForm(catalog), {
-    modelId: 'type.iphone-17', runtimeId: IOS_27.id, name: 'iPhone 17', nameEdited: false,
+    platform: 'apple', modelId: 'type.iphone-17', runtimeId: IOS_27.id, name: 'iPhone 17', nameEdited: false,
   });
-  assert.deepEqual(initialForm({ models: [], runtimes: [] }), { modelId: null, runtimeId: null, name: '', nameEdited: false });
+  assert.deepEqual(initialForm({ models: [], runtimes: [] }), {
+    platform: 'apple', modelId: null, runtimeId: null, name: '', nameEdited: false,
+  });
 });
 
 test('the name follows the type until the person types their own', () => {
@@ -115,4 +122,93 @@ test('Create sends the type id and OS version only for a valid form', () => {
 test('the new simulator id is read from the answer', () => {
   assert.equal(createdSimulatorId('Created the simulator "iPhone, id 2" (iPhone 17 on iOS 27.0), id ABC-123. It is shut down; boot_device starts it.'), 'ABC-123');
   assert.equal(createdSimulatorId('Something else.'), null);
+});
+
+// MARK: Android emulators
+
+const API_36 = { id: 'system-images/android-36/google_apis/arm64-v8a/', name: 'Android 16 (API 36) · Google APIs', platform: 'android', version: '16' };
+const API_36_PLAY = { id: 'system-images/android-36/google_apis_playstore/arm64-v8a/', name: 'Android 16 (API 36) · Google Play', platform: 'android', version: '16' };
+const API_35 = { id: 'system-images/android-35/google_apis/arm64-v8a/', name: 'Android 15 (API 35) · Google APIs', platform: 'android', version: '15' };
+
+const withAndroid = parseSimulatorCatalog(reply({
+  models: [
+    { id: 'type.iphone-17', name: 'iPhone 17', platform: 'iOS', runtimes: [IOS_27.id] },
+    { id: 'pixel-9', name: 'Pixel 9', platform: 'android', hardware: '1080 × 2424, 420 dpi', runtimes: [API_36.id, API_36_PLAY.id, API_35.id] },
+    { id: 'tablet', name: 'Tablet', platform: 'android', hardware: 7, runtimes: [API_36.id] },
+  ],
+  runtimes: [IOS_27, API_36, API_36_PLAY, API_35],
+  unavailable: [],
+}));
+
+test('Android profiles come with their hardware and are offered as a platform of their own', () => {
+  assert.equal(withAndroid.models[1]?.hardware, '1080 × 2424, 420 dpi');
+  assert.equal(withAndroid.models[2]?.hardware, undefined, 'hardware that is not text is dropped');
+  assert.deepEqual(platformsIn(withAndroid), ['apple', 'android']);
+  assert.deepEqual(platformsIn(catalog), ['apple'], 'a Mac without an Android SDK offers Apple only');
+  assert.deepEqual(groupModels(withAndroid, 'android').map((group) => [group.label, group.models.map((model) => model.id)]), [
+    ['Android', ['pixel-9', 'tablet']],
+  ]);
+  assert.deepEqual(groupModels(withAndroid, 'apple').map((group) => group.label), ['iPhone']);
+});
+
+test('choosing Android picks its first profile, its newest image and the Mac sheet words', () => {
+  const form = selectPlatform(withAndroid, initialForm(withAndroid), 'android');
+  assert.deepEqual(form, { platform: 'android', modelId: 'pixel-9', runtimeId: API_36.id, name: 'Pixel 9', nameEdited: false });
+  assert.deepEqual(runtimesFor(withAndroid, 'pixel-9').map((runtime) => runtime.id), [API_36.id, API_36_PLAY.id, API_35.id], 'images of one version keep the order the Mac sent');
+  assert.deepEqual(platformLabels('android'), {
+    title: 'New Android Emulator', device: 'Device', runtime: 'System Image', noRuntime: 'No compatible Android system image is installed.',
+  });
+  assert.equal(platformLabels('apple').runtime, 'OS Version');
+  // Back to Apple, the name follows the iPhone again.
+  assert.equal(selectPlatform(withAndroid, form, 'apple').name, 'iPhone 17');
+});
+
+test('an Android emulator is created from the system image id, not its version', () => {
+  let form = selectPlatform(withAndroid, initialForm(withAndroid), 'android');
+  form = { ...form, runtimeId: API_36.id };
+  assert.deepEqual(createArguments(withAndroid, form), { name: 'Pixel 9', model: 'pixel-9', os_version: API_36.id });
+});
+
+test('the AVD ID is made from the name as Tether makes it', () => {
+  assert.equal(avdId('Pixel 9 Pro Fold'), 'Pixel_9_Pro_Fold');
+  assert.equal(avdId('Pixel_9_API_35'), 'Pixel_9_API_35');
+  assert.equal(avdId('  .My Test-Phone 2. '), 'My_Test-Phone_2');
+  assert.equal(avdId('Café’s phone'), 'Caf_s_phone');
+  assert.equal(avdId('a_ b'), 'a__b');
+  assert.equal(avdId('   '), null);
+  assert.equal(avdId('!!!'), null);
+  assert.equal(avdId('Ωμέγα'), null);
+});
+
+test('a name with no letter or digit an AVD ID can be made from is refused, in the sheet words on Android', () => {
+  assert.match(nameProblem('Tether/Pixel', 'android') ?? '', /^An emulator name can hold/);
+  assert.match(nameProblem('Ωμέγα', 'android') ?? '', /^An emulator name needs at least one letter from A to Z/);
+  assert.match(nameProblem('Ωμέγα') ?? '', /at least one letter from A to Z/);
+  assert.equal(nameProblem('Pixel 9', 'android'), null);
+  const form = { ...selectPlatform(withAndroid, initialForm(withAndroid), 'android'), name: 'Ωμέγα', nameEdited: true };
+  assert.equal(canCreate(withAndroid, form), false);
+  assert.equal(createArguments(withAndroid, form), null);
+});
+
+test('an SDK without a system image shows Android with the reason and nothing to create', () => {
+  const reason = 'No compatible Android system image is installed. Install an arm64-v8a image.';
+  const noImage = parseSimulatorCatalog(reply({
+    models: [{ id: 'type.iphone-17', name: 'iPhone 17', platform: 'iOS', runtimes: [IOS_27.id] }],
+    runtimes: [IOS_27],
+    unavailable: [{ platform: 'android', reason }, { platform: 7 }],
+  }));
+  assert.deepEqual(platformsIn(noImage), ['apple', 'android']);
+  assert.equal(unavailableReason(noImage, 'android'), reason);
+  assert.equal(unavailableReason(noImage, 'apple'), null);
+  assert.equal(unavailableReason(withAndroid, 'android'), null);
+  const form = selectPlatform(noImage, { ...initialForm(noImage), nameEdited: false }, 'android');
+  assert.deepEqual(form, { platform: 'android', modelId: null, runtimeId: null, name: '', nameEdited: false });
+  assert.equal(canCreate(noImage, form), false);
+});
+
+test('the new emulator id is read from the answer', () => {
+  assert.equal(
+    createdSimulatorId('Created the Android emulator "Test Pixel" (Pixel 9 on Android 16), id Test_Pixel. It is shut down; boot_device starts it.'),
+    'Test_Pixel',
+  );
 });

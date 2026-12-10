@@ -1,7 +1,8 @@
-// Modal sheet for making a new simulator on the Mac, following Tether Mac's CreateSimulatorSheet:
-// a device type grouped by family, an OS version that runs it (newest first), and a name that
-// follows the type until the person types their own. Apple simulators only: the tool a browser
-// may call makes no Android emulators. The rules live in lib/newSimulator.ts.
+// Modal sheet for making a new simulator or Android emulator on the Mac, following Tether Mac's
+// CreateSimulatorSheet: a platform (Apple or Android, when the Mac has an Android SDK), a device
+// type grouped by family, an OS version or system image that runs it (newest first), and a name
+// that follows the type until the person types their own. On Android the AVD ID made from the
+// name is shown when it differs from it. The rules live in lib/newSimulator.ts.
 
 import { Loader2, Smartphone } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -9,6 +10,7 @@ import type { FormEvent } from 'react';
 import type { RemoteResult } from '../types.ts';
 import {
   MAX_SIMULATOR_NAME,
+  avdId,
   canCreate,
   createArguments,
   createdSimulatorId,
@@ -16,12 +18,17 @@ import {
   initialForm,
   nameProblem,
   parseSimulatorCatalog,
+  platformLabels,
+  platformsIn,
   runtimesFor,
   selectModel,
+  selectPlatform,
   setName,
+  unavailableReason,
 } from '../lib/newSimulator.ts';
-import type { NewSimulatorForm, SimulatorCatalog } from '../lib/newSimulator.ts';
+import type { NewDevicePlatform, NewSimulatorForm, SimulatorCatalog } from '../lib/newSimulator.ts';
 import { replyText } from '../lib/tools.ts';
+import { MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 
 interface NewSimulatorDialogProps {
@@ -39,6 +46,11 @@ type CatalogState =
   | { name: 'failed'; message: string };
 
 const EMPTY_FORM: NewSimulatorForm = { modelId: null, runtimeId: null, name: '', nameEdited: false };
+
+const PLATFORM_OPTIONS: ReadonlyArray<{ value: NewDevicePlatform; label: string }> = [
+  { value: 'apple', label: 'Apple' },
+  { value: 'android', label: 'Android' },
+];
 
 export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: NewSimulatorDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -80,15 +92,21 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
   }, [open, callHostTool]);
 
   const catalog = catalogState.name === 'loaded' ? catalogState.catalog : null;
-  const groups = useMemo(() => (catalog ? groupModels(catalog) : []).map((group) => ({
+  const platform = form.platform ?? 'apple';
+  const labels = platformLabels(platform);
+  const platforms = useMemo(() => (catalog ? platformsIn(catalog) : []), [catalog]);
+  const groups = useMemo(() => (catalog ? groupModels(catalog, platform) : []).map((group) => ({
     label: group.label,
     options: group.models.map((model) => ({ value: model.id, label: model.name })),
-  })), [catalog]);
+  })), [catalog, platform]);
+  const model = catalog?.models.find((candidate) => candidate.id === form.modelId) ?? null;
+  const platformReason = catalog ? unavailableReason(catalog, platform) : null;
+  const avd = platform === 'android' ? avdId(form.name) : null;
   const runtimeOptions = useMemo(() => (catalog ? runtimesFor(catalog, form.modelId) : []).map((runtime) => ({
     value: runtime.id, label: runtime.name,
   })), [catalog, form.modelId]);
   // An empty name only disables Create; anything else Tether would refuse is said under the field.
-  const problem = form.name === '' ? null : nameProblem(form.name);
+  const problem = form.name === '' ? null : nameProblem(form.name, platform);
   const ready = catalog !== null && canCreate(catalog, form) && !creating;
 
   async function create() {
@@ -131,7 +149,7 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
           </div>
           <div className="min-w-0">
             <h2 id="new-simulator-title" className="text-[14px] font-semibold text-primary">
-              New Simulator
+              {labels.title}
             </h2>
             <p className="text-[11.5px] text-secondary truncate">
               Made on the Mac, shut down until you boot it
@@ -148,20 +166,35 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
         {catalogState.name === 'failed' && (
           <p className="text-[12px] text-error break-words" role="alert">{catalogState.message}</p>
         )}
-        {catalog && catalog.models.length === 0 && (
+        {catalog && platforms.length > 1 && (
+          <MacSegmentedControl<NewDevicePlatform>
+            value={platform}
+            options={PLATFORM_OPTIONS}
+            ariaLabel="Platform"
+            onChange={(next) => {
+              if (!creating) setForm((current) => selectPlatform(catalog, current, next));
+            }}
+          />
+        )}
+
+        {catalog && platforms.length === 0 && (
           <p className="text-[12px] text-secondary">
             No installed OS can run a simulator. Install one in Xcode › Settings › Components on the Mac.
           </p>
         )}
 
-        {catalog && catalog.models.length > 0 && (
+        {catalog && platformReason && (
+          <p className="text-[12px] text-secondary" role="status">{platformReason}</p>
+        )}
+
+        {catalog && model && (
           <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5">
             <label id="new-simulator-type-label" htmlFor="new-simulator-type" className="text-[12px] text-secondary text-right">
-              Device Type
+              {labels.device}
             </label>
             <MacSelect
               id="new-simulator-type"
-              ariaLabel="Device Type"
+              ariaLabel={labels.device}
               value={form.modelId}
               groups={groups}
               disabled={creating}
@@ -171,13 +204,20 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
               onValueChange={(modelId) => setForm((current) => selectModel(catalog, current, modelId))}
             />
 
+            {model.hardware && (
+              <>
+                <span className="text-[12px] text-secondary text-right">Hardware</span>
+                <span className="text-[12px] text-secondary truncate">{model.hardware}</span>
+              </>
+            )}
+
             <label htmlFor="new-simulator-runtime" className="text-[12px] text-secondary text-right">
-              OS Version
+              {labels.runtime}
             </label>
             {runtimeOptions.length > 0 ? (
               <MacSelect
                 id="new-simulator-runtime"
-                ariaLabel="OS Version"
+                ariaLabel={labels.runtime}
                 value={form.runtimeId}
                 options={runtimeOptions}
                 disabled={creating}
@@ -187,7 +227,7 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
                 onValueChange={(runtimeId) => setForm((current) => ({ ...current, runtimeId }))}
               />
             ) : (
-              <span className="text-[12px] text-secondary">No installed OS can run this device type.</span>
+              <span className="text-[12px] text-secondary">{labels.noRuntime}</span>
             )}
 
             <label htmlFor="new-simulator-name" className="text-[12px] text-secondary text-right">
@@ -210,6 +250,12 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
                 setForm((current) => setName(catalog, current, name));
               }}
             />
+            {avd && avd !== form.name.trim() && (
+              <>
+                <span className="text-[12px] text-secondary text-right">AVD ID</span>
+                <span className="text-[11.5px] font-mono text-secondary truncate select-text" aria-label="AVD ID">{avd}</span>
+              </>
+            )}
             {problem && (
               <p id="new-simulator-name-problem" className="col-start-2 -mt-1 text-[11px] text-error break-words">
                 {problem}
