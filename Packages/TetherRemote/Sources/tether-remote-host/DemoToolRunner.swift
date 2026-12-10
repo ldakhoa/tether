@@ -28,6 +28,7 @@ final class DemoToolRunner: RemoteToolRunner {
     func tools() async -> [RemoteTool] {
         [
             RemoteTool(name: "describe_ui", title: "Describe the screen"),
+            RemoteTool(name: "accessibility_audit", title: "Audit accessibility"),
             RemoteTool(name: "list_apps", title: "List apps"),
             RemoteTool(name: "get_foreground_app", title: "Foreground app"),
             RemoteTool(name: "get_user_defaults", title: "Get app preferences"),
@@ -113,6 +114,10 @@ final class DemoToolRunner: RemoteToolRunner {
                 return RemoteToolOutput(text: Self.json(DemoReadingOrder(root)))
             }
             return RemoteToolOutput(text: Self.json(DemoTree(screen: .init(root.frame.size), root: DemoElement(root))))
+        case "accessibility_audit":
+            // Offered so that the Accessibility tab, which holds Reading Order, can be tried.
+            return RemoteToolOutput(
+                text: #"{"issues":[],"elementsChecked":0,"contrastChecked":0,"notes":["The demo host checks nothing; audit a simulator or an emulator."],"text":""}"#)
         case "list_webviews":
             return DemoWebViews.listing(device: "the demo device")
         case "inspect_webview_element":

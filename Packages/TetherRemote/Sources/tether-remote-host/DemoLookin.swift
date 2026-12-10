@@ -86,6 +86,18 @@ struct DemoLookin {
                 ),
             ]
         }
+        // A row the table has laid out below the screen, which only Show Clipped Content draws.
+        views += [
+            View(
+                id: 47, parent: 15, chain: ["NotesCell", "UITableViewCell", "UIView"],
+                frame: CGRect(x: 24, y: height - 42, width: width - 48, height: 50), background: (1, 1, 1, 0.16), cornerRadius: 12
+            ),
+            View(id: 49, parent: 47, chain: ["UITableViewCellContentView", "UIView"], frame: CGRect(x: 0, y: 0, width: width - 48, height: 50)),
+            View(
+                id: 51, parent: 49, chain: ["UILabel", "UIView"], frame: CGRect(x: 16, y: 14, width: width - 80, height: 22),
+                text: "Archive", ivar: "NotesCell._titleLabel", textColor: (1, 1, 1, 1)
+            ),
+        ]
         views += [
             View(
                 id: 35, parent: 7, chain: ["UINavigationBar", "UIView"], frame: CGRect(x: 0, y: 0, width: width, height: 54),
