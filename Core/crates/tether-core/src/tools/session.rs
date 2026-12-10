@@ -103,6 +103,13 @@ impl ToolSession {
         }
     }
 
+    /// Lets `tool` run in this session without asking, as if the person had allowed it for the
+    /// session. For a caller whose permission was given another way: a remote `network_start`
+    /// is allowed by the host's network-capture setting.
+    pub fn allow_without_asking(&self, tool: Tool) {
+        locked(&self.approved).insert(tool);
+    }
+
     /// The connection is over: deletes the temporary simulators it made, by id. Returns their ids.
     pub async fn close(&self) -> Vec<String> {
         self.host

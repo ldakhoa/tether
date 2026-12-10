@@ -3,7 +3,8 @@ internal import TetherCoreFFI
 
 /// The tools a paired remote client (the browser page) may call, as the core lists them: a
 /// short list that reads the screen, apps, logs and diagnostic reports, starts and quits apps,
-/// and changes the device's reversible settings. Pairing authorizes the listed calls. The list and
+/// and changes the device's reversible settings, and, with a second setting, captures network
+/// traffic on simulators and emulators. Pairing authorizes the listed calls. The list and
 /// the arguments each tool takes live in the core (`tether_core::tools::remote`).
 public struct AgentRemoteTool: Hashable, Sendable {
     /// The name to call it by, e.g. `describe_ui`.
@@ -66,9 +67,13 @@ extension TetherAgentServer {
     /// that check a list of names against the real catalog.
     public static var allToolNames: [String] { ffiToolNames() }
 
-    /// The tools a remote client may call on this server's devices.
-    public func remoteTools() -> [AgentRemoteTool] {
-        core.remoteTools().map { AgentRemoteTool(name: $0.name, title: $0.title, takesDevice: $0.takesDevice) }
+    /// The tools a remote client may call on this server's devices. `networkCapture` adds the
+    /// `network_*` tools a browser may use; pass the person's Allow Network Capture in the
+    /// Browser setting, which is off by default because captured traffic shows credentials.
+    public func remoteTools(networkCapture: Bool = false) -> [AgentRemoteTool] {
+        core.remoteTools(networkCapture: networkCapture).map {
+            AgentRemoteTool(name: $0.name, title: $0.title, takesDevice: $0.takesDevice)
+        }
     }
 
     /// Runs one remote call on a device (`deviceID` empty for a tool that takes none), recorded in
@@ -80,12 +85,14 @@ extension TetherAgentServer {
         deviceID: String,
         tool: String,
         argumentsJSON: String,
-        timeout: Duration
+        timeout: Duration,
+        networkCapture: Bool = false
     ) async throws(AgentRemoteToolError) -> AgentRemoteToolOutput {
         do {
             let output = try await core.callRemoteTool(
                 clientId: clientID, clientName: clientName, deviceId: deviceID, tool: tool,
-                argumentsJson: argumentsJSON, timeout: timeout.timeInterval
+                argumentsJson: argumentsJSON, timeout: timeout.timeInterval,
+                networkCapture: networkCapture
             )
             return AgentRemoteToolOutput(
                 text: output.text,

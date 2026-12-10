@@ -10,7 +10,7 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use super::args::{Args, expand_tilde};
 use super::catalog::Tool;
 use super::exec::unused_name;
-use super::{ToolFailure, ToolHost, ToolOutput};
+use super::{Content, ToolFailure, ToolHost, ToolOutput};
 use crate::device::current_cancellation;
 use crate::model::{DeviceDescriptor, DevicePlatform};
 use crate::network::*;
@@ -41,6 +41,11 @@ pub struct RequestFilter {
     pub status: Option<StatusFilter>,
     /// Only requests with a greater id.
     pub after_id: Option<u64>,
+    /// Only requests with a smaller id, to page back through a long list.
+    pub before_id: Option<u64>,
+    /// Only requests that started, got their response headers or ended after this time, to
+    /// follow a capture without reading everything again.
+    pub changed_after: Option<SystemTime>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +65,21 @@ impl RequestFilter {
 
     pub fn matches(&self, request: &NetworkRequest) -> bool {
         if self.after_id.is_some_and(|after| request.id <= after) {
+            return false;
+        }
+        if self.before_id.is_some_and(|before| request.id >= before) {
+            return false;
+        }
+        if let Some(time) = self.changed_after
+            && ![
+                Some(request.started_at),
+                request.responded_at,
+                request.finished_at,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|changed| changed > time)
+        {
             return false;
         }
         if let Some(needle) = &self.url_contains
@@ -94,16 +114,20 @@ pub enum BodySelection {
 pub enum NetworkCall {
     Start,
     Stop,
-    Status,
+    Status {
+        json: bool,
+    },
     Requests {
         filter: RequestFilter,
         limit: usize,
+        json: bool,
     },
     Request {
         id: u64,
         bodies: BodySelection,
         max_body_bytes: usize,
         curl: bool,
+        json: bool,
     },
     Clear,
     ExportHar {
@@ -174,7 +198,7 @@ pub fn description(tool: Tool) -> &'static str {
             "Report whether network capture is on for the device, how many requests are recorded, which network conditions (slow network, offline) are applied, and what is still needed before traffic shows up, including the steps a person must do on a phone or, when Tether cannot trust its certificate there, on an Android emulator."
         }
         Tool::NetworkRequests => {
-            "List the requests recorded for the device, oldest first, one line each with id, method, status, URL, response type, size and duration; filter by URL text, method or status, and pass after_id to see only what happened since the last look."
+            "List the requests recorded for the device, oldest first, one line each with id, method, status, URL, response type, size and duration; filter by URL text, method or status, pass after_id to see only requests made since the last look, or changed_after with the now of an earlier JSON reply to also see requests that have finished since."
         }
         Tool::NetworkRequest => {
             "Read one recorded request by id: timings, headers and the request and response bodies (as text when they are text), and optionally a cURL command that repeats it. Shown as recorded, so it can contain credentials the app sent, such as Authorization headers, cookies and tokens."
@@ -225,9 +249,20 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
                 json!({"type": "integer", "description": "Only requests with an id greater than this, to see what happened since a previous call."}),
             );
             add(
+                "before_id",
+                json!({"type": "integer", "description": "Only requests with an id smaller than this, to page back through more requests than limit allows."}),
+            );
+            add(
+                "changed_after",
+                text_property(
+                    "Only requests that started, got their response or ended after this time, an RFC 3339 time such as the \"now\" of an earlier reply with format \"json\"; use it to follow a capture.",
+                ),
+            );
+            add(
                 "limit",
                 json!({"type": "integer", "description": "At most this many of the newest matching requests, 1 to 200. Default 50."}),
             );
+            add("format", format_property());
         }
         Tool::NetworkRequest => {
             required.push("id");
@@ -247,7 +282,9 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
                 "curl",
                 json!({"type": "boolean", "description": "Also return a cURL command that repeats the request. Default false."}),
             );
+            add("format", format_property());
         }
+        Tool::NetworkStatus => add("format", format_property()),
         Tool::NetworkExportHar => add(
             "path",
             text_property(
@@ -301,6 +338,10 @@ fn text_property(description: &str) -> Value {
     json!({"type": "string", "description": description})
 }
 
+fn format_property() -> Value {
+    json!({"type": "string", "enum": ["text", "json"], "description": "\"text\" (default) for reading, or \"json\" for a program."})
+}
+
 // MARK: Parsing
 
 impl NetworkCall {
@@ -308,7 +349,7 @@ impl NetworkCall {
         Ok(match tool {
             Tool::NetworkStart => Self::Start,
             Tool::NetworkStop => Self::Stop,
-            Tool::NetworkStatus => Self::Status,
+            Tool::NetworkStatus => Self::Status { json: json(args)? },
             Tool::NetworkClear => Self::Clear,
             Tool::NetworkRequests => Self::Requests {
                 filter: RequestFilter {
@@ -316,10 +357,13 @@ impl NetworkCall {
                     method: args.non_empty("method")?.map(|m| m.to_uppercase()),
                     status: status_filter(args)?,
                     after_id: args.int("after_id", 0, i64::MAX)?.map(|id| id as u64),
+                    before_id: args.int("before_id", 0, i64::MAX)?.map(|id| id as u64),
+                    changed_after: changed_after(args)?,
                 },
                 limit: args
                     .int("limit", 1, MAX_LIMIT as i64)?
                     .map_or(DEFAULT_LIMIT, |l| l as usize),
+                json: json(args)?,
             },
             Tool::NetworkRequest => Self::Request {
                 id: request_id(args)?,
@@ -333,6 +377,7 @@ impl NetworkCall {
                     .int("max_body_bytes", 1, MAX_BODY_BYTES as i64)?
                     .map_or(DEFAULT_BODY_BYTES, |b| b as usize),
                 curl: args.bool("curl")?.unwrap_or(false),
+                json: json(args)?,
             },
             Tool::NetworkSetConditions => Self::SetConditions {
                 conditions: conditions(args)?,
@@ -371,7 +416,7 @@ impl NetworkCall {
         match self {
             Self::Start => "Start network capture".into(),
             Self::Stop => "Stop network capture".into(),
-            Self::Status => "Check network capture".into(),
+            Self::Status { .. } => "Check network capture".into(),
             Self::Requests { .. } => "List network requests".into(),
             Self::Request { id, .. } => format!("Read network request #{id}"),
             Self::Clear => "Clear network requests".into(),
@@ -481,6 +526,26 @@ fn conditions(args: &Args) -> Result<Option<NetworkConditions>, ToolFailure> {
     }
     conditions.hosts = hosts;
     Ok(Some(conditions))
+}
+
+/// True for `"format": "json"`.
+fn json(args: &Args) -> Result<bool, ToolFailure> {
+    Ok(args.choice("format", &["text", "json"])? == Some("json"))
+}
+
+/// An RFC 3339 time, such as the `now` of an earlier JSON reply.
+fn changed_after(args: &Args) -> Result<Option<SystemTime>, ToolFailure> {
+    let Some(text) = args.non_empty("changed_after")? else {
+        return Ok(None);
+    };
+    DateTime::parse_from_rfc3339(text.trim())
+        .map(|time| Some(SystemTime::from(time)))
+        .map_err(|_| {
+            args.invalid(
+                "changed_after",
+                "an RFC 3339 time such as \"2026-01-31T09:30:00.000Z\"",
+            )
+        })
 }
 
 /// `#12`, `12` or 12.
@@ -931,6 +996,201 @@ fn default_har_name(device_name: &str, now: DateTime<Local>) -> String {
     format!("{safe} network {}.har", now.format("%Y-%m-%d at %H.%M.%S"))
 }
 
+// MARK: JSON
+
+// The replies with `"format": "json"`, for a program such as the browser page's Network tab.
+// Field names are camelCase; times are RFC 3339 in UTC with milliseconds.
+
+/// URLs in a JSON list are cut here; `network_request` gives them whole.
+const URL_JSON_LIST_LIMIT: usize = 2_000;
+
+fn conditions_json(conditions: &NetworkConditions) -> Value {
+    json!({
+        "label": conditions.label,
+        "latencyMs": conditions.latency_ms,
+        "downloadKbps": conditions.download_kbps,
+        "uploadKbps": conditions.upload_kbps,
+        "failurePercent": conditions.failure_percent,
+        "offline": conditions.offline,
+        "hosts": conditions.hosts,
+        "summary": conditions.summary(),
+    })
+}
+
+/// `network_status` as JSON. `text` is what the text format says, for a person.
+pub fn status_json(
+    device: &str,
+    android: bool,
+    status: &NetworkCaptureStatus,
+    recorded: usize,
+) -> Value {
+    json!({
+        "capturing": status.is_capturing,
+        "routing": match status.routing {
+            NetworkRouting::Automatic => "automatic",
+            NetworkRouting::Manual => "manual",
+        },
+        "android": android,
+        "proxyHost": status.proxy_host,
+        "proxyPort": status.proxy_port,
+        "certificateUrl": status.certificate_download_url,
+        "certificateTrust": match status.certificate_trust {
+            CertificateTrust::Unknown => "unknown",
+            CertificateTrust::Trusted => "trusted",
+            CertificateTrust::Rejected => "rejected",
+        },
+        "seenTraffic": status.has_seen_traffic,
+        "downloadedCertificate": status.has_downloaded_certificate,
+        "certificateStep": status.certificate_step,
+        "conditions": status.conditions.as_ref().map(conditions_json),
+        "presets": NetworkConditionsPreset::ALL
+            .iter()
+            .map(|preset| json!({"id": preset.id(), "title": preset.title()}))
+            .collect::<Vec<_>>(),
+        "recorded": recorded,
+        "text": status_text(device, android, status, Some(recorded)),
+    })
+}
+
+fn millis(duration: Duration) -> u64 {
+    duration.as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+/// One request as JSON, without its headers. `url_limit` cuts the URL (`None` keeps it whole).
+fn request_json(request: &NetworkRequest, url_limit: Option<usize>) -> Value {
+    let url = match url_limit {
+        Some(limit) if request.url.chars().count() > limit => {
+            let cut: String = request.url.chars().take(limit).collect();
+            format!("{cut}…")
+        }
+        _ => request.url.clone(),
+    };
+    let (state, error) = match &request.state {
+        NetworkState::Pending => ("pending", None),
+        NetworkState::Receiving => ("receiving", None),
+        NetworkState::Completed => ("completed", None),
+        NetworkState::Failed(reason) => ("failed", Some(reason.as_str())),
+    };
+    json!({
+        "id": request.id,
+        "kind": match request.kind {
+            NetworkKind::Http => "http",
+            NetworkKind::WebSocket => "websocket",
+            NetworkKind::Tunnel => "tunnel",
+        },
+        "state": state,
+        "error": error,
+        "method": request.method,
+        "url": url,
+        "host": request.host,
+        "path": if request.kind == NetworkKind::Tunnel { String::new() } else { request.path_and_query() },
+        "status": request.status,
+        "httpVersion": request.http_version,
+        "mediaType": request.response_media_type(),
+        "requestBodySize": request.request_body_size,
+        "responseBodySize": request.response_body_size,
+        "startedAt": utc(request.started_at),
+        "timeToResponseMs": request.time_to_response().map(millis),
+        "durationMs": request.duration().map(millis),
+        "conditions": request.conditions,
+    })
+}
+
+/// `network_requests` as JSON: the newest `limit` matches, oldest first. `now` is when the
+/// requests were read, to pass back as `changed_after` (less a little, since a request's times
+/// are set by another task and may land just before the read).
+pub fn request_list_json(
+    requests: &[NetworkRequest],
+    filter: &RequestFilter,
+    limit: usize,
+    now: SystemTime,
+    capturing: Option<bool>,
+) -> Value {
+    let matching: Vec<&NetworkRequest> = requests.iter().filter(|r| filter.matches(r)).collect();
+    let shown = &matching[matching.len().saturating_sub(limit)..];
+    json!({
+        "now": utc(now),
+        "recorded": requests.len(),
+        "oldestId": requests.iter().map(|r| r.id).min(),
+        "newestId": requests.iter().map(|r| r.id).max(),
+        "matching": matching.len(),
+        "capturing": capturing,
+        "requests": shown
+            .iter()
+            .map(|r| request_json(r, Some(URL_JSON_LIST_LIMIT)))
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn headers_json(headers: &[NetworkHeader]) -> Value {
+    Value::Array(
+        headers
+            .iter()
+            .map(|h| json!({"name": h.name, "value": h.value}))
+            .collect(),
+    )
+}
+
+/// The image types a body is attached as an image for, by media type.
+fn raster_image(media: &str) -> Option<&'static str> {
+    match media {
+        "image/png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/gif" => Some("image/gif"),
+        "image/webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// One body as JSON, and the body as an image when it is a whole raster image within
+/// `max_bytes`. `None` when there is no body.
+fn body_json(
+    body: Option<&NetworkBody>,
+    fallback_type: Option<&str>,
+    max_bytes: usize,
+) -> (Value, Option<Content>) {
+    let Some(body) = body else {
+        return (Value::Null, None);
+    };
+    let content_type = body.content_type.as_deref().or(fallback_type);
+    let media = content_type.map(media_type);
+    let total = body.data.len();
+    let shown = &body.data[..total.min(max_bytes)];
+    let cut = shown.len() < total;
+    let textual = media.as_deref().is_some_and(is_textual);
+    let image = media
+        .as_deref()
+        .and_then(raster_image)
+        .filter(|_| !cut && !body.is_truncated && total > 0);
+    let text = if image.is_some() {
+        None
+    } else {
+        decode(shown, textual, cut || body.is_truncated)
+    };
+    let value = json!({
+        "size": total,
+        "mediaType": media,
+        "captureTruncated": body.is_truncated,
+        "kind": if total == 0 {
+            "empty"
+        } else if image.is_some() {
+            "image"
+        } else if text.is_some() {
+            "text"
+        } else {
+            "binary"
+        },
+        "shownBytes": if text.is_some() { shown.len() } else { 0 },
+        "cut": text.is_some() && cut,
+        "text": text,
+    });
+    let attachment = image.map(|mime_type| Content::Image {
+        data: body.data.clone(),
+        mime_type,
+    });
+    (value, attachment)
+}
+
 // MARK: Running
 
 /// Awaits a host call unless the tool call is cancelled first.
@@ -1011,17 +1271,30 @@ pub async fn run(
             }
             Ok(ToolOutput::text(text))
         }
-        NetworkCall::Status => {
+        NetworkCall::Status { json } => {
             let status = guarded(network.status(id)).await?;
             let count = guarded(network.requests(id)).await?.len();
-            Ok(ToolOutput::text(status_text(
-                &device.name,
-                android,
-                &status,
-                Some(count),
-            )))
+            Ok(ToolOutput::text(if *json {
+                status_json(&device.name, android, &status, count).to_string()
+            } else {
+                status_text(&device.name, android, &status, Some(count))
+            }))
         }
-        NetworkCall::Requests { filter, limit } => {
+        NetworkCall::Requests {
+            filter,
+            limit,
+            json: true,
+        } => {
+            let now = SystemTime::now();
+            let requests = guarded(network.requests(id)).await?;
+            let capturing = best_effort(network.status(id))
+                .await?
+                .map(|status| status.is_capturing);
+            Ok(ToolOutput::text(
+                request_list_json(&requests, filter, *limit, now, capturing).to_string(),
+            ))
+        }
+        NetworkCall::Requests { filter, limit, .. } => {
             let requests = guarded(network.requests(id)).await?;
             let mut text = request_list(&device.name, &requests, filter, *limit);
             if requests.is_empty()
@@ -1040,6 +1313,7 @@ pub async fn run(
             bodies,
             max_body_bytes,
             curl,
+            json,
         } => {
             let requests = guarded(network.requests(id)).await?;
             let Some(request) = requests.iter().find(|r| r.id == *request_id) else {
@@ -1048,6 +1322,13 @@ pub async fn run(
                     device.name
                 )));
             };
+            if *json {
+                return request_detail_json(network, request, *bodies, *max_body_bytes, *curl)
+                    .await
+                    .map(|output| {
+                        output.with_summary(format!("Read network request #{request_id}"))
+                    });
+            }
             let mut sections = vec![request_heading(request, &device.name)];
             if request.kind != NetworkKind::Tunnel {
                 sections.push(headers_section("Request headers", &request.request_headers));
@@ -1187,6 +1468,56 @@ pub async fn run(
     }
 }
 
+/// `network_request` as JSON: the request with its headers, the chosen bodies and, when asked,
+/// the cURL command. A body that is a whole raster image follows as an image.
+async fn request_detail_json(
+    network: &dyn NetworkHost,
+    request: &NetworkRequest,
+    bodies: BodySelection,
+    max_body_bytes: usize,
+    curl: bool,
+) -> Result<ToolOutput, ToolFailure> {
+    let mut value = request_json(request, None);
+    value["requestHeaders"] = headers_json(&request.request_headers);
+    value["responseHeaders"] = headers_json(&request.response_headers);
+    let mut images = Vec::new();
+    if request.kind != NetworkKind::Tunnel {
+        for (part, key, wanted) in [
+            (
+                NetworkBodyPart::Request,
+                "requestBody",
+                matches!(bodies, BodySelection::Request | BodySelection::Both),
+            ),
+            (
+                NetworkBodyPart::Response,
+                "responseBody",
+                matches!(bodies, BodySelection::Response | BodySelection::Both),
+            ),
+        ] {
+            if !wanted {
+                continue;
+            }
+            let body = guarded(network.body(request.id, part)).await?;
+            let fallback = match part {
+                NetworkBodyPart::Request => request.request_header("content-type"),
+                NetworkBodyPart::Response => request.response_header("content-type"),
+            };
+            let (json, image) = body_json(body.as_ref(), fallback, max_body_bytes);
+            value[key] = json;
+            if let Some(image) = image {
+                value[format!("{key}Image")] = json!(images.len());
+                images.push(image);
+            }
+        }
+    }
+    if curl {
+        value["curl"] = json!(guarded(network.curl_command(request.id)).await?);
+    }
+    let mut output = ToolOutput::text(value.to_string());
+    output.content.extend(images);
+    Ok(output)
+}
+
 /// The top of `network_request`: what the request was and how it went.
 fn request_heading(request: &NetworkRequest, device: &str) -> String {
     let mut lines = vec![match request.kind {
@@ -1286,17 +1617,66 @@ mod tests {
                     method: Some("POST".into()),
                     status: Some(StatusFilter::Class(4)),
                     after_id: Some(7),
+                    ..RequestFilter::default()
                 },
                 limit: 20,
+                json: false,
             }
         );
         assert_eq!(
             parse(Tool::NetworkRequests, json!({})).unwrap(),
             NetworkCall::Requests {
                 filter: RequestFilter::default(),
-                limit: 50
+                limit: 50,
+                json: false,
             }
         );
+    }
+
+    #[test]
+    fn parses_the_json_format_and_the_paging_filters() {
+        let call = parse(
+            Tool::NetworkRequests,
+            json!({"format": "json", "before_id": 40, "changed_after": "2026-01-31T09:30:00.250Z"}),
+        )
+        .unwrap();
+        let NetworkCall::Requests { filter, json, .. } = call else {
+            unreachable!()
+        };
+        assert!(json);
+        assert_eq!(filter.before_id, Some(40));
+        assert_eq!(
+            filter.changed_after,
+            Some(SystemTime::from(
+                DateTime::parse_from_rfc3339("2026-01-31T09:30:00.250Z").unwrap()
+            ))
+        );
+        assert_eq!(
+            parse(Tool::NetworkStatus, json!({"format": "json"})).unwrap(),
+            NetworkCall::Status { json: true }
+        );
+        assert_eq!(
+            invalid(Tool::NetworkRequests, json!({"changed_after": "now"})),
+            "network_requests: \"changed_after\" must be an RFC 3339 time such as \"2026-01-31T09:30:00.000Z\"."
+        );
+        assert!(parse(Tool::NetworkRequest, json!({"id": 1, "format": "xml"})).is_err());
+    }
+
+    #[test]
+    fn changed_after_matches_a_start_a_response_or_an_end() {
+        let mut request = completed(1, "GET", "https://example.com/", 200);
+        request.started_at = at(10);
+        request.responded_at = Some(at(20));
+        request.finished_at = Some(at(30));
+        let after = |seconds| RequestFilter {
+            changed_after: Some(at(seconds)),
+            ..RequestFilter::default()
+        };
+        assert!(after(5).matches(&request));
+        assert!(after(25).matches(&request));
+        assert!(!after(30).matches(&request));
+        request.finished_at = None;
+        assert!(!after(25).matches(&request));
     }
 
     #[test]
@@ -1348,7 +1728,8 @@ mod tests {
                     id: 12,
                     bodies: BodySelection::Both,
                     max_body_bytes: 16_384,
-                    curl: false
+                    curl: false,
+                    json: false,
                 }
             );
         }

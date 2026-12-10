@@ -204,10 +204,14 @@ certificate in the system store when the image allows root (google_apis images d
 read in apps that trust system certificates; otherwise `network_status` gives the person one
 step, after which only apps that trust user certificates (such as Chrome) are read.
 
-- `network_start`, `network_stop`, `network_status`, `network_clear`.
-- `network_requests`: `url_contains`, `method`, `status`, `after_id`, `limit`.
+- `network_start`, `network_stop`, `network_clear`.
+- `network_status`: `format` (`text` | `json`).
+- `network_requests`: `url_contains`, `method`, `status`, `after_id`, `before_id` (older than
+  that id, to page back), `changed_after` (an RFC 3339 time: only requests that started or
+  changed since), `limit`, `format` (`text` | `json`; JSON gives each request's fields and the
+  time of the read, to pass back as `changed_after`).
 - `network_request`: `id`*, `body` (`none` | `request` | `response` | `both`),
-  `max_body_bytes`, `curl`.
+  `max_body_bytes`, `curl`, `format` (`text` | `json`).
 - `network_export_har`: `path` (a file ending .har, or a folder).
 
 ## View inspection (offered when Tether has LookinServer access)

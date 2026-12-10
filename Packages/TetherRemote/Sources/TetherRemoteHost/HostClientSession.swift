@@ -247,8 +247,9 @@ actor HostClientSession {
             return
         }
         let link = self.link
+        let server = self.server
         Task {
-            let tools = await runner.tools()
+            let tools = await runner.tools().filter { server.offersToBrowser($0.name) }
             link.send(.reply(requestId: requestID, result: .tools(tools: tools)))
         }
     }
@@ -295,7 +296,9 @@ actor HostClientSession {
                 } else if deviceID.isEmpty {
                     throw RemoteToolRefusal("The tool or device name is not valid.")
                 }
-                let output = try await withTimeout(RemoteToolLimits.timeout, what: tool) { try await runner.call(call) }
+                let output = try await withTimeout(RemoteToolLimits.timeout, what: tool) {
+                    try await server.runBrowserTool(call, on: runner)
+                }
                 result = .tool(RemoteToolLimits.reply(output))
                 server.log("tool: \(tool)\(output.isError ? " reported an error" : "")")
             } catch let refusal as RemoteToolRefusal {

@@ -11,6 +11,7 @@ final class DemoToolRunner: RemoteToolRunner {
     private let logs: Mutex<[String]>
     /// The apps launched here and not quit since: the fake devices do not track what runs.
     private let launched = Mutex<Set<String>>([])
+    private let network = DemoNetwork()
 
     init(registry: DeviceRegistry) {
         self.registry = registry
@@ -39,7 +40,7 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "lookin_hierarchy", title: "Read the view hierarchy"),
             RemoteTool(name: "lookin_view_attributes", title: "Read a view's attributes"),
             RemoteTool(name: "lookin_view_image", title: "Render a view"),
-        ]
+        ] + DemoNetwork.tools
     }
 
     /// Making a simulator acts on the Mac, so those calls name no device. The fake backend makes
@@ -50,6 +51,10 @@ final class DemoToolRunner: RemoteToolRunner {
 
     func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
         let arguments = (try? JSONSerialization.jsonObject(with: Data(call.argumentsJSON.utf8))) as? [String: Any] ?? [:]
+        if call.tool.hasPrefix("network_") {
+            guard call.allowsNetworkCapture else { throw RemoteToolRefusal("Network capture in the browser is turned off.") }
+            return try network.call(call, arguments: arguments)
+        }
         switch call.tool {
         case "list_simulator_models":
             return RemoteToolOutput(text: Self.json(DemoSimulatorCatalog(await registry.catalogs())))

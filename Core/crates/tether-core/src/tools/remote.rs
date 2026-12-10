@@ -4,12 +4,27 @@
 //! the person as a question, so the list holds tools that read the screen, apps, logs and
 //! diagnostic reports, start and quit apps, read an app's UIKit views through LookinServer, or
 //! change reversible settings on the device. It excludes tools that erase data, access an app's
-//! files, run JavaScript in a web view, change Tether's own settings, build, record network
-//! traffic or need the person's approval. Each tool also takes only the arguments listed with it,
+//! files, run JavaScript in a web view, change Tether's own settings, build or need the person's
+//! approval, with the exceptions below. Each tool also takes only the arguments listed with it,
 //! so a listed tool cannot be stretched (`launch_app` takes no environment, which on a simulator
 //! could load code into the app). `batch` is not listed, so no call reaches another tool through
 //! it.
 //! `system_action` takes `shake` only, which the page offers as More Actions ▸ Shake.
+//!
+//! Network capture is listed but takes a second consent: the host offers and runs the
+//! `network_*` tools only when it was made with `network_capture` on, which the app does only
+//! while the person has turned on Allow Network Capture in the Browser (off by default).
+//! Captured traffic shows credentials as the app sent them, so this is a separate choice from
+//! the debugging tools themselves. Within it:
+//!
+//! - `network_start` would normally ask the person. Turning the setting on is the answer, so a
+//!   remote start does not ask, and it is refused for real devices: an iPhone is set up by hand
+//!   and its proxy listens on this Mac's network, which only the person at the Mac should open.
+//!   On a simulator or an emulator the routing is taken off again when capture stops.
+//! - `network_export_har` is not listed: it writes a file on this Mac.
+//! - The host that serves the browser stops a capture a browser started when that browser
+//!   has been gone for a while (see `RemoteControlServer` in TetherRemoteHost), so a closed tab
+//!   does not leave a device's traffic recorded.
 //!
 //! Almost every listed tool acts on one device, which the call names and this module puts in the
 //! arguments. [`REMOTE_HOST_TOOLS`] act on the Mac instead and are given no device: a call to one
@@ -36,6 +51,7 @@ use tokio_util::sync::CancellationToken;
 use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput, ToolSession};
 use crate::device::with_cancellation;
 use crate::host::AgentClient;
+use crate::model::DeviceKind;
 
 /// The longest argument object a remote client may send, in bytes of JSON.
 pub const MAX_ARGUMENTS_BYTES: usize = 64 * 1024;
@@ -87,7 +103,7 @@ pub const REMOTE_HOST_TOOLS: [RemoteTool; 2] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 37] = [
+pub const REMOTE_TOOLS: [RemoteTool; 44] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "format"],
@@ -269,12 +285,59 @@ pub const REMOTE_TOOLS: [RemoteTool; 37] = [
         tool: Tool::LookinViewImage,
         arguments: &["bundle_id", "id", "ids", "include_subviews", "format"],
     },
+    // Network capture: offered only when the host allows it (see the module documentation).
+    RemoteTool {
+        tool: Tool::NetworkStatus,
+        arguments: &["format"],
+    },
+    RemoteTool {
+        tool: Tool::NetworkRequests,
+        arguments: &[
+            "url_contains",
+            "method",
+            "status",
+            "after_id",
+            "before_id",
+            "changed_after",
+            "limit",
+            "format",
+        ],
+    },
+    RemoteTool {
+        tool: Tool::NetworkRequest,
+        arguments: &["id", "body", "max_body_bytes", "curl", "format"],
+    },
+    RemoteTool {
+        tool: Tool::NetworkStart,
+        arguments: &[],
+    },
+    RemoteTool {
+        tool: Tool::NetworkStop,
+        arguments: &[],
+    },
+    RemoteTool {
+        tool: Tool::NetworkClear,
+        arguments: &[],
+    },
+    RemoteTool {
+        tool: Tool::NetworkSetConditions,
+        arguments: &[
+            "preset",
+            "latency_ms",
+            "download_kbps",
+            "upload_kbps",
+            "failure_percent",
+            "offline",
+            "hosts",
+        ],
+    },
 ];
 
 // Camera approval depends on the source. Remote camera calls are checked below before
 // they reach ToolSession, which still applies Mac-camera approval to other callers.
+// `network_start` is answered by the host's network-capture setting (see `RemoteTools::call`).
 fn may_offer(tool: Tool) -> bool {
-    !tool.needs_approval() || tool == Tool::SetCameraFeed
+    !tool.needs_approval() || matches!(tool, Tool::SetCameraFeed | Tool::NetworkStart)
 }
 
 /// Every listed tool: [`REMOTE_TOOLS`], then [`REMOTE_HOST_TOOLS`].
@@ -417,20 +480,39 @@ pub fn remote_arguments(
     Ok((spec, arguments))
 }
 
+/// What a remote client is told when it calls a network tool the host does not allow.
+pub const NETWORK_CAPTURE_OFF: &str = "Network capture in the browser is turned off on the Mac (Settings > Remote > Allow Network Capture in the Browser).";
+
 /// Runs remote clients' calls on one tool host.
 pub struct RemoteTools {
     host: Arc<ToolHost>,
+    /// Whether the `network_*` tools are offered: the person's second consent, off by default.
+    network_capture: bool,
 }
 
 impl RemoteTools {
+    /// Remote tools without network capture.
     pub fn new(host: Arc<ToolHost>) -> Self {
-        Self { host }
+        Self {
+            host,
+            network_capture: false,
+        }
+    }
+
+    /// Offers and runs the listed `network_*` tools too, when `allowed`.
+    pub fn with_network_capture(mut self, allowed: bool) -> Self {
+        self.network_capture = allowed;
+        self
+    }
+
+    fn allows(&self, tool: Tool) -> bool {
+        self.host.offers(tool) && may_offer(tool) && (self.network_capture || !tool.is_network())
     }
 
     /// The listed tools this host offers.
     pub fn tools(&self) -> Vec<&'static RemoteTool> {
         all_remote_tools()
-            .filter(|spec| self.host.offers(spec.tool) && may_offer(spec.tool))
+            .filter(|spec| self.allows(spec.tool))
             .collect()
     }
 
@@ -446,7 +528,10 @@ impl RemoteTools {
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolFailure> {
         let (spec, arguments) = remote_arguments(name, device_id, arguments_json)?;
-        if !self.host.offers(spec.tool) {
+        if spec.tool.is_network() && !self.network_capture {
+            return Err(ToolFailure::Invalid(NETWORK_CAPTURE_OFF.into()));
+        }
+        if !self.allows(spec.tool) {
             return Err(ToolFailure::Invalid(format!(
                 "{name} is not available in this Tether."
             )));
@@ -466,6 +551,22 @@ impl RemoteTools {
             None
         };
         let session = ToolSession::new(Arc::clone(&self.host), client);
+        if spec.tool == Tool::NetworkStart {
+            // The device must be one Tether routes itself; a phone is set up from the Mac.
+            let device = self
+                .host
+                .registry
+                .resolve(Some(device_id))
+                .await
+                .map_err(|error| ToolFailure::Failed(error.to_string()))?;
+            if device.kind == DeviceKind::Physical {
+                return Err(ToolFailure::Invalid(format!(
+                    "network_start: a browser may start capture only on a simulator or an emulator. Start it for {} from the Network tab of Tether on the Mac.",
+                    device.name
+                )));
+            }
+            session.allow_without_asking(Tool::NetworkStart);
+        }
         let call = with_cancellation(cancel.clone(), session.call(spec.name(), &arguments));
         let result = tokio::select! {
             result = call => result,
@@ -580,7 +681,7 @@ mod tests {
                             | Tool::GetWebviewHtml
                             | Tool::InspectWebviewElement
                     ))
-                    && !spec.tool.is_network()
+                    && spec.tool != Tool::NetworkExportHar
                     && !spec.tool.is_tether_app(),
                 "{} reaches beyond the device's screen and apps",
                 spec.name()
@@ -628,6 +729,13 @@ mod tests {
                 "lookin_hierarchy",
                 "lookin_view_attributes",
                 "lookin_view_image",
+                "network_status",
+                "network_requests",
+                "network_request",
+                "network_start",
+                "network_stop",
+                "network_clear",
+                "network_set_conditions",
             ]
         );
     }
@@ -660,7 +768,7 @@ mod tests {
             "write_app_file",
             "set_tether_setting",
             "build_and_run",
-            "network_start",
+            "network_export_har",
             "uninstall_app",
             "tap",
             "settle",
@@ -690,6 +798,8 @@ mod tests {
             ("describe_ui", r#"{"refs":true}"#),
             ("read_logs", r#"{"steps":[]}"#),
             ("start_recording", r#"{"path":"/tmp/out.mp4"}"#),
+            ("network_start", r#"{"device":"Other iPhone"}"#),
+            ("network_requests", r#"{"device":"Other iPhone"}"#),
         ] {
             let error = remote_arguments(tool, "A", arguments).unwrap_err();
             assert!(

@@ -67,9 +67,11 @@ pub fn ffi_tool_names() -> Vec<String> {
 
 #[uniffi::export]
 impl FfiAgentServer {
-    /// The tools a remote client may call on this server's devices.
-    pub fn remote_tools(&self) -> Vec<FfiRemoteTool> {
+    /// The tools a remote client may call on this server's devices. `network_capture` adds the
+    /// listed `network_*` tools; it is the person's Allow Network Capture in the Browser setting.
+    pub fn remote_tools(&self, network_capture: bool) -> Vec<FfiRemoteTool> {
         RemoteTools::new(self.tool_host())
+            .with_network_capture(network_capture)
             .tools()
             .into_iter()
             .map(|tool| FfiRemoteTool {
@@ -80,9 +82,11 @@ impl FfiAgentServer {
             .collect()
     }
 
-    /// Runs one remote call on `device_id` (empty for a tool that takes no device), recorded in the activity list as `client_name`'s.
-    /// Never asks the person: a tool that would is not on the list. Dropping the call (cancelling
-    /// the Swift task) cancels it.
+    /// Runs one remote call on `device_id` (empty for a tool that takes no device), recorded in the
+    /// activity list as `client_name`'s. Never asks the person: a tool that would is not on the
+    /// list. `network_capture` as for `remote_tools`. Dropping the call (cancelling the Swift task)
+    /// cancels it.
+    #[allow(clippy::too_many_arguments)]
     pub async fn call_remote_tool(
         &self,
         client_id: String,
@@ -91,8 +95,9 @@ impl FfiAgentServer {
         tool: String,
         arguments_json: String,
         timeout: Duration,
+        network_capture: bool,
     ) -> Result<FfiRemoteToolOutput, FfiRemoteToolError> {
-        let tools = RemoteTools::new(self.tool_host());
+        let tools = RemoteTools::new(self.tool_host()).with_network_capture(network_capture);
         let cancel = CancellationToken::new();
         let _cancel_when_dropped = cancel.clone().drop_guard();
         let client = AgentClient {

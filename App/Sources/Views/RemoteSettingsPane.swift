@@ -48,6 +48,15 @@ struct RemoteSettingsPane: View {
                     Text("A paired browser can inspect elements, manage running apps, read reports and logs, and change supported device settings.")
                 }
                 .tint(ThemeStyle(.accent))
+                Toggle(isOn: Binding(
+                    get: { remote.allowsBrowserNetworkCapture },
+                    set: { remote.setAllowsBrowserNetworkCapture($0) }
+                )) {
+                    Text("Allow Network Capture in the Browser")
+                    Text("A paired browser can start and stop network capture on simulators and emulators and read the requests it records, including passwords and tokens the apps send. Capture a browser started stops a minute after the browser goes away.")
+                }
+                .tint(ThemeStyle(.accent))
+                .disabled(!remote.allowsBrowserTools)
                 if let paired = remote.lastPaired {
                     Label("\(paired.name) is paired. Its fingerprint is \(paired.fingerprint).", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.theme.secondaryText)

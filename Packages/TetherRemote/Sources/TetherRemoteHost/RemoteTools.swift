@@ -13,13 +13,20 @@ public struct RemoteToolCall: Sendable, Hashable {
     public var tool: String
     /// A JSON object, at most `RemoteToolLimits.maxArgumentsBytes` long.
     public var argumentsJSON: String
+    /// Whether the person allows network capture in the browser now. The host refuses the
+    /// `network_*` tools itself while it is off; a runner refuses them too unless this is set.
+    public var allowsNetworkCapture: Bool
 
-    public init(clientID: String, clientName: String, deviceID: String, tool: String, argumentsJSON: String) {
+    public init(
+        clientID: String, clientName: String, deviceID: String, tool: String, argumentsJSON: String,
+        allowsNetworkCapture: Bool = false
+    ) {
         self.clientID = clientID
         self.clientName = clientName
         self.deviceID = deviceID
         self.tool = tool
         self.argumentsJSON = argumentsJSON
+        self.allowsNetworkCapture = allowsNetworkCapture
     }
 }
 
@@ -57,7 +64,8 @@ public struct RemoteToolRefusal: Error, LocalizedError, Sendable, Hashable {
 /// still meets one. Calls never ask the person anything: pairing is the authorization and the
 /// list is the limit.
 public protocol RemoteToolRunner: Sendable {
-    /// The tools a paired client may call.
+    /// The tools a paired client may call, the `network_*` tools included when the runner has
+    /// them: the host leaves those out while network capture in the browser is off.
     func tools() async -> [RemoteTool]
     /// The names of the tools in `tools()` that act on the Mac rather than on one device (making a
     /// simulator). A call to one names no device, and the host refuses one that does; a call to any

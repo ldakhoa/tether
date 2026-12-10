@@ -312,6 +312,8 @@ func run(_ options: Options) async {
             toolRunner: options.demo ? DemoToolRunner(registry: registry) : nil, log: log,
             logsStreamStatistics: verbose
         )
+        // The demo's network capture is canned, so the page's Network tab can be tried at once.
+        if options.demo { server.setAllowsBrowserNetworkCapture(true) }
         try await server.start()
     } catch {
         fail(error.localizedDescription)

@@ -60,6 +60,11 @@ protocol RemoteControlService: AnyObject, Sendable {
     /// Allows or stops a paired browser calling the debugging tools. Applies at once, running or
     /// not, and is kept for a server made later; a call already running finishes.
     func setAllowsBrowserTools(_ allowed: Bool)
+
+    /// Allows or stops a paired browser capturing network traffic, on top of the debugging
+    /// tools. Applies at once, running or not, and is kept for a server made later; turning it
+    /// off stops the captures browsers started.
+    func setAllowsBrowserNetworkCapture(_ allowed: Bool)
 }
 
 /// The app's one `RemoteControlServer`, made on first use so a Mac that never turns remote
@@ -73,6 +78,7 @@ final class LiveRemoteControl: RemoteControlService {
     private let allowsNetwork = Mutex(false)
     /// Whether a paired browser may call the debugging tools, for the server once it is made.
     private let allowsTools = Mutex(true)
+    private let allowsCapture = Mutex(false)
 
     /// - Parameters:
     ///   - store: where the Mac's identity and the paired devices are kept.
@@ -100,6 +106,7 @@ final class LiveRemoteControl: RemoteControlService {
             if let server { return server }
             let made = try make(allowedHosts.withLock { $0 }, allowsNetwork.withLock { $0 })
             made.setAllowsBrowserTools(allowsTools.withLock { $0 })
+            made.setAllowsBrowserNetworkCapture(allowsCapture.withLock { $0 })
             server = made
             return made
         }
@@ -175,6 +182,14 @@ final class LiveRemoteControl: RemoteControlService {
         }
     }
 
+    func setAllowsBrowserNetworkCapture(_ allowed: Bool) {
+        // Under the server's lock, as for the host names.
+        server.withLock { server in
+            allowsCapture.withLock { $0 = allowed }
+            server?.setAllowsBrowserNetworkCapture(allowed)
+        }
+    }
+
     private static func just<Value: Sendable>(_ value: Value) -> AsyncStream<Value> {
         AsyncStream { continuation in
             continuation.yield(value)
@@ -208,6 +223,7 @@ final class FakeRemoteControl: RemoteControlService {
         var allowedHosts: [String] = []
         var allowsNetwork = false
         var allowsTools = true
+        var allowsCapture = false
         var pairingsOpened = 0
     }
 
@@ -377,6 +393,13 @@ final class FakeRemoteControl: RemoteControlService {
 
     func setAllowsBrowserTools(_ allowed: Bool) {
         state.withLock { $0.allowsTools = allowed }
+    }
+
+    /// The value last given to `setAllowsBrowserNetworkCapture`.
+    var allowsBrowserNetworkCapture: Bool { state.withLock { $0.allowsCapture } }
+
+    func setAllowsBrowserNetworkCapture(_ allowed: Bool) {
+        state.withLock { $0.allowsCapture = allowed }
     }
 
     var pairedClients: [PairedClient] { clientsBroadcaster.latest ?? [] }

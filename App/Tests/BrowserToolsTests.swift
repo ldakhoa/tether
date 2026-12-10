@@ -134,6 +134,29 @@ struct BrowserToolsTests {
         #expect(fixture.approvals.requests.isEmpty)
     }
 
+    @Test func networkCaptureNeedsItsOwnSettingAndANetworkService() async throws {
+        let fixture = await Fixture()
+        defer { fixture.cleanUp() }
+        // The core refuses a network call the host did not mark as allowed.
+        do {
+            _ = try await fixture.call("network_status")
+            Issue.record("network_status ran")
+        } catch let refusal as RemoteToolRefusal {
+            #expect(refusal.message.contains("Allow Network Capture in the Browser"), "\(refusal.message)")
+        }
+        // Allowed, a server without a network service (as `tether serve`) still has none.
+        do {
+            _ = try await fixture.runner.call(RemoteToolCall(
+                clientID: "browser-1", clientName: "Test Browser", deviceID: "FAKE-IPHONE", tool: "network_start",
+                argumentsJSON: "{}", allowsNetworkCapture: true
+            ))
+            Issue.record("network_start ran")
+        } catch let refusal as RemoteToolRefusal {
+            #expect(refusal.message.contains("not available"), "\(refusal.message)")
+        }
+        #expect(fixture.approvals.requests.isEmpty)
+    }
+
     @Test func aPairedBrowserCallsTheCoreThroughTheRealServer() async throws {
         let fixture = await Fixture()
         defer { fixture.cleanUp() }

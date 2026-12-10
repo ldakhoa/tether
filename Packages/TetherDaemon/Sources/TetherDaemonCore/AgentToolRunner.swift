@@ -17,7 +17,8 @@ final class AgentToolRunner: RemoteToolRunner {
     }
 
     func tools() async -> [RemoteTool] {
-        (server?.remoteTools() ?? []).map { RemoteTool(name: $0.name, title: $0.title) }
+        // Network tools are listed too; the host offers them only while the person allows it.
+        (server?.remoteTools(networkCapture: true) ?? []).map { RemoteTool(name: $0.name, title: $0.title) }
     }
 
     func hostTools() async -> Set<String> {
@@ -29,7 +30,8 @@ final class AgentToolRunner: RemoteToolRunner {
         do {
             let output = try await server.callRemoteTool(
                 clientID: call.clientID, clientName: call.clientName, deviceID: call.deviceID, tool: call.tool,
-                argumentsJSON: call.argumentsJSON, timeout: Self.timeout
+                argumentsJSON: call.argumentsJSON, timeout: Self.timeout,
+                networkCapture: call.allowsNetworkCapture
             )
             return RemoteToolOutput(
                 text: output.text,

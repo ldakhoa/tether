@@ -504,3 +504,338 @@ async fn a_browser_may_keep_only_so_many_simulators() {
     assert!(failed.is_err() || failed.unwrap().is_error);
     assert_eq!(h.host.remote_simulators.count(&other.id), 0);
 }
+
+// MARK: Network capture
+
+mod network {
+    use std::sync::Arc;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use super::*;
+    use tether_core::network::fake::FakeNetworkHost;
+    use tether_core::network::*;
+    use tether_core::tools::ToolOutput;
+    use tether_core::tools::remote::NETWORK_CAPTURE_OFF;
+
+    const NETWORK: [&str; 7] = [
+        "network_status",
+        "network_requests",
+        "network_request",
+        "network_start",
+        "network_stop",
+        "network_clear",
+        "network_set_conditions",
+    ];
+
+    fn setup() -> (Harness, Arc<FakeNetworkHost>) {
+        let network = Arc::new(FakeNetworkHost::default());
+        let mut status = NetworkCaptureStatus::new("FAKE-IPHONE");
+        status.routing = NetworkRouting::Automatic;
+        network.set_status(status);
+        let host = network.clone();
+        let h = Harness::with(vec![], move |tool_host| tool_host.network = Some(host));
+        (h, network)
+    }
+
+    async fn call_on(
+        h: &Harness,
+        capture: bool,
+        device: &str,
+        tool: &str,
+        arguments: &str,
+    ) -> Result<ToolOutput, ToolFailure> {
+        RemoteTools::new(h.host.clone())
+            .with_network_capture(capture)
+            .call(
+                browser(),
+                device,
+                tool,
+                arguments,
+                Duration::from_secs(10),
+                CancellationToken::new(),
+            )
+            .await
+    }
+
+    fn names(h: &Harness, capture: bool) -> Vec<&'static str> {
+        RemoteTools::new(h.host.clone())
+            .with_network_capture(capture)
+            .tools()
+            .iter()
+            .map(|tool| tool.name())
+            .filter(|name| name.starts_with("network_"))
+            .collect()
+    }
+
+    fn at(millis: u64) -> std::time::SystemTime {
+        UNIX_EPOCH + Duration::from_millis(1_700_000_000_000 + millis)
+    }
+
+    fn request(id: u64, url: &str, status: u16, started: u64, finished: u64) -> NetworkRequest {
+        let host = url.split('/').nth(2).unwrap_or_default();
+        let mut request = NetworkRequest::new(id, "FAKE-IPHONE", "GET", url, host, at(started));
+        request.status = Some(status);
+        request.state = NetworkState::Completed;
+        request.responded_at = Some(at(started + 10));
+        request.finished_at = Some(at(finished));
+        request.response_headers = vec![NetworkHeader::new("Content-Type", "application/json")];
+        request.response_body_size = 13;
+        request
+    }
+
+    #[test]
+    fn network_tools_are_offered_only_with_the_second_consent() {
+        let (h, _) = setup();
+        assert!(names(&h, false).is_empty());
+        assert_eq!(names(&h, true), NETWORK);
+        // A host without network capture offers none, allowed or not.
+        let plain = Harness::new(vec![]);
+        assert!(names(&plain, true).is_empty());
+    }
+
+    #[tokio::test]
+    async fn without_the_second_consent_network_calls_are_refused_before_they_run() {
+        let (h, network) = setup();
+        for tool in NETWORK {
+            match call_on(&h, false, "FAKE-IPHONE", tool, "{}").await {
+                Err(ToolFailure::Invalid(message)) => assert_eq!(message, NETWORK_CAPTURE_OFF),
+                other => panic!("{tool}: {other:?}"),
+            }
+        }
+        assert!(network.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_browser_starts_and_stops_capture_on_a_simulator_without_asking() {
+        let (h, network) = setup();
+        let started = call_on(&h, true, "FAKE-IPHONE", "network_start", "{}")
+            .await
+            .unwrap();
+        assert!(started.joined_text().starts_with("Started network capture"));
+        let status: Value = serde_json::from_str(
+            &call_on(
+                &h,
+                true,
+                "FAKE-IPHONE",
+                "network_status",
+                r#"{"format":"json"}"#,
+            )
+            .await
+            .unwrap()
+            .joined_text(),
+        )
+        .unwrap();
+        assert_eq!(status["capturing"], true);
+        assert_eq!(status["routing"], "automatic");
+        assert_eq!(status["presets"][2]["id"], "3g");
+        call_on(&h, true, "FAKE-IPHONE", "network_stop", "{}")
+            .await
+            .unwrap();
+        assert!(h.approvals.asked_titles().is_empty());
+        let calls = network.calls();
+        assert!(calls.contains(&"start FAKE-IPHONE".to_owned()), "{calls:?}");
+        assert!(calls.contains(&"stop FAKE-IPHONE".to_owned()), "{calls:?}");
+        let activity = h.feed.finished();
+        let start = activity.iter().find(|a| a.tool == "network_start").unwrap();
+        assert_eq!(start.client.name, "Test Browser");
+        assert_eq!(start.outcome, ActivityOutcome::Succeeded);
+    }
+
+    #[tokio::test]
+    async fn a_browser_cannot_start_capture_on_a_real_device() {
+        let (h, network) = setup();
+        match call_on(&h, true, "FAKE-PHONE", "network_start", "{}").await {
+            Err(ToolFailure::Invalid(message)) => {
+                assert!(
+                    message.contains("only on a simulator or an emulator"),
+                    "{message}"
+                )
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!network.calls().iter().any(|c| c.starts_with("start")));
+        assert!(h.approvals.asked_titles().is_empty());
+        // Reading a capture the person started on the Mac is allowed.
+        call_on(&h, true, "FAKE-PHONE", "network_status", "{}")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn exporting_a_har_file_stays_refused() {
+        let (h, network) = setup();
+        match call_on(&h, true, "FAKE-IPHONE", "network_export_har", "{}").await {
+            Err(ToolFailure::Invalid(message)) => {
+                assert!(message.contains("not one of the tools"), "{message}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(network.exports().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_list_follows_changes_by_time_and_pages_back_by_id() {
+        let (h, network) = setup();
+        network.add_request(request(1, "https://api.example.com/a", 200, 0, 50));
+        network.add_request(request(2, "https://api.example.com/b", 404, 1_000, 1_050));
+        let mut slow = request(3, "https://api.example.com/slow", 200, 2_000, 9_000);
+        slow.finished_at = None;
+        slow.state = NetworkState::Receiving;
+        network.add_request(slow);
+
+        let list = |arguments: &'static str| {
+            let h = &h;
+            async move {
+                serde_json::from_str::<Value>(
+                    &call_on(h, true, "FAKE-IPHONE", "network_requests", arguments)
+                        .await
+                        .unwrap()
+                        .joined_text(),
+                )
+                .unwrap()
+            }
+        };
+        let all = list(r#"{"format":"json"}"#).await;
+        assert_eq!(all["recorded"], 3);
+        assert_eq!(all["matching"], 3);
+        assert_eq!(all["oldestId"], 1);
+        assert!(all["now"].as_str().unwrap().ends_with('Z'));
+        let first = &all["requests"][0];
+        assert_eq!(first["id"], 1);
+        assert_eq!(first["path"], "/a");
+        assert_eq!(first["mediaType"], "application/json");
+        assert_eq!(first["durationMs"], 50);
+        assert_eq!(first["timeToResponseMs"], 10);
+        assert_eq!(all["requests"][2]["state"], "receiving");
+        assert_eq!(all["requests"][2]["durationMs"], Value::Null);
+
+        // Changed after 1.5 s: only the request that started after it.
+        let changed = list(r#"{"format":"json","changed_after":"2023-11-14T22:13:21.500Z"}"#).await;
+        let ids: Vec<u64> = changed["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids, [3]);
+        assert_eq!(changed["matching"], 1);
+
+        let older = list(r#"{"format":"json","before_id":3,"limit":1}"#).await;
+        assert_eq!(older["matching"], 2);
+        assert_eq!(older["requests"][0]["id"], 2);
+
+        assert!(matches!(
+            call_on(&h, true, "FAKE-IPHONE", "network_requests", r#"{"changed_after":"yesterday"}"#).await,
+            Err(ToolFailure::Invalid(message)) if message.contains("RFC 3339")
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_request_comes_with_headers_bodies_curl_and_an_image() {
+        let (h, network) = setup();
+        let mut json = request(1, "https://api.example.com/items?page=2", 200, 0, 40);
+        json.method = "POST".into();
+        json.request_headers = vec![NetworkHeader::new("Authorization", "Bearer abc")];
+        network.add_request(json);
+        network.set_body(
+            1,
+            NetworkBodyPart::Request,
+            NetworkBody::new(r#"{"q":1}"#, Some("application/json")),
+        );
+        network.set_body(
+            1,
+            NetworkBodyPart::Response,
+            NetworkBody::new(r#"{"items":[1,2,3]}"#.repeat(10), Some("application/json")),
+        );
+        let mut image = request(2, "https://cdn.example.com/logo.png", 200, 0, 40);
+        image.response_headers = vec![NetworkHeader::new("Content-Type", "image/png")];
+        network.add_request(image);
+        let png = vec![0x89, b'P', b'N', b'G', 0, 1, 2, 3];
+        network.set_body(
+            2,
+            NetworkBodyPart::Response,
+            NetworkBody::new(png.clone(), Some("image/png")),
+        );
+
+        let output = call_on(
+            &h,
+            true,
+            "FAKE-IPHONE",
+            "network_request",
+            r#"{"id":1,"format":"json","curl":true,"max_body_bytes":20}"#,
+        )
+        .await
+        .unwrap();
+        let detail: Value = serde_json::from_str(&output.joined_text()).unwrap();
+        assert_eq!(detail["url"], "https://api.example.com/items?page=2");
+        assert_eq!(detail["requestHeaders"][0]["name"], "Authorization");
+        assert_eq!(detail["responseHeaders"][0]["value"], "application/json");
+        assert_eq!(detail["requestBody"]["kind"], "text");
+        assert_eq!(detail["requestBody"]["text"], r#"{"q":1}"#);
+        assert_eq!(detail["responseBody"]["size"], 170);
+        assert_eq!(detail["responseBody"]["shownBytes"], 20);
+        assert_eq!(detail["responseBody"]["cut"], true);
+        assert!(detail["curl"].as_str().unwrap().starts_with("curl"));
+
+        let output = call_on(
+            &h,
+            true,
+            "FAKE-IPHONE",
+            "network_request",
+            r##"{"id":"#2","format":"json","body":"response"}"##,
+        )
+        .await
+        .unwrap();
+        let detail: Value = serde_json::from_str(&output.joined_text()).unwrap();
+        assert_eq!(detail["responseBody"]["kind"], "image");
+        assert_eq!(detail["responseBodyImage"], 0);
+        assert_eq!(detail["requestBody"], Value::Null);
+        assert!(output.content.iter().any(|c| matches!(
+            c,
+            tether_core::tools::Content::Image { data, mime_type: "image/png" } if *data == png
+        )));
+    }
+
+    #[tokio::test]
+    async fn conditions_take_a_preset_or_custom_values() {
+        let (h, network) = setup();
+        call_on(&h, true, "FAKE-IPHONE", "network_start", "{}")
+            .await
+            .unwrap();
+        call_on(
+            &h,
+            true,
+            "FAKE-IPHONE",
+            "network_set_conditions",
+            r#"{"preset":"3g"}"#,
+        )
+        .await
+        .unwrap();
+        call_on(
+            &h,
+            true,
+            "FAKE-IPHONE",
+            "network_set_conditions",
+            r#"{"latency_ms":300,"failure_percent":5,"hosts":["api.example.com"]}"#,
+        )
+        .await
+        .unwrap();
+        call_on(
+            &h,
+            true,
+            "FAKE-IPHONE",
+            "network_set_conditions",
+            r#"{"preset":"off"}"#,
+        )
+        .await
+        .unwrap();
+        let conditions: Vec<String> = network
+            .calls()
+            .into_iter()
+            .filter(|c| c.starts_with("conditions"))
+            .collect();
+        assert_eq!(conditions.len(), 3, "{conditions:?}");
+        assert!(conditions[0].ends_with("3G"), "{conditions:?}");
+        assert!(conditions[2].ends_with("off"), "{conditions:?}");
+    }
+}

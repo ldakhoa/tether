@@ -135,6 +135,7 @@ public final class RemoteControlServer: Sendable {
     private let certificates: BrowserCertificateStore
     private let localHostName: @Sendable () -> String?
     private let toolRunner: (any RemoteToolRunner)?
+    private let browserCapture = BrowserNetworkCapture()
     let log: @Sendable (String) -> Void
     /// Whether each running stream also sends `log` a line of statistics once a second.
     let logsStreamStatistics: Bool
@@ -538,15 +539,23 @@ public final class RemoteControlServer: Sendable {
             try? credentials.saveClients(clients)
             clientsBroadcaster.send(clients)
         }
+        browserCapture.clientReturned(clientID)
         updateRunningStatus()
     }
 
     func sessionEnded(_ session: HostClientSession) {
-        let removed = state.withLock { state in
-            state.established[session.id] = nil
-            return state.sessions.removeValue(forKey: session.id) != nil
+        let (removed, gone) = state.withLock { state -> (Bool, String?) in
+            let clientID = state.established.removeValue(forKey: session.id)
+            let removed = state.sessions.removeValue(forKey: session.id) != nil
+            // The client is gone once its last session is: a page open in two tabs is not.
+            let gone = clientID.flatMap { state.established.values.contains($0) ? nil : $0 }
+            return (removed, gone)
         }
         if removed { updateRunningStatus() }
+        if let gone, let toolRunner {
+            let name = pairedClients.first { $0.id == gone }?.name ?? "Browser"
+            browserCapture.clientLeft(gone, name: name, runner: toolRunner, log: log)
+        }
     }
 
     // MARK: Browser access
@@ -725,6 +734,45 @@ public final class RemoteControlServer: Sendable {
     /// once they are off; a call already running finishes.
     public func setAllowsBrowserTools(_ allowed: Bool) {
         state.withLock { $0.toolsAllowed = allowed }
+        if !allowed { stopBrowserCaptures() }
+    }
+
+    // MARK: Network capture in the browser
+
+    /// Whether paired browsers may use the runner's `network_*` tools: a second consent on top
+    /// of `allowsBrowserTools`, off by default, because captured traffic shows credentials as
+    /// the device's apps sent them.
+    public var allowsBrowserNetworkCapture: Bool { browserCapture.allowed }
+
+    /// Allows or stops browser use of network capture. Turning it off stops the captures
+    /// browsers started; a capture started on the Mac keeps running.
+    public func setAllowsBrowserNetworkCapture(_ allowed: Bool) {
+        browserCapture.allowed = allowed
+        if !allowed { stopBrowserCaptures() }
+    }
+
+    /// How long after a browser's last connection closes the captures it started are stopped,
+    /// if it has not come back: long enough for a reload or a short drop. For tests.
+    func setBrowserCaptureGrace(_ grace: Duration) {
+        browserCapture.grace = grace
+    }
+
+    /// Whether a browser is offered the tool called `name` now.
+    func offersToBrowser(_ name: String) -> Bool {
+        !BrowserNetworkCapture.isNetworkTool(name) || allowsBrowserNetworkCapture
+    }
+
+    /// Runs one browser call on `runner`, refusing network tools while they are not allowed and
+    /// noting the captures a browser starts and stops.
+    func runBrowserTool(_ call: RemoteToolCall, on runner: any RemoteToolRunner) async throws -> RemoteToolOutput {
+        try await browserCapture.run(call, on: runner)
+    }
+
+    private func stopBrowserCaptures() {
+        guard let toolRunner else { return }
+        browserCapture.stopAll(runner: toolRunner, clientName: { id in
+            self.pairedClients.first { $0.id == id }?.name ?? "Browser"
+        }, log: log)
     }
 
     /// The runner a browser session's calls go to, or nil while tools are off.
