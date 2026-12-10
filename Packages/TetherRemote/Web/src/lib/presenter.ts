@@ -16,37 +16,51 @@
 //   place on the timeline is the line's value for it. A frame never counts more steps than its gap
 //   from the frame before holds, so a line whose interval is too short (four steps for every three
 //   frames, say) cannot keep fitting the frames by adding a step now and then: the drift shows, and
-//   the line starts again. A frame more than half an interval from where the line expects it is
-//   placed on the line's next step without moving it; three among eight (a pause, a new rate, a
-//   line gone wrong) start a new line. A frame that comes right behind one that jumped a step, and
+//   the line starts again. Nor may most frames be two steps or more apart: a line at a fraction of
+//   the cadence (half of it, after a burst of frames that came in pairs) fits every frame within a
+//   quarter of the real interval, so it would never re-place a late one, and it starts again. A
+//   frame more than half an interval from where the line expects it is placed on the line's step
+//   without moving it; three among eight (a pause, a new rate, a line gone wrong) start a new line.
+//   A frame within half an interval of the step the frame before took is a newer picture of that
+//   step (a source that published a step twice, the second time late): it takes the same place, so
+//   that the refresh shows it and passes over the older picture, rather than taking the next step
+//   and being passed over itself. A frame that comes right behind one that jumped a step, and
 //   nearer to that step, shows that the one before was late: that one moves back to the step it
-//   jumped over and the new one takes its step, so that two frames never share a place. Until a
-//   line has a dozen frames, frames are placed at their capture times, and their steps are counted
-//   from the median gap between them: one step, unless a gap is within a quarter of two median
-//   gaps or longer.
+//   jumped over, one interval before the new one, which takes its step, so that a late frame is
+//   shown on the source's cadence rather than where its late stamp put it. Until a line has a dozen
+//   frames, frames are placed at their capture times, and their steps are counted from the median
+//   gap between them: one step, unless a gap is within a quarter of two median gaps or longer.
 // - **The delay.** A frame is due at its place on the timeline plus one delay, the same for all
 //   frames. With the smallest delay it is due as soon as it is decoded. For every frame decoded
 //   while the loop runs, the presenter notes the refresh that came just before the frame was ready:
-//   the frame must not be due at or before that refresh, or that refresh came up empty. Each such
-//   requirement fades by a quarter of a refresh interval a second, and the delay is the second
-//   largest of them plus half a refresh interval: enough that recent frames did not miss their
-//   refresh, whatever phase the stream holds against the display, without letting a single frame
-//   that came very late raise the latency of all the others. Requirements more than one and a half
-//   refresh intervals above the median of the recent ones are left out altogether: such a frame was
-//   held up (a hiccup in the network or the decoder), and holding every frame back for it would
-//   cost latency all the time to save a repeat now and then. The half interval costs nothing, as a
-//   frame due anywhere between two refreshes is shown at the second, and it puts due times midway
-//   between refreshes, as far as possible from the edges where the smallest unevenness would move a
-//   frame to the refresh before or after (for a stream faster than the display, half the stream's
-//   interval does the same). Fading slowly keeps the delay from falling and rising again when
-//   frames are ready just around a refresh, which would cost a skipped and a repeated frame each
-//   time; and the delay falls only a whole refresh interval at a time, so that due times do not
-//   creep across a refresh while the requirements fade. The delay is bounded to two refresh
-//   intervals above the quickest frame's (less for a stream so fast that the frames it would hold
-//   back overflow the queue), and a frame later than that bound says nothing about it: it is a
-//   stall, not unevenness. Nor does a frame decoded right behind another, catching up after a
-//   hiccup. The requirements are measured against the timeline, so a new timeline starts them
-//   afresh, and so does a new stream.
+//   the frame must not be due at or before that refresh, or that refresh came up empty. A frame
+//   moved back to an earlier step notes it again against its new place, and if it was still
+//   waiting, against the refresh before the frame that moved it: until then it was due a step
+//   later, so it could not be shown on its own step any sooner. The delay meets all of the last two
+//   seconds' requirements but one and a half a second, plus half a refresh interval. So latency
+//   comes first while late frames are rare: a frame late now and then is shown a refresh late (a
+//   repeat, and a skip when the next one comes) and costs the others nothing, and once a burst of
+//   late frames is two seconds old the delay is down again. A source whose frames are late several
+//   times a second, or where every frame jitters, sets the delay to cover them, for as long as that
+//   goes on. Not while the person's hand is on the device, though (`interacted`, on every touch and
+//   key the page sends, and for a second after the last): what they watch then answers their own
+//   finger, and a delay that waits for the late frames holds every frame back by most of a refresh
+//   to save a repeat a few times a second. So then the delay leaves the latest twelve frames a
+//   second late, a fifth of a stream at 60, and smooths only unevenness that most frames share.
+//   While the requirements span less than the window, the allowance shrinks with them, but never to
+//   nothing: a stream that has just started (a burst of motion after a still screen) leaves its
+//   first late frame late, rather than holding the whole burst back for it. The half interval costs
+//   nothing, as a frame due anywhere between two refreshes is shown at the second, and it puts due
+//   times midway between refreshes, as far as possible from the edges where the smallest unevenness
+//   would move a frame to the refresh before or after (for a stream faster than the display, half
+//   the stream's interval does the same). The delay rises at once and falls when it can fall by a
+//   quarter of a refresh interval or more, so that it does not flutter as requirements come and go.
+//   It is bounded to two refresh intervals above the quickest frame's (less for a stream so fast
+//   that the frames it would hold back overflow the queue), and a frame later than that bound says
+//   nothing about it: it is a stall, not unevenness. Nor does a frame decoded right behind another,
+//   catching up after a hiccup. A new timeline starts the requirements afresh: places on a line
+//   that did not hold (a source without a cadence fits one now and then, for a few frames) say
+//   nothing about how late frames are on the next.
 // - **The refresh.** The newest due frame is shown and the older due ones are passed over, so a
 //   stream faster than the display skips evenly and the page jumps to the newest picture after a
 //   pause instead of replaying the backlog. A frame that is not due yet waits, unless the queue is
@@ -87,10 +101,14 @@ export interface PresenterOptions {
    * frame intervals, when they are shorter).
    */
   marginRefreshes?: number;
-  /** How fast a requirement on the delay fades, in refresh intervals a second. */
-  requirementDecayRefreshesPerSecond?: number;
-  /** Which of the largest requirements sets the delay: 1 for the largest, 2 for the second. */
-  requirementRank?: number;
+  /** How long a requirement on the delay is remembered, in ms. */
+  requirementWindowMs?: number;
+  /** How many late frames a second the delay leaves late rather than holding every frame back. */
+  lateFramesPerSecond?: number;
+  /** The same while the person's hand is on the device, when latency comes before smoothness. */
+  interactiveLateFramesPerSecond?: number;
+  /** How long after the last touch or key the person's hand still counts as on the device, in ms. */
+  interactiveHoldMs?: number;
   /** How long the quickest frame's delivery is remembered, in ms. */
   baseWindowMs?: number;
   /** How long the loop keeps running after the last frame arrived, in ms. */
@@ -111,6 +129,10 @@ const MISFIT_WINDOW = 8;
 const STEP_GAPS = 9;
 /** A gap between frames longer than this, in ms, is a pause: the timeline starts again. */
 const PAUSE_MS = 250;
+/** Frames a line needs before it is checked for a fraction of the cadence. */
+const ALIAS_CHECK_FRAMES = 24;
+/** The least fall of the delay, in refresh intervals. */
+const FALL_REFRESHES = 0.25;
 
 interface Sample {
   t: number;
@@ -145,62 +167,50 @@ class WindowMinimum {
 }
 
 /**
- * The `rank`-th largest of recent samples, each lowered by `decay` for every millisecond of its
- * age, so that a requirement fades instead of ending at once. Samples more than `outlier` above
- * the median of the recent ones are left out: one frame far later than the rest is a hiccup,
- * not the spread the delay is for. Samples older than `windowMs` are forgotten.
+ * The requirement that all recent samples meet but a few: samples newer than a window, and the
+ * one after the `allowance` largest, the allowance being so many a second of the time the samples
+ * span (at most the window), rounded down but never less than one. Null when there are no more
+ * samples than the allowance.
  */
-class DecayingRank {
+class Allowance {
   readonly #window: number;
-  readonly #rank: number;
-  readonly #decay: () => number;
-  readonly #outlier: () => number;
   #samples: Sample[] = [];
-  #median: number | null = null;
 
-  constructor(windowMs: number, rank: number, decayPerMs: () => number, outlier: () => number) {
+  constructor(windowMs: number) {
     this.#window = windowMs;
-    this.#rank = Math.max(1, Math.round(rank));
-    this.#decay = decayPerMs;
-    this.#outlier = outlier;
   }
 
   add(t: number, value: number): void {
     this.#forget(t);
     this.#samples.push({ t, value });
-    this.#median = median(this.#samples.map((sample) => sample.value));
   }
 
-  value(now: number): number | null {
-    if (this.#forget(now)) this.#median = this.#samples.length > 0 ? median(this.#samples.map((sample) => sample.value)) : null;
-    if (this.#samples.length < this.#rank || this.#median === null) return null;
-    const ceiling = this.#median + this.#outlier();
-    const decay = this.#decay();
-    // The largest `rank` decayed values in one pass, largest first.
+  value(now: number, allowedPerSecond: number): number | null {
+    this.#forget(now);
+    if (this.#samples.length === 0) return null;
+    const perMs = Math.max(0, allowedPerSecond) / 1000;
+    const allowance = Math.max(1, Math.floor(perMs * Math.min(this.#window, now - this.#samples[0].t)));
+    if (allowance >= this.#samples.length) return null;
+    // The largest `allowance + 1` values in one pass, largest first.
     const top: number[] = [];
-    for (const { t, value: raw } of this.#samples) {
-      if (raw > ceiling) continue;
-      const value = raw - decay * (now - t);
-      if (top.length === this.#rank && value <= top[top.length - 1]) continue;
+    for (const { value } of this.#samples) {
+      if (top.length > allowance && value <= top[top.length - 1]) continue;
       let index = top.length;
       while (index > 0 && top[index - 1] < value) index -= 1;
       top.splice(index, 0, value);
-      if (top.length > this.#rank) top.pop();
+      if (top.length > allowance + 1) top.pop();
     }
-    return top.length === this.#rank ? top[this.#rank - 1] : null;
+    return top[allowance];
   }
 
   clear(): void {
     this.#samples = [];
-    this.#median = null;
   }
 
-  /** Drops samples older than the window; returns whether any went. */
-  #forget(now: number): boolean {
+  #forget(now: number): void {
     let drop = 0;
     while (drop < this.#samples.length && this.#samples[drop].t < now - this.#window) drop += 1;
     if (drop > 0) this.#samples.splice(0, drop);
-    return drop > 0;
   }
 }
 
@@ -209,6 +219,9 @@ export class Presenter<T> {
   readonly #maxAddedRefreshes: number;
   readonly #margin: number;
   readonly #idleStop: number;
+  readonly #lateAllowed: number;
+  readonly #interactiveLateAllowed: number;
+  readonly #interactiveHold: number;
   #queue: QueuedFrame<T>[] = [];
 
   // The smoothed timeline: recent frames' capture times (ms on the host's clock) and their number
@@ -228,7 +241,7 @@ export class Presenter<T> {
   #previousOnLine = false;
   /** The capture time of the frame before, as given. */
   #previousUs: number | null = null;
-  /** Counts timelines: requirements measured against an earlier one no longer apply. */
+  /** Counts timelines: the delay and its requirements are worked out afresh for each. */
   #generation = 0;
 
   // Refreshes.
@@ -238,19 +251,25 @@ export class Presenter<T> {
 
   // The delay. A frame is due at its place on the timeline plus an offset, which also holds the
   // difference between the host's clock and the page's and the time it takes a frame to arrive.
-  readonly #requirements: DecayingRank;
+  readonly #requirements: Allowance;
   /** How soon after its place on the timeline a frame was ready, at the quickest. */
   readonly #base: WindowMinimum;
-  /** The offset in use, which falls only in whole refresh intervals. */
+  /** The offset in use, which ignores small falls. */
   #held: number | null = null;
   #lastFrameAt = -Infinity;
+  /** The refresh the frame before had to miss, if it noted a requirement: it may move back. */
+  #previousMissed: number | null = null;
+  /** When the person last touched or typed on the device. */
+  #interactedAt = -Infinity;
 
   constructor({
     maxQueue = 3,
     maxAddedDelayRefreshes = 2,
     marginRefreshes = 0.5,
-    requirementDecayRefreshesPerSecond = 0.25,
-    requirementRank = 2,
+    requirementWindowMs = 2000,
+    lateFramesPerSecond = 1.5,
+    interactiveLateFramesPerSecond = 12,
+    interactiveHoldMs = 1000,
     baseWindowMs = 2000,
     idleStopMs = 250,
   }: PresenterOptions = {}) {
@@ -258,12 +277,10 @@ export class Presenter<T> {
     this.#maxAddedRefreshes = maxAddedDelayRefreshes;
     this.#margin = marginRefreshes;
     this.#idleStop = idleStopMs;
-    // Forgotten once faded by more than the delay can hold.
-    const decayPerMs = () => (requirementDecayRefreshesPerSecond * this.#refreshMs) / 1000;
-    this.#requirements = new DecayingRank(
-      ((maxAddedDelayRefreshes + 1) / requirementDecayRefreshesPerSecond) * 1000, requirementRank, decayPerMs,
-      () => 1.5 * this.#refreshMs,
-    );
+    this.#lateAllowed = lateFramesPerSecond;
+    this.#interactiveLateAllowed = Math.max(lateFramesPerSecond, interactiveLateFramesPerSecond);
+    this.#interactiveHold = interactiveHoldMs;
+    this.#requirements = new Allowance(requirementWindowMs);
     this.#base = new WindowMinimum(baseWindowMs);
   }
 
@@ -287,6 +304,14 @@ export class Presenter<T> {
   }
 
   /**
+   * The person touched or typed on the device at `nowMs`. From now until a while after the last
+   * such call, what the screen shows answers their own hand, so the delay puts latency first.
+   */
+  interacted(nowMs: number): void {
+    this.#interactedAt = nowMs;
+  }
+
+  /**
    * A frame came out of the decoder at `nowMs`. `hidden` says the page gets no animation frames
    * now: then only the newest frame is kept. Returns the frames it pushed out, to be closed as
    * skipped.
@@ -295,13 +320,14 @@ export class Presenter<T> {
     const generation = this.#generation;
     const { timeline, previous } = this.#follow(captureUs / 1000);
     if (this.#generation !== generation) {
-      this.#requirements.clear();
       this.#held = null;
+      this.#requirements.clear();
     }
     // This frame showed that the one before it was late: if that one still waits, it moves back
     // to its own step, so that the two are not due at the same refresh.
     const waiting = this.#queue[this.#queue.length - 1];
-    if (previous !== null && waiting && waiting.captureUs === this.#previousUs) waiting.timelineMs = previous;
+    const movedBack = previous !== null && waiting !== undefined && waiting.captureUs === this.#previousUs;
+    if (movedBack) waiting.timelineMs = previous;
     this.#previousUs = captureUs;
     // A frame ready right after the one before is catching up after a hiccup: after the first of
     // such a burst, its lateness says nothing new.
@@ -313,9 +339,20 @@ export class Presenter<T> {
     // only within the delay's bound: a frame later than that is a stall.
     const last = this.#lastRefresh;
     const base = this.#base.value(nowMs) ?? 0;
+    const note = (missed: number, place: number) => {
+      if (missed - place + this.#marginMs() <= base + this.#maxAddedMs()) this.#requirements.add(nowMs, missed - place);
+    };
+    // The frame before, moved back a step, had to miss the same refresh from an earlier place: to
+    // be shown there it needed that much more delay. While it still waited, it was on its own step
+    // only from now on: until this frame came it was due a step later, so it also missed every
+    // refresh since it was ready.
+    if (previous !== null && this.#previousMissed !== null) {
+      note(movedBack && last !== null ? Math.max(last, this.#previousMissed) : this.#previousMissed, previous);
+    }
+    this.#previousMissed = null;
     if (!hidden && !catchingUp && this.#established && last !== null && nowMs - last <= 1.5 * this.#refreshMs) {
-      const requirement = last - timeline;
-      if (requirement + this.#marginMs() <= base + this.#maxAddedMs()) this.#requirements.add(nowMs, requirement);
+      note(last, timeline);
+      this.#previousMissed = last;
     }
     const frame: QueuedFrame<T> = { captureUs, readyMs: nowMs, timelineMs: timeline, value };
     this.#queue.push(frame);
@@ -375,6 +412,7 @@ export class Presenter<T> {
     this.#generation += 1;
     this.#requirements.clear();
     this.#held = null;
+    this.#previousMissed = null;
     this.#base.clear();
     this.#lastFrameAt = -Infinity;
     return dropped;
@@ -396,16 +434,17 @@ export class Presenter<T> {
   #offset(nowMs: number): number {
     const base = this.#base.value(nowMs);
     if (base === null) return 0;
-    const requirement = this.#requirements.value(nowMs);
+    const interactive = nowMs - this.#interactedAt < this.#interactiveHold;
+    const requirement = this.#requirements.value(nowMs, interactive ? this.#interactiveLateAllowed : this.#lateAllowed);
     const wanted = Math.min(
       requirement === null ? base : Math.max(base, requirement + this.#marginMs()),
       base + this.#maxAddedMs(),
     );
-    // Rise at once; fall only by a refresh interval or more at a time. While the requirements
-    // fade, a delay that followed them would move every due time slowly across a refresh, and
-    // frames would change refresh one by one, each time with a repeat and a skip.
+    // Rise at once; fall once it can fall by a quarter of a refresh interval, so that the delay
+    // does not flutter as requirements come and go and move due times back and forth across a
+    // refresh.
     const held = this.#held;
-    if (held === null || wanted > held || wanted <= held - this.#refreshMs) this.#held = wanted;
+    if (held === null || wanted > held || wanted <= held - FALL_REFRESHES * this.#refreshMs) this.#held = wanted;
     return Math.min(this.#held as number, base + this.#maxAddedMs());
   }
 
@@ -453,8 +492,10 @@ export class Presenter<T> {
       // Too early for the next step. When the frame before jumped a step and is further from the
       // step it took than this frame is, it was late and its lateness made it look like the next
       // step's frame: it moves back to the step it skipped, and this frame takes the step.
-      // Otherwise this frame came early or the source sent one more than its cadence: it goes on
-      // the next step without taking it, and the next frame on the cadence passes it over.
+      // Otherwise the source published this step twice, the second time late (or sent one frame
+      // more than its cadence): this frame is the newer picture of the step the one before took,
+      // and goes there without taking it, so that a refresh shows it and passes over the older
+      // one. On the next step it would be due with the next frame and passed over itself.
       const jumped = count >= 2 && lastStep - this.#steps[count - 2] >= 2;
       if (nearest === 0 && this.#previousOnLine && jumped && Math.abs(capture - at(lastStep)) < Math.abs(lastCapture - at(lastStep))) {
         this.#captures.pop();
@@ -466,7 +507,7 @@ export class Presenter<T> {
         const moved = this.#line as { intercept: number; period: number };
         return { timeline, previous: this.#established ? moved.intercept + moved.period * (lastStep - 1) : null };
       }
-      return { timeline: this.#misfit(capture, at(lastStep + 1)), previous: null };
+      return { timeline: this.#misfit(capture, at(lastStep)), previous: null };
     }
     // Never more steps than the gap since that frame holds: the line's own error must not count as
     // a step the source left out. A line whose interval is too short (four steps for every three
@@ -518,6 +559,17 @@ export class Presenter<T> {
       }
       this.#established = true;
       this.#generation += 1;
+    } else if (this.#captures.length >= ALIAS_CHECK_FRAMES) {
+      // A line whose frames are mostly two steps apart or more has taken a fraction of the cadence
+      // for the cadence (frames that came in pairs while it started): every frame fits it within a
+      // quarter of the real interval, its steps drift against the frames, and a late frame is
+      // never re-placed. Start again from this frame, without its interval as a guess. A stream
+      // that leaves out every other frame of its source starts again too, at the slower rate.
+      const increments = this.#steps.slice(1).map((step, index) => step - this.#steps[index]);
+      if (median(increments) >= 2) {
+        this.#lastPeriod = null;
+        return this.#restart(capture);
+      }
     }
     return this.#line.intercept + this.#line.period * step;
   }

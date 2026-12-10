@@ -191,7 +191,7 @@ export function table(comparison: Comparison): string {
 
 /** Parses `--set name=value` into presenter options; throws on a name the presenter does not have. */
 export function parseSettings(settings: readonly string[]): PresenterOptions {
-  const known = ['maxQueue', 'maxAddedDelayRefreshes', 'marginRefreshes', 'requirementDecayRefreshesPerSecond', 'requirementRank', 'baseWindowMs', 'idleStopMs'];
+  const known = ['maxQueue', 'maxAddedDelayRefreshes', 'marginRefreshes', 'requirementWindowMs', 'lateFramesPerSecond', 'baseWindowMs', 'idleStopMs'];
   const options: Record<string, number> = {};
   for (const setting of settings) {
     const [name, text, extra] = setting.split('=');

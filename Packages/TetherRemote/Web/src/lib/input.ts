@@ -210,7 +210,9 @@ export class InputController {
 
   /** The only way to the device. */
   #send(message: Parameters<Connection['send']>[0]): void {
-    if (!this.#held) this.#connection.send(message);
+    if (this.#held) return;
+    this.#connection.send(message);
+    this.#mirror.inputSent();
   }
 
   /** Whether a gesture's screen has gone since it began: another stream, turn or display. */

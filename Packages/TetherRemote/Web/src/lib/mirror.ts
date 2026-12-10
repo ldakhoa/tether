@@ -1087,6 +1087,14 @@ export class Mirror {
 
   // MARK: Presenting
 
+  /**
+   * The person touched or typed on the device: for a while the presenter shows frames as soon as
+   * it can rather than as evenly as it can.
+   */
+  inputSent(): void {
+    this.#presenter.interacted(performance.now());
+  }
+
   /** The decoder returned a picture: it waits for its refresh. */
   #decoded(captureUs: number, picture: DecodedPicture): void {
     bench?.frameDecoded(captureUs);

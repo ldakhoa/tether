@@ -559,9 +559,14 @@ population's.
 - **Cadence error**: for consecutive presented frames, the absolute difference between the gap in
   presentation time and the gap in capture time, in ms: how unevenly motion is shown. A page that
   always shows the newest frame has none even when it freezes for 100 ms and jumps, because the
-  frame shown after the freeze was captured a freeze later. **Per-refresh cadence error**
-  (`slotCadenceError`) is the same over consecutive refresh slots, repeats and missed refreshes
-  included (a repeat moves the picture by nothing in one refresh interval): a freeze shows in it.
+  frame shown after the freeze was captured a freeze later. It is measured against the capture
+  times as stamped: a frame the source published late and the presenter showed on its step counts
+  its lateness twice (the gap before it looks short, the one after long), although on screen it
+  came on the source's cadence. A source's own tick for a late frame is not in the stream, so the
+  figure does not guess it; read it with the repeats, which such a frame saves. **Per-refresh
+  cadence error** (`slotCadenceError`) is the same over consecutive refresh slots, repeats and
+  missed refreshes included (a repeat moves the picture by nothing in one refresh interval): a
+  freeze shows in it.
 - **Latency**: `toDraw` is the drawing time less the host's capture time, `toPresent` the time of
   the refresh that showed the frame less it; the capture time is converted to the page's clock
   with the estimate the protocol makes from pings (`Connection.hostToClientUs`), median and 95th
@@ -600,25 +605,48 @@ with a simulated stream and display:
 - Each frame gets a place on a smooth timeline: a line fitted through the recent frames' capture
   times (the host's clock) against their number on the stream's cadence, so a device's uneven
   delivery does not make frames uneven on screen. A frame far off the line is placed on it without
-  moving it; several among the last few (a pause, a new rate) start a new line.
+  moving it; several among the last few (a pause, a new rate) start a new line, and so does a line
+  whose frames are mostly two steps apart, which has taken half the cadence for the cadence.
+- A frame published late keeps its place on the cadence. When a frame jumps a step and the next
+  one comes nearer that step, the first was late, not early for the step after: it moves back one
+  interval before the next frame, so a refresh shows it where it belongs instead of passing it
+  over. A frame within half an interval of the step the one before took is a second, newer picture
+  of that step (a source that published the step again a few milliseconds later): it takes the same
+  place, so the refresh shows it and passes over the older picture. A source without a cadence
+  (an idle screen that sends a frame now and then) never holds a line for long, so its frames are
+  placed at their capture times and shown as they come.
 - A frame is due at its place on the timeline plus a delay common to all frames, and a refresh
   shows the newest due frame and passes over the older ones. Passing over (`frameSkipped` to the
   protocol client) takes a frame out of the backlog the host is told about but is not a drop: it
   neither lowers the bitrate nor asks for a keyframe.
 - The delay starts as small as it can be (a frame is due as soon as it is decoded). For each frame
   the presenter notes the refresh that came just before the frame was ready; the frame must be due
-  after it, or that refresh came up empty. The delay is the second largest such requirement among
-  recent frames, each fading by a quarter of a refresh interval a second, plus half a refresh
-  interval, which puts due times midway between refreshes and costs nothing (a frame due anywhere
-  between two refreshes is shown at the second). One very late frame therefore does not raise the
-  latency of the others, lateness that recurs does, and the delay falls again within seconds when
-  it stops, a whole refresh interval at a time so that due times do not creep across a refresh.
-  Requirements far above the usual (a hiccup in the network or the decoder) are left out. The
-  delay is bounded to two refresh intervals more than the quickest frame needs (less when frames
-  come so fast that the queue would overflow). Frames decoded while the page did not refresh
-  (hidden, or its main thread busy), frames catching up right behind a late one, and frames later
-  than the bound say nothing about it, so after a pause the page jumps to the newest frame and its
-  latency is at once what it was.
+  after it, or that refresh came up empty. A frame moved back to its step notes this again from
+  there, and if it was still waiting, against the refresh before the frame that moved it, since it
+  could not be shown on its step any sooner. The delay meets all of the last two seconds'
+  requirements but one and a half a second, plus half a refresh interval, which puts due times
+  midway between refreshes and costs nothing (a frame due anywhere between two refreshes is shown at
+  the second). So latency comes first while late frames are rare: a frame late now and then is shown
+  a refresh late (one repeat, and a skip when the next one comes) and costs the others nothing. A
+  source whose frames are late several times a second, or whose every frame jitters, gets a delay
+  that covers them for as long as that goes on, and two seconds after it stops the delay is down
+  again. Not while the person's hand is on the device (every touch and key the page sends, and for a
+  second after the last): what they watch then answers their own finger, and waiting for the late
+  frames would hold every frame back by most of a refresh to save a few repeats a second, so the
+  delay then leaves the latest twelve frames a second late and smooths only unevenness that most
+  frames share. While the requirements span less than two seconds the allowance shrinks with them,
+  but never to nothing: a burst of motion after a still screen leaves its first late frame late
+  rather than holding the whole burst back for it. The delay rises at once and falls only by a
+  quarter of a refresh interval or more, so that it does not flutter as requirements come and go. It
+  is bounded to two refresh intervals more than the quickest frame needs (less when frames come so
+  fast that the queue would overflow). Frames decoded while the page did not refresh (hidden, or its
+  main thread busy), frames catching up right behind a late one, and frames later than the bound say
+  nothing about it, so after a pause the page jumps to the newest frame and its latency is at once
+  what it was. A new timeline starts the requirements afresh. `PresenterOptions` holds the window
+  (`requirementWindowMs`), the late frames a second it leaves late (`lateFramesPerSecond`, and
+  `interactiveLateFramesPerSecond` for `interactiveHoldMs` after an input), and `scripts/replay.ts`
+  takes them with `--set`. A trace does not record input, so to replay a scenario that touches the
+  device as the page shows it, set `lateFramesPerSecond` to the interactive value.
 - A frame that was due a refresh ago lets the frames before it go at once, rather than at the next
   refresh, so that the decoder gets its pictures back while it catches up after a pause. A full
   queue shows its oldest frame rather than nothing.

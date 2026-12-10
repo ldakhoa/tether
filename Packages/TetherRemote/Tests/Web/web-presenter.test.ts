@@ -47,6 +47,8 @@ interface Simulation {
   hidden?: { from: number; to: number };
   /** The page's clock minus the host's, in ms: the presenter must not depend on it. */
   clockOffsetMs?: number;
+  /** The person's finger is on the device in this period: the page says so at every refresh. */
+  touching?: { from: number; to: number };
   seed?: number;
 }
 
@@ -73,7 +75,7 @@ interface Outcome {
 
 function simulate({
   fps, hz = 60, phaseMs = 0, latencyMs = 8, noiseMs = 0.5, jitterMs = 0, seconds = 10, stalls = [],
-  hidden, clockOffsetMs = 123_456.789, seed = 1, late = {}, offCadence = {},
+  hidden, clockOffsetMs = 123_456.789, seed = 1, late = {}, offCadence = {}, touching,
 }: Simulation): Outcome {
   const next = random(seed);
   const presenter = new Presenter<number>();
@@ -124,6 +126,8 @@ function simulate({
       maxQueue = Math.max(maxQueue, presenter.length);
       continue;
     }
+    // A pointer move is handled just before the animation frame that follows it.
+    if (touching && event.t >= touching.from && event.t < touching.to) presenter.interacted(event.t);
     const decision = presenter.refresh(event.stamp, event.t);
     for (const frame of decision.skipped) skipped.add(frame.value);
     const isNew = decision.show !== null;
@@ -235,10 +239,16 @@ check('a frame stamped off the cadence now and then does not upset the timeline'
     const offCadence = { 200: 12, 320: -11, 440: 13, 441: -4, 560: -12 };
     const outcome = simulate({ fps: 60, phaseMs: phase, jitterMs: 4, offCadence, seconds: 11 });
     const even = simulate({ fps: 60, phaseMs: phase, jitterMs: 4, seconds: 11 });
-    // At most the frames that came late (three of them) are missed; the frames after them are
-    // shown as they are without them.
-    assert.ok(repeats(outcome) <= repeats(even) + 3, `phase ${phase}: ${repeats(outcome)} repeats against ${repeats(even)}`);
-    assert.ok(skips(outcome) <= skips(even) + 3, `phase ${phase}: ${skips(outcome)} skips against ${skips(even)}`);
+    // Each frame far off its step costs at most one repeat and one skip: a late one (rare, so the
+    // delay does not wait for it) misses its refresh, and an early one is taken for a newer
+    // picture of the step before, which a source stamping on arrival sends but never an early
+    // one. The frames after them are shown as they are without them.
+    assert.ok(repeats(outcome) <= repeats(even) + 4, `phase ${phase}: ${repeats(outcome)} repeats against ${repeats(even)}`);
+    assert.ok(skips(outcome) <= skips(even) + 4, `phase ${phase}: ${skips(outcome)} skips against ${skips(even)}`);
+    for (const at of [200, 320, 440, 560]) {
+      const t = outcome.captureMs[at];
+      assert.equal(repeats(outcome, t + 300, t + 1500), repeats(even, t + 300, t + 1500), `phase ${phase}: repeats after frame ${at}`);
+    }
   }
 });
 
@@ -439,7 +449,9 @@ check('a line fitted to a shorter interval cannot lock onto a slower steady stre
   for (const phase of [0, 4, 8, 12]) {
     const presenter = new Presenter<number>();
     const events: Array<{ t: number; kind: 'frame' | 'refresh'; index: number; capture: number }> = [];
-    // Establish a 75 fps line (13.33 ms, 4/5 of 60 fps), then switch to steady 60 fps.
+    // Establish a 75 fps line (13.33 ms, 4/5 of 60 fps), then switch to steady 60 fps. Counted
+    // from 3 s: the switch may hold the delay up for the two seconds the presenter remembers it,
+    // and coming back down costs one skip.
     let t = 0;
     let index = 0;
     for (; index < 24; index += 1) {
@@ -462,10 +474,10 @@ check('a line fitted to a shorter interval cannot lock onto a slower steady stre
     for (const event of events) {
       if (event.kind === 'frame') {
         const dropped = presenter.add(Math.round(event.capture * 1000), event.index, event.t);
-        if (event.t >= 2000) steadySkips += dropped.length;
+        if (event.t >= 3000) steadySkips += dropped.length;
       } else {
         const decision = presenter.refresh(event.capture, event.t);
-        if (event.capture >= 2000) {
+        if (event.capture >= 3000) {
           steadySkips += decision.skipped.length;
           if (!decision.show && shown >= 0) steadyRepeats += 1;
         }
@@ -562,6 +574,220 @@ check('bunched frames at the start of a stream do not establish a fraction of th
     }
     assert.ok(steadyRepeats <= 6, `phase ${phase}: ${steadyRepeats} repeats after bunched start`);
     assert.ok(steadySkips <= extrasInWindow + 6, `phase ${phase}: ${steadySkips} skips (only ${extrasInWindow} extra frames)`);
+  }
+});
+
+/** A stream given frame by frame: capture and ready times in ms, shown on a 60 Hz display. */
+interface Played {
+  /** For each frame: the refresh that showed it, or undefined. */
+  presentedAt: Array<number | undefined>;
+  /** For each frame: the page's clock when the refresh that showed it ran. */
+  shownNow: Array<number | undefined>;
+  /** Frame indices in the order they were shown. */
+  order: number[];
+  skipped: Set<number>;
+  refreshes: Array<{ t: number; isNew: boolean; addedDelay: number }>;
+  maxQueue: number;
+}
+
+function play(frames: Array<{ capture: number; ready: number }>, { phaseMs = 0, seconds = 10, hz = 60 } = {}): Played {
+  const presenter = new Presenter<number>();
+  type Event = { t: number; kind: 'frame' | 'refresh'; index: number; stamp: number };
+  const events: Event[] = frames.map((frame, index) => ({ t: frame.ready, kind: 'frame', index, stamp: frame.capture }));
+  for (let k = 0; phaseMs + k * (1000 / hz) < seconds * 1000; k += 1) {
+    const t = phaseMs + k * (1000 / hz);
+    events.push({ t: t + 0.3, kind: 'refresh', index: k, stamp: t });
+  }
+  events.sort((a, b) => a.t - b.t || Number(a.kind === 'refresh') - Number(b.kind === 'refresh') || a.index - b.index);
+  const played: Played = { presentedAt: [], shownNow: [], order: [], skipped: new Set(), refreshes: [], maxQueue: 0 };
+  for (const event of events) {
+    if (event.kind === 'frame') {
+      for (const frame of presenter.add(Math.round((event.stamp + 98_765.4) * 1000), event.index, event.t)) played.skipped.add(frame.value);
+      played.maxQueue = Math.max(played.maxQueue, presenter.length);
+      continue;
+    }
+    const decision = presenter.refresh(event.stamp, event.t);
+    for (const frame of decision.skipped) played.skipped.add(frame.value);
+    if (decision.show) {
+      played.presentedAt[decision.show.value] = event.stamp;
+      played.shownNow[decision.show.value] = event.t;
+      played.order.push(decision.show.value);
+    }
+    played.refreshes.push({ t: event.stamp, isNew: decision.show !== null, addedDelay: presenter.addedDelayMs(event.t) });
+  }
+  return played;
+}
+
+const playedRepeats = (played: Played, fromMs: number, toMs = Infinity) =>
+  played.refreshes.filter((r) => r.t >= fromMs && r.t < toMs && !r.isNew).length;
+
+check('late frames that recur are shown on the source\'s cadence, one refresh before the next', () => {
+  // Phases away from the refreshes these frames arrive on: within the half millisecond of noise
+  // either side of one, a frame is late at some refreshes and not at others, so fewer are late.
+  for (const phase of [0, 5, 10, 16]) {
+    for (const lateMs of [6, 12]) {
+      // Four frames a second stamped and delivered late, as a source that missed its tick does.
+      const offCadence: Record<number, number> = {};
+      for (let index = 30; index < 600; index += 15) offCadence[index] = lateMs;
+      const outcome = simulate({ fps: 60, phaseMs: phase, offCadence, seconds: 10, seed: phase + lateMs });
+      const label = `phase ${phase}, ${lateMs} ms late`;
+      assert.equal(repeats(outcome, 2000), 0, `${label}: repeats`);
+      assert.equal(skips(outcome, 2000), 0, `${label}: skips`);
+      for (const index of Object.keys(offCadence).map(Number).filter((index) => outcome.captureMs[index] > 2000)) {
+        const [before, at, after] = [index - 1, index, index + 1].map((i) => outcome.presentedAt[i]);
+        assert.ok(before !== undefined && at !== undefined && after !== undefined, `${label}: frame ${index} or a neighbour not shown`);
+        assert.ok(Math.abs(at - before - 1000 / 60) < 1 && Math.abs(after - at - 1000 / 60) < 1, `${label}: frame ${index} off its refresh`);
+      }
+    }
+  }
+});
+
+check('a late frame now and then costs at most a repeat, never the latency of the others', () => {
+  for (const phase of [0, 4, 8, 12]) {
+    for (const lateMs of [6, 12]) {
+      const offCadence: Record<number, number> = { 150: lateMs, 330: lateMs, 510: lateMs };
+      const outcome = simulate({ fps: 60, phaseMs: phase, offCadence, seconds: 10, seed: phase + 1 });
+      const steady = simulate({ fps: 60, phaseMs: phase, seconds: 10, seed: phase + 1 });
+      const label = `phase ${phase}, ${lateMs} ms late`;
+      assert.ok(repeats(outcome) <= repeats(steady) + 3, `${label}: ${repeats(outcome)} repeats`);
+      // Every other frame is shown as soon as without them.
+      const others = (o: Outcome) => latencies(o).filter((_, index) => ![150, 151, 330, 331, 510, 511].includes(index));
+      assert.ok(max(others(outcome)) <= max(others(steady)) + 0.5, `${label}: ${max(others(outcome))} ms against ${max(others(steady))}`);
+    }
+  }
+});
+
+check('a newer picture of a step, published late, is shown on that step and the older one passed over', () => {
+  // A source that sometimes publishes a step twice: a small change on time, then the step's real
+  // picture a few ms later and slower to arrive. Four times a second, so the delay waits for it.
+  for (const phase of [0, 3, 6, 9, 12, 15]) {
+    const frames: Array<{ capture: number; ready: number }> = [];
+    const second: number[] = [];
+    for (let tick = 0; tick * (1000 / 60) < 10_000; tick += 1) {
+      const capture = tick * (1000 / 60);
+      frames.push({ capture, ready: capture + 8 });
+      if (tick % 15 === 7) {
+        second.push(frames.length);
+        frames.push({ capture: capture + 4, ready: capture + 4 + 15 });
+      }
+    }
+    const played = play(frames, { phaseMs: phase });
+    const late = second.filter((index) => frames[index].capture >= 2000);
+    assert.deepEqual(late.filter((index) => played.presentedAt[index] === undefined), [], `phase ${phase}: second pictures passed over`);
+    assert.deepEqual(late.filter((index) => !played.skipped.has(index - 1)), [], `phase ${phase}: first pictures shown`);
+    assert.equal(playedRepeats(played, 2000), 0, `phase ${phase}: repeats`);
+  }
+});
+
+check('a source without a cadence is shown as it comes: no frame moved, passed over or held long', () => {
+  for (const seed of [1, 2, 3, 4]) {
+    const next = random(seed);
+    const frames: Array<{ capture: number; ready: number }> = [];
+    for (let capture = 0; capture < 10_000; capture += 20 + next() * 280) frames.push({ capture, ready: capture + 8 + next() * 2 });
+    for (const phase of [0, 7, 13]) {
+      const played = play(frames, { phaseMs: phase });
+      assert.equal(played.skipped.size, 0, `seed ${seed}, phase ${phase}: skips`);
+      frames.forEach((frame, index) => {
+        const at = played.shownNow[index];
+        assert.ok(at !== undefined, `seed ${seed}, phase ${phase}: frame ${index} not shown`);
+        // By the second refresh after it was ready (the first, unless it came quicker than most
+        // and so right on a refresh): never held for a cadence the source does not have.
+        assert.ok(at >= frame.ready && at - frame.ready < 2 * (1000 / 60), `seed ${seed}, phase ${phase}: frame ${index} shown ${(at - frame.ready).toFixed(1)} ms after it was ready`);
+      });
+    }
+  }
+});
+
+check('frames are shown in order and never before they were ready, whatever the stream does', () => {
+  for (let seed = 1; seed <= 24; seed += 1) {
+    const next = random(seed);
+    const frames: Array<{ capture: number; ready: number }> = [];
+    let lastReady = -Infinity;
+    const push = (capture: number, delivery: number) => {
+      const ready = Math.max(capture + delivery, lastReady + 0.2);
+      lastReady = ready;
+      frames.push({ capture, ready });
+    };
+    for (let tick = 0; tick * (1000 / 60) < 8000; tick += 1) {
+      const roll = next();
+      const capture = tick * (1000 / 60) + next() * 6;
+      if (roll < 0.05) continue; // a step the source left out
+      if (roll < 0.12) push(capture + 8 + next() * 12, 8); // published late
+      else push(capture, 6 + next() * (roll < 0.2 ? 30 : 4)); // sometimes held up on the way
+      if (next() < 0.06) push(frames[frames.length - 1].capture + 2 + next() * 5, 12 + next() * 6); // a second picture
+      if (next() < 0.01) lastReady += 60 + next() * 100; // the main thread blocked
+    }
+    for (const phase of [0, 5, 11]) {
+      const played = play(frames, { phaseMs: phase, seconds: 8 });
+      for (let i = 1; i < played.order.length; i += 1) {
+        assert.ok(played.order[i] > played.order[i - 1], `seed ${seed}, phase ${phase}: frame ${played.order[i]} shown after ${played.order[i - 1]}`);
+      }
+      played.order.forEach((index) => {
+        assert.ok((played.shownNow[index] as number) >= frames[index].ready, `seed ${seed}, phase ${phase}: frame ${index} shown before it was ready`);
+      });
+      assert.ok(played.maxQueue <= 3, `seed ${seed}, phase ${phase}: ${played.maxQueue} frames queued`);
+    }
+  }
+});
+
+check('after a brief disturbance the delay is back down within a few seconds', () => {
+  for (const phase of [0, 4, 8, 12]) {
+    // A third of a second of frames held up 20 ms on the way, from 1 s on.
+    const late: Record<number, number> = {};
+    for (let index = 60; index < 80; index += 1) late[index] = 20;
+    const outcome = simulate({ fps: 60, phaseMs: phase, late, seconds: 6 });
+    const steady = simulate({ fps: 60, phaseMs: phase, seconds: 6 });
+    const during = max(outcome.refreshes.filter((r) => r.t >= 1000 && r.t < 2000).map((r) => r.addedDelay));
+    assert.ok(during > max(steady.refreshes.filter((r) => r.t >= 1000).map((r) => r.addedDelay)) + 5, `phase ${phase}: the delay did not rise (${during} ms)`);
+    const window = (o: Outcome) => o.presentedAt
+      .map((t, index) => (t !== undefined && t >= 3800 ? t - o.captureMs[index] : -Infinity));
+    assert.ok(max(window(outcome)) <= max(window(steady)) + 0.5, `phase ${phase}: ${max(window(outcome))} ms at 4 s against ${max(window(steady))}`);
+    assert.equal(repeats(outcome, 3800), 0, `phase ${phase}: repeats after the return`);
+  }
+});
+
+check('a source whose every frame jitters keeps its smoothing', () => {
+  for (const phase of [0, 4, 8, 12]) {
+    const outcome = simulate({ fps: 60, phaseMs: phase, jitterMs: 8, seconds: 12, seed: phase + 3 });
+    const later = outcome.refreshes.filter((r) => r.t >= 2000);
+    assert.ok(later.every((r) => r.addedDelay > 0), `phase ${phase}: the delay fell to nothing`);
+    assert.ok(repeats(outcome, 2000) <= later.length * 0.01, `phase ${phase}: ${repeats(outcome, 2000)} repeats`);
+  }
+});
+
+check('while a finger is on the device, recurring late frames cost repeats and not latency', () => {
+  for (const phase of [0, 5, 10, 16]) {
+    // Four frames a second stamped and delivered 12 ms late; a finger down from 4 s to 8 s.
+    const offCadence: Record<number, number> = {};
+    for (let index = 30; index < 840; index += 15) offCadence[index] = 12;
+    const touching = { from: 4000, to: 8000 };
+    const outcome = simulate({ fps: 60, phaseMs: phase, offCadence, touching, seconds: 14, seed: phase + 2 });
+    const watched = simulate({ fps: 60, phaseMs: phase, offCadence, seconds: 14, seed: phase + 2 });
+    const steady = simulate({ fps: 60, phaseMs: phase, seconds: 14, seed: phase + 2 });
+    const onTime = (o: Outcome, fromMs: number, toMs: number) => o.presentedAt
+      .map((t, index) => (t !== undefined && t >= fromMs && t < toMs && !(index in offCadence) && !(index - 1 in offCadence) ? t - o.captureMs[index] : -Infinity));
+    // Watching only, the delay waits for the late frames: none is shown a refresh late.
+    assert.equal(repeats(watched, 2000), 0, `phase ${phase}: repeats while only watching`);
+    // With the finger down, the frames that are on time are shown as soon as on a steady stream,
+    // and each late one costs at most a repeat.
+    assert.ok(max(onTime(outcome, 4500, 8000)) <= max(onTime(steady, 4500, 8000)) + 0.5,
+      `phase ${phase}: ${max(onTime(outcome, 4500, 8000))} ms with a finger down against ${max(onTime(steady, 4500, 8000))}`);
+    assert.ok(max(onTime(watched, 4500, 8000)) > max(onTime(steady, 4500, 8000)) + 5, `phase ${phase}: watching was not smoothed`);
+    assert.ok(repeats(outcome, 4500, 8000) <= 14 + 1, `phase ${phase}: ${repeats(outcome, 4500, 8000)} repeats with a finger down`);
+    // A second after the finger lifts the smoothing is back.
+    assert.equal(repeats(outcome, 9500), 0, `phase ${phase}: repeats after the finger lifted`);
+    assert.equal(skips(outcome, 9500), 0, `phase ${phase}: skips after the finger lifted`);
+  }
+});
+
+check('a finger on the device changes nothing for a steady stream', () => {
+  for (const phase of [0, 4, 8, 12]) {
+    const touching = { from: 2000, to: 6000 };
+    const outcome = simulate({ fps: 60, phaseMs: phase, touching, seconds: 8, seed: phase + 5 });
+    const steady = simulate({ fps: 60, phaseMs: phase, seconds: 8, seed: phase + 5 });
+    assert.equal(repeats(outcome), repeats(steady), `phase ${phase}: repeats`);
+    assert.equal(skips(outcome), skips(steady), `phase ${phase}: skips`);
+    assert.ok(Math.abs(max(latencies(outcome)) - max(latencies(steady))) < 0.5, `phase ${phase}: latency`);
   }
 });
 

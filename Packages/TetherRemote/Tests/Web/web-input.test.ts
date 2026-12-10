@@ -64,6 +64,10 @@ function fixture(t) {
     touchTarget: touchTarget,
     acceptsPoint: () => true,
     flatPoint: (x, y) => ({ x, y }),
+    inputsNoted: 0,
+    inputSent() {
+      this.inputsNoted += 1;
+    },
   };
   const input = new InputController({
     protocol: wasm, connection: { send: (message) => sent.push(message) }, mirror, stage,
