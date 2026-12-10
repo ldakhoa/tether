@@ -167,6 +167,17 @@ check('inspect picks the deepest element under the point, the one drawn on top',
   assert.equal(tools.deepestAt(root, 500, 10), null);
 });
 
+check('inspect looks through a blank sheet over the whole screen', () => {
+  const sheet = { role: 'Group', frame: { x: 0, y: 0, width: 400, height: 800 }, enabled: true, traits: [], children: [] };
+  const { root } = tools.parseTree(reply(JSON.stringify({
+    ...TREE, root: { ...TREE.root, children: [...TREE.root.children, sheet] },
+  })));
+  assert.equal(tools.deepestAt(root, 100, 280).label, 'Sign In');
+  assert.equal(tools.deepestAt(root, 310, 280).identifier, 'badge');
+  // Where nothing else is, the sheet is what there is to pick.
+  assert.equal(tools.deepestAt(root, 200, 700).role, 'Group');
+});
+
 check('places a frame over the picture and maps a click back to tree points', () => {
   const screen = { width: 400, height: 800 };
   // The picture at 2× its points, 100 px from the stage's left edge.

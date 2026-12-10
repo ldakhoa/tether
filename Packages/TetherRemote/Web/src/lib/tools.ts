@@ -341,15 +341,22 @@ function contains(frame: Rect | undefined, x: number, y: number): boolean {
 
 /**
  * The deepest element whose frame holds the point (screen points), preferring a later sibling.
+ * A blank sheet over the whole screen, such as the keyboard adds, gives way to what is under it.
  */
 export function deepestAt(root: TreeElement | null | undefined, x: number, y: number): TreeElement | null {
   if (!root || !contains(root.frame, x, y)) return null;
   let found: TreeElement = root;
   const visit = (element: TreeElement): void => {
     const children = element.children ?? [];
+    let sheet: TreeElement | null = null;
     for (let index = children.length - 1; index >= 0; index -= 1) {
       const child = children[index];
       if (contains(child.frame, x, y)) {
+        if (!child.children?.length && !child.label && !child.identifier
+          && child.frame!.width >= root.frame!.width && child.frame!.height >= root.frame!.height) {
+          sheet ??= child;
+          continue;
+        }
         found = child;
         visit(child);
         return;
@@ -360,6 +367,7 @@ export function deepestAt(root: TreeElement | null | undefined, x: number, y: nu
         if (found !== before) return;
       }
     }
+    if (sheet) found = sheet;
   };
   visit(root);
   return found;
