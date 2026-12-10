@@ -1504,9 +1504,9 @@ public final class AndroidSession: DeviceSession {
         return settings
     }
 
-    /// How long a new signal strength takes to reach the device: the emulator's radio reports its
-    /// strength every 15 seconds.
-    static let signalSettleTime = Duration.seconds(15)
+    /// How long a new signal strength may take to reach the device: usually 10 to 15 seconds, and
+    /// sometimes longer.
+    static let signalSettleTime = Duration.seconds(30)
 
     /// The strength the device shows; for `signalSettleTime` after a change, the one asked for.
     /// The console cannot report it.

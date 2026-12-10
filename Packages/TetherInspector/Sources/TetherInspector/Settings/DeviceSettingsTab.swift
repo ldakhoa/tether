@@ -101,7 +101,7 @@ private struct DeviceSettingsContent: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 InspectorCard("Cellular") { cellularRows }
                                 if model.availableCellularFields.contains(.signalStrength) {
-                                    footnote("The device takes up to 15 seconds to show a new signal strength. Newer system images drift back to full strength, and may show 0 or 1 only briefly.")
+                                    footnote("The device can take half a minute to show a new signal strength. Newer system images drift back to full strength, and may show 0 or 1 only briefly.")
                                 }
                             }
                         }

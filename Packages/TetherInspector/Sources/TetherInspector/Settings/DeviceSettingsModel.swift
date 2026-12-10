@@ -105,9 +105,9 @@ public final class DeviceSettingsModel {
     @ObservationIgnored private var settingsTask: Task<Void, Never>?
     @ObservationIgnored private var settingsRevision = 0
     @ObservationIgnored private var signalCheck: Task<Void, Never>?
-    /// How long after a new signal strength the settings are read again: the device takes up to
-    /// 15 seconds to show it, and may not keep it.
-    @ObservationIgnored var signalCheckDelay = Duration.seconds(16)
+    /// How long after a new signal strength the settings are read again: the device can take
+    /// half a minute to show it, and may not keep it.
+    @ObservationIgnored var signalCheckDelay = Duration.seconds(31)
 
     public var latitudeText = ""
     public var longitudeText = ""

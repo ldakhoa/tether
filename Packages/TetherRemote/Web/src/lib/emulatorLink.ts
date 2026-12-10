@@ -58,9 +58,9 @@ const SIGNAL_NAMES = ['None', 'Poor', 'Moderate', 'Good', 'Great'];
 /** The signal strengths `signal_strength` takes, weakest first. */
 export const SIGNAL_LEVELS = SIGNAL_NAMES.map((_, level) => level);
 
-/** How long after a new signal strength the settings are read again: the device takes up to
- * 15 seconds to show it, and may not keep it. */
-export const SIGNAL_RECHECK_MS = 16_000;
+/** How long after a new signal strength the settings are read again: the device can take
+ * half a minute to show it, and may not keep it. */
+export const SIGNAL_RECHECK_MS = 31_000;
 
 /** A menu title for how data or voice is registered. */
 export function cellularStateLabel(state: string) {

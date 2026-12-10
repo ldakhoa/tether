@@ -232,7 +232,7 @@ export function CellularControls({ data, voice, signal, editable, busy, onApply 
       </div>
       {shown(signal) && signal.supported && (
         <p className="pb-2 text-[11px] text-secondary">
-          The device takes up to 15 seconds to show a new signal strength. Newer system images drift back to full
+          The device can take half a minute to show a new signal strength. Newer system images drift back to full
           strength, and may show 0 or 1 only briefly.
         </p>
       )}

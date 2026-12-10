@@ -32,7 +32,7 @@ test('the cellular states and signal levels read as the Mac inspector names them
   assert.equal(signalLevelLabel(4), '4 (Great)');
   assert.equal(signalLevelLabel(7), '7');
   // The page reads the settings again only after the device has had time to show the change.
-  assert.ok(SIGNAL_RECHECK_MS > 15_000);
+  assert.ok(SIGNAL_RECHECK_MS > 30_000);
 });
 
 test('the network link reads as its preset or its custom values', () => {

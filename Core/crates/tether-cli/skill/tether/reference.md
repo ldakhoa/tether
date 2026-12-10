@@ -272,7 +272,7 @@ step, after which only apps that trust user certificates (such as Chrome) are re
   `network_set_conditions` slows only captured requests. Connections to the Mac itself are not
   slowed. `cellular_data` and `cellular_voice` ("home", "roaming", "searching", "denied" or
   "off") set how the emulated radio is registered, and any of the last three takes the device
-  out of service for both. `signal_strength` (0 to 4) takes up to 15 seconds to show; newer
+  out of service for both. `signal_strength` (0 to 4) can take half a minute to show; newer
   system images then drift back to 4, and may show 0 or 1 only briefly.
 - `set_location`: `latitude`*, `longitude`*.
 - `clear_location`.

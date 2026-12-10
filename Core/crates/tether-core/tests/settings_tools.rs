@@ -1285,7 +1285,7 @@ async fn an_emulator_s_cellular_radio_is_read_and_set() {
         )
         .await;
     assert!(text.starts_with("Set signal_strength to 2 on "), "{text}");
-    assert!(text.contains("up to 15 seconds"), "{text}");
+    assert!(text.contains("half a minute"), "{text}");
     assert!(!text.contains("The device reports"), "{text}");
 
     let now = h.phone().settings_now();
