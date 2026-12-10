@@ -93,30 +93,6 @@ export function deviceStatus(device: Device, liveId: string | null = null): Devi
   return null;
 }
 
-/** A running device's time of last use is rewritten at most this often. */
-const USE_REWRITE_MS = 60_000;
-
-/**
- * When each device was last seen running, for the Recent order, as Mac's `DeviceListModel.noteUse`
- * keeps it. Selecting a device does not count, so going through the list never reorders it.
- * Returns `lastUsed` itself when nothing changed.
- */
-export function noteDeviceUse(
-  lastUsed: Readonly<Record<string, number>>,
-  devices: readonly Device[],
-  now: number,
-): Readonly<Record<string, number>> {
-  let next: Record<string, number> | null = null;
-  for (const device of devices) {
-    if (device.state !== 'booted') continue;
-    const known = lastUsed[device.id];
-    if (known !== undefined && now - known <= USE_REWRITE_MS) continue;
-    next ??= { ...lastUsed };
-    next[device.id] = now;
-  }
-  return next ?? lastUsed;
-}
-
 /** How the sidebar orders devices within a section, matching Mac's `DeviceSortOrder`. */
 export type DeviceSortOrder = 'recent' | 'name' | 'osVersion';
 
@@ -124,7 +100,7 @@ export type DeviceSortOrder = 'recent' | 'name' | 'osVersion';
 export type DeviceGroupFilter = 'all' | 'physical' | 'simulator' | 'emulator';
 
 /** Running devices first, then by name (numbers in order), then the newest system first. */
-function inDisplayOrder(a: Device, b: Device): number {
+export function inDisplayOrder(a: Device, b: Device): number {
   const running = Number(b.state === 'booted') - Number(a.state === 'booted');
   if (running) return running;
   const name = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
@@ -133,23 +109,17 @@ function inDisplayOrder(a: Device, b: Device): number {
     || a.id.localeCompare(b.id);
 }
 
-function sortDevices(
-  list: Device[],
-  order: DeviceSortOrder,
-  lastUsed: Readonly<Record<string, number>>,
-): Device[] {
+/**
+ * `list` in the order it arrived from the host, which the Mac app sends as its own Recent order
+ * (a host without one sends each kind by name), for `recent`; else sorted here.
+ */
+function sortDevices(list: Device[], order: DeviceSortOrder): Device[] {
+  if (order === 'recent') {
+    // A stable sort, so only a device that started or stopped since the list was ordered moves.
+    return [...list].sort((a, b) => Number(b.state === 'booted') - Number(a.state === 'booted'));
+  }
   const base = [...list].sort(inDisplayOrder);
   if (order === 'name') return base;
-  if (order === 'recent') {
-    return base.sort((a, b) => {
-      const running = Number(b.state === 'booted') - Number(a.state === 'booted');
-      if (running) return running;
-      const aTime = lastUsed[a.id] ?? 0;
-      const bTime = lastUsed[b.id] ?? 0;
-      if (aTime !== bTime) return bTime - aTime;
-      return 0;
-    });
-  }
   // 'osVersion': newest OS first, preserving name order within the same OS.
   return base.sort((a, b) => (
     (b.osVersion ?? '').localeCompare(a.osVersion ?? '', undefined, { numeric: true })
@@ -172,7 +142,6 @@ export function arrangeDeviceSections(
     query = '',
     group = 'all' as DeviceGroupFilter,
     order = 'recent' as DeviceSortOrder,
-    lastUsed = {} as Readonly<Record<string, number>>,
   } = {},
 ): DeviceSection[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -186,7 +155,7 @@ export function arrangeDeviceSections(
     .map(({ id, title }) => ({
       id,
       title,
-      devices: sortDevices(available.filter((device) => device.kind === id), order, lastUsed),
+      devices: sortDevices(available.filter((device) => device.kind === id), order),
     }))
     .filter((section) => (
       section.id === 'physical'
@@ -195,14 +164,10 @@ export function arrangeDeviceSections(
     ));
 
   const known = new Set(SECTIONS.map((section) => section.id));
-  const other = sortDevices(available.filter((device) => !known.has(device.kind)), order, lastUsed);
+  const other = sortDevices(available.filter((device) => !known.has(device.kind)), order);
   if (other.length) sections.push({ id: 'other', title: 'Other', devices: other });
 
-  const unavailable = sortDevices(
-    matched.filter((device) => device.state === 'unavailable'),
-    order,
-    lastUsed,
-  );
+  const unavailable = sortDevices(matched.filter((device) => device.state === 'unavailable'), order);
   if (unavailable.length) sections.push({ id: 'unavailable', title: 'Unavailable', devices: unavailable });
 
   return sections;

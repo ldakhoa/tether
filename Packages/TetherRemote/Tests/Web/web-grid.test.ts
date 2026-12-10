@@ -41,9 +41,9 @@ function device(index: number, state: Device['state'] = 'booted'): Device {
   };
 }
 
-test('only booted devices fill pages, preserving order and a capacity of four', () => {
+test('only booted devices fill pages, by name whatever order they arrive in, four to a page', () => {
   const booted = Array.from({ length: 10 }, (_, index) => device(index));
-  const devices = [...booted.slice(0, 3), device(10, 'shutdown'), device(11, 'booting'), ...booted.slice(3)];
+  const devices = [...booted.slice(3), device(10, 'shutdown'), device(11, 'booting'), ...booted.slice(0, 3)];
   assert.deepEqual(gridPage(devices, 0), { page: 0, pageCount: 3, devices: booted.slice(0, 4) });
   assert.deepEqual(gridPage(devices, 1), { page: 1, pageCount: 3, devices: booted.slice(4, 8) });
   assert.deepEqual(gridPage(devices, 2), { page: 2, pageCount: 3, devices: booted.slice(8) });

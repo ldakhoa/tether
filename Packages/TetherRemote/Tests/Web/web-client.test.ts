@@ -788,38 +788,33 @@ check('paints queued shells in order across separate refreshes', async () => {
   }
 });
 
-check('counts a running device as used, at most once a minute, and never a selection', () => {
+check('keeps the host’s order under Recent, running first, and sorts by name or OS version', () => {
+  const simulator = (id, name, osVersion, state = 'shutdown') => (
+    { id, name, kind: 'simulator', platform: 'ios', osVersion, state, canBoot: true }
+  );
+  // As a Mac sends them in its Recent order, with one that started since at the end.
   const list = [
-    { id: 'sim-a', name: 'iPhone 17 Pro', kind: 'simulator', platform: 'ios', state: 'shutdown', canBoot: true },
-    { id: 'sim-b', name: 'iPhone Duo', kind: 'simulator', platform: 'ios', state: 'booted', canBoot: true },
-  ];
-  const first = devices.noteDeviceUse({ 'sim-a': 500 }, list, 100_000);
-  assert.deepEqual(first, { 'sim-a': 500, 'sim-b': 100_000 });
-  assert.equal(devices.noteDeviceUse(first, list, 130_000), first, 'within a minute nothing is rewritten');
-  assert.deepEqual(devices.noteDeviceUse(first, list, 170_000), { 'sim-a': 500, 'sim-b': 170_000 });
-  const stopped = list.map((device) => ({ ...device, state: 'shutdown' }));
-  assert.equal(devices.noteDeviceUse(first, stopped, 900_000), first, 'a stopped device is not used');
-});
-
-check('arranges sidebar sections by recent, name, OS version and group filter', () => {
-  const list = [
-    { id: 'sim-a', name: 'iPhone 17 Pro', kind: 'simulator', platform: 'ios', osVersion: '26.3', state: 'shutdown', canBoot: true },
-    { id: 'sim-b', name: 'iPhone Duo', kind: 'simulator', platform: 'ios', osVersion: '27.1', state: 'booted', canBoot: true },
-    { id: 'sim-c', name: 'iPad (A16)', kind: 'simulator', platform: 'ipadOs', osVersion: '26.3', state: 'shutdown', canBoot: true },
+    simulator('sim-c', 'iPhone 18 Pro', '26.3'),
+    simulator('sim-a', 'iPad (A16)', '18.0'),
     { id: 'emu-1', name: 'Pixel 9 Pro Fold', kind: 'emulator', platform: 'android', osVersion: '15', state: 'shutdown', canBoot: true },
-    { id: 'phys-1', name: 'Khoa iPhone', kind: 'physical', platform: 'ios', osVersion: '27.2', state: 'unavailable', canBoot: false },
+    simulator('sim-d', 'Apple Watch SE', '27.1'),
+    simulator('sim-b', 'iPhone Duo', '27.0', 'booted'),
+    { id: 'phys-2', name: 'Test iPhone', kind: 'physical', platform: 'ios', osVersion: '27.2', state: 'unavailable', canBoot: false },
+    { id: 'phys-1', name: 'Spare iPhone', kind: 'physical', platform: 'ios', osVersion: '26.0', state: 'unavailable', canBoot: false },
   ];
-  const recent = devices.arrangeDeviceSections(list, {
-    order: 'recent',
-    lastUsed: { 'sim-a': 500, 'sim-c': 1000 },
-  });
+  const ids = (section) => section.devices.map((d) => d.id);
+  const recent = devices.arrangeDeviceSections(list);
   assert.deepEqual(recent.map((s) => s.id), ['physical', 'simulator', 'emulator', 'unavailable']);
-  assert.deepEqual(recent[1].devices.map((d) => d.id), ['sim-b', 'sim-c', 'sim-a']);
-  assert.deepEqual(recent[3].devices.map((d) => d.id), ['phys-1']);
+  assert.deepEqual(ids(recent[1]), ['sim-b', 'sim-c', 'sim-a', 'sim-d']);
+  assert.deepEqual(ids(recent[3]), ['phys-2', 'phys-1']);
+
+  const byName = devices.arrangeDeviceSections(list, { order: 'name' });
+  assert.deepEqual(ids(byName[1]), ['sim-b', 'sim-d', 'sim-a', 'sim-c']);
+  assert.deepEqual(ids(byName[3]), ['phys-1', 'phys-2']);
 
   const byOs = devices.arrangeDeviceSections(list, { order: 'osVersion', group: 'simulator' });
   assert.deepEqual(byOs.map((s) => s.id), ['simulator']);
-  assert.deepEqual(byOs[0].devices.map((d) => d.id), ['sim-b', 'sim-c', 'sim-a']);
+  assert.deepEqual(ids(byOs[0]), ['sim-d', 'sim-b', 'sim-c', 'sim-a']);
 
   const filtered = devices.arrangeDeviceSections(list, { query: 'pixel' });
   assert.deepEqual(filtered.map((s) => s.id), ['emulator']);

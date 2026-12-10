@@ -14,7 +14,7 @@ import {
   describeState,
   describeSubtitle,
   deviceStatus,
-  noteDeviceUse,
+  inDisplayOrder,
 } from '../lib/devices.ts';
 import type { DeviceGroupFilter, DeviceSortOrder } from '../lib/devices.ts';
 import { MacMenu, MacMenuGroup, MacMenuItem, MacMenuRadioGroup, MacMenuSeparator } from '../ui/MacMenu.tsx';
@@ -28,7 +28,6 @@ const SIMULATOR_LIMIT = 5;
 const SORT_KEY = 'tether.remote.sidebarSort';
 const GROUP_KEY = 'tether.remote.sidebarGroup';
 const COLLAPSED_KEY = 'tether.remote.sidebarCollapsed';
-const LAST_USED_KEY = 'tether.remote.lastUsedDevices';
 
 const SORT_OPTIONS: readonly { value: DeviceSortOrder; label: string }[] = [
   { value: 'recent', label: 'Recent' },
@@ -68,19 +67,6 @@ function readCollapsed(): Set<string> {
     }
   } catch { /* ignore */ }
   return new Set();
-}
-
-function readLastUsed(): Record<string, number> {
-  try {
-    const raw = localStorage.getItem(LAST_USED_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, number>;
-      }
-    }
-  } catch { /* ignore */ }
-  return {};
 }
 
 function DeviceTile({ device, status }: { device: Device | null; status: string | null }) {
@@ -266,18 +252,6 @@ export function Sidebar({
   const [groupFilter, setGroupFilter] = useState<DeviceGroupFilter>(() => readGroupFilter());
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => readCollapsed());
   const [showsAllSimulators, setShowsAllSimulators] = useState(false);
-  const [lastUsed, setLastUsed] = useState<Record<string, number>>(() => readLastUsed());
-
-  // The Recent order follows the devices that ran, as on the Mac: selecting one does not move it.
-  useEffect(() => {
-    setLastUsed((prev) => {
-      const next = noteDeviceUse(prev, devices, Date.now());
-      if (next !== prev) {
-        try { localStorage.setItem(LAST_USED_KEY, JSON.stringify(next)); } catch { /* ignore */ }
-      }
-      return next as Record<string, number>;
-    });
-  }, [devices]);
 
   // Global ⌘F shortcut focuses the sidebar filter field, matching macOS "Filter (⌘F)".
   useEffect(() => {
@@ -298,9 +272,9 @@ export function Sidebar({
 
   const sections = useMemo(
     () => (devices.length
-      ? arrangeDeviceSections(devices, { query: filter, group: groupFilter, order: sortOrder, lastUsed })
+      ? arrangeDeviceSections(devices, { query: filter, group: groupFilter, order: sortOrder })
       : []),
-    [devices, filter, groupFilter, sortOrder, lastUsed],
+    [devices, filter, groupFilter, sortOrder],
   );
 
   function updateSortOrder(next: DeviceSortOrder) {
@@ -582,7 +556,10 @@ function AddSimulatorMenu({
   onNewSimulator: () => void;
   onStart: (device: Device) => void;
 }) {
-  const stopped = devices.filter((device) => device.kind === 'simulator' && device.state === 'shutdown' && device.canBoot);
+  // By name, as the Mac's menu lists them: `devices` arrives in the sidebar's Recent order.
+  const stopped = devices
+    .filter((device) => device.kind === 'simulator' && device.state === 'shutdown' && device.canBoot)
+    .sort(inDisplayOrder);
   return (
     <MacMenu
       align="end"

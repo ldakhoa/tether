@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, LayoutGrid, Play, Power } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Connection } from '../lib/connection.ts';
-import { describeSystem } from '../lib/devices.ts';
+import { describeSystem, inDisplayOrder } from '../lib/devices.ts';
 import { GRID_PREVIEW, gridPage } from '../lib/grid.ts';
 import { Mirror } from '../lib/mirror.ts';
 import type { StreamCodecPreference } from '../lib/streamCodec.ts';
@@ -125,7 +125,7 @@ export function GridPanel({
   const [requestedPage, setRequestedPage] = useState(0);
   const page = useMemo(() => gridPage(devices, requestedPage), [devices, requestedPage]);
   const stopped = useMemo(() => devices.filter((device) =>
-    (device.canBoot && device.state === 'shutdown') || device.state === 'booting'), [devices]);
+    (device.canBoot && device.state === 'shutdown') || device.state === 'booting').sort(inDisplayOrder), [devices]);
   if (page.page !== requestedPage) setRequestedPage(page.page);
 
   if (waiting || !connection || !protocol) {
