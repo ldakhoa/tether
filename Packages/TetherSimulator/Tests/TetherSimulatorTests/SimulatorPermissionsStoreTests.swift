@@ -72,6 +72,18 @@ struct SimulatorPermissionsStoreTests {
         #expect(snapshot.notifications.isEmpty)
     }
 
+    @Test func readsLocationChoicesAsLocationdStoresThem() {
+        // What simctl's grant, grant location-always and revoke left in clients.plist on iOS 17.2,
+        // 18.6, 26.3 and 27.0 simulators; a reset removes the value.
+        #expect(SimulatorPermissionsStore.locationAuthorization(["Authorization": 2]) == .inUse)
+        #expect(SimulatorPermissionsStore.locationAuthorization(["Authorization": 4]) == .always)
+        #expect(SimulatorPermissionsStore.locationAuthorization(["Authorization": 1]) == .never)
+        #expect(SimulatorPermissionsStore.locationAuthorization(["SupportedAuthorizationMask": 7]) == nil)
+        #expect(SimulatorPermissionsStore.locationAuthorization(["Authorization": 3]) == nil)
+        #expect(SimulatorPermissionsStore.locationAuthorization(["AuthorizationStatus": 3]) == .always)
+        #expect(SimulatorPermissionsStore.locationAuthorization(["AuthorizationStatus": 2]) == .never)
+    }
+
     @Test func delegatesLocationReadsClientsPlistAndResetsAllStores() async throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -80,9 +92,10 @@ struct SimulatorPermissionsStoreTests {
         let locationDir = root.appending(path: "Library/Caches/locationd")
         try FileManager.default.createDirectory(at: locationDir, withIntermediateDirectories: true)
         let clients: [String: Any] = [
-            "icom.example.App:": ["Authorization": 3],
+            "icom.example.App:": ["Authorization": 4],
             "icom.example.Other:": ["AuthorizationStatus": 4],
-            "icom.example.Denied:": ["Authorization": 2],
+            "icom.example.Denied:": ["Authorization": 1],
+            "icom.example.WhileUsing:": ["Authorization": 2],
         ]
         let plistData = try PropertyListSerialization.data(fromPropertyList: clients, format: .binary, options: 0)
         try plistData.write(to: locationDir.appending(path: "clients.plist"))
@@ -105,6 +118,7 @@ struct SimulatorPermissionsStoreTests {
             .init(bundleID: "com.example.App", authorization: .always),
             .init(bundleID: "com.example.Denied", authorization: .never),
             .init(bundleID: "com.example.Other", authorization: .inUse),
+            .init(bundleID: "com.example.WhileUsing", authorization: .inUse),
         ])
 
         try await store.change(.reset, of: .all, for: "com.example.App")

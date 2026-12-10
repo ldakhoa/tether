@@ -252,6 +252,28 @@ struct SimulatorPermissionsStore: Sendable {
         "CAST(X'\(value.utf8.map { String(format: "%02x", $0) }.joined())' AS TEXT)"
     }
 
+    /// The choice a `clients.plist` entry holds. locationd keeps its own numbers in `Authorization`,
+    /// the same on every simulator runtime checked (iOS 17.2, 18.6, 26.3 and 27.0): 1 for Never, 2
+    /// for While Using the App, 4 for Always, and no value before the app asks or after a reset.
+    /// Older stores have `AuthorizationStatus` instead, numbered as `CLAuthorizationStatus` is (2
+    /// denied, 3 always, 4 when in use).
+    static func locationAuthorization(_ entry: [String: Any]) -> SimulatorLocationAuthorization? {
+        if let value = entry["Authorization"] as? Int {
+            switch value {
+            case 1: return .never
+            case 2: return .inUse
+            case 4: return .always
+            default: return nil
+            }
+        }
+        switch entry["AuthorizationStatus"] as? Int {
+        case 1, 2: return .never
+        case 3: return .always
+        case 4: return .inUse
+        default: return nil
+        }
+    }
+
     private func listLocation(for bundleID: String?) throws -> [SimulatorPermissionsSnapshot.LocationEntry] {
         let paths = ["var/root/Library/Caches/locationd", "Library/Caches/locationd", "Library/locationd"]
         let files = paths.map { dataPath.appending(path: $0).appending(path: "clients.plist") }
@@ -264,14 +286,7 @@ struct SimulatorPermissionsStore: Sendable {
             guard key.hasPrefix("i"), key.hasSuffix(":"), key.count > 2 else { return nil }
             let client = String(key.dropFirst().dropLast())
             guard bundleID == nil || bundleID == client, let entry = clients[key] as? [String: Any] else { return nil }
-            let status = entry["Authorization"] as? Int ?? entry["AuthorizationStatus"] as? Int
-            let authorization: SimulatorLocationAuthorization
-            switch status {
-            case 1, 2: authorization = .never
-            case 3: authorization = .always
-            case 4: authorization = .inUse
-            default: return nil
-            }
+            guard let authorization = Self.locationAuthorization(entry) else { return nil }
             return .init(bundleID: client, authorization: authorization)
         }
     }
