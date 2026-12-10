@@ -272,6 +272,8 @@ export interface Screenshot {
   blob: Blob;
   deviceName: string;
   filename: string;
+  /** The same picture inside the device the mirror draws, when the page could draw one. */
+  framed: { url: string; blob: Blob } | null;
 }
 
 export interface StageMessage {

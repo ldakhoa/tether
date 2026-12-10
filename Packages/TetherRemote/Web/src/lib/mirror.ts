@@ -409,6 +409,21 @@ export class Mirror {
     this.#changed();
   }
 
+  /**
+   * The device drawing a screenshot taken in `orientation` goes into (Screenshot with Frame), or
+   * null while nothing is streaming.
+   */
+  screenshotFrame(orientation: Orientation): { shape: FrameShape; pointWidth: number; pointHeight: number; turns: number } | null {
+    const info = this.info;
+    if (!info || !(info.pointWidth > 0 && info.pointHeight > 0)) return null;
+    return {
+      shape: shapeForDevice(this.#device, info.pointWidth, info.pointHeight, Boolean(this.posture)),
+      pointWidth: info.pointWidth,
+      pointHeight: info.pointHeight,
+      turns: this.#protocol.quarterTurns(orientation),
+    };
+  }
+
   get zoomState(): ZoomState {
     const scale = this.#zoomMode === 'fit' ? this.#fitScale : this.#zoomMode;
     return {

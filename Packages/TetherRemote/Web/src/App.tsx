@@ -11,6 +11,7 @@ import { InputController } from './lib/input.ts';
 import { acceptsMedia } from './lib/mediaUpload.ts';
 import { keepRoutes } from './lib/routes.ts';
 import { formatBytes } from './lib/network.ts';
+import { framedScreenshotPNG } from './lib/framedScreenshot.ts';
 import { captureName, downloadURL, parseRecordingReply, saveURL } from './lib/saving.ts';
 import { normalizeText, typingRefusal } from './lib/typing.ts';
 import { Mirror } from './lib/mirror.ts';
@@ -924,7 +925,7 @@ export function App() {
     }
   }, [showToast]);
 
-  const screenshotUrlRef = useRef<string | null>(null);
+  const screenshotUrlRef = useRef<string[]>([]);
   const takeScreenshot = useCallback(async () => {
     const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
     const connection = connectionRef.current;
@@ -935,11 +936,14 @@ export function App() {
         type: 'screenshot', requestId, deviceId: device.id,
       }));
       if (result.type !== 'screenshot') throw new Error('Tether sent no picture.');
-      if (screenshotUrlRef.current) URL.revokeObjectURL(screenshotUrlRef.current);
+      for (const old of screenshotUrlRef.current) URL.revokeObjectURL(old);
       const blob = new Blob([result.png], { type: 'image/png' });
       const url = URL.createObjectURL(blob);
-      screenshotUrlRef.current = url;
-      setScreenshot({ url, blob, deviceName: device.name, filename: screenshotName(device.name) });
+      const frame = mirrorRef.current?.screenshotFrame(result.orientation) ?? null;
+      const framedBlob = frame ? await framedScreenshotPNG(blob, frame).catch(() => null) : null;
+      const framed = framedBlob ? { url: URL.createObjectURL(framedBlob), blob: framedBlob } : null;
+      screenshotUrlRef.current = framed ? [url, framed.url] : [url];
+      setScreenshot({ url, blob, deviceName: device.name, filename: screenshotName(device.name), framed });
     } catch (error) {
       showToast(`No screenshot. ${errorMessage(error)}`);
     } finally {
@@ -948,10 +952,8 @@ export function App() {
   }, [showToast]);
 
   const closeScreenshot = useCallback(() => {
-    if (screenshotUrlRef.current) {
-      URL.revokeObjectURL(screenshotUrlRef.current);
-      screenshotUrlRef.current = null;
-    }
+    for (const old of screenshotUrlRef.current) URL.revokeObjectURL(old);
+    screenshotUrlRef.current = [];
     setScreenshot(null);
     stageRef.current?.focus({ preventScroll: true });
   }, []);

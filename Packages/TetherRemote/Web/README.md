@@ -321,6 +321,10 @@ recordings folder in pieces and serves nothing else there. Neither the tool answ
 name the path on the Mac. Another browser that stops the recording is told only that it was saved
 on the Mac. `tether serve` delivers recordings the same way.
 
+The toolbar's **Screenshot** opens a sheet with Copy and Download. When the mirror draws the
+device, **Include Device Frame** puts the screenshot inside it, as the Mac's Save Screenshot with
+Frame does: drawn by the page at the screenshot's own size, with a transparent background.
+
 The tools answer agents, so some of their replies name the tool or argument to use next. The page
 shows those in its own words (`src/lib/wording.ts`); its tests fail when a sentence it rewords is
 no longer in the tools' source.

@@ -251,8 +251,9 @@ reverse proxy.
   emulator and follows the requests live, with headers, bodies, timing, Copy as cURL and network
   conditions; Settings ▸ Remote ▸ Allow Network Capture in the Browser turns it off,
   and a capture the browser started stops a minute after the last browser leaves. `tether serve`
-  has no capture proxy, and its page says so. A recording made from the browser is saved on the
-  Mac and downloaded by the browser that made it, with nothing else on the Mac reachable that way.
+  has no capture proxy, and its page says so. The page's screenshots can include the device
+  frame, and a recording made from the browser is saved on the Mac and downloaded by the browser
+  that made it, with nothing else on the Mac reachable that way.
 - **Themes**: 27 built-in colour themes and your own, imported and exported as JSON files.
 - **Diagnostics export** for bug reports, with names, paths and device identifiers scrubbed.
 - No analytics and no account. The only server Tether calls on its own is GitHub, to check for
