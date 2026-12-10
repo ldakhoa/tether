@@ -346,13 +346,13 @@ fn spawn_standalone_daemon_passes_detached_and_socket() {
 
     spawn_standalone_daemon(&script, &socket).unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
-    while !marker.is_file() && Instant::now() < deadline {
+    // The script creates the file before it writes to it, so wait for the whole text.
+    let expected = format!("{DETACHED_ARGUMENT}\n--socket\n{}\n", socket.display());
+    let mut recorded = String::new();
+    while recorded != expected && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
+        recorded = std::fs::read_to_string(&marker).unwrap_or_default();
     }
-    let recorded = std::fs::read_to_string(&marker).unwrap();
-    assert_eq!(
-        recorded,
-        format!("{DETACHED_ARGUMENT}\n--socket\n{}\n", socket.display())
-    );
+    assert_eq!(recorded, expected);
     let _ = std::fs::remove_dir_all(&root);
 }
