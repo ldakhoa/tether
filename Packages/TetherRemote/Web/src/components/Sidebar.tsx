@@ -14,6 +14,7 @@ import {
   describeState,
   describeSubtitle,
   deviceStatus,
+  noteDeviceUse,
 } from '../lib/devices.ts';
 import type { DeviceGroupFilter, DeviceSortOrder } from '../lib/devices.ts';
 import { MacMenu, MacMenuGroup, MacMenuItem, MacMenuRadioGroup, MacMenuSeparator } from '../ui/MacMenu.tsx';
@@ -275,15 +276,16 @@ export function Sidebar({
   const [showsAllSimulators, setShowsAllSimulators] = useState(false);
   const [lastUsed, setLastUsed] = useState<Record<string, number>>(() => readLastUsed());
 
-  // Record recently selected devices so "Recent" sort matches macOS Device Hub.
+  // The Recent order follows the devices that ran, as on the Mac: selecting one does not move it.
   useEffect(() => {
-    if (!selectedId) return;
     setLastUsed((prev) => {
-      const next = { ...prev, [selectedId]: Date.now() };
-      try { localStorage.setItem(LAST_USED_KEY, JSON.stringify(next)); } catch { /* ignore */ }
-      return next;
+      const next = noteDeviceUse(prev, devices, Date.now());
+      if (next !== prev) {
+        try { localStorage.setItem(LAST_USED_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+      }
+      return next as Record<string, number>;
     });
-  }, [selectedId]);
+  }, [devices]);
 
   // Global ⌘F shortcut focuses the sidebar filter field, matching macOS "Filter (⌘F)".
   useEffect(() => {

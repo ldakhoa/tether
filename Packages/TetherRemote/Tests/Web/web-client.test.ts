@@ -788,6 +788,19 @@ check('paints queued shells in order across separate refreshes', async () => {
   }
 });
 
+check('counts a running device as used, at most once a minute, and never a selection', () => {
+  const list = [
+    { id: 'sim-a', name: 'iPhone 17 Pro', kind: 'simulator', platform: 'ios', state: 'shutdown', canBoot: true },
+    { id: 'sim-b', name: 'iPhone Duo', kind: 'simulator', platform: 'ios', state: 'booted', canBoot: true },
+  ];
+  const first = devices.noteDeviceUse({ 'sim-a': 500 }, list, 100_000);
+  assert.deepEqual(first, { 'sim-a': 500, 'sim-b': 100_000 });
+  assert.equal(devices.noteDeviceUse(first, list, 130_000), first, 'within a minute nothing is rewritten');
+  assert.deepEqual(devices.noteDeviceUse(first, list, 170_000), { 'sim-a': 500, 'sim-b': 170_000 });
+  const stopped = list.map((device) => ({ ...device, state: 'shutdown' }));
+  assert.equal(devices.noteDeviceUse(first, stopped, 900_000), first, 'a stopped device is not used');
+});
+
 check('arranges sidebar sections by recent, name, OS version and group filter', () => {
   const list = [
     { id: 'sim-a', name: 'iPhone 17 Pro', kind: 'simulator', platform: 'ios', osVersion: '26.3', state: 'shutdown', canBoot: true },

@@ -93,6 +93,30 @@ export function deviceStatus(device: Device, liveId: string | null = null): Devi
   return null;
 }
 
+/** A running device's time of last use is rewritten at most this often. */
+const USE_REWRITE_MS = 60_000;
+
+/**
+ * When each device was last seen running, for the Recent order, as Mac's `DeviceListModel.noteUse`
+ * keeps it. Selecting a device does not count, so going through the list never reorders it.
+ * Returns `lastUsed` itself when nothing changed.
+ */
+export function noteDeviceUse(
+  lastUsed: Readonly<Record<string, number>>,
+  devices: readonly Device[],
+  now: number,
+): Readonly<Record<string, number>> {
+  let next: Record<string, number> | null = null;
+  for (const device of devices) {
+    if (device.state !== 'booted') continue;
+    const known = lastUsed[device.id];
+    if (known !== undefined && now - known <= USE_REWRITE_MS) continue;
+    next ??= { ...lastUsed };
+    next[device.id] = now;
+  }
+  return next ?? lastUsed;
+}
+
 /** How the sidebar orders devices within a section, matching Mac's `DeviceSortOrder`. */
 export type DeviceSortOrder = 'recent' | 'name' | 'osVersion';
 
