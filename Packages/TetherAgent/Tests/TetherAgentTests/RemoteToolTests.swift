@@ -18,6 +18,7 @@ import TetherCore
             "list_app_permissions", "set_ca_debug", "simulate_memory_warning", "incoming_call", "incoming_sms",
             "get_camera_feed", "set_camera_feed", "get_foreground_app",
             "get_user_defaults",
+            "list_app_files", "read_app_file",
         ])
         let hostTools = fixture.server.remoteTools().filter { !$0.takesDevice }.map(\.name)
         #expect(hostTools == ["list_simulator_models", "create_simulator"])

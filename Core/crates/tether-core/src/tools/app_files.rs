@@ -37,6 +37,9 @@ pub const MAX_TEXT_CHARS: usize = 100_000;
 const PROBE_BYTES: u64 = 256 * 1024;
 /// The largest image `read_app_file` returns as an image.
 const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
+/// The largest file `read_app_file` hands to a caller that cannot see this Mac, a paired browser.
+pub const MAX_REMOTE_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const FORMATS: [&str; 2] = ["text", "json"];
 /// The most text `write_app_file` takes as `content`; a larger file goes in as `source`.
 pub const MAX_CONTENT_BYTES: usize = 5 * 1024 * 1024;
 
@@ -79,6 +82,8 @@ pub enum AppFilesCall {
         path: String,
         limit: usize,
         sort: FileSort,
+        /// Answer in JSON only, for a program to read.
+        json: bool,
     },
     Read {
         bundle_id: String,
@@ -169,6 +174,10 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
                 "sort".into(),
                 json!({"type": "string", "description": "\"name\" (folders first, then by name; the default), \"size\" (largest first) or \"modified\" (newest first).", "enum": FileSort::NAMES}),
             );
+            properties.insert(
+                "format".into(),
+                json!({"type": "string", "description": "\"text\" (the default) or \"json\" for a program: each entry's name, kind, size in bytes and modified time in seconds since 1970.", "enum": FORMATS}),
+            );
         }
         Tool::ReadAppFile => {
             required.push("path");
@@ -239,6 +248,7 @@ impl AppFilesCall {
                     Some("modified") => FileSort::Modified,
                     _ => FileSort::Name,
                 },
+                json: args.choice("format", &FORMATS)? == Some("json"),
             },
             Tool::ReadAppFile => Self::Read {
                 bundle_id,
@@ -449,10 +459,13 @@ fn kept_parent(host: &ToolHost, kind: &str, device: &DeviceDescriptor, bundle_id
         .join(safe_component(bundle_id))
 }
 
+/// `to_caller`: a read hands the file itself back instead of saving it on this Mac, for a caller
+/// that cannot see this Mac (see [`send`]).
 pub async fn run(
     host: &ToolHost,
     device: &DeviceDescriptor,
     call: &AppFilesCall,
+    to_caller: bool,
 ) -> Result<ToolOutput, ToolFailure> {
     let session = host.registry.session(&device.id).await?;
     let session = session.as_ref();
@@ -463,7 +476,19 @@ pub async fn run(
             path,
             limit,
             sort,
-        } => list(session, device, bundle_id, container, path, *limit, *sort).await,
+            json,
+        } => {
+            list(
+                session, device, bundle_id, container, path, *limit, *sort, *json,
+            )
+            .await
+        }
+        AppFilesCall::Read {
+            bundle_id,
+            container,
+            path,
+            ..
+        } if to_caller => send(host, session, device, bundle_id, container, path).await,
         AppFilesCall::Read {
             bundle_id,
             container,
@@ -512,6 +537,7 @@ fn sorted(mut entries: Vec<AppFileEntry>, sort: FileSort) -> Vec<AppFileEntry> {
     entries
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn list(
     session: &dyn DeviceSession,
     device: &DeviceDescriptor,
@@ -520,12 +546,35 @@ async fn list(
     path: &str,
     limit: usize,
     sort: FileSort,
+    json: bool,
 ) -> Result<ToolOutput, ToolFailure> {
     let entries = session
         .list_app_files(bundle_id, container, path)
         .await
         .map_err(|error| failure(error, device))?;
     let total = entries.len();
+    let summary = format!(
+        "Listed {total} {} of {bundle_id}",
+        if total == 1 { "entry" } else { "entries" }
+    );
+    if json {
+        let shown: Vec<Value> = sorted(entries, sort)
+            .iter()
+            .take(limit)
+            .map(|entry| {
+                json!({
+                    "name": entry.name,
+                    "kind": entry.kind.as_str(),
+                    "size": entry.size,
+                    "modified": entry.modified,
+                })
+            })
+            .collect();
+        return Ok(ToolOutput::text(
+            json!({"path": path, "total": total, "entries": shown}).to_string(),
+        )
+        .with_summary(summary));
+    }
     let place = if path.is_empty() {
         container.phrase()
     } else {
@@ -572,10 +621,7 @@ async fn list(
         "read_app_file reads a file and write_app_file changes one; give a folder's name in path to look inside it."
             .into(),
     );
-    Ok(ToolOutput::text(lines.join("\n")).with_summary(format!(
-        "Listed {total} {} of {bundle_id}",
-        if total == 1 { "entry" } else { "entries" }
-    )))
+    Ok(ToolOutput::text(lines.join("\n")).with_summary(summary))
 }
 
 /// What is at `path`, or the sentence for why a read or write cannot go on.
@@ -728,6 +774,100 @@ async fn read(
         }
     }
     Ok(ToolOutput::text(result).with_summary(summary))
+}
+
+/// A file in Tether's staging folder, removed when it goes out of scope, a cancelled call
+/// included.
+struct Staged(PathBuf);
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// `read_app_file` for a caller that cannot see this Mac: the whole file comes back with the
+/// answer, as long as it is no larger than [`MAX_REMOTE_FILE_BYTES`], nothing stays on the Mac
+/// and no answer names a path on it. The text is JSON that says what kind of file it is; the
+/// bytes are an attachment (none for an empty file).
+async fn send(
+    host: &ToolHost,
+    session: &dyn DeviceSession,
+    device: &DeviceDescriptor,
+    bundle_id: &str,
+    container: &AppContainer,
+    path: &str,
+) -> Result<ToolOutput, ToolFailure> {
+    let Some(info) = existing(session, device, bundle_id, container, path).await? else {
+        return Err(ToolFailure::Failed(format!(
+            "There is no file {path} in {} of {bundle_id} on {}.",
+            container.phrase(),
+            device.name
+        )));
+    };
+    if info.kind == FileKind::Folder {
+        return Err(ToolFailure::Failed(format!("{path} is a folder.")));
+    }
+    let too_large = |size: u64| {
+        ToolFailure::Failed(format!(
+            "{path} is {}, more than the {} a browser can be sent. Open it with Tether on the Mac.",
+            size_text(size),
+            size_text(MAX_REMOTE_FILE_BYTES)
+        ))
+    };
+    if info.size > MAX_REMOTE_FILE_BYTES {
+        return Err(too_large(info.size));
+    }
+    let staging = host.paths.caches.join("Staging");
+    let unreadable =
+        || ToolFailure::Failed(format!("Tether could not copy {path} off the device."));
+    std::fs::create_dir_all(&staging).map_err(|_| unreadable())?;
+    let staged = Staged(staging.join(uuid::Uuid::new_v4().to_string()));
+    // One byte more than is allowed, to notice a file that grew since it was looked at.
+    session
+        .pull_app_file(
+            bundle_id,
+            container,
+            path,
+            &staged.0,
+            Some(MAX_REMOTE_FILE_BYTES + 1),
+        )
+        .await
+        .map_err(|error| match failure(error, device) {
+            ToolFailure::Failed(message) => ToolFailure::Failed(
+                message.replace(&staged.0.display().to_string(), "a file of Tether's"),
+            ),
+            other => other,
+        })?;
+    let data = std::fs::read(&staged.0).map_err(|_| unreadable())?;
+    let size = data.len() as u64;
+    if size > MAX_REMOTE_FILE_BYTES {
+        return Err(too_large(size));
+    }
+    let image = image_type(&data);
+    let kind = if data.is_empty() {
+        "empty"
+    } else if image.is_some() {
+        "image"
+    } else if is_text(&data, false) {
+        "text"
+    } else {
+        "binary"
+    };
+    let mut content = vec![Content::Text(
+        json!({"path": path, "size": size, "kind": kind}).to_string(),
+    )];
+    if !data.is_empty() {
+        content.push(Content::Image {
+            data,
+            mime_type: image.unwrap_or("application/octet-stream"),
+        });
+    }
+    Ok(ToolOutput {
+        content,
+        summary: Some(format!("Read {path} of {bundle_id}")),
+        is_error: false,
+    })
 }
 
 async fn write(
@@ -895,11 +1035,12 @@ mod tests {
                 path: String::new(),
                 limit: DEFAULT_LIST_LIMIT,
                 sort: FileSort::Name,
+                json: false,
             }
         );
         let call = parse(
             Tool::ListAppFiles,
-            json!({"bundle_id": "a", "path": "./Documents//Notes/", "limit": 5, "sort": "size", "group": "group.a"}),
+            json!({"bundle_id": "a", "path": "./Documents//Notes/", "limit": 5, "sort": "size", "group": "group.a", "format": "json"}),
         )
         .unwrap();
         assert_eq!(
@@ -910,6 +1051,7 @@ mod tests {
                 path: "Documents/Notes".into(),
                 limit: 5,
                 sort: FileSort::Size,
+                json: true,
             }
         );
         assert!(

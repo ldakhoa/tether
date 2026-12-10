@@ -54,10 +54,11 @@ import { Icon } from './Icon.tsx';
 import { NetworkTab } from './NetworkTab.tsx';
 import { WebViewsTab } from './WebViewsTab.tsx';
 import { forPeople } from '../lib/wording.ts';
-import { appScopeOptions, appsInList } from '../lib/apps.ts';
+import { appScopeOptions, appsInList, isDeveloperApp } from '../lib/apps.ts';
 import type { AppScope } from '../lib/apps.ts';
 import { AppRow } from './AppRow.tsx';
 import { UserDefaultsView } from './UserDefaultsView.tsx';
+import { AppFilesView } from './AppFilesView.tsx';
 
 const TAB_KEY = 'tether.remote.toolsTab';
 
@@ -246,7 +247,7 @@ export function ToolsPanel({
   const [appsBusy, setAppsBusy] = useState(false);
   const [busyApps, setBusyApps] = useState(() => new Set<string>());
   /** The app whose data is shown in place of the apps list. */
-  const [appData, setAppData] = useState<{ view: 'defaults'; app: InstalledApp } | null>(null);
+  const [appData, setAppData] = useState<{ view: 'defaults' | 'files'; app: InstalledApp } | null>(null);
 
   const [logs, setLogs] = useState<ReturnType<typeof parseLogs>>([]);
   const [logsFilter, setLogsFilter] = useState('');
@@ -845,7 +846,16 @@ export function ToolsPanel({
           aria-labelledby="tab-apps"
           hidden={activeTab !== 'apps'}
         >
-          {appData && (
+          {appData?.view === 'files' && (
+            <AppFilesView
+              key={`${deviceId}:${appData.app.bundleId}`}
+              appName={appData.app.name || appData.app.bundleId}
+              bundleId={appData.app.bundleId}
+              callTool={callTool}
+              onDone={() => setAppData(null)}
+            />
+          )}
+          {appData?.view === 'defaults' && (
             <UserDefaultsView
               key={`${deviceId}:${appData.app.bundleId}`}
               appName={appData.app.name || appData.app.bundleId}
@@ -898,6 +908,10 @@ export function ToolsPanel({
                     onCopyID={() => copyBundleID(app)}
                     onUserDefaults={toolNames.has('get_user_defaults') && device?.kind === 'simulator' && !app.system
                       ? () => setAppData({ view: 'defaults', app })
+                      : undefined}
+                    onDataContainer={toolNames.has('list_app_files') && toolNames.has('read_app_file')
+                      && device && device.kind !== 'physical' && isDeveloperApp(app)
+                      ? () => setAppData({ view: 'files', app })
                       : undefined}
                   />
                 ))}

@@ -323,7 +323,7 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 ## App files (simulators and Android emulators)
 
 - `list_app_files`: `bundle_id`*, `path`, `group`, `limit` (1 to 1000, default 200), `sort`
-  (`name` | `size` | `modified`).
+  (`name` | `size` | `modified`), `format` ("text" or "json").
 - `read_app_file`: `bundle_id`*, `path`*, `group`, `max_chars` (default 20000), `destination`
   (an absolute path on the Mac: a folder or the file to write).
 - `write_app_file` (asks the person; a replaced file is kept on the Mac first): `bundle_id`*,

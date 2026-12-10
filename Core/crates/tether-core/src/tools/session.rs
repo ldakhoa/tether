@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
@@ -29,6 +30,8 @@ pub struct ToolSession {
     approved: Mutex<HashSet<Tool>>,
     /// This connection, as the owner of the temporary simulators it makes.
     owner: crate::temporary::Owner,
+    /// Set by [`ToolSession::return_app_files`].
+    returns_app_files: AtomicBool,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -100,7 +103,14 @@ impl ToolSession {
             client: Mutex::new(client),
             approved: Mutex::new(HashSet::new()),
             owner,
+            returns_app_files: AtomicBool::new(false),
         }
+    }
+
+    /// Makes `read_app_file` hand a file's content back instead of saving it on this Mac, for a
+    /// caller that cannot see this Mac (a paired browser).
+    pub fn return_app_files(&self) {
+        self.returns_app_files.store(true, Ordering::Relaxed);
     }
 
     /// Lets `tool` run in this session without asking, as if the person had allowed it for the
@@ -237,6 +247,7 @@ impl ToolSession {
         let executor = Executor {
             host: &self.host,
             owner: self.owner,
+            returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
         };
         match device {
             Some(device)

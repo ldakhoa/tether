@@ -36,6 +36,8 @@ pub struct Executor<'a> {
     pub host: &'a ToolHost,
     /// The connection making the call (see [`crate::temporary`]).
     pub owner: crate::temporary::Owner,
+    /// Whether `read_app_file` hands the file back instead of saving it on this Mac.
+    pub returns_app_files: bool,
 }
 
 impl Executor<'_> {
@@ -105,7 +107,9 @@ impl Executor<'_> {
                 return super::navigation::rotate(session.as_ref(), device, *target).await;
             }
             ToolCall::AppFiles(call) => {
-                return super::app_files::run(self.host, require(device)?, call).await;
+                let device = require(device)?;
+                return super::app_files::run(self.host, device, call, self.returns_app_files)
+                    .await;
             }
             ToolCall::Window(call) => {
                 // The window, not the device: no session is opened.

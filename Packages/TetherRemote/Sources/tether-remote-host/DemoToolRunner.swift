@@ -30,6 +30,8 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "list_apps", title: "List apps"),
             RemoteTool(name: "get_foreground_app", title: "Foreground app"),
             RemoteTool(name: "get_user_defaults", title: "Get app preferences"),
+            RemoteTool(name: "list_app_files", title: "List app files"),
+            RemoteTool(name: "read_app_file", title: "Read app file"),
             RemoteTool(name: "launch_app", title: "Launch an app"),
             RemoteTool(name: "terminate_app", title: "Quit an app"),
             RemoteTool(name: "read_logs", title: "Read the log"),
@@ -118,6 +120,10 @@ final class DemoToolRunner: RemoteToolRunner {
         case "get_user_defaults":
             let bundleID = arguments["bundle_id"] as? String ?? ""
             return RemoteToolOutput(text: Self.preferences(of: bundleID))
+        case "list_app_files":
+            return RemoteToolOutput(text: Self.folder(arguments["path"] as? String ?? ""))
+        case "read_app_file":
+            return Self.file(arguments["path"] as? String ?? "")
         case "launch_app", "terminate_app":
             guard let bundleID = arguments["bundle_id"] as? String, !bundleID.isEmpty else {
                 return RemoteToolOutput(text: "\(call.tool): bundle_id is required.", isError: true)
@@ -387,6 +393,35 @@ final class DemoToolRunner: RemoteToolRunner {
             {"key":"textScale","type":"real","value":1.0},
             {"key":"theme","type":"string","value":"dark"}]}],"left_out":0}
             """
+    }
+
+    /// A made-up data container: the folders an app has, with a note and a database in them.
+    private static let demoFiles: [String: Data] = [
+        "Documents/Trail notes.txt": Data("Start at the north gate.\nBring water.\n".utf8),
+        "Library/Caches/index.db": Data("SQLite format 3\u{0}\u{1}\u{2}".utf8),
+    ]
+
+    private static func folder(_ path: String) -> String {
+        let prefix = path.isEmpty ? "" : path + "/"
+        var entries: [String: String] = [:]
+        for (file, data) in demoFiles where file.hasPrefix(prefix) {
+            let rest = file.dropFirst(prefix.count)
+            let name = String(rest.prefix { $0 != "/" })
+            let isFolder = rest.contains("/")
+            entries[name] = #"{"name":\#(json(name)),"kind":"\#(isFolder ? "folder" : "file")","size":\#(isFolder ? 0 : data.count),"modified":1714979289}"#
+        }
+        let list = entries.keys.sorted().compactMap { entries[$0] }.joined(separator: ",")
+        return #"{"path":\#(json(path)),"total":\#(entries.count),"entries":[\#(list)]}"#
+    }
+
+    private static func file(_ path: String) -> RemoteToolOutput {
+        guard let data = demoFiles[path] else {
+            return RemoteToolOutput(text: "There is no file \(path) in the app’s data container.", isError: true)
+        }
+        let kind = data.contains(0) ? "binary" : "text"
+        return RemoteToolOutput(
+            text: #"{"path":\#(json(path)),"size":\#(data.count),"kind":"\#(kind)"}"#,
+            images: [RemoteToolImage(mimeType: "application/octet-stream", data: data)])
     }
 
     private static func line(_ date: Date, _ level: String, _ process: String, _ pid: Int32, _ subsystem: String?, _ message: String) -> String {

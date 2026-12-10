@@ -2,9 +2,9 @@
 //!
 //! Pairing is the authorization here and this list is the limit. A remote call is never put to
 //! the person as a question, so the list holds tools that read the screen, apps, logs and
-//! diagnostic reports, start and quit apps, read an app's UIKit views through LookinServer, or
-//! change reversible settings on the device. It excludes tools that erase data, access an app's
-//! files, run JavaScript in a web view, change Tether's own settings, build or need the person's
+//! diagnostic reports, start and quit apps, read an app's UIKit views through LookinServer, read
+//! what an app saved, or change reversible settings on the device. It excludes tools that erase
+//! data, write or delete an app's files, run JavaScript in a web view, change Tether's own settings, build or need the person's
 //! approval, with the exceptions below. Each tool also takes only the arguments listed with it,
 //! so a listed tool cannot be stretched (`launch_app` takes no environment, which on a simulator
 //! could load code into the app). `batch` is not listed, so no call reaches another tool through
@@ -21,9 +21,14 @@
 //! state it saved when it last shut down. Nothing is erased: the saved state stays on the Mac and
 //! is replaced, as after any boot, only when the emulator next shuts down.
 //!
-//! `get_user_defaults` shows what an app saved in its preferences on a simulator, which can hold
-//! a stored token or another credential, as the Mac's sheet does. It only reads:
-//! `set_user_default` and `delete_user_default` are not listed.
+//! `get_user_defaults`, `list_app_files` and `read_app_file` show what an app saved on a
+//! simulator or, for files, an Android emulator. That can include stored tokens and other
+//! credentials, as on the Mac. They only read: `set_user_default`, `delete_user_default`,
+//! `write_app_file` and `download_app_data` are not listed. `read_app_file` behaves differently
+//! for a remote call: the file's bytes come with the answer, at most
+//! [`MAX_REMOTE_FILE_BYTES`](super::app_files::MAX_REMOTE_FILE_BYTES) of them, nothing is kept
+//! on this Mac and no path on it is named. A path that leaves the app's data container, links
+//! followed, is refused as it is for an agent.
 //!
 //! Network capture is listed but takes a second consent: the host offers and runs the
 //! `network_*` tools only when it was made with `network_capture` on, which the app does only
@@ -136,7 +141,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 51] = [
+pub const REMOTE_TOOLS: [RemoteTool; 53] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "format"],
@@ -323,6 +328,16 @@ pub const REMOTE_TOOLS: [RemoteTool; 51] = [
     RemoteTool {
         tool: Tool::GetUserDefaults,
         arguments: &["bundle_id", "format"],
+    },
+    // An app's own data container, read only: no `group` and no `destination`, so a browser
+    // names neither another container nor a place on this Mac.
+    RemoteTool {
+        tool: Tool::ListAppFiles,
+        arguments: &["bundle_id", "path", "limit", "format"],
+    },
+    RemoteTool {
+        tool: Tool::ReadAppFile,
+        arguments: &["bundle_id", "path"],
     },
     // The page's view inspector: reading an app's UIKit views through LookinServer. Changing a
     // view (`lookin_modify_view`) asks first, so it is not here; the inspector filters its own
@@ -628,6 +643,8 @@ impl RemoteTools {
             None
         };
         let session = ToolSession::new(Arc::clone(&self.host), client);
+        // A browser cannot open a file on this Mac, so a file it reads comes with the answer.
+        session.return_app_files();
         if spec.tool == Tool::NetworkStart {
             // The device must be one Tether routes itself; a phone is set up from the Mac.
             let device = self
@@ -809,6 +826,8 @@ mod tests {
                 "inspect_webview_element",
                 "get_foreground_app",
                 "get_user_defaults",
+                "list_app_files",
+                "read_app_file",
                 "lookin_status",
                 "lookin_hierarchy",
                 "lookin_view_attributes",
@@ -848,8 +867,8 @@ mod tests {
             "add_media",
             "install_app",
             "start_browser_pairing",
-            "read_app_file",
             "write_app_file",
+            "download_app_data",
             "set_user_default",
             "delete_user_default",
             "set_tether_setting",
@@ -882,6 +901,22 @@ mod tests {
             ("launch_app", r#"{"name":"Notes"}"#),
             ("describe_ui", r#"{"device":"Other iPhone"}"#),
             ("describe_ui", r#"{"refs":true}"#),
+            (
+                "list_app_files",
+                r#"{"bundle_id":"com.example.app","group":"group.com.example.app"}"#,
+            ),
+            (
+                "read_app_file",
+                r#"{"bundle_id":"com.example.app","path":"a","destination":"/tmp/a"}"#,
+            ),
+            (
+                "read_app_file",
+                r#"{"bundle_id":"com.example.app","path":"a","group":"group.com.example.app"}"#,
+            ),
+            (
+                "read_app_file",
+                r#"{"bundle_id":"com.example.app","path":"a","max_chars":100000}"#,
+            ),
             (
                 "get_user_defaults",
                 r#"{"bundle_id":"com.example.app","domain":"group.com.example.app"}"#,

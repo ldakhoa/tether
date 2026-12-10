@@ -19,6 +19,8 @@ export interface AppRowProps {
   onCopyID: () => void;
   /** Left out when the app's preferences cannot be read. */
   onUserDefaults?: () => void;
+  /** Left out when the app's files cannot be read. */
+  onDataContainer?: () => void;
 }
 
 export function AppRow({
@@ -33,6 +35,7 @@ export function AppRow({
   onQuit,
   onCopyID,
   onUserDefaults,
+  onDataContainer,
 }: AppRowProps) {
   const label = app.name || app.bundleId;
   const initial = label.trim().charAt(0).toUpperCase() || '?';
@@ -41,6 +44,7 @@ export function AppRow({
     <>
       <MacMenuItem label={isAndroid ? 'Copy Package Name' : 'Copy Bundle Identifier'} onClick={onCopyID} />
       {onUserDefaults && <MacMenuItem label="User Defaults…" onClick={onUserDefaults} />}
+      {onDataContainer && <MacMenuItem label="App Data Container…" onClick={onDataContainer} />}
     </>
   );
 

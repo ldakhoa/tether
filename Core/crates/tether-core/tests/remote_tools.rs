@@ -6,12 +6,14 @@ use std::time::Duration;
 
 use common::*;
 use serde_json::Value;
+use tether_core::app_files::AppContainer;
 use tether_core::host::{ActivityOutcome, AgentClient};
 use tether_core::locale::{DeviceLocale, LocaleChange};
 use tether_core::model::SystemAction;
 use tether_core::testing::FakeEvent;
-use tether_core::tools::ToolFailure;
+use tether_core::tools::app_files::MAX_REMOTE_FILE_BYTES;
 use tether_core::tools::remote::RemoteTools;
+use tether_core::tools::{Content, ToolFailure};
 use tether_core::user_defaults::DomainKind;
 use tokio_util::sync::CancellationToken;
 
@@ -130,6 +132,172 @@ async fn a_browser_reads_an_apps_preferences_and_cannot_change_them() {
         e,
         FakeEvent::UserDefaultSet(..) | FakeEvent::UserDefaultRemoved(..)
     )));
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+/// The files under `folder`, however deep.
+fn files_below(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .flat_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                files_below(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
+}
+
+/// A harness whose Notes app keeps a text, a picture, a database and an empty file.
+fn harness_with_files() -> Harness {
+    let h = Harness::new(vec![]);
+    let add = |path: &str, data: &[u8]| {
+        h.phone()
+            .add_app_file("com.example.Notes", &AppContainer::Data, path, data);
+    };
+    add("Documents/note.txt", b"Buy milk\n");
+    add("Documents/photo.png", b"\x89PNG\r\n\x1a\nrest");
+    add("Library/store.db", b"SQLite format 3\0\x01\x02");
+    add("tmp/empty", b"");
+    h
+}
+
+async fn read_file(h: &Harness, path: &str) -> Result<tether_core::tools::ToolOutput, ToolFailure> {
+    let arguments = serde_json::json!({"bundle_id": "com.example.Notes", "path": path}).to_string();
+    call(h, "read_app_file", &arguments).await
+}
+
+#[tokio::test]
+async fn a_browser_lists_an_apps_files_as_json() {
+    let h = harness_with_files();
+    let answer = call(
+        &h,
+        "list_app_files",
+        r#"{"bundle_id":"com.example.Notes","path":"Documents","format":"json"}"#,
+    )
+    .await
+    .unwrap()
+    .joined_text();
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(answer["path"], "Documents");
+    assert_eq!(answer["total"], 2);
+    assert_eq!(
+        answer["entries"][0],
+        serde_json::json!({"name": "note.txt", "kind": "file", "size": 9, "modified": 1_796_292_000})
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
+async fn a_browser_gets_a_files_bytes_and_nothing_stays_on_the_mac() {
+    let h = harness_with_files();
+    for (path, kind, mime, data) in [
+        (
+            "Documents/note.txt",
+            "text",
+            "application/octet-stream",
+            &b"Buy milk\n"[..],
+        ),
+        (
+            "Documents/photo.png",
+            "image",
+            "image/png",
+            &b"\x89PNG\r\n\x1a\nrest"[..],
+        ),
+        (
+            "Library/store.db",
+            "binary",
+            "application/octet-stream",
+            &b"SQLite format 3\0\x01\x02"[..],
+        ),
+    ] {
+        let out = read_file(&h, path).await.unwrap();
+        let said: Value = serde_json::from_str(&out.joined_text()).unwrap();
+        assert_eq!(
+            said,
+            serde_json::json!({"path": path, "size": data.len(), "kind": kind})
+        );
+        assert!(
+            matches!(&out.content[1], Content::Image { data: sent, mime_type } if sent == data && *mime_type == mime),
+            "{path}"
+        );
+    }
+    let empty = read_file(&h, "tmp/empty").await.unwrap();
+    assert_eq!(empty.content.len(), 1);
+    assert!(empty.joined_text().contains("\"kind\":\"empty\""));
+    assert_eq!(
+        files_below(&h.host.paths.caches),
+        Vec::<std::path::PathBuf>::new()
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
+async fn a_browser_is_not_sent_a_file_over_the_limit_or_one_outside_the_container() {
+    let h = harness_with_files();
+    let largest = vec![b'x'; MAX_REMOTE_FILE_BYTES as usize];
+    h.phone().add_app_file(
+        "com.example.Notes",
+        &AppContainer::Data,
+        "tmp/largest",
+        &largest,
+    );
+    assert!(read_file(&h, "tmp/largest").await.is_ok());
+    h.phone().add_app_file(
+        "com.example.Notes",
+        &AppContainer::Data,
+        "tmp/larger",
+        &vec![b'x'; MAX_REMOTE_FILE_BYTES as usize + 1],
+    );
+    let refused = read_file(&h, "tmp/larger").await.unwrap_err();
+    assert!(
+        matches!(&refused, ToolFailure::Failed(m) if m.contains("more than the 4.0 MB")),
+        "{refused:?}"
+    );
+
+    h.phone()
+        .add_app_link("com.example.Notes", &AppContainer::Data, "tmp/out");
+    for path in ["tmp/out", "../outside", "/etc/hosts", "Documents"] {
+        let refused = read_file(&h, path).await;
+        assert!(refused.is_err(), "{path}: {refused:?}");
+    }
+    h.phone().set_pull_failure(Some("The copy did not work."));
+    assert!(read_file(&h, "Documents/note.txt").await.is_err());
+    assert_eq!(
+        files_below(&h.host.paths.caches),
+        Vec::<std::path::PathBuf>::new()
+    );
+}
+
+#[tokio::test]
+async fn a_browser_cannot_write_or_take_a_whole_container() {
+    let h = harness_with_files();
+    for (tool, arguments) in [
+        (
+            "write_app_file",
+            r#"{"bundle_id":"com.example.Notes","path":"Documents/note.txt","content":"x"}"#,
+        ),
+        ("download_app_data", r#"{"bundle_id":"com.example.Notes"}"#),
+    ] {
+        let error = call(&h, tool, arguments).await.unwrap_err();
+        assert!(
+            matches!(&error, ToolFailure::Invalid(m) if m.contains("not one of the tools")),
+            "{tool}: {error:?}"
+        );
+    }
+    assert_eq!(
+        h.phone().app_file_now(
+            "com.example.Notes",
+            &AppContainer::Data,
+            "Documents/note.txt"
+        ),
+        Some(b"Buy milk\n".to_vec())
+    );
     assert!(h.approvals.asked_titles().is_empty());
 }
 
@@ -547,6 +715,8 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "set_camera_feed",
             "get_foreground_app",
             "get_user_defaults",
+            "list_app_files",
+            "read_app_file",
         ]
     );
 }

@@ -280,8 +280,13 @@ identifier or package name to the browser's own clipboard.
 On a simulator, the menu of an app you installed has **User Defaults…**, which shows what the app
 saved in its own preferences and its app groups (`get_user_defaults`), filtered by key, type or
 value; a row opens to the whole value, and its menu copies the key or the value. The page only
-reads: changing and deleting preferences stay on the Mac. Preferences can hold tokens and other
-credentials, which a paired browser sees as the app saved them.
+reads: changing and deleting preferences stay on the Mac.
+
+On a simulator or an Android emulator, the menu of an app you installed also has **App Data
+Container…**, which browses the app's files (`list_app_files`) and opens one (`read_app_file`): text
+and PNG or JPEG pictures are shown, and any file can be downloaded. A file over 4 MB is not sent,
+links are not followed, and nothing is written to the device or kept on the Mac. Preferences and
+files can hold tokens and other credentials, which a paired browser sees as the app saved them.
 
 App Actions starts on the app in front when you installed it, as on the Mac (`get_foreground_app`),
 and otherwise on the first of your apps by name; its Target App pop-ups list your apps first. The
