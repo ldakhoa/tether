@@ -143,8 +143,11 @@ final class DemoToolRunner: RemoteToolRunner {
             )
             return RemoteToolOutput(text: Self.json(report))
         case "system_action":
+            if arguments["action"] as? String == "touch_fingerprint" {
+                return try await emulatorEvent(call, arguments: arguments, session: session)
+            }
             guard arguments["action"] as? String == "shake" else {
-                return RemoteToolOutput(text: "system_action: a browser may only shake the device.", isError: true)
+                return RemoteToolOutput(text: "system_action: a browser may only shake the device or touch its fingerprint sensor.", isError: true)
             }
             try await session.perform(.shake)
             append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Shaken for \(call.clientName)"))
@@ -222,12 +225,15 @@ final class DemoToolRunner: RemoteToolRunner {
         }
     }
 
-    /// `incoming_call` and `incoming_sms`, which only the fake emulator takes.
+    /// `incoming_call`, `incoming_sms` and the fingerprint touch, which only the fake emulator takes.
     private func emulatorEvent(_ call: RemoteToolCall, arguments: [String: Any], session: any DeviceSession) async throws -> RemoteToolOutput {
         let number = arguments["number"] as? String ?? ""
         let event: EmulatorEvent
         let reply: String
-        if call.tool == "incoming_sms" {
+        if call.tool == "system_action" {
+            event = .fingerprintTouch(finger: 1)
+            reply = "Touched the fingerprint sensor with finger 1. That only does something when the device has a screen lock and this finger is enrolled."
+        } else if call.tool == "incoming_sms" {
             event = .incomingSMS(number: number, text: arguments["text"] as? String ?? "")
             reply = "Delivered a text message from \(number)."
         } else if arguments["action"] as? String == "ring" {

@@ -979,9 +979,7 @@ impl DeviceSession for FakeSession {
 
     async fn send_emulator_event(&self, event: &EmulatorEvent) -> DeviceResult<()> {
         if self.device.kind != DeviceKind::Emulator {
-            return Err(DeviceError::Unsupported(
-                "incoming calls and messages, which only an Android emulator takes".into(),
-            ));
+            return Err(DeviceError::Unsupported(event.unsupported_feature().into()));
         }
         self.record(FakeEvent::EmulatorEvent(event.clone()));
         Ok(())

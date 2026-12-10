@@ -167,6 +167,10 @@ picture keep their usual behavior in the browser.
 **More Actions ▸ Shake** (⌃⌘Z, while the keyboard is not captured) shakes an iPhone or iPad
 simulator. It calls `system_action`, so it is there only while the debugging tools are allowed.
 
+On an Android emulator, **More Actions ▸ Touch Fingerprint Sensor** touches it with the first
+finger, through the same tool. It does something only when the device has a screen lock and that
+fingerprint is enrolled.
+
 Use **Grid View** in the title bar to see running devices together. Each page shows up to four
 live previews. Select a card or **Focus** to control that device, or use the card's **Shut Down**
 action for a simulator or emulator. The section below the previews offers **Boot** for stopped

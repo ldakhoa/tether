@@ -42,6 +42,11 @@ export function canShake(device: Pick<Device, 'kind' | 'platform'>): boolean {
   return device.kind === 'simulator' && (device.platform === 'ios' || device.platform === 'ipadOs');
 }
 
+/** Whether the device has a fingerprint sensor the Mac can touch: an Android emulator. */
+export function canTouchFingerprint(device: Pick<Device, 'kind' | 'platform'>): boolean {
+  return device.kind === 'emulator' && device.platform === 'android';
+}
+
 /** ⌃⌘Z, Shake in the Mac app's Device menu. */
 export function isShakeShortcut(event: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>): boolean {
   return event.code === 'KeyZ' && event.metaKey && event.ctrlKey && !event.altKey && !event.shiftKey;

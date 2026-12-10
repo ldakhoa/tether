@@ -603,7 +603,8 @@ impl HardwareButton {
     }
 }
 
-/// Something that reaches an Android emulator from outside, through its console.
+/// Something that reaches an Android emulator from outside, through its console: a call, a text
+/// message or a finger on its fingerprint sensor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmulatorEvent {
     /// A call from `number` starts ringing.
@@ -612,6 +613,20 @@ pub enum EmulatorEvent {
     EndCall { number: String },
     /// A text message from `number` arrives.
     IncomingSms { number: String, text: String },
+    /// A finger, numbered from 1, rests on the fingerprint sensor and lifts again.
+    FingerprintTouch { finger: u8 },
+}
+
+impl EmulatorEvent {
+    /// What a device that cannot take this event lacks, for the "does not support" message.
+    pub fn unsupported_feature(&self) -> &'static str {
+        match self {
+            Self::FingerprintTouch { .. } => {
+                "touching a fingerprint sensor, which only an Android emulator allows"
+            }
+            _ => "incoming calls and messages, which only an Android emulator takes",
+        }
+    }
 }
 
 /// Something the system does that is not a hardware button.

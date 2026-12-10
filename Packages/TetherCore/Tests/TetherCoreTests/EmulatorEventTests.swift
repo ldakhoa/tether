@@ -16,6 +16,11 @@ import TetherCore
         #expect(!EmulatorEvent.incomingCall(number: number).isValid)
     }
 
+    @Test func aFingerIsNumberedFromOneToTen() {
+        for finger in [1, 5, 10] { #expect(EmulatorEvent.fingerprintTouch(finger: finger).isValid) }
+        for finger in [-1, 0, 11] { #expect(!EmulatorEvent.fingerprintTouch(finger: finger).isValid) }
+    }
+
     @Test func aMessageIsShortPlainText() {
         #expect(EmulatorEvent.isMessageText("Your code is 123456.\nIt expires soon. \\ ü 日本 😀"))
         #expect(EmulatorEvent.isMessageText(String(repeating: "a", count: 500)))

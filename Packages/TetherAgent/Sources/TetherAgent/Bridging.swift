@@ -270,6 +270,7 @@ extension EmulatorEvent {
             switch event {
             case .incomingCall(let number): .incomingCall(number: number)
             case .endCall(let number): .endCall(number: number)
+            case .fingerprintTouch(let finger): .fingerprintTouch(finger: Int(finger))
             case .incomingSms(let number, let text): .incomingSMS(number: number, text: text)
             }
     }

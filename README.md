@@ -138,7 +138,8 @@ reverse proxy.
   from the bottom of the iPhone Duo's inner display.
 - Home, lock, volume, Siri and the app switcher; the Digital Crown and side button on Apple Watch
   simulators; rotation; folding and unfolding iPhone Duo simulators and foldable Android devices;
-  a compact window with only the screen.
+  touching an Android emulator's fingerprint sensor (once it has a screen lock and an enrolled
+  fingerprint); a compact window with only the screen.
 - Zoom the mirror in place, fit it to the window, or show the device at physical size. Hold
   Option–Command and drag to pan when the mirror extends beyond the canvas.
 - Screenshots and screen recordings (MPEG-4 or QuickTime), with or without the device drawn
@@ -276,7 +277,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | | iOS simulator | Real iPhone or iPad | Android emulator | Real Android device |
 | --- | --- | --- | --- | --- |
 | Mirror, screenshots | Yes | Yes | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
-| Touch, keys, buttons, the screen as text | Yes | After Set Up Control… (below) | Yes (multi-touch) | Yes (multi-touch) |
+| Touch, keys, buttons, the screen as text | Yes | After Set Up Control… (below) | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
 | CLI from another machine | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` |
 | Apps and crash reports | Yes | Yes | Yes | Yes |
 | Logs | Yes | Not yet | Yes | Yes |

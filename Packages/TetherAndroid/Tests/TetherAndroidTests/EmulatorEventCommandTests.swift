@@ -9,6 +9,12 @@ import TetherCore
         #expect(EmulatorConsoleCommands.event(.endCall(number: "+15550100")) == "gsm cancel +15550100")
     }
 
+    @Test func aFingerTouchesTheSensorAndIsLifted() {
+        #expect(EmulatorConsoleCommands.event(.fingerprintTouch(finger: 1)) == "finger touch 1")
+        #expect(EmulatorConsoleCommands.event(.fingerprintTouch(finger: 10)) == "finger touch 10")
+        #expect(EmulatorConsoleCommands.liftFinger == "finger remove")
+    }
+
     @Test func aMessageStaysOnOneLine() {
         #expect(
             EmulatorConsoleCommands.event(.incomingSMS(number: "5550100", text: "Code 123456\nC:\\temp  ü 日本"))
@@ -35,6 +41,8 @@ import TetherCore
         .incomingSMS(number: "5550100", text: "a\r\nkill"),
         .incomingSMS(number: "5550100 kill", text: "a"),
         .incomingSMS(number: "5550100", text: String(repeating: "a", count: 501)),
+        .fingerprintTouch(finger: 0),
+        .fingerprintTouch(finger: 11),
     ])
     func nothingOutsideTheLimitsBecomesACommand(_ event: EmulatorEvent) {
         #expect(EmulatorConsoleCommands.event(event) == nil)

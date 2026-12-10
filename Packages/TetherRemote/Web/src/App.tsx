@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { Connection } from './lib/connection.ts';
 import { Credentials } from './lib/credentials.ts';
-import { canShake, describeState, isShakeShortcut } from './lib/devices.ts';
+import { canShake, canTouchFingerprint, describeState, isShakeShortcut } from './lib/devices.ts';
 import { foldableDisplayLabel } from './lib/frame.ts';
 import { InputController } from './lib/input.ts';
 import { acceptsMedia } from './lib/mediaUpload.ts';
@@ -674,6 +674,8 @@ export function App() {
   );
   const connected = connectionState.name === 'connected';
   const canShakeSelected = Boolean(selectedDevice && canShake(selectedDevice)) && toolNameSet.has('system_action');
+  const canTouchFingerprintSelected =
+    Boolean(selectedDevice && canTouchFingerprint(selectedDevice)) && toolNameSet.has('system_action');
   const liveDevice = !gridActive && connected && selectedDevice?.state === 'booted' ? selectedDevice : null;
   const activeCapabilities = connected && mirrorView.deviceId === selectedDevice?.id
     ? mirrorView.capabilities
@@ -1218,6 +1220,20 @@ export function App() {
     }
   }, [showToast]);
 
+  const touchFingerprint = useCallback(async () => {
+    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const connection = connectionRef.current;
+    if (!device || !connection) return;
+    try {
+      const result = await connection.request((requestId) =>
+        callToolMessage(requestId, device.id, 'system_action', { action: 'touch_fingerprint' }));
+      // The reply says what the touch needs, which nothing on the screen would otherwise.
+      showToast(replyText(result, 'fingerprint reply'));
+    } catch (error) {
+      showToast(errorMessage(error));
+    }
+  }, [showToast]);
+
   const shutdownDevice = useCallback(async (device: Device) => {
     const connection = connectionRef.current;
     if (!connection) return;
@@ -1411,6 +1427,8 @@ export function App() {
             onHideKeyboard={() => void hideKeyboard()}
             canShake={canShakeSelected}
             onShake={() => void shake()}
+            canTouchFingerprint={canTouchFingerprintSelected}
+            onTouchFingerprint={() => void touchFingerprint()}
             onCopyScreen={() => void copyScreen()}
             canInspectViews={canInspect}
             onInspectViews={openViewInspector}

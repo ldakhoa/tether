@@ -473,6 +473,16 @@ struct DeviceActionItems: View {
         Divider()
         if !isAndroid {
             action("Shake", .shake, shortcut: .shake)
+        } else if mirror?.device.kind != .physical {
+            Menu("Touch Fingerprint Sensor") {
+                // It does nothing until a person has set both up on the device.
+                Section("Needs a screen lock and an enrolled fingerprint") {
+                    ForEach(1...5, id: \.self) { finger in
+                        Button("Finger \(finger)") { mirror?.touchFingerprint(finger) }
+                    }
+                }
+            }
+            .disabled(mirror?.canTouchFingerprint != true)
         }
         Button("Type Text…") { window?.isTypingText = true }
             .disabled(mirror?.canType != true || window == nil)

@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as tools from '../../Web/src/lib/tools.ts';
 import * as frame from '../../Web/src/lib/frame.ts';
-import { canShake, isShakeShortcut } from '../../Web/src/lib/devices.ts';
+import { canShake, canTouchFingerprint, isShakeShortcut } from '../../Web/src/lib/devices.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const web = join(here, '../../Web/src');
@@ -45,6 +45,12 @@ const TREE = {
   },
   omitted: 0,
 };
+
+check('offers the fingerprint sensor on Android emulators only', () => {
+  assert.ok(canTouchFingerprint({ kind: 'emulator', platform: 'android' }));
+  assert.ok(!canTouchFingerprint({ kind: 'physical', platform: 'android' }));
+  assert.ok(!canTouchFingerprint({ kind: 'simulator', platform: 'ios' }));
+});
 
 check('offers Shake on iPhone and iPad simulators only, with the Mac app’s shortcut', () => {
   assert.ok(canShake({ kind: 'simulator', platform: 'ios' }));

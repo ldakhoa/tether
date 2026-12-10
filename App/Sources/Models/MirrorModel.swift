@@ -312,6 +312,20 @@ final class MirrorModel {
         input?.send(.action(action))
     }
 
+    var canTouchFingerprint: Bool { session != nil && capabilities.contains(.emulatorEvents) }
+
+    /// A finger on an Android emulator's fingerprint sensor (Device ▸ Touch Fingerprint Sensor).
+    func touchFingerprint(_ finger: Int) {
+        guard canTouchFingerprint, let session else { return }
+        Task {
+            do {
+                try await session.send(.fingerprintTouch(finger: finger))
+            } catch {
+                show(Notice(title: "Couldn’t Touch the Sensor", message: error.localizedDescription, isError: true))
+            }
+        }
+    }
+
     func trigger(_ control: FrameControl) {
         switch control {
         case .button(let button): press(button)

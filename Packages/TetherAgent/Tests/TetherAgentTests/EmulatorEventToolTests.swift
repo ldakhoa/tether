@@ -5,7 +5,8 @@ import TetherAgentTesting
 import TetherCore
 import TetherCoreTesting
 
-/// incoming_call and incoming_sms through the core and its Swift bridge to the device.
+/// incoming_call, incoming_sms and the fingerprint touch through the core and its Swift bridge to
+/// the device.
 @Suite struct EmulatorEventToolTests {
     @Test func aCallAndAMessageReachTheEmulatorsSession() async throws {
         let emulator = DeviceDescriptor(
@@ -20,6 +21,7 @@ import TetherCoreTesting
             ("incoming_call", ["device": "Test Pixel", "action": "ring", "number": "5550100"]),
             ("incoming_call", ["device": "Test Pixel", "action": "end", "number": "5550100"]),
             ("incoming_sms", ["device": "Test Pixel", "number": "+15550100", "text": "Code 123456\nBye 😀"]),
+            ("system_action", ["device": "Test Pixel", "action": "touch_fingerprint", "finger": 3]),
         ]
         for (tool, arguments) in calls {
             let result = try await client.call(tool, arguments)
@@ -32,6 +34,7 @@ import TetherCoreTesting
             .emulatorEvent(.incomingCall(number: "5550100")),
             .emulatorEvent(.endCall(number: "5550100")),
             .emulatorEvent(.incomingSMS(number: "+15550100", text: "Code 123456\nBye 😀")),
+            .emulatorEvent(.fingerprintTouch(finger: 3)),
         ])
         #expect(fixture.approvals.requests.isEmpty)
 

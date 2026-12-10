@@ -116,7 +116,9 @@ Tether may offer more tools than this file lists.
   positive toward the end of a list; 100 scroll Settings about three rows), `duration_ms`
   (default 300).
 - `system_action`: `action`* (`control_center`, `notification_center`, `spotlight`, `shake`,
-  `toggle_mute`).
+  `toggle_mute`, `touch_fingerprint`), `finger` (1 to 10, default 1, for `touch_fingerprint`).
+  `touch_fingerprint` works on Android emulators only, and does something only when the device has
+  a screen lock and that finger is enrolled (touch it a few times while Settings enrolls one).
 - `batch`: `steps`* (each `tool`*, `arguments`, `include_image`); up to 200 steps;
   `batch` and `request_user` cannot be steps.
 

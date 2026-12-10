@@ -1337,12 +1337,13 @@ fn crown(p: &Parsed) -> Built {
 fn system(p: &Parsed) -> Built {
     if p.positionals.is_empty() {
         return Err(
-            "missing action: control-center, notification-center, spotlight, shake or toggle-mute"
+            "missing action: control-center, notification-center, spotlight, shake, toggle-mute or touch-fingerprint"
                 .into(),
         );
     }
     let mut args = Map::new();
     args.insert("action".into(), json!(snake(&p.positionals)));
+    set(&mut args, "finger", opt_whole(p, "finger")?);
     plan("system_action", args)
 }
 
@@ -2790,9 +2791,13 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "system",
         group: Group::Touch,
-        summary: "Open Control Center, Notification Center or Spotlight; shake; ring/silent.",
-        usage: "<control-center|notification-center|spotlight|shake|toggle-mute>",
-        options: &[],
+        summary: "Open Control Center, Notification Center or Spotlight; shake; ring/silent; fingerprint.",
+        usage: "<control-center|notification-center|spotlight|shake|toggle-mute|touch-fingerprint> [--finger <n>]",
+        options: &[Opt::value(
+            "finger",
+            "n",
+            "touch-fingerprint: which finger, 1 to 10. Default 1.",
+        )],
         max_positionals: 3,
         notes: "",
         example: "tether system control-center",

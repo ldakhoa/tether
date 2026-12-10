@@ -759,16 +759,19 @@ impl ToolCall {
                 }
             }
             Tool::SystemAction => {
-                let names: Vec<&'static str> =
+                let mut names: Vec<&'static str> =
                     SystemAction::ALL.iter().map(|a| a.tool_name()).collect();
+                names.push(super::emulator_events::TOUCH_FINGERPRINT);
                 let Some(name) = args.choice("action", &names)? else {
                     return Err(args.required_error("action"));
                 };
-                let action = SystemAction::ALL
+                match SystemAction::ALL
                     .into_iter()
                     .find(|a| a.tool_name() == name)
-                    .expect("listed");
-                Self::SystemAction { action }
+                {
+                    Some(action) => Self::SystemAction { action },
+                    None => Self::EmulatorEvents(super::emulator_events::Call::fingerprint(args)?),
+                }
             }
             Tool::WaitFor => {
                 let given = (

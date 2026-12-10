@@ -746,7 +746,7 @@ impl Tool {
                 "Turn an Apple Watch's Digital Crown by amount crown units over duration_ms; positive moves a list toward its end, negative back. 100 units scroll watchOS Settings about three rows and 27 move a SwiftUI crown value at medium sensitivity by about 0.7; a faster turn goes further, as on a real watch. Fails on a device without a Digital Crown."
             }
             Self::SystemAction => {
-                "Open Control Center, Notification Center or Spotlight, shake the device, or flip the ring/silent switch."
+                "Open Control Center, Notification Center or Spotlight, shake the device, flip the ring/silent switch, or touch an Android emulator's fingerprint sensor (which only does something when the device has a screen lock and an enrolled fingerprint)."
             }
             Self::WaitFor => {
                 "Wait until an element with the given label, identifier, value or role appears, or disappears when gone is true, and fail on timeout; value is what a field or control holds (a text field's text, a switch's state) and role is the kind of element, such as Button."
@@ -1347,19 +1347,26 @@ impl Tool {
                 &["amount"],
             ),
             Self::SystemAction => object(
-                with_device(props(&[(
-                    "action",
-                    choice(
-                        "What to do.",
-                        &[
-                            "control_center",
-                            "notification_center",
-                            "spotlight",
-                            "shake",
-                            "toggle_mute",
-                        ],
+                with_device(props(&[
+                    (
+                        "action",
+                        choice(
+                            "What to do.",
+                            &[
+                                "control_center",
+                                "notification_center",
+                                "spotlight",
+                                "shake",
+                                "toggle_mute",
+                                super::emulator_events::TOUCH_FINGERPRINT,
+                            ],
+                        ),
                     ),
-                )])),
+                    (
+                        "finger",
+                        integer("With touch_fingerprint: which finger, 1 to 10. Default 1."),
+                    ),
+                ])),
                 &["action"],
             ),
             Self::WaitFor => object(

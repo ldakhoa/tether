@@ -489,6 +489,7 @@ pub enum FfiEmulatorEvent {
     IncomingCall { number: String },
     EndCall { number: String },
     IncomingSms { number: String, text: String },
+    FingerprintTouch { finger: u8 },
 }
 
 impl From<&model::EmulatorEvent> for FfiEmulatorEvent {
@@ -499,6 +500,7 @@ impl From<&model::EmulatorEvent> for FfiEmulatorEvent {
             model::EmulatorEvent::IncomingSms { number, text } => {
                 Self::IncomingSms { number, text }
             }
+            model::EmulatorEvent::FingerprintTouch { finger } => Self::FingerprintTouch { finger },
         }
     }
 }

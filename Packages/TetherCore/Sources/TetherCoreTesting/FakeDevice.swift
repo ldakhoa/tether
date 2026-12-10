@@ -754,7 +754,7 @@ public final class FakeSession: DeviceSession {
 
     public func send(_ event: EmulatorEvent) async throws {
         guard device.kind == .emulator else {
-            throw DeviceError.unsupported("incoming calls and messages, which only an Android emulator takes")
+            throw DeviceError.unsupported(event.unsupportedFeature)
         }
         record(.emulatorEvent(event))
     }

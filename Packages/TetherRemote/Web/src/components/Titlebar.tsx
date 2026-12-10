@@ -6,6 +6,7 @@
 import {
   ChevronLeft,
   Copy,
+  Fingerprint,
   Keyboard,
   KeyboardOff,
   Layers3,
@@ -83,6 +84,8 @@ interface TitlebarProps {
   onHideKeyboard: () => void;
   canShake: boolean;
   onShake: () => void;
+  canTouchFingerprint: boolean;
+  onTouchFingerprint: () => void;
   onCopyScreen: () => void;
   canInspectViews: boolean;
   onInspectViews: () => void;
@@ -145,6 +148,8 @@ export function Titlebar({
   onHideKeyboard,
   canShake,
   onShake,
+  canTouchFingerprint,
+  onTouchFingerprint,
   onCopyScreen,
   canInspectViews,
   onInspectViews,
@@ -402,6 +407,17 @@ export function Titlebar({
                       shortcut="⌃⌘Z"
                       disabled={device.state !== 'booted'}
                       onClick={onShake}
+                    />
+                    <MacMenuSeparator />
+                  </>
+                )}
+                {canTouchFingerprint && (
+                  <>
+                    <MacMenuItem
+                      icon={<Fingerprint className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                      label="Touch Fingerprint Sensor"
+                      disabled={device.state !== 'booted'}
+                      onClick={onTouchFingerprint}
                     />
                     <MacMenuSeparator />
                   </>

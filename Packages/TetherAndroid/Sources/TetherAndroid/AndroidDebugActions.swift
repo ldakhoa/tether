@@ -84,14 +84,18 @@ extension AndroidSession {
     }
 
     public func send(_ event: EmulatorEvent) async throws {
-        guard !isPhysicalDevice else {
-            throw DeviceError.unsupported("incoming calls and messages, which only an Android emulator takes")
-        }
+        guard !isPhysicalDevice else { throw DeviceError.unsupported(event.unsupportedFeature) }
         guard let console else { throw DeviceError.operationFailed("The emulator's console is not reachable.") }
         guard let command = EmulatorConsoleCommands.event(event) else {
             throw DeviceError.operationFailed("The number or the message is not one the emulator takes.")
         }
         _ = try await console.commandAsync(command)
+        if case .fingerprintTouch = event {
+            // The finger rests a moment, as a person's would, and is lifted even if the caller
+            // gives up meanwhile: a finger left on the sensor blocks the next touch.
+            try? await Task.sleep(for: .milliseconds(300))
+            _ = try await console.commandAsync(EmulatorConsoleCommands.liftFinger)
+        }
     }
 
     public func addMedia(_ fileURLs: [URL]) async throws {

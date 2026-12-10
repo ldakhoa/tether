@@ -1,4 +1,5 @@
-//! `incoming_call` and `incoming_sms`, run against the scripted host.
+//! `incoming_call`, `incoming_sms` and `system_action`'s fingerprint touch, run against the
+//! scripted host.
 
 mod common;
 
@@ -160,6 +161,78 @@ async fn a_simulator_takes_no_calls() {
     )
     .await;
     assert!(failure.contains("only an Android emulator"), "{failure}");
+}
+
+#[tokio::test]
+async fn a_finger_touches_the_sensor_of_an_emulator_only() {
+    let h = with_emulator();
+    let touched = h
+        .text(
+            "system_action",
+            json!({"device": EMULATOR, "action": "touch_fingerprint"}),
+        )
+        .await;
+    assert!(
+        touched.starts_with("Touched the fingerprint sensor with finger 1."),
+        "{touched}"
+    );
+    assert!(touched.contains("screen lock"), "{touched}");
+    h.text(
+        "system_action",
+        json!({"device": EMULATOR, "action": "Touch_Fingerprint", "finger": 10}),
+    )
+    .await;
+    for finger in [json!(0), json!(11), json!("1 2")] {
+        let failure = refusal(
+            &h,
+            "system_action",
+            json!({"device": EMULATOR, "action": "touch_fingerprint", "finger": finger}),
+        )
+        .await;
+        assert!(
+            failure.contains("\"finger\" must be"),
+            "{finger}: {failure}"
+        );
+    }
+    assert_eq!(
+        events(&h),
+        vec![
+            FakeEvent::EmulatorEvent(EmulatorEvent::FingerprintTouch { finger: 1 }),
+            FakeEvent::EmulatorEvent(EmulatorEvent::FingerprintTouch { finger: 10 }),
+        ]
+    );
+    let simulator = refusal(
+        &h,
+        "system_action",
+        json!({"device": "FAKE-IPHONE", "action": "touch_fingerprint"}),
+    )
+    .await;
+    assert!(
+        simulator.contains("fingerprint sensor, which only an Android emulator"),
+        "{simulator}"
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
+async fn a_browser_touches_the_sensor_with_the_first_finger_only() {
+    let h = with_emulator();
+    browser(&h, "system_action", json!({"action": "touch_fingerprint"}))
+        .await
+        .unwrap();
+    let chosen = browser(
+        &h,
+        "system_action",
+        json!({"action": "touch_fingerprint", "finger": 2}),
+    )
+    .await;
+    assert!(matches!(chosen, Err(ToolFailure::Invalid(_))), "{chosen:?}");
+    assert_eq!(
+        events(&h),
+        vec![FakeEvent::EmulatorEvent(EmulatorEvent::FingerprintTouch {
+            finger: 1
+        })]
+    );
 }
 
 #[tokio::test]

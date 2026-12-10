@@ -164,7 +164,7 @@ public protocol DeviceSession: AnyObject, Sendable {
     func uninstallApp(bundleID: String) async throws
     func setCADebugOption(_ option: CADebugOption, enabled: Bool) async throws
     func simulateMemoryWarning() async throws
-    /// Makes a call or a text message reach an Android emulator.
+    /// Makes a call, a text message or a fingerprint touch reach an Android emulator.
     func send(_ event: EmulatorEvent) async throws
     func addMedia(_ fileURLs: [URL]) async throws
     func pasteText(_ text: String, insert: Bool) async throws
@@ -229,7 +229,7 @@ extension DeviceSession {
     }
 
     public func send(_ event: EmulatorEvent) async throws {
-        throw DeviceError.unsupported("incoming calls and messages, which only an Android emulator takes")
+        throw DeviceError.unsupported(event.unsupportedFeature)
     }
 
     public func addMedia(_ fileURLs: [URL]) async throws {

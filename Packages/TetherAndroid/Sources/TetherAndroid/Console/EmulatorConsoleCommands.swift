@@ -85,16 +85,20 @@ enum EmulatorConsoleCommands {
         return (data: state("gsm data state"), voice: state("gsm voice state"))
     }
 
-    // MARK: Calls and messages
+    // MARK: Calls, messages and the fingerprint sensor
 
-    /// The console command for one event; nil when its number or message is outside the limits,
-    /// so nothing typed can reach the console as a command of its own.
+    /// Lifts the finger that `finger touch` put on the sensor.
+    static let liftFinger = "finger remove"
+
+    /// The console command for one event; nil when its number, message or finger is outside the
+    /// limits, so nothing typed can reach the console as a command of its own.
     static func event(_ event: EmulatorEvent) -> String? {
         guard event.isValid else { return nil }
         return switch event {
         case .incomingCall(let number): "gsm call \(number)"
         case .endCall(let number): "gsm cancel \(number)"
         case .incomingSMS(let number, let text): "sms send \(number) \(escaped(text))"
+        case .fingerprintTouch(let finger): "finger touch \(finger)"
         }
     }
 

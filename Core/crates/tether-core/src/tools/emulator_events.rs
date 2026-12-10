@@ -1,6 +1,7 @@
-//! `incoming_call` and `incoming_sms`: things that reach an Android emulator from outside.
+//! `incoming_call`, `incoming_sms` and `system_action`'s `touch_fingerprint`: things that reach
+//! an Android emulator from outside.
 //!
-//! Both only act on the emulator, so neither asks the person and a paired browser may use them.
+//! All only act on the emulator, so none asks the person and a paired browser may use them.
 //! What they take is bounded here: a number is a plain phone number and a message is short plain
 //! text, because the emulator's console takes both as parts of one line.
 
@@ -17,6 +18,11 @@ pub const MAX_NUMBER_DIGITS: usize = 15;
 pub const MAX_MESSAGE_LENGTH: usize = 500;
 
 const CALL_ACTIONS: [&str; 2] = ["ring", "end"];
+
+/// The one action of `system_action` that goes to the emulator rather than to its system.
+pub const TOUCH_FINGERPRINT: &str = "touch_fingerprint";
+/// The highest finger number `touch_fingerprint` takes; the first is 1.
+pub const MAX_FINGER: i64 = 10;
 
 /// Whether `number` is an optional "+" followed by 1 to 15 digits.
 pub fn is_phone_number(number: &str) -> bool {
@@ -96,6 +102,14 @@ fn number(args: &Args) -> Result<String, ToolFailure> {
 }
 
 impl Call {
+    /// `system_action` with `touch_fingerprint`.
+    pub fn fingerprint(args: &Args) -> Result<Self, ToolFailure> {
+        let finger = args.int("finger", 1, MAX_FINGER)?.unwrap_or(1);
+        Ok(Self(EmulatorEvent::FingerprintTouch {
+            finger: finger as u8,
+        }))
+    }
+
     pub fn parse(tool: Tool, args: &Args) -> Result<Self, ToolFailure> {
         Ok(Self(match tool {
             Tool::IncomingCall => {
@@ -129,6 +143,9 @@ impl Call {
             EmulatorEvent::IncomingCall { number } => format!("Call from {number}"),
             EmulatorEvent::EndCall { number } => format!("End the call from {number}"),
             EmulatorEvent::IncomingSms { number, .. } => format!("SMS from {number}"),
+            EmulatorEvent::FingerprintTouch { finger } => {
+                format!("Touch the fingerprint sensor with finger {finger}")
+            }
         }
     }
 
@@ -144,6 +161,9 @@ impl Call {
             EmulatorEvent::IncomingSms { number, .. } => {
                 format!("Delivered a text message from {number}.")
             }
+            EmulatorEvent::FingerprintTouch { finger } => format!(
+                "Touched the fingerprint sensor with finger {finger}. That only does something when the device has a screen lock and this finger is enrolled."
+            ),
         }))
     }
 }

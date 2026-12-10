@@ -9,7 +9,8 @@
 //! so a listed tool cannot be stretched (`launch_app` takes no environment, which on a simulator
 //! could load code into the app). `batch` is not listed, so no call reaches another tool through
 //! it.
-//! `system_action` takes `shake` only, which the page offers as More Actions ▸ Shake.
+//! `system_action` takes `shake` and `touch_fingerprint` only, which the page offers in More
+//! Actions; a browser always touches with the first finger.
 //!
 //! Network capture is listed but takes a second consent: the host offers and runs the
 //! `network_*` tools only when it was made with `network_capture` on, which the app does only
@@ -494,10 +495,14 @@ pub fn remote_arguments(
         }
     }
     if spec.tool == Tool::SystemAction
-        && arguments.get("action").and_then(Value::as_str) != Some("shake")
+        && !matches!(
+            arguments.get("action").and_then(Value::as_str),
+            Some("shake" | super::emulator_events::TOUCH_FINGERPRINT)
+        )
     {
         return Err(ToolFailure::Invalid(
-            "system_action: a browser may only shake the device.".into(),
+            "system_action: a browser may only shake the device or touch its fingerprint sensor."
+                .into(),
         ));
     }
     // A missing name, or one that is not text, is left to the tool's own parsing to report.
@@ -877,7 +882,7 @@ mod tests {
     }
 
     #[test]
-    fn the_only_system_action_is_a_shake() {
+    fn the_only_system_actions_are_a_shake_and_a_fingerprint_touch() {
         for arguments in [
             "{}",
             r#"{"action":"control_center"}"#,
@@ -886,6 +891,7 @@ mod tests {
             r#"{"action":"toggle_mute"}"#,
             r#"{"action":"SHAKE"}"#,
             r#"{"action":["shake"]}"#,
+            r#"{"action":"TOUCH_FINGERPRINT"}"#,
         ] {
             let error = remote_arguments("system_action", "A", arguments).unwrap_err();
             assert!(
@@ -893,6 +899,12 @@ mod tests {
                 "{arguments}: {error:?}"
             );
         }
+        // The finger is not the browser's to choose.
+        let arguments = r#"{"action":"touch_fingerprint","finger":2}"#;
+        assert!(remote_arguments("system_action", "A", arguments).is_err());
+        let (_, arguments) =
+            remote_arguments("system_action", "A", r#"{"action":"touch_fingerprint"}"#).unwrap();
+        assert_eq!(arguments["action"], "touch_fingerprint");
         let (spec, arguments) =
             remote_arguments("system_action", "A", r#"{"action":"shake"}"#).unwrap();
         assert_eq!(spec.tool, Tool::SystemAction);
