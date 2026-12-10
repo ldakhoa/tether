@@ -37,6 +37,7 @@ import {
   SET_SETTING_TOOL,
   SYSTEM_ACTION_TOOL,
   assistantButton,
+  buttonNote,
   canMute,
   deviceRowMenu,
   muteArguments,
@@ -912,7 +913,10 @@ export function App() {
     const connection = connectionRef.current;
     if (!mirror?.deviceId || !connection) return;
     connection.send({ type: 'button', deviceId: mirror.deviceId, button });
-  }, []);
+    const device = devicesRef.current.find((entry) => entry.id === mirror.deviceId);
+    const note = device && buttonNote(device, button);
+    if (note) showToast(note);
+  }, [showToast]);
 
   const rotateDevice = useCallback(async (direction: 'left' | 'right') => {
     const mirror = mirrorRef.current;

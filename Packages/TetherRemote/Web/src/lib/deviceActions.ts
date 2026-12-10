@@ -207,6 +207,13 @@ export function assistantButton(device: Pick<Device, 'platform'>): { label: stri
   return { label: device.platform === 'android' ? 'Assistant' : 'Siri', button: 'siri' };
 }
 
+/** What the page says after a button press that shows nothing at once: an iOS simulator takes
+ *  several seconds to bring Siri up, longest the first time after a boot. */
+export function buttonNote(device: Pick<Device, 'kind' | 'platform' | 'name'>, button: HardwareButton): string | null {
+  if (button !== 'siri' || device.kind !== 'simulator' || device.platform === 'android') return null;
+  return `Asked Siri to start on ${device.name}. It can take several seconds to appear, longest the first time after a boot.`;
+}
+
 // MARK: Orientation
 
 /** The Mac's orientation picker, in `DeviceOrientation.allCases` order. */

@@ -4,6 +4,7 @@ import {
   ORIENTATIONS,
   UNMUTED_VOLUME,
   assistantButton,
+  buttonNote,
   canColdBoot,
   canMute,
   canRename,
@@ -200,4 +201,12 @@ test('Mute shows that it is still stepping the volume and cannot be chosen twice
   assert.match(muteProgress('Test iPhone', true, false), /^Muting Test iPhone: .*one button press at a time…$/);
   assert.equal(muteProgress('Test iPhone', true, true), 'Muted Test iPhone.');
   assert.equal(muteProgress('Test iPhone', false, true), 'Unmuted Test iPhone.');
+});
+
+test('Siri on a simulator says that it takes a few seconds to appear', () => {
+  const simulator = { kind: 'simulator', platform: 'ios', name: 'Test iPhone' } as const;
+  assert.match(buttonNote(simulator, 'siri') ?? '', /^Asked Siri to start on Test iPhone\. It can take several seconds/);
+  assert.equal(buttonNote(simulator, 'home'), null);
+  assert.equal(buttonNote({ kind: 'emulator', platform: 'android', name: 'Test Pixel' }, 'siri'), null);
+  assert.equal(buttonNote({ kind: 'physical', platform: 'ios', name: 'Test iPhone' }, 'siri'), null);
 });
