@@ -112,6 +112,8 @@ enum SimulatorSettings {
             try await SimulatorVolume.set(value, control: volume)
         case .voiceOver, .colorFilter:
             throw DeviceError.unsupported(unsupportedReason(for: setting) ?? "this setting")
+        case .batteryLevel, .charger, .batteryStatus, .batteryHealth, .networkSpeed, .networkLatency:
+            throw DeviceError.unsupported("an emulated battery or network link (only Android emulators have them)")
         }
     }
 
@@ -164,6 +166,9 @@ enum SimulatorSettings {
         }
         for key in [DeviceSettingKey.voiceOver, .colorFilter] {
             support[key] = .unsupported(reason: unsupportedSentence(for: key))
+        }
+        for key in DeviceSettingsSupport.emulatorOnlyKeys {
+            support[key] = .unsupported(reason: DeviceSettingsSupport.noEmulatedBatteryReason)
         }
         support[.simulatedLocation] = locationReason.map { .unsupported(reason: $0) } ?? .supported
         return support

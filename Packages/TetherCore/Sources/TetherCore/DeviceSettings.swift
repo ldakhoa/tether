@@ -66,6 +66,117 @@ public enum LiquidGlassControl: String, Sendable, Codable {
     case clearOrTinted
 }
 
+/// What an emulated battery is plugged into. The emulator's battery has only a mains (AC)
+/// charger: it reports a USB or wireless one as AC.
+public enum Charger: String, Sendable, Codable, CaseIterable {
+    case none
+    case ac
+}
+
+/// What an emulated battery says it is doing.
+public enum BatteryStatus: String, Sendable, Codable, CaseIterable {
+    case unknown
+    case charging
+    case discharging
+    case notCharging = "not-charging"
+    case full
+}
+
+/// The health an emulated battery reports, with the names Android's battery service uses.
+public enum BatteryHealth: String, Sendable, Codable, CaseIterable {
+    case good
+    case overheat
+    case dead
+    case overvoltage
+    /// An unspecified failure.
+    case failure
+}
+
+/// How fast an Android emulator's own network link carries all of its traffic, in kilobits per
+/// second each way. 0 means no limit. This is the emulator's link, not the capture proxy's
+/// conditions, which slow only captured requests.
+public struct NetworkSpeed: Hashable, Sendable, Codable {
+    public var uploadKbps: Double
+    public var downloadKbps: Double
+
+    public init(uploadKbps: Double, downloadKbps: Double) {
+        self.uploadKbps = uploadKbps
+        self.downloadKbps = downloadKbps
+    }
+
+    /// The fastest speed the emulator accepts, in kbps.
+    public static let maximumKbps: Double = 10_000_000
+
+    /// The emulator's named speeds, slowest first; `full` is no limit.
+    public static let presets: [(name: String, speed: NetworkSpeed)] = [
+        ("gsm", NetworkSpeed(uploadKbps: 14.4, downloadKbps: 14.4)),
+        ("hscsd", NetworkSpeed(uploadKbps: 14.4, downloadKbps: 57.6)),
+        ("gprs", NetworkSpeed(uploadKbps: 28.8, downloadKbps: 57.6)),
+        ("umts", NetworkSpeed(uploadKbps: 384, downloadKbps: 384)),
+        ("edge", NetworkSpeed(uploadKbps: 473.6, downloadKbps: 473.6)),
+        ("hsdpa", NetworkSpeed(uploadKbps: 5760, downloadKbps: 13980)),
+        ("lte", NetworkSpeed(uploadKbps: 58000, downloadKbps: 173000)),
+        ("evdo", NetworkSpeed(uploadKbps: 75000, downloadKbps: 280000)),
+        ("full", NetworkSpeed(uploadKbps: 0, downloadKbps: 0)),
+    ]
+
+    public static let unlimited = NetworkSpeed(uploadKbps: 0, downloadKbps: 0)
+
+    public static func preset(_ name: String) -> NetworkSpeed? {
+        let name = name == "5g" ? "full" : name
+        return presets.first { $0.name == name }?.speed
+    }
+
+    /// The preset these speeds match, if any.
+    public var presetName: String? {
+        Self.presets.first {
+            abs($0.speed.uploadKbps - uploadKbps) < 0.05 && abs($0.speed.downloadKbps - downloadKbps) < 0.05
+        }?.name
+    }
+
+    /// Each way is 0 (no limit) or from 1 kbps up to `maximumKbps`.
+    public var isValid: Bool {
+        func valid(_ kbps: Double) -> Bool { kbps == 0 || (1...Self.maximumKbps).contains(kbps) }
+        return valid(uploadKbps) && valid(downloadKbps)
+    }
+}
+
+/// The delay an Android emulator's own network link adds to all of its traffic: each packet
+/// waits between the minimum and the maximum, in milliseconds.
+public struct NetworkLatency: Hashable, Sendable, Codable {
+    public var minimumMilliseconds: Int
+    public var maximumMilliseconds: Int
+
+    public init(minimumMilliseconds: Int, maximumMilliseconds: Int) {
+        self.minimumMilliseconds = minimumMilliseconds
+        self.maximumMilliseconds = maximumMilliseconds
+    }
+
+    /// The longest delay the emulator accepts, in milliseconds.
+    public static let maximumMilliseconds = 10_000
+
+    /// The emulator's named delays, shortest first; `none` adds no delay.
+    public static let presets: [(name: String, latency: NetworkLatency)] = [
+        ("none", NetworkLatency(minimumMilliseconds: 0, maximumMilliseconds: 0)),
+        ("umts", NetworkLatency(minimumMilliseconds: 35, maximumMilliseconds: 200)),
+        ("edge", NetworkLatency(minimumMilliseconds: 80, maximumMilliseconds: 400)),
+        ("gsm", NetworkLatency(minimumMilliseconds: 150, maximumMilliseconds: 550)),
+    ]
+
+    public static let none = NetworkLatency(minimumMilliseconds: 0, maximumMilliseconds: 0)
+
+    public static func preset(_ name: String) -> NetworkLatency? {
+        presets.first { $0.name == name }?.latency
+    }
+
+    public var presetName: String? { Self.presets.first { $0.latency == self }?.name }
+
+    public var isValid: Bool {
+        minimumMilliseconds >= 0 && minimumMilliseconds <= maximumMilliseconds
+            && maximumMilliseconds <= Self.maximumMilliseconds
+    }
+}
+
 /// The Mac audio device a simulator or emulator plays through or listens to.
 public enum AudioRoute: Hashable, Sendable, Codable {
     /// Whatever the Mac's system default is, following it when it changes.
@@ -94,6 +205,14 @@ public enum DeviceSetting: Hashable, Sendable, Codable {
     case volume(Double)
     case audioOutput(AudioRoute)
     case audioInput(AudioRoute)
+    /// An emulated battery's charge, 0 to 100 percent.
+    case batteryLevel(Int)
+    case charger(Charger)
+    case batteryStatus(BatteryStatus)
+    case batteryHealth(BatteryHealth)
+    /// An Android emulator's own network link, which every connection goes through.
+    case networkSpeed(NetworkSpeed)
+    case networkLatency(NetworkLatency)
 }
 
 /// What the device's settings are now. A nil field means the device cannot report or change it.
@@ -114,6 +233,13 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
     public var volume: Double?
     public var audioOutput: AudioRoute?
     public var audioInput: AudioRoute?
+    /// An emulated battery's charge in percent.
+    public var batteryLevel: Int?
+    public var charger: Charger?
+    public var batteryStatus: BatteryStatus?
+    public var batteryHealth: BatteryHealth?
+    public var networkSpeed: NetworkSpeed?
+    public var networkLatency: NetworkLatency?
 
     public init(
         appearance: Appearance? = nil,
@@ -130,7 +256,13 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         volume: Double? = nil,
         audioOutput: AudioRoute? = nil,
         audioInput: AudioRoute? = nil,
-        liquidGlassControl: LiquidGlassControl? = nil
+        liquidGlassControl: LiquidGlassControl? = nil,
+        batteryLevel: Int? = nil,
+        charger: Charger? = nil,
+        batteryStatus: BatteryStatus? = nil,
+        batteryHealth: BatteryHealth? = nil,
+        networkSpeed: NetworkSpeed? = nil,
+        networkLatency: NetworkLatency? = nil
     ) {
         self.appearance = appearance
         self.contentSize = contentSize
@@ -147,6 +279,12 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         self.volume = volume
         self.audioOutput = audioOutput
         self.audioInput = audioInput
+        self.batteryLevel = batteryLevel
+        self.charger = charger
+        self.batteryStatus = batteryStatus
+        self.batteryHealth = batteryHealth
+        self.networkSpeed = networkSpeed
+        self.networkLatency = networkLatency
     }
 
     /// The state after `setting` is applied.
@@ -167,6 +305,12 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         case .volume(let value): copy.volume = min(max(value, 0), 1)
         case .audioOutput(let value): copy.audioOutput = value
         case .audioInput(let value): copy.audioInput = value
+        case .batteryLevel(let value): copy.batteryLevel = min(max(value, 0), 100)
+        case .charger(let value): copy.charger = value
+        case .batteryStatus(let value): copy.batteryStatus = value
+        case .batteryHealth(let value): copy.batteryHealth = value
+        case .networkSpeed(let value): copy.networkSpeed = value
+        case .networkLatency(let value): copy.networkLatency = value
         }
         return copy
     }
@@ -208,6 +352,12 @@ public enum DeviceSettingKey: String, Sendable, Codable, CodingKeyRepresentable,
     case volume
     case audioOutput
     case audioInput
+    case batteryLevel
+    case charger
+    case batteryStatus
+    case batteryHealth
+    case networkSpeed
+    case networkLatency
     /// `setSimulatedLocation(_:)` and `playRoute(_:speed:)`.
     case simulatedLocation
 }
@@ -229,6 +379,12 @@ extension DeviceSetting {
         case .volume: .volume
         case .audioOutput: .audioOutput
         case .audioInput: .audioInput
+        case .batteryLevel: .batteryLevel
+        case .charger: .charger
+        case .batteryStatus: .batteryStatus
+        case .batteryHealth: .batteryHealth
+        case .networkSpeed: .networkSpeed
+        case .networkLatency: .networkLatency
         }
     }
 }
@@ -251,6 +407,12 @@ extension DeviceSettingsState {
         case .volume: volume != nil
         case .audioOutput: audioOutput != nil
         case .audioInput: audioInput != nil
+        case .batteryLevel: batteryLevel != nil
+        case .charger: charger != nil
+        case .batteryStatus: batteryStatus != nil
+        case .batteryHealth: batteryHealth != nil
+        case .networkSpeed: networkSpeed != nil
+        case .networkLatency: networkLatency != nil
         case .simulatedLocation: simulatedLocation != nil
         }
     }
@@ -294,6 +456,14 @@ public struct DeviceSettingsSupport: Hashable, Sendable, Codable {
     public func reason(for key: DeviceSettingKey) -> String? { self[key].reason }
 
     public var supportedKeys: [DeviceSettingKey] { DeviceSettingKey.allCases.filter(isSupported) }
+
+    /// The emulated battery and network link, which only an Android emulator has.
+    public static let emulatorOnlyKeys: [DeviceSettingKey] = [
+        .batteryLevel, .charger, .batteryStatus, .batteryHealth, .networkSpeed, .networkLatency,
+    ]
+
+    /// Why a device that is not an Android emulator cannot change `emulatorOnlyKeys`.
+    public static let noEmulatedBatteryReason = "Only an Android emulator has an emulated battery and network link."
 
     /// Every setting unsupported for the same reason.
     public static func none(reason: String) -> DeviceSettingsSupport {

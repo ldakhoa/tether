@@ -429,7 +429,17 @@ public final class FakeSession: DeviceSession {
         self.device = device
         self.fakeDisplay = FakeDisplay(pixelSize: pixelSize, scale: scale)
         let pointSize = CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
-        self.state = Mutex(State(uiTree: Self.sampleTree(pointSize: pointSize), apps: Self.sampleApps))
+        var state = State(uiTree: Self.sampleTree(pointSize: pointSize), apps: Self.sampleApps)
+        // An emulator has a battery and a network link of its own, as an Android emulator does.
+        if device.kind == .emulator {
+            state.settings.batteryLevel = 100
+            state.settings.charger = .ac
+            state.settings.batteryStatus = .charging
+            state.settings.batteryHealth = .good
+            state.settings.networkSpeed = .unlimited
+            state.settings.networkLatency = NetworkLatency.none
+        }
+        self.state = Mutex(state)
     }
 
     /// A closed iPhone Duo with the simulator's two screens: the cover, and the inner screen, a
@@ -607,8 +617,12 @@ public final class FakeSession: DeviceSession {
     public func settingsSupport() async -> DeviceSettingsSupport {
         let reasons = state.withLock { $0.unsupportedSettings }
         var support = DeviceSettingsSupport()
+        let reported = state.withLock { $0.settings }
         for key in DeviceSettingKey.allCases {
             support[key] = reasons[key].map { .unsupported(reason: $0) } ?? .supported
+        }
+        for key in DeviceSettingsSupport.emulatorOnlyKeys where reasons[key] == nil && !reported.reports(key) {
+            support[key] = .unsupported(reason: DeviceSettingsSupport.noEmulatedBatteryReason)
         }
         return support
     }
@@ -616,6 +630,9 @@ public final class FakeSession: DeviceSession {
     public func apply(_ setting: DeviceSetting) async throws {
         if let reason = state.withLock({ $0.unsupportedSettings[setting.key] }) {
             throw DeviceError.unsupported(reason)
+        }
+        if DeviceSettingsSupport.emulatorOnlyKeys.contains(setting.key), !state.withLock({ $0.settings.reports(setting.key) }) {
+            throw DeviceError.unsupported(DeviceSettingsSupport.noEmulatedBatteryReason)
         }
         state.withLock { state in
             state.events.append(.setting(setting))
@@ -1183,6 +1200,12 @@ extension DeviceSettingsState {
         case .volume: copy.volume = nil
         case .audioOutput: copy.audioOutput = nil
         case .audioInput: copy.audioInput = nil
+        case .batteryLevel: copy.batteryLevel = nil
+        case .charger: copy.charger = nil
+        case .batteryStatus: copy.batteryStatus = nil
+        case .batteryHealth: copy.batteryHealth = nil
+        case .networkSpeed: copy.networkSpeed = nil
+        case .networkLatency: copy.networkLatency = nil
         case .simulatedLocation: copy.simulatedLocation = nil
         }
         return copy

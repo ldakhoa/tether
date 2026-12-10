@@ -86,10 +86,10 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::GetDeviceSettings => {
-            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass, volume and the simulated location) and say which of them this device can change; simulators, emulators and physical phones differ, so call it before set_device_setting. An iPhone or iPad simulator's volume is its own level, applied on top of the Mac's volume; 0 means it is muted. On a foldable (iPhone Duo or foldable Android) it also gives the posture and the display in use (Cover when closed, Inner when open), whose size coordinates are in."
+            "Read the device's settings (appearance, text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass, volume, an Android emulator's battery and network link, and the simulated location) and say which of them this device can change; simulators, emulators and physical phones differ, so call it before set_device_setting. An iPhone or iPad simulator's volume is its own level, applied on top of the Mac's volume; 0 means it is muted. On a foldable (iPhone Duo or foldable Android) it also gives the posture and the display in use (Cover when closed, Inner when open), whose size coordinates are in."
         }
         Tool::SetDeviceSetting => {
-            "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text, with an accessibility option on or with its animations slowed to watch a transition. On a foldable (iPhone Duo or foldable Android) posture and hinge_angle fold or unfold it, which switches between the cover and the inner display. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back. To keep an iPhone or iPad simulator quiet, set volume to 0: it mutes the simulator's apps without touching the Mac's volume or other apps, until the simulator restarts."
+            "Change one device setting, such as appearance (light or dark), text size, increase contrast, reduce motion, reduce transparency, show borders, VoiceOver, slow animations, colour filter, Liquid Glass or volume, to check an app in Dark Mode, at large text, with an accessibility option on or with its animations slowed to watch a transition. On an Android emulator, battery_level, charger, battery_status and battery_health set what its battery reports, and network_speed and network_latency slow its whole network link. On a foldable (iPhone Duo or foldable Android) posture and hinge_angle fold or unfold it, which switches between the cover and the inner display. It fails, naming the settings the device does support, when the device cannot change the one asked for. The setting stays until it is changed back. To keep an iPhone or iPad simulator quiet, set volume to 0: it mutes the simulator's apps without touching the Mac's volume or other apps, until the simulator restarts."
         }
         Tool::SetLocation => {
             "Tell the device it is at a latitude and longitude, so apps that use location see that place; it stays until clear_location or another location replaces it."
@@ -129,7 +129,7 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             properties.insert(
                 "value".into(),
                 json!({"description": format!(
-                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over and slow_animations: true or false (slow_animations plays animations ten times slower on simulators and Android devices). color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1 (volume 0 mutes; an iPhone or iPad simulator's volume moves in sixteenths). posture (foldables): \"closed\", \"half_open\" or \"open\". hinge_angle (foldables): degrees from 0 (closed) to 180 (flat)."
+                    "The new value. appearance: \"light\" or \"dark\". text_size: one of {sizes}. increase_contrast, reduce_motion, reduce_transparency, show_borders, voice_over and slow_animations: true or false (slow_animations plays animations ten times slower on simulators and Android devices). color_filter: \"none\", \"grayscale\", \"protanopia\", \"deuteranopia\" or \"tritanopia\". liquid_glass and volume: a number from 0 to 1 (volume 0 mutes; an iPhone or iPad simulator's volume moves in sixteenths). posture (foldables): \"closed\", \"half_open\" or \"open\". hinge_angle (foldables): degrees from 0 (closed) to 180 (flat). battery_level (Android emulators): percent from 0 to 100. charger: \"none\" or \"ac\". battery_status: \"unknown\", \"charging\", \"discharging\", \"not-charging\" or \"full\". battery_health: \"good\", \"overheat\", \"dead\", \"overvoltage\" or \"failure\". network_speed (Android emulators): a preset (gsm, hscsd, gprs, umts, edge, hsdpa, lte, evdo or full for no limit), kbps for both ways, or \"upload:download\" in kbps. network_latency: a preset (none, umts, edge or gsm), milliseconds, or \"minimum:maximum\" in milliseconds."
                 )}),
             );
         }
@@ -383,8 +383,127 @@ fn parse_setting(args: &Args) -> Result<DeviceSetting, ToolFailure> {
         SettingKey::SlowAnimations => DeviceSetting::SlowAnimations(on_off()?),
         SettingKey::LiquidGlass => DeviceSetting::LiquidGlass(fraction()?),
         SettingKey::Volume => DeviceSetting::Volume(fraction()?),
+        SettingKey::BatteryLevel => {
+            let number = match value {
+                Value::Number(n) => n.as_f64(),
+                Value::String(s) => s.trim().trim_end_matches('%').trim().parse::<f64>().ok(),
+                _ => None,
+            };
+            match number {
+                Some(n) if (0.0..=100.0).contains(&n) && n.fract() == 0.0 => {
+                    DeviceSetting::BatteryLevel(n as u8)
+                }
+                _ => return Err(wrong("a whole number of percent from 0 to 100")),
+            }
+        }
+        SettingKey::Charger => {
+            let chosen = one_of(&Charger::ALL.map(Charger::as_str))?;
+            DeviceSetting::Charger(
+                Charger::ALL
+                    .into_iter()
+                    .find(|c| c.as_str() == chosen)
+                    .expect("listed"),
+            )
+        }
+        SettingKey::BatteryStatus => {
+            let chosen = one_of(&BatteryStatus::ALL.map(BatteryStatus::as_str))?;
+            DeviceSetting::BatteryStatus(
+                BatteryStatus::ALL
+                    .into_iter()
+                    .find(|c| c.as_str() == chosen)
+                    .expect("listed"),
+            )
+        }
+        SettingKey::BatteryHealth => {
+            let chosen = one_of(&BatteryHealth::ALL.map(BatteryHealth::as_str))?;
+            DeviceSetting::BatteryHealth(
+                BatteryHealth::ALL
+                    .into_iter()
+                    .find(|c| c.as_str() == chosen)
+                    .expect("listed"),
+            )
+        }
+        SettingKey::NetworkSpeed => {
+            DeviceSetting::NetworkSpeed(parse_network_speed(value).ok_or_else(|| {
+                wrong(&format!(
+                    "one of {}, a speed in kbps, or \"upload:download\" in kbps, each 0 (no limit) or 1 to {}",
+                    NetworkSpeed::preset_names().join(", "),
+                    MAX_NETWORK_KBPS
+                ))
+            })?)
+        }
+        SettingKey::NetworkLatency => {
+            DeviceSetting::NetworkLatency(parse_network_latency(value).ok_or_else(|| {
+                wrong(&format!(
+                    "one of {}, a delay in milliseconds, or \"minimum:maximum\" in milliseconds, each 0 to {MAX_NETWORK_LATENCY_MS}",
+                    NetworkLatency::preset_names().join(", ")
+                ))
+            })?)
+        }
         SettingKey::SimulatedLocation => unreachable!("not a changeable setting"),
     })
+}
+
+/// A preset name, one number for both ways, or `upload:download`, in kbps with an optional
+/// unit: `lte`, `500`, `"1000:500 kbps"`.
+fn parse_network_speed(value: &Value) -> Option<NetworkSpeed> {
+    let speed = match value {
+        Value::Number(n) => {
+            let kbps = n.as_f64()?;
+            NetworkSpeed::new(kbps, kbps)
+        }
+        Value::String(text) => {
+            let text = text.trim().to_lowercase();
+            if let Some(speed) = NetworkSpeed::preset(&text) {
+                return Some(speed);
+            }
+            let text = text.trim_end_matches("kbps").trim();
+            match text.split_once(':') {
+                Some((up, down)) => NetworkSpeed::new(
+                    up.trim().parse::<f64>().ok()?,
+                    down.trim().parse::<f64>().ok()?,
+                ),
+                None => {
+                    let kbps = text.parse::<f64>().ok()?;
+                    NetworkSpeed::new(kbps, kbps)
+                }
+            }
+        }
+        _ => return None,
+    };
+    speed.is_valid().then_some(speed)
+}
+
+/// A preset name, one delay, or `minimum:maximum`, in whole milliseconds with an optional unit:
+/// `gsm`, `250`, `"100:300 ms"`.
+fn parse_network_latency(value: &Value) -> Option<NetworkLatency> {
+    let whole = |text: &str| -> Option<u32> {
+        let number = text.trim().parse::<f64>().ok()?;
+        (number >= 0.0 && number.fract() == 0.0 && number <= f64::from(u32::MAX))
+            .then_some(number as u32)
+    };
+    let latency = match value {
+        Value::Number(n) => {
+            let ms = whole(&n.to_string())?;
+            NetworkLatency::new(ms, ms)
+        }
+        Value::String(text) => {
+            let text = text.trim().to_lowercase();
+            if let Some(latency) = NetworkLatency::preset(&text) {
+                return Some(latency);
+            }
+            let text = text.trim_end_matches("ms").trim();
+            match text.split_once(':') {
+                Some((min, max)) => NetworkLatency::new(whole(min)?, whole(max)?),
+                None => {
+                    let ms = whole(text)?;
+                    NetworkLatency::new(ms, ms)
+                }
+            }
+        }
+        _ => return None,
+    };
+    latency.is_valid().then_some(latency)
 }
 
 fn parse_route(args: &Args) -> Result<Vec<GeoLocation>, ToolFailure> {
@@ -524,6 +643,14 @@ pub async fn run(
                 text.push_str(&simulator_volume_note(
                     matches!(setting, DeviceSetting::Volume(v) if *v < SIMULATOR_VOLUME_HALF_STEP),
                 ));
+            }
+            if matches!(
+                setting,
+                DeviceSetting::NetworkSpeed(_) | DeviceSetting::NetworkLatency(_)
+            ) {
+                text.push_str(
+                    " It shapes all of the emulator's traffic until it is set back (network_speed full, network_latency none) or the emulator restarts; network_set_conditions slows only requests that go through the capture proxy.",
+                );
             }
             if matches!(setting, DeviceSetting::SlowAnimations(true)) {
                 text.push_str(
@@ -690,6 +817,26 @@ async fn get(
                     SettingKey::ColorFilter => json!(state.color_filter.map(ColorFilter::as_str)),
                     SettingKey::LiquidGlass => json!(state.liquid_glass),
                     SettingKey::Volume => json!(state.volume),
+                    SettingKey::BatteryLevel => json!(state.battery_level),
+                    SettingKey::Charger => json!(state.charger.map(Charger::as_str)),
+                    SettingKey::BatteryStatus => {
+                        json!(state.battery_status.map(BatteryStatus::as_str))
+                    }
+                    SettingKey::BatteryHealth => {
+                        json!(state.battery_health.map(BatteryHealth::as_str))
+                    }
+                    SettingKey::NetworkSpeed => json!(state.network_speed.map(|speed| json!({
+                        "preset": speed.preset_name(),
+                        "upload_kbps": speed.upload_kbps,
+                        "download_kbps": speed.download_kbps,
+                    }))),
+                    SettingKey::NetworkLatency => {
+                        json!(state.network_latency.map(|latency| json!({
+                            "preset": latency.preset_name(),
+                            "minimum_ms": latency.minimum_ms,
+                            "maximum_ms": latency.maximum_ms,
+                        })))
+                    }
                     SettingKey::SimulatedLocation => {
                         json!(state.simulated_location.map(|location| {
                         json!({ "latitude": location.latitude, "longitude": location.longitude })
@@ -700,6 +847,15 @@ async fn get(
                     SettingKey::Appearance => Appearance::ALL.map(Appearance::as_str).to_vec(),
                     SettingKey::ContentSize => ContentSize::names(),
                     SettingKey::ColorFilter => ColorFilter::ALL.map(ColorFilter::as_str).to_vec(),
+                    SettingKey::Charger => Charger::ALL.map(Charger::as_str).to_vec(),
+                    SettingKey::BatteryStatus => {
+                        BatteryStatus::ALL.map(BatteryStatus::as_str).to_vec()
+                    }
+                    SettingKey::BatteryHealth => {
+                        BatteryHealth::ALL.map(BatteryHealth::as_str).to_vec()
+                    }
+                    SettingKey::NetworkSpeed => NetworkSpeed::preset_names(),
+                    SettingKey::NetworkLatency => NetworkLatency::preset_names(),
                     _ => Vec::new(),
                 };
                 (
@@ -742,7 +898,7 @@ async fn get(
         ));
     }
     let mut lines = vec![format!("Settings of {}:", device.name)];
-    let mut cannot = Vec::new();
+    let mut cannot: Vec<(String, String)> = Vec::new();
     for key in SettingKey::ALL {
         let name = key.tool_name();
         let value = state.value_text(key);
@@ -769,7 +925,13 @@ async fn get(
             );
             match value {
                 Some(value) => lines.push(format!("{name}: {value} (cannot be changed: {reason})")),
-                None => cannot.push(format!("- {name}: {reason}")),
+                // Settings next to each other that fail for the same reason share a line.
+                None => match cannot.last_mut() {
+                    Some((names, last)) if *last == reason => {
+                        *names = format!("{names}, {name}");
+                    }
+                    _ => cannot.push((name.to_owned(), reason)),
+                },
             }
         }
     }
@@ -787,6 +949,10 @@ async fn get(
     let locale_known = locale.is_ok();
     let (locale_lines, locale_cannot) = super::language::settings_lines(device, locale);
     lines.extend(locale_lines);
+    let mut cannot: Vec<String> = cannot
+        .into_iter()
+        .map(|(names, reason)| format!("- {names}: {reason}"))
+        .collect();
     cannot.extend(locale_cannot);
     if let Some(error) = read_error {
         lines.push(format!("The device could not read its settings: {error}"));
@@ -986,6 +1152,91 @@ mod tests {
                 .unwrap_err()
                 .contains("one of \"extra-small\"")
         );
+    }
+
+    #[test]
+    fn battery_and_network_settings_parse_with_their_limits() {
+        assert_eq!(
+            setting(json!({"setting": "battery_level", "value": "37%"})).unwrap(),
+            DeviceSetting::BatteryLevel(37)
+        );
+        assert_eq!(
+            setting(json!({"setting": "battery_level", "value": 100})).unwrap(),
+            DeviceSetting::BatteryLevel(100)
+        );
+        assert_eq!(
+            setting(json!({"setting": "battery_level", "value": 101})).unwrap_err(),
+            "set_device_setting: \"value\" must be a whole number of percent from 0 to 100 for battery_level."
+        );
+        assert!(setting(json!({"setting": "battery_level", "value": 12.5})).is_err());
+        assert_eq!(
+            setting(json!({"setting": "charger", "value": "AC"})).unwrap(),
+            DeviceSetting::Charger(Charger::Ac)
+        );
+        assert_eq!(
+            setting(json!({"setting": "battery_status", "value": "not_charging"})).unwrap(),
+            DeviceSetting::BatteryStatus(BatteryStatus::NotCharging)
+        );
+        assert_eq!(
+            setting(json!({"setting": "battery_health", "value": "overheat"})).unwrap(),
+            DeviceSetting::BatteryHealth(BatteryHealth::Overheat)
+        );
+        assert_eq!(
+            setting(json!({"setting": "charger", "value": "usb"})).unwrap_err(),
+            "set_device_setting: \"value\" must be one of \"none\", \"ac\" for charger."
+        );
+
+        assert_eq!(
+            setting(json!({"setting": "network_speed", "value": "LTE"})).unwrap(),
+            DeviceSetting::NetworkSpeed(NetworkSpeed::new(58000.0, 173000.0))
+        );
+        assert_eq!(
+            setting(json!({"setting": "network_speed", "value": 500})).unwrap(),
+            DeviceSetting::NetworkSpeed(NetworkSpeed::new(500.0, 500.0))
+        );
+        assert_eq!(
+            setting(json!({"setting": "network_speed", "value": "1000:14.4 kbps"})).unwrap(),
+            DeviceSetting::NetworkSpeed(NetworkSpeed::new(1000.0, 14.4))
+        );
+        assert_eq!(
+            setting(json!({"setting": "network_speed", "value": "0"})).unwrap(),
+            DeviceSetting::NetworkSpeed(NetworkSpeed::new(0.0, 0.0))
+        );
+        for bad in [
+            json!("0.5"),
+            json!("fast"),
+            json!("1:2:3"),
+            json!(20_000_000),
+            json!(-1),
+        ] {
+            assert!(
+                setting(json!({"setting": "network_speed", "value": bad}))
+                    .unwrap_err()
+                    .contains("one of gsm, hscsd, gprs, umts, edge, hsdpa, lte, evdo, full, a speed in kbps"),
+                "{bad}"
+            );
+        }
+
+        assert_eq!(
+            setting(json!({"setting": "network_latency", "value": "gprs"})).unwrap(),
+            DeviceSetting::NetworkLatency(NetworkLatency::new(35, 200))
+        );
+        assert_eq!(
+            setting(json!({"setting": "network_latency", "value": 250})).unwrap(),
+            DeviceSetting::NetworkLatency(NetworkLatency::new(250, 250))
+        );
+        assert_eq!(
+            setting(json!({"setting": "network_latency", "value": "100:300 ms"})).unwrap(),
+            DeviceSetting::NetworkLatency(NetworkLatency::new(100, 300))
+        );
+        for bad in [json!("300:100"), json!(10_001), json!("12.5"), json!(true)] {
+            assert!(
+                setting(json!({"setting": "network_latency", "value": bad}))
+                    .unwrap_err()
+                    .ends_with("each 0 to 10000 for network_latency."),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

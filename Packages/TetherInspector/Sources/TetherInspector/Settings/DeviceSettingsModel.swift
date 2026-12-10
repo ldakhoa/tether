@@ -115,6 +115,7 @@ public final class DeviceSettingsModel {
     public enum SettingField: Hashable, Sendable, CaseIterable {
         case appearance, liquidGlass, colorFilter, contentSize, reduceMotion, increaseContrast
         case showBorders, reduceTransparency, voiceOver, slowAnimations, volume, audioOutput, audioInput
+        case batteryLevel, charger, batteryStatus, batteryHealth, networkSpeed, networkLatency
 
         public init(_ setting: DeviceSetting) {
             switch setting {
@@ -131,6 +132,12 @@ public final class DeviceSettingsModel {
             case .volume: self = .volume
             case .audioOutput: self = .audioOutput
             case .audioInput: self = .audioInput
+            case .batteryLevel: self = .batteryLevel
+            case .charger: self = .charger
+            case .batteryStatus: self = .batteryStatus
+            case .batteryHealth: self = .batteryHealth
+            case .networkSpeed: self = .networkSpeed
+            case .networkLatency: self = .networkLatency
             }
         }
 
@@ -150,6 +157,12 @@ public final class DeviceSettingsModel {
             case .volume: state.volume != nil
             case .audioOutput: state.audioOutput != nil
             case .audioInput: state.audioInput != nil
+            case .batteryLevel: state.batteryLevel != nil
+            case .charger: state.charger != nil
+            case .batteryStatus: state.batteryStatus != nil
+            case .batteryHealth: state.batteryHealth != nil
+            case .networkSpeed: state.networkSpeed != nil
+            case .networkLatency: state.networkLatency != nil
             }
         }
     }
@@ -212,6 +225,18 @@ public final class DeviceSettingsModel {
         return candidates.filter { canChange($0) }
     }
 
+    /// The emulated battery's rows, on an Android emulator.
+    public var availableBatteryFields: [SettingField] {
+        guard supportsSettings else { return [] }
+        return [SettingField.batteryLevel, .charger, .batteryStatus, .batteryHealth].filter { canChange($0) }
+    }
+
+    /// The emulator's own network link: its speed and latency, on an Android emulator.
+    public var availableNetworkLinkFields: [SettingField] {
+        guard supportsSettings else { return [] }
+        return [SettingField.networkSpeed, .networkLatency].filter { canChange($0) }
+    }
+
     /// Whether the Location card is shown: omitted whenever the device cannot simulate location.
     public var showsLocationCard: Bool { supportsLocation }
 
@@ -221,6 +246,7 @@ public final class DeviceSettingsModel {
     /// Whether at least one setting or location control is available to show.
     public var hasAvailableControls: Bool {
         !availableDisplayFields.isEmpty || showsLocationCard || !availableSoundFields.isEmpty
+            || !availableBatteryFields.isEmpty || !availableNetworkLinkFields.isEmpty
     }
 
     /// Platform-idiomatic row title for `field`.
@@ -240,6 +266,12 @@ public final class DeviceSettingsModel {
             case .volume: "Media Volume"
             case .audioOutput: "Output"
             case .audioInput: "Input"
+            case .batteryLevel: "Level"
+            case .charger: "Charger"
+            case .batteryStatus: "Status"
+            case .batteryHealth: "Health"
+            case .networkSpeed: "Speed"
+            case .networkLatency: "Latency"
             }
         }
         return switch field {
@@ -256,7 +288,85 @@ public final class DeviceSettingsModel {
         case .volume: "Sound"
         case .audioOutput: "Output"
         case .audioInput: "Input"
+        case .batteryLevel: "Level"
+        case .charger: "Charger"
+        case .batteryStatus: "Status"
+        case .batteryHealth: "Health"
+        case .networkSpeed: "Speed"
+        case .networkLatency: "Latency"
         }
+    }
+
+    // MARK: Emulated network link
+
+    /// Custom speeds in kbps and latencies in milliseconds, as typed.
+    public var uploadKbpsText = ""
+    public var downloadKbpsText = ""
+    public var minimumLatencyText = ""
+    public var maximumLatencyText = ""
+
+    /// The typed speeds, when each is 0 (no limit) or 1 to the emulator's maximum.
+    public var enteredNetworkSpeed: NetworkSpeed? {
+        guard let upload = Self.number(uploadKbpsText), let download = Self.number(downloadKbpsText) else { return nil }
+        let speed = NetworkSpeed(uploadKbps: upload, downloadKbps: download)
+        return speed.isValid ? speed : nil
+    }
+
+    public var networkSpeedValidationMessage: String? {
+        if uploadKbpsText.isEmpty && downloadKbpsText.isEmpty { return nil }
+        return enteredNetworkSpeed == nil
+            ? "Each speed is 0 (no limit) or 1 to \(Int(NetworkSpeed.maximumKbps).formatted()) kbps." : nil
+    }
+
+    /// The typed latencies, when both are whole milliseconds within the emulator's limit and
+    /// the minimum is no more than the maximum.
+    public var enteredNetworkLatency: NetworkLatency? {
+        guard let minimum = Int(minimumLatencyText.trimmingCharacters(in: .whitespaces)),
+            let maximum = Int(maximumLatencyText.trimmingCharacters(in: .whitespaces))
+        else { return nil }
+        let latency = NetworkLatency(minimumMilliseconds: minimum, maximumMilliseconds: maximum)
+        return latency.isValid ? latency : nil
+    }
+
+    public var networkLatencyValidationMessage: String? {
+        if minimumLatencyText.isEmpty && maximumLatencyText.isEmpty { return nil }
+        return enteredNetworkLatency == nil
+            ? "Enter whole milliseconds from 0 to \(NetworkLatency.maximumMilliseconds.formatted()), the minimum no more than the maximum." : nil
+    }
+
+    /// Fills the custom fields with what the emulator uses now.
+    public func fillNetworkLink() {
+        if let speed = state?.networkSpeed {
+            uploadKbpsText = Self.format(speed.uploadKbps)
+            downloadKbpsText = Self.format(speed.downloadKbps)
+        }
+        if let latency = state?.networkLatency {
+            minimumLatencyText = String(latency.minimumMilliseconds)
+            maximumLatencyText = String(latency.maximumMilliseconds)
+        }
+    }
+
+    /// "LTE", "No Limit", or "1,000 ↑ 500 ↓ kbps".
+    public static func title(for speed: NetworkSpeed) -> String {
+        if let name = speed.presetName { return speedPresetTitle(name) }
+        let up = speed.uploadKbps == 0 ? "∞" : format(speed.uploadKbps)
+        let down = speed.downloadKbps == 0 ? "∞" : format(speed.downloadKbps)
+        return "\(up) ↑ \(down) ↓ kbps"
+    }
+
+    /// "None", "GSM", or "100–300 ms".
+    public static func title(for latency: NetworkLatency) -> String {
+        if let name = latency.presetName { return latencyPresetTitle(name) }
+        if latency.minimumMilliseconds == latency.maximumMilliseconds { return "\(latency.minimumMilliseconds) ms" }
+        return "\(latency.minimumMilliseconds)–\(latency.maximumMilliseconds) ms"
+    }
+
+    public static func speedPresetTitle(_ name: String) -> String {
+        name == "full" ? "No Limit" : name.uppercased()
+    }
+
+    public static func latencyPresetTitle(_ name: String) -> String {
+        name == "none" ? "None" : name.uppercased()
     }
 
     // MARK: Settings

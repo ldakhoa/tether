@@ -4,6 +4,7 @@
 
 import { Loader2, Play, Trash2, Upload } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { NetworkLatencyValue, NetworkSpeedValue } from '../lib/emulatorLink.ts';
 import { buildStatusBarArgs, parseJSON, replyText } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool, Device, RemoteResult } from '../types.ts';
@@ -12,6 +13,8 @@ import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
+import { BatteryControls, NetworkLinkControls, shown } from './EmulatorSettings.tsx';
+import type { EmulatorSetting } from './EmulatorSettings.tsx';
 import { Icon } from './Icon.tsx';
 import { SimulatorControls } from './SimulatorControls.tsx';
 
@@ -35,7 +38,15 @@ interface LocaleState {
 }
 
 interface Snapshot {
-  settings: Partial<Record<(typeof DISPLAY_FIELDS)[number][0] | 'volume', Setting>> & { location?: Setting<Coordinates> };
+  settings: Partial<Record<(typeof DISPLAY_FIELDS)[number][0] | 'volume', Setting>> & {
+    location?: Setting<Coordinates>;
+    battery_level?: EmulatorSetting<number>;
+    charger?: EmulatorSetting<string>;
+    battery_status?: EmulatorSetting<string>;
+    battery_health?: EmulatorSetting<string>;
+    network_speed?: EmulatorSetting<NetworkSpeedValue>;
+    network_latency?: EmulatorSetting<NetworkLatencyValue>;
+  };
   locale?: LocaleState;
   liquidGlassTintOnly: boolean;
   readError: string | null;
@@ -137,6 +148,7 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
     return () => { request.current += 1; };
   }, [sync]);
 
+  const settings = state?.settings;
   const location = state?.settings.location;
   const volume = state?.settings.volume;
   const canChange = toolNames.has('set_device_setting');
@@ -175,7 +187,7 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
             <span>Reading settings…</span>
           </div>
         )}
-        {state && (
+        {state && settings && (
           <>
             {visibleDisplayFields.length > 0 && (
               <section className="mac-card px-2.5 divide-y divide-separator" aria-label="Display and Accessibility">
@@ -219,6 +231,28 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
                   onApply={(value) => apply('volume', value)}
                 />
               </section>
+            )}
+
+            {[settings.battery_level, settings.charger, settings.battery_status, settings.battery_health].some(shown) && (
+              <BatteryControls
+                level={settings.battery_level}
+                charger={settings.charger}
+                status={settings.battery_status}
+                health={settings.battery_health}
+                editable={canChange}
+                busy={busy}
+                onApply={apply}
+              />
+            )}
+
+            {[settings.network_speed, settings.network_latency].some(shown) && (
+              <NetworkLinkControls
+                speed={settings.network_speed}
+                latency={settings.network_latency}
+                editable={canChange}
+                busy={busy}
+                onApply={apply}
+              />
             )}
 
             {location && location.supported && (

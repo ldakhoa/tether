@@ -849,7 +849,9 @@ private final class OneFingerSession: DeviceSession, @unchecked Sendable {
 
     @Test func fakeReportsAndEnforcesUnsupportedSettings() async throws {
         let session = FakeSession(device: FakeBackend.sampleDevices()[0])
-        #expect(await session.settingsSupport().supportedKeys.count == DeviceSettingKey.allCases.count)
+        // A sample iPhone simulator changes everything but an emulator's battery and network link.
+        #expect(await session.settingsSupport().supportedKeys
+            == DeviceSettingKey.allCases.filter { !DeviceSettingsSupport.emulatorOnlyKeys.contains($0) })
         session.setUnsupportedSettings([.volume: "No volume here."])
         #expect(try await session.settings().volume == nil)
         #expect(await session.settingsSupport().reason(for: .volume) == "No volume here.")

@@ -131,6 +131,103 @@ extension FfiColorFilter {
     }
 }
 
+extension Charger {
+    init(_ value: FfiCharger) {
+        self =
+            switch value {
+            case .none: .none
+            case .ac: .ac
+            }
+    }
+}
+
+extension FfiCharger {
+    init(_ value: Charger) {
+        self =
+            switch value {
+            case .none: .none
+            case .ac: .ac
+            }
+    }
+}
+
+extension BatteryStatus {
+    init(_ value: FfiBatteryStatus) {
+        self =
+            switch value {
+            case .unknown: .unknown
+            case .charging: .charging
+            case .discharging: .discharging
+            case .notCharging: .notCharging
+            case .full: .full
+            }
+    }
+}
+
+extension FfiBatteryStatus {
+    init(_ value: BatteryStatus) {
+        self =
+            switch value {
+            case .unknown: .unknown
+            case .charging: .charging
+            case .discharging: .discharging
+            case .notCharging: .notCharging
+            case .full: .full
+            }
+    }
+}
+
+extension BatteryHealth {
+    init(_ value: FfiBatteryHealth) {
+        self =
+            switch value {
+            case .good: .good
+            case .overheat: .overheat
+            case .dead: .dead
+            case .overvoltage: .overvoltage
+            case .failure: .failure
+            }
+    }
+}
+
+extension FfiBatteryHealth {
+    init(_ value: BatteryHealth) {
+        self =
+            switch value {
+            case .good: .good
+            case .overheat: .overheat
+            case .dead: .dead
+            case .overvoltage: .overvoltage
+            case .failure: .failure
+            }
+    }
+}
+
+extension NetworkSpeed {
+    init(_ value: FfiNetworkSpeed) {
+        self.init(uploadKbps: value.uploadKbps, downloadKbps: value.downloadKbps)
+    }
+}
+
+extension FfiNetworkSpeed {
+    init(_ value: NetworkSpeed) {
+        self.init(uploadKbps: value.uploadKbps, downloadKbps: value.downloadKbps)
+    }
+}
+
+extension NetworkLatency {
+    init(_ value: FfiNetworkLatency) {
+        self.init(minimumMilliseconds: Int(value.minimumMs), maximumMilliseconds: Int(value.maximumMs))
+    }
+}
+
+extension FfiNetworkLatency {
+    init(_ value: NetworkLatency) {
+        self.init(
+            minimumMs: UInt32(clamping: value.minimumMilliseconds), maximumMs: UInt32(clamping: value.maximumMilliseconds))
+    }
+}
+
 extension DeviceSetting {
     init(_ setting: FfiDeviceSetting) {
         self =
@@ -146,6 +243,12 @@ extension DeviceSetting {
             case .colorFilter(let value): .colorFilter(ColorFilter(value))
             case .liquidGlass(let value): .liquidGlass(value)
             case .volume(let value): .volume(value)
+            case .batteryLevel(let percent): .batteryLevel(Int(percent))
+            case .charger(let value): .charger(Charger(value))
+            case .batteryStatus(let value): .batteryStatus(BatteryStatus(value))
+            case .batteryHealth(let value): .batteryHealth(BatteryHealth(value))
+            case .networkSpeed(let value): .networkSpeed(NetworkSpeed(value))
+            case .networkLatency(let value): .networkLatency(NetworkLatency(value))
             }
     }
 }
@@ -165,6 +268,12 @@ extension FfiSettingsState {
             liquidGlass: state.liquidGlass,
             liquidGlassTintOnly: state.liquidGlassControl == .clearOrTinted,
             volume: state.volume,
+            batteryLevel: state.batteryLevel.map { UInt8(clamping: $0) },
+            charger: state.charger.map(FfiCharger.init),
+            batteryStatus: state.batteryStatus.map(FfiBatteryStatus.init),
+            batteryHealth: state.batteryHealth.map(FfiBatteryHealth.init),
+            networkSpeed: state.networkSpeed.map(FfiNetworkSpeed.init),
+            networkLatency: state.networkLatency.map(FfiNetworkLatency.init),
             simulatedLocation: state.simulatedLocation.map(FfiGeoLocation.init)
         )
     }
@@ -185,6 +294,12 @@ extension FfiSettingKey {
         case .colorFilter: self = .colorFilter
         case .liquidGlass: self = .liquidGlass
         case .volume: self = .volume
+        case .batteryLevel: self = .batteryLevel
+        case .charger: self = .charger
+        case .batteryStatus: self = .batteryStatus
+        case .batteryHealth: self = .batteryHealth
+        case .networkSpeed: self = .networkSpeed
+        case .networkLatency: self = .networkLatency
         case .simulatedLocation: self = .simulatedLocation
         case .audioOutput, .audioInput: return nil
         }

@@ -193,7 +193,8 @@ pub fn sample_tree(size: Size) -> UiElement {
         ])
 }
 
-/// A device in its factory state: everything reported, the location not simulated.
+/// A simulator in its factory state: every setting a simulator has reported, the location not
+/// simulated, and no emulated battery or network link.
 pub fn sample_settings() -> DeviceSettingsState {
     DeviceSettingsState {
         appearance: Some(Appearance::Light),
@@ -209,6 +210,7 @@ pub fn sample_settings() -> DeviceSettingsState {
         liquid_glass_tint_only: false,
         volume: Some(0.5),
         simulated_location: None,
+        ..Default::default()
     }
 }
 
@@ -225,8 +227,18 @@ fn apply_to(state: &mut DeviceSettingsState, setting: DeviceSetting) {
         DeviceSetting::ColorFilter(v) => state.color_filter = Some(v),
         DeviceSetting::LiquidGlass(v) => state.liquid_glass = Some(v.clamp(0.0, 1.0)),
         DeviceSetting::Volume(v) => state.volume = Some(v.clamp(0.0, 1.0)),
+        DeviceSetting::BatteryLevel(v) => state.battery_level = Some(v.min(100)),
+        DeviceSetting::Charger(v) => state.charger = Some(v),
+        DeviceSetting::BatteryStatus(v) => state.battery_status = Some(v),
+        DeviceSetting::BatteryHealth(v) => state.battery_health = Some(v),
+        DeviceSetting::NetworkSpeed(v) => state.network_speed = Some(v),
+        DeviceSetting::NetworkLatency(v) => state.network_latency = Some(v),
     }
 }
+
+/// Why the fake cannot change the battery or the network link.
+pub const FAKE_NO_EMULATOR_REASON: &str =
+    "Only an Android emulator has an emulated battery and network link.";
 
 fn clear_setting(state: &mut DeviceSettingsState, key: SettingKey) {
     match key {
@@ -241,6 +253,12 @@ fn clear_setting(state: &mut DeviceSettingsState, key: SettingKey) {
         SettingKey::ColorFilter => state.color_filter = None,
         SettingKey::LiquidGlass => state.liquid_glass = None,
         SettingKey::Volume => state.volume = None,
+        SettingKey::BatteryLevel => state.battery_level = None,
+        SettingKey::Charger => state.charger = None,
+        SettingKey::BatteryStatus => state.battery_status = None,
+        SettingKey::BatteryHealth => state.battery_health = None,
+        SettingKey::NetworkSpeed => state.network_speed = None,
+        SettingKey::NetworkLatency => state.network_latency = None,
         SettingKey::SimulatedLocation => state.simulated_location = None,
     }
 }
@@ -733,6 +751,12 @@ impl FakeSession {
         self.state().settings
     }
 
+    /// Replaces what the device reports, as an Android emulator does with its battery and
+    /// network link.
+    pub fn set_settings(&self, settings: DeviceSettingsState) {
+        self.state().settings = settings;
+    }
+
     /// Makes these settings unsupported, as a simulator is for VoiceOver or colour filters: their
     /// fields read `None`, `settings_support` gives the reason and `apply_setting` fails.
     pub fn set_unsupported_settings(&self, reasons: HashMap<SettingKey, String>) {
@@ -1093,8 +1117,20 @@ impl DeviceSession for FakeSession {
     }
 
     async fn settings_support(&self) -> DeviceSettingsSupport {
-        let reasons = self.state().unsupported_settings.clone();
+        let state = self.state();
+        let reasons = state.unsupported_settings.clone();
         let mut support = DeviceSettingsSupport::all();
+        // Like a simulator, the fake has no emulated battery or network link until a test gives
+        // it one through `set_settings`.
+        for key in SettingKey::EMULATOR_ONLY {
+            if !state.settings.reports(key) {
+                support.set(
+                    key,
+                    SettingSupport::Unsupported(FAKE_NO_EMULATOR_REASON.into()),
+                );
+            }
+        }
+        drop(state);
         for (key, reason) in reasons {
             support.set(key, SettingSupport::Unsupported(reason));
         }

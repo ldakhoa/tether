@@ -47,6 +47,9 @@ let usage = """
       settings <avd>
       set <avd> appearance light|dark
       set <avd> contentSize <size>             extra-small … accessibility-extra-extra-extra-large
+      set <avd> batteryLevel <0-100>           and charger none|ac, batteryStatus <status>,
+                                               batteryHealth <health> on an emulator
+      set <avd> networkSpeed <preset|up:down>  kbps; networkLatency <preset|min:max> in ms
       location <avd> set <lat> <lon>
       watch-frames <avd> [seconds]
       measure <avd> [seconds]                  frame rate and input latency of every mechanism
@@ -337,6 +340,12 @@ func run(_ arguments: [String]) async throws {
         try await withSession(try argument(1, arguments)) { session in
             let settings = try await session.settings()
             print("appearance \(settings.appearance?.rawValue ?? "?"), contentSize \(settings.contentSize?.rawValue ?? "?")")
+            if let level = settings.batteryLevel {
+                print("battery \(level)%, charger \(settings.charger?.rawValue ?? "?"), status \(settings.batteryStatus?.rawValue ?? "?"), health \(settings.batteryHealth?.rawValue ?? "?")")
+            }
+            if let speed = settings.networkSpeed, let latency = settings.networkLatency {
+                print("network speed \(speed.presetName ?? "\(speed.uploadKbps):\(speed.downloadKbps) kbps"), latency \(latency.presetName ?? "\(latency.minimumMilliseconds):\(latency.maximumMilliseconds) ms")")
+            }
         }
     case "set":
         let name = try argument(2, arguments)
@@ -349,6 +358,40 @@ func run(_ arguments: [String]) async throws {
         case "contentSize":
             guard let size = ContentSize(rawValue: value) else { throw UsageError() }
             setting = .contentSize(size)
+        case "batteryLevel":
+            guard let level = Int(value) else { throw UsageError() }
+            setting = .batteryLevel(level)
+        case "charger":
+            guard let charger = Charger(rawValue: value) else { throw UsageError() }
+            setting = .charger(charger)
+        case "batteryStatus":
+            guard let status = BatteryStatus(rawValue: value) else { throw UsageError() }
+            setting = .batteryStatus(status)
+        case "batteryHealth":
+            guard let health = BatteryHealth(rawValue: value) else { throw UsageError() }
+            setting = .batteryHealth(health)
+        case "networkSpeed":
+            let parts = value.split(separator: ":").compactMap { Double($0) }
+            if let preset = NetworkSpeed.preset(value) {
+                setting = .networkSpeed(preset)
+            } else if parts.count == 2 {
+                setting = .networkSpeed(NetworkSpeed(uploadKbps: parts[0], downloadKbps: parts[1]))
+            } else if parts.count == 1 {
+                setting = .networkSpeed(NetworkSpeed(uploadKbps: parts[0], downloadKbps: parts[0]))
+            } else {
+                throw UsageError()
+            }
+        case "networkLatency":
+            let parts = value.split(separator: ":").compactMap { Int($0) }
+            if let preset = NetworkLatency.preset(value) {
+                setting = .networkLatency(preset)
+            } else if parts.count == 2 {
+                setting = .networkLatency(NetworkLatency(minimumMilliseconds: parts[0], maximumMilliseconds: parts[1]))
+            } else if parts.count == 1 {
+                setting = .networkLatency(NetworkLatency(minimumMilliseconds: parts[0], maximumMilliseconds: parts[0]))
+            } else {
+                throw UsageError()
+            }
         default:
             throw UsageError()
         }

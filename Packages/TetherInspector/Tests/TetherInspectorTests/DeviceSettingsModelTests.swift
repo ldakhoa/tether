@@ -56,6 +56,7 @@ import TetherInspectorTesting
         case .volume(let value): #expect(state.volume == value)
         case .audioOutput(let value): #expect(state.audioOutput == value)
         case .audioInput(let value): #expect(state.audioInput == value)
+        default: Issue.record("an emulator's setting, tested in emulatorBatteryAndNetworkLink")
         }
         #expect(model.errorMessage == nil)
         #expect(model.applying.isEmpty)
@@ -85,6 +86,71 @@ import TetherInspectorTesting
         await model.apply(setting)
         #expect(model.state == before)
         #expect(model.errorMessage == "Not now.")
+    }
+
+    /// A fake Android emulator, which has a battery and a network link of its own.
+    private func emulator() -> FakeSession {
+        FakeSession(device: DeviceDescriptor(
+            id: "00000000-0000-0000-0000-00000000A001", name: "Test Pixel", kind: .emulator, platform: .android,
+            osVersion: "15", modelName: "Pixel 9", state: .booted, backendID: "android"
+        ))
+    }
+
+    @Test(arguments: [
+        DeviceSetting.batteryLevel(15),
+        .charger(.none),
+        .batteryStatus(.discharging),
+        .batteryHealth(.overheat),
+        .networkSpeed(NetworkSpeed(uploadKbps: 1000, downloadKbps: 500)),
+        .networkLatency(NetworkLatency(minimumMilliseconds: 150, maximumMilliseconds: 550)),
+    ])
+    func emulatorBatteryAndNetworkLink(_ setting: DeviceSetting) async throws {
+        let session = emulator()
+        let model = DeviceSettingsModel(session: session, audioDevices: devices)
+        await model.refresh()
+        #expect(model.availableBatteryFields == [.batteryLevel, .charger, .batteryStatus, .batteryHealth])
+        #expect(model.availableNetworkLinkFields == [.networkSpeed, .networkLatency])
+        await model.apply(setting)
+        #expect(session.events == [.setting(setting)])
+        #expect(model.state == (try await session.settings()))
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test func aSimulatorHasNoBatteryOrNetworkLinkCards() async {
+        let model = DeviceSettingsModel(session: base, audioDevices: devices)
+        await model.refresh()
+        #expect(model.availableBatteryFields.isEmpty)
+        #expect(model.availableNetworkLinkFields.isEmpty)
+        let support = await base.settingsSupport()
+        #expect(support.reason(for: .networkSpeed) == DeviceSettingsSupport.noEmulatedBatteryReason)
+    }
+
+    @Test func customNetworkValuesAreCheckedBeforeTheyAreSent() async {
+        let model = DeviceSettingsModel(session: emulator(), audioDevices: devices)
+        await model.refresh()
+        model.fillNetworkLink()
+        #expect(model.uploadKbpsText == "0")
+        #expect(model.enteredNetworkSpeed == .unlimited)
+        model.uploadKbpsText = "0.5"
+        #expect(model.enteredNetworkSpeed == nil)
+        #expect(model.networkSpeedValidationMessage?.hasPrefix("Each speed is 0 (no limit) or 1 to ") == true)
+        model.uploadKbpsText = "1000"
+        model.downloadKbpsText = "12.5"
+        #expect(model.enteredNetworkSpeed == NetworkSpeed(uploadKbps: 1000, downloadKbps: 12.5))
+
+        model.minimumLatencyText = "300"
+        model.maximumLatencyText = "100"
+        #expect(model.enteredNetworkLatency == nil)
+        #expect(model.networkLatencyValidationMessage != nil)
+        model.minimumLatencyText = "100"
+        model.maximumLatencyText = "300"
+        #expect(model.enteredNetworkLatency == NetworkLatency(minimumMilliseconds: 100, maximumMilliseconds: 300))
+
+        #expect(DeviceSettingsModel.title(for: NetworkSpeed.unlimited) == "No Limit")
+        #expect(DeviceSettingsModel.title(for: NetworkSpeed(uploadKbps: 473.6, downloadKbps: 473.6)) == "EDGE")
+        #expect(DeviceSettingsModel.title(for: NetworkSpeed(uploadKbps: 1000, downloadKbps: 0)) == "1000 ↑ ∞ ↓ kbps")
+        #expect(DeviceSettingsModel.title(for: NetworkLatency(minimumMilliseconds: 100, maximumMilliseconds: 300)) == "100–300 ms")
+        #expect(DeviceSettingsModel.title(for: NetworkLatency.none) == "None")
     }
 
     @Test func showsTheChangeWhileItIsApplied() async {

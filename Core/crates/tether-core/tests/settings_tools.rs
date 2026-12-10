@@ -99,6 +99,12 @@ fn the_new_tools_are_described_for_an_agent_and_need_no_approval() {
             "color_filter",
             "liquid_glass",
             "volume",
+            "battery_level",
+            "charger",
+            "battery_status",
+            "battery_health",
+            "network_speed",
+            "network_latency",
             "posture",
             "hinge_angle"
         ]
@@ -150,8 +156,10 @@ async fn reads_every_setting_and_what_is_supported() {
             // The sample device is an iPhone simulator, whose volume is its own.
             "volume: 0.5 (the simulator's own volume, applied on top of the Mac's volume; 0 mutes it)",
             "location: not simulated (the device uses its own)",
-            // The sample device cannot read or change its language and region.
+            // The sample device has no emulated battery or network link, and cannot read or
+            // change its language and region.
             "This device cannot change:",
+            "- battery_level, charger, battery_status, battery_health, network_speed, network_latency: Only an Android emulator has an emulated battery and network link.",
             "- language and region: this device does not support it.",
             "Change one with set_device_setting; use set_location, clear_location and play_route for the location.",
         ],
@@ -1114,4 +1122,141 @@ async fn wait_for_still_matches_label_and_identifier_and_wants_exactly_one() {
     for key in ["label", "identifier", "value", "role", "timeout_ms", "gone"] {
         assert!(schema["properties"][key].is_object(), "{key}");
     }
+}
+
+// MARK: An emulator's battery and network link
+
+/// The fake as an Android emulator: it reports a battery and a network link, so it can change
+/// them.
+fn emulator(h: &Harness) {
+    h.phone().set_settings(DeviceSettingsState {
+        battery_level: Some(100),
+        charger: Some(Charger::Ac),
+        battery_status: Some(BatteryStatus::Charging),
+        battery_health: Some(BatteryHealth::Good),
+        network_speed: Some(NetworkSpeed::new(0.0, 0.0)),
+        network_latency: Some(NetworkLatency::new(0, 0)),
+        ..h.phone().settings_now()
+    });
+}
+
+#[tokio::test]
+async fn an_emulator_s_battery_is_read_and_set() {
+    let h = Harness::new(vec![]);
+    emulator(&h);
+    let text = h.text("get_device_settings", json!({})).await;
+    for line in [
+        "battery_level: 100%",
+        "charger: ac",
+        "battery_status: charging",
+        "battery_health: good",
+        "network_speed: full",
+        "network_latency: none",
+    ] {
+        assert!(text.contains(&format!("\n{line}\n")), "{line}: {text}");
+    }
+    assert!(!text.contains("Only an Android emulator"), "{text}");
+
+    for (arguments, reported) in [
+        (
+            json!({"setting": "battery_level", "value": "15%"}),
+            "battery_level: 15%",
+        ),
+        (
+            json!({"setting": "charger", "value": "none"}),
+            "charger: none",
+        ),
+        (
+            json!({"setting": "battery_status", "value": "discharging"}),
+            "battery_status: discharging",
+        ),
+        (
+            json!({"setting": "battery_health", "value": "overheat"}),
+            "battery_health: overheat",
+        ),
+    ] {
+        let text = h.text("set_device_setting", arguments).await;
+        assert!(
+            text.contains(&format!("The device reports {reported}.")),
+            "{text}"
+        );
+    }
+    let now = h.phone().settings_now();
+    assert_eq!(now.battery_level, Some(15));
+    assert_eq!(now.charger, Some(Charger::None));
+    assert_eq!(now.battery_status, Some(BatteryStatus::Discharging));
+    assert_eq!(now.battery_health, Some(BatteryHealth::Overheat));
+}
+
+#[tokio::test]
+async fn an_emulator_s_network_link_is_shaped_and_said_to_differ_from_capture() {
+    let h = Harness::new(vec![]);
+    emulator(&h);
+    let text = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "network_speed", "value": "edge"}),
+        )
+        .await;
+    assert!(
+        text.contains("The device reports network_speed: edge."),
+        "{text}"
+    );
+    assert!(text.contains("network_set_conditions slows only"), "{text}");
+    let text = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "network_latency", "value": "100:300"}),
+        )
+        .await;
+    assert!(
+        text.contains("The device reports network_latency: 100:300 ms."),
+        "{text}"
+    );
+    let json_text = h
+        .text("get_device_settings", json!({"format": "json"}))
+        .await;
+    let value: Value = serde_json::from_str(&json_text).unwrap();
+    let settings = &value["settings"];
+    assert_eq!(
+        settings["network_speed"]["value"],
+        json!({"preset": "edge", "upload_kbps": 473.6, "download_kbps": 473.6})
+    );
+    assert_eq!(
+        settings["network_latency"]["value"],
+        json!({"preset": null, "minimum_ms": 100, "maximum_ms": 300})
+    );
+    assert_eq!(
+        settings["network_latency"]["choices"],
+        json!(["none", "umts", "edge", "gsm"])
+    );
+    assert_eq!(settings["battery_level"]["value"], json!(100));
+    assert_eq!(settings["charger"]["choices"], json!(["none", "ac"]));
+    assert_eq!(settings["charger"]["supported"], json!(true));
+}
+
+#[tokio::test]
+async fn a_simulator_cannot_change_the_emulator_s_battery() {
+    let h = Harness::new(vec![]);
+    let message = failure(
+        h.call(
+            "set_device_setting",
+            json!({"setting": "battery_level", "value": 50}),
+        )
+        .await,
+    );
+    assert!(
+        message.contains(" cannot change battery_level: Only an Android emulator has an emulated battery and network link. It can change: appearance,"),
+        "{message}"
+    );
+    let json_text = h
+        .text("get_device_settings", json!({"format": "json"}))
+        .await;
+    let value: Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(
+        value["settings"]["network_speed"]["supported"],
+        json!(false)
+    );
+    assert_eq!(value["settings"]["network_speed"]["value"], Value::Null);
+    assert!(changes(&h).is_empty());
 }

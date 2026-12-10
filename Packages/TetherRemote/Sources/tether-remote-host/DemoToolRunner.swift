@@ -34,6 +34,8 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "list_crash_reports", title: "List crash reports"),
             RemoteTool(name: "read_crash_report", title: "Read crash report"),
             RemoteTool(name: "system_action", title: "System action"),
+            RemoteTool(name: "get_device_settings", title: "Read device settings"),
+            RemoteTool(name: "set_device_setting", title: "Change a device setting"),
             RemoteTool(name: "list_simulator_models", title: "List simulator models"),
             RemoteTool(name: "create_simulator", title: "Create simulator"),
             RemoteTool(name: "lookin_status", title: "Find apps to inspect"),
@@ -140,6 +142,20 @@ final class DemoToolRunner: RemoteToolRunner {
             try await session.perform(.shake)
             append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Shaken for \(call.clientName)"))
             return RemoteToolOutput(text: "Shook the device.")
+        case "get_device_settings":
+            return RemoteToolOutput(text: try await DemoDeviceSettings.read(session))
+        case "set_device_setting":
+            switch DemoDeviceSettings.setting(arguments) {
+            case .success(let setting):
+                do {
+                    try await session.apply(setting)
+                } catch {
+                    return RemoteToolOutput(text: "set_device_setting: \(error.localizedDescription)", isError: true)
+                }
+                return RemoteToolOutput(text: "Changed \(arguments["setting"] as? String ?? "the setting").")
+            case .failure(let failure):
+                return RemoteToolOutput(text: failure.message, isError: true)
+            }
         case "lookin_status", "lookin_hierarchy", "lookin_view_attributes", "lookin_view_image":
             return try await lookin(call, arguments: arguments, session: session)
         default:

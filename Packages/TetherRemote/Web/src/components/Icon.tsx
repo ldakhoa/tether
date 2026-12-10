@@ -3,6 +3,7 @@
 
 import {
   Accessibility,
+  BatteryMedium,
   ChevronLeft,
   Circle,
   Contrast,
@@ -20,6 +21,7 @@ import {
   Palette,
   PanelLeft,
   PanelRight,
+  Plug,
   RefreshCw,
   Ruler,
   Search,
@@ -27,6 +29,7 @@ import {
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Timer,
   Square,
   SquareDashed,
   Type,
@@ -74,6 +77,9 @@ const LUCIDE_MAP: Record<string, ComponentType<LucideProps>> = {
   'slow-anim': Gauge,
   location: Navigation,
   speaker: Volume2,
+  battery: BatteryMedium,
+  plug: Plug,
+  timer: Timer,
   globe: Globe,
   network: Network,
   'status-bar': Signal,

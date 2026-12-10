@@ -4,8 +4,9 @@
 //! The audio routes are not here: the core has no tool for them (see `tether_core::settings`).
 
 use tether_core::settings::{
-    Appearance, ColorFilter, ContentSize, DeviceSetting, DeviceSettingsState,
-    DeviceSettingsSupport, GeoLocation, SettingKey, SettingSupport,
+    Appearance, BatteryHealth, BatteryStatus, Charger, ColorFilter, ContentSize, DeviceSetting,
+    DeviceSettingsState, DeviceSettingsSupport, GeoLocation, NetworkLatency, NetworkSpeed,
+    SettingKey, SettingSupport,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -138,6 +139,125 @@ impl From<ColorFilter> for FfiColorFilter {
     }
 }
 
+/// What an emulated battery is plugged into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiCharger {
+    None,
+    Ac,
+}
+
+const CHARGERS: [(FfiCharger, Charger); 2] = [
+    (FfiCharger::None, Charger::None),
+    (FfiCharger::Ac, Charger::Ac),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiBatteryStatus {
+    Unknown,
+    Charging,
+    Discharging,
+    NotCharging,
+    Full,
+}
+
+const STATUSES: [(FfiBatteryStatus, BatteryStatus); 5] = [
+    (FfiBatteryStatus::Unknown, BatteryStatus::Unknown),
+    (FfiBatteryStatus::Charging, BatteryStatus::Charging),
+    (FfiBatteryStatus::Discharging, BatteryStatus::Discharging),
+    (FfiBatteryStatus::NotCharging, BatteryStatus::NotCharging),
+    (FfiBatteryStatus::Full, BatteryStatus::Full),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiBatteryHealth {
+    Good,
+    Overheat,
+    Dead,
+    Overvoltage,
+    Failure,
+}
+
+const HEALTHS: [(FfiBatteryHealth, BatteryHealth); 5] = [
+    (FfiBatteryHealth::Good, BatteryHealth::Good),
+    (FfiBatteryHealth::Overheat, BatteryHealth::Overheat),
+    (FfiBatteryHealth::Dead, BatteryHealth::Dead),
+    (FfiBatteryHealth::Overvoltage, BatteryHealth::Overvoltage),
+    (FfiBatteryHealth::Failure, BatteryHealth::Failure),
+];
+
+/// Converts both ways through a table of pairs, so every case is listed once.
+macro_rules! paired {
+    ($ffi:ty, $core:ty, $table:ident) => {
+        impl From<$ffi> for $core {
+            fn from(value: $ffi) -> Self {
+                $table
+                    .iter()
+                    .find(|(ffi, _)| *ffi == value)
+                    .map(|(_, core)| *core)
+                    .expect("every case is listed")
+            }
+        }
+
+        impl From<$core> for $ffi {
+            fn from(value: $core) -> Self {
+                $table
+                    .iter()
+                    .find(|(_, core)| *core == value)
+                    .map(|(ffi, _)| *ffi)
+                    .expect("every case is listed")
+            }
+        }
+    };
+}
+
+paired!(FfiCharger, Charger, CHARGERS);
+paired!(FfiBatteryStatus, BatteryStatus, STATUSES);
+paired!(FfiBatteryHealth, BatteryHealth, HEALTHS);
+
+/// An Android emulator's network speed in kbps each way; 0 is no limit.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct FfiNetworkSpeed {
+    pub upload_kbps: f64,
+    pub download_kbps: f64,
+}
+
+impl From<FfiNetworkSpeed> for NetworkSpeed {
+    fn from(value: FfiNetworkSpeed) -> Self {
+        Self::new(value.upload_kbps, value.download_kbps)
+    }
+}
+
+impl From<NetworkSpeed> for FfiNetworkSpeed {
+    fn from(value: NetworkSpeed) -> Self {
+        Self {
+            upload_kbps: value.upload_kbps,
+            download_kbps: value.download_kbps,
+        }
+    }
+}
+
+/// An Android emulator's added network delay, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FfiNetworkLatency {
+    pub minimum_ms: u32,
+    pub maximum_ms: u32,
+}
+
+impl From<FfiNetworkLatency> for NetworkLatency {
+    fn from(value: FfiNetworkLatency) -> Self {
+        Self::new(value.minimum_ms, value.maximum_ms)
+    }
+}
+
+impl From<NetworkLatency> for FfiNetworkLatency {
+    fn from(value: NetworkLatency) -> Self {
+        Self {
+            minimum_ms: value.minimum_ms,
+            maximum_ms: value.maximum_ms,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct FfiGeoLocation {
     pub latitude: f64,
@@ -173,6 +293,12 @@ pub enum FfiDeviceSetting {
     ColorFilter { value: FfiColorFilter },
     LiquidGlass { value: f64 },
     Volume { value: f64 },
+    BatteryLevel { percent: u8 },
+    Charger { value: FfiCharger },
+    BatteryStatus { value: FfiBatteryStatus },
+    BatteryHealth { value: FfiBatteryHealth },
+    NetworkSpeed { value: FfiNetworkSpeed },
+    NetworkLatency { value: FfiNetworkLatency },
 }
 
 impl From<DeviceSetting> for FfiDeviceSetting {
@@ -195,6 +321,22 @@ impl From<DeviceSetting> for FfiDeviceSetting {
             },
             DeviceSetting::LiquidGlass(value) => Self::LiquidGlass { value },
             DeviceSetting::Volume(value) => Self::Volume { value },
+            DeviceSetting::BatteryLevel(percent) => Self::BatteryLevel { percent },
+            DeviceSetting::Charger(value) => Self::Charger {
+                value: value.into(),
+            },
+            DeviceSetting::BatteryStatus(value) => Self::BatteryStatus {
+                value: value.into(),
+            },
+            DeviceSetting::BatteryHealth(value) => Self::BatteryHealth {
+                value: value.into(),
+            },
+            DeviceSetting::NetworkSpeed(value) => Self::NetworkSpeed {
+                value: value.into(),
+            },
+            DeviceSetting::NetworkLatency(value) => Self::NetworkLatency {
+                value: value.into(),
+            },
         }
     }
 }
@@ -214,6 +356,12 @@ pub struct FfiSettingsState {
     pub liquid_glass: Option<f64>,
     pub liquid_glass_tint_only: bool,
     pub volume: Option<f64>,
+    pub battery_level: Option<u8>,
+    pub charger: Option<FfiCharger>,
+    pub battery_status: Option<FfiBatteryStatus>,
+    pub battery_health: Option<FfiBatteryHealth>,
+    pub network_speed: Option<FfiNetworkSpeed>,
+    pub network_latency: Option<FfiNetworkLatency>,
     pub simulated_location: Option<FfiGeoLocation>,
 }
 
@@ -232,6 +380,12 @@ impl From<FfiSettingsState> for DeviceSettingsState {
             liquid_glass: state.liquid_glass,
             liquid_glass_tint_only: state.liquid_glass_tint_only,
             volume: state.volume,
+            battery_level: state.battery_level,
+            charger: state.charger.map(Into::into),
+            battery_status: state.battery_status.map(Into::into),
+            battery_health: state.battery_health.map(Into::into),
+            network_speed: state.network_speed.map(Into::into),
+            network_latency: state.network_latency.map(Into::into),
             simulated_location: state.simulated_location.map(Into::into),
         }
     }
@@ -251,6 +405,12 @@ pub enum FfiSettingKey {
     ColorFilter,
     LiquidGlass,
     Volume,
+    BatteryLevel,
+    Charger,
+    BatteryStatus,
+    BatteryHealth,
+    NetworkSpeed,
+    NetworkLatency,
     SimulatedLocation,
 }
 
@@ -268,6 +428,12 @@ impl From<FfiSettingKey> for SettingKey {
             FfiSettingKey::ColorFilter => Self::ColorFilter,
             FfiSettingKey::LiquidGlass => Self::LiquidGlass,
             FfiSettingKey::Volume => Self::Volume,
+            FfiSettingKey::BatteryLevel => Self::BatteryLevel,
+            FfiSettingKey::Charger => Self::Charger,
+            FfiSettingKey::BatteryStatus => Self::BatteryStatus,
+            FfiSettingKey::BatteryHealth => Self::BatteryHealth,
+            FfiSettingKey::NetworkSpeed => Self::NetworkSpeed,
+            FfiSettingKey::NetworkLatency => Self::NetworkLatency,
             FfiSettingKey::SimulatedLocation => Self::SimulatedLocation,
         }
     }
@@ -310,6 +476,41 @@ impl From<FfiSettingsSupport> for DeviceSettingsSupport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battery_values_round_trip() {
+        for charger in Charger::ALL {
+            assert_eq!(Charger::from(FfiCharger::from(charger)), charger);
+        }
+        for status in BatteryStatus::ALL {
+            assert_eq!(BatteryStatus::from(FfiBatteryStatus::from(status)), status);
+        }
+        for health in BatteryHealth::ALL {
+            assert_eq!(BatteryHealth::from(FfiBatteryHealth::from(health)), health);
+        }
+        let state: DeviceSettingsState = FfiSettingsState {
+            battery_level: Some(37),
+            charger: Some(FfiCharger::Ac),
+            network_speed: Some(FfiNetworkSpeed {
+                upload_kbps: 1000.0,
+                download_kbps: 500.0,
+            }),
+            network_latency: Some(FfiNetworkLatency {
+                minimum_ms: 100,
+                maximum_ms: 300,
+            }),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!(state.battery_level, Some(37));
+        assert_eq!(state.charger, Some(Charger::Ac));
+        assert_eq!(state.network_speed, Some(NetworkSpeed::new(1000.0, 500.0)));
+        assert_eq!(state.network_latency, Some(NetworkLatency::new(100, 300)));
+        assert_eq!(
+            FfiDeviceSetting::from(DeviceSetting::BatteryLevel(5)),
+            FfiDeviceSetting::BatteryLevel { percent: 5 }
+        );
+    }
 
     #[test]
     fn every_content_size_round_trips() {

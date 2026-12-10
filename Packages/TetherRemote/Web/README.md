@@ -204,7 +204,7 @@ The Mac's **Allow Debugging Tools in the Browser** setting controls access to th
 ## Device Settings, App Actions and Recording
 
 The Settings tab shows the selected device's appearance, text size, accessibility settings,
-Liquid Glass, sound volume, simulated location (fixed coordinate or GPX route of up to 500 points),
+Liquid Glass, sound volume, an Android emulator's battery and network speed and latency, simulated location (fixed coordinate or GPX route of up to 500 points),
 device language and region (`set_device_language`), and status bar overrides including the 9:41
 preset (`set_status_bar`, `clear_status_bar`). The Apps tab adds an **Actions** view for simulator
 push notifications (`send_push_notification`) and privacy permissions (`set_app_permission`). When

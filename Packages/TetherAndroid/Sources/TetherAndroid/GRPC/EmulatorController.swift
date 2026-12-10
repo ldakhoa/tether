@@ -239,6 +239,123 @@ struct EmulatorController: Sendable {
         _ = try await client.unary("setPhysicalModel", writer.data)
     }
 
+    // MARK: Battery
+
+    /// The emulated battery (`BatteryState`): what the guest's battery service reports.
+    struct Battery: Sendable, Equatable {
+        var level: Int
+        var charger: Charger
+        var status: BatteryStatus
+        var health: BatteryHealth
+
+        /// `BatteryState.BatteryCharger`. The emulator's battery has only an AC charger and
+        /// reports USB (2) and wireless (3) as AC, so Tether offers none and AC.
+        static func chargerValue(_ charger: Charger) -> UInt64 {
+            switch charger {
+            case .none: 0
+            case .ac: 1
+            }
+        }
+
+        static func charger(_ value: UInt64) -> Charger {
+            value == 0 ? .none : .ac
+        }
+
+        /// `BatteryState.BatteryStatus`.
+        static func statusValue(_ status: BatteryStatus) -> UInt64 {
+            switch status {
+            case .unknown: 0
+            case .charging: 1
+            case .discharging: 2
+            case .notCharging: 3
+            case .full: 4
+            }
+        }
+
+        static func status(_ value: UInt64) -> BatteryStatus {
+            switch value {
+            case 1: .charging
+            case 2: .discharging
+            case 3: .notCharging
+            case 4: .full
+            default: .unknown
+            }
+        }
+
+        /// `BatteryState.BatteryHealth`.
+        static func healthValue(_ health: BatteryHealth) -> UInt64 {
+            switch health {
+            case .good: 0
+            case .failure: 1
+            case .dead: 2
+            case .overvoltage: 3
+            case .overheat: 4
+            }
+        }
+
+        static func health(_ value: UInt64) -> BatteryHealth {
+            switch value {
+            case 1: .failure
+            case 2: .dead
+            case 3: .overvoltage
+            case 4: .overheat
+            default: .good
+            }
+        }
+
+        /// The `BatteryState` message: a battery that is present, with these values.
+        var request: Data {
+            var writer = ProtoWriter()
+            writer.bool(1, true)  // hasBattery
+            writer.bool(2, true)  // isPresent
+            writer.varint(3, Self.chargerValue(charger))
+            writer.int(4, min(max(level, 0), 100))
+            writer.varint(5, Self.healthValue(health))
+            writer.varint(6, Self.statusValue(status))
+            return writer.data
+        }
+
+        /// Reads a `BatteryState` reply. Fields left at their default are absent from the wire,
+        /// so a missing one is the first value of its enum (no charger, good, unknown) or 0%.
+        init(reply data: Data) {
+            level = Int(ProtoReader.varint(data, field: 4) ?? 0)
+            charger = Self.charger(ProtoReader.varint(data, field: 3) ?? 0)
+            health = Self.health(ProtoReader.varint(data, field: 5) ?? 0)
+            status = Self.status(ProtoReader.varint(data, field: 6) ?? 0)
+        }
+
+        init(level: Int, charger: Charger, status: BatteryStatus, health: BatteryHealth) {
+            self.level = level
+            self.charger = charger
+            self.status = status
+            self.health = health
+        }
+    }
+
+    func battery() async throws -> Battery {
+        Battery(reply: try await client.unary("getBattery"))
+    }
+
+    /// Replaces the whole battery state; read it first to change one value.
+    func setBattery(_ battery: Battery) async throws {
+        _ = try await client.unary("setBattery", battery.request)
+    }
+
+    // MARK: Clipboard
+
+    /// The `ClipData` message: `string text = 1`.
+    static func clipboardRequest(_ text: String) -> Data {
+        var writer = ProtoWriter()
+        writer.string(1, text)
+        return writer.data
+    }
+
+    /// Puts `text` on the guest's clipboard. An emulator that shows its own window also shares
+    /// its clipboard with the host; the headless one Tether starts does not.
+    func setClipboard(_ text: String) async throws {
+        _ = try await client.unary("setClipboard", Self.clipboardRequest(text))
+    }
+
     // MARK: Foldables (hinge & posture)
 
     /// `PhysicalModelValue.PhysicalType` values relevant to foldables.

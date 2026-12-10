@@ -113,6 +113,241 @@ impl ColorFilter {
     }
 }
 
+/// What an emulated battery is plugged into. The emulator's battery has only a mains (AC)
+/// charger: it reports a USB or wireless one as AC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Charger {
+    None,
+    Ac,
+}
+
+impl Charger {
+    pub const ALL: [Self; 2] = [Self::None, Self::Ac];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Ac => "ac",
+        }
+    }
+}
+
+/// What an emulated battery says it is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BatteryStatus {
+    Unknown,
+    Charging,
+    Discharging,
+    NotCharging,
+    Full,
+}
+
+impl BatteryStatus {
+    pub const ALL: [Self; 5] = [
+        Self::Unknown,
+        Self::Charging,
+        Self::Discharging,
+        Self::NotCharging,
+        Self::Full,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Charging => "charging",
+            Self::Discharging => "discharging",
+            Self::NotCharging => "not-charging",
+            Self::Full => "full",
+        }
+    }
+}
+
+/// The health an emulated battery reports, with the names Android's battery service uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BatteryHealth {
+    Good,
+    Overheat,
+    Dead,
+    Overvoltage,
+    /// An unspecified failure.
+    Failure,
+}
+
+impl BatteryHealth {
+    pub const ALL: [Self; 5] = [
+        Self::Good,
+        Self::Overheat,
+        Self::Dead,
+        Self::Overvoltage,
+        Self::Failure,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Good => "good",
+            Self::Overheat => "overheat",
+            Self::Dead => "dead",
+            Self::Overvoltage => "overvoltage",
+            Self::Failure => "failure",
+        }
+    }
+}
+
+/// The highest speed an emulated network link accepts, in kilobits per second.
+pub const MAX_NETWORK_KBPS: f64 = 10_000_000.0;
+/// The longest latency an emulated network link accepts, in milliseconds.
+pub const MAX_NETWORK_LATENCY_MS: u32 = 10_000;
+
+/// How fast an Android emulator's own network link carries all of its traffic, in kilobits per
+/// second. 0 means no limit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NetworkSpeed {
+    pub upload_kbps: f64,
+    pub download_kbps: f64,
+}
+
+impl NetworkSpeed {
+    pub const fn new(upload_kbps: f64, download_kbps: f64) -> Self {
+        Self {
+            upload_kbps,
+            download_kbps,
+        }
+    }
+
+    /// The emulator's named speeds, slowest first, with their upload and download in kbps.
+    /// `full` is no limit.
+    pub const PRESETS: [(&'static str, Self); 9] = [
+        ("gsm", Self::new(14.4, 14.4)),
+        ("hscsd", Self::new(14.4, 57.6)),
+        ("gprs", Self::new(28.8, 57.6)),
+        ("umts", Self::new(384.0, 384.0)),
+        ("edge", Self::new(473.6, 473.6)),
+        ("hsdpa", Self::new(5760.0, 13980.0)),
+        ("lte", Self::new(58000.0, 173000.0)),
+        ("evdo", Self::new(75000.0, 280000.0)),
+        ("full", Self::new(0.0, 0.0)),
+    ];
+
+    pub fn preset_names() -> Vec<&'static str> {
+        Self::PRESETS.iter().map(|(name, _)| *name).collect()
+    }
+
+    /// A preset by name; `5g` is the emulator's other name for no limit.
+    pub fn preset(name: &str) -> Option<Self> {
+        let name = if name == "5g" { "full" } else { name };
+        Self::PRESETS
+            .iter()
+            .find(|(preset, _)| *preset == name)
+            .map(|(_, speed)| *speed)
+    }
+
+    /// The preset these speeds match, if any.
+    pub fn preset_name(&self) -> Option<&'static str> {
+        Self::PRESETS
+            .iter()
+            .find(|(_, speed)| {
+                (speed.upload_kbps - self.upload_kbps).abs() < 0.05
+                    && (speed.download_kbps - self.download_kbps).abs() < 0.05
+            })
+            .map(|(name, _)| *name)
+    }
+
+    /// Each speed is 0 (no limit) or from 1 kbps up to [`MAX_NETWORK_KBPS`].
+    pub fn is_valid(&self) -> bool {
+        let ok = |kbps: f64| kbps == 0.0 || (1.0..=MAX_NETWORK_KBPS).contains(&kbps);
+        ok(self.upload_kbps) && ok(self.download_kbps)
+    }
+
+    /// `lte`, `500 kbps` when both ways are the same, or `1000:500 kbps` (upload:download).
+    pub fn describe(&self) -> String {
+        if let Some(name) = self.preset_name() {
+            return name.into();
+        }
+        if self.upload_kbps == self.download_kbps {
+            format!("{} kbps", kbps(self.upload_kbps))
+        } else {
+            format!(
+                "{}:{} kbps",
+                kbps(self.upload_kbps),
+                kbps(self.download_kbps)
+            )
+        }
+    }
+}
+
+fn kbps(value: f64) -> String {
+    let text = format!("{value:.1}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// The delay an Android emulator's own network link adds to all of its traffic: each packet
+/// waits a time between the minimum and the maximum, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetworkLatency {
+    pub minimum_ms: u32,
+    pub maximum_ms: u32,
+}
+
+impl NetworkLatency {
+    pub const fn new(minimum_ms: u32, maximum_ms: u32) -> Self {
+        Self {
+            minimum_ms,
+            maximum_ms,
+        }
+    }
+
+    /// The emulator's named latencies, shortest first. `none` adds no delay.
+    pub const PRESETS: [(&'static str, Self); 4] = [
+        ("none", Self::new(0, 0)),
+        ("umts", Self::new(35, 200)),
+        ("edge", Self::new(80, 400)),
+        ("gsm", Self::new(150, 550)),
+    ];
+
+    pub fn preset_names() -> Vec<&'static str> {
+        Self::PRESETS.iter().map(|(name, _)| *name).collect()
+    }
+
+    /// A preset by name, including the emulator's other names for the same delays (`gprs` is
+    /// `umts`, `hscsd` is `edge`, and the faster networks add none).
+    pub fn preset(name: &str) -> Option<Self> {
+        let name = match name {
+            "gprs" => "umts",
+            "hscsd" => "edge",
+            "hsdpa" | "lte" | "evdo" | "5g" => "none",
+            other => other,
+        };
+        Self::PRESETS
+            .iter()
+            .find(|(preset, _)| *preset == name)
+            .map(|(_, latency)| *latency)
+    }
+
+    pub fn preset_name(&self) -> Option<&'static str> {
+        Self::PRESETS
+            .iter()
+            .find(|(_, latency)| latency == self)
+            .map(|(name, _)| *name)
+    }
+
+    /// Both ends within [`MAX_NETWORK_LATENCY_MS`], the minimum no more than the maximum.
+    pub fn is_valid(&self) -> bool {
+        self.minimum_ms <= self.maximum_ms && self.maximum_ms <= MAX_NETWORK_LATENCY_MS
+    }
+
+    /// `gsm`, `250 ms`, or `100:300 ms` (minimum:maximum).
+    pub fn describe(&self) -> String {
+        if let Some(name) = self.preset_name() {
+            return name.into();
+        }
+        if self.minimum_ms == self.maximum_ms {
+            format!("{} ms", self.minimum_ms)
+        } else {
+            format!("{}:{} ms", self.minimum_ms, self.maximum_ms)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GeoLocation {
     pub latitude: f64,
@@ -156,6 +391,14 @@ pub enum DeviceSetting {
     LiquidGlass(f64),
     /// The device's sound volume, 0 to 1.
     Volume(f64),
+    /// An emulated battery's charge, 0 to 100 percent.
+    BatteryLevel(u8),
+    Charger(Charger),
+    BatteryStatus(BatteryStatus),
+    BatteryHealth(BatteryHealth),
+    /// An Android emulator's own network link, which every connection goes through.
+    NetworkSpeed(NetworkSpeed),
+    NetworkLatency(NetworkLatency),
 }
 
 /// Names one setting, for asking a device whether it supports it. The order is the order
@@ -173,12 +416,18 @@ pub enum SettingKey {
     ColorFilter,
     LiquidGlass,
     Volume,
+    BatteryLevel,
+    Charger,
+    BatteryStatus,
+    BatteryHealth,
+    NetworkSpeed,
+    NetworkLatency,
     /// `set_simulated_location` and `play_route`.
     SimulatedLocation,
 }
 
 impl SettingKey {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 18] = [
         Self::Appearance,
         Self::ContentSize,
         Self::IncreaseContrast,
@@ -190,6 +439,12 @@ impl SettingKey {
         Self::ColorFilter,
         Self::LiquidGlass,
         Self::Volume,
+        Self::BatteryLevel,
+        Self::Charger,
+        Self::BatteryStatus,
+        Self::BatteryHealth,
+        Self::NetworkSpeed,
+        Self::NetworkLatency,
         Self::SimulatedLocation,
     ];
 
@@ -208,9 +463,25 @@ impl SettingKey {
             Self::ColorFilter => "color_filter",
             Self::LiquidGlass => "liquid_glass",
             Self::Volume => "volume",
+            Self::BatteryLevel => "battery_level",
+            Self::Charger => "charger",
+            Self::BatteryStatus => "battery_status",
+            Self::BatteryHealth => "battery_health",
+            Self::NetworkSpeed => "network_speed",
+            Self::NetworkLatency => "network_latency",
             Self::SimulatedLocation => "location",
         }
     }
+
+    /// The emulated battery and network link, which only an Android emulator has.
+    pub const EMULATOR_ONLY: [Self; 6] = [
+        Self::BatteryLevel,
+        Self::Charger,
+        Self::BatteryStatus,
+        Self::BatteryHealth,
+        Self::NetworkSpeed,
+        Self::NetworkLatency,
+    ];
 
     /// The settings `set_device_setting` changes, which is every one but the location.
     pub fn changeable() -> impl Iterator<Item = Self> {
@@ -234,6 +505,12 @@ impl DeviceSetting {
             Self::ColorFilter(_) => SettingKey::ColorFilter,
             Self::LiquidGlass(_) => SettingKey::LiquidGlass,
             Self::Volume(_) => SettingKey::Volume,
+            Self::BatteryLevel(_) => SettingKey::BatteryLevel,
+            Self::Charger(_) => SettingKey::Charger,
+            Self::BatteryStatus(_) => SettingKey::BatteryStatus,
+            Self::BatteryHealth(_) => SettingKey::BatteryHealth,
+            Self::NetworkSpeed(_) => SettingKey::NetworkSpeed,
+            Self::NetworkLatency(_) => SettingKey::NetworkLatency,
         }
     }
 
@@ -250,12 +527,22 @@ impl DeviceSetting {
             | Self::VoiceOver(on)
             | Self::SlowAnimations(on) => on_off(*on),
             Self::LiquidGlass(value) | Self::Volume(value) => fraction(*value),
+            Self::BatteryLevel(level) => percent(*level),
+            Self::Charger(value) => value.as_str().into(),
+            Self::BatteryStatus(value) => value.as_str().into(),
+            Self::BatteryHealth(value) => value.as_str().into(),
+            Self::NetworkSpeed(speed) => speed.describe(),
+            Self::NetworkLatency(latency) => latency.describe(),
         }
     }
 }
 
 fn on_off(on: bool) -> String {
     if on { "on" } else { "off" }.into()
+}
+
+fn percent(level: u8) -> String {
+    format!("{level}%")
 }
 
 fn fraction(value: f64) -> String {
@@ -279,6 +566,13 @@ pub struct DeviceSettingsState {
     /// The device offers Clear and Tinted as its only choices.
     pub liquid_glass_tint_only: bool,
     pub volume: Option<f64>,
+    /// An emulated battery's charge in percent.
+    pub battery_level: Option<u8>,
+    pub charger: Option<Charger>,
+    pub battery_status: Option<BatteryStatus>,
+    pub battery_health: Option<BatteryHealth>,
+    pub network_speed: Option<NetworkSpeed>,
+    pub network_latency: Option<NetworkLatency>,
     /// The place the device is told it is at; `None` when it uses its own location.
     pub simulated_location: Option<GeoLocation>,
 }
@@ -307,6 +601,12 @@ impl DeviceSettingsState {
             SettingKey::ColorFilter => self.color_filter.map(|v| v.as_str().into()),
             SettingKey::LiquidGlass => self.liquid_glass.map(fraction),
             SettingKey::Volume => self.volume.map(fraction),
+            SettingKey::BatteryLevel => self.battery_level.map(percent),
+            SettingKey::Charger => self.charger.map(|v| v.as_str().into()),
+            SettingKey::BatteryStatus => self.battery_status.map(|v| v.as_str().into()),
+            SettingKey::BatteryHealth => self.battery_health.map(|v| v.as_str().into()),
+            SettingKey::NetworkSpeed => self.network_speed.map(|v| v.describe()),
+            SettingKey::NetworkLatency => self.network_latency.map(|v| v.describe()),
             SettingKey::SimulatedLocation => self.simulated_location.map(|l| l.describe()),
         }
     }
@@ -405,6 +705,36 @@ mod tests {
         assert!(!GeoLocation::new(90.1, 0.0).is_valid());
         assert!(!GeoLocation::new(0.0, -180.5).is_valid());
         assert!(!GeoLocation::new(f64::NAN, 0.0).is_valid());
+    }
+
+    #[test]
+    fn network_speeds_and_latencies_read_as_presets_when_they_match() {
+        assert_eq!(NetworkSpeed::new(58000.0, 173000.0).describe(), "lte");
+        assert_eq!(NetworkSpeed::new(0.0, 0.0).describe(), "full");
+        assert_eq!(
+            NetworkSpeed::preset("5g"),
+            Some(NetworkSpeed::new(0.0, 0.0))
+        );
+        assert_eq!(NetworkSpeed::new(500.0, 500.0).describe(), "500 kbps");
+        assert_eq!(NetworkSpeed::new(1000.0, 12.5).describe(), "1000:12.5 kbps");
+        assert!(NetworkSpeed::new(0.0, 1.0).is_valid());
+        assert!(!NetworkSpeed::new(0.5, 100.0).is_valid());
+        assert!(!NetworkSpeed::new(100.0, 10_000_001.0).is_valid());
+        assert!(!NetworkSpeed::new(f64::NAN, 100.0).is_valid());
+
+        assert_eq!(NetworkLatency::new(150, 550).describe(), "gsm");
+        assert_eq!(
+            NetworkLatency::preset("gprs"),
+            Some(NetworkLatency::new(35, 200))
+        );
+        assert_eq!(
+            NetworkLatency::preset("lte"),
+            Some(NetworkLatency::new(0, 0))
+        );
+        assert_eq!(NetworkLatency::new(250, 250).describe(), "250 ms");
+        assert_eq!(NetworkLatency::new(100, 300).describe(), "100:300 ms");
+        assert!(!NetworkLatency::new(300, 100).is_valid());
+        assert!(!NetworkLatency::new(0, 10_001).is_valid());
     }
 
     #[test]

@@ -243,7 +243,8 @@ step, after which only apps that trust user certificates (such as Chrome) are re
   hinge angle and the display in use (Cover when closed, Inner when open), whose points touches use.
 - `set_device_setting`: `setting`* (`appearance`, `text_size`, `increase_contrast`,
   `reduce_motion`, `reduce_transparency`, `show_borders`, `voice_over`, `slow_animations`,
-  `color_filter`, `liquid_glass`, `volume`; on a foldable `posture`: "closed", "half_open" or "open"
+  `color_filter`, `liquid_glass`, `volume`, `battery_level`, `charger`, `battery_status`,
+  `battery_health`, `network_speed`, `network_latency`; on a foldable `posture`: "closed", "half_open" or "open"
   (180°), and `hinge_angle`: degrees from 0 to 180), `value`* (its description lists what each
   takes). Folding waits for the display to change and answers with the posture, the angle and
   the display now in use. Works on foldable Android emulators and iPhone Duo simulators (Xcode 27+).
@@ -251,7 +252,13 @@ step, after which only apps that trust user certificates (such as Chrome) are re
   select Clear and values from 0.5 select Tinted. An iPhone or iPad simulator's `volume` is its
   own level, applied on top of the Mac's volume and moved in sixteenths with its volume buttons:
   0 mutes its apps without touching the Mac's volume, output device or other apps, until the
-  simulator restarts (which sets 0.6 again).
+  simulator restarts (which sets 0.6 again). On an Android emulator, `battery_level` (percent,
+  0 to 100), `charger` ("none" or "ac"), `battery_status` and `battery_health` set what its
+  battery reports, and `network_speed` (a preset such as "edge" or "full", kbps, or
+  "upload:download") and `network_latency` (a preset such as "gsm" or "none", milliseconds, or
+  "minimum:maximum") slow all of its traffic until set back or the emulator restarts, while
+  `network_set_conditions` slows only captured requests. Connections to the Mac itself are not
+  slowed.
 - `set_location`: `latitude`*, `longitude`*.
 - `clear_location`.
 - `play_route`: `points`* (each `latitude`, `longitude`), `speed` (metres per second).

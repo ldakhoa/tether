@@ -1470,7 +1470,7 @@ public final class AndroidSession: DeviceSession {
         let volInfo = value("vol").flatMap(AndroidParsing.mediaVolume)
         let volume = volInfo.map { Double($0.current) / Double($0.max) }
 
-        return DeviceSettingsState(
+        var settings = DeviceSettingsState(
             appearance: darkModeIsLocked ? nil : (value("night").flatMap(AndroidParsing.nightMode) ?? .light),
             contentSize: AndroidParsing.contentSize(fontScale: fontScale),
             increaseContrast: contrast,
@@ -1480,7 +1480,50 @@ public final class AndroidSession: DeviceSession {
             colorFilter: AndroidParsing.colorFilter(daltonizerEnabled: daltOn, mode: daltMode),
             volume: volume
         )
+        if let battery = try? await emulatedBattery() {
+            settings.batteryLevel = battery.level
+            settings.charger = battery.charger
+            settings.batteryStatus = battery.status
+            settings.batteryHealth = battery.health
+        }
+        if let console, let reply = try? await console.commandAsync("network status"),
+            let status = EmulatorConsoleCommands.networkStatus(reply)
+        {
+            settings.networkSpeed = status.speed
+            settings.networkLatency = status.latency
+        }
+        return settings
     }
+
+    // MARK: Emulated battery and network link
+
+    /// The emulator's battery, over gRPC or else the console. Nil on a real device.
+    private func emulatedBattery() async throws -> EmulatorController.Battery? {
+        if let controller { return try await controller.battery() }
+        if let console { return EmulatorConsoleCommands.battery(try await console.commandAsync("power display")) }
+        return nil
+    }
+
+    /// Changes one value of the emulator's battery, keeping the others.
+    private func setBattery(_ setting: DeviceSetting) async throws {
+        if let controller {
+            var battery = try await controller.battery()
+            switch setting {
+            case .batteryLevel(let level): battery.level = min(max(level, 0), 100)
+            case .charger(let charger): battery.charger = charger
+            case .batteryStatus(let status): battery.status = status
+            case .batteryHealth(let health): battery.health = health
+            default: return
+            }
+            try await controller.setBattery(battery)
+            return
+        }
+        guard let console else { throw DeviceError.unsupported(Self.noEmulatedBattery) }
+        guard let command = EmulatorConsoleCommands.power(setting) else { return }
+        _ = try await console.commandAsync(command)
+    }
+
+    private static let noEmulatedBattery = "an emulated battery (a real Android device reports its own)"
 
     /// Up to Android 10 the night mode is locked to callers with MODIFY_DAY_NIGHT_MODE, which
     /// adb's shell user lacks.
@@ -1498,6 +1541,27 @@ public final class AndroidSession: DeviceSession {
         support[.increaseContrast] = .supported
         support[.colorFilter] = .supported
         support[.volume] = .supported
+        let battery: SettingSupport =
+            if isPhysicalDevice {
+                .unsupported(reason: "A real Android device reports its own battery; only an emulator's can be set.")
+            } else if controller != nil || console != nil {
+                .supported
+            } else {
+                .unsupported(reason: "Neither the emulator's gRPC port nor its console is reachable.")
+            }
+        for key in [DeviceSettingKey.batteryLevel, .charger, .batteryStatus, .batteryHealth] {
+            support[key] = battery
+        }
+        let link: SettingSupport =
+            if isPhysicalDevice {
+                .unsupported(reason: "Only an emulator's own network link can be slowed; use the Network tab's conditions for a real device.")
+            } else if console != nil {
+                .supported
+            } else {
+                .unsupported(reason: "The emulator's console is not reachable.")
+            }
+        support[.networkSpeed] = link
+        support[.networkLatency] = link
         support[.simulatedLocation] =
             controller != nil || console != nil
             ? .supported
@@ -1561,6 +1625,17 @@ public final class AndroidSession: DeviceSession {
                     operation: "changing the volume"
                 )
             }
+        case .batteryLevel, .charger, .batteryStatus, .batteryHealth:
+            if isPhysicalDevice { throw DeviceError.unsupported(Self.noEmulatedBattery) }
+            try await setBattery(setting)
+        case .networkSpeed(let speed):
+            guard !isPhysicalDevice, let console else { throw DeviceError.unsupported("slowing the network link of a real device") }
+            guard speed.isValid else { throw DeviceError.operationFailed("A network speed is 0 (no limit) or 1 to \(Int(NetworkSpeed.maximumKbps)) kbps.") }
+            _ = try await console.commandAsync(EmulatorConsoleCommands.speed(speed))
+        case .networkLatency(let latency):
+            guard !isPhysicalDevice, let console else { throw DeviceError.unsupported("delaying the network link of a real device") }
+            guard latency.isValid else { throw DeviceError.operationFailed("A network latency is 0 to \(NetworkLatency.maximumMilliseconds) ms, the minimum no more than the maximum.") }
+            _ = try await console.commandAsync(EmulatorConsoleCommands.delay(latency))
         default:
             throw DeviceError.unsupported("this setting on Android")
         }

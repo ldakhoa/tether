@@ -103,6 +103,46 @@ async fn a_browser_reads_reports_that_belong_to_the_selected_device() {
 }
 
 #[tokio::test]
+async fn a_browser_sets_an_emulator_s_battery_and_network_link() {
+    let h = Harness::new(vec![]);
+    h.phone()
+        .set_settings(tether_core::settings::DeviceSettingsState {
+            battery_level: Some(100),
+            charger: Some(tether_core::settings::Charger::Ac),
+            network_speed: Some(tether_core::settings::NetworkSpeed::new(0.0, 0.0)),
+            network_latency: Some(tether_core::settings::NetworkLatency::new(0, 0)),
+            ..h.phone().settings_now()
+        });
+    for arguments in [
+        r#"{"setting":"battery_level","value":20}"#,
+        r#"{"setting":"charger","value":"none"}"#,
+        r#"{"setting":"network_speed","value":"1000:500"}"#,
+        r#"{"setting":"network_latency","value":"gsm"}"#,
+    ] {
+        call(&h, "set_device_setting", arguments).await.unwrap();
+    }
+    let now = h.phone().settings_now();
+    assert_eq!(now.battery_level, Some(20));
+    assert_eq!(now.charger, Some(tether_core::settings::Charger::None));
+    assert_eq!(
+        now.network_speed,
+        Some(tether_core::settings::NetworkSpeed::new(1000.0, 500.0))
+    );
+    // A value out of range is refused before the device is asked, as for any client.
+    let refused = call(
+        &h,
+        "set_device_setting",
+        r#"{"setting":"battery_level","value":250}"#,
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(ToolFailure::Invalid(_))),
+        "{refused:?}"
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
 async fn a_browser_updates_supported_settings_and_can_clear_location() {
     let h = Harness::new(vec![]);
     call(

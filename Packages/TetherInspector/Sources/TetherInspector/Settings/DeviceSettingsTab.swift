@@ -50,6 +50,8 @@ private struct DeviceSettingsContent: View {
     @State private var isEditingCustomLocation = false
     @State private var isEditingRoute = false
     @State private var isChoosingGPX = false
+    @State private var isEditingNetworkSpeed = false
+    @State private var isEditingNetworkLatency = false
 
     private static let gpxType = Files.type(forExtension: "gpx", conformingTo: .xml)
 
@@ -85,6 +87,19 @@ private struct DeviceSettingsContent: View {
                         }
                         if !model.availableSoundFields.isEmpty {
                             InspectorCard { soundRows }
+                        }
+                        if !model.availableBatteryFields.isEmpty {
+                            InspectorCard("Battery") { batteryRows }
+                        }
+                        if !model.availableNetworkLinkFields.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                InspectorCard("Emulated Network") { networkLinkRows }
+                                Text("Slows all of the emulator’s traffic. The Network tab’s conditions slow only the requests it captures.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.horizontal, 4)
+                            }
                         }
                     }
                     .padding(10)
@@ -165,7 +180,7 @@ private struct DeviceSettingsContent: View {
                 .help(model.isAndroid
                     ? "Sets Android’s window, transition and animator scales to 10×."
                     : "Slows animations on the device.")
-        case .volume, .audioOutput, .audioInput:
+        default:
             EmptyView()
         }
     }
@@ -344,6 +359,142 @@ private struct DeviceSettingsContent: View {
         return "\(DeviceSettingsModel.format(location.latitude)), \(DeviceSettingsModel.format(location.longitude))"
     }
 
+    // MARK: Battery
+
+    @ViewBuilder
+    private var batteryRows: some View {
+        let fields = model.availableBatteryFields
+        ForEach(Array(fields.enumerated()), id: \.element) { index, field in
+            if index > 0 { RowDivider() }
+            batteryRow(for: field)
+        }
+    }
+
+    @ViewBuilder
+    private func batteryRow(for field: DeviceSettingsModel.SettingField) -> some View {
+        let title = model.title(for: field)
+        switch field {
+        case .batteryLevel:
+            sliderRow(title, systemImage: batteryImage, field: .batteryLevel, range: 0...100, step: 1,
+                      value: { Double(model.state?.batteryLevel ?? 100) },
+                      valueTitle: { "\(Int($0.rounded()))%" }) { .batteryLevel(Int($0.rounded())) }
+        case .charger:
+            settingRow(title, systemImage: "powerplug", field: .charger) {
+                InspectorPopUp(
+                    title, selection: binding(\.charger, default: .ac, apply: DeviceSetting.charger),
+                    valueTitle: (model.state?.charger ?? .ac).title
+                ) {
+                    ForEach(Charger.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+            }
+        case .batteryStatus:
+            settingRow(title, systemImage: "bolt", field: .batteryStatus) {
+                InspectorPopUp(
+                    title, selection: binding(\.batteryStatus, default: .unknown, apply: DeviceSetting.batteryStatus),
+                    valueTitle: (model.state?.batteryStatus ?? .unknown).title
+                ) {
+                    ForEach(BatteryStatus.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+            }
+        case .batteryHealth:
+            settingRow(title, systemImage: "heart", field: .batteryHealth) {
+                InspectorPopUp(
+                    title, selection: binding(\.batteryHealth, default: .good, apply: DeviceSetting.batteryHealth),
+                    valueTitle: (model.state?.batteryHealth ?? .good).title
+                ) {
+                    ForEach(BatteryHealth.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    /// The battery glyph closest to the level shown.
+    private var batteryImage: String {
+        switch model.state?.batteryLevel ?? 100 {
+        case ..<13: "battery.0percent"
+        case ..<38: "battery.25percent"
+        case ..<63: "battery.50percent"
+        case ..<88: "battery.75percent"
+        default: "battery.100percent"
+        }
+    }
+
+    // MARK: Emulated network
+
+    /// What a speed or latency pop-up has selected: a preset by name, or the custom editor.
+    private enum LinkChoice: Hashable {
+        case preset(String), custom
+    }
+
+    @ViewBuilder
+    private var networkLinkRows: some View {
+        let fields = model.availableNetworkLinkFields
+        ForEach(Array(fields.enumerated()), id: \.element) { index, field in
+            if index > 0 { RowDivider() }
+            if field == .networkSpeed { networkSpeedRow } else if field == .networkLatency { networkLatencyRow }
+        }
+    }
+
+    private var networkSpeedRow: some View {
+        let speed = model.state?.networkSpeed ?? .unlimited
+        let selection = Binding<LinkChoice>(
+            get: { speed.presetName.map(LinkChoice.preset) ?? .custom },
+            set: { choice in
+                switch choice {
+                case .preset(let name):
+                    if let preset = NetworkSpeed.preset(name) { Task { await model.apply(.networkSpeed(preset)) } }
+                case .custom:
+                    model.fillNetworkLink()
+                    isEditingNetworkSpeed = true
+                }
+            }
+        )
+        return settingRow(model.title(for: .networkSpeed), systemImage: "speedometer", field: .networkSpeed) {
+            InspectorPopUp(model.title(for: .networkSpeed), selection: selection, valueTitle: DeviceSettingsModel.title(for: speed)) {
+                ForEach(NetworkSpeed.presets.reversed(), id: \.name) { preset in
+                    Text(DeviceSettingsModel.speedPresetTitle(preset.name)).tag(LinkChoice.preset(preset.name))
+                }
+                Divider()
+                Text(speed.presetName == nil ? "Custom" : "Custom…").tag(LinkChoice.custom)
+            }
+            .help("Upload and download limits of the emulator’s network link.")
+            .popover(isPresented: $isEditingNetworkSpeed, arrowEdge: .leading) {
+                NetworkSpeedEditor(model: model) { isEditingNetworkSpeed = false }
+            }
+        }
+    }
+
+    private var networkLatencyRow: some View {
+        let latency = model.state?.networkLatency ?? .none
+        let selection = Binding<LinkChoice>(
+            get: { latency.presetName.map(LinkChoice.preset) ?? .custom },
+            set: { choice in
+                switch choice {
+                case .preset(let name):
+                    if let preset = NetworkLatency.preset(name) { Task { await model.apply(.networkLatency(preset)) } }
+                case .custom:
+                    model.fillNetworkLink()
+                    isEditingNetworkLatency = true
+                }
+            }
+        )
+        return settingRow(model.title(for: .networkLatency), systemImage: "clock.arrow.2.circlepath", field: .networkLatency) {
+            InspectorPopUp(model.title(for: .networkLatency), selection: selection, valueTitle: DeviceSettingsModel.title(for: latency)) {
+                ForEach(NetworkLatency.presets, id: \.name) { preset in
+                    Text(DeviceSettingsModel.latencyPresetTitle(preset.name)).tag(LinkChoice.preset(preset.name))
+                }
+                Divider()
+                Text(latency.presetName == nil ? "Custom" : "Custom…").tag(LinkChoice.custom)
+            }
+            .help("The delay the emulator’s network link adds to every packet.")
+            .popover(isPresented: $isEditingNetworkLatency, arrowEdge: .leading) {
+                NetworkLatencyEditor(model: model) { isEditingNetworkLatency = false }
+            }
+        }
+    }
+
     // MARK: Sound
 
     @ViewBuilder
@@ -446,6 +597,113 @@ private struct CustomLocationEditor: View {
     private func set() {
         guard model.enteredLocation != nil else { return }
         Task { await model.setLocation() }
+        done()
+    }
+}
+
+extension Charger {
+    public var title: String {
+        switch self {
+        case .none: "Not Plugged In"
+        case .ac: "AC Charger"
+        }
+    }
+}
+
+extension BatteryStatus {
+    public var title: String {
+        switch self {
+        case .unknown: "Unknown"
+        case .charging: "Charging"
+        case .discharging: "Discharging"
+        case .notCharging: "Not Charging"
+        case .full: "Full"
+        }
+    }
+}
+
+extension BatteryHealth {
+    public var title: String {
+        switch self {
+        case .good: "Good"
+        case .overheat: "Overheated"
+        case .dead: "Dead"
+        case .overvoltage: "Over Voltage"
+        case .failure: "Failure"
+        }
+    }
+}
+
+/// Upload and download fields for a custom network speed, shown from the Speed pop-up.
+private struct NetworkSpeedEditor: View {
+    @Bindable var model: DeviceSettingsModel
+    let done: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Custom Speed").font(.headline)
+            Form {
+                TextField("Upload (kbps)", text: $model.uploadKbpsText, prompt: Text("1000"))
+                TextField("Download (kbps)", text: $model.downloadKbpsText, prompt: Text("5000"))
+            }
+            .onSubmit(set)
+            Text(model.networkSpeedValidationMessage ?? "0 means no limit.")
+                .font(.caption)
+                .foregroundStyle(model.networkSpeedValidationMessage == nil ? Color.secondary : Color.red)
+                .lineLimit(1...3)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel, action: done)
+                    .keyboardShortcut(.cancelAction)
+                Button("Set", action: set)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.enteredNetworkSpeed == nil)
+            }
+        }
+        .padding(14)
+        .frame(width: 260)
+    }
+
+    private func set() {
+        guard let speed = model.enteredNetworkSpeed else { return }
+        Task { await model.apply(.networkSpeed(speed)) }
+        done()
+    }
+}
+
+/// Minimum and maximum fields for a custom network latency, shown from the Latency pop-up.
+private struct NetworkLatencyEditor: View {
+    @Bindable var model: DeviceSettingsModel
+    let done: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Custom Latency").font(.headline)
+            Form {
+                TextField("Minimum (ms)", text: $model.minimumLatencyText, prompt: Text("100"))
+                TextField("Maximum (ms)", text: $model.maximumLatencyText, prompt: Text("300"))
+            }
+            .onSubmit(set)
+            Text(model.networkLatencyValidationMessage ?? "Each packet waits a time between the two.")
+                .font(.caption)
+                .foregroundStyle(model.networkLatencyValidationMessage == nil ? Color.secondary : Color.red)
+                .lineLimit(1...3)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel, action: done)
+                    .keyboardShortcut(.cancelAction)
+                Button("Set", action: set)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.enteredNetworkLatency == nil)
+            }
+        }
+        .padding(14)
+        .frame(width: 260)
+    }
+
+    private func set() {
+        guard let latency = model.enteredNetworkLatency else { return }
+        Task { await model.apply(.networkLatency(latency)) }
         done()
     }
 }

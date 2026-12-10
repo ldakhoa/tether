@@ -199,10 +199,10 @@ to code: use it to try a value, then make the change in the source.
 
 ## 12. Settings, language and location
 
-`get_device_settings` first (devices differ in what they can change), then `set_device_setting`
-with `setting` and `value` to check Dark Mode, large text, an accessibility option or how a
-foldable (iPhone Duo or foldable Android) folds (`posture` or `hinge_angle`); `volume` 0 mutes an
-iPhone or iPad simulator's apps, not the Mac. `set_location`, `clear_location` and `play_route`
+`get_device_settings` first (devices differ), then `set_device_setting` with `setting` and `value`
+for Dark Mode, large text, an accessibility option, a fold (`posture`, `hinge_angle`), an Android
+emulator's battery (`battery_level`, `charger`) or slowed link (`network_speed`, `network_latency`);
+`volume` 0 mutes a simulator's apps, not the Mac. `set_location`, `clear_location` and `play_route`
 simulate where the device is. Settings stay until changed back: restore them when the task ends.
 
 To see an app in another language or region, use `set_device_language` with `language`,
