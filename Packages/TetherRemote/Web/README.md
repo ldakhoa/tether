@@ -153,8 +153,16 @@ Scroll over a live mirror with a trackpad or wheel mouse to drag the device's sc
 ends when scrolling pauses. On devices without a physical Home button (iPhones, iPads and Android
 devices, excluding Watch and TV), scroll up from the bottom Home-indicator strip or bottom bezel
 chin to return to the Home screen (momentum is absorbed briefly so Home does not trigger twice), or
-click and drag up from the bottom chin to perform a bottom-edge Home / App Switcher swipe. Trackpad
-pinch-to-zoom and scrolling outside the device picture keep their usual behavior in the browser.
+click and drag up from the bottom chin to perform a bottom-edge Home / App Switcher swipe.
+
+Pinch on a trackpad over the live picture to pinch the device, where it takes multi-touch: two
+fingers go down either side of the pointer, as far apart as the Mac app puts them, spread and close
+with the gesture and lift when it ends. Near an edge the pair moves inwards so both stay on the
+screen. Chrome, Edge and Firefox report the gesture as wheel events with Control held, so
+Control-scrolling with a mouse pinches too, and the fingers lift after a short pause; Safari
+reports gesture events. The page does not zoom while the pointer is on the picture. Holding Option
+while dragging pinches about the centre of the screen. Pinching and scrolling outside the device
+picture keep their usual behavior in the browser.
 
 Use **Grid View** in the title bar to see running devices together. Each page shows up to four
 live previews. Select a card or **Focus** to control that device, or use the card's **Shut Down**

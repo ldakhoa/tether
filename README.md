@@ -208,8 +208,9 @@ reverse proxy.
 - **Remote**: a companion iPhone and iPad app (in [`iOS/`](iOS)) mirrors and controls the Mac's
   devices over the network. Pair with a code, a QR code or a link. A browser can do it too:
   Settings ▸ Remote ▸ Open in Browser opens a page that mirrors and controls the devices (single
-  device or a live multi-device grid, with trackpad/mouse scroll forwarding, bottom-edge scroll-up
-  to Home and drag-and-drop media import into simulator Photos), with nothing to install. Allow on
+  device or a live multi-device grid, with trackpad/mouse scroll forwarding, trackpad
+  pinch-to-zoom, bottom-edge scroll-up to Home and drag-and-drop media import into simulator
+  Photos), with nothing to install. Allow on
   This Network lets other machines on the same network open the page over HTTPS too, and an SSH
   forward, `tether remote browser --tunnel`, `tether serve --tunnel` (standalone without
   Tether.app), an HTTPS reverse proxy or development-server middleware (`Tools/tether-middleware`)

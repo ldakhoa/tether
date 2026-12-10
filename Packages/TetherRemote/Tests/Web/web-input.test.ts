@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { InputController } from '../../Web/src/lib/input.ts';
+import { pinchFingers, pinchStartSpan, pinchWheelFactor } from '../../Web/src/lib/pinch.ts';
 import * as wasm from '../../Web/src/pkg/tether_remote_wasm.js';
 
 wasm.initSync({
@@ -47,6 +48,7 @@ function fixture(t) {
   });
   const stage = new Stage();
   const sent = [];
+  const rings = [];
   const mirror = {
     deviceId: 'test-phone',
     capabilities: { touch: true, multiTouch: true },
@@ -64,6 +66,7 @@ function fixture(t) {
   };
   const input = new InputController({
     protocol: wasm, connection: { send: (message) => sent.push(message) }, mirror, stage,
+    onTouchVisual: (touches) => rings.push(touches),
   });
   t.after(() => input.destroy());
 
@@ -73,7 +76,7 @@ function fixture(t) {
     return event.defaultPrevented;
   };
   return {
-    input, stage, frames, mirror, sent, dispatch,
+    input, stage, frames, mirror, sent, rings, dispatch,
     touches: () => sent.flatMap((message) => message.touches),
     wheel: (fields = {}) => dispatch('wheel', {
       clientX: 170, clientY: 190, deltaX: 0, deltaY: 20, deltaMode: 0, ctrlKey: false, ...fields,
@@ -121,7 +124,7 @@ test('wheel clamps both axes, converts line and page deltas and reverses immedia
 
 test('browser zoom, off-screen wheel and an empty mirror stay available to the browser', (t) => {
   const f = fixture(t);
-  assert.equal(f.wheel({ ctrlKey: true }), false);
+  assert.equal(f.wheel({ ctrlKey: true, clientX: 110 }), false);
   assert.equal(f.wheel({ clientX: 110 }), false);
   assert.equal(f.wheel({ deltaY: 0 }), false);
   f.mirror.touchTarget = null;
@@ -300,4 +303,167 @@ test('pointer drag starting on the bottom chin begins at the bottom screen edge'
   f.mirror.allowsHomeGesture = false;
   assert.equal(f.dispatch('pointerdown', { ...base, clientY: 300 }), false);
   assert.deepEqual(f.sent, []);
+});
+
+// A pinch's two fingers as [finger, phase, x, y], rounded so factors can be written by hand.
+function pinched(message) {
+  return message.touches.map(({ finger, phase, x, y }) => [finger, phase, Math.round(x * 1000) / 1000,
+    Math.round(y * 1000) / 1000]);
+}
+
+test('pinch fingers start apart in proportion to the screen and move inwards at an edge', () => {
+  assert.equal(pinchStartSpan({ width: 402, height: 874 }), 140);
+  assert.equal(pinchStartSpan({ width: 874, height: 402 }), 140);
+  assert.equal(pinchStartSpan({ width: 200, height: 245 }), 80);
+  assert.equal(pinchStartSpan({ width: 50, height: 60 }), 30);
+  const area = { width: 400, height: 800 };
+  assert.deepEqual(pinchFingers(area, { x: 200, y: 300 }, 100),
+    { span: 100, fingers: [{ x: 150, y: 300 }, { x: 250, y: 300 }] });
+  // Near the left, right, top and bottom edges the pair moves and keeps its distance.
+  assert.deepEqual(pinchFingers(area, { x: 4, y: -20 }, 100),
+    { span: 100, fingers: [{ x: 1, y: 1 }, { x: 101, y: 1 }] });
+  assert.deepEqual(pinchFingers(area, { x: 399, y: 900 }, 100),
+    { span: 100, fingers: [{ x: 299, y: 799 }, { x: 399, y: 799 }] });
+  // The distance stays between the closest the fingers come and the width of the screen.
+  assert.equal(pinchFingers(area, { x: 200, y: 300 }, 2).span, 16);
+  assert.deepEqual(pinchFingers(area, { x: 40, y: 300 }, 5000),
+    { span: 398, fingers: [{ x: 1, y: 300 }, { x: 399, y: 300 }] });
+});
+
+test('a wheel event of a pinch zooms by its delta, and a wheel mouse notch only by a step', () => {
+  assert.equal(pinchWheelFactor(0), 1);
+  assert.ok(Math.abs(pinchWheelFactor(-100 * Math.log(1.1)) - 1.1) < 1e-9);
+  assert.ok(Math.abs(pinchWheelFactor(10) * pinchWheelFactor(-10) - 1) < 1e-9);
+  assert.equal(pinchWheelFactor(-120), pinchWheelFactor(-25));
+});
+
+test('Control-wheel pinches two fingers about the pointer and lifts them after a pause', (t) => {
+  const f = fixture(t);
+  assert.equal(f.wheel({ ctrlKey: true, deltaY: -25 }), true);
+  // 40 points apart at first (two fifths of the 100 point width), then 40 × e^0.25.
+  assert.deepEqual(f.sent.map(pinched), [
+    [[0, 'began', 0.3, 0.5], [1, 'began', 0.7, 0.5]],
+    [[0, 'moved', 0.243, 0.5], [1, 'moved', 0.757, 0.5]],
+  ]);
+  assert.deepEqual(f.rings.at(-1).map(({ id }) => id), [-1, -2]);
+  assert.ok(Math.abs(f.rings.at(-1)[0].x - (screen.x + 24.32)) < 0.01);
+  t.mock.timers.tick(159);
+  assert.equal(f.wheel({ ctrlKey: true, deltaY: 25 }), true);
+  t.mock.timers.tick(159);
+  assert.equal(f.sent.length, 3);
+  assert.deepEqual(pinched(f.sent[2]), [[0, 'moved', 0.3, 0.5], [1, 'moved', 0.7, 0.5]]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(pinched(f.sent[3]), [[0, 'ended', 0.3, 0.5], [1, 'ended', 0.7, 0.5]]);
+  assert.deepEqual(f.rings.at(-1), []);
+  assert.ok(f.sent.every((message) => message.type === 'touches' && message.deviceId === 'test-phone'));
+});
+
+test('a pinch that hardly moves never touches the screen, so it is no two-finger tap', (t) => {
+  const f = fixture(t);
+  assert.equal(f.wheel({ ctrlKey: true, deltaY: -2 }), true);
+  assert.equal(f.wheel({ ctrlKey: true, deltaY: 0 }), true);
+  t.mock.timers.tick(160);
+  assert.deepEqual(f.sent, []);
+});
+
+test('a pinch near an edge keeps both fingers on the screen without closing them', (t) => {
+  const f = fixture(t);
+  f.wheel({ ctrlKey: true, deltaY: -25, clientX: 124, clientY: 90 });
+  assert.deepEqual(pinched(f.sent[0]), [[0, 'began', 0.01, 0.005], [1, 'began', 0.41, 0.005]]);
+  assert.deepEqual(pinched(f.sent[1]), [[0, 'moved', 0.01, 0.005], [1, 'moved', 0.524, 0.005]]);
+});
+
+test('a pinch is left to the browser off the picture, without multi-touch or without a mirror', (t) => {
+  const f = fixture(t);
+  const gesture = (type, fields = {}) => f.dispatch(type, { clientX: 170, clientY: 190, scale: 2, ...fields });
+  assert.equal(f.wheel({ ctrlKey: true, deltaY: -25, clientY: 300 }), false);
+  assert.equal(gesture('gesturestart', { clientX: 110 }), false);
+  assert.equal(gesture('gesturechange', { clientX: 110 }), false);
+  f.mirror.capabilities = { touch: true, multiTouch: false };
+  assert.equal(f.wheel({ ctrlKey: true, deltaY: -25 }), false);
+  assert.equal(gesture('gesturestart'), false);
+  assert.equal(gesture('gesturechange'), false);
+  assert.equal(gesture('gestureend'), false);
+  f.mirror.capabilities = { touch: true, multiTouch: true };
+  f.mirror.touchTarget = null;
+  assert.equal(f.wheel({ ctrlKey: true, deltaY: -25 }), false);
+  t.mock.timers.tick(160);
+  assert.deepEqual(f.sent, []);
+});
+
+test('Safari gesture events pinch by their scale until the gesture ends', (t) => {
+  const f = fixture(t);
+  const gesture = (type, scale) => f.dispatch(type, { clientX: 170, clientY: 190, scale });
+  assert.equal(gesture('gesturestart', 1), true);
+  assert.deepEqual(f.sent, []);
+  assert.equal(gesture('gesturechange', 1.5), true);
+  // A wheel with Control while Safari reports the gesture adds nothing.
+  assert.equal(f.wheel({ ctrlKey: true, deltaY: -25 }), true);
+  assert.equal(gesture('gesturechange', 0.5), true);
+  t.mock.timers.tick(1000);
+  assert.equal(gesture('gestureend', 0.5), true);
+  assert.deepEqual(f.sent.map(pinched), [
+    [[0, 'began', 0.3, 0.5], [1, 'began', 0.7, 0.5]],
+    [[0, 'moved', 0.2, 0.5], [1, 'moved', 0.8, 0.5]],
+    [[0, 'moved', 0.4, 0.5], [1, 'moved', 0.6, 0.5]],
+    [[0, 'ended', 0.4, 0.5], [1, 'ended', 0.6, 0.5]],
+  ]);
+});
+
+test('gesture events while fingers are down on a touch screen add no fingers of their own', (t) => {
+  const f = fixture(t);
+  const touch = { pointerType: 'touch', button: 0, clientY: 190 };
+  f.dispatch('pointerdown', { ...touch, pointerId: 1, clientX: 150 });
+  f.dispatch('pointerdown', { ...touch, pointerId: 2, clientX: 190 });
+  assert.equal(f.dispatch('gesturestart', { clientX: 170, clientY: 190, scale: 1 }), true);
+  assert.equal(f.dispatch('gesturechange', { clientX: 170, clientY: 190, scale: 2 }), true);
+  assert.equal(f.wheel({ ctrlKey: true, deltaY: -25 }), true);
+  assert.deepEqual(f.touches().map(({ finger, phase }) => [finger, phase]), [[0, 'began'], [1, 'began']]);
+});
+
+test('a drag or a scroll takes over from a pinch, which lifts first', (t) => {
+  const f = fixture(t);
+  f.wheel({ ctrlKey: true, deltaY: -25 });
+  const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190, altKey: false };
+  f.dispatch('pointerdown', pointer);
+  f.dispatch('pointerup', pointer);
+  f.wheel({ ctrlKey: true, deltaY: -25 });
+  f.wheel();
+  f.refresh();
+  assert.deepEqual(f.sent.map(({ touches }) => `${touches.length} ${touches[0].phase}`), [
+    '2 began', '2 moved', '2 ended', '1 began', '1 ended',
+    '2 began', '2 moved', '2 ended', '1 began', '1 moved',
+  ]);
+});
+
+test('a pinch on a turned device spreads across the picture as it is shown', (t) => {
+  const f = fixture(t);
+  const wide = { x: 20, y: 40, width: 200, height: 100 };
+  Object.assign(f.mirror, { orientation: 'landscapeLeft', frame: wide, screenBounds: wide });
+  f.wheel({ ctrlKey: true, deltaY: -25, clientX: 220, clientY: 140 });
+  const [a, b] = f.touches();
+  // Across the picture is along the native display, which is 100 × 200 points.
+  assert.equal(a.x, b.x);
+  assert.ok(Math.abs(Math.abs(a.y - b.y) - 0.2) < 1e-9, `${a.y} ${b.y}`);
+});
+
+test('a changed display cancels a pinch on the foldable target it began on', (t) => {
+  const f = fixture(t);
+  f.mirror.isModel3D = true;
+  f.mirror.touchTarget = { type: 'foldableTouches', streamId: 1, displayRevision: 2 };
+  f.mirror.viewToNative3D = (x, y) => ({ x: (x - screen.x) / screen.width, y: (y - screen.y) / screen.height });
+  f.wheel({ ctrlKey: true, deltaY: -25 });
+  f.mirror.touchTarget = { ...f.mirror.touchTarget, displayRevision: 3 };
+  f.input.syncDisplay();
+  t.mock.timers.tick(160);
+  assert.deepEqual(f.touches().map(({ phase }) => phase), ['began', 'began', 'moved', 'moved', 'cancelled', 'cancelled']);
+  assert.ok(f.sent.every((message) => message.type === 'foldableTouches' && message.displayRevision === 2));
+});
+
+test('stopping the input cancels a pinch and leaves no timer', (t) => {
+  const f = fixture(t);
+  f.wheel({ ctrlKey: true, deltaY: -25 });
+  f.input.destroy();
+  t.mock.timers.tick(160);
+  assert.deepEqual(f.touches().map(({ phase }) => phase), ['began', 'began', 'moved', 'moved', 'cancelled', 'cancelled']);
 });

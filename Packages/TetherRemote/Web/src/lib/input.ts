@@ -1,9 +1,10 @@
 // Pointer and keyboard on the mirrored screen, sent to the device.
 
 import { isModifierUsage, modifierBits, usageForCode } from './hid.ts';
+import { PINCH_SLOP, pinchFingers, pinchStartSpan, pinchWheelFactor } from './pinch.ts';
 import type { Connection } from './connection.ts';
 import type { Mirror, TouchTarget } from './mirror.ts';
-import type { Orientation, Point, Protocol } from '../types.ts';
+import type { Orientation, Point, Protocol, Rect, Size } from '../types.ts';
 
 /** Command shortcuts sent to the device rather than left to the browser. */
 const DEVICE_COMMAND_KEYS = new Set([
@@ -17,6 +18,8 @@ const WHEEL_IDLE_MS = 120;
 const WHEEL_LINE_PX = 16;
 const HOME_WHEEL_THRESHOLD = 28;
 const HOME_WHEEL_COOLDOWN_MS = 180;
+/** A pinch reported as wheel events has no end: the fingers lift after this pause. */
+const PINCH_IDLE_MS = 160;
 
 interface HomeWheel {
   accumulated: number;
@@ -33,6 +36,37 @@ interface WheelDrag {
   view: Point;
   next: Point;
   sent: Point | null;
+}
+
+/** A trackpad pinch under way, as two fingers about where the pointer was when it began. */
+interface Pinch {
+  target: TouchTarget;
+  streamId: number | null;
+  orientation: Orientation;
+  model3D: boolean;
+  /** Reported as wheel events with Control (Chrome, Edge, Firefox) or gesture events (Safari). */
+  source: 'wheel' | 'gesture';
+  /** The screen on the page and in upright display points; `anchor` is in the points. */
+  screen: Rect;
+  area: Size;
+  anchor: Point;
+  startSpan: number;
+  span: number;
+  /** The last `scale` of a gesture event, which counts from the start of the gesture. */
+  scale: number;
+  /** Where the fingers are while they are down. */
+  fingers: PinchFinger[] | null;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+interface PinchFinger {
+  view: Point;
+  native: Point;
+}
+
+/** Safari's `GestureEvent`, which TypeScript does not declare. */
+interface GestureLikeEvent extends MouseEvent {
+  scale: number;
 }
 
 interface TrackedPointer {
@@ -64,6 +98,7 @@ export class InputController {
   #wheelFrame: number | undefined;
   #wheelTimer: ReturnType<typeof setTimeout> | undefined;
   #homeWheel: HomeWheel | null = null;
+  #pinch: Pinch | null = null;
   #cleanups: Array<() => void> = [];
 
   constructor({ protocol, connection, mirror, stage, onTouchVisual }: InputControllerOptions) {
@@ -90,11 +125,16 @@ export class InputController {
       this.#stage.dataset.overButton = 'false';
       this.#finishWheel('cancelled');
       this.#resetHomeWheel();
+      this.#finishPinch('cancelled');
     });
     listen<WheelEvent>(stage, 'wheel', (event) => this.#scroll(event), { passive: false });
+    listen<GestureLikeEvent>(stage, 'gesturestart', (event) => this.#gestureStart(event), { passive: false });
+    listen<GestureLikeEvent>(stage, 'gesturechange', (event) => this.#gestureChange(event), { passive: false });
+    listen<GestureLikeEvent>(stage, 'gestureend', (event) => this.#gestureEnd(event), { passive: false });
     listen(window, 'blur', () => {
       this.#finishWheel('cancelled');
       this.#resetHomeWheel();
+      this.#finishPinch('cancelled');
     });
     listen<PointerEvent>(stage, 'pointerup', (event) => this.#up(event, 'ended'));
     listen<PointerEvent>(stage, 'pointercancel', (event) => this.#up(event, 'cancelled'));
@@ -126,6 +166,7 @@ export class InputController {
   cancelAll(): void {
     this.#finishWheel('cancelled');
     this.#resetHomeWheel();
+    this.#finishPinch('cancelled');
     for (const [pointerId, pointer] of this.#pointers) {
       this.#pointers.delete(pointerId);
       this.#sendLast(pointer, 'cancelled');
@@ -136,11 +177,8 @@ export class InputController {
   /** Releases old pointers when the stream or the displayed screen changes. */
   syncDisplay(): void {
     const target = this.#mirror.touchTarget;
-    const wheel = this.#wheel;
-    if (wheel && (!sameTarget(wheel.target, target) || wheel.streamId !== this.#mirror.streamId
-      || wheel.orientation !== this.#mirror.orientation || wheel.model3D !== this.#mirror.isModel3D)) {
-      this.#finishWheel('cancelled');
-    }
+    if (this.#wheel && this.#isStale(this.#wheel)) this.#finishWheel('cancelled');
+    if (this.#pinch && this.#isStale(this.#pinch)) this.#finishPinch('cancelled');
     if (this.#homeWheel && !target) this.#resetHomeWheel();
     let changed = false;
     for (const [pointerId, pointer] of this.#pointers) {
@@ -150,6 +188,12 @@ export class InputController {
       changed = true;
     }
     if (changed) this.#emitTouchVisuals();
+  }
+
+  /** Whether a gesture's screen has gone since it began: another stream, turn or display. */
+  #isStale(gesture: { target: TouchTarget; streamId: number | null; orientation: Orientation; model3D: boolean }): boolean {
+    return !sameTarget(gesture.target, this.#mirror.touchTarget) || gesture.streamId !== this.#mirror.streamId
+      || gesture.orientation !== this.#mirror.orientation || gesture.model3D !== this.#mirror.isModel3D;
   }
 
   // MARK: Pointer
@@ -188,6 +232,7 @@ export class InputController {
       );
       if (hitButton) {
         this.#finishWheel('cancelled');
+        this.#finishPinch('ended');
         event.preventDefault();
         this.#stage.focus({ preventScroll: true });
         this.#connection.send({ type: 'button', deviceId: this.#mirror.deviceId, button: hitButton });
@@ -203,6 +248,7 @@ export class InputController {
     if (!onScreen && !homeEdge?.onChin) return;
     this.#finishWheel('cancelled');
     this.#resetHomeWheel();
+    this.#finishPinch('ended');
     const touch = event.pointerType === 'touch';
     let fingers: number[];
     if (touch) {
@@ -237,6 +283,7 @@ export class InputController {
       if (this.#wheel && !this.#normalised(view, false)) {
         this.#finishWheel('cancelled');
       }
+      if (this.#pinch && !this.#normalised(view, false)) this.#finishPinch('ended');
       if (this.#homeWheel && !this.#homeWheel.triggered && !this.#homeEdgePoint(view)) {
         this.#resetHomeWheel();
       }
@@ -292,6 +339,8 @@ export class InputController {
         active.push({ id: id * 2 + 1, x: 2 * cx - pointer.viewX, y: 2 * cy - pointer.viewY });
       }
     }
+    // Negative, so a pinch's rings are never taken for a pointer's.
+    this.#pinch?.fingers?.forEach((finger, index) => active.push({ id: -1 - index, ...finger.view }));
     this.#onTouchVisual(active);
   }
 
@@ -345,9 +394,15 @@ export class InputController {
   }
 
   #scroll(event: WheelEvent): void {
+    // A trackpad pinch, in the browsers that report it as a wheel with Control.
+    if (event.ctrlKey) {
+      this.#wheelPinch(event);
+      return;
+    }
+    this.#finishPinch('ended');
     const target = this.#mirror.touchTarget;
     const screen = this.#mirror.screenBounds;
-    if (event.ctrlKey || !target || !screen || !this.#mirror.capabilities?.touch || this.#pointers.size) {
+    if (!target || !screen || !this.#mirror.capabilities?.touch || this.#pointers.size) {
       this.#finishWheel('cancelled');
       this.#resetHomeWheel();
       return;
@@ -442,6 +497,150 @@ export class InputController {
 
   #sendWheel(wheel: WheelDrag, point: Point, phase: TouchPhase): void {
     this.#connection.send({ ...wheel.target, touches: [{ finger: 0, phase, ...point }] });
+  }
+
+  // MARK: Pinch
+
+  /** Whether a pinch here is the device's to take, rather than the browser's page zoom. */
+  #takesPinch(event: MouseEvent): boolean {
+    const capabilities = this.#mirror.capabilities;
+    return Boolean(this.#mirror.touchTarget && capabilities?.touch && capabilities.multiTouch
+      && this.#normalised(this.#viewPoint(event), false));
+  }
+
+  #startPinch(event: MouseEvent, source: Pinch['source']): void {
+    const target = this.#mirror.touchTarget;
+    const screen = this.#mirror.screenBounds;
+    const info = this.#mirror.info;
+    // Fingers already down (a drag, or two on a touch screen) keep the screen to themselves.
+    if (!target || !screen || !info || this.#pointers.size || screen.width <= 0 || screen.height <= 0) return;
+    const orientation = this.#mirror.orientation;
+    const turned = orientation === 'landscapeLeft' || orientation === 'landscapeRight';
+    const area = {
+      width: turned ? info.pointHeight : info.pointWidth,
+      height: turned ? info.pointWidth : info.pointHeight,
+    };
+    const view = this.#viewPoint(event);
+    const flat = this.#mirror.isModel3D ? view : this.#mirror.flatPoint(view.x, view.y);
+    const span = pinchStartSpan(area);
+    this.#pinch = {
+      target,
+      streamId: this.#mirror.streamId,
+      orientation,
+      model3D: this.#mirror.isModel3D,
+      source,
+      screen: { ...screen },
+      area,
+      anchor: {
+        x: (flat.x - screen.x) / screen.width * area.width,
+        y: (flat.y - screen.y) / screen.height * area.height,
+      },
+      startSpan: span,
+      span,
+      scale: 1,
+      fingers: null,
+      timer: undefined,
+    };
+  }
+
+  #wheelPinch(event: WheelEvent): void {
+    this.#finishWheel('cancelled');
+    this.#resetHomeWheel();
+    this.syncDisplay();
+    if (this.#pinch?.source !== 'wheel') {
+      if (!this.#takesPinch(event)) return;
+      event.preventDefault();
+      // Safari's own gesture events are already pinching.
+      if (this.#pinch) return;
+      this.#startPinch(event, 'wheel');
+    }
+    const pinch = this.#pinch;
+    if (!pinch) return;
+    event.preventDefault();
+    const mode = event.deltaMode;
+    const dy = event.deltaY * (mode === 1 ? WHEEL_LINE_PX : mode === 2 ? this.#stage.clientHeight : 1);
+    if (Number.isFinite(dy)) this.#pinchBy(pinch, pinchWheelFactor(dy));
+    clearTimeout(pinch.timer);
+    pinch.timer = setTimeout(() => this.#finishPinch('ended'), PINCH_IDLE_MS);
+  }
+
+  #gestureStart(event: GestureLikeEvent): void {
+    this.#finishWheel('cancelled');
+    this.#resetHomeWheel();
+    this.#finishPinch('ended');
+    if (!this.#takesPinch(event)) return;
+    event.preventDefault();
+    this.#startPinch(event, 'gesture');
+  }
+
+  #gestureChange(event: GestureLikeEvent): void {
+    this.syncDisplay();
+    const pinch = this.#pinch;
+    if (pinch?.source !== 'gesture') {
+      if (this.#takesPinch(event)) event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    if (!Number.isFinite(event.scale) || event.scale <= 0) return;
+    const factor = event.scale / pinch.scale;
+    pinch.scale = event.scale;
+    this.#pinchBy(pinch, factor);
+  }
+
+  #gestureEnd(event: GestureLikeEvent): void {
+    if (this.#pinch?.source !== 'gesture') return;
+    event.preventDefault();
+    this.#finishPinch('ended');
+  }
+
+  #pinchBy(pinch: Pinch, factor: number): void {
+    const next = pinchFingers(pinch.area, pinch.anchor, pinch.span * factor);
+    if (next.span === pinch.span) return;
+    pinch.span = next.span;
+    if (!pinch.fingers) {
+      if (Math.abs(next.span - pinch.startSpan) < PINCH_SLOP) return;
+      const start = pinchFingers(pinch.area, pinch.anchor, pinch.startSpan);
+      if (!this.#movePinch(pinch, start.fingers, 'began')) return;
+    }
+    if (this.#movePinch(pinch, next.fingers, 'moved')) this.#emitTouchVisuals();
+  }
+
+  #movePinch(pinch: Pinch, points: Point[], phase: 'began' | 'moved'): boolean {
+    const fingers: PinchFinger[] = [];
+    for (const point of points) {
+      const view = {
+        x: pinch.screen.x + point.x / pinch.area.width * pinch.screen.width,
+        y: pinch.screen.y + point.y / pinch.area.height * pinch.screen.height,
+      };
+      const info = this.#mirror.info;
+      const native = pinch.model3D
+        ? this.#mirror.viewToNative3D(view.x, view.y, true)
+        : info && this.#protocol.viewToNative(point.x, point.y, pinch.area.width, pinch.area.height,
+          info.pointWidth, info.pointHeight, pinch.orientation, true);
+      if (!native) {
+        this.#finishPinch('cancelled');
+        return false;
+      }
+      fingers.push({ view, native: { x: native.x, y: native.y } });
+    }
+    pinch.fingers = fingers;
+    this.#sendPinch(pinch, phase);
+    return true;
+  }
+
+  #finishPinch(phase: 'ended' | 'cancelled'): void {
+    const pinch = this.#pinch;
+    if (!pinch) return;
+    this.#pinch = null;
+    clearTimeout(pinch.timer);
+    if (!pinch.fingers) return;
+    this.#sendPinch(pinch, phase);
+    this.#emitTouchVisuals();
+  }
+
+  #sendPinch(pinch: Pinch, phase: TouchPhase): void {
+    const touches = (pinch.fingers ?? []).map((finger, index) => ({ finger: index, phase, ...finger.native }));
+    this.#connection.send({ ...pinch.target, touches });
   }
 
   // MARK: Keyboard
