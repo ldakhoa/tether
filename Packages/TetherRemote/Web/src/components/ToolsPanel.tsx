@@ -3,7 +3,7 @@
 // filters) & Diagnostic Reports, App Actions (Push/Permissions/Relaunch), Accessibility Audit, Web
 // Views and Network.
 
-import { Check, ChevronRight, Copy, Play, RotateCw, Square } from 'lucide-react';
+import { Check, ChevronRight, Copy } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, RefObject } from 'react';
 import type { Connection } from '../lib/connection.ts';
@@ -54,13 +54,11 @@ import { Icon } from './Icon.tsx';
 import { NetworkTab } from './NetworkTab.tsx';
 import { WebViewsTab } from './WebViewsTab.tsx';
 import { forPeople } from '../lib/wording.ts';
+import { appScopeOptions, appsInList } from '../lib/apps.ts';
+import type { AppScope } from '../lib/apps.ts';
+import { AppRow } from './AppRow.tsx';
 
 const TAB_KEY = 'tether.remote.toolsTab';
-
-const APP_SCOPE_OPTIONS = [
-  { value: 'user', label: 'User' },
-  { value: 'all', label: 'All' },
-] as const;
 
 const REPORT_SECTIONS = [
   { value: 'logs', label: 'Logs' },
@@ -242,7 +240,7 @@ export function ToolsPanel({
 
   const [apps, setApps] = useState<InstalledApp[]>([]);
   const [appsFilter, setAppsFilter] = useState('');
-  const [showSystemApps, setShowSystemApps] = useState(false);
+  const [appScope, setAppScope] = useState<AppScope>('all');
   const [appsStatus, setAppsStatus] = useState('');
   const [appsBusy, setAppsBusy] = useState(false);
   const [busyApps, setBusyApps] = useState(() => new Set<string>());
@@ -312,12 +310,12 @@ export function ToolsPanel({
     }
   }, [callTool, device, mirror, mirrorOrientation]);
 
-  const refreshApps = useCallback(async (includeSystem = showSystemApps) => {
+  const refreshApps = useCallback(async () => {
     if (!device) return;
     setAppsBusy(true);
     setAppsStatus('Reading the apps…');
     try {
-      const parsed = parseApps(await callTool('list_apps', { format: 'json', include_system: includeSystem }));
+      const parsed = parseApps(await callTool('list_apps', { format: 'json', include_system: true }));
       setApps(parsed);
       setAppsStatus(parsed.length ? '' : 'No apps.');
     } catch (error) {
@@ -326,7 +324,7 @@ export function ToolsPanel({
     } finally {
       setAppsBusy(false);
     }
-  }, [callTool, device, showSystemApps]);
+  }, [callTool, device]);
 
   const refreshLogs = useCallback(async (level = logsLevel, windowSeconds = Number(logsWindow)) => {
     if (!device || logsInFlightRef.current) return;
@@ -520,15 +518,22 @@ export function ToolsPanel({
     [selectedElement],
   );
 
-  const filteredApps = useMemo(() => {
-    const query = appsFilter.trim().toLowerCase();
-    if (!query) return apps;
-    const words = query.split(/\s+/);
-    return apps.filter((app) => {
-      const hay = `${app.name} ${app.bundleId} ${app.version ?? ''}`.toLowerCase();
-      return words.every((word) => hay.includes(word));
-    });
-  }, [apps, appsFilter]);
+  const isAndroidDevice = device?.platform === 'android';
+  const filteredApps = useMemo(
+    () => appsInList(apps, appScope, appsFilter, isAndroidDevice),
+    [apps, appScope, appsFilter, isAndroidDevice],
+  );
+
+  function copyBundleID(app: InstalledApp) {
+    const what = isAndroidDevice ? 'package name' : 'bundle identifier';
+    if (!navigator.clipboard) {
+      setAppsStatus(`This browser cannot copy the ${what}.`);
+      return;
+    }
+    navigator.clipboard.writeText(app.bundleId)
+      .then(() => setAppsStatus(`Copied ${app.bundleId}.`))
+      .catch(() => setAppsStatus(`This browser did not let the page copy the ${what}.`));
+  }
 
   const filteredLogs = useMemo(() => filterLogs(logs, logsFilter), [logs, logsFilter]);
 
@@ -845,15 +850,11 @@ export function ToolsPanel({
             />
             <MacSelect
               variant="boxed"
-              ariaLabel="App scope"
-              value={showSystemApps ? 'all' : 'user'}
-              options={APP_SCOPE_OPTIONS}
-              className="w-[78px] flex-none"
-              onValueChange={(next) => {
-                const includeSystem = next === 'all';
-                setShowSystemApps(includeSystem);
-                refreshApps(includeSystem);
-              }}
+              ariaLabel="Show"
+              value={appScope}
+              options={appScopeOptions(isAndroidDevice)}
+              className="w-[104px] flex-none"
+              onValueChange={(next) => setAppScope(next as AppScope)}
             />
           </div>
 
@@ -865,82 +866,24 @@ export function ToolsPanel({
             >
               {filteredApps.length === 0 && !appsBusy && (
                 <li className="px-2.5 py-6 text-center text-[11.5px] text-secondary">
-                  {appsFilter ? 'No matching apps.' : 'No apps found.'}
+                  {appsFilter.trim() ? `No app matches “${appsFilter.trim()}”.` : 'No apps found.'}
                 </li>
               )}
-              {filteredApps.map((app) => {
-                const label = app.name || app.bundleId;
-                const initial = label.trim().charAt(0).toUpperCase() || '?';
-                const launchLabel = app.running ? 'Relaunch' : 'Launch';
-                const launchBusy = busyApps.has(`launch_app:${app.bundleId}`);
-                const quitBusy = busyApps.has(`terminate_app:${app.bundleId}`);
-                return (
-                  <li
-                    key={app.bundleId}
-                    className="group flex items-center gap-2.5 min-h-[50px] px-2 py-1.5 rounded-[8px] hover:bg-hover transition-colors"
-                  >
-                    <div
-                      className={`relative flex items-center justify-center flex-none w-7 h-7 rounded-[7px] text-[12px] font-bold shadow-xs select-none ${appBadgeStyle(app.bundleId)}`}
-                      aria-hidden="true"
-                    >
-                      {initial}
-                      {app.running && (
-                        <span
-                          className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-success border-[1.5px] border-sidebar"
-                          title="Running"
-                        />
-                      )}
-                    </div>
-
-                    <div className="flex flex-1 flex-col gap-0.5 min-w-0">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[12px] font-medium text-primary truncate leading-tight">
-                          {label}
-                        </span>
-                        {app.version && (
-                          <span className="text-[10.5px] text-tertiary tabular-nums flex-none">
-                            {app.version}
-                          </span>
-                        )}
-                      </div>
-                      <span className="font-mono text-[10.5px] text-secondary truncate leading-tight">
-                        {app.bundleId}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-none items-center gap-1">
-                      {toolNames.has('launch_app') && (
-                        <MacTooltip label={launchLabel}>
-                          <button
-                            type="button"
-                            className="push-button small w-[26px] h-[24px] px-0"
-                            aria-label={`${launchLabel} ${label}`}
-                            disabled={launchBusy}
-                            onClick={() => handleAppAction('launch_app', app)}
-                          >
-                            {app.running
-                              ? <RotateCw className="w-3 h-3" strokeWidth={2} aria-hidden />
-                              : <Play className="w-3 h-3 fill-current" strokeWidth={1.8} aria-hidden />}
-                          </button>
-                        </MacTooltip>
-                      )}
-                      {toolNames.has('terminate_app') && app.running && (
-                        <MacTooltip label="Quit">
-                          <button
-                            type="button"
-                            className="push-button small w-[26px] h-[24px] px-0 text-error"
-                            aria-label={`Quit ${label}`}
-                            disabled={quitBusy}
-                            onClick={() => handleAppAction('terminate_app', app)}
-                          >
-                            <Square className="w-2.5 h-2.5 fill-current" strokeWidth={1.8} aria-hidden />
-                          </button>
-                        </MacTooltip>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
+              {filteredApps.map((app) => (
+                <AppRow
+                  key={app.bundleId}
+                  app={app}
+                  badgeClass={appBadgeStyle(app.bundleId)}
+                  isAndroid={isAndroidDevice}
+                  canLaunch={toolNames.has('launch_app')}
+                  canQuit={toolNames.has('terminate_app')}
+                  launching={busyApps.has(`launch_app:${app.bundleId}`)}
+                  quitting={busyApps.has(`terminate_app:${app.bundleId}`)}
+                  onLaunch={() => handleAppAction('launch_app', app)}
+                  onQuit={() => handleAppAction('terminate_app', app)}
+                  onCopyID={() => copyBundleID(app)}
+                />
+              ))}
             </ul>
           </div>
 

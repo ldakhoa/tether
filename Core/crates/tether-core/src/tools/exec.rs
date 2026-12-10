@@ -1368,6 +1368,8 @@ async fn list_apps(
                     "bundleId": app.bundle_id,
                     "version": app.version,
                     "system": app.is_system_app,
+                    "developer": app.is_developer_app,
+                    "removable": app.is_removable,
                     "running": app.process_id.is_some() || running.is_some(),
                     "pid": app.process_id,
                 })

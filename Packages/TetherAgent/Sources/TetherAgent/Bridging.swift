@@ -304,7 +304,7 @@ extension FfiApp {
     init(_ app: AppInfo) {
         self.init(
             bundleId: app.bundleID, name: app.name, version: app.version, isSystemApp: app.isSystemApp,
-            processId: app.processID
+            isDeveloperApp: app.isDeveloperApp, isRemovable: app.isRemovable, processId: app.processID
         )
     }
 }

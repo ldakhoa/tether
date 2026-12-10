@@ -571,6 +571,8 @@ pub struct FfiApp {
     pub name: String,
     pub version: Option<String>,
     pub is_system_app: bool,
+    pub is_developer_app: bool,
+    pub is_removable: bool,
     pub process_id: Option<i32>,
 }
 
@@ -581,6 +583,8 @@ impl From<FfiApp> for model::AppInfo {
             name: a.name,
             version: a.version,
             is_system_app: a.is_system_app,
+            is_developer_app: a.is_developer_app,
+            is_removable: a.is_removable,
             process_id: a.process_id,
         }
     }

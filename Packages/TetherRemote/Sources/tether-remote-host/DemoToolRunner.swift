@@ -102,7 +102,11 @@ final class DemoToolRunner: RemoteToolRunner {
             let includeSystem = arguments["include_system"] as? Bool ?? false
             let apps = try await session.installedApps()
                 .filter { includeSystem || !$0.isSystemApp }
-                .map { DemoApp(name: $0.name, bundleId: $0.bundleID, version: $0.version, system: $0.isSystemApp, running: running.contains($0.bundleID)) }
+                .map {
+                    DemoApp(
+                        name: $0.name, bundleId: $0.bundleID, version: $0.version, system: $0.isSystemApp,
+                        developer: $0.isDeveloperApp, removable: $0.isRemovable, running: running.contains($0.bundleID))
+                }
             return RemoteToolOutput(text: Self.json(["apps": apps]))
         case "launch_app", "terminate_app":
             guard let bundleID = arguments["bundle_id"] as? String, !bundleID.isEmpty else {
@@ -433,6 +437,8 @@ private struct DemoApp: Encodable {
     var bundleId: String
     var version: String?
     var system: Bool
+    var developer: Bool
+    var removable: Bool
     var running: Bool
 }
 

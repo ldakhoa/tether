@@ -195,6 +195,10 @@ pub struct AppInfo {
     pub version: Option<String>,
     /// True for apps that ship with the OS.
     pub is_system_app: bool,
+    /// True for an app a developer installed, which the person is likely working on.
+    pub is_developer_app: bool,
+    /// True when the device can uninstall it, which some apps that ship with the OS allow too.
+    pub is_removable: bool,
     /// Process identifier when the app is known to be running.
     pub process_id: Option<i32>,
 }

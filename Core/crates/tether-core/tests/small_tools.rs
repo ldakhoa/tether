@@ -408,6 +408,8 @@ async fn several_apps_of_one_name_are_listed_and_nothing_launches() {
         name: "Notes Demo".into(),
         version: None,
         is_system_app: false,
+        is_developer_app: true,
+        is_removable: true,
         process_id: None,
     });
     h.phone().set_apps(apps);
@@ -546,6 +548,53 @@ async fn list_apps_filters_system_apps_as_before() {
             .split('\n')
             .collect::<Vec<_>>()
             .join("\n")
+    );
+}
+
+/// The browser page's list scopes (Developer, Removable, Apple) are made from these.
+#[tokio::test]
+async fn list_apps_json_says_which_apps_are_a_developers_and_can_be_removed() {
+    let h = Harness::new(vec![]);
+    let mut apps = sample_apps();
+    // An app that ships with the OS and can still be uninstalled.
+    apps.push(AppInfo {
+        bundle_id: "com.apple.Journal".into(),
+        name: "Journal".into(),
+        version: None,
+        is_system_app: true,
+        is_developer_app: false,
+        is_removable: true,
+        process_id: None,
+    });
+    h.phone().set_apps(apps);
+    let text = h
+        .text(
+            "list_apps",
+            json!({"include_system": true, "format": "json"}),
+        )
+        .await;
+    let listed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let flags: Vec<(&str, bool, bool, bool)> = listed["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|app| {
+            (
+                app["bundleId"].as_str().unwrap(),
+                app["system"].as_bool().unwrap(),
+                app["developer"].as_bool().unwrap(),
+                app["removable"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            ("com.apple.Journal", true, false, true),
+            ("com.example.Notes", false, true, true),
+            ("com.apple.mobilesafari", true, false, false),
+            ("com.apple.Preferences", true, false, false),
+        ]
     );
 }
 

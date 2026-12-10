@@ -164,6 +164,8 @@ pub fn sample_apps() -> Vec<AppInfo> {
         name: name.into(),
         version: Some(if system { "26.3" } else { "1.2" }.into()),
         is_system_app: system,
+        is_developer_app: !system,
+        is_removable: !system,
         process_id: None,
     };
     vec![
@@ -1047,6 +1049,8 @@ impl DeviceSession for FakeSession {
             name,
             version: Some("1.0".into()),
             is_system_app: false,
+            is_developer_app: true,
+            is_removable: true,
             process_id: None,
         });
         Ok(())

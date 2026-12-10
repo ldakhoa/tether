@@ -270,6 +270,13 @@ list can be filtered by kind and by text. Select a report for the exception and 
 when available, then choose Show Original to read the first 64 KB of the original report.
 The Mac's **Allow Debugging Tools in the Browser** setting controls access to this inspector.
 
+## Apps
+
+The Apps tab lists every installed app by name, with a filter over the name, identifier and version
+and the scopes of the Mac's Apps tab: All, Developer, Removable and Apple (All, Installed,
+Removable and System on Android). A row's menu, also opened by a secondary click, copies the bundle
+identifier or package name to the browser's own clipboard.
+
 ## Device Settings, App Actions and Recording
 
 The Settings tab shows the selected device's appearance, text size, accessibility settings,

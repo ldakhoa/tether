@@ -152,7 +152,8 @@ page's URL or title; leave it out when the simulator has one web view.
 
 ## Apps
 
-- `list_apps`: `include_system`, `running_only`, `format` (`text` | `json`).
+- `list_apps`: `include_system`, `running_only`, `format` (`text` | `json`; the JSON also says
+  which apps a developer installed and which can be removed).
 - `launch_app`: `bundle_id` or `name`, `arguments`, `environment`, `terminate_running`. It and
   `build_and_run` wait up to 5 seconds for the app's first screen; the result says when it was
   not drawn yet (then use `wait_for`).

@@ -63,6 +63,8 @@ export interface InstalledAppEntry {
   bundleId: string;
   version?: string;
   system?: boolean;
+  developer?: boolean;
+  removable?: boolean;
   running: boolean;
 }
 
