@@ -715,6 +715,7 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "go_back",
             "hide_keyboard",
             "system_action",
+            "rotate_crown",
             "list_apps",
             "launch_app",
             "terminate_app",

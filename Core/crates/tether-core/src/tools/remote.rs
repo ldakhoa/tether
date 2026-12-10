@@ -13,6 +13,8 @@
 //! on the device, and that store nothing: opening Control Center (Quick Settings), Notification
 //! Center (the notification shade) or Spotlight, a shake and a touch of the fingerprint sensor.
 //! The page offers them in More Actions. A browser always touches with the first finger.
+//! `rotate_crown` turns an Apple Watch's Digital Crown, as scrolling over the watch's screen
+//! does on the Mac; like a touch it stores nothing.
 //! `toggle_mute` stays out: it flips a setting rather than opening anything, simulators have no
 //! ring/silent switch, and the page mutes a simulator with `set_device_setting` `volume` instead.
 //!
@@ -146,7 +148,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 53] = [
+pub const REMOTE_TOOLS: [RemoteTool; 54] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "format"],
@@ -182,6 +184,10 @@ pub const REMOTE_TOOLS: [RemoteTool; 53] = [
     RemoteTool {
         tool: Tool::SystemAction,
         arguments: &["action"],
+    },
+    RemoteTool {
+        tool: Tool::RotateCrown,
+        arguments: &["amount", "duration_ms"],
     },
     RemoteTool {
         tool: Tool::ListApps,
@@ -841,6 +847,7 @@ mod tests {
                 "go_back",
                 "hide_keyboard",
                 "system_action",
+                "rotate_crown",
                 "list_apps",
                 "launch_app",
                 "terminate_app",
