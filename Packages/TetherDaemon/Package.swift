@@ -32,6 +32,7 @@ let package = Package(
                 "TetherDaemonCore", "tether-daemon", .product(name: "TetherCore", package: "TetherCore"),
                 // Pairs with a running daemon as a browser does.
                 .product(name: "TetherRemoteClient", package: "TetherRemote"),
+                .product(name: "TetherAgent", package: "TetherAgent"),
             ],
             swiftSettings: warnings
         ),

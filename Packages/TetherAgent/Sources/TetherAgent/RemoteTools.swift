@@ -62,10 +62,25 @@ public enum AgentRemoteToolError: LocalizedError, Hashable, Sendable {
     }
 }
 
+/// A tool that needs Tether.app, so the standalone daemon turns it down.
+public struct AgentToolNeedingApp: Sendable, Equatable {
+    public var name: String
+    /// The daemon lists it and refuses a call; false when `tools/list` leaves it out.
+    public var isListed: Bool
+    public var reason: String
+}
+
 extension TetherAgentServer {
     /// Every tool name the core knows, whether or not a remote client may call it. For tests
     /// that check a list of names against the real catalog.
     public static var allToolNames: [String] { ffiToolNames() }
+
+    /// The tools that do not work without Tether.app, each with why.
+    public static var toolsNeedingApp: [AgentToolNeedingApp] {
+        ffiToolsNeedingApp().map {
+            AgentToolNeedingApp(name: $0.name, isListed: $0.listed, reason: $0.reason)
+        }
+    }
 
     /// The tools a remote client may call on this server's devices. `networkCapture` adds the
     /// `network_*` tools a browser may use; pass the person's Allow Network Capture in the

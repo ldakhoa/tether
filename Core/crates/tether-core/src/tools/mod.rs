@@ -25,6 +25,7 @@ pub mod settings;
 mod settle;
 mod simulator_controls;
 pub mod simulators;
+pub mod standalone;
 pub mod tether_app;
 pub mod user_defaults;
 pub mod webview;

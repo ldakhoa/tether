@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tether_core::host::AgentClient;
 use tether_core::tools::remote::RemoteTools;
+use tether_core::tools::standalone::{NOT_STANDALONE, Refusal};
 use tether_core::tools::{Content, ToolFailure};
 use tokio_util::sync::CancellationToken;
 
@@ -62,6 +63,27 @@ pub fn ffi_tool_names() -> Vec<String> {
     tether_core::tools::Tool::ALL
         .iter()
         .map(|tool| tool.name().to_owned())
+        .collect()
+}
+
+/// A tool that needs Tether.app, from `tether_core::tools::standalone::NOT_STANDALONE`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiToolNeedingApp {
+    pub name: String,
+    /// The standalone host lists it and refuses a call; false when `tools/list` leaves it out.
+    pub listed: bool,
+    pub reason: String,
+}
+
+#[uniffi::export]
+pub fn ffi_tools_needing_app() -> Vec<FfiToolNeedingApp> {
+    NOT_STANDALONE
+        .iter()
+        .map(|(tool, how, reason)| FfiToolNeedingApp {
+            name: tool.name().to_owned(),
+            listed: *how == Refusal::WhenCalled,
+            reason: (*reason).to_owned(),
+        })
         .collect()
 }
 
