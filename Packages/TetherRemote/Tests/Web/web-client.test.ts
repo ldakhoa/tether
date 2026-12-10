@@ -570,6 +570,11 @@ check('names the browser by itself and its system, never "this Mac"', () => {
     + 'Chrome/140.0 Mobile Safari/537.36'), 'Chrome on Android');
   assert.equal(browserName('Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) '
     + 'Chrome/140.0 Safari/537.36'), 'Chrome on ChromeOS');
+  assert.equal(browserName('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) '
+    + 'HeadlessChrome/140.0.0.0 Safari/537.36'), 'Chrome on macOS');
+  // A browser it does not know is not taken for Safari just because it says "Safari/".
+  assert.equal(browserName('Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36'),
+    'A web browser on Windows');
   assert.equal(browserName('curl/8.0'), 'A web browser');
 });
 

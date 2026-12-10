@@ -60,8 +60,9 @@ export function browserName(
     [/\b(Edg|EdgiOS|EdgA)\//, 'Edge'],
     [/\b(OPR|OPT)\//, 'Opera'],
     [/\b(Firefox|FxiOS)\//, 'Firefox'],
-    [/\b(Chrome|CriOS)\//, 'Chrome'],
-    [/\bSafari\//, 'Safari'],
+    [/\b(Chrome|HeadlessChrome|Chromium|CriOS)\//, 'Chrome'],
+    // Nearly every browser ends in "Safari/"; only Safari also gives its own version before it.
+    [/\bVersion\/[\d.]+.*\bSafari\//, 'Safari'],
   ];
   const systems: ReadonlyArray<[RegExp, string]> = [
     [/\biPad\b/, 'iPadOS'],
