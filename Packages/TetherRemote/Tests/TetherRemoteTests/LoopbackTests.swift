@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import Synchronization
 import IOSurface
 import Network
 import TetherCore
@@ -262,6 +263,51 @@ struct LoopbackTests {
         // Clock sync and frame statistics are measured.
         try await eventually("a round trip") { session.roundTrip != nil }
         #expect(stream.statistics().latencyMedianMs != nil)
+    }
+
+    /// A device restarted by a tool, not by the protocol's own Shut Down: the stream ends when it
+    /// stops, and once it runs again a new stream and the input reach its new session.
+    @Test func streamsTheNewSessionAfterADeviceRestarts() async throws {
+        let loop = try await Loopback()
+        let session = try await loop.pair()
+        defer { session.close() }
+        let devices = Mutex<[RemoteDevice]>([])
+        let watcher = Task {
+            for await list in session.deviceUpdates() { devices.withLock { $0 = list } }
+        }
+        defer { watcher.cancel() }
+        func state() -> RemoteDeviceState? { devices.withLock { $0.first { $0.id == "FAKE-IPHONE" }?.state } }
+        try await eventually("the device list") { state() == .booted }
+
+        let first = try await session.startStream(deviceID: "FAKE-IPHONE", maxFPS: 60)
+        let before = try loop.session()
+        let ended = Mutex<String?>(nil)
+        let firstWatcher = Task {
+            for await event in first.events { if case .ended(let reason) = event { ended.withLock { $0 = reason } } }
+        }
+        defer { firstWatcher.cancel() }
+
+        try await loop.backend.shutdown(DeviceID("FAKE-IPHONE"))
+        try await eventually("the stream to end") { ended.withLock { $0 } != nil }
+        #expect(ended.withLock { $0 } == "Fake iPhone is not running.")
+        try await eventually("the old session to close") { before.isInvalidated }
+        try await eventually("the device to stop") { state() == .shutdown }
+
+        try await loop.backend.boot(DeviceID("FAKE-IPHONE"))
+        try await eventually("the device to run again") { state() == .booted }
+        let second = try await session.startStream(deviceID: "FAKE-IPHONE", maxFPS: 60)
+        let after = try loop.session()
+        #expect(after !== before)
+        let frames = Mutex(0)
+        let secondWatcher = Task {
+            for await event in second.events { if case .frame = event { frames.withLock { $0 += 1 } } }
+        }
+        defer { secondWatcher.cancel() }
+        try await eventually("a frame of the new session") { frames.withLock { $0 } > 0 }
+
+        session.press(.home, on: "FAKE-IPHONE")
+        try await eventually("Home on the new session") { after.events.contains(.button(.home)) }
+        #expect(!before.events.contains(.button(.home)))
     }
 
     @Test func foldsAndStreamsTheNewDisplayWithItsOwnTouchCoordinates() async throws {

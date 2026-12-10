@@ -321,13 +321,36 @@ actor HostClientSession {
         let registry = self.registry
         let link = self.link
         let server = self.server
-        deviceTask = Task {
+        deviceTask = Task { [weak self] in
             // A registry nobody started yet has an empty list; ask the backends once.
             if await registry.devices().isEmpty { _ = await registry.refresh() }
             for await devices in updates {
                 let ordered = await server.ordered(devices)
                 link.send(.devices(devices: ordered.map(RemoteDevice.init)))
+                await self?.devicesChanged(devices)
             }
+        }
+    }
+
+    /// A session is only valid while its device stays booted, as in the registry and the Mac's
+    /// mirror windows: once a device stops, its streams end and its session is let go, so the
+    /// next stream after it starts again opens a new one.
+    private func devicesChanged(_ devices: [DeviceDescriptor]) async {
+        for deviceID in Array(sessions.keys) {
+            let device = devices.first { $0.id.rawValue == deviceID }
+            guard device?.isBooted != true else { continue }
+            let reason = device.map { "\($0.name) is not running." } ?? "The device is no longer available."
+            await endStreams(of: deviceID, reason: reason)
+            sessions[deviceID] = nil
+        }
+    }
+
+    /// Stops the device's streams and tells the client why.
+    private func endStreams(of deviceID: String, reason: String) async {
+        for (streamID, stream) in streams where stream.deviceID == deviceID {
+            await stream.stop()
+            streams[streamID] = nil
+            link.send(.streamEnded(streamId: streamID, reason: reason))
         }
     }
 
@@ -374,9 +397,14 @@ actor HostClientSession {
         }
     }
 
+    /// The registry's session for the device. It is asked every time rather than once per
+    /// connection: after a restart, or the Mac's Reconnect, the registry holds a new session and
+    /// the old one no longer shows or controls anything. Streams of a replaced session end.
     private func deviceSession(_ deviceID: String) async throws -> any DeviceSession {
-        if let session = sessions[deviceID] { return session }
         let session = try await registry.session(for: DeviceID(deviceID))
+        if let previous = sessions[deviceID], previous !== session {
+            await endStreams(of: deviceID, reason: "The device's connection was replaced.")
+        }
         sessions[deviceID] = session
         return session
     }
