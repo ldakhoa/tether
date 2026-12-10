@@ -12,6 +12,7 @@ public final class FakeBackend: DeviceBackend {
     public let displayName: String
 
     private struct State {
+        var folders: [DeviceID: URL] = [:]
         var devices: [DeviceDescriptor]
         var sessions: [DeviceID: FakeSession] = [:]
         var createdCount = 0
@@ -187,6 +188,15 @@ public final class FakeBackend: DeviceBackend {
 
     public func renameDevice(_ id: DeviceID, to name: String) async throws {
         try update(id) { $0.name = name }
+    }
+
+    /// Gives a device a folder for `deviceFolder(_:)`, which is nil until then.
+    public func setFolder(_ folder: URL?, for id: DeviceID) {
+        state.withLock { $0.folders[id] = folder }
+    }
+
+    public func deviceFolder(_ id: DeviceID) async -> URL? {
+        state.withLock { $0.folders[id] }
     }
 
     public func deleteDevice(_ id: DeviceID) async throws {

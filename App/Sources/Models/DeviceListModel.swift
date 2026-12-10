@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import TetherCore
@@ -364,6 +365,28 @@ final class DeviceListModel {
         slimChoices[id] = nil
         perform(on: id, failure: "Could not delete the device") { try await $0.deleteDevice(id) }
     }
+
+    /// Whether the context menu offers Show in Finder: for Android emulators, whose AVD folder
+    /// holds their disk images, snapshots and settings.
+    func offersShowInFinder(_ device: DeviceDescriptor) -> Bool {
+        device.kind == .emulator && canManage(device)
+    }
+
+    /// Shows the device's folder in Finder (`revealInFinder`), or says why there is none.
+    func showInFinder(_ id: DeviceID) {
+        let registry = registry
+        let name = device(id)?.name ?? id.rawValue
+        Task {
+            if let folder = await registry.deviceFolder(id) {
+                revealInFinder(folder)
+            } else {
+                errorMessage = "Could not show \(name) in Finder: Tether does not know where its files are."
+            }
+        }
+    }
+
+    /// Opens a Finder window with the folder selected. Tests replace it.
+    @ObservationIgnored var revealInFinder: @MainActor (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
 
     /// Makes this Mac stop trusting a real iPhone or iPad. The caller closes the device's mirror
     /// first (`AppModel.unpairDevice`); the registry closes its session before the call. Throws

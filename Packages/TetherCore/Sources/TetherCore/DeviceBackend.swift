@@ -41,6 +41,9 @@ public protocol DeviceBackend: AnyObject, Sendable {
     func renameDevice(_ id: DeviceID, to name: String) async throws
     /// Deletes the device and its data, shutting it down first when it is running.
     func deleteDevice(_ id: DeviceID) async throws
+    /// The folder on this Mac that holds the device's files (an Android emulator's `.avd`
+    /// folder), for Show in Finder; nil when the backend has none to show.
+    func deviceFolder(_ id: DeviceID) async -> URL?
 
     // MARK: Pairing
 
@@ -81,6 +84,8 @@ extension DeviceBackend {
     public func deleteDevice(_ id: DeviceID) async throws {
         throw DeviceError.unsupported("deleting devices")
     }
+
+    public func deviceFolder(_ id: DeviceID) async -> URL? { nil }
 
     public func unpairDevice(_ id: DeviceID) async throws {
         throw DeviceError.unsupported("unpairing")

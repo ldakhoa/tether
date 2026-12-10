@@ -498,6 +498,11 @@ struct AndroidAVDCreationTests {
         }
         #expect(try String(contentsOf: config, encoding: .utf8) == after)
         await #expect(throws: DeviceError.self) { try await backend.renameDevice(DeviceID("Nope"), to: "X") }
+
+        // Show in Finder reveals the .avd folder; an AVD that is not there has none.
+        #expect(await backend.deviceFolder(created.id)?.standardizedFileURL.path
+            == sdk.avdHome.appending(path: "TetherTest_Pixel.avd").standardizedFileURL.path)
+        #expect(await backend.deviceFolder(DeviceID("Nope")) == nil)
     }
 
     @Test func aSettingIsReplacedInPlaceOrAppended() {

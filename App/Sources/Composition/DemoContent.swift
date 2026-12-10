@@ -177,6 +177,7 @@ final class LongContentBackend: DeviceBackend {
 
     func renameDevice(_ id: DeviceID, to name: String) async throws { try await base.renameDevice(id, to: name) }
     func deleteDevice(_ id: DeviceID) async throws { try await base.deleteDevice(id) }
+    func deviceFolder(_ id: DeviceID) async -> URL? { await base.deviceFolder(id) }
 
     func openSession(for id: DeviceID) async throws -> any DeviceSession {
         let session = try await base.openSession(for: id)

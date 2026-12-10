@@ -74,7 +74,9 @@ struct DeviceSidebar: View {
         .listStyle(.sidebar)
         .contextMenu(forSelectionType: DeviceID.self) { ids in
             if let id = ids.first, let device = devices.device(id) {
-                contextMenu(for: device)
+                DeviceContextMenu(
+                    device: device, renaming: $renaming, newName: $newName, deleting: $deleting,
+                    shuttingDown: $shuttingDown, unpairing: $unpairing)
             }
         } primaryAction: { ids in
             // Double-click: a running device gets its own window, a stopped one starts.
@@ -160,8 +162,35 @@ struct DeviceSidebar: View {
         }
     }
 
-    @ViewBuilder
-    private func contextMenu(for device: DeviceDescriptor) -> some View {
+    /// A section's disclosure, remembered between launches.
+    private func expansion(_ key: String) -> Binding<Bool> {
+        let devices = model.devices
+        return Binding(
+            get: { !devices.collapsedSections.contains(key) },
+            set: { expanded in
+                if expanded { devices.collapsedSections.remove(key) } else { devices.collapsedSections.insert(key) }
+            }
+        )
+    }
+
+    private func isPresented(_ item: Binding<DeviceDescriptor?>) -> Binding<Bool> {
+        Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
+    }
+}
+
+/// A device's context menu in the sidebar. The confirmations it opens belong to the sidebar,
+/// which it reaches through the bindings.
+struct DeviceContextMenu: View {
+    let device: DeviceDescriptor
+    @Binding var renaming: DeviceDescriptor?
+    @Binding var newName: String
+    @Binding var deleting: DeviceDescriptor?
+    @Binding var shuttingDown: DeviceDescriptor?
+    @Binding var unpairing: DeviceDescriptor?
+    @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
         let devices = model.devices
         let mirror = model.existingMirror(for: device.id)
         let busy = devices.isTransitioning(device.id)
@@ -180,6 +209,9 @@ struct DeviceSidebar: View {
         Button("Copy \(DeviceInfoText.identifierLabel(for: device))") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(device.id.rawValue, forType: .string)
+        }
+        if devices.offersShowInFinder(device) {
+            Button("Show in Finder") { devices.showInFinder(device.id) }
         }
         if devices.canUnpair(device) {
             Divider()
@@ -212,21 +244,6 @@ struct DeviceSidebar: View {
                     .disabled(device.state != .shutdown || busy)
             }
         }
-    }
-
-    /// A section's disclosure, remembered between launches.
-    private func expansion(_ key: String) -> Binding<Bool> {
-        let devices = model.devices
-        return Binding(
-            get: { !devices.collapsedSections.contains(key) },
-            set: { expanded in
-                if expanded { devices.collapsedSections.remove(key) } else { devices.collapsedSections.insert(key) }
-            }
-        )
-    }
-
-    private func isPresented(_ item: Binding<DeviceDescriptor?>) -> Binding<Bool> {
-        Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
     }
 }
 

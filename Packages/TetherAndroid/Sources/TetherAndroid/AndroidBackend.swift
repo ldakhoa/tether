@@ -464,6 +464,12 @@ public final class AndroidBackend: DeviceBackend {
         try FileManager.default.removeItem(at: avd.iniURL)
     }
 
+    /// The AVD's `.avd` folder, where its disk images, snapshots and `config.ini` live.
+    public func deviceFolder(_ id: DeviceID) async -> URL? {
+        guard case .success(let sdk) = sdk(), let avd = sdk.avd(named: id.rawValue) else { return nil }
+        return FileManager.default.fileExists(atPath: avd.folderURL.path) ? avd.folderURL : nil
+    }
+
     /// Changes the name the device list shows, `avd.ini.displayname` in the AVD's `config.ini`.
     /// The AVD ID and its files stay as they are, so whatever starts the emulator by its ID keeps
     /// working. As when creating one, two emulators may share a name but never an AVD ID. A

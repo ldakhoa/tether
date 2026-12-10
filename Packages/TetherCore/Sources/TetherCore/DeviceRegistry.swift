@@ -169,6 +169,12 @@ public actor DeviceRegistry {
         await refresh()
     }
 
+    /// The folder that holds the device's files, for Show in Finder; nil when there is none.
+    public func deviceFolder(_ id: DeviceID) async -> URL? {
+        guard let backend = try? await backend(owning: id) else { return nil }
+        return await backend.deviceFolder(id)
+    }
+
     /// Closes the device's session, then asks its backend to unpair it, so nothing is using the
     /// device when it stops trusting this Mac.
     public func unpairDevice(_ id: DeviceID) async throws {
