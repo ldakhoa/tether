@@ -1,9 +1,11 @@
 // macOS-style pop-up menu select built on Base UI Select.
-// Supports `inline` (borderless label + dual chevron like macOS Settings) and `boxed` (for forms).
+// Supports `inline` (borderless label + dual chevron like macOS Settings) and `boxed` (for forms),
+// and options under headings (`groups`) like a pop-up button's menu sections.
 
 import { Select } from '@base-ui/react/select';
 import { Check, ChevronsUpDown } from 'lucide-react';
 import { useMemo } from 'react';
+import type { RefObject } from 'react';
 
 export interface SelectOption {
   value: string;
@@ -11,31 +13,46 @@ export interface SelectOption {
   disabled?: boolean;
 }
 
+export interface SelectGroup {
+  label: string;
+  options: readonly SelectOption[];
+}
+
 interface MacSelectProps {
   id?: string;
   value: string | null;
-  options: readonly SelectOption[];
+  /** The options, or nothing when `groups` gives them under headings. */
+  options?: readonly SelectOption[];
+  groups?: readonly SelectGroup[];
   placeholder?: string;
   disabled?: boolean;
   ariaLabel?: string;
   variant?: 'inline' | 'boxed';
   align?: 'start' | 'end';
   className?: string;
+  /** Where the menu goes instead of the page body: a modal dialog, so the menu is not inert. */
+  container?: RefObject<HTMLElement | null>;
   onValueChange: (value: string) => void;
 }
 
 export function MacSelect({
   id,
   value,
-  options,
+  options: plainOptions,
+  groups,
   placeholder = 'Select…',
   disabled,
   ariaLabel,
   variant = 'boxed',
   align = 'end',
   className = '',
+  container,
   onValueChange,
 }: MacSelectProps) {
+  const options = useMemo(
+    () => groups ? groups.flatMap((group) => group.options) : plainOptions ?? [],
+    [groups, plainOptions],
+  );
   const items = useMemo(
     () => options.map((opt) => ({ value: opt.value, label: opt.label })),
     [options],
@@ -69,34 +86,49 @@ export function MacSelect({
           <ChevronsUpDown className="w-3.5 h-3.5" strokeWidth={1.85} aria-hidden />
         </Select.Icon>
       </Select.Trigger>
-      <Select.Portal>
+      <Select.Portal container={container}>
         <Select.Positioner
           align={align}
           alignItemWithTrigger={false}
           sideOffset={5}
+          positionMethod={container ? 'fixed' : undefined}
           className="z-50 outline-none"
         >
           <Select.Popup className="mac-popover min-w-[144px] max-w-[260px] max-h-[260px] overflow-y-auto thin-scroll p-1 outline-none">
             <Select.List className="flex flex-col gap-px">
-              {options.map((option) => (
-                <Select.Item
-                  key={option.value}
-                  value={option.value}
-                  disabled={option.disabled}
-                  className="group flex items-center gap-2 min-h-[26px] px-2 py-1 rounded-[7px] text-[12px] text-primary select-none outline-none data-[highlighted]:bg-accent data-[highlighted]:text-on-accent data-[disabled]:opacity-40"
-                >
-                  <span className="flex items-center justify-center w-3.5 h-3.5 flex-none">
-                    <Select.ItemIndicator>
-                      <Check className="w-3.5 h-3.5" strokeWidth={2.2} aria-hidden />
-                    </Select.ItemIndicator>
-                  </span>
-                  <Select.ItemText className="truncate">{option.label}</Select.ItemText>
-                </Select.Item>
-              ))}
+              {groups
+                ? groups.map((group, index) => (
+                  <Select.Group key={group.label} className="flex flex-col gap-px">
+                    {index > 0 && <div className="h-px my-1 mx-2 bg-separator" aria-hidden />}
+                    <Select.GroupLabel className="px-2 pt-1 pb-0.5 text-[11px] font-semibold text-secondary select-none">
+                      {group.label}
+                    </Select.GroupLabel>
+                    {group.options.map(renderItem)}
+                  </Select.Group>
+                ))
+                : options.map(renderItem)}
             </Select.List>
           </Select.Popup>
         </Select.Positioner>
       </Select.Portal>
     </Select.Root>
+  );
+}
+
+function renderItem(option: SelectOption) {
+  return (
+    <Select.Item
+      key={option.value}
+      value={option.value}
+      disabled={option.disabled}
+      className="group flex items-center gap-2 min-h-[26px] px-2 py-1 rounded-[7px] text-[12px] text-primary select-none outline-none data-[highlighted]:bg-accent data-[highlighted]:text-on-accent data-[disabled]:opacity-40"
+    >
+      <span className="flex items-center justify-center w-3.5 h-3.5 flex-none">
+        <Select.ItemIndicator>
+          <Check className="w-3.5 h-3.5" strokeWidth={2.2} aria-hidden />
+        </Select.ItemIndicator>
+      </span>
+      <Select.ItemText className="truncate">{option.label}</Select.ItemText>
+    </Select.Item>
   );
 }

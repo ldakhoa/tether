@@ -210,7 +210,9 @@ reverse proxy.
   Settings ▸ Remote ▸ Open in Browser opens a page that mirrors and controls the devices (single
   device or a live multi-device grid, with trackpad/mouse scroll forwarding, trackpad
   pinch-to-zoom, bottom-edge scroll-up to Home, Shake for iPhone and iPad simulators and
-  drag-and-drop media import into simulator Photos), with nothing to install. Allow on
+  drag-and-drop media import into simulator Photos), with nothing to install. Its + menu makes a
+  new iOS, iPadOS, watchOS, tvOS or visionOS simulator as the Mac's New Simulator sheet does, or
+  starts one that is shut down; deleting a simulator stays on the Mac. Allow on
   This Network lets other machines on the same network open the page over HTTPS too, and an SSH
   forward, `tether remote browser --tunnel`, `tether serve --tunnel` (standalone without
   Tether.app), an HTTPS reverse proxy or development-server middleware (`Tools/tether-middleware`)

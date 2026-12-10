@@ -172,6 +172,21 @@ live previews. Select a card or **Focus** to control that device, or use the car
 action for a simulator or emulator. The section below the previews offers **Boot** for stopped
 devices.
 
+## New simulators
+
+When the host offers `list_simulator_models` and `create_simulator`, the sidebar's **+** menu (Add
+Simulator) has **New Simulator…** and, under **Start a Simulator**, the simulators that are shut
+down. The sheet follows the Mac's: a device type grouped by family, the OS versions that run it
+(newest first), and a name that follows the type until you type your own. The new simulator
+appears in the sidebar, selected and shut down, with **Boot**. These two tools act on the Mac, not
+on a device: the page sends them with no device, and Tether refuses one that names a device.
+
+Tether bounds what a browser may make: a name of at most 64 characters of letters, digits, spaces
+and `- _ . , ( ) ' ’ +`; no temporary simulators; and at most 10 simulators made by one paired
+browser that are still on the Mac at a time. The page makes Apple simulators only (no Android
+emulators) and offers no delete: a person deletes simulators in Tether on the Mac. The demo host
+(`tether-remote-host --demo`) answers both tools with synthetic device types.
+
 ## Reports
 
 The paired browser's Reports inspector shows recent logs and reads the device's crash, hang and

@@ -1,8 +1,9 @@
 // The sidebar: mirrors Tether Mac's DeviceSidebar — vibrant blue selected row with light device
 // tile, collapsible sections (Devices, Simulators capped at 5 with "Show N More", Android
-// Emulators, Unavailable), double-click to boot, and bottom Filter (⌘F) capsule with Sort & Show.
+// Emulators, Unavailable), double-click to boot, bottom Filter (⌘F) capsule with Sort & Show, and
+// the Add Simulator menu (New Simulator…, Start a Simulator) when Tether lets this browser make one.
 
-import { ArrowUpDown, ChevronDown, ListFilter, X } from 'lucide-react';
+import { ArrowUpDown, ChevronDown, ListFilter, Plus, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, Ref } from 'react';
 import type { ConnectionState, Device } from '../types.ts';
@@ -15,7 +16,7 @@ import {
   deviceStatus,
 } from '../lib/devices.ts';
 import type { DeviceGroupFilter, DeviceSortOrder } from '../lib/devices.ts';
-import { MacMenu, MacMenuRadioGroup, MacMenuSeparator } from '../ui/MacMenu.tsx';
+import { MacMenu, MacMenuGroup, MacMenuItem, MacMenuRadioGroup, MacMenuSeparator } from '../ui/MacMenu.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { DeviceGlyph } from './DeviceGlyph.tsx';
 import { Icon } from './Icon.tsx';
@@ -237,6 +238,8 @@ interface SidebarProps {
   connectionState: ConnectionState;
   onRetryNow: () => void;
   onOpenPairing: () => void;
+  /** Opens the New Simulator sheet; absent when Tether does not let this browser make one. */
+  onNewSimulator?: () => void;
   shown: boolean;
   compact: boolean;
   onHide: () => void;
@@ -255,6 +258,7 @@ export function Sidebar({
   connectionState,
   onRetryNow,
   onOpenPairing,
+  onNewSimulator,
   shown,
   compact,
   onHide,
@@ -378,6 +382,12 @@ export function Sidebar({
               {hostName}
             </h1>
           </div>
+          {onNewSimulator && (
+            <AddSimulatorMenu devices={devices} onNewSimulator={onNewSimulator} onStart={(device) => {
+              onSelect(device.id);
+              onBoot(device);
+            }} />
+          )}
           <MacTooltip label="Hide Sidebar">
             <button
               ref={hideButtonRef}
@@ -565,5 +575,40 @@ export function Sidebar({
         onClick={onHide}
       />
     </>
+  );
+}
+
+/** The Mac toolbar's Add Simulator menu: make a simulator, or start one that is shut down. */
+function AddSimulatorMenu({
+  devices,
+  onNewSimulator,
+  onStart,
+}: {
+  devices: Device[];
+  onNewSimulator: () => void;
+  onStart: (device: Device) => void;
+}) {
+  const stopped = devices.filter((device) => device.kind === 'simulator' && device.state === 'shutdown' && device.canBoot);
+  return (
+    <MacMenu
+      align="end"
+      trigger={(
+        <button id="sidebar-add" type="button" className="glass-button" aria-label="Add Simulator" title="Add Simulator">
+          <Plus className="icon" strokeWidth={1.75} aria-hidden />
+        </button>
+      )}
+    >
+      <MacMenuItem label="New Simulator…" onClick={onNewSimulator} />
+      {stopped.length > 0 && (
+        <>
+          <MacMenuSeparator />
+          <MacMenuGroup label="Start a Simulator">
+            {stopped.map((device) => (
+              <MacMenuItem key={device.id} label={device.name} onClick={() => onStart(device)} />
+            ))}
+          </MacMenuGroup>
+        </>
+      )}
+    </MacMenu>
   );
 }

@@ -23,6 +23,7 @@ import {
 } from './lib/tools.ts';
 import { INSECURE_CONTEXT_MESSAGE, takePairingCode } from './lib/transport.ts';
 import { GridPanel } from './components/GridPanel.tsx';
+import { NewSimulatorDialog } from './components/NewSimulatorDialog.tsx';
 import { PairDialog } from './components/PairDialog.tsx';
 import { ScreenshotDialog } from './components/ScreenshotDialog.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
@@ -232,6 +233,7 @@ export function App() {
   const [touches, setTouches] = useState<TouchIndicator[]>([]);
   const [capturesKeyboard, setCapturesKeyboard] = useState(false);
   const [typeTextOpen, setTypeTextOpen] = useState(false);
+  const [newSimulatorOpen, setNewSimulatorOpen] = useState(false);
   const [designTools, setDesignTools] = useState<DesignToolsState>(() => readDesignTools());
   const [screenGeometry, setScreenGeometry] = useState<{ rect: Rect | null; radius: string }>({
     rect: null,
@@ -761,6 +763,19 @@ export function App() {
       showToast(`${device.name} did not start. ${errorMessage(error)}`);
     }
   }, [showToast]);
+
+  /** Calls a tool that acts on the Mac rather than a device: it names no device. */
+  const callHostTool = useCallback(async (tool: string, args: Record<string, unknown>) => {
+    const connection = connectionRef.current;
+    if (!connection) throw new Error('Not connected to Tether.');
+    return connection.request((requestId) => callToolMessage(requestId, '', tool, args));
+  }, []);
+
+  /** The sheet made a simulator: select it, so it shows with Boot as soon as Tether lists it. */
+  const simulatorCreated = useCallback((id: string | null) => {
+    setNewSimulatorOpen(false);
+    if (id) selectDevice(id);
+  }, [selectDevice]);
 
   // Foldable requests (coalescing rapid slider moves).
   const activeFoldRef = useRef<FoldRequest | null>(null);
@@ -1303,6 +1318,9 @@ export function App() {
           connectionState={connectionState}
           onRetryNow={() => connectionRef.current?.retryNow()}
           onOpenPairing={() => setPairDialogRequested(true)}
+          onNewSimulator={toolNameSet.has('create_simulator') && toolNameSet.has('list_simulator_models')
+            ? () => setNewSimulatorOpen(true)
+            : undefined}
           shown={sidebarShown}
           compact={compact}
           onHide={() => showSidebar(false)}
@@ -1472,6 +1490,13 @@ export function App() {
       />
 
       <ScreenshotDialog screenshot={screenshot} onClose={closeScreenshot} />
+
+      <NewSimulatorDialog
+        open={newSimulatorOpen}
+        onClose={() => setNewSimulatorOpen(false)}
+        callHostTool={callHostTool}
+        onCreated={simulatorCreated}
+      />
 
       <TypeTextDialog
         open={typeTextOpen}

@@ -20,7 +20,7 @@ export function MacMenu({
       <Menu.Trigger render={trigger} />
       <Menu.Portal>
         <Menu.Positioner align={align} side={side} sideOffset={6} className="z-50 outline-none">
-          <Menu.Popup className="mac-popover min-w-[180px] p-1 outline-none">
+          <Menu.Popup className="mac-popover min-w-[180px] max-w-[320px] max-h-[min(70vh,var(--available-height))] overflow-y-auto thin-scroll p-1 outline-none">
             {children}
           </Menu.Popup>
         </Menu.Positioner>
@@ -92,6 +92,16 @@ export function MacMenuGroupLabel({ children }: { children: ReactNode }) {
     <Menu.GroupLabel className="px-2.5 pt-1 pb-0.5 text-[10.5px] font-semibold text-secondary select-none">
       {children}
     </Menu.GroupLabel>
+  );
+}
+
+/** A section of a menu under a heading, like a SwiftUI menu's Section. */
+export function MacMenuGroup({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Menu.Group>
+      <MacMenuGroupLabel>{label}</MacMenuGroupLabel>
+      {children}
+    </Menu.Group>
   );
 }
 
