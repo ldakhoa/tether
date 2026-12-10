@@ -7,13 +7,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SIGNAL_RECHECK_MS } from '../lib/emulatorLink.ts';
 import type { NetworkLatencyValue, NetworkSpeedValue } from '../lib/emulatorLink.ts';
 import {
+  coordinatesMessage,
   CUSTOM_LOCATION,
+  formatDecimal,
   LOCATION_PRESETS,
   locationChoice,
   locationGroups,
   locationSummary,
   NO_LOCATION,
+  parseDecimal,
   ROUTE_LOCATION,
+  ROUTE_SPEED_MESSAGE,
+  routeSpeed,
 } from '../lib/location.ts';
 import { playingRoute, routeStatus, setPlayingRoute } from '../lib/routes.ts';
 import type { PlayingRoute } from '../lib/routes.ts';
@@ -547,8 +552,8 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
   deviceId: string; setting: Setting<Coordinates>; toolNames: ReadonlySet<string>; busy: boolean;
   sync: (tool: string, args?: Record<string, unknown>) => Promise<boolean>;
 }) {
-  const [latitude, setLatitude] = useState(String(setting.value?.latitude ?? ''));
-  const [longitude, setLongitude] = useState(String(setting.value?.longitude ?? ''));
+  const [latitude, setLatitude] = useState(setting.value ? formatDecimal(setting.value.latitude) : '');
+  const [longitude, setLongitude] = useState(setting.value ? formatDecimal(setting.value.longitude) : '');
   const [routeFile, setRouteFile] = useState<File | null>(null);
   const [speed, setSpeed] = useState('10.8');
   const [parsing, setParsing] = useState(false);
@@ -562,8 +567,8 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
   const place = setting.value;
   useEffect(() => {
     if (!place) return;
-    setLatitude(String(place.latitude));
-    setLongitude(String(place.longitude));
+    setLatitude(formatDecimal(place.latitude));
+    setLongitude(formatDecimal(place.longitude));
   }, [place?.latitude, place?.longitude]);
 
   function noteRoute(next: PlayingRoute | null) {
@@ -604,8 +609,8 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
     if (!preset) return;
     if (!await sync('set_location', { latitude: preset.latitude, longitude: preset.longitude })) return;
     noteRoute(null);
-    setLatitude(String(preset.latitude));
-    setLongitude(String(preset.longitude));
+    setLatitude(formatDecimal(preset.latitude));
+    setLongitude(formatDecimal(preset.longitude));
   }
 
   async function playRoute(file: File) {
@@ -615,8 +620,13 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
     try {
       const points = await gpxPoints(file);
       if (fileRead.current !== current) return;
-      if (!await sync('play_route', { points, speed: Number(speed) / 3.6 })) return;
-      noteRoute({ name: file.name, points: points.length, speed: Number(speed) });
+      const kilometresPerHour = routeSpeed(speed);
+      if (kilometresPerHour === null) {
+        setError(ROUTE_SPEED_MESSAGE);
+        return;
+      }
+      if (!await sync('play_route', { points, speed: kilometresPerHour / 3.6 })) return;
+      noteRoute({ name: file.name, points: points.length, speed: kilometresPerHour });
     } catch (failure) {
       if (fileRead.current === current) setError(errorMessage(failure));
     } finally {
@@ -654,8 +664,10 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
           className="flex flex-col gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            setError('');
-            void sync('set_location', { latitude: Number(latitude), longitude: Number(longitude) })
+            const problem = coordinatesMessage(latitude, longitude);
+            setError(problem ?? '');
+            if (problem) return;
+            void sync('set_location', { latitude: parseDecimal(latitude), longitude: parseDecimal(longitude) })
               .then((set) => { if (set) noteRoute(null); });
           }}
         >
@@ -664,12 +676,11 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
               Latitude
               <input
                 ref={latitudeField}
-                type="number"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
                 className="mac-input tabular-nums"
-                required
-                step="any"
-                min={-90}
-                max={90}
                 placeholder="37.7749"
                 value={latitude}
                 disabled={locked}
@@ -679,12 +690,11 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
             <label className="flex flex-col gap-1 text-[11px] text-secondary">
               Longitude
               <input
-                type="number"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
                 className="mac-input tabular-nums"
-                required
-                step="any"
-                min={-180}
-                max={180}
                 placeholder="-122.4194"
                 value={longitude}
                 disabled={locked}
@@ -738,22 +748,25 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
             <label className="flex items-center gap-1.5 flex-1 text-[11px] text-secondary">
               <span className="whitespace-nowrap">Speed (km/h)</span>
               <input
-                type="number"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
                 className="mac-input tabular-nums"
-                min={0.36}
-                max={3600}
-                step="any"
-                required
+                aria-invalid={routeSpeed(speed) === null}
                 value={speed}
                 disabled={locked}
                 onChange={(event) => setSpeed(event.target.value)}
               />
             </label>
-            <button type="submit" className="push-button small" disabled={locked || !routeFile}>
+            <button type="submit" className="push-button small" disabled={locked || !routeFile || routeSpeed(speed) === null}>
               <Play className="w-3 h-3" strokeWidth={2} aria-hidden />
               Play
             </button>
           </div>
+          {routeSpeed(speed) === null && (
+            <p className="text-[11px] text-error" role="alert">{ROUTE_SPEED_MESSAGE}</p>
+          )}
         </form>
       )}
       {route && (

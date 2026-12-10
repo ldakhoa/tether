@@ -2,13 +2,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
+  coordinatesMessage,
   CUSTOM_LOCATION,
+  formatDecimal,
   LOCATION_PRESETS,
   locationChoice,
   locationGroups,
   locationSummary,
   NO_LOCATION,
+  parseDecimal,
   ROUTE_LOCATION,
+  routeSpeed,
 } from '../../Web/src/lib/location.ts';
 
 test('the places are the Mac’s, in its order', () => {
@@ -44,4 +48,42 @@ test('the pop-up’s sections hold only what the device can do', () => {
   assert.equal(custom.length, 2);
   assert.equal(custom[1].options[0].label, 'Custom');
   assert.deepEqual(locationGroups(NO_LOCATION, null, { set: false, clear: false, play: false }), []);
+});
+
+test('typed numbers read as the Mac reads them, whatever the browser’s language', () => {
+  assert.equal(parseDecimal('10.8'), 10.8);
+  assert.equal(parseDecimal(' 10,8 '), 10.8);
+  assert.equal(parseDecimal('−33,8568'), -33.8568);
+  assert.equal(parseDecimal('-122.4194'), -122.4194);
+  assert.equal(parseDecimal('.5'), 0.5);
+  // A comma beside a full stop, or two commas, is grouping and not a decimal point.
+  assert.equal(parseDecimal('1,000.5'), null);
+  assert.equal(parseDecimal('1,2,3'), null);
+  assert.equal(parseDecimal(''), null);
+  assert.equal(parseDecimal('fast'), null);
+  assert.equal(parseDecimal('12km'), null);
+});
+
+test('numbers are written with a full stop and at most six decimals', () => {
+  assert.equal(formatDecimal(10.8), '10.8');
+  assert.equal(formatDecimal(-33.8568), '-33.8568');
+  assert.equal(formatDecimal(1 / 3), '0.333333');
+  assert.equal(formatDecimal(1000), '1000');
+});
+
+test('a route speed is above 0 and at most 1,000 km/h, as on the Mac', () => {
+  assert.equal(routeSpeed('10,8'), 10.8);
+  assert.equal(routeSpeed('1000'), 1000);
+  assert.equal(routeSpeed('0'), null);
+  assert.equal(routeSpeed('-5'), null);
+  assert.equal(routeSpeed('1000.1'), null);
+  assert.equal(routeSpeed(''), null);
+});
+
+test('coordinates are checked with the Mac’s messages', () => {
+  assert.equal(coordinatesMessage('48,8584', '2,2945'), null);
+  assert.equal(coordinatesMessage('', '2'), 'Enter a latitude.');
+  assert.equal(coordinatesMessage('north', '2'), 'The latitude must be a number.');
+  assert.equal(coordinatesMessage('91', '2'), 'The latitude must be between −90 and 90.');
+  assert.equal(coordinatesMessage('45', '-181'), 'The longitude must be between −180 and 180.');
 });

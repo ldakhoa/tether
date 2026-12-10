@@ -59,3 +59,40 @@ export function locationSummary(place: Place | null | undefined, routeName: stri
   if (choice === NO_LOCATION) return 'None';
   return choice === CUSTOM_LOCATION ? 'Custom' : choice;
 }
+
+// MARK: Typed numbers
+
+/** A number as the Mac's Location fields read it, whatever the browser's language: a "−" minus
+ *  sign is accepted, and so is one comma as the decimal point when there is no full stop. */
+export function parseDecimal(text: string): number | null {
+  let cleaned = text.trim().replaceAll('−', '-');
+  if (!cleaned.includes('.') && cleaned.split(',').length === 2) cleaned = cleaned.replace(',', '.');
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(cleaned)) return null;
+  const value = Number(cleaned);
+  return Number.isFinite(value) ? value : null;
+}
+
+/** A number written as the Mac writes it into these fields: a full stop, no grouping, at most
+ *  six decimals. */
+export function formatDecimal(value: number): string {
+  return String(Number(value.toFixed(6)));
+}
+
+/** The route speed the Mac accepts, in km/h: above 0 and at most 1,000. */
+export function routeSpeed(text: string): number | null {
+  const value = parseDecimal(text);
+  return value !== null && value > 0 && value <= 1000 ? value : null;
+}
+
+export const ROUTE_SPEED_MESSAGE = 'Enter a speed above 0 km/h.';
+
+/** The Mac's message for the first problem with typed coordinates, or null when both are fine. */
+export function coordinatesMessage(latitude: string, longitude: string): string | null {
+  const check = (text: string, axis: string, limit: number, range: string) => {
+    if (!text.trim()) return `Enter a ${axis}.`;
+    const value = parseDecimal(text);
+    if (value === null) return `The ${axis} must be a number.`;
+    return Math.abs(value) <= limit ? null : `The ${axis} must be between ${range}.`;
+  };
+  return check(latitude, 'latitude', 90, '−90 and 90') ?? check(longitude, 'longitude', 180, '−180 and 180');
+}
