@@ -24,7 +24,7 @@ const SHOWN_CHARACTERS = 5;
 
 /** A character as it can be read in a sentence: one with nothing to see goes by its number. */
 function named(character: string): string {
-  if (!/^[\p{Z}\p{C}\p{M}]/u.test(character)) return `“${character}”`;
+  if (!/^[\p{Z}\p{C}\p{M}]/u.test(character)) return character;
   return [...character].map((part) => `U+${part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`).join(' ');
 }
 
@@ -37,9 +37,9 @@ export function typingRefusal(device: Pick<Device, 'kind'> | null | undefined, t
   if (device?.kind !== 'simulator') return null;
   const refused = untypeable(text);
   if (!refused.length) return null;
-  const shown = refused.slice(0, SHOWN_CHARACTERS).map(named).join(', ');
+  const shown = refused.slice(0, SHOWN_CHARACTERS).map(named).join(' ');
   const more = refused.length - SHOWN_CHARACTERS;
-  return `Nothing was typed: a simulator takes only the characters of a US keyboard, not ${shown}`
+  return `Nothing was typed: a simulator takes only the characters of a US keyboard, not these: ${shown}`
     + `${more > 0 ? ` and ${more} more` : ''}. Pasting them would go through the simulator’s pasteboard, `
     + 'which Xcode syncs to the Mac’s clipboard.';
 }

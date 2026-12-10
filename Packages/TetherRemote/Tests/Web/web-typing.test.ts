@@ -21,12 +21,12 @@ test('only a simulator is refused, and the reason names what it cannot type', ()
   assert.equal(typingRefusal(null, 'café'), null);
   const refusal = typingRefusal(simulator, 'café “ok”');
   assert.match(refusal!, /^Nothing was typed/);
-  assert.match(refusal!, /not “é”, ““”, “””\./);
+  assert.match(refusal!, /not these: é “ ”\./);
   assert.match(refusal!, /Mac’s clipboard/);
 });
 
 test('a character with nothing to see is named by its number, and a long list is cut', () => {
   const simulator = { kind: 'simulator' as const };
-  assert.match(typingRefusal(simulator, 'a b')!, /not U\+00A0\./);
-  assert.match(typingRefusal(simulator, 'àâäçéèê')!, /“é” and 2 more\./);
+  assert.match(typingRefusal(simulator, 'a b')!, /not these: U\+00A0\./);
+  assert.match(typingRefusal(simulator, 'àâäçéèê')!, / é and 2 more\./);
 });
