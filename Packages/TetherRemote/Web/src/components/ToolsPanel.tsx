@@ -57,6 +57,7 @@ import { forPeople } from '../lib/wording.ts';
 import { appScopeOptions, appsInList } from '../lib/apps.ts';
 import type { AppScope } from '../lib/apps.ts';
 import { AppRow } from './AppRow.tsx';
+import { UserDefaultsView } from './UserDefaultsView.tsx';
 
 const TAB_KEY = 'tether.remote.toolsTab';
 
@@ -244,6 +245,8 @@ export function ToolsPanel({
   const [appsStatus, setAppsStatus] = useState('');
   const [appsBusy, setAppsBusy] = useState(false);
   const [busyApps, setBusyApps] = useState(() => new Set<string>());
+  /** The app whose data is shown in place of the apps list. */
+  const [appData, setAppData] = useState<{ view: 'defaults'; app: InstalledApp } | null>(null);
 
   const [logs, setLogs] = useState<ReturnType<typeof parseLogs>>([]);
   const [logsFilter, setLogsFilter] = useState('');
@@ -359,6 +362,7 @@ export function ToolsPanel({
     setSelectedPath(null);
     setHoverPath(null);
     setApps([]);
+    setAppData(null);
     setLogs([]);
     setTreeStatus('');
     setAppsStatus('');
@@ -841,69 +845,83 @@ export function ToolsPanel({
           aria-labelledby="tab-apps"
           hidden={activeTab !== 'apps'}
         >
-          <div className="inspector-bar flex flex-none items-center gap-1.5">
-            <MacSearchField
-              value={appsFilter}
-              placeholder="Filter"
-              ariaLabel="Filter apps"
-              onChange={setAppsFilter}
+          {appData && (
+            <UserDefaultsView
+              key={`${deviceId}:${appData.app.bundleId}`}
+              appName={appData.app.name || appData.app.bundleId}
+              bundleId={appData.app.bundleId}
+              callTool={callTool}
+              onDone={() => setAppData(null)}
             />
-            <MacSelect
-              variant="boxed"
-              ariaLabel="Show"
-              value={appScope}
-              options={appScopeOptions(isAndroidDevice)}
-              className="w-[104px] flex-none"
-              onValueChange={(next) => setAppScope(next as AppScope)}
-            />
-          </div>
+          )}
+          <div className="flex flex-1 flex-col gap-2 min-h-0" hidden={Boolean(appData)}>
+            <div className="inspector-bar flex flex-none items-center gap-1.5">
+              <MacSearchField
+                value={appsFilter}
+                placeholder="Filter"
+                ariaLabel="Filter apps"
+                onChange={setAppsFilter}
+              />
+              <MacSelect
+                variant="boxed"
+                ariaLabel="Show"
+                value={appScope}
+                options={appScopeOptions(isAndroidDevice)}
+                className="w-[104px] flex-none"
+                onValueChange={(next) => setAppScope(next as AppScope)}
+              />
+            </div>
 
-          <div className="mac-card inspector-list flex flex-[0_1_auto] flex-col min-h-0 overflow-hidden">
-            <ul
-              id="apps-list"
-              className="flex-1 min-h-0 m-0 p-1 overflow-y-auto thin-scroll list-none divide-y divide-separator"
-              aria-label="Apps"
-            >
-              {filteredApps.length === 0 && !appsBusy && (
-                <li className="px-2.5 py-6 text-center text-[11.5px] text-secondary">
-                  {appsFilter.trim() ? `No app matches “${appsFilter.trim()}”.` : 'No apps found.'}
-                </li>
-              )}
-              {filteredApps.map((app) => (
-                <AppRow
-                  key={app.bundleId}
-                  app={app}
-                  badgeClass={appBadgeStyle(app.bundleId)}
-                  isAndroid={isAndroidDevice}
-                  canLaunch={toolNames.has('launch_app')}
-                  canQuit={toolNames.has('terminate_app')}
-                  launching={busyApps.has(`launch_app:${app.bundleId}`)}
-                  quitting={busyApps.has(`terminate_app:${app.bundleId}`)}
-                  onLaunch={() => handleAppAction('launch_app', app)}
-                  onQuit={() => handleAppAction('terminate_app', app)}
-                  onCopyID={() => copyBundleID(app)}
-                />
-              ))}
-            </ul>
-          </div>
-
-          <footer className="inspector-footer flex flex-none items-center gap-2 min-h-[36px] mt-auto -mx-3 pl-3.5 pr-2 py-1 border-t border-separator">
-            <span id="apps-status" className="inspector-status flex-1 min-w-0 text-[11px] text-secondary break-words" role="status">
-              {appsStatus || (apps.length ? `${filteredApps.length} of ${apps.length} apps` : '')}
-            </span>
-            <MacTooltip label="Refresh Apps" side="top">
-              <button
-                id="apps-refresh"
-                type="button"
-                className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-accent hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
-                aria-label="Refresh Apps"
-                disabled={appsBusy}
-                onClick={() => refreshApps()}
+            <div className="mac-card inspector-list flex flex-[0_1_auto] flex-col min-h-0 overflow-hidden">
+              <ul
+                id="apps-list"
+                className="flex-1 min-h-0 m-0 p-1 overflow-y-auto thin-scroll list-none divide-y divide-separator"
+                aria-label="Apps"
               >
-                <Icon name="refresh" className={`icon w-3.5 h-3.5 ${appsBusy ? 'animate-spin' : ''}`} />
-              </button>
-            </MacTooltip>
-          </footer>
+                {filteredApps.length === 0 && !appsBusy && (
+                  <li className="px-2.5 py-6 text-center text-[11.5px] text-secondary">
+                    {appsFilter.trim() ? `No app matches “${appsFilter.trim()}”.` : 'No apps found.'}
+                  </li>
+                )}
+                {filteredApps.map((app) => (
+                  <AppRow
+                    key={app.bundleId}
+                    app={app}
+                    badgeClass={appBadgeStyle(app.bundleId)}
+                    isAndroid={isAndroidDevice}
+                    canLaunch={toolNames.has('launch_app')}
+                    canQuit={toolNames.has('terminate_app')}
+                    launching={busyApps.has(`launch_app:${app.bundleId}`)}
+                    quitting={busyApps.has(`terminate_app:${app.bundleId}`)}
+                    onLaunch={() => handleAppAction('launch_app', app)}
+                    onQuit={() => handleAppAction('terminate_app', app)}
+                    onCopyID={() => copyBundleID(app)}
+                    onUserDefaults={toolNames.has('get_user_defaults') && device?.kind === 'simulator' && !app.system
+                      ? () => setAppData({ view: 'defaults', app })
+                      : undefined}
+                  />
+                ))}
+              </ul>
+            </div>
+
+            <footer className="inspector-footer flex flex-none items-center gap-2 min-h-[36px] mt-auto -mx-3 pl-3.5 pr-2 py-1 border-t border-separator">
+              <span id="apps-status" className="inspector-status flex-1 min-w-0 text-[11px] text-secondary break-words" role="status">
+                {appsStatus || (apps.length ? `${filteredApps.length} of ${apps.length} apps` : '')}
+              </span>
+              <MacTooltip label="Refresh Apps" side="top">
+                <button
+                  id="apps-refresh"
+                  type="button"
+                  className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-accent hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
+                  aria-label="Refresh Apps"
+                  disabled={appsBusy}
+                  onClick={() => refreshApps()}
+                >
+                  <Icon name="refresh" className={`icon w-3.5 h-3.5 ${appsBusy ? 'animate-spin' : ''}`} />
+                </button>
+              </MacTooltip>
+            </footer>
+          </div>
         </section>
 
         {/* Reports & Logs tab */}

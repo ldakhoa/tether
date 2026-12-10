@@ -17,6 +17,8 @@ export interface AppRowProps {
   onLaunch: () => void;
   onQuit: () => void;
   onCopyID: () => void;
+  /** Left out when the app's preferences cannot be read. */
+  onUserDefaults?: () => void;
 }
 
 export function AppRow({
@@ -30,12 +32,16 @@ export function AppRow({
   onLaunch,
   onQuit,
   onCopyID,
+  onUserDefaults,
 }: AppRowProps) {
   const label = app.name || app.bundleId;
   const initial = label.trim().charAt(0).toUpperCase() || '?';
   const launchLabel = app.running ? 'Relaunch' : 'Launch';
   const menu = (
-    <MacMenuItem label={isAndroid ? 'Copy Package Name' : 'Copy Bundle Identifier'} onClick={onCopyID} />
+    <>
+      <MacMenuItem label={isAndroid ? 'Copy Package Name' : 'Copy Bundle Identifier'} onClick={onCopyID} />
+      {onUserDefaults && <MacMenuItem label="User Defaults…" onClick={onUserDefaults} />}
+    </>
   );
 
   return (

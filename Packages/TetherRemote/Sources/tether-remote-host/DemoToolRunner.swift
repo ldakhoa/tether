@@ -29,6 +29,7 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "describe_ui", title: "Describe the screen"),
             RemoteTool(name: "list_apps", title: "List apps"),
             RemoteTool(name: "get_foreground_app", title: "Foreground app"),
+            RemoteTool(name: "get_user_defaults", title: "Get app preferences"),
             RemoteTool(name: "launch_app", title: "Launch an app"),
             RemoteTool(name: "terminate_app", title: "Quit an app"),
             RemoteTool(name: "read_logs", title: "Read the log"),
@@ -114,6 +115,9 @@ final class DemoToolRunner: RemoteToolRunner {
                 return RemoteToolOutput(text: "No app is in the foreground (the Home Screen, or the device cannot tell).")
             }
             return RemoteToolOutput(text: "Foreground app: \(app.name) (\(app.bundleID)).")
+        case "get_user_defaults":
+            let bundleID = arguments["bundle_id"] as? String ?? ""
+            return RemoteToolOutput(text: Self.preferences(of: bundleID))
         case "launch_app", "terminate_app":
             guard let bundleID = arguments["bundle_id"] as? String, !bundleID.isEmpty else {
                 return RemoteToolOutput(text: "\(call.tool): bundle_id is required.", isError: true)
@@ -371,6 +375,20 @@ final class DemoToolRunner: RemoteToolRunner {
     }
 
     /// A line as the core's `read_logs` writes it.
+    /// Made-up preferences, in the shape `get_user_defaults` answers in with `format: "json"`.
+    private static func preferences(of bundleID: String) -> String {
+        let domain = json(bundleID)
+        return """
+            {"domains":[{"domain":\(domain),"kind":"app","entries":[
+            {"key":"hasSeenTour","type":"bool","value":true},
+            {"key":"lastOpened","type":"date","value":{"$date":"2024-05-06T07:08:09Z"}},
+            {"key":"launchCount","type":"integer","value":12},
+            {"key":"recentSearches","type":"array","value":["coffee","trail map"]},
+            {"key":"textScale","type":"real","value":1.0},
+            {"key":"theme","type":"string","value":"dark"}]}],"left_out":0}
+            """
+    }
+
     private static func line(_ date: Date, _ level: String, _ process: String, _ pid: Int32, _ subsystem: String?, _ message: String) -> String {
         let time = date.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: true))
         return "\(time) \(level) \(process)[\(pid)]" + (subsystem.map { " (\($0))" } ?? "") + " \(message)"

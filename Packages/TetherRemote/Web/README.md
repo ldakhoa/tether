@@ -277,6 +277,12 @@ and the scopes of the Mac's Apps tab: All, Developer, Removable and Apple (All, 
 Removable and System on Android). A row's menu, also opened by a secondary click, copies the bundle
 identifier or package name to the browser's own clipboard.
 
+On a simulator, the menu of an app you installed has **User Defaults…**, which shows what the app
+saved in its own preferences and its app groups (`get_user_defaults`), filtered by key, type or
+value; a row opens to the whole value, and its menu copies the key or the value. The page only
+reads: changing and deleting preferences stay on the Mac. Preferences can hold tokens and other
+credentials, which a paired browser sees as the app saved them.
+
 App Actions starts on the app in front when you installed it, as on the Mac (`get_foreground_app`),
 and otherwise on the first of your apps by name; its Target App pop-ups list your apps first. The
 push card's **Open…** button, or a drop on the card, reads a `.json` or `.apns` payload from the

@@ -238,8 +238,9 @@ reverse proxy.
   Settings. Beside the mirror, the page has a panel of debugging tools: the screen's element tree
   (pick an element on the mirror to see its label, identifier, type and frame), read-only WebKit
   inspection (page list, console, DOM HTML and CSS selector highlighting), installed apps with
-  the Mac's scopes, launch and quit controls and Copy Bundle Identifier, simulator permissions for the app in front, camera placeholder/mirroring and Core Animation
-  debug overlays, and Reports. Reports shows recent logs and lets you filter crash, hang and
+  the Mac's scopes, launch and quit controls, Copy Bundle Identifier and a read-only view of an
+  app's User Defaults on a simulator, simulator permissions for the app in front, camera
+  placeholder/mirroring and Core Animation debug overlays, and Reports. Reports shows recent logs and lets you filter crash, hang and
   diagnostic reports and read their summaries or originals. Settings shows the device's appearance,
   accessibility options, sound and simulated location, including GPX routes, with controls for the
   options that device supports. The panel uses the browser's paired access, and each call shows in

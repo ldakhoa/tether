@@ -21,6 +21,10 @@
 //! state it saved when it last shut down. Nothing is erased: the saved state stays on the Mac and
 //! is replaced, as after any boot, only when the emulator next shuts down.
 //!
+//! `get_user_defaults` shows what an app saved in its preferences on a simulator, which can hold
+//! a stored token or another credential, as the Mac's sheet does. It only reads:
+//! `set_user_default` and `delete_user_default` are not listed.
+//!
 //! Network capture is listed but takes a second consent: the host offers and runs the
 //! `network_*` tools only when it was made with `network_capture` on, which the app does only
 //! while Allow Network Capture in the Browser is on (it is until the person turns it off).
@@ -132,7 +136,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 50] = [
+pub const REMOTE_TOOLS: [RemoteTool; 51] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "format"],
@@ -313,6 +317,12 @@ pub const REMOTE_TOOLS: [RemoteTool; 50] = [
     RemoteTool {
         tool: Tool::GetForegroundApp,
         arguments: &[],
+    },
+    // What an app saved in its preferences, read only. No `domain` and no `key`: a browser reads
+    // the app's own preferences and its app groups, as the Mac's sheet does.
+    RemoteTool {
+        tool: Tool::GetUserDefaults,
+        arguments: &["bundle_id", "format"],
     },
     // The page's view inspector: reading an app's UIKit views through LookinServer. Changing a
     // view (`lookin_modify_view`) asks first, so it is not here; the inspector filters its own
@@ -798,6 +808,7 @@ mod tests {
                 "get_webview_html",
                 "inspect_webview_element",
                 "get_foreground_app",
+                "get_user_defaults",
                 "lookin_status",
                 "lookin_hierarchy",
                 "lookin_view_attributes",
@@ -839,6 +850,8 @@ mod tests {
             "start_browser_pairing",
             "read_app_file",
             "write_app_file",
+            "set_user_default",
+            "delete_user_default",
             "set_tether_setting",
             "build_and_run",
             "network_export_har",
@@ -869,6 +882,14 @@ mod tests {
             ("launch_app", r#"{"name":"Notes"}"#),
             ("describe_ui", r#"{"device":"Other iPhone"}"#),
             ("describe_ui", r#"{"refs":true}"#),
+            (
+                "get_user_defaults",
+                r#"{"bundle_id":"com.example.app","domain":"group.com.example.app"}"#,
+            ),
+            (
+                "get_user_defaults",
+                r#"{"bundle_id":"com.example.app","key":"token"}"#,
+            ),
             ("read_logs", r#"{"steps":[]}"#),
             ("start_recording", r#"{"path":"/tmp/out.mp4"}"#),
             ("network_start", r#"{"device":"Other iPhone"}"#),

@@ -312,6 +312,14 @@ step, after which only apps that trust user certificates (such as Chrome) are re
   insertion enabled, the device also receives Cmd+V (a simulator) or the Paste key (Android). A
   real Android device can only paste, so `insert` false is refused there.
 
+## App preferences (simulators)
+
+- `get_user_defaults`: `bundle_id`*, `domain`, `key`, `format` ("text" or "json"). "json" gives each
+  preference with its key, type and value for a program to read, and summarises a value too long to
+  send.
+- `set_user_default`: `bundle_id`*, `key`*, `value`*, `type`, `domain`.
+- `delete_user_default`: `bundle_id`*, `key`*, `domain`.
+
 ## App files (simulators and Android emulators)
 
 - `list_app_files`: `bundle_id`*, `path`, `group`, `limit` (1 to 1000, default 200), `sort`

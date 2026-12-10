@@ -12,6 +12,7 @@ use tether_core::model::SystemAction;
 use tether_core::testing::FakeEvent;
 use tether_core::tools::ToolFailure;
 use tether_core::tools::remote::RemoteTools;
+use tether_core::user_defaults::DomainKind;
 use tokio_util::sync::CancellationToken;
 
 fn browser() -> AgentClient {
@@ -80,6 +81,55 @@ async fn a_browser_asks_which_app_is_in_front() {
         answer.joined_text(),
         "Foreground app: Notes Demo (com.example.Notes)."
     );
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
+async fn a_browser_reads_an_apps_preferences_and_cannot_change_them() {
+    let h = Harness::new(vec![]);
+    h.phone().add_user_defaults(
+        "com.example.Notes",
+        "com.example.Notes",
+        DomainKind::App,
+        serde_json::json!({"theme": "dark", "launches": 12}),
+    );
+    let answer = call(
+        &h,
+        "get_user_defaults",
+        r#"{"bundle_id":"com.example.Notes","format":"json"}"#,
+    )
+    .await
+    .unwrap()
+    .joined_text();
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(
+        answer["domains"][0]["entries"],
+        serde_json::json!([
+            {"key": "launches", "type": "integer", "value": 12},
+            {"key": "theme", "type": "string", "value": "dark"},
+        ])
+    );
+
+    for (tool, arguments) in [
+        (
+            "set_user_default",
+            r#"{"bundle_id":"com.example.Notes","key":"theme","value":"light"}"#,
+        ),
+        (
+            "delete_user_default",
+            r#"{"bundle_id":"com.example.Notes","key":"theme"}"#,
+        ),
+    ] {
+        let error = call(&h, tool, arguments).await.unwrap_err();
+        assert!(
+            matches!(&error, ToolFailure::Invalid(m) if m.contains("not one of the tools")),
+            "{tool}: {error:?}"
+        );
+    }
+    assert!(!h.phone().events().iter().any(|e| matches!(
+        e,
+        FakeEvent::UserDefaultSet(..) | FakeEvent::UserDefaultRemoved(..)
+    )));
     assert!(h.approvals.asked_titles().is_empty());
 }
 
@@ -496,6 +546,7 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "get_camera_feed",
             "set_camera_feed",
             "get_foreground_app",
+            "get_user_defaults",
         ]
     );
 }

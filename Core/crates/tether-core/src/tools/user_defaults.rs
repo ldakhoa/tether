@@ -23,6 +23,15 @@ use crate::user_defaults::*;
 /// Output longer than this many characters lists each key with its kind instead of every value.
 const FULL_OUTPUT_LIMIT: usize = 40_000;
 
+/// With `format: "json"`, a value whose JSON is longer than this many bytes is summarised.
+const JSON_VALUE_LIMIT: usize = 64 * 1024;
+/// With `format: "json"`, the values given in full stay within this many bytes together; the ones
+/// after that are summarised.
+const JSON_VALUES_LIMIT: usize = 512 * 1024;
+/// With `format: "json"`, preferences past this many bytes are only counted, so that the answer is
+/// always whole JSON that a client with a limit of 1 MiB on a reply can take.
+const JSON_ANSWER_LIMIT: usize = 768 * 1024;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum UserDefaultsCall {
     Get {
@@ -30,6 +39,8 @@ pub enum UserDefaultsCall {
         /// `None` reads the app's own domain and its app groups.
         domain: Option<String>,
         key: Option<String>,
+        /// Answer in JSON only, for a program to read.
+        json: bool,
     },
     Set {
         bundle_id: String,
@@ -114,6 +125,10 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
                 "key".into(),
                 json!({"type": "string", "description": "Read only this preference. Leave it out to read everything the app saved."}),
             );
+            properties.insert(
+                "format".into(),
+                json!({"type": "string", "enum": FORMATS, "description": "\"text\" (the default) or \"json\" for a program: each preference with its key, type and value, a long value summarised instead (read it with key and \"text\")."}),
+            );
         }
         Tool::SetUserDefault => {
             required.extend(["key", "value"]);
@@ -148,6 +163,8 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
     schema
 }
 
+const FORMATS: [&str; 2] = ["text", "json"];
+
 // MARK: Parsing
 
 impl UserDefaultsCall {
@@ -162,6 +179,7 @@ impl UserDefaultsCall {
                 bundle_id,
                 domain,
                 key: args.non_empty("key")?,
+                json: args.choice("format", &FORMATS)? == Some("json"),
             },
             Tool::SetUserDefault => Self::Set {
                 bundle_id,
@@ -323,6 +341,7 @@ pub async fn run(
             bundle_id,
             domain,
             key,
+            json,
         } => {
             let mut contents = session
                 .user_defaults(bundle_id, domain.as_deref())
@@ -330,7 +349,7 @@ pub async fn run(
                 .map_err(fail)?;
             if let Some(key) = key {
                 contents = contents.iter().map(|c| c.only(key)).collect();
-                if contents.iter().all(|c| c.entries.is_empty()) {
+                if !json && contents.iter().all(|c| c.entries.is_empty()) {
                     let looked = contents
                         .iter()
                         .map(|c| c.domain.name.as_str())
@@ -341,7 +360,11 @@ pub async fn run(
                     )));
                 }
             }
-            Ok(ToolOutput::text(render(bundle_id, name, &contents)))
+            Ok(ToolOutput::text(if *json {
+                render_json(&contents)
+            } else {
+                render(bundle_id, name, &contents)
+            }))
         }
         UserDefaultsCall::Set {
             bundle_id,
@@ -450,6 +473,55 @@ fn render(bundle_id: &str, device: &str, contents: &[DomainContents]) -> String 
     lines.join("\n")
 }
 
+/// The answer in JSON: the domains with their preferences, and how many were left out when there
+/// are more than an answer holds.
+fn render_json(contents: &[DomainContents]) -> String {
+    let mut values_used = 0;
+    let mut used = 0;
+    let mut left_out = 0;
+    let mut domains = Vec::new();
+    for c in contents {
+        let mut entries = Vec::new();
+        for (key, value) in &c.entries {
+            let length = value.to_string().len();
+            let fits = length <= JSON_VALUE_LIMIT && values_used + length <= JSON_VALUES_LIMIT;
+            let entry = if fits {
+                json!({"key": key, "type": kind_of(value), "value": exact(value)})
+            } else {
+                json!({"key": key, "type": kind_of(value), "omitted": true, "summary": brief(value, 120)})
+            };
+            let size = entry.to_string().len();
+            if used + size > JSON_ANSWER_LIMIT {
+                left_out += 1;
+                continue;
+            }
+            used += size;
+            if fits {
+                values_used += length;
+            }
+            entries.push(entry);
+        }
+        domains.push(json!({
+            "domain": c.domain.name,
+            "kind": c.domain.kind.as_str(),
+            "entries": entries,
+        }));
+    }
+    json!({"domains": domains, "left_out": left_out}).to_string()
+}
+
+/// `value`, with a whole number too large for a double given as text so no reader rounds it.
+fn exact(value: &Value) -> Value {
+    const LARGEST: u64 = 1 << 53;
+    let large = value.as_i64().is_some_and(|n| n.unsigned_abs() > LARGEST)
+        || value.as_u64().is_some_and(|n| n > LARGEST);
+    if large {
+        Value::String(value.to_string())
+    } else {
+        value.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,19 +553,21 @@ mod tests {
             UserDefaultsCall::Get {
                 bundle_id: "com.x".into(),
                 domain: None,
-                key: None
+                key: None,
+                json: false
             }
         );
         assert_eq!(
             call(
                 "get_user_defaults",
-                json!({"bundle_id": "com.x", "domain": "group.x", "key": "flag"})
+                json!({"bundle_id": "com.x", "domain": "group.x", "key": "flag", "format": "json"})
             )
             .unwrap(),
             UserDefaultsCall::Get {
                 bundle_id: "com.x".into(),
                 domain: Some("group.x".into()),
-                key: Some("flag".into())
+                key: Some("flag".into()),
+                json: true
             }
         );
         assert!(
@@ -652,5 +726,67 @@ mod tests {
         assert!(text.chars().count() < 60_000);
         let small = render("com.x", "Phone", &[]);
         assert!(small.contains("0 saved preferences in 0 domains."));
+    }
+
+    fn domain_of(entries: Map<String, Value>) -> [DomainContents; 1] {
+        [DomainContents {
+            domain: DefaultsDomain {
+                name: "com.x".into(),
+                kind: DomainKind::App,
+            },
+            entries,
+        }]
+    }
+
+    #[test]
+    fn json_gives_each_preference_its_type_and_value() {
+        let mut entries = Map::new();
+        entries.insert("count".into(), json!(3));
+        entries.insert("huge".into(), json!(9_007_199_254_740_993_i64));
+        entries.insert("when".into(), json!({"$date": "2024-05-06T07:08:09Z"}));
+        let answer: Value = serde_json::from_str(&render_json(&domain_of(entries))).unwrap();
+        assert_eq!(answer["left_out"], 0);
+        assert_eq!(answer["domains"][0]["kind"], "app");
+        assert_eq!(
+            answer["domains"][0]["entries"],
+            json!([
+                {"key": "count", "type": "integer", "value": 3},
+                {"key": "huge", "type": "integer", "value": "9007199254740993"},
+                {"key": "when", "type": "date", "value": {"$date": "2024-05-06T07:08:09Z"}},
+            ])
+        );
+    }
+
+    #[test]
+    fn json_stays_whole_and_within_its_limit_whatever_the_app_saved() {
+        // One value too long on its own, then more long values than an answer holds.
+        let mut entries = Map::new();
+        entries.insert("a".into(), json!("x".repeat(JSON_VALUE_LIMIT)));
+        for index in 0..20 {
+            entries.insert(format!("b{index:02}"), json!("y".repeat(60_000)));
+        }
+        let text = render_json(&domain_of(entries));
+        assert!(text.len() < 1 << 20, "{}", text.len());
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        let listed = answer["domains"][0]["entries"].as_array().unwrap();
+        assert_eq!(listed.len(), 21);
+        assert_eq!(listed[0]["omitted"], true);
+        assert!(listed[0].get("value").is_none());
+        assert!(listed[1].get("value").is_some());
+        assert_eq!(listed[20]["omitted"], true);
+
+        // Far more keys than an answer holds.
+        let mut many = Map::new();
+        for index in 0..20_000 {
+            many.insert(format!("key{index:05}"), json!("z".repeat(100)));
+        }
+        let text = render_json(&domain_of(many));
+        assert!(text.len() < 1 << 20, "{}", text.len());
+        let answer: Value = serde_json::from_str(&text).unwrap();
+        let listed = answer["domains"][0]["entries"].as_array().unwrap().len();
+        assert_eq!(
+            listed + answer["left_out"].as_u64().unwrap() as usize,
+            20_000
+        );
     }
 }
