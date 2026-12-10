@@ -9,6 +9,7 @@ import type { DragEvent, PointerEvent, Ref } from 'react';
 import type { Connection } from '../lib/connection.ts';
 import type { TouchStore } from '../lib/liveStore.ts';
 import { classifyDrop, MAX_MEDIA_BYTES, MEDIA_ACCEPT, uploadMedia } from '../lib/mediaUpload.ts';
+import { MagnifierLayer } from './Magnifier.tsx';
 import { errorMessage } from '../types.ts';
 import type {
   AccessibilitySeverity,
@@ -30,7 +31,7 @@ interface MeasureBox {
  * A tool of the page's own that has the screen while it is on. The device gets no input from the
  * stage while any of them is on, so a new one belongs here.
  */
-export type StageMode = 'inspect' | 'measure' | null;
+export type StageMode = 'inspect' | 'measure' | 'magnify' | null;
 
 interface StageProps {
   hidden: boolean;
@@ -54,6 +55,7 @@ interface StageProps {
   uprightPoints: Size | null;
   extraHighlights: Array<{ rect: Rect; severity?: AccessibilitySeverity }>;
   designTools: DesignToolsState;
+  /** Ends Measure or the Magnifier. */
   onStopMeasuring: () => void;
   showTouches: boolean;
   touches: TouchStore;
@@ -513,6 +515,12 @@ export function Stage({
             </>
           )}
         </div>
+      )}
+
+      {mode === 'magnify' && mirrorStatus === 'live' && screenRect && uprightPoints
+        && canvasRef && typeof canvasRef === 'object' && (
+        <MagnifierLayer canvasRef={canvasRef} screenRect={screenRect} uprightPoints={uprightPoints}
+          onStop={onStopMeasuring} />
       )}
 
       {/* Over the whole canvas while Inspect is on, where a click picks an element. */}

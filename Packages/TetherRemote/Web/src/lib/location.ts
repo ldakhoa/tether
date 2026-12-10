@@ -96,3 +96,36 @@ export function coordinatesMessage(latitude: string, longitude: string): string 
   };
   return check(latitude, 'latitude', 90, '−90 and 90') ?? check(longitude, 'longitude', 180, '−180 and 180');
 }
+
+// MARK: Route speeds
+
+export interface RouteSpeedPreset {
+  name: string;
+  kilometresPerHour: number;
+}
+
+/** The route editor's speed presets, the Mac's. */
+export const ROUTE_SPEED_PRESETS: readonly RouteSpeedPreset[] = [
+  { name: 'Walking', kilometresPerHour: 5 },
+  { name: 'Cycling', kilometresPerHour: 18 },
+  { name: 'Driving', kilometresPerHour: 50 },
+];
+
+/** The speed the route editor starts with, in km/h: walking, as on the Mac. */
+export const DEFAULT_ROUTE_SPEED = '5';
+
+/** The value the route editor's segments show for a typed speed. */
+export const CUSTOM_ROUTE_SPEED = 'Custom';
+
+/** The preset a typed speed matches, or Custom. */
+export function routeSpeedChoice(text: string): string {
+  const speed = routeSpeed(text);
+  return ROUTE_SPEED_PRESETS.find((preset) => preset.kilometresPerHour === speed)?.name ?? CUSTOM_ROUTE_SPEED;
+}
+
+/** The segments: the presets, then Custom while the typed speed is none of them. */
+export function routeSpeedSegments(text: string): Array<{ value: string; label: string }> {
+  const segments = ROUTE_SPEED_PRESETS.map(({ name }) => ({ value: name, label: name }));
+  if (routeSpeedChoice(text) === CUSTOM_ROUTE_SPEED) segments.push({ value: CUSTOM_ROUTE_SPEED, label: CUSTOM_ROUTE_SPEED });
+  return segments;
+}

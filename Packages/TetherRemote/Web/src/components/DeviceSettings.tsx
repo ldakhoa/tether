@@ -2,8 +2,10 @@
 // with macOS switches, pop-up selects and ticked sliders, plus collapsible Location, Sound,
 // Language & Region and Status Bar sections.
 
-import { Loader2, Play, Square, Trash2, Upload } from 'lucide-react';
+import { Popover } from '@base-ui/react/popover';
+import { Loader2, Square, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { RefObject } from 'react';
 import { SIGNAL_RECHECK_MS } from '../lib/emulatorLink.ts';
 import type { NetworkLatencyValue, NetworkSpeedValue } from '../lib/emulatorLink.ts';
 import {
@@ -19,12 +21,17 @@ import {
   ROUTE_LOCATION,
   ROUTE_SPEED_MESSAGE,
   routeSpeed,
+  routeSpeedChoice,
+  routeSpeedSegments,
+  DEFAULT_ROUTE_SPEED,
+  ROUTE_SPEED_PRESETS,
 } from '../lib/location.ts';
 import { playingRoute, routeStatus, setPlayingRoute } from '../lib/routes.ts';
 import type { PlayingRoute } from '../lib/routes.ts';
 import { buildStatusBarArgs, parseJSON, replyText } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool, Device, RemoteResult } from '../types.ts';
+import { MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
@@ -554,8 +561,9 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
 }) {
   const [latitude, setLatitude] = useState(setting.value ? formatDecimal(setting.value.latitude) : '');
   const [longitude, setLongitude] = useState(setting.value ? formatDecimal(setting.value.longitude) : '');
-  const [routeFile, setRouteFile] = useState<File | null>(null);
-  const [speed, setSpeed] = useState('10.8');
+  const [speed, setSpeed] = useState(DEFAULT_ROUTE_SPEED);
+  const [editingRoute, setEditingRoute] = useState(false);
+  const placeRow = useRef<HTMLDivElement>(null);
   const [parsing, setParsing] = useState(false);
   const [error, setError] = useState('');
   const [route, setRoute] = useState(() => playingRoute(deviceId));
@@ -602,7 +610,7 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
       return;
     }
     if (next === ROUTE_LOCATION) {
-      routeField.current?.click();
+      setEditingRoute(true);
       return;
     }
     const preset = LOCATION_PRESETS.find(({ name }) => name === next);
@@ -645,7 +653,7 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
         <p className="text-[11.5px] text-secondary">{setting.reason ?? 'Location is unavailable.'}</p>
       )}
       {places.length > 0 && (
-        <div className="flex items-center justify-between gap-2">
+        <div ref={placeRow} className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-medium text-secondary">Place</span>
           <MacSelect
             id="location-preset"
@@ -725,49 +733,19 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
       )}
 
       {canPlay && (
-        <form
-          className="flex flex-col gap-2 pt-2 border-t border-separator"
-          onSubmit={(event) => { event.preventDefault(); if (routeFile) void playRoute(routeFile); }}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium text-secondary">GPX Route</span>
-            <label className="inline-flex items-center gap-1.5 max-w-[168px] h-[24px] px-2 rounded-[6px] border border-input-border bg-input-bg text-[11px] text-primary hover:border-strong-separator cursor-default truncate transition-colors">
-              <Upload className="w-3 h-3 flex-none text-secondary" strokeWidth={1.9} aria-hidden />
-              <span className="truncate">{routeFile ? routeFile.name : 'Choose .gpx…'}</span>
-              <input
-                ref={routeField}
-                type="file"
-                className="visually-hidden"
-                accept=".gpx,application/gpx+xml"
-                disabled={locked}
-                onChange={(event) => setRouteFile(event.target.files?.[0] ?? null)}
-              />
-            </label>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <label className="flex items-center gap-1.5 flex-1 text-[11px] text-secondary">
-              <span className="whitespace-nowrap">Speed (km/h)</span>
-              <input
-                type="text"
-                inputMode="decimal"
-                autoComplete="off"
-                spellCheck={false}
-                className="mac-input tabular-nums"
-                aria-invalid={routeSpeed(speed) === null}
-                value={speed}
-                disabled={locked}
-                onChange={(event) => setSpeed(event.target.value)}
-              />
-            </label>
-            <button type="submit" className="push-button small" disabled={locked || !routeFile || routeSpeed(speed) === null}>
-              <Play className="w-3 h-3" strokeWidth={2} aria-hidden />
-              Play
-            </button>
-          </div>
-          {routeSpeed(speed) === null && (
-            <p className="text-[11px] text-error" role="alert">{ROUTE_SPEED_MESSAGE}</p>
-          )}
-        </form>
+        <RouteEditor
+          open={editingRoute}
+          onOpenChange={setEditingRoute}
+          anchor={placeRow}
+          speed={speed}
+          onSpeedChange={setSpeed}
+          disabled={locked}
+          fileField={routeField}
+          onChooseFile={(file) => {
+            setEditingRoute(false);
+            void playRoute(file);
+          }}
+        />
       )}
       {route && (
         <div className="flex items-center gap-1.5">
@@ -792,6 +770,96 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
       )}
       {error && <p className="text-[11.5px] text-error break-words" role="alert">{error}</p>}
     </MacCollapsibleCard>
+  );
+}
+
+/**
+ * The route speed and the file chooser, shown from the Place pop-up's GPX Route…, as on the Mac:
+ * choosing a file plays it at once.
+ */
+function RouteEditor({ open, onOpenChange, anchor, speed, onSpeedChange, disabled, fileField, onChooseFile }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  anchor: RefObject<HTMLDivElement | null>;
+  speed: string;
+  onSpeedChange: (speed: string) => void;
+  disabled: boolean;
+  fileField: RefObject<HTMLInputElement | null>;
+  onChooseFile: (file: File) => void;
+}) {
+  const valid = routeSpeed(speed) !== null;
+  return (
+    <>
+      <input
+        ref={fileField}
+        id="route-file"
+        type="file"
+        className="visually-hidden"
+        tabIndex={-1}
+        aria-hidden="true"
+        accept=".gpx,application/gpx+xml"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = '';
+          if (file) onChooseFile(file);
+        }}
+      />
+      <Popover.Root open={open} onOpenChange={onOpenChange} modal={false}>
+        <Popover.Portal>
+          <Popover.Positioner anchor={anchor} side="left" align="start" sideOffset={8} className="z-50 outline-none">
+            <Popover.Popup
+              id="route-editor"
+              aria-labelledby="route-editor-title"
+              className="mac-popover w-[260px] p-3.5 flex flex-col gap-2.5 outline-none"
+            >
+              <h3 id="route-editor-title" className="text-[13px] font-semibold text-primary">GPX Route</h3>
+              <p className="text-[12px] leading-snug text-secondary">
+                The device moves along the file’s track or route at this speed.
+              </p>
+              <MacSegmentedControl
+                ariaLabel="Preset"
+                value={routeSpeedChoice(speed)}
+                options={routeSpeedSegments(speed)}
+                onChange={(name) => {
+                  const preset = ROUTE_SPEED_PRESETS.find((entry) => entry.name === name);
+                  if (preset) onSpeedChange(formatDecimal(preset.kilometresPerHour));
+                }}
+              />
+              <form
+                className="flex flex-col gap-2.5"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (valid) fileField.current?.click();
+                }}
+              >
+                <label className="flex items-center gap-1 text-[12px] text-primary">
+                  Speed
+                  <input
+                    id="route-speed"
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="mac-input tabular-nums text-right w-[64px]"
+                    aria-label="Speed"
+                    aria-invalid={!valid}
+                    value={speed}
+                    onChange={(event) => onSpeedChange(event.target.value)}
+                  />
+                  <span className="text-secondary">km/h</span>
+                </label>
+                {!valid && <p className="text-[11px] text-error" role="alert">{ROUTE_SPEED_MESSAGE}</p>}
+                <div className="flex justify-end">
+                  <button type="submit" id="route-choose-file" className="push-button small primary" disabled={disabled || !valid}>
+                    Choose File…
+                  </button>
+                </div>
+              </form>
+            </Popover.Popup>
+          </Popover.Positioner>
+        </Popover.Portal>
+      </Popover.Root>
+    </>
   );
 }
 

@@ -39,8 +39,12 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "list_crash_reports", title: "List crash reports"),
             RemoteTool(name: "read_crash_report", title: "Read crash report"),
             RemoteTool(name: "system_action", title: "System action"),
+            RemoteTool(name: "rotate_crown", title: "Turn the Digital Crown"),
             RemoteTool(name: "get_device_settings", title: "Read device settings"),
             RemoteTool(name: "set_device_setting", title: "Change a device setting"),
+            RemoteTool(name: "set_location", title: "Set location"),
+            RemoteTool(name: "clear_location", title: "Clear location"),
+            RemoteTool(name: "play_route", title: "Play route"),
             RemoteTool(name: "simulate_memory_warning", title: "Simulate a memory warning"),
             RemoteTool(name: "incoming_call", title: "Incoming call"),
             RemoteTool(name: "incoming_sms", title: "Incoming SMS"),
@@ -211,6 +215,20 @@ final class DemoToolRunner: RemoteToolRunner {
             }
         case "lookin_status", "lookin_hierarchy", "lookin_view_attributes", "lookin_view_image":
             return try await lookin(call, arguments: arguments, session: session)
+        case "rotate_crown":
+            // The same checks and answer as the core's `rotate_crown`.
+            guard let amount = (arguments["amount"] as? NSNumber)?.doubleValue, amount.isFinite, amount != 0 else {
+                return RemoteToolOutput(text: "rotate_crown: \"amount\" must be a number other than 0.", isError: true)
+            }
+            let milliseconds = (arguments["duration_ms"] as? NSNumber)?.intValue ?? 100
+            guard session.capabilities.contains(.digitalCrown) else {
+                return RemoteToolOutput(text: "This device has no Digital Crown.", isError: true)
+            }
+            try await session.rotateCrown(by: amount, duration: .milliseconds(milliseconds))
+            append(Self.line(Date(), "info", "Carousel", 88, "com.apple.Carousel/crown", "Digital Crown turned by \(amount) over \(milliseconds) ms"))
+            return RemoteToolOutput(text: "Turned the Digital Crown by \(DemoLocation.number(amount)) over \(milliseconds) ms.")
+        case "set_location", "clear_location", "play_route":
+            return await DemoLocation.call(call.tool, arguments: arguments, session: session)
         case "start_recording":
             return recording.start(deviceID: call.deviceID, deviceName: session.device.name)
         case "stop_recording":

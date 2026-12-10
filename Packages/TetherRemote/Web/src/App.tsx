@@ -9,6 +9,7 @@ import { canShake, canTouchFingerprint, describeState, isShakeShortcut } from '.
 import { foldableDisplayLabel } from './lib/frame.ts';
 import { InputController } from './lib/input.ts';
 import { TouchStore, createStatisticsStore } from './lib/liveStore.ts';
+import { CrownTurner, hasDigitalCrown, rotateCrownArguments } from './lib/crown.ts';
 import { acceptsMedia } from './lib/mediaUpload.ts';
 import { keepRoutes } from './lib/routes.ts';
 import { formatBytes } from './lib/network.ts';
@@ -160,6 +161,7 @@ function readDesignTools(): DesignToolsState {
     gridOpacity: 0.35,
     showRulers: false,
     measuring: false,
+    magnifying: false,
     comparisonUrl: null,
     comparisonName: '',
     comparisonOpacity: 0.5,
@@ -300,7 +302,8 @@ export function App() {
     canZoomOut: true,
   });
   const [inspecting, setInspecting] = useState(false);
-  const stageMode: StageMode = inspecting ? 'inspect' : designTools.measuring ? 'measure' : null;
+  const stageMode: StageMode = inspecting ? 'inspect'
+    : designTools.measuring ? 'measure' : designTools.magnifying ? 'magnify' : null;
   const stageModeRef = useRef(stageMode);
   stageModeRef.current = stageMode;
   useLayoutEffect(() => {
@@ -451,6 +454,8 @@ export function App() {
 
   const devicesRef = useRef(devices);
   devicesRef.current = devices;
+  const offeredToolsRef = useRef(offeredTools);
+  offeredToolsRef.current = offeredTools;
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
 
@@ -561,6 +566,13 @@ export function App() {
       mirror.setShowsFrame(readShowFrame());
       mirrorRef.current = mirror;
 
+      // Turns go out one call at a time; a failed turn says why once and drops the rest.
+      const crown = new CrownTurner(
+        (deviceId, turn) => connection.request((requestId) =>
+          callToolMessage(requestId, deviceId, 'rotate_crown', rotateCrownArguments(turn)))
+          .then((result) => { if (result.type === 'tool' && result.isError) throw new Error(result.text); }),
+        (error) => showToast(forPeople(errorMessage(error))),
+      );
       const input = new InputController({
         protocol,
         connection,
@@ -573,6 +585,11 @@ export function App() {
           const refusal = typingRefusal(device, typed);
           if (refusal) showToast(refusal);
           return refusal ? null : typed;
+        },
+        crownFor: (deviceId) => {
+          const device = devicesRef.current.find((entry) => entry.id === deviceId);
+          if (!hasDigitalCrown(device, offeredToolsRef.current.map((tool) => tool.name))) return null;
+          return (turn) => crown.turn(deviceId, turn);
         },
       });
       input.setHeld(stageModeRef.current !== null);
@@ -1208,7 +1225,8 @@ export function App() {
   }, []);
 
   const stopMeasuring = useCallback(() => {
-    setDesignTools((prev) => (prev.measuring ? { ...prev, measuring: false } : prev));
+    // Esc ends Measure or the Magnifier, whichever has the pointer.
+    setDesignTools((prev) => (prev.measuring || prev.magnifying ? { ...prev, measuring: false, magnifying: false } : prev));
   }, []);
 
   const sendText = useCallback((text: string) => {

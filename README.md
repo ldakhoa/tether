@@ -237,7 +237,8 @@ reverse proxy.
   device or a live multi-device grid, with trackpad/mouse scroll forwarding, trackpad
   pinch-to-zoom, bottom-edge scroll-up to Home, Shake, Mute, Control Center, Notification Center
   and Spotlight for iPhone and iPad simulators, Quick Settings and the notification shade for
-  Android emulators, Siri or Assistant, an orientation picker and media import into simulator
+  Android emulators, Siri or Assistant, the Digital Crown of a watchOS simulator (scroll over
+  its screen, or ⌘↑ and ⌘↓), the Design Tools' Magnifier, an orientation picker and media import into simulator
   Photos or an Android emulator's gallery, by drag and drop or More Actions ▸ Import Media…), with
   nothing to install. Its + menu makes a
   new iOS, iPadOS, watchOS, tvOS or visionOS simulator, or an Android emulator when the Mac has an
@@ -261,7 +262,8 @@ reverse proxy.
   simulator permissions for the app in front, camera placeholder/mirroring and Core Animation debug
   overlays, and Reports. Reports shows recent logs and lets you filter crash, hang and
   diagnostic reports, read their summaries or originals and save them. Settings shows the device's appearance,
-  accessibility options, sound and simulated location (preset places, coordinates or a GPX route),
+  accessibility options, sound and simulated location (preset places, coordinates or a GPX route
+  played at the route editor's walking, cycling, driving or typed speed),
   with controls for the options that device supports. The panel uses the browser's paired access, and each call shows in
   the activity list under the browser's name. Settings ▸ Remote ▸ Allow Debugging Tools in the
   Browser controls access to the panel. Its Network tab starts and stops capture on a simulator or

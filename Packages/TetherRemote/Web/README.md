@@ -164,8 +164,21 @@ reports gesture events. The page does not zoom while the pointer is on the pictu
 while dragging pinches about the centre of the screen. Pinching and scrolling outside the device
 picture keep their usual behavior in the browser.
 
-While the Elements tab's element picker or the **Measure** tool is on, the screen belongs to that
-tool: clicks, drags, scrolling, pinching, keys and paste on it do not reach the device.
+While the Elements tab's element picker, the **Measure** tool or the **Magnifier** is on, the screen
+belongs to that tool: clicks, drags, scrolling, pinching, keys and paste on it do not reach the
+device.
+
+The **Magnifier** (Design Tools) works as the Mac's: a loupe follows the pointer and shows the
+device pixels under it enlarged, from the decoded frame rather than the scaled picture, with the
+colour of the centre pixel and its position in points and pixels. Clicking or Return copies the
+colour's sRGB hex code to the browser's clipboard and adds it to **Recent**; the arrow keys move by
+one pixel (ten with Shift), + and − zoom and Esc ends. **Also Show** picks the line under the hex
+code (RGB, HSB or Display P3). Both are kept in the browser, not on the Mac.
+
+On an Apple Watch simulator, scrolling over the screen turns the Digital Crown (`rotate_crown`)
+as in the Mac app, about one list row per wheel line, in proportion to the distance for a
+trackpad; ⌘↑ and ⌘↓ turn it one row. Turns made while one is under way go out together, and
+Option-scrolling still drags the screen.
 
 **More Actions ▸ Type Text…** and paste type a block of text on the device. A simulator takes only
 the characters of a US keyboard, as in the Mac app, because anything else would have to go through
@@ -305,7 +318,9 @@ to 25 MiB.
 ## Device Settings, App Actions and Recording
 
 The Settings tab shows the selected device's appearance, text size, accessibility settings,
-Liquid Glass, sound volume, an Android emulator's battery, network speed and latency and cellular state, simulated location (the Mac's preset places, a fixed coordinate or GPX route of up to 500 points),
+Liquid Glass, sound volume, an Android emulator's battery, network speed and latency and cellular state, simulated location (the Mac's preset places, a fixed coordinate or GPX route of up to 500 points;
+**GPX Route…** in the Place pop-up opens the Mac's route editor: Walking, Cycling or Driving or a
+typed speed in km/h, then **Choose File…** plays the file at once),
 device language and region (`set_device_language`), and status bar overrides including the 9:41
 preset (`set_status_bar`, `clear_status_bar`). A GPX route the page started is named, with its
 points and speed, until a place is set or cleared; **Stop** clears it. The Apps tab adds an **Actions** view for simulator

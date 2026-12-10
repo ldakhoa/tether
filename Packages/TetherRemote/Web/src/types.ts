@@ -247,6 +247,8 @@ export interface DesignToolsState {
   gridOpacity: number;
   showRulers: boolean;
   measuring: boolean;
+  /** The Magnifier has the pointer. Never on together with `measuring`. */
+  magnifying: boolean;
   comparisonUrl: string | null;
   comparisonName: string;
   comparisonOpacity: number;

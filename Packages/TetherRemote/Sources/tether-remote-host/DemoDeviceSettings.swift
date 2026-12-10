@@ -25,6 +25,12 @@ enum DemoDeviceSettings {
         let state = try await session.settings()
         let support = await session.settingsSupport()
         var settings: [String: Any] = [:]
+        settings["location"] = [
+            "value": state.simulatedLocation.map { ["latitude": $0.latitude, "longitude": $0.longitude] } as Any? ?? NSNull(),
+            "supported": support.isSupported(.simulatedLocation),
+            "reason": support.reason(for: .simulatedLocation) as Any? ?? NSNull(),
+            "choices": [String](),
+        ]
         for (name, key) in keys {
             settings[name] = [
                 "value": value(of: key, in: state),

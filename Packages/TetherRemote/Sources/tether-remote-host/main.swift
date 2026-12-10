@@ -265,7 +265,15 @@ func demoBackend(animateFPS: Double?, jitterMilliseconds: Double) -> FakeBackend
         id: "Demo_Pixel_9", name: "Demo Pixel 9", kind: .emulator, platform: .android, osVersion: "16",
         modelName: "Pixel 9", modelIdentifier: "pixel_9", state: .shutdown, backendID: "fake"
     )
-    let backend = FakeBackend(devices: FakeBackend.sampleDevices() + [duo, emulator], catalog: FakeBackend.sampleCatalogWithAndroid) { device in
+    // An Apple Watch, so the page's Digital Crown can be tried: scrolling over it turns the crown.
+    let watch = DeviceDescriptor(
+        id: "FAKE-WATCH", name: "Demo Apple Watch", kind: .simulator, platform: .watchOS, osVersion: "27.0",
+        modelName: "Apple Watch Series 11 (46mm)", modelIdentifier: "Watch7,12", state: .booted, backendID: "fake"
+    )
+    let backend = FakeBackend(devices: FakeBackend.sampleDevices() + [duo, watch, emulator], catalog: FakeBackend.sampleCatalogWithAndroid) { device in
+        if device.id == watch.id {
+            return FakeSession(device: device, pixelSize: CGSize(width: 416, height: 496), scale: 2)
+        }
         guard device.id == duo.id else { return nil }
         let session = FakeSession(device: device, pixelSize: CGSize(width: 1398, height: 2034), scale: 3)
         let inner = FakeDisplay(pixelSize: CGSize(width: 2007, height: 2853), scale: 3, picture: .twoPanesSideways)

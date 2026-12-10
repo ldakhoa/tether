@@ -9,6 +9,7 @@ import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { Icon } from './Icon.tsx';
+import { MagnifierCard } from './Magnifier.tsx';
 
 interface DesignToolsPopoverProps {
   disabled: boolean;
@@ -51,6 +52,7 @@ export function DesignToolsPopover({
   const isActive = state.showGrid
     || state.showRulers
     || state.measuring
+    || state.magnifying
     || Boolean(state.comparisonUrl && state.comparisonVisible);
 
   return (
@@ -148,7 +150,7 @@ export function DesignToolsPopover({
                     <MacSwitch
                       ariaLabel="Measure tool"
                       checked={state.measuring}
-                      onCheckedChange={(measuring) => onChange({ measuring })}
+                      onCheckedChange={(measuring) => onChange(measuring ? { measuring, magnifying: false } : { measuring })}
                     />
                   </div>
                   <p className="text-[10.5px] leading-snug text-tertiary">
@@ -156,6 +158,13 @@ export function DesignToolsPopover({
                   </p>
                 </div>
               </div>
+            </MacSection>
+
+            <MacSection title="Magnifier">
+              <MagnifierCard
+                magnifying={state.magnifying}
+                onMagnifyingChange={(magnifying) => onChange(magnifying ? { magnifying, measuring: false } : { magnifying })}
+              />
             </MacSection>
 
             <MacSection title="Compare with Design">

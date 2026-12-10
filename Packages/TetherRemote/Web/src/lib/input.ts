@@ -2,6 +2,7 @@
 
 import { isModifierUsage, modifierBits, usageForCode } from './hid.ts';
 import { PINCH_SLOP, pinchFingers, pinchStartSpan, pinchWheelFactor } from './pinch.ts';
+import { crownTurnForKey, crownTurnForWheel, type CrownTurn } from './crown.ts';
 import type { Connection } from './connection.ts';
 import type { Mirror, TouchTarget } from './mirror.ts';
 import type { Orientation, Point, Protocol, Rect, Size, TouchIndicator } from '../types.ts';
@@ -87,6 +88,11 @@ export interface InputControllerOptions {
   touchVisuals?: { readonly enabled: boolean; set(touches: TouchIndicator[]): void };
   /** Pasted text as it is to be typed, or null when the device cannot type it. */
   prepareText?: (text: string) => string | null;
+  /**
+   * How to turn the device's Digital Crown, or null when it has none (only an Apple Watch does).
+   * Scrolling over its screen, and ⌘↑ or ⌘↓, then turn the crown; ⌥-scroll still drags.
+   */
+  crownFor?: (deviceId: string) => ((turn: CrownTurn) => void) | null;
 }
 
 export class InputController {
@@ -96,6 +102,7 @@ export class InputController {
   #stage: HTMLElement;
   #touchVisuals: InputControllerOptions['touchVisuals'];
   #prepareText?: (text: string) => string | null;
+  #crownFor?: (deviceId: string) => ((turn: CrownTurn) => void) | null;
   #capturesKeyboard = false;
   #held = false;
   #pointers = new Map<number, TrackedPointer>();
@@ -106,8 +113,9 @@ export class InputController {
   #pinch: Pinch | null = null;
   #cleanups: Array<() => void> = [];
 
-  constructor({ protocol, connection, mirror, stage, touchVisuals, prepareText }: InputControllerOptions) {
+  constructor({ protocol, connection, mirror, stage, touchVisuals, prepareText, crownFor }: InputControllerOptions) {
     this.#prepareText = prepareText;
+    this.#crownFor = crownFor;
     this.#protocol = protocol;
     this.#connection = connection;
     this.#mirror = mirror;
@@ -436,6 +444,7 @@ export class InputController {
       return;
     }
     this.#finishPinch('ended');
+    if (!event.altKey && this.#turnCrown(event)) return;
     const target = this.#mirror.touchTarget;
     const screen = this.#mirror.screenBounds;
     if (!target || !screen || !this.#mirror.capabilities?.touch || this.#pointers.size) {
@@ -510,6 +519,26 @@ export class InputController {
     });
     clearTimeout(this.#wheelTimer);
     this.#wheelTimer = setTimeout(() => this.#finishWheel('ended'), WHEEL_IDLE_MS);
+  }
+
+  /** Scrolling over a watch's screen turns its crown. Returns whether the event was taken. */
+  #turnCrown(event: WheelEvent): boolean {
+    const deviceId = this.#mirror.deviceId;
+    const turn = deviceId ? this.#crownFor?.(deviceId) : null;
+    const screen = this.#mirror.screenBounds;
+    const points = this.#mirror.info?.pointHeight;
+    if (!turn || !screen || !points || this.#pointers.size) return false;
+    if (!this.#normalised(this.#viewPoint(event), false)) return false;
+    event.preventDefault();
+    this.#finishWheel('cancelled');
+    this.#resetHomeWheel();
+    // Only the vertical part turns the crown, as on the Mac.
+    const scale = this.#mirror.orientation === 'landscapeLeft' || this.#mirror.orientation === 'landscapeRight'
+      ? screen.width / points
+      : screen.height / points;
+    const crown = crownTurnForWheel(event.deltaY, event.deltaMode, scale, this.#stage.clientHeight);
+    if (crown) turn(crown);
+    return true;
   }
 
   #flushWheel(wheel: WheelDrag): void {
@@ -683,7 +712,17 @@ export class InputController {
 
   #key(event: KeyboardEvent, captured: boolean): void {
     const deviceId = this.#mirror.deviceId;
-    if (this.#held || !deviceId || !this.#mirror.capabilities?.keyboard) return;
+    if (this.#held || !deviceId) return;
+    // ⌘↑ turns a watch's crown up (toward the end of a list), as a held key repeats.
+    if (event.metaKey && !event.altKey && !event.ctrlKey && (event.code === 'ArrowUp' || event.code === 'ArrowDown')) {
+      const turn = this.#crownFor?.(deviceId);
+      if (turn) {
+        event.preventDefault();
+        turn(crownTurnForKey(event.code === 'ArrowUp'));
+        return;
+      }
+    }
+    if (!this.#mirror.capabilities?.keyboard) return;
     if (event.isComposing || event.key === 'Process') return;
     if (!captured && event.code === 'Tab') return;
     const usage = usageForCode(event.code);

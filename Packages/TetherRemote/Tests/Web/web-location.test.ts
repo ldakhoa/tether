@@ -13,6 +13,11 @@ import {
   parseDecimal,
   ROUTE_LOCATION,
   routeSpeed,
+  routeSpeedChoice,
+  routeSpeedSegments,
+  CUSTOM_ROUTE_SPEED,
+  DEFAULT_ROUTE_SPEED,
+  ROUTE_SPEED_PRESETS,
 } from '../../Web/src/lib/location.ts';
 
 test('the places are the Mac’s, in its order', () => {
@@ -86,4 +91,21 @@ test('coordinates are checked with the Mac’s messages', () => {
   assert.equal(coordinatesMessage('north', '2'), 'The latitude must be a number.');
   assert.equal(coordinatesMessage('91', '2'), 'The latitude must be between −90 and 90.');
   assert.equal(coordinatesMessage('45', '-181'), 'The longitude must be between −180 and 180.');
+});
+
+test('the route editor offers the Mac’s speeds, and Custom for any other', () => {
+  const mac = readFileSync(
+    new URL('../../../TetherInspector/Sources/TetherInspector/Settings/DeviceSettingsModel.swift', import.meta.url),
+    'utf8',
+  );
+  const speeds = [...mac.matchAll(/RouteSpeed\(name: "([^"]+)", kilometresPerHour: ([\d.]+)\)/g)]
+    .map(([, name, speed]) => ({ name, kilometresPerHour: Number(speed) }));
+  assert.deepEqual(ROUTE_SPEED_PRESETS, speeds);
+  assert.equal(DEFAULT_ROUTE_SPEED, mac.match(/public var speedText = "([^"]+)"/)?.[1]);
+  assert.equal(routeSpeedChoice('5'), 'Walking');
+  assert.equal(routeSpeedChoice('50'), 'Driving');
+  assert.equal(routeSpeedChoice('12'), CUSTOM_ROUTE_SPEED);
+  assert.equal(routeSpeedChoice('nonsense'), CUSTOM_ROUTE_SPEED);
+  assert.deepEqual(routeSpeedSegments('18').map((segment) => segment.label), ['Walking', 'Cycling', 'Driving']);
+  assert.deepEqual(routeSpeedSegments('12').map((segment) => segment.label), ['Walking', 'Cycling', 'Driving', 'Custom']);
 });
