@@ -141,7 +141,7 @@ struct CreateSimulatorForm: Equatable {
 
     var missingRuntimeMessage: String {
         isAndroid
-            ? "No compatible Android system image is installed. Install an arm64-v8a image in Android Studio’s SDK Manager or with sdkmanager."
+            ? DeviceCatalog.noAndroidSystemImage
             : "No installed OS can run this device type."
     }
 
@@ -151,20 +151,12 @@ struct CreateSimulatorForm: Equatable {
     /// "Pixel 9 Pro Fold (2076 × 2152 · Foldable)" -> "Pixel 9 Pro Fold".
     /// Apple templates keep their exact name (e.g. "iPad (A16)").
     static func displayName(for template: DeviceTemplate) -> String {
-        guard template.platform == .android, let open = template.name.range(of: " (") else {
-            return template.name
-        }
-        return String(template.name[..<open.lowerBound])
+        template.shortName
     }
 
     /// Extracts the hardware specs inside parentheses on an Android template.
     static func hardwareSpecs(for template: DeviceTemplate) -> String? {
-        guard template.platform == .android,
-              let open = template.name.range(of: " ("),
-              template.name.hasSuffix(")")
-        else { return nil }
-        let inner = template.name[open.upperBound..<template.name.index(before: template.name.endIndex)]
-        return inner.isEmpty ? nil : String(inner)
+        template.hardwareSummary
     }
 
     /// Mirrors `AndroidAVDFiles.avdID(from:)` so the form can preview and validate the AVD ID.

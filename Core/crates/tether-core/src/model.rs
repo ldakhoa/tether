@@ -108,22 +108,26 @@ impl DeviceDescriptor {
     }
 }
 
-/// A kind of simulator this Mac can create: one of `simctl`'s device types, such as the
-/// iPhone 17 Pro.
+/// A kind of device `create_simulator` can make on this Mac: one of `simctl`'s device types, such
+/// as the iPhone 17 Pro, or one of Tether's Android device profiles, such as the Pixel 9.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SimulatorModel {
-    /// The device type's identifier, such as `com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro`.
+    /// The device type's identifier, such as `com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro`,
+    /// or an Android profile's, such as `pixel-9`.
     pub id: String,
-    /// Its name, such as "iPhone 17 Pro".
+    /// Its name, such as "iPhone 17 Pro" or "Pixel 9".
     pub name: String,
-    /// The family it belongs to: iPhones are iOS, iPads iPadOS.
+    /// The family it belongs to: iPhones are iOS, iPads iPadOS, Android profiles Android.
     pub platform: DevicePlatform,
+    /// The screen an Android profile has, such as "1080 × 2424, 420 dpi"; `None` for Apple's.
+    pub hardware: Option<String>,
     /// The identifiers of the installed runtimes that can run it, newest first. Never empty: a
     /// device type no installed runtime runs cannot be created and is left out.
     pub runtime_ids: Vec<String>,
 }
 
-/// An installed simulator OS, such as iOS 27.0.
+/// An installed simulator OS, such as iOS 27.0, or an installed Android system image, whose id is
+/// its folder under the Android SDK (`system-images/android-36/google_apis/arm64-v8a/`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SimulatorRuntime {
     /// Such as `com.apple.CoreSimulator.SimRuntime.iOS-27-0`.
@@ -136,11 +140,23 @@ pub struct SimulatorRuntime {
 }
 
 /// What `create_simulator` can make on this Mac: the device types, each with the runtimes that
-/// run it, and those runtimes, newest first. Android emulators are not in it.
+/// run it, and those runtimes, newest first. Android profiles and system images are in it when
+/// the Mac has an Android SDK.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct SimulatorCatalog {
     pub models: Vec<SimulatorModel>,
     pub runtimes: Vec<SimulatorRuntime>,
+    /// Platforms the Mac could make devices for but cannot now, each with the reason: Android
+    /// when the SDK is there but no system image this Mac runs is installed.
+    pub unavailable: Vec<UnavailablePlatform>,
+}
+
+/// A platform `create_simulator` cannot make devices for right now, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnavailablePlatform {
+    pub platform: DevicePlatform,
+    /// A sentence saying what is missing and how to install it.
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

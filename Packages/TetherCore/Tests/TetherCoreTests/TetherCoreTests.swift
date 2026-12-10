@@ -545,11 +545,71 @@ private final class OneFingerSession: DeviceSession, @unchecked Sendable {
         #expect(throws: DeviceError.self) { try catalog.resolve(model: "iPhone 17", osVersion: "2") }
     }
 
-    @Test func androidTypesAreNeverChosen() {
+    @Test func anAndroidProfileIsChosenByItsShortNameAndAnImageByItsID() throws {
         let catalog = DeviceCatalog(
-            templates: [DeviceTemplate(id: "pixel", name: "Pixel 9", platform: .android)],
-            runtimes: [OSRuntime(id: "api35", name: "Android 15", platform: .android, version: "15")])
-        #expect(throws: DeviceError.self) { try catalog.resolve(model: "Pixel 9", osVersion: nil) }
+            templates: [DeviceTemplate(id: "pixel-9", name: "Pixel 9 (1080 × 2424, 420 dpi)", platform: .android)],
+            runtimes: [
+                OSRuntime(id: "system-images/android-36/google_apis/arm64-v8a/", name: "Android 16", platform: .android, version: "16"),
+                OSRuntime(id: "system-images/android-35/google_apis/arm64-v8a/", name: "Android 15", platform: .android, version: "15"),
+            ])
+        let newest = try catalog.resolve(model: "pixel 9", osVersion: nil)
+        #expect(newest.template.id == "pixel-9")
+        #expect(newest.runtime.version == "16")
+        let older = try catalog.resolve(model: "pixel-9", osVersion: "system-images/android-35/google_apis/arm64-v8a/")
+        #expect(older.runtime.version == "15")
+        #expect(catalog.templates[0].shortName == "Pixel 9")
+        #expect(catalog.templates[0].hardwareSummary == "1080 × 2424, 420 dpi")
+        // Apple's names stay whole.
+        #expect(DeviceTemplate(id: "a", name: "iPad (A16)", platform: .iPadOS).shortName == "iPad (A16)")
+        #expect(DeviceTemplate(id: "a", name: "iPad (A16)", platform: .iPadOS).hardwareSummary == nil)
+    }
+
+    @Test func anAndroidProfileWithoutASystemImageSaysWhatToInstall() {
+        let catalog = DeviceCatalog(templates: [DeviceTemplate(id: "pixel-9", name: "Pixel 9", platform: .android)])
+        do {
+            _ = try catalog.resolve(model: "Pixel 9", osVersion: nil)
+            Issue.record("there is no system image")
+        } catch {
+            #expect("\(error)".contains("arm64-v8a"), "\(error)")
+        }
+    }
+
+    @Test func theCreatableDevicesListAndroidOrSayWhyNot() {
+        let withImages = CreatableDevices([
+            BackendCatalog(backendID: "fake", displayName: "Fake", catalog: FakeBackend.sampleCatalogWithAndroid)
+        ])
+        let pixel = withImages.models.first { $0.id == "pixel-9" }
+        #expect(pixel?.name == "Pixel 9")
+        #expect(pixel?.platform == .android)
+        #expect(pixel?.hardware == "1080 × 2424, 420 dpi")
+        #expect(pixel?.runtimeIDs == ["system-images/android-36/google_apis/arm64-v8a/"])
+        #expect(withImages.models.first { $0.id == "fake.iphone-17" }?.hardware == nil)
+        #expect(withImages.unavailable.isEmpty)
+
+        let sdkWithoutImages = DeviceCatalog(templates: [DeviceTemplate(id: "pixel-9", name: "Pixel 9", platform: .android)])
+        let without = CreatableDevices([
+            BackendCatalog(backendID: "fake", displayName: "Fake", catalog: FakeBackend.sampleCatalog),
+            BackendCatalog(backendID: "android", displayName: "Android", catalog: sdkWithoutImages),
+        ])
+        #expect(!without.models.contains { $0.platform == .android })
+        #expect(without.unavailable.map(\.platform) == [.android])
+        #expect(without.unavailable.first?.reason == DeviceCatalog.noAndroidSystemImage)
+
+        // No SDK: no Android catalog, nothing said.
+        let none = CreatableDevices([BackendCatalog(backendID: "fake", displayName: "Fake", catalog: FakeBackend.sampleCatalog)])
+        #expect(none.unavailable.isEmpty)
+        #expect(!none.models.contains { $0.platform == .android })
+    }
+
+    @Test func theRegistryCreatesAnAndroidEmulatorFromWordsAndNeverReusesAnAVDID() async throws {
+        let registry = DeviceRegistry(backends: [FakeBackend(catalog: FakeBackend.sampleCatalogWithAndroid)])
+        let created = try await registry.createSimulator(name: "Test Pixel", model: "Pixel 9", osVersion: nil)
+        #expect(created.kind == .emulator)
+        #expect(created.platform == .android)
+        #expect(created.id == DeviceID("Test_Pixel"))
+        await #expect(throws: DeviceError.self) {
+            try await registry.createSimulator(name: "test pixel", model: "pixel-9", osVersion: nil)
+        }
     }
 
     @Test func theRegistryCreatesASimulatorFromWords() async throws {

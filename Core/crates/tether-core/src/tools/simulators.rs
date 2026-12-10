@@ -7,8 +7,11 @@
 //! first, by name, and the answer is never remembered for the session: allowing one deletion
 //! must not allow the next.
 //!
-//! Only simulators can be created or deleted. A real device or an emulator is refused with a
-//! sentence saying so, before anyone is asked.
+//! `create_simulator` also makes Android emulators when the Mac has an Android SDK: the catalog
+//! lists Tether's Android device profiles and the installed system images, and a profile passed
+//! as `model` makes an AVD the way Tether's New Android Emulator sheet does. Only simulators can
+//! be deleted: a real device or an emulator is refused with a sentence saying so, before anyone is
+//! asked.
 //!
 //! A simulator made with `temporary` belongs to the connection that made it: Tether deletes it
 //! when that connection closes, without asking, because it was made for that session and holds
@@ -28,9 +31,11 @@ use crate::model::{
 pub enum SimulatorsCall {
     Create {
         name: String,
-        /// A device type name such as "iPhone 17 Pro", or its identifier.
+        /// A device type name such as "iPhone 17 Pro" or an Android profile such as "Pixel 9",
+        /// or its identifier.
         model: String,
-        /// A runtime version such as "26.3"; `None` is the newest that fits the model.
+        /// A runtime version such as "26.3", or a system image's id; `None` is the newest that
+        /// fits the model.
         os_version: Option<String>,
         /// Made for this connection's session: deleted with the connection.
         temporary: bool,
@@ -74,13 +79,13 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::CreateSimulator => {
-            "Create a new simulator without starting it; boot_device starts it. model is a device type name such as \"iPhone 17 Pro\" or \"iPad (A16)\", or its identifier; os_version picks the runtime, for example \"26.3\", and defaults to the newest runtime that supports the model. list_simulator_models lists the device types and the runtimes that run each; a name or version that matches nothing fails with the choices there are. Returns the new simulator's id and name; pass either as device to the other tools. It stays on this Mac until delete_simulator removes it, unless temporary is true: then Tether deletes it, without asking, when this connection closes or Tether quits, and this connection may delete it early without being asked."
+            "Create a new simulator, or an Android emulator, without starting it; boot_device starts it. model is a device type name such as \"iPhone 17 Pro\" or \"iPad (A16)\", an Android device profile such as \"Pixel 9\", or its identifier; os_version picks the runtime, for example \"26.3\" or an Android system image's id, and defaults to the newest runtime that supports the model. list_simulator_models lists the device types and the runtimes that run each; a name or version that matches nothing fails with the choices there are. An Android emulator's AVD ID is made from its name (letters, digits, . - _, other characters become _), so the name needs a letter or digit, and a name whose AVD ID is taken is refused. Returns the new device's id and name; pass either as device to the other tools. It stays on this Mac until delete_simulator removes it, unless temporary is true: then Tether deletes it, without asking, when this connection closes or Tether quits, and this connection may delete it early without being asked."
         }
         Tool::DeleteSimulator => {
             "Delete a simulator and everything in it, apps and data, after the user approves; this cannot be undone. A booted simulator is shut down first, and the result says so. Only simulators can be deleted: a real device or an Android emulator is refused. device is required, so a call can never delete whichever simulator happens to be booted."
         }
         Tool::ListSimulatorModels => {
-            "List the simulator device types create_simulator can make on this Mac, grouped by platform (iOS for iPhones, iPadOS, watchOS, tvOS, visionOS), each with the installed OS versions that can run it, newest first. A device type no installed runtime runs is left out, and so is a runtime for a type it cannot run. Takes no device. format json returns {\"models\": [{\"id\", \"name\", \"platform\", \"runtimes\": [runtime ids, newest first]}], \"runtimes\": [{\"id\", \"name\", \"platform\", \"version\"}]}; either id can be passed to create_simulator as model or os_version."
+            "List the simulator device types create_simulator can make on this Mac, grouped by platform (iOS for iPhones, iPadOS, watchOS, tvOS, visionOS, and android for Android emulators when the Mac has an Android SDK), each with the installed OS versions or Android system images that can run it, newest first. A device type no installed runtime runs is left out, and so is a runtime for a type it cannot run. Takes no device. format json returns {\"models\": [{\"id\", \"name\", \"platform\", \"hardware\" (Android profiles only), \"runtimes\": [runtime ids, newest first]}], \"runtimes\": [{\"id\", \"name\", \"platform\", \"version\"}], \"unavailable\": [{\"platform\", \"reason\"}]}; either id can be passed to create_simulator as model or os_version, and unavailable says why a platform cannot be made now (Android with no system image installed)."
         }
         other => unreachable!("{other:?} is not a simulator-management tool"),
     }
@@ -98,11 +103,11 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             );
             properties.insert(
                 "model".into(),
-                json!({"type": "string", "description": "Device type: a name such as \"iPhone 17 Pro\" (case does not matter) or an identifier such as com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro."}),
+                json!({"type": "string", "description": "Device type: a name such as \"iPhone 17 Pro\" or the Android profile \"Pixel 9\" (case does not matter), or an identifier such as com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro."}),
             );
             properties.insert(
                 "os_version".into(),
-                json!({"type": "string", "description": "Runtime version such as \"26.3\" or \"18.6\". Default: the newest installed runtime that supports the model."}),
+                json!({"type": "string", "description": "Runtime version such as \"26.3\" or \"18.6\", or for Android a system image id from list_simulator_models. Default: the newest installed runtime that supports the model."}),
             );
             properties.insert(
                 "temporary".into(),
@@ -260,15 +265,20 @@ pub async fn run(
             } else {
                 String::new()
             };
+            let what = if created.platform == DevicePlatform::Android {
+                "Android emulator"
+            } else {
+                "simulator"
+            };
             Ok(ToolOutput::text(format!(
-                "Created the simulator \"{}\" ({} on {} {}), id {}. It is shut down; boot_device starts it.{temporary_note}",
+                "Created the {what} \"{}\" ({} on {} {}), id {}. It is shut down; boot_device starts it.{temporary_note}",
                 created.name,
                 created.model_name,
-                created.platform.as_str(),
+                platform_name(created.platform),
                 created.os_version,
                 created.id
             ))
-            .with_summary(format!("Create simulator {}", created.name)))
+            .with_summary(format!("Create {what} {}", created.name)))
         }
         SimulatorsCall::ListModels { json } => {
             let catalog = host
@@ -322,20 +332,38 @@ pub fn created_simulator_id(answer: &str) -> Option<&str> {
     (!id.is_empty()).then_some(id)
 }
 
+/// A platform as a heading or in a sentence: "iOS", "Android".
+fn platform_name(platform: DevicePlatform) -> &'static str {
+    match platform {
+        DevicePlatform::Android => "Android",
+        other => other.as_str(),
+    }
+}
+
 /// `list_simulator_models` with `format` json.
 pub fn catalog_json(catalog: &SimulatorCatalog) -> Value {
     json!({
-        "models": catalog.models.iter().map(|model| json!({
-            "id": model.id,
-            "name": model.name,
-            "platform": model.platform.as_str(),
-            "runtimes": model.runtime_ids,
-        })).collect::<Vec<_>>(),
+        "models": catalog.models.iter().map(|model| {
+            let mut entry = json!({
+                "id": model.id,
+                "name": model.name,
+                "platform": model.platform.as_str(),
+                "runtimes": model.runtime_ids,
+            });
+            if let Some(hardware) = &model.hardware {
+                entry["hardware"] = json!(hardware);
+            }
+            entry
+        }).collect::<Vec<_>>(),
         "runtimes": catalog.runtimes.iter().map(|runtime| json!({
             "id": runtime.id,
             "name": runtime.name,
             "platform": runtime.platform.as_str(),
             "version": runtime.version,
+        })).collect::<Vec<_>>(),
+        "unavailable": catalog.unavailable.iter().map(|entry| json!({
+            "platform": entry.platform.as_str(),
+            "reason": entry.reason,
         })).collect::<Vec<_>>(),
     })
 }
@@ -343,8 +371,15 @@ pub fn catalog_json(catalog: &SimulatorCatalog) -> Value {
 /// `list_simulator_models` as text: one block per platform, a line per device type with the
 /// versions that run it.
 pub fn catalog_text(catalog: &SimulatorCatalog) -> String {
+    let unavailable: String = catalog
+        .unavailable
+        .iter()
+        .map(|entry| format!("\n\n{}: {}", platform_name(entry.platform), entry.reason))
+        .collect();
     if catalog.models.is_empty() {
-        return "No simulator can be created here: no installed simulator runtime runs any device type. Install one in Xcode > Settings > Components.".into();
+        return format!(
+            "No simulator can be created here: no installed simulator runtime runs any device type. Install one in Xcode > Settings > Components.{unavailable}"
+        );
     }
     let version = |id: &String| {
         catalog
@@ -363,11 +398,33 @@ pub fn catalog_text(catalog: &SimulatorCatalog) -> String {
         "Simulator device types that can be created here, each with the OS versions that run it, newest first. Pass a name as model and a version as os_version to create_simulator.",
     );
     for platform in platforms {
-        text.push_str(&format!("\n\n{}", platform.as_str()));
+        text.push_str(&format!("\n\n{}", platform_name(platform)));
+        if platform == DevicePlatform::Android {
+            // Several images share a version (Google APIs, Google Play), so they are listed by id.
+            text.push_str(
+                "\nAndroid emulators: pass a profile as model and a system image id as os_version.",
+            );
+            for model in catalog.models.iter().filter(|m| m.platform == platform) {
+                let hardware = model
+                    .hardware
+                    .as_ref()
+                    .map_or_else(String::new, |hardware| format!(" ({hardware})"));
+                text.push_str(&format!("\n- {}{hardware}", model.name));
+            }
+            let images = catalog
+                .runtimes
+                .iter()
+                .filter(|runtime| runtime.platform == platform);
+            for image in images {
+                text.push_str(&format!("\n- system image {}: {}", image.id, image.name));
+            }
+            continue;
+        }
         for model in catalog.models.iter().filter(|m| m.platform == platform) {
             let versions: Vec<String> = model.runtime_ids.iter().map(version).collect();
             text.push_str(&format!("\n- {}: {}", model.name, versions.join(", ")));
         }
     }
+    text.push_str(&unavailable);
     text
 }

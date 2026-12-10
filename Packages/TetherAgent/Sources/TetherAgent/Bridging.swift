@@ -75,32 +75,23 @@ extension FfiDevicePlatform {
 }
 
 extension FfiSimulatorCatalog {
-    /// What `create_simulator` can make from `catalogs`: every device type but Android's (which
-    /// `DeviceCatalog.resolve` never picks) that an installed runtime runs, each with those
-    /// runtimes newest first, and the runtimes that run at least one of them.
+    /// What `create_simulator` can make from `catalogs`: see `CreatableDevices`. Android profiles
+    /// and system images are in it when the Mac has an Android SDK, and Android is named as
+    /// unavailable when the SDK has no system image this Mac runs.
     init(_ catalogs: [BackendCatalog]) {
-        var models: [FfiSimulatorModel] = []
-        var runtimes: [FfiSimulatorRuntime] = []
-        for entry in catalogs {
-            let catalog = entry.catalog
-            let ordered = catalog.runtimes.sorted { $0.version.compare($1.version, options: .numeric) == .orderedDescending }
-            for template in catalog.templates where template.platform != .android {
-                let supported = ordered.filter { $0.supports(template) }
-                guard !supported.isEmpty else { continue }
-                models.append(
-                    FfiSimulatorModel(
-                        id: template.id, name: template.name, platform: FfiDevicePlatform(template.platform),
-                        runtimeIds: supported.map(\.id)))
-                for runtime in supported where !runtimes.contains(where: { $0.id == runtime.id }) {
-                    runtimes.append(
-                        FfiSimulatorRuntime(
-                            id: runtime.id, name: runtime.name, platform: FfiDevicePlatform(runtime.platform),
-                            version: runtime.version))
-                }
-            }
-        }
-        runtimes.sort { $0.version.compare($1.version, options: .numeric) == .orderedDescending }
-        self.init(models: models, runtimes: runtimes)
+        let creatable = CreatableDevices(catalogs)
+        self.init(
+            models: creatable.models.map {
+                FfiSimulatorModel(
+                    id: $0.id, name: $0.name, platform: FfiDevicePlatform($0.platform), hardware: $0.hardware,
+                    runtimeIds: $0.runtimeIDs)
+            },
+            runtimes: creatable.runtimes.map {
+                FfiSimulatorRuntime(id: $0.id, name: $0.name, platform: FfiDevicePlatform($0.platform), version: $0.version)
+            },
+            unavailable: creatable.unavailable.map {
+                FfiUnavailablePlatform(platform: FfiDevicePlatform($0.platform), reason: $0.reason)
+            })
     }
 }
 

@@ -1548,9 +1548,107 @@ pub struct FakeBackend {
     created_temporary: Mutex<Vec<String>>,
     /// The ids of every device deleted.
     deleted: Mutex<Vec<String>>,
+    /// What the catalog says of Android: nothing (no SDK), or the SDK with or without images.
+    android: Mutex<FakeAndroid>,
 }
 
+/// The Android SDK a [`FakeBackend`]'s catalog pretends this Mac has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FakeAndroid {
+    /// No SDK: the catalog says nothing about Android.
+    #[default]
+    NoSdk,
+    /// An SDK without a system image this Mac runs.
+    NoSystemImage,
+    /// An SDK with two system images and two device profiles.
+    SystemImages,
+}
+
+/// What the fake catalog says when the Android SDK has no system image.
+pub const FAKE_NO_SYSTEM_IMAGE: &str = "No compatible Android system image is installed.";
+
+/// The fake Android profiles: id, name, hardware.
+pub const FAKE_ANDROID_PROFILES: [(&str, &str, &str); 2] = [
+    ("pixel-9", "Pixel 9", "1080 × 2424, 420 dpi"),
+    ("tablet", "Tablet", "1600 × 2560, 320 dpi"),
+];
+
+/// The fake Android system images: id, name, version.
+pub const FAKE_ANDROID_IMAGES: [(&str, &str, &str); 2] = [
+    (
+        "system-images/android-36/google_apis/arm64-v8a/",
+        "Android 16 (API 36) · Google APIs",
+        "16",
+    ),
+    (
+        "system-images/android-35/google_apis/arm64-v8a/",
+        "Android 15 (API 35) · Google APIs",
+        "15",
+    ),
+];
+
 impl FakeBackend {
+    /// Makes an AVD the way Tether does: its id is the name with every run of other characters
+    /// turned into `_`, and an id that is taken is refused.
+    fn create_fake_emulator(
+        &self,
+        name: &str,
+        model: &str,
+        os_version: Option<&str>,
+    ) -> DeviceResult<DeviceDescriptor> {
+        let mut id = String::new();
+        for c in name.trim().chars() {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                id.push(c);
+            } else if !id.ends_with('_') {
+                id.push('_');
+            }
+        }
+        let id = id.trim_matches(['_', '.']).to_owned();
+        if !id.chars().any(|c| c.is_ascii_alphanumeric()) {
+            return Err(DeviceError::OperationFailed(
+                "An Android emulator's name needs at least one letter or digit.".into(),
+            ));
+        }
+        let mut devices = self.devices.lock().unwrap();
+        if devices.iter().any(|d| d.id.eq_ignore_ascii_case(&id)) {
+            return Err(DeviceError::OperationFailed(format!(
+                "An Android emulator with the AVD ID {id} already exists. Choose another name."
+            )));
+        }
+        let image = FAKE_ANDROID_IMAGES
+            .iter()
+            .find(|(image, _, _)| os_version.is_none_or(|wanted| wanted == *image))
+            .ok_or_else(|| {
+                DeviceError::OperationFailed(format!(
+                    "No installed system image {}.",
+                    os_version.unwrap_or_default()
+                ))
+            })?;
+        let profile = FAKE_ANDROID_PROFILES
+            .iter()
+            .find(|(id, profile, _)| model == *id || model.eq_ignore_ascii_case(profile))
+            .expect("checked by the caller");
+        self.created
+            .lock()
+            .unwrap()
+            .push((name.into(), model.into(), os_version.map(Into::into)));
+        let device = DeviceDescriptor {
+            id,
+            name: name.trim().into(),
+            kind: DeviceKind::Emulator,
+            platform: DevicePlatform::Android,
+            os_version: image.2.into(),
+            model_name: profile.1.into(),
+            model_identifier: None,
+            state: DeviceState::Shutdown,
+            backend_id: self.id.clone(),
+            unavailability_reason: None,
+        };
+        devices.push(device.clone());
+        Ok(device)
+    }
+
     pub fn new() -> Self {
         Self::with_devices("fake", sample_devices("fake"))
     }
@@ -1563,7 +1661,13 @@ impl FakeBackend {
             created: Mutex::new(Vec::new()),
             created_temporary: Mutex::new(Vec::new()),
             deleted: Mutex::new(Vec::new()),
+            android: Mutex::new(FakeAndroid::NoSdk),
         }
+    }
+
+    /// Makes the catalog list Android as `android` says, from now on.
+    pub fn set_android(&self, android: FakeAndroid) {
+        *self.android.lock().unwrap() = android;
     }
 
     /// The simulators created through this backend: name, model, runtime.
@@ -1668,6 +1772,13 @@ impl DeviceBackend for FakeBackend {
         os_version: Option<&str>,
         temporary: bool,
     ) -> DeviceResult<DeviceDescriptor> {
+        if *self.android.lock().unwrap() == FakeAndroid::SystemImages
+            && FAKE_ANDROID_PROFILES
+                .iter()
+                .any(|(id, name, _)| model == *id || model.eq_ignore_ascii_case(name))
+        {
+            return self.create_fake_emulator(name, model, os_version);
+        }
         if !model.starts_with("iPhone") && !model.starts_with("iPad") {
             return Err(DeviceError::OperationFailed(format!(
                 "No device type is called \"{model}\"."
@@ -1713,7 +1824,8 @@ impl DeviceBackend for FakeBackend {
         Ok(())
     }
 
-    /// Two iPhones and an iPad on iOS 27.0 and 26.3; the older iPhone also runs 26.3.
+    /// Two iPhones and an iPad on iOS 27.0 and 26.3; the older iPhone also runs 26.3. With
+    /// [`FakeAndroid`] set, two Android profiles and images, or the reason there are none.
     async fn simulator_catalog(&self) -> DeviceResult<SimulatorCatalog> {
         let runtime = |version: &str| SimulatorRuntime {
             id: format!(
@@ -1731,16 +1843,47 @@ impl DeviceBackend for FakeBackend {
             ),
             name: name.into(),
             platform,
+            hardware: None,
             runtime_ids: versions.iter().map(|v| runtime(v).id).collect(),
         };
-        Ok(SimulatorCatalog {
+        let mut catalog = SimulatorCatalog {
             models: vec![
                 model("iPhone 18 Pro", DevicePlatform::Ios, &["27.0"]),
                 model("iPhone 17", DevicePlatform::Ios, &["27.0", "26.3"]),
                 model("iPad Pro 13-inch (M5)", DevicePlatform::IpadOs, &["27.0"]),
             ],
             runtimes: vec![runtime("27.0"), runtime("26.3")],
-        })
+            unavailable: Vec::new(),
+        };
+        match *self.android.lock().unwrap() {
+            FakeAndroid::NoSdk => {}
+            FakeAndroid::NoSystemImage => catalog.unavailable.push(UnavailablePlatform {
+                platform: DevicePlatform::Android,
+                reason: FAKE_NO_SYSTEM_IMAGE.into(),
+            }),
+            FakeAndroid::SystemImages => {
+                let images: Vec<SimulatorRuntime> = FAKE_ANDROID_IMAGES
+                    .iter()
+                    .map(|(id, name, version)| SimulatorRuntime {
+                        id: (*id).into(),
+                        name: (*name).into(),
+                        platform: DevicePlatform::Android,
+                        version: (*version).into(),
+                    })
+                    .collect();
+                for (id, name, hardware) in FAKE_ANDROID_PROFILES {
+                    catalog.models.push(SimulatorModel {
+                        id: id.into(),
+                        name: name.into(),
+                        platform: DevicePlatform::Android,
+                        hardware: Some(hardware.into()),
+                        runtime_ids: images.iter().map(|image| image.id.clone()).collect(),
+                    });
+                }
+                catalog.runtimes.extend(images);
+            }
+        }
+        Ok(catalog)
     }
 
     async fn open_session(&self, id: &str) -> DeviceResult<Arc<dyn DeviceSession>> {

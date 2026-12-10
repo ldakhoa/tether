@@ -416,7 +416,7 @@ public final class AndroidBackend: DeviceBackend {
         let sdk = try sdkOrThrow()
         let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let avdID = AndroidAVDFiles.avdID(from: displayName) else {
-            throw DeviceError.operationFailed("An AVD name must contain at least one letter or digit.")
+            throw DeviceError.operationFailed("An Android emulator's name needs at least one letter or digit to make its AVD ID from.")
         }
         guard let image = sdk.systemImages().first(where: { $0.path == runtimeID }) else {
             throw DeviceError.operationFailed("No installed system image \(runtimeID).")
@@ -427,8 +427,10 @@ public final class AndroidBackend: DeviceBackend {
         let ini = sdk.avdHome.appending(path: "\(avdID).ini")
         let folder = sdk.avdHome.appending(path: "\(avdID).avd", directoryHint: .isDirectory)
         let fileManager = FileManager.default
+        // Never overwrite: a name that makes the AVD ID of an existing emulator (the file system
+        // ignores case) is refused.
         guard !fileManager.fileExists(atPath: ini.path), !fileManager.fileExists(atPath: folder.path) else {
-            throw DeviceError.operationFailed("An AVD named \(displayName) already exists.")
+            throw DeviceError.operationFailed("An Android emulator with the AVD ID \(avdID) already exists. Choose another name.")
         }
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
         let pointer = AndroidAVDFiles.pointer(folder: folder, avdHome: sdk.avdHome, apiLevel: image.apiLevel)

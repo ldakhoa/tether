@@ -145,6 +145,52 @@ struct SmallToolTests {
         #expect(fixture.approvals.requests.isEmpty)
     }
 
+    /// An Android backend beside the simulators, as the app has when the Mac has an Android SDK.
+    private static func androidBackend(images: Bool) -> FakeBackend {
+        let all = FakeBackend.sampleCatalogWithAndroid
+        let catalog = DeviceCatalog(
+            templates: all.templates.filter { $0.platform == .android },
+            runtimes: images ? all.runtimes.filter { $0.platform == .android } : [])
+        return FakeBackend(id: "android", displayName: "Android", devices: [], catalog: catalog)
+    }
+
+    @Test func listSimulatorModelsListsAndroidAndCreateSimulatorMakesAnEmulator() async throws {
+        let fixture = Fixture(registryBackends: { [$0, Self.androidBackend(images: true)] })
+        let client = try await fixture.started()
+        defer { client.close() }
+
+        let json = try await client.call("list_simulator_models", ["format": "json"])
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(json.text.utf8)) as? [String: Any])
+        let models = try #require(object["models"] as? [[String: Any]])
+        let pixel = try #require(models.first { $0["id"] as? String == "pixel-9" })
+        #expect(pixel["name"] as? String == "Pixel 9")
+        #expect(pixel["platform"] as? String == "android")
+        #expect(pixel["hardware"] as? String == "1080 × 2424, 420 dpi")
+        #expect(pixel["runtimes"] as? [String] == ["system-images/android-36/google_apis/arm64-v8a/"])
+        #expect((object["unavailable"] as? [Any])?.isEmpty == true)
+
+        let created = try await client.call("create_simulator", ["name": "Test Pixel", "model": "Pixel 9"])
+        #expect(!created.isError, "\(created.text)")
+        #expect(created.text.hasPrefix("Created the Android emulator \"Test Pixel\" (Pixel 9 on Android 16), id Test_Pixel."), "\(created.text)")
+        let taken = try await client.call("create_simulator", ["name": "Test/Pixel", "model": "pixel-9"])
+        #expect(taken.isError)
+        #expect(taken.text.contains("AVD ID Test_Pixel already exists"), "\(taken.text)")
+        #expect(fixture.approvals.requests.isEmpty)
+    }
+
+    @Test func listSimulatorModelsSaysWhyAndroidCannotBeMadeWithoutASystemImage() async throws {
+        let fixture = Fixture(registryBackends: { [$0, Self.androidBackend(images: false)] })
+        let client = try await fixture.started()
+        defer { client.close() }
+
+        let text = try await client.call("list_simulator_models")
+        #expect(text.text.hasSuffix("Android: \(DeviceCatalog.noAndroidSystemImage)"), "\(text.text)")
+        let json = try await client.call("list_simulator_models", ["format": "json"])
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(json.text.utf8)) as? [String: Any])
+        let unavailable = try #require(object["unavailable"] as? [[String: String]])
+        #expect(unavailable == [["platform": "android", "reason": DeviceCatalog.noAndroidSystemImage]])
+    }
+
     @Test func createSimulatorAsksNobodyAndDeleteSimulatorAsksByName() async throws {
         let fixture = Fixture(approvals: [.decide(.allowOnce)])
         let client = try await fixture.started()

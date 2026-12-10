@@ -260,7 +260,7 @@ func demoBackend(animateFPS: Double?, jitterMilliseconds: Double) -> FakeBackend
         id: "FAKE-DUO", name: "Demo iPhone Duo", kind: .simulator, platform: .iOS, osVersion: "27.1",
         modelName: "iPhone Duo", modelIdentifier: "iPhone19,4", state: .booted, backendID: "fake"
     )
-    let backend = FakeBackend(devices: FakeBackend.sampleDevices() + [duo]) { device in
+    let backend = FakeBackend(devices: FakeBackend.sampleDevices() + [duo], catalog: FakeBackend.sampleCatalogWithAndroid) { device in
         guard device.id == duo.id else { return nil }
         let session = FakeSession(device: device, pixelSize: CGSize(width: 1398, height: 2034), scale: 3)
         let inner = FakeDisplay(pixelSize: CGSize(width: 2007, height: 2853), scale: 3, picture: .twoPanesSideways)

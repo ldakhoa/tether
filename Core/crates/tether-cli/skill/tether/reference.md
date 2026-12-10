@@ -10,13 +10,19 @@ Tether may offer more tools than this file lists.
 
 - `list_devices`: `state` (`booted` | `all`).
 - `boot_device`, `shutdown_device`: `device`*.
-- `create_simulator`: `name`*, `model`* (a device type name or identifier), `os_version`
-  (such as `26.3`), `temporary` (default false). Creates it shut down. A temporary simulator is
+- `create_simulator`: `name`*, `model`* (a device type name or identifier, or an Android profile
+  such as `Pixel 9`), `os_version` (such as `26.3`, or an Android system image id), `temporary`
+  (default false). Creates it shut down. An Android emulator's AVD ID is made from the name (other
+  characters than letters, digits and `. - _` become `_`), so the name needs a letter or digit,
+  and a name whose AVD ID is taken is refused, never overwritten. A temporary simulator is
   deleted, without asking, when the connection that made it closes, when Tether quits, and on
   Tether's next launch after a crash (by id, never by name). The result says so.
 - `list_simulator_models`: `format` (`text` | `json`). The device types `create_simulator` can
-  make, grouped by platform, each with the installed OS versions that run it, newest first. The
-  JSON gives each type's id and each runtime's id, which `model` and `os_version` also take.
+  make, grouped by platform, each with the installed OS versions that run it, newest first; with
+  an Android SDK, Tether's Android profiles (platform "android", with their "hardware") and the
+  installed system images. The JSON gives each type's id and each runtime's id, which `model` and
+  `os_version` also take, and "unavailable" says why a platform cannot be made now (Android when
+  no system image is installed).
 - `delete_simulator`: `device`*. Asks the person first; simulators only. A temporary simulator
   that this same connection made is deleted without asking.
 - `remove_device_from_list`: `device`*. Simulators and emulators only; not deleted, and the

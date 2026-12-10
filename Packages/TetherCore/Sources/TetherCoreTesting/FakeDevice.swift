@@ -39,15 +39,18 @@ public final class FakeBackend: DeviceBackend {
     private let changes: Broadcaster<[DeviceDescriptor]>
     private let simulatorAppActions: AppActionKinds
     private let makeSession: (@Sendable (DeviceDescriptor) -> FakeSession?)?
+    private let deviceCatalog: DeviceCatalog
 
     /// `simulatorAppActions` is what the sessions of its simulators offer as app actions (see
-    /// `FakeSession.setAppActions`); phones and emulators offer none, as real ones do.
+    /// `FakeSession.setAppActions`); phones and emulators offer none, as real ones do. `catalog` is
+    /// what it can create (`sampleCatalogWithAndroid` adds Android profiles and system images).
     public init(
         id: String = "fake", displayName: String = "Fake Devices", devices: [DeviceDescriptor]? = nil,
-        simulatorAppActions: AppActionKinds = [],
+        simulatorAppActions: AppActionKinds = [], catalog: DeviceCatalog = FakeBackend.sampleCatalog,
         makeSession: (@Sendable (DeviceDescriptor) -> FakeSession?)? = nil
     ) {
         let devices = devices ?? Self.sampleDevices(backendID: id)
+        self.deviceCatalog = catalog
         self.id = id
         self.displayName = displayName
         self.simulatorAppActions = simulatorAppActions
@@ -133,21 +136,46 @@ public final class FakeBackend: DeviceBackend {
         ]
     )
 
-    public func catalog() async throws -> DeviceCatalog { Self.sampleCatalog }
+    /// `sampleCatalog` with two made-up Android device profiles and a made-up system image, as an
+    /// Android SDK's would be listed.
+    public static let sampleCatalogWithAndroid = DeviceCatalog(
+        templates: sampleCatalog.templates + [
+            DeviceTemplate(id: "pixel-9", name: "Pixel 9 (1080 × 2424, 420 dpi)", platform: .android, modelIdentifier: "pixel_9"),
+            DeviceTemplate(id: "tablet", name: "Tablet (1600 × 2560, 320 dpi)", platform: .android, modelIdentifier: "pixel_c"),
+        ],
+        runtimes: sampleCatalog.runtimes + [
+            OSRuntime(
+                id: "system-images/android-36/google_apis/arm64-v8a/", name: "Android 16 (API 36) · Google APIs",
+                platform: .android, version: "16"),
+        ]
+    )
+
+    public func catalog() async throws -> DeviceCatalog { deviceCatalog }
 
     public func createDevice(name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID) async throws -> DeviceDescriptor {
-        let catalog = Self.sampleCatalog
+        let catalog = deviceCatalog
         guard let template = catalog.templates.first(where: { $0.id == templateID }) else {
             throw DeviceError.operationFailed("There is no device type \(templateID).")
         }
         guard let runtime = catalog.runtimes.first(where: { $0.id == runtimeID }) else {
             throw DeviceError.operationFailed("There is no OS \(runtimeID).")
         }
-        let (device, devices) = state.withLock { state -> (DeviceDescriptor, [DeviceDescriptor]) in
+        let isAndroid = template.platform == .android
+        // An emulator's id is its AVD ID, made from the name as Tether makes one.
+        let avdID = name.split(whereSeparator: { !($0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0))) })
+            .joined(separator: "_")
+        if isAndroid, !avdID.contains(where: { $0.isASCII && ($0.isLetter || $0.isNumber) }) {
+            throw DeviceError.operationFailed("An Android emulator's name needs at least one letter or digit to make its AVD ID from.")
+        }
+        let (device, devices) = try state.withLock { state -> (DeviceDescriptor, [DeviceDescriptor]) in
+            if isAndroid, state.devices.contains(where: { $0.id.rawValue.caseInsensitiveCompare(avdID) == .orderedSame }) {
+                throw DeviceError.operationFailed("An Android emulator with the AVD ID \(avdID) already exists. Choose another name.")
+            }
             state.createdCount += 1
             let device = DeviceDescriptor(
-                id: DeviceID("FAKE-NEW-\(state.createdCount)"), name: name, kind: .simulator, platform: template.platform,
-                osVersion: runtime.version, modelName: template.name, modelIdentifier: template.modelIdentifier,
+                id: DeviceID(isAndroid ? avdID : "FAKE-NEW-\(state.createdCount)"), name: name,
+                kind: isAndroid ? .emulator : .simulator, platform: template.platform,
+                osVersion: runtime.version, modelName: template.shortName, modelIdentifier: template.modelIdentifier,
                 state: .shutdown, backendID: id
             )
             state.devices.append(device)

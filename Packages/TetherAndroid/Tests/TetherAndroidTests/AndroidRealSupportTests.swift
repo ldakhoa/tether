@@ -423,3 +423,52 @@ struct AndroidAppActionsAndSettingsTests {
         #expect(AndroidParsing.friendlyAppName(forPackage: "com.example.demo.android") == "Demo")
     }
 }
+
+@Suite("Creating an AVD")
+struct AndroidAVDCreationTests {
+    /// A made-up SDK with one arm64 system image, and an empty AVD folder, in a temporary folder.
+    private func makeSDK() throws -> (AndroidSDK, URL) {
+        let base = FileManager.default.temporaryDirectory.appending(path: "AndroidAVDCreation-\(UUID().uuidString)")
+        let image = base.appending(path: "sdk/system-images/android-35/google_apis/arm64-v8a")
+        try FileManager.default.createDirectory(at: image, withIntermediateDirectories: true)
+        try Data().write(to: image.appending(path: "system.img"))
+        try "AndroidVersion.ApiLevel=35\nSystemImage.TagId=google_apis\nSystemImage.TagDisplay=Google APIs\nSystemImage.Abi=arm64-v8a\n"
+            .write(to: image.appending(path: "source.properties"), atomically: true, encoding: .utf8)
+        let avdHome = base.appending(path: "avd")
+        try FileManager.default.createDirectory(at: avdHome, withIntermediateDirectories: true)
+        return (AndroidSDK(root: base.appending(path: "sdk"), avdHome: avdHome), base)
+    }
+
+    @Test func aNewAVDIsMadeAndANameWithATakenAVDIDIsRefusedWithoutTouchingIt() async throws {
+        let (sdk, base) = try makeSDK()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let backend = AndroidBackend(sdk: sdk)
+        let catalog = try await backend.catalog()
+        let image = try #require(catalog.runtimes.first)
+        #expect(image.id == "system-images/android-35/google_apis/arm64-v8a/")
+
+        let created = try await backend.createDevice(name: "TetherTest Pixel", templateID: "pixel-9", runtimeID: image.id)
+        #expect(created.id == DeviceID("TetherTest_Pixel"))
+        #expect(created.kind == .emulator)
+        let config = sdk.avdHome.appending(path: "TetherTest_Pixel.avd/config.ini")
+        let before = try String(contentsOf: config, encoding: .utf8)
+
+        // "TetherTest/Pixel" and "tethertest pixel" make the same AVD ID (the file system ignores case).
+        for name in ["TetherTest/Pixel", "tethertest pixel"] {
+            do {
+                _ = try await backend.createDevice(name: name, templateID: "tablet", runtimeID: image.id)
+                Issue.record("\(name) must be refused")
+            } catch {
+                #expect("\(error)".contains("already exists"), "\(error)")
+            }
+        }
+        #expect(try String(contentsOf: config, encoding: .utf8) == before)
+
+        do {
+            _ = try await backend.createDevice(name: "Ωμέγα", templateID: "pixel-9", runtimeID: image.id)
+            Issue.record("a name without a letter or digit must be refused")
+        } catch {
+            #expect("\(error)".contains("letter or digit"), "\(error)")
+        }
+    }
+}

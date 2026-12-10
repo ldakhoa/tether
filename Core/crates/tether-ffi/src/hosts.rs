@@ -67,7 +67,8 @@ pub trait FfiDeviceHost: Send + Sync {
     ) -> Result<FfiDevice, FfiDeviceError>;
     /// Deletes the device and everything on it, shutting it down first if it is running.
     async fn delete_device(&self, device_id: String) -> Result<(), FfiDeviceError>;
-    /// The device types and runtimes `create_simulator` can use, without Android's. Reads only.
+    /// The device types and runtimes `create_simulator` can use, Android's profiles and system
+    /// images among them when the Mac has an Android SDK. Reads only.
     async fn simulator_catalog(&self) -> Result<FfiSimulatorCatalog, FfiDeviceError>;
 }
 
@@ -77,6 +78,8 @@ pub struct FfiSimulatorModel {
     pub id: String,
     pub name: String,
     pub platform: FfiDevicePlatform,
+    /// An Android profile's screen, such as "1080 × 2424, 420 dpi"; `None` for Apple's.
+    pub hardware: Option<String>,
     /// Newest first; never empty.
     pub runtime_ids: Vec<String>,
 }
@@ -96,6 +99,15 @@ pub struct FfiSimulatorCatalog {
     pub models: Vec<FfiSimulatorModel>,
     /// Newest first.
     pub runtimes: Vec<FfiSimulatorRuntime>,
+    /// Platforms that cannot be made now, with the reason: `UnavailablePlatform`.
+    pub unavailable: Vec<FfiUnavailablePlatform>,
+}
+
+/// A platform `create_simulator` cannot make devices for now: `UnavailablePlatform`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiUnavailablePlatform {
+    pub platform: FfiDevicePlatform,
+    pub reason: String,
 }
 
 impl From<FfiSimulatorCatalog> for SimulatorCatalog {
@@ -108,6 +120,7 @@ impl From<FfiSimulatorCatalog> for SimulatorCatalog {
                     id: model.id,
                     name: model.name,
                     platform: model.platform.into(),
+                    hardware: model.hardware,
                     runtime_ids: model.runtime_ids,
                 })
                 .collect(),
@@ -119,6 +132,14 @@ impl From<FfiSimulatorCatalog> for SimulatorCatalog {
                     name: runtime.name,
                     platform: runtime.platform.into(),
                     version: runtime.version,
+                })
+                .collect(),
+            unavailable: catalog
+                .unavailable
+                .into_iter()
+                .map(|entry| UnavailablePlatform {
+                    platform: entry.platform.into(),
+                    reason: entry.reason,
                 })
                 .collect(),
         }
@@ -1198,6 +1219,7 @@ mod tests {
                 id: "com.apple.CoreSimulator.SimDeviceType.iPad-A16".into(),
                 name: "iPad (A16)".into(),
                 platform: FfiDevicePlatform::IpadOs,
+                hardware: None,
                 runtime_ids: vec!["com.apple.CoreSimulator.SimRuntime.iOS-27-0".into()],
             }],
             runtimes: vec![FfiSimulatorRuntime {
@@ -1206,6 +1228,7 @@ mod tests {
                 platform: FfiDevicePlatform::Ios,
                 version: "27.0".into(),
             }],
+            unavailable: Vec::new(),
         }
         .into();
         assert_eq!(catalog.models[0].platform, DevicePlatform::IpadOs);
@@ -1215,6 +1238,43 @@ mod tests {
         assert_eq!(
             catalog.models[0].runtime_ids,
             [catalog.runtimes[0].id.clone()]
+        );
+    }
+
+    #[test]
+    fn android_profiles_cross_with_their_hardware_and_a_missing_image_with_its_reason() {
+        let catalog: SimulatorCatalog = FfiSimulatorCatalog {
+            models: vec![FfiSimulatorModel {
+                id: "pixel-9".into(),
+                name: "Pixel 9".into(),
+                platform: FfiDevicePlatform::Android,
+                hardware: Some("1080 × 2424, 420 dpi".into()),
+                runtime_ids: vec!["system-images/android-36/google_apis/arm64-v8a/".into()],
+            }],
+            runtimes: vec![FfiSimulatorRuntime {
+                id: "system-images/android-36/google_apis/arm64-v8a/".into(),
+                name: "Android 16 (API 36) · Google APIs".into(),
+                platform: FfiDevicePlatform::Android,
+                version: "16".into(),
+            }],
+            unavailable: vec![FfiUnavailablePlatform {
+                platform: FfiDevicePlatform::Android,
+                reason: "No image.".into(),
+            }],
+        }
+        .into();
+        assert_eq!(catalog.models[0].platform, DevicePlatform::Android);
+        assert_eq!(
+            catalog.models[0].hardware.as_deref(),
+            Some("1080 × 2424, 420 dpi")
+        );
+        assert_eq!(catalog.runtimes[0].platform, DevicePlatform::Android);
+        assert_eq!(
+            catalog.unavailable,
+            [UnavailablePlatform {
+                platform: DevicePlatform::Android,
+                reason: "No image.".into()
+            }]
         );
     }
 }

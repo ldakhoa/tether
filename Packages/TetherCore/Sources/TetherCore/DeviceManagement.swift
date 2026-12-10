@@ -26,6 +26,21 @@ public struct DeviceTemplate: Identifiable, Hashable, Sendable, Codable {
         self.platform = platform
         self.modelIdentifier = modelIdentifier
     }
+
+    /// The name without an Android profile's screen in parentheses: "Pixel 9 Pro Fold" for
+    /// "Pixel 9 Pro Fold (2076 × 2152 · Foldable)". Apple's names stay whole ("iPad (A16)").
+    public var shortName: String {
+        guard platform == .android, let open = name.range(of: " (") else { return name }
+        return String(name[..<open.lowerBound])
+    }
+
+    /// An Android profile's screen, the part of its name in parentheses ("2076 × 2152 ·
+    /// Foldable"); nil on Apple platforms.
+    public var hardwareSummary: String? {
+        guard platform == .android, let open = name.range(of: " ("), name.hasSuffix(")") else { return nil }
+        let inner = name[open.upperBound..<name.index(before: name.endIndex)]
+        return inner.isEmpty ? nil : String(inner)
+    }
 }
 
 /// An installed OS a new device can run.
@@ -71,18 +86,19 @@ public struct DeviceCatalog: Hashable, Sendable, Codable {
 
 extension DeviceCatalog {
     /// The device type and OS an agent's words name: `model` is a device type name (case does not
-    /// matter) or identifier, `osVersion` a version such as "26.3", an OS name such as "iOS 26.3"
-    /// or an identifier; without one, the newest OS that supports the type. A name that matches
-    /// nothing fails with the choices there are. Android templates are never chosen: only Apple
-    /// simulators are created this way.
+    /// matter), an Android profile's name with or without its screen ("Pixel 9") or an
+    /// identifier, `osVersion` a version such as "26.3", an OS name such as "iOS 26.3" or an
+    /// identifier (an Android system image's folder); without one, the newest OS that supports
+    /// the type. A name that matches nothing fails with the choices there are.
     public func resolve(model: String, osVersion: String?) throws -> (template: DeviceTemplate, runtime: OSRuntime) {
-        let candidates = templates.filter { $0.platform != .android }
+        let candidates = templates
         let wanted = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = candidates.filter {
             $0.id.caseInsensitiveCompare(wanted) == .orderedSame || $0.name.caseInsensitiveCompare(wanted) == .orderedSame
+                || $0.shortName.caseInsensitiveCompare(wanted) == .orderedSame
         }
         guard let template = matches.first else {
-            let names = candidates.filter { newestRuntime(for: $0) != nil }.map(\.name)
+            let names = candidates.filter { newestRuntime(for: $0) != nil }.map(\.shortName)
             throw DeviceError.operationFailed(
                 "There is no simulator device type called \"\(wanted)\". The ones that can be created here: \(names.joined(separator: ", ")).")
         }
@@ -92,6 +108,7 @@ extension DeviceCatalog {
         }
         let supported = runtimes.filter { $0.supports(template) }
         guard !supported.isEmpty else {
+            if template.platform == .android { throw DeviceError.operationFailed(Self.noAndroidSystemImage) }
             throw DeviceError.operationFailed("No installed OS can run the \(template.name).")
         }
         guard let osVersion = osVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !osVersion.isEmpty else {
@@ -113,6 +130,76 @@ extension OSRuntime {
         if id.lowercased() == wanted || name.lowercased() == wanted { return true }
         let own = version.lowercased()
         return own == wanted || own.hasPrefix(wanted + ".") || name.lowercased().hasSuffix(" " + wanted)
+    }
+}
+
+extension DeviceCatalog {
+    /// Why an Android SDK without a system image this Mac runs cannot make an emulator.
+    public static let noAndroidSystemImage =
+        "No compatible Android system image is installed. Install an arm64-v8a image in Android Studio’s SDK Manager or with sdkmanager."
+}
+
+/// What `list_simulator_models` lists, from every backend's catalog: each device type an
+/// installed runtime runs (Android profiles among them), those runtimes newest first, and the
+/// platforms that cannot be made now with the reason (Android when the SDK has no system image).
+/// The agent bridge and the browser's demo host both answer from it.
+public struct CreatableDevices: Hashable, Sendable {
+    public struct Model: Hashable, Sendable {
+        public var id: String
+        /// `DeviceTemplate.shortName`.
+        public var name: String
+        public var platform: DevicePlatform
+        /// `DeviceTemplate.hardwareSummary`.
+        public var hardware: String?
+        /// Newest first; never empty.
+        public var runtimeIDs: [String]
+    }
+
+    public struct Unavailable: Hashable, Sendable {
+        public var platform: DevicePlatform
+        public var reason: String
+    }
+
+    public var models: [Model] = []
+    /// Newest first.
+    public var runtimes: [OSRuntime] = []
+    public var unavailable: [Unavailable] = []
+
+    public init(_ catalogs: [BackendCatalog]) {
+        for entry in catalogs {
+            let catalog = entry.catalog
+            let ordered = catalog.runtimes.sorted(by: Self.newerFirst)
+            var androidWithoutImage = false
+            for template in catalog.templates {
+                let supported = ordered.filter { $0.supports(template) }
+                guard !supported.isEmpty else {
+                    androidWithoutImage = androidWithoutImage || template.platform == .android
+                    continue
+                }
+                models.append(
+                    Model(
+                        id: template.id, name: template.shortName, platform: template.platform,
+                        hardware: template.hardwareSummary, runtimeIDs: supported.map(\.id)))
+                for runtime in supported where !runtimes.contains(where: { $0.id == runtime.id }) {
+                    runtimes.append(runtime)
+                }
+            }
+            if androidWithoutImage, !models.contains(where: { $0.platform == .android }),
+                !unavailable.contains(where: { $0.platform == .android })
+            {
+                unavailable.append(Unavailable(platform: .android, reason: DeviceCatalog.noAndroidSystemImage))
+            }
+        }
+        runtimes.sort(by: Self.newerFirst)
+    }
+
+    /// Newer versions first; images of one version (Google APIs, Google Play) in a fixed order.
+    private static func newerFirst(_ a: OSRuntime, _ b: OSRuntime) -> Bool {
+        switch a.version.compare(b.version, options: .numeric) {
+        case .orderedDescending: true
+        case .orderedAscending: false
+        case .orderedSame: a.id > b.id
+        }
     }
 }
 

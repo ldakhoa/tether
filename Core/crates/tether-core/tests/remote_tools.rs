@@ -505,6 +505,100 @@ async fn a_browser_may_keep_only_so_many_simulators() {
     assert_eq!(h.host.remote_simulators.count(&other.id), 0);
 }
 
+#[tokio::test]
+async fn a_browser_creates_an_android_emulator_within_the_same_limit() {
+    use tether_core::testing::FakeAndroid;
+    use tether_core::tools::remote::MAX_REMOTE_SIMULATORS;
+    let h = Harness::new(vec![]);
+    h.backend.set_android(FakeAndroid::SystemImages);
+    let me = browser();
+    let catalog: Value = serde_json::from_str(
+        &call_on_the_mac(
+            &h,
+            me.clone(),
+            "list_simulator_models",
+            r#"{"format":"json"}"#,
+        )
+        .await
+        .unwrap()
+        .joined_text(),
+    )
+    .unwrap();
+    assert!(
+        catalog["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|model| model["platform"] == "android"),
+        "{catalog}"
+    );
+
+    let created = call_on_the_mac(
+        &h,
+        me.clone(),
+        "create_simulator",
+        r#"{"name":"TetherTest Browser Pixel","model":"pixel-9","os_version":"system-images/android-36/google_apis/arm64-v8a/"}"#,
+    )
+    .await
+    .unwrap();
+    assert!(
+        created
+            .joined_text()
+            .contains("Android emulator \"TetherTest Browser Pixel\""),
+        "{}",
+        created.joined_text()
+    );
+    assert_eq!(h.host.remote_simulators.count(&me.id), 1);
+
+    // A name no AVD ID can be made from is refused before the Mac is asked.
+    let refused = call_on_the_mac(
+        &h,
+        me.clone(),
+        "create_simulator",
+        r#"{"name":"Ωμέγα","model":"pixel-9"}"#,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&refused, ToolFailure::Invalid(m) if m.contains("letter from A to Z")),
+        "{refused:?}"
+    );
+    // One whose AVD ID is taken is refused by the host, and counts nothing.
+    let taken = call_on_the_mac(
+        &h,
+        me.clone(),
+        "create_simulator",
+        r#"{"name":"TetherTest Browser, Pixel","model":"pixel-9"}"#,
+    )
+    .await;
+    let taken = match taken {
+        Ok(output) => output.joined_text(),
+        Err(error) => error.to_string(),
+    };
+    assert!(taken.contains("already exists"), "{taken}");
+    assert_eq!(h.host.remote_simulators.count(&me.id), 1);
+
+    // Simulators and emulators count against one limit.
+    for index in 1..MAX_REMOTE_SIMULATORS {
+        let arguments = format!(r#"{{"name":"TetherTest-{index}","model":"iPhone 17"}}"#);
+        call_on_the_mac(&h, me.clone(), "create_simulator", &arguments)
+            .await
+            .unwrap();
+    }
+    let error = call_on_the_mac(
+        &h,
+        me.clone(),
+        "create_simulator",
+        r#"{"name":"One More Pixel","model":"pixel-9"}"#,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, ToolFailure::Failed(m) if m.contains("simulators and emulators")),
+        "{error:?}"
+    );
+}
+
 // MARK: Network capture
 
 mod network {

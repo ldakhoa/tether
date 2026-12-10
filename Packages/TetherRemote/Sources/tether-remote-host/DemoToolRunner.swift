@@ -69,8 +69,10 @@ final class DemoToolRunner: RemoteToolRunner {
             do {
                 let device = try await registry.createSimulator(
                     name: name, model: model, osVersion: arguments["os_version"] as? String)
+                let what = device.platform == .android ? "Android emulator" : "simulator"
+                let platform = device.platform == .android ? "Android" : device.platform.rawValue
                 return RemoteToolOutput(
-                    text: "Created the simulator \"\(device.name)\" (\(device.modelName) on \(device.platform.rawValue) \(device.osVersion)), id \(device.id.rawValue). It is shut down; boot_device starts it.")
+                    text: "Created the \(what) \"\(device.name)\" (\(device.modelName) on \(platform) \(device.osVersion)), id \(device.id.rawValue). It is shut down; boot_device starts it.")
             } catch {
                 return RemoteToolOutput(text: error.localizedDescription, isError: true)
             }
@@ -250,24 +252,22 @@ private struct DemoElement: Encodable {
 
 /// `list_simulator_models` with `format` json, as the core writes it.
 private struct DemoSimulatorCatalog: Encodable {
-    struct Model: Encodable { var id, name, platform: String; var runtimes: [String] }
+    struct Model: Encodable { var id, name, platform: String; var hardware: String?; var runtimes: [String] }
     struct Runtime: Encodable { var id, name, platform, version: String }
-    var models: [Model] = []
-    var runtimes: [Runtime] = []
+    struct Unavailable: Encodable { var platform, reason: String }
+    var models: [Model]
+    var runtimes: [Runtime]
+    var unavailable: [Unavailable]
 
     init(_ catalogs: [BackendCatalog]) {
-        for entry in catalogs {
-            let ordered = entry.catalog.runtimes.sorted { $0.version.compare($1.version, options: .numeric) == .orderedDescending }
-            for template in entry.catalog.templates where template.platform != .android {
-                let supported = ordered.filter { $0.supports(template) }
-                guard !supported.isEmpty else { continue }
-                models.append(Model(id: template.id, name: template.name, platform: template.platform.rawValue, runtimes: supported.map(\.id)))
-                for runtime in supported where !runtimes.contains(where: { $0.id == runtime.id }) {
-                    runtimes.append(Runtime(id: runtime.id, name: runtime.name, platform: runtime.platform.rawValue, version: runtime.version))
-                }
-            }
+        let creatable = CreatableDevices(catalogs)
+        models = creatable.models.map {
+            Model(id: $0.id, name: $0.name, platform: $0.platform.rawValue, hardware: $0.hardware, runtimes: $0.runtimeIDs)
         }
-        runtimes.sort { $0.version.compare($1.version, options: .numeric) == .orderedDescending }
+        runtimes = creatable.runtimes.map {
+            Runtime(id: $0.id, name: $0.name, platform: $0.platform.rawValue, version: $0.version)
+        }
+        unavailable = creatable.unavailable.map { Unavailable(platform: $0.platform.rawValue, reason: $0.reason) }
     }
 }
 

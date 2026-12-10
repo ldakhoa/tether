@@ -116,7 +116,9 @@ The opt-in build test generates a tiny iOS app with `/usr/local/bin/tuist` (over
   (`tools/navigation.rs`, `tools/simulators.rs`), plus `launch_app`'s `name` and `environment` and
   `list_apps`' `running_only`. Backends opt in through `DeviceSession` methods that default to
   `Unsupported` (`rotate_to`, `current_orientation`, `system_back`, `hide_keyboard`,
-  `running_apps`) and `DeviceBackend`'s `create_simulator` and `delete_device`; the tools fall back
+  `running_apps`) and `DeviceBackend`'s `create_simulator` and `delete_device` (the app's
+  `create_simulator` and `simulator_catalog` also cover Android profiles and system images when the
+  Mac has an Android SDK); the tools fall back
   on the UI tree where a device has no such method (iOS back button and keyboard keys). `rotate`
   runs on the device's own session, not the upright wrapper. Only `delete_simulator` asks the user
   first, never remembers the answer for the session, and refuses anything that is not a simulator

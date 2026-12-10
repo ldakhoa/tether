@@ -9,7 +9,9 @@ use tether_core::device::DeviceSession;
 use tether_core::host::ApprovalDecision;
 use tether_core::model::*;
 use tether_core::orientation::DeviceOrientation;
-use tether_core::testing::{FakeEvent, FakeSession, sample_apps, sample_devices};
+use tether_core::testing::{
+    FAKE_NO_SYSTEM_IMAGE, FakeAndroid, FakeEvent, FakeSession, sample_apps, sample_devices,
+};
 use tether_core::tools::{Tool, ToolFailure, ToolOutput};
 
 fn failure(result: Result<ToolOutput, ToolFailure>) -> String {
@@ -653,6 +655,143 @@ async fn list_simulator_models_reads_the_catalog_without_a_device_or_a_question(
             .description()
             .contains("list_simulator_models")
     );
+}
+
+#[tokio::test]
+async fn list_simulator_models_says_nothing_of_android_without_an_sdk() {
+    let h = Harness::new(vec![]);
+    let text = h.text("list_simulator_models", json!({})).await;
+    assert!(!text.contains("Android"), "{text}");
+    let json: serde_json::Value = serde_json::from_str(
+        &h.text("list_simulator_models", json!({"format": "json"}))
+            .await,
+    )
+    .unwrap();
+    assert_eq!(json["unavailable"], json!([]));
+    assert!(
+        json["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|model| model["platform"] != "android" && model.get("hardware").is_none())
+    );
+}
+
+#[tokio::test]
+async fn list_simulator_models_lists_android_profiles_and_system_images() {
+    let h = Harness::new(vec![]);
+    h.backend.set_android(FakeAndroid::SystemImages);
+    let text = h.text("list_simulator_models", json!({})).await;
+    assert!(
+        text.contains(
+            "\n\nAndroid\nAndroid emulators: pass a profile as model and a system image id as os_version.\n- Pixel 9 (1080 × 2424, 420 dpi)\n- Tablet (1600 × 2560, 320 dpi)\n- system image system-images/android-36/google_apis/arm64-v8a/: Android 16 (API 36) · Google APIs"
+        ),
+        "{text}"
+    );
+    let json: serde_json::Value = serde_json::from_str(
+        &h.text("list_simulator_models", json!({"format": "json"}))
+            .await,
+    )
+    .unwrap();
+    let pixel = &json["models"][3];
+    assert_eq!(
+        *pixel,
+        json!({
+            "id": "pixel-9",
+            "name": "Pixel 9",
+            "platform": "android",
+            "hardware": "1080 × 2424, 420 dpi",
+            "runtimes": [
+                "system-images/android-36/google_apis/arm64-v8a/",
+                "system-images/android-35/google_apis/arm64-v8a/"
+            ]
+        })
+    );
+    assert_eq!(json["runtimes"][2]["platform"], "android");
+    assert_eq!(json["unavailable"], json!([]));
+}
+
+#[tokio::test]
+async fn list_simulator_models_says_why_android_cannot_be_made_without_a_system_image() {
+    let h = Harness::new(vec![]);
+    h.backend.set_android(FakeAndroid::NoSystemImage);
+    let text = h.text("list_simulator_models", json!({})).await;
+    assert!(
+        text.ends_with(&format!("\n\nAndroid: {FAKE_NO_SYSTEM_IMAGE}")),
+        "{text}"
+    );
+    let json: serde_json::Value = serde_json::from_str(
+        &h.text("list_simulator_models", json!({"format": "json"}))
+            .await,
+    )
+    .unwrap();
+    assert_eq!(
+        json["unavailable"],
+        json!([{"platform": "android", "reason": FAKE_NO_SYSTEM_IMAGE}])
+    );
+    assert_eq!(json["models"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn create_simulator_makes_an_android_emulator_from_a_profile() {
+    let h = Harness::new(vec![]);
+    h.backend.set_android(FakeAndroid::SystemImages);
+    let text = h
+        .text(
+            "create_simulator",
+            json!({
+                "name": "TetherTest Pixel",
+                "model": "pixel-9",
+                "os_version": "system-images/android-35/google_apis/arm64-v8a/"
+            }),
+        )
+        .await;
+    assert_eq!(
+        text,
+        "Created the Android emulator \"TetherTest Pixel\" (Pixel 9 on Android 15), id TetherTest_Pixel. It is shut down; boot_device starts it."
+    );
+    assert_eq!(summaries(&h)[0], "Create Android emulator TetherTest Pixel");
+    assert_eq!(
+        tether_core::tools::simulators::created_simulator_id(&text),
+        Some("TetherTest_Pixel")
+    );
+    let created = h
+        .host
+        .registry
+        .devices(true)
+        .await
+        .into_iter()
+        .find(|d| d.id == "TetherTest_Pixel")
+        .unwrap();
+    assert_eq!(created.kind, DeviceKind::Emulator);
+    assert_eq!(created.state, DeviceState::Shutdown);
+    assert!(h.approvals.asked_titles().is_empty());
+
+    // A name whose AVD ID is taken is refused, and the emulator there is left alone.
+    let taken = failure(
+        h.call(
+            "create_simulator",
+            json!({"name": "TetherTest/Pixel", "model": "Pixel 9"}),
+        )
+        .await,
+    );
+    assert_eq!(
+        taken,
+        "An Android emulator with the AVD ID TetherTest_Pixel already exists. Choose another name."
+    );
+    // So is a name with no letter or digit to make an AVD ID from.
+    let nameless = failure(
+        h.call(
+            "create_simulator",
+            json!({"name": "Ωμέγα", "model": "Pixel 9"}),
+        )
+        .await,
+    );
+    assert!(
+        nameless.contains("at least one letter or digit"),
+        "{nameless}"
+    );
+    assert_eq!(h.backend.created().len(), 1);
 }
 
 #[test]

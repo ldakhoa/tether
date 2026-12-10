@@ -29,14 +29,16 @@
 //! Almost every listed tool acts on one device, which the call names and this module puts in the
 //! arguments. [`REMOTE_HOST_TOOLS`] act on the Mac instead and are given no device: a call to one
 //! that names a device is refused, as is a device tool that names none. They let the page make a
-//! simulator: `list_simulator_models` reads the device types and runtimes there are, and
-//! `create_simulator` makes a shut-down simulator. Creating is bounded because a paired browser
-//! can now leave something on the Mac's disk: the name is short and plain
-//! ([`check_remote_simulator_name`]), `temporary` is not offered (it ties a simulator to an agent's
-//! connection, which a remote call does not have), and one client may have at most
-//! [`MAX_REMOTE_SIMULATORS`] of the simulators it made on the Mac at once. Deleting stays out:
-//! `delete_simulator` erases data and asks the person, so the page offers no delete and the person
-//! removes a simulator in Tether on the Mac.
+//! simulator or an Android emulator: `list_simulator_models` reads the device types, Android
+//! profiles, runtimes and system images there are, and `create_simulator` makes a shut-down
+//! simulator or emulator. Creating is bounded because a paired browser can now leave something
+//! on the Mac's disk: the name is short and plain and holds a letter or digit that an Android
+//! AVD ID can be made from ([`check_remote_simulator_name`]), an emulator whose AVD ID is taken is
+//! refused by the host rather than overwritten, `temporary` is not offered (it ties a simulator to
+//! an agent's connection, which a remote call does not have), and one client may have at most
+//! [`MAX_REMOTE_SIMULATORS`] of the simulators and emulators it made on the Mac at once. Deleting
+//! stays out: `delete_simulator` erases data and asks the person, so the page offers no delete and
+//! the person removes a simulator or an emulator in Tether on the Mac.
 //!
 //! Calls run through [`ToolSession`] like an agent's, so they appear in the activity list under
 //! the client's name and wait for the device's turn like any other call.
@@ -59,7 +61,8 @@ pub const MAX_ARGUMENTS_BYTES: usize = 64 * 1024;
 const MAX_DEVICE_ID: usize = 256;
 /// The longest simulator name a remote client may give, in characters.
 pub const MAX_REMOTE_SIMULATOR_NAME: usize = 64;
-/// How many of the simulators one remote client made may be on the Mac at once.
+/// How many of the simulators and Android emulators one remote client made may be on the Mac at
+/// once.
 pub const MAX_REMOTE_SIMULATORS: usize = 10;
 
 /// A tool a remote client may call, with the arguments it may pass. The device is never one of
@@ -351,10 +354,12 @@ pub fn remote_tool(name: &str) -> Option<&'static RemoteTool> {
 }
 
 /// Checks a simulator name a remote client gave: 1 to [`MAX_REMOTE_SIMULATOR_NAME`] characters
-/// of letters, digits, single spaces and `- _ . , ( ) ' ’ +`, with no space at either end. That
-/// covers every device type's own name ("iPad Pro 13-inch (M5)", "iPhone Xʀ") and keeps out
-/// control, invisible and direction-changing characters that could make a name in Tether's
-/// window read as something else.
+/// of letters, digits, single spaces and `- _ . , ( ) ' ’ +`, with no space at either end, and at
+/// least one letter A to Z or digit. That covers every device type's own name ("iPad Pro 13-inch
+/// (M5)", "iPhone Xʀ") and keeps out control, invisible and direction-changing characters that
+/// could make a name in Tether's window read as something else. The ASCII letter or digit is what
+/// an Android emulator's AVD ID is made from: a name without one has no AVD ID (Tether's sheet on
+/// the Mac refuses it too), so it is refused for every platform.
 pub fn check_remote_simulator_name(name: &str) -> Result<(), String> {
     let count = name.chars().count();
     if count == 0 || name.trim().is_empty() {
@@ -385,6 +390,11 @@ pub fn check_remote_simulator_name(name: &str) -> Result<(), String> {
         return Err(format!(
             "A simulator name can hold letters, digits, spaces and - _ . , ( ) ' + only, not {shown}."
         ));
+    }
+    if !name.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return Err(
+            "A simulator name needs at least one letter from A to Z or a digit from 0 to 9.".into(),
+        );
     }
     Ok(())
 }
@@ -618,7 +628,7 @@ impl RemoteSimulators {
         entry.made.retain(|id| existing.contains(id));
         if entry.made.len() + entry.running >= MAX_REMOTE_SIMULATORS {
             return Err(ToolFailure::Failed(format!(
-                "This browser has made {MAX_REMOTE_SIMULATORS} simulators that are still on the Mac, the most it may. Delete some in Tether on the Mac to make room."
+                "This browser has made {MAX_REMOTE_SIMULATORS} simulators and emulators that are still on the Mac, the most it may. Delete some in Tether on the Mac to make room."
             )));
         }
         entry.running += 1;
@@ -985,6 +995,10 @@ mod tests {
             ("slash/name", "\"/\""),
             ("face 😀", "U+1F600"),
             (&"x".repeat(MAX_REMOTE_SIMULATOR_NAME + 1), "at most 64"),
+            // Letters, but none an Android AVD ID can be made from.
+            ("Ωμέγα", "A to Z"),
+            ("電話", "A to Z"),
+            ("-_.", "A to Z"),
         ] {
             let error = check_remote_simulator_name(name).unwrap_err();
             assert!(error.contains(needle), "{name:?}: {error}");
