@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyDrop, uploadMedia } from '../../Web/src/lib/mediaUpload.ts';
+import { acceptsMedia, classifyDrop, uploadMedia } from '../../Web/src/lib/mediaUpload.ts';
 import { CA_DEBUG_OPTIONS, filterWebConsole, parseCameraFeed, parsePermissions, parseWebElementFrame, parseWebViews } from '../../Web/src/lib/simulatorTools.ts';
 import { availableTabs } from '../../Web/src/lib/tools.ts';
 import type { RemoteResult } from '../../Web/src/types.ts';
@@ -73,4 +73,13 @@ test('uploads ordered binary chunks and reports progress after acknowledgment', 
     ['mediaUploadChunk', 2, 262_144, 300_000, 37_856, 255],
   ]);
   assert.deepEqual(progress, [87, 100]);
+});
+
+test('photos and videos drop on iPhone and iPad simulators and Android emulators only', () => {
+  assert.equal(acceptsMedia({ kind: 'simulator', platform: 'ios' }), true);
+  assert.equal(acceptsMedia({ kind: 'simulator', platform: 'ipadOs' }), true);
+  assert.equal(acceptsMedia({ kind: 'emulator', platform: 'android' }), true);
+  assert.equal(acceptsMedia({ kind: 'simulator', platform: 'watchOs' }), false);
+  assert.equal(acceptsMedia({ kind: 'physical', platform: 'android' }), false);
+  assert.equal(acceptsMedia({ kind: 'physical', platform: 'ios' }), false);
 });

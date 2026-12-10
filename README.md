@@ -108,7 +108,7 @@ tether buffer start --seconds 15              # opt-in rolling frame history
 tether permissions grant notifications com.example.app
 tether camera placeholder                     # animated test pattern, mirror mode, or movie capture
 tether ca-debug color-blended on              # Core Animation debug overlays & memory warnings
-tether add-media photo.png                    # import photos/videos into simulator Photos
+tether add-media photo.png                    # import photos/videos into Photos or Android's gallery
 tether fold half-open                         # an iPhone Duo simulator
 tether logs --level error --last 60
 tether network requests --status error        # recorded HTTP and HTTPS traffic
@@ -215,7 +215,7 @@ reverse proxy.
   Settings ▸ Remote ▸ Open in Browser opens a page that mirrors and controls the devices (single
   device or a live multi-device grid, with trackpad/mouse scroll forwarding, trackpad
   pinch-to-zoom, bottom-edge scroll-up to Home, Shake for iPhone and iPad simulators and
-  drag-and-drop media import into simulator Photos), with nothing to install. Its + menu makes a
+  drag-and-drop media import into simulator Photos or an Android emulator's gallery), with nothing to install. Its + menu makes a
   new iOS, iPadOS, watchOS, tvOS or visionOS simulator, or an Android emulator when the Mac has an
   Android SDK with a system image, as the Mac's New Simulator sheet does, or starts one that is
   shut down; deleting a simulator or an emulator stays on the Mac. Allow on
@@ -282,7 +282,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | Rotate | Yes | No | Yes | Yes (via `user_rotation`) |
 | Foldables | iPhone Duo, with Xcode 27 or later | No | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend | Live posture & Cover/Inner display tracking + 3D bend |
 | Build & Run | Xcode projects | Xcode projects | Android Gradle projects | Android Gradle projects |
-| App actions | Push, rich permissions (TCC, notifications, location) & listing, status bar, keychain, CA debug overlays, memory warning, media import, Unicode paste | No | Permissions & status bar (Demo Mode) | Permissions & status bar (Demo Mode) |
+| App actions | Push, rich permissions (TCC, notifications, location) & listing, status bar, keychain, CA debug overlays, memory warning, media import, Unicode paste | No | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste |
 | Camera feed | Yes (image, video, Mac camera, animated placeholder, preview mirroring, movie recording) | No | No | No |
 | Web view tools and Web Inspector | Yes | No | No | No |
 | View Inspector | Views and constraints of apps Tether relaunches for inspection, or that include LookinServer; accessibility elements of others; in the browser page, apps that include LookinServer and accessibility elements | Accessibility elements, after Set Up Control… | Accessibility elements | Accessibility elements |

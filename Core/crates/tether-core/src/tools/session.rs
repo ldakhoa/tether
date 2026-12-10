@@ -378,13 +378,24 @@ impl ToolSession {
             ToolCall::SimulatorControls(super::simulator_controls::Call::Paste {
                 insert, ..
             }) => {
-                let insertion = if *insert { " and press Cmd+V" } else { "" };
-                Approval {
-                    title: format!("Write to the simulator pasteboard on {device}?"),
-                    detail: format!(
-                        "{client} wants to write UTF-8 text to the simulator pasteboard{insertion}. Xcode pasteboard sync may copy it to this Mac’s clipboard."
-                    ),
-                    what: "write text to the simulator pasteboard".into(),
+                if device_descriptor.platform == DevicePlatform::Android {
+                    let insertion = if *insert { " and paste it" } else { "" };
+                    Approval {
+                        title: format!("Write to the clipboard on {device}?"),
+                        detail: format!(
+                            "{client} wants to put UTF-8 text on the device’s clipboard{insertion}."
+                        ),
+                        what: "write text to the device's clipboard".into(),
+                    }
+                } else {
+                    let insertion = if *insert { " and press Cmd+V" } else { "" };
+                    Approval {
+                        title: format!("Write to the simulator pasteboard on {device}?"),
+                        detail: format!(
+                            "{client} wants to write UTF-8 text to the simulator pasteboard{insertion}. Xcode pasteboard sync may copy it to this Mac’s clipboard."
+                        ),
+                        what: "write text to the simulator pasteboard".into(),
+                    }
                 }
             }
             ToolCall::Camera(call) => {

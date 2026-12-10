@@ -179,7 +179,7 @@ fn plan_with_daemon(
             let why = if *tool == Tool::UnpairDevice {
                 "cannot be undone from this Mac"
             } else if *tool == Tool::PasteText {
-                "writes to the simulator pasteboard"
+                "writes to the device's pasteboard"
             } else {
                 "erases data"
             };

@@ -176,6 +176,9 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
         {device.kind === 'simulator' && (device.platform === 'ios' || device.platform === 'ipadOs') && (
           <SimulatorControls callTool={callTool} toolNames={toolNames} />
         )}
+        {device.kind === 'emulator' && device.platform === 'android' && (
+          <SimulatorControls callTool={callTool} toolNames={toolNames} memoryWarningOnly />
+        )}
         {state?.readError && (
           <p className="px-2.5 py-1.5 rounded-[8px] bg-error/12 border border-error/25 text-[11.5px] text-error break-words">
             {state.readError}

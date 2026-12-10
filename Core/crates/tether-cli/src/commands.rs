@@ -2031,7 +2031,7 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "add-media",
         group: Group::Control,
-        summary: "Import images and videos into the simulator photo library.",
+        summary: "Import images and videos into the device's photo library.",
         usage: "<path>...",
         options: &[],
         max_positionals: 10000,
@@ -2042,7 +2042,7 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "paste",
         group: Group::Control,
-        summary: "Write Unicode text to the simulator pasteboard with approval.",
+        summary: "Write Unicode text to the device's pasteboard with approval.",
         usage: "[<text>] [--stdin | --file <path>] [--no-insert]",
         options: &[
             Opt::flag("stdin", "Read UTF-8 text from stdin."),

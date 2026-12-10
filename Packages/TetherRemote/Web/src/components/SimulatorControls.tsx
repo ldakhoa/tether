@@ -8,13 +8,18 @@ import type { CallTool } from '../types.ts';
 import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
 import { Icon } from './Icon.tsx';
 
-export function SimulatorControls({ callTool, toolNames }: {
+/**
+ * The simulator's camera feed and debugging tools. `memoryWarningOnly` keeps only Simulate
+ * Memory Warning, for an Android emulator, which has neither the camera feed nor the overlays.
+ */
+export function SimulatorControls({ callTool, toolNames, memoryWarningOnly = false }: {
   callTool: CallTool;
   toolNames: ReadonlySet<string>;
+  memoryWarningOnly?: boolean;
 }) {
-  const canReadCamera = toolNames.has('get_camera_feed');
-  const canSetCamera = toolNames.has('set_camera_feed');
-  const canSetDebug = toolNames.has('set_ca_debug');
+  const canReadCamera = !memoryWarningOnly && toolNames.has('get_camera_feed');
+  const canSetCamera = !memoryWarningOnly && toolNames.has('set_camera_feed');
+  const canSetDebug = !memoryWarningOnly && toolNames.has('set_ca_debug');
   const canWarn = toolNames.has('simulate_memory_warning');
   const [camera, setCamera] = useState<ReturnType<typeof parseCameraFeed> | null>(null);
   const [debug, setDebug] = useState<Partial<Record<CADebugOption, boolean>>>({});
@@ -101,7 +106,7 @@ export function SimulatorControls({ callTool, toolNames }: {
         </MacCollapsibleCard>
       )}
       {(canSetDebug || canWarn) && (
-        <MacCollapsibleCard ariaLabelledBy="simulator-debug" title="Simulator Debugging"
+        <MacCollapsibleCard ariaLabelledBy="simulator-debug" title={memoryWarningOnly ? 'Debugging' : 'Simulator Debugging'}
           icon={<Icon name="slow-anim" />}>
           {canSetDebug && <h3 className="text-[11px] text-secondary">Core Animation Debug Overlays</h3>}
           {canSetDebug && CA_DEBUG_OPTIONS.map(([option, label]) => (

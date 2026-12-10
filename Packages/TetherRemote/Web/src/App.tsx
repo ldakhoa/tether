@@ -8,6 +8,7 @@ import { Credentials } from './lib/credentials.ts';
 import { canShake, describeState, isShakeShortcut } from './lib/devices.ts';
 import { foldableDisplayLabel } from './lib/frame.ts';
 import { InputController } from './lib/input.ts';
+import { acceptsMedia } from './lib/mediaUpload.ts';
 import { Mirror } from './lib/mirror.ts';
 import { loadProtocol } from './lib/protocol.ts';
 import { readStreamCodec, saveStreamCodec } from './lib/streamCodec.ts';
@@ -1400,7 +1401,7 @@ export function App() {
             hidden={gridActive}
             connection={connectionRef.current}
             mediaDeviceId={mirrorView.status === 'live' && liveDevice?.id === mirrorView.deviceId
-              && liveDevice?.kind === 'simulator' && (liveDevice.platform === 'ios' || liveDevice.platform === 'ipadOs')
+              && liveDevice && acceptsMedia(liveDevice)
               ? liveDevice.id : null}
             stageRef={stageRef}
             canvasRef={canvasRef}

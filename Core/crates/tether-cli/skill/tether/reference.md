@@ -279,11 +279,15 @@ step, after which only apps that trust user certificates (such as Chrome) are re
 - `list_cameras`: no extra arguments. Returns the Mac cameras by id and name.
 - `set_ca_debug`: `option`* (color_blended, color_copies, color_misaligned, color_offscreen or
   slow_animations), `enabled`* (boolean).
-- `simulate_memory_warning`: no extra arguments.
-- `add_media`: `paths`* (a nonempty array of absolute image or video paths on the Mac).
+- `simulate_memory_warning`: no extra arguments. On Android it goes to the app in the foreground
+  as onTrimMemory with TRIM_MEMORY_RUNNING_CRITICAL.
+- `add_media`: `paths`* (a nonempty array of absolute image or video paths on the Mac). On
+  Android the files go to the shared Pictures and Movies folders and into the media library.
 - `paste_text`: `text`*, `insert` (defaults to true). Requests approval every time before writing
-  UTF-8 to the simulator pasteboard. Xcode pasteboard sync may copy it to the Mac clipboard.
-  With insertion enabled, the simulator also receives Cmd+V.
+  UTF-8 to the device's pasteboard or clipboard. Xcode pasteboard sync may copy a simulator's to
+  the Mac clipboard; the headless Android emulators Tether starts keep theirs to themselves. With
+  insertion enabled, the device also receives Cmd+V (a simulator) or the Paste key (Android). A
+  real Android device can only paste, so `insert` false is refused there.
 
 ## App files (simulators and Android emulators)
 

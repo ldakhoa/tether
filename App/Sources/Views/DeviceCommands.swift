@@ -120,6 +120,8 @@ struct DeviceCommands: Commands {
                             ))
                         }
                     }
+                }
+                if let device, device.isBooted, DeviceDebugActions.offered(for: device) {
                     Button("Simulate Memory Warning") {
                         runSimulatorAction(on: device.id) { try await $0.simulateMemoryWarning() }
                     }
@@ -281,5 +283,13 @@ private extension CADebugOption {
         case .colorOffscreen: "Color Offscreen-Rendered"
         case .slowAnimations: "Slow Animations"
         }
+    }
+}
+
+/// Which devices the Device menu offers Simulate Memory Warning and Import Media… for: every
+/// simulator, and Android emulators and real Android devices, which take both through adb.
+enum DeviceDebugActions {
+    static func offered(for device: DeviceDescriptor) -> Bool {
+        device.platform == .android || device.kind == .simulator
     }
 }

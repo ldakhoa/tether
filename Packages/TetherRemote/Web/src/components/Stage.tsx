@@ -216,7 +216,7 @@ export function Stage({
     }
     if (upload.current) return;
     if (!connection || !mediaDeviceId || connection.protocolVersion < 5) {
-      setDropNotice({ text: 'Open a live iPhone or iPad simulator mirror to import media.', error: true });
+      setDropNotice({ text: 'Open a live iPhone or iPad simulator or Android emulator mirror to import media.', error: true });
       return;
     }
     const media = files.flatMap((file) => {

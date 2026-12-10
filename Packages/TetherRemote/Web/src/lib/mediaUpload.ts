@@ -1,3 +1,4 @@
+import type { Device } from '../types.ts';
 import type { Connection } from './connection.ts';
 
 export const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
@@ -6,6 +7,12 @@ const MEDIA_EXTENSIONS = new Set([
   'png', 'jpg', 'jpeg', 'heic', 'heif', 'tif', 'tiff', 'gif', 'bmp', 'webp', 'mov', 'mp4', 'm4v',
 ]);
 const APP_EXTENSIONS = new Set(['app', 'ipa', 'apk']);
+
+/** Whether the page lets photos and videos be dropped on this device: an iPhone or iPad simulator or an Android emulator. */
+export function acceptsMedia(device: Pick<Device, 'kind' | 'platform'>) {
+  return (device.kind === 'simulator' && (device.platform === 'ios' || device.platform === 'ipadOs'))
+    || (device.kind === 'emulator' && device.platform === 'android');
+}
 
 export function classifyDrop(name: string): { kind: 'media'; fileExtension: string } | { kind: 'app' | 'unsupported' } {
   const extension = /\.([^./]+)\/?$/.exec(name)?.[1]?.toLowerCase() ?? '';

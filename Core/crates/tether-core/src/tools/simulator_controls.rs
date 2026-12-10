@@ -29,17 +29,17 @@ fn metadata(tool: Tool) -> (&'static str, &'static str, &'static str) {
         Tool::SimulateMemoryWarning => (
             "simulate_memory_warning",
             "Simulate a memory warning",
-            "Send a memory warning to apps on the simulator.",
+            "Send a memory warning: on a simulator to its apps, on an Android device to the app in the foreground (onTrimMemory with TRIM_MEMORY_RUNNING_CRITICAL).",
         ),
         Tool::AddMedia => (
             "add_media",
             "Import media",
-            "Import local image or video files into the simulator photo library.",
+            "Import local image or video files into the photo library of a simulator, or into the shared Pictures and Movies folders of an Android device, where its gallery app finds them.",
         ),
         Tool::PasteText => (
             "paste_text",
             "Paste Unicode text",
-            "With user approval, write UTF-8 text to the simulator pasteboard and optionally press Cmd+V. Xcode pasteboard sync may copy the text to the Mac clipboard.",
+            "With user approval, write UTF-8 text to the device's pasteboard or clipboard and optionally paste it (Cmd+V on a simulator, the Paste key on Android). Xcode pasteboard sync may copy a simulator's text to the Mac clipboard; the headless Android emulators Tether starts do not share their clipboard with the Mac. A real Android device can only paste: insert false is refused there.",
         ),
         Tool::GetCameraFeed => (
             "get_camera_feed",
@@ -191,9 +191,9 @@ impl Call {
             Self::Paste { text, insert } => {
                 session.paste_text(text, *insert).await?;
                 if *insert {
-                    "Copied text to the simulator pasteboard and pressed Cmd+V."
+                    "Copied the text to the device's pasteboard and pasted it."
                 } else {
-                    "Copied text to the simulator pasteboard."
+                    "Copied the text to the device's pasteboard."
                 }
                 .into()
             }

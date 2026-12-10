@@ -84,6 +84,19 @@ struct BrowserMediaUploadTests {
         #expect(await physical.imported == nil)
     }
 
+    @Test func importsIntoSimulatorsAndAndroidEmulatorsOnly() {
+        func device(_ kind: DeviceKind, _ platform: DevicePlatform) -> DeviceDescriptor {
+            DeviceDescriptor(id: "FAKE-DEVICE", name: "Test Device", kind: kind, platform: platform,
+                             osVersion: "26.0", modelName: "Test Device", state: .booted, backendID: "test")
+        }
+        #expect(BrowserMediaUpload.accepts(device(.simulator, .iOS)))
+        #expect(BrowserMediaUpload.accepts(device(.simulator, .iPadOS)))
+        #expect(BrowserMediaUpload.accepts(device(.emulator, .android)))
+        #expect(!BrowserMediaUpload.accepts(device(.simulator, .watchOS)))
+        #expect(!BrowserMediaUpload.accepts(device(.physical, .android)))
+        #expect(!BrowserMediaUpload.accepts(device(.physical, .iOS)))
+    }
+
     @Test func refusesPairedNativeClients() async throws {
         let loop = try await Loopback()
         defer { loop.server.stop() }

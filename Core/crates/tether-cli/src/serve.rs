@@ -175,7 +175,7 @@ fn allow_notes(allowed: &AllowList) -> Vec<String> {
             let why = if *tool == Tool::UnpairDevice {
                 "cannot be undone from this Mac"
             } else if *tool == Tool::PasteText {
-                "writes to the simulator pasteboard"
+                "writes to the device's pasteboard"
             } else {
                 "erases data"
             };

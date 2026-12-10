@@ -50,6 +50,9 @@ let usage = """
       set <avd> batteryLevel <0-100>           and charger none|ac, batteryStatus <status>,
                                                batteryHealth <health> on an emulator
       set <avd> networkSpeed <preset|up:down>  kbps; networkLatency <preset|min:max> in ms
+      paste <avd> <text>                       put text on the device clipboard and paste it
+      memory-warning <avd>                     tell the foreground app memory is critically low
+      add-media <avd> <file…>                  photos and videos into the device's media library
       location <avd> set <lat> <lon>
       watch-frames <avd> [seconds]
       measure <avd> [seconds]                  frame rate and input latency of every mechanism
@@ -396,6 +399,15 @@ func run(_ arguments: [String]) async throws {
             throw UsageError()
         }
         try await withSession(try argument(1, arguments)) { session in try await session.apply(setting) }
+    case "paste":
+        let text = arguments.dropFirst(2).joined(separator: " ")
+        try await withSession(try argument(1, arguments)) { session in try await session.pasteText(text, insert: true) }
+    case "memory-warning":
+        try await withSession(try argument(1, arguments)) { session in try await session.simulateMemoryWarning() }
+    case "add-media":
+        let files = arguments.dropFirst(2).map { URL(filePath: $0) }
+        guard !files.isEmpty else { throw UsageError() }
+        try await withSession(try argument(1, arguments)) { session in try await session.addMedia(files) }
     case "location":
         guard try argument(2, arguments) == "set" else { throw UsageError() }
         try await withSession(try argument(1, arguments)) { session in

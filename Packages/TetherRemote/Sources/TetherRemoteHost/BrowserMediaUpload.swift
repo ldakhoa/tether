@@ -48,12 +48,16 @@ struct BrowserMediaUpload {
         data.append(chunk)
     }
 
+    /// A browser may import photos and videos into an iPhone or iPad simulator or an Android
+    /// emulator, never a real device.
+    static func accepts(_ device: DeviceDescriptor) -> Bool {
+        (device.kind == .simulator && (device.platform == .iOS || device.platform == .iPadOS))
+            || (device.kind == .emulator && device.platform == .android)
+    }
+
     func importMedia(using session: any DeviceSession) async throws {
-        guard session.device.kind == .simulator,
-              session.device.platform == .iOS || session.device.platform == .iPadOS,
-              session.device.id.rawValue == deviceID
-        else {
-            throw RemoteToolRefusal("Media import requires the mirrored iPhone or iPad simulator.")
+        guard Self.accepts(session.device), session.device.id.rawValue == deviceID else {
+            throw RemoteToolRefusal("Media import requires the mirrored iPhone or iPad simulator or Android emulator.")
         }
         guard isComplete, matchesMediaType() else {
             throw RemoteToolRefusal("The uploaded file does not contain a supported image or video.")

@@ -3,6 +3,7 @@ mod common;
 use common::Harness;
 use serde_json::json;
 use tether_core::host::ApprovalDecision;
+use tether_core::model::{DeviceKind, DevicePlatform};
 use tether_core::testing::FakeEvent;
 use tether_core::tools::ToolFailure;
 
@@ -14,7 +15,10 @@ async fn paste_asks_on_each_call_and_only_dispatches_approved_text() {
     ]);
     let unicode = "Résumé 👋\n日本語";
     let result = h.text("paste_text", json!({"text": unicode})).await;
-    assert!(result.contains("pressed Cmd+V"));
+    assert_eq!(
+        result,
+        "Copied the text to the device's pasteboard and pasted it."
+    );
     assert!(matches!(
         h.call("paste_text", json!({"text": "declined", "insert": false}))
             .await,
@@ -38,4 +42,36 @@ async fn placeholder_dispatches_without_camera_approval() {
         .await;
     assert!(text.contains("animated test pattern"));
     assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
+async fn an_android_emulator_is_asked_about_its_clipboard_not_a_simulator_pasteboard() {
+    let h = Harness::new(vec![Some(ApprovalDecision::AllowOnce)]);
+    let mut devices = tether_core::testing::sample_devices("fake");
+    let mut android = devices[0].clone();
+    android.id = "FAKE-ANDROID".into();
+    android.name = "Fake Pixel".into();
+    android.kind = DeviceKind::Emulator;
+    android.platform = DevicePlatform::Android;
+    devices.push(android);
+    h.backend.set_devices(devices);
+    let result = h
+        .text(
+            "paste_text",
+            json!({"device": "FAKE-ANDROID", "text": "Xin chào", "insert": false}),
+        )
+        .await;
+    assert_eq!(result, "Copied the text to the device's pasteboard.");
+    assert_eq!(
+        h.approvals.asked_titles(),
+        vec!["Write to the clipboard on Fake Pixel?"]
+    );
+    let session = h.backend.fake_session("FAKE-ANDROID").unwrap();
+    assert_eq!(
+        session.events(),
+        vec![FakeEvent::Paste {
+            text: "Xin chào".into(),
+            insert: false
+        }]
+    );
 }
