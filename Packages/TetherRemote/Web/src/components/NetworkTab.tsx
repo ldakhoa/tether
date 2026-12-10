@@ -2,9 +2,10 @@
 // Mac's Network tab shows them. Starts and stops capture, follows the list while capturing
 // (asking only for what changed, so rows that did not change are not drawn again), filters it,
 // shows one request's headers, query, bodies and timing, and sets network conditions. The
-// parsing and text live in lib/network.ts.
+// parsing and text live in lib/network.ts; what it copies (to this browser's clipboard) and saves
+// (through this browser, a HAR file and bodies) in lib/networkExport.ts.
 
-import { AlertTriangle, ArrowLeft, Check, Copy, Network, Pause, Play, Square, Trash2, Turtle } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, Copy, Download, Link, Network, Pause, Play, Share, Square, Trash2, Turtle } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { UIEvent } from 'react';
 import {
@@ -38,6 +39,9 @@ import {
   timeLabel,
   typeLabel,
 } from '../lib/network.ts';
+import { bodyFileName, harDocument, harFileName, headerLine, headerLines, mapLimit, savedBody } from '../lib/networkExport.ts';
+import { copyText, saveBlob } from '../lib/saving.ts';
+import { MacContextMenu, MacMenuItem } from '../ui/MacMenu.tsx';
 import type {
   CustomConditions,
   NetworkBody,
@@ -98,7 +102,7 @@ export function NetworkTab({ callTool, device, active }: NetworkTabProps) {
   const [paused, setPaused] = useState(false);
   const [newWhilePaused, setNewWhilePaused] = useState(0);
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [busy, setBusy] = useState<'' | 'start' | 'stop' | 'clear' | 'earlier'>('');
+  const [busy, setBusy] = useState<'' | 'start' | 'stop' | 'clear' | 'earlier' | 'export'>('');
   const [notice, setNotice] = useState('');
 
   const nowRef = useRef<string | null>(null);
@@ -283,6 +287,43 @@ export function NetworkTab({ callTool, device, active }: NetworkTabProps) {
     followRef.current = list.scrollHeight - list.scrollTop - list.clientHeight < 24;
   }
 
+  // Export HAR…: the requests shown, each read again for its headers and bodies, written into a
+  // HAR file this browser saves. Nothing is written on the Mac.
+  async function exportHAR() {
+    const shown = [...visible];
+    if (shown.length === 0) return;
+    setBusy('export');
+    setNotice('');
+    try {
+      const read = await mapLimit(shown, 4, async (entry) => {
+        try {
+          const detail = parseNetworkDetail(await callTool('network_request', {
+            id: entry.id, format: 'json', body: 'both', max_body_bytes: BODY_MAX_BYTES,
+          }));
+          return { entry, detail };
+        } catch (failure) {
+          if (isStale(failure)) throw failure;
+          return { entry, detail: null };
+        }
+      });
+      const json = JSON.stringify(harDocument(read), null, 2);
+      saveBlob(new Blob([json], { type: 'application/json' }), harFileName(device.name));
+    } catch (failure) {
+      if (!isStale(failure)) setNotice(`No HAR file. ${errorMessage(failure)}`);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  const copyCurlFor = useCallback(async (id: number) => {
+    try {
+      const detail = parseNetworkDetail(await callTool('network_request', { id, format: 'json', body: 'none', curl: true }));
+      if (detail.curl) await copyText(detail.curl);
+    } catch (failure) {
+      if (!isStale(failure)) setNotice(errorMessage(failure));
+    }
+  }, [callTool]);
+
   const openRequest = useCallback((id: number) => {
     savedScrollRef.current = listRef.current?.scrollTop ?? null;
     setSelectedId(id);
@@ -431,7 +472,7 @@ export function NetworkTab({ callTool, device, active }: NetworkTabProps) {
               {emptyDetail && <span className="text-[11px] text-secondary">{emptyDetail}</span>}
             </li>
           )}
-          {visible.map((entry) => <RequestRow key={entry.id} entry={entry} onOpen={openRequest} />)}
+          {visible.map((entry) => <RequestRow key={entry.id} entry={entry} onOpen={openRequest} onCopyCurl={copyCurlFor} />)}
         </ul>
       </div>
 
@@ -453,6 +494,13 @@ export function NetworkTab({ callTool, device, active }: NetworkTabProps) {
             {paused ? <Play className="w-3.5 h-3.5" strokeWidth={1.9} aria-hidden /> : <Pause className="w-3.5 h-3.5" strokeWidth={1.9} aria-hidden />}
           </FooterButton>
         )}
+        <FooterButton
+          label={busy === 'export' ? 'Exporting…' : 'Export HAR…'}
+          disabled={busy !== '' || visible.length === 0}
+          onClick={() => void exportHAR()}
+        >
+          <Share className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />
+        </FooterButton>
         <FooterButton label="Clear" disabled={busy !== '' || (entries.length === 0 && recorded === 0)} onClick={() => void run('clear', 'network_clear')}>
           <Trash2 className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />
         </FooterButton>
@@ -513,7 +561,11 @@ function Placeholder({ title, text, icon, busy, error, notice, action }: {
 
 // MARK: List
 
-const RequestRow = memo(function RequestRow({ entry, onOpen }: { entry: NetworkEntry; onOpen: (id: number) => void }) {
+const RequestRow = memo(function RequestRow({ entry, onOpen, onCopyCurl }: {
+  entry: NetworkEntry;
+  onOpen: (id: number) => void;
+  onCopyCurl: (id: number) => void;
+}) {
   const tunnel = entry.kind === 'tunnel';
   // The host gives way first when the column is narrow; type, size and duration stay whole.
   const facts = [
@@ -521,31 +573,38 @@ const RequestRow = memo(function RequestRow({ entry, onOpen }: { entry: NetworkE
     entry.responseBodySize > 0 ? formatBytes(entry.responseBodySize) : '',
     entry.durationMs !== null ? formatDurationMs(entry.durationMs) : '',
   ].filter(Boolean).join(' · ');
+  // Copy URL and Copy as cURL, as the Mac's row menu has them.
+  const row = (
+    <button
+      type="button"
+      data-request-id={entry.id}
+      className="flex w-full flex-col gap-0.5 px-2 py-1.5 rounded-[7px] border-0 bg-transparent text-left hover:bg-hover active:bg-pressed focus-visible:bg-selection transition-colors"
+      title={entry.url}
+      onClick={() => onOpen(entry.id)}
+    >
+      <span className="flex w-full items-baseline gap-1.5 min-w-0">
+        <span className="flex-none font-mono text-[10px] font-semibold text-secondary">{tunnel ? 'TLS' : entry.method}</span>
+        <span className="flex-1 min-w-0 truncate font-mono text-[11px] text-primary">{tunnel ? entry.host : entry.path || '/'}</span>
+        <span className={`flex-none text-[11px] font-medium tabular-nums ${TONE_CLASSES[statusTone(entry)]}`}>{rowStatus(entry)}</span>
+      </span>
+      <span className="flex w-full items-center gap-1.5 min-w-0 text-[10.5px] text-secondary">
+        {entry.conditions && (
+          <Turtle className="w-3 h-3 flex-none text-warning" strokeWidth={1.9} aria-label={`Slowed by ${entry.conditions}`} />
+        )}
+        <span className="flex flex-1 min-w-0">
+          <span className="min-w-0 truncate">{tunnel ? 'Encrypted, not read' : entry.host}</span>
+          {!tunnel && facts && <span className="flex-none whitespace-pre">{` · ${facts}`}</span>}
+        </span>
+        <span className="flex-none tabular-nums text-tertiary">{timeLabel(entry.startedAt)}</span>
+      </span>
+    </button>
+  );
   return (
     <li>
-      <button
-        type="button"
-        data-request-id={entry.id}
-        className="flex w-full flex-col gap-0.5 px-2 py-1.5 rounded-[7px] border-0 bg-transparent text-left hover:bg-hover active:bg-pressed focus-visible:bg-selection transition-colors"
-        title={entry.url}
-        onClick={() => onOpen(entry.id)}
-      >
-        <span className="flex w-full items-baseline gap-1.5 min-w-0">
-          <span className="flex-none font-mono text-[10px] font-semibold text-secondary">{tunnel ? 'TLS' : entry.method}</span>
-          <span className="flex-1 min-w-0 truncate font-mono text-[11px] text-primary">{tunnel ? entry.host : entry.path || '/'}</span>
-          <span className={`flex-none text-[11px] font-medium tabular-nums ${TONE_CLASSES[statusTone(entry)]}`}>{rowStatus(entry)}</span>
-        </span>
-        <span className="flex w-full items-center gap-1.5 min-w-0 text-[10.5px] text-secondary">
-          {entry.conditions && (
-            <Turtle className="w-3 h-3 flex-none text-warning" strokeWidth={1.9} aria-label={`Slowed by ${entry.conditions}`} />
-          )}
-          <span className="flex flex-1 min-w-0">
-            <span className="min-w-0 truncate">{tunnel ? 'Encrypted, not read' : entry.host}</span>
-            {!tunnel && facts && <span className="flex-none whitespace-pre">{` · ${facts}`}</span>}
-          </span>
-          <span className="flex-none tabular-nums text-tertiary">{timeLabel(entry.startedAt)}</span>
-        </span>
-      </button>
+      <MacContextMenu trigger={row}>
+        <MacMenuItem label="Copy URL" onClick={() => void copyText(entry.url)} />
+        <MacMenuItem label="Copy as cURL" disabled={tunnel} onClick={() => onCopyCurl(entry.id)} />
+      </MacContextMenu>
     </li>
   );
 });
@@ -730,6 +789,34 @@ function RequestDetail({ entry, callTool, deviceName, onBack }: {
     }).catch(() => {});
   }
 
+  const [bodyNote, setBodyNote] = useState('');
+
+  // Save Body…: the body shown, as far as the page may read it (256 KB), saved by this browser.
+  async function saveBody() {
+    setBodyNote('');
+    try {
+      let read = detail;
+      const current = part === 'request' ? read?.requestBody : read?.responseBody;
+      if (!read || (current && canReadMore(current, maxBytes))) {
+        read = parseNetworkDetail(await callTool('network_request', {
+          id: entry.id, format: 'json', body: part, max_body_bytes: BODY_MAX_BYTES,
+        }));
+      }
+      const saved = part === 'request'
+        ? savedBody(read.requestBody, read.requestImage)
+        : savedBody(read.responseBody, read.responseImage);
+      if (!saved) {
+        setBodyNote('The page cannot save this body: Tether sends only text and images to the browser.');
+        return;
+      }
+      const name = bodyFileName(part, (part === 'request' ? read.requestBody : read.responseBody)?.mediaType ?? entry.mediaType);
+      saveBlob(new Blob([saved.bytes as BlobPart], { type: saved.type }), name);
+      if (saved.cut) setBodyNote(`Saved the first part of the ${part} body.`);
+    } catch (failure) {
+      if (!isStale(failure)) setBodyNote(`Not saved. ${errorMessage(failure)}`);
+    }
+  }
+
   const shown = detail ?? { ...entry, requestHeaders: [], responseHeaders: [], requestImage: null, responseImage: null, curl: null };
   const tunnel = entry.kind === 'tunnel';
   const query = queryItems(shown.url);
@@ -744,14 +831,34 @@ function RequestDetail({ entry, callTool, deviceName, onBack }: {
           <ArrowLeft className="w-3 h-3" strokeWidth={2} aria-hidden />
           Requests
         </button>
-        {detail?.curl && (
-          <button className="push-button small" type="button" onClick={copyCurl}>
-            {copied
-              ? <Check className="w-3 h-3 text-success" strokeWidth={2.2} aria-hidden />
-              : <Copy className="w-3 h-3" strokeWidth={1.85} aria-hidden />}
-            {copied ? 'Copied' : 'Copy as cURL'}
-          </button>
-        )}
+        <div className="flex items-center gap-1.5">
+          <MacTooltip label="Copy URL">
+            <button className="push-button small px-2" type="button" aria-label="Copy URL" onClick={() => void copyText(shown.url)}>
+              <Link className="w-3 h-3" strokeWidth={1.9} aria-hidden />
+            </button>
+          </MacTooltip>
+          {!tunnel && (
+            <MacTooltip label={`Save the ${part} body to a file`}>
+              <button
+                className="push-button small px-2"
+                type="button"
+                aria-label="Save Body…"
+                disabled={(part === 'request' ? entry.requestBodySize : entry.responseBodySize) === 0}
+                onClick={() => void saveBody()}
+              >
+                <Download className="w-3 h-3" strokeWidth={1.9} aria-hidden />
+              </button>
+            </MacTooltip>
+          )}
+          {detail?.curl && (
+            <button className="push-button small" type="button" onClick={copyCurl}>
+              {copied
+                ? <Check className="w-3 h-3 text-success" strokeWidth={2.2} aria-hidden />
+                : <Copy className="w-3 h-3" strokeWidth={1.85} aria-hidden />}
+              {copied ? 'Copied' : 'Copy as cURL'}
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="flex flex-1 flex-col gap-2.5 min-h-0 overflow-y-auto thin-scroll select-text">
@@ -784,7 +891,7 @@ function RequestDetail({ entry, callTool, deviceName, onBack }: {
         ) : (
           <>
             <MacSegmentedControl value={part} options={PARTS} ariaLabel="Request or response" onChange={setPart} />
-            <HeaderList title="Headers" headers={headers} empty={detail ? 'No headers' : 'Reading…'} />
+            <HeaderList title="Headers" headers={headers} empty={detail ? 'No headers' : 'Reading…'} copies />
             {part === 'request' && query.length > 0 && <HeaderList title="Query" headers={query} empty="" />}
             <BodySection
               body={detail ? body : undefined}
@@ -795,6 +902,7 @@ function RequestDetail({ entry, callTool, deviceName, onBack }: {
               canMore={canReadMore(body, maxBytes)}
               onMore={() => setMaxBytes(BODY_MAX_BYTES)}
             />
+            {bodyNote && <p className="px-1 text-[11px] text-secondary break-words" role="status">{bodyNote}</p>}
           </>
         )}
         {error && <p className="px-1 text-[11px] text-error break-words" role="alert">{error}</p>}
@@ -837,21 +945,49 @@ function Timing({ entry }: { entry: NetworkEntry }) {
   );
 }
 
-function HeaderList({ title, headers, empty }: { title: string; headers: NetworkHeader[]; empty: string }) {
+function HeaderList({ title, headers, empty, copies }: {
+  title: string;
+  headers: NetworkHeader[];
+  empty: string;
+  /** Offers Copy All Headers, and Copy Value and Copy Header on each row, as the Mac does. */
+  copies?: boolean;
+}) {
   return (
     <div className="flex flex-col gap-1">
-      <h4 className="px-0.5 text-[11px] font-semibold text-secondary">{title}</h4>
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <h4 className="text-[11px] font-semibold text-secondary">{title}</h4>
+        {copies && headers.length > 0 && (
+          <MacTooltip label="Copy all headers">
+            <button
+              type="button"
+              className="grid place-items-center w-5 h-5 rounded-[5px] border-0 bg-transparent text-secondary hover:bg-hover active:bg-pressed"
+              aria-label="Copy All Headers"
+              onClick={() => void copyText(headerLines(headers))}
+            >
+              <Copy className="w-3 h-3" strokeWidth={1.85} aria-hidden />
+            </button>
+          </MacTooltip>
+        )}
+      </div>
       <div className="mac-card px-2.5 py-1.5">
         {headers.length === 0 ? (
           <p className="text-[11px] text-secondary">{empty}</p>
         ) : (
           <dl className="m-0 flex flex-col gap-1 text-[11px]">
-            {headers.map((header, index) => (
-              <div key={`${header.name}-${index}`} className="flex flex-col">
-                <dt className="font-mono text-[10.5px] text-secondary break-all">{header.name}</dt>
-                <dd className="m-0 font-mono text-[10.5px] text-primary break-all">{header.value || '—'}</dd>
-              </div>
-            ))}
+            {headers.map((header, index) => {
+              const row = (
+                <div className="flex flex-col">
+                  <dt className="font-mono text-[10.5px] text-secondary break-all">{header.name}</dt>
+                  <dd className="m-0 font-mono text-[10.5px] text-primary break-all">{header.value || '—'}</dd>
+                </div>
+              );
+              return copies ? (
+                <MacContextMenu key={`${header.name}-${index}`} trigger={row}>
+                  <MacMenuItem label="Copy Value" onClick={() => void copyText(header.value)} />
+                  <MacMenuItem label="Copy Header" onClick={() => void copyText(headerLine(header))} />
+                </MacContextMenu>
+              ) : <div key={`${header.name}-${index}`} className="contents">{row}</div>;
+            })}
           </dl>
         )}
       </div>

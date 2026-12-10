@@ -374,9 +374,14 @@ requests with method, path, status, type, size, duration and time, and keeps the
 new ones arrive: it reads `network_requests` with `format: "json"` every second, asking only for
 what changed (`changed_after`), and pages back with `before_id`. A filter, Errors Only, Pause and
 Clear work on that list. Select a request for its facts, timing, headers, query and bodies (JSON
-pretty-printed, images shown, the first 64 KB with Show More up to 256 KB) and Copy as cURL.
-Network Conditions applies a preset or custom values with `network_set_conditions`. HAR export
-is left out: it writes a file on the Mac and can be larger than one reply.
+pretty-printed, images shown, the first 64 KB with Show More up to 256 KB), Copy URL, Copy as cURL,
+Copy All Headers, Copy Value and Copy Header on a header's menu, and Save Body…, which saves a text
+or image body the page can read (up to 256 KB) as `request.<type>` or `response.<type>`. A row's
+menu has Copy URL and Copy as cURL. Export HAR… reads each request shown again and builds the HAR
+file in the page, in the layout of Tether's own export, with bodies cut at 256 KB and binary
+bodies left out (marked `_truncated`); `network_export_har` is not offered, since it writes its
+file on the Mac. Copies go to the clipboard of the computer the browser runs on, never the Mac's.
+Network Conditions applies a preset or custom values with `network_set_conditions`.
 
 The Mac's **Allow Network Capture in the Browser** setting, on at first, controls the tab; with it
 off the tab says where to turn it on. A capture a browser started stops a minute after the last

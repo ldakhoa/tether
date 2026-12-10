@@ -248,8 +248,9 @@ reverse proxy.
   with controls for the options that device supports. The panel uses the browser's paired access, and each call shows in
   the activity list under the browser's name. Settings ▸ Remote ▸ Allow Debugging Tools in the
   Browser controls access to the panel. Its Network tab starts and stops capture on a simulator or
-  emulator and follows the requests live, with headers, bodies, timing, Copy as cURL and network
-  conditions; Settings ▸ Remote ▸ Allow Network Capture in the Browser turns it off,
+  emulator and follows the requests live, with headers, bodies, timing, network conditions, Copy
+  URL, Copy as cURL, header copies, Save Body… and Export HAR…, which the page builds and the
+  browser saves; Settings ▸ Remote ▸ Allow Network Capture in the Browser turns it off,
   and a capture the browser started stops a minute after the last browser leaves. `tether serve`
   has no capture proxy, and its page says so. The page's screenshots can include the device
   frame, and a recording made from the browser is saved on the Mac and downloaded by the browser
