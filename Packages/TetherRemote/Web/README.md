@@ -362,9 +362,12 @@ the right. It reads only; nothing in it changes the app.
   in the title bar chooses between apps when more than one answers; an app in the background is
   listed, and choosing it says to bring it to the front.
 - The canvas is flat 2D or exploded 3D, drawn with CSS 3D transforms. Drag to turn it, scroll to move
-  it, pinch or use the slider to zoom, and set the spacing between layers in Display Options, which also shows
-  or hides hidden views. Views are clipped to the screen as the Mac clips them: one wholly off the
-  screen is left out.
+  it, and pinch or use the slider to zoom.
+- Display Options has what the Mac's has: the spacing between layers, the farthest and nearest
+  level drawn (and Show All Levels), Show Hidden Views, Show Clipped Content and Wireframes. Views
+  are clipped to the screen as the Mac clips them, and one wholly off it is left out, until Show
+  Clipped Content draws them whole.
+- A read that fails offers Try Again.
 - Images load after the outline, at most two calls at a time and 32 views a call, inside the host's
   4 MB a reply; the views wait as wireframes until theirs arrive. A view with no subviews is asked
   for with its subviews included, since LookinServer draws no picture of a layer alone.

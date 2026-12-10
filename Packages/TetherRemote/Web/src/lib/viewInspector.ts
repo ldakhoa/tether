@@ -744,8 +744,11 @@ function subtitleTitle(kind: NodeKind): string {
   return ['label', 'button', 'textField', 'textView'].includes(kind) ? 'Text' : 'Description';
 }
 
-/** The Identity section (Hierarchy for an element): class, text, address, parent and level. */
-export function identitySection(snapshot: InspectorSnapshot, node: InspectorNode): DetailSection {
+/**
+ * The Identity section (Hierarchy for an element): class, text, address, parent and level. The
+ * level is the canvas's plane when the canvas has the node.
+ */
+export function identitySection(snapshot: InspectorSnapshot, node: InspectorNode, level = node.level): DetailSection {
   const rows: DetailRow[] = [];
   const isElement = snapshot.content === 'elements';
   if (!isElement) {
@@ -756,7 +759,7 @@ export function identitySection(snapshot: InspectorSnapshot, node: InspectorNode
   }
   const parent = node.parentId ? snapshot.byId.get(node.parentId) : undefined;
   if (parent) rows.push({ id: 'parent', title: 'Parent', value: parent.className, linkedId: parent.id });
-  rows.push({ id: 'level', title: 'Level', value: String(node.level) });
+  rows.push({ id: 'level', title: 'Level', value: String(level) });
   return { id: 'node-identity', title: isElement ? 'Hierarchy' : 'Identity', rows };
 }
 
@@ -1029,14 +1032,100 @@ export function projectedBounds(projection: Projection, items: readonly CanvasIt
 /**
  * What the canvas draws for a node, or null for nothing: the part of a view the screen shows (as
  * the Mac draws LookinServer views, whose tree says nothing of clipping, so only the screen clips
- * them), or for an element the part of the screenshot it shows.
+ * them), or for an element the part of the screenshot it shows. With `showClipped`, the whole
+ * view, also one wholly off the screen.
  */
-export function drawnFrame(node: InspectorNode, screen: Size): Rect | null {
-  if (node.clipped) return null;
+export function drawnFrame(node: InspectorNode, screen: Size, showClipped = false): Rect | null {
+  if (node.clipped && !showClipped) return null;
   if (node.crop === 'whole') return { x: 0, y: 0, width: screen.width, height: screen.height };
   if (node.crop) return node.crop;
-  if (node.visibleFrame.width <= 0 || node.visibleFrame.height <= 0) return null;
-  return node.visibleFrame;
+  const frame = showClipped ? node.frame : node.visibleFrame;
+  if (frame.width <= 0 || frame.height <= 0) return null;
+  return frame;
+}
+
+// MARK: The canvas's views
+
+/** Which views the canvas draws, as the Display Options say. */
+export interface SceneOptions {
+  showHidden: boolean;
+  /** Also what lies off the screen, and the parts of a view that reach past it. */
+  showClipped: boolean;
+}
+
+export interface SceneItem extends CanvasItem {
+  node: InspectorNode;
+}
+
+export interface CanvasScene {
+  items: SceneItem[];
+  /** Each included node's plane, also one with no area to draw. */
+  levels: Map<string, number>;
+  maxLevel: number;
+}
+
+/**
+ * The views the canvas draws and the plane of each (the Mac's `rebuildScene`). A node left out
+ * passes its place in the stack to its children, so what is not shown costs no level.
+ */
+export function canvasScene(snapshot: InspectorSnapshot, { showHidden, showClipped }: SceneOptions): CanvasScene {
+  const included: InspectorNode[] = [];
+  const frames: Array<Rect | null> = [];
+  const inputs: LevelItem[] = [];
+  // The nearest included node at or above each id, which its children stack on.
+  const holder = new Map<string, number | null>();
+  for (const node of snapshot.nodes) {
+    const above = node.parentId ? holder.get(node.parentId) ?? null : null;
+    if ((node.hidden && !showHidden) || (node.clipped && !showClipped)) {
+      holder.set(node.id, above);
+      continue;
+    }
+    holder.set(node.id, included.length);
+    const rect = drawnFrame(node, snapshot.screen, showClipped);
+    included.push(node);
+    frames.push(rect);
+    inputs.push({
+      parent: above,
+      frame: rect ?? (showClipped ? node.frame : node.visibleFrame),
+      isVisible: !node.hidden,
+      drawsContent: node.drawsContent,
+    });
+  }
+  const assigned = assignLevels(inputs);
+  const items: SceneItem[] = [];
+  const levels = new Map<string, number>();
+  let maxLevel = 0;
+  included.forEach((node, index) => {
+    const level = assigned[index];
+    levels.set(node.id, level);
+    const rect = frames[index];
+    if (!rect) return;
+    maxLevel = Math.max(maxLevel, level);
+    items.push({ id: node.id, frame: rect, level, drawOrder: node.drawOrder, node });
+  });
+  return { items, levels, maxLevel };
+}
+
+/**
+ * The lowest and highest level drawn. Null stands for all of them, so that a stack that grows
+ * or shrinks stays drawn whole.
+ */
+export type LevelRange = readonly [number, number] | null;
+
+export function drawnLevels(range: LevelRange, maxLevel: number): [number, number] {
+  if (!range) return [0, maxLevel];
+  const low = clamp(range[0], 0, maxLevel);
+  return [low, clamp(range[1], low, maxLevel)];
+}
+
+/** The range with `end` set to `value`, the other end moved when the two would cross. */
+export function withLevel(range: LevelRange, end: 'farthest' | 'nearest', value: number, maxLevel: number): LevelRange {
+  const [low, high] = drawnLevels(range, maxLevel);
+  const level = clamp(value, 0, maxLevel);
+  const next: [number, number] = end === 'farthest'
+    ? [level, Math.max(high, level)]
+    : [Math.min(low, level), level];
+  return next[0] === 0 && next[1] === maxLevel ? null : next;
 }
 
 /** The camera zoomed and moved so the drawn items fill the canvas with `margin` around them. */
@@ -1080,12 +1169,17 @@ export const IMAGE_CALLS_AT_ONCE = 2;
 export const MAX_IMAGES = 600;
 
 /** The views to ask images for: drawn, drawing something, with an area, and not yet asked for. */
-export function imageCandidates(snapshot: InspectorSnapshot, asked: ReadonlySet<string>, showHidden: boolean): InspectorNode[] {
+export function imageCandidates(
+  snapshot: InspectorSnapshot,
+  asked: ReadonlySet<string>,
+  { showHidden, showClipped }: SceneOptions,
+): InspectorNode[] {
   if (snapshot.content !== 'views') return [];
   const result: InspectorNode[] = [];
   for (const node of snapshot.nodes) {
     if (result.length + asked.size >= MAX_IMAGES) break;
-    if (asked.has(node.id) || node.viewId === null || !node.canDraw || !node.drawsContent || node.clipped) continue;
+    if (asked.has(node.id) || node.viewId === null || !node.canDraw || !node.drawsContent) continue;
+    if (node.clipped && !showClipped) continue;
     if (node.hidden && !showHidden) continue;
     if (node.frame.width < 1 || node.frame.height < 1) continue;
     result.push(node);

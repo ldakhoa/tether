@@ -54,6 +54,7 @@ import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
 import { MacMenu, MacMenuItem, MacMenuSeparator } from '../ui/MacMenu.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
+import { MacStepper } from '../ui/MacStepper.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 
@@ -147,6 +148,8 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
   const [appId, setAppId] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>('3D');
   const [showHidden, setShowHidden] = useState(false);
+  const [showClipped, setShowClipped] = useState(false);
+  const [levelRange, setLevelRange] = useState<vi.LevelRange>(null);
   const [wireframes, setWireframes] = useState(true);
   const [inspectorShown, setInspectorShown] = useState(true);
   const [noteDismissed, setNoteDismissed] = useState(false);
@@ -210,6 +213,7 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
       return initial;
     });
     setSelectedId((id) => (id && sameContent && next.snapshot.byId.has(id) ? id : null));
+    if (!sameContent) setLevelRange(null);
     setState({ phase: 'loaded' });
   }, []);
 
@@ -224,8 +228,9 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
       setState({ phase: 'notRunning' });
       return;
     }
-    if (loadedRef.current) setReloading(true);
-    else setState({ phase: 'loading' });
+    // A reload keeps the views on screen; Try Again after a failure shows that it is reading.
+    setReloading(loadedRef.current !== null);
+    setState((now) => (now.phase === 'loaded' && loadedRef.current ? now : { phase: 'loading' }));
     try {
       let note: Note = { text: ELEMENTS_PREFIX };
       let noAppMessage = `No app on ${deviceName} can be inspected.`;
@@ -316,7 +321,7 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
     }
     if (!viewsSnapshot || !imagesOffered) return undefined;
     const asked = askedImages.current.ids;
-    const candidates = vi.imageCandidates(viewsSnapshot, asked, showHidden);
+    const candidates = vi.imageCandidates(viewsSnapshot, asked, { showHidden, showClipped });
     if (candidates.length === 0) return undefined;
     for (const node of candidates) asked.add(node.id);
     const queue = vi.imageBatches(candidates);
@@ -364,11 +369,20 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
       for (const batch of [...queue, ...inFlight]) for (const id of batch.ids) asked.delete(`#${id}`);
       setLoadingImages(false);
     };
-  }, [call, imagesOffered, showHidden, snapshot]);
+  }, [call, imagesOffered, showClipped, showHidden, snapshot]);
 
   useEffect(() => () => {
     for (const url of imagesRef.current.values()) URL.revokeObjectURL(url);
   }, []);
+
+  // MARK: Canvas contents
+
+  const scene = useMemo(
+    () => (snapshot ? vi.canvasScene(snapshot, { showHidden, showClipped }) : null),
+    [showClipped, showHidden, snapshot],
+  );
+  const maxLevel = scene?.maxLevel ?? 0;
+  const [lowest, highest] = vi.drawnLevels(levelRange, maxLevel);
 
   // MARK: Outline
 
@@ -568,8 +582,14 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
               mode={mode}
               spacing={cameraInfo.spacing}
               onSpacing={(value) => canvasApi.current?.setSpacing(value)}
+              levels={[lowest, highest]}
+              maxLevel={maxLevel}
+              onLevel={(end, value) => setLevelRange(vi.withLevel(levelRange, end, value, maxLevel))}
+              onAllLevels={() => setLevelRange(null)}
               showHidden={showHidden}
               onShowHidden={setShowHidden}
+              showClipped={showClipped}
+              onShowClipped={setShowClipped}
               wireframes={wireframes}
               onWireframes={setWireframes}
             />
@@ -592,7 +612,7 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
         </div>
       </header>
 
-      {snapshot && loaded ? (
+      {snapshot && scene && loaded ? (
         <div className={`vi-body ${inspectorShown ? '' : 'vi-no-inspector'}`}>
           <aside className="vi-outline" aria-label="Views">
             <div className="flex items-center gap-2 p-2 border-b border-separator">
@@ -634,10 +654,13 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
             )}
             <InspectorCanvas
               snapshot={snapshot}
+              items={scene.items}
+              lowestLevel={lowest}
+              highestLevel={highest}
+              fitKey={`${showHidden}:${showClipped}`}
               screenshotUrl={loaded.screenshotUrl}
               images={images}
               mode={mode}
-              showHidden={showHidden}
               wireframes={wireframes}
               selectedId={selectedId}
               hoveredId={hoveredId}
@@ -660,6 +683,7 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
                   key={selectedNode.id}
                   snapshot={snapshot}
                   node={selectedNode}
+                  level={scene.levels.get(selectedNode.id)}
                   attributes={attributes?.id === selectedNode.id ? attributes : null}
                   attributesOffered={attributesOffered}
                   onSelect={select}
@@ -734,16 +758,29 @@ function DisplayOptions({
   mode,
   spacing,
   onSpacing,
+  levels,
+  maxLevel,
+  onLevel,
+  onAllLevels,
   showHidden,
   onShowHidden,
+  showClipped,
+  onShowClipped,
   wireframes,
   onWireframes,
 }: {
   mode: Mode;
   spacing: number;
   onSpacing: (value: number) => void;
+  /** The farthest and nearest level drawn, of 0 to `maxLevel`. */
+  levels: readonly [number, number];
+  maxLevel: number;
+  onLevel: (end: 'farthest' | 'nearest', value: number) => void;
+  onAllLevels: () => void;
   showHidden: boolean;
   onShowHidden: (value: boolean) => void;
+  showClipped: boolean;
+  onShowClipped: (value: boolean) => void;
   wireframes: boolean;
   onWireframes: (value: boolean) => void;
 }) {
@@ -771,9 +808,41 @@ function DisplayOptions({
                   onValueChange={onSpacing}
                 />
               </label>
+              <MacStepper
+                label="Farthest Level"
+                value={levels[0]}
+                min={0}
+                max={maxLevel}
+                disabled={maxLevel === 0}
+                onValueChange={(value) => onLevel('farthest', value)}
+              />
+              <MacStepper
+                label="Nearest Level"
+                value={levels[1]}
+                min={0}
+                max={maxLevel}
+                disabled={maxLevel === 0}
+                onValueChange={(value) => onLevel('nearest', value)}
+              />
+              <div className="py-2">
+                <button
+                  type="button"
+                  className="push-button w-full"
+                  disabled={levels[0] === 0 && levels[1] === maxLevel}
+                  onClick={onAllLevels}
+                >
+                  Show All Levels
+                </button>
+              </div>
+            </div>
+            <div className="mac-card px-2.5 divide-y divide-separator">
               <div className="flex items-center justify-between gap-2 min-h-[34px] py-1">
                 <span className="text-[12px] text-primary">Show Hidden Views</span>
                 <MacSwitch ariaLabel="Show Hidden Views" checked={showHidden} onCheckedChange={onShowHidden} />
+              </div>
+              <div className="flex items-center justify-between gap-2 min-h-[34px] py-1">
+                <span className="text-[12px] text-primary">Show Clipped Content</span>
+                <MacSwitch ariaLabel="Show Clipped Content" checked={showClipped} onCheckedChange={onShowClipped} />
               </div>
               <div className="flex items-center justify-between gap-2 min-h-[34px] py-1">
                 <span className="text-[12px] text-primary">Wireframes</span>
@@ -910,12 +979,15 @@ function PathBar({ snapshot, selectedId, onSelect }: { snapshot: vi.InspectorSna
 function NodeDetails({
   snapshot,
   node,
+  level,
   attributes,
   attributesOffered,
   onSelect,
 }: {
   snapshot: vi.InspectorSnapshot;
   node: vi.InspectorNode;
+  /** The canvas's plane for the node, when it draws it. */
+  level: number | undefined;
   attributes: { sections?: vi.DetailSection[]; error?: string } | null;
   attributesOffered: boolean;
   onSelect: (id: string) => void;
@@ -923,11 +995,11 @@ function NodeDetails({
   const [filter, setFilter] = useState('');
   const KindIcon = KIND_ICONS[node.kind];
   const sections = useMemo(() => {
-    const all = [vi.identitySection(snapshot, node)];
+    const all = [vi.identitySection(snapshot, node, level)];
     if (snapshot.content === 'elements') all.push(...vi.elementSections(node));
     else if (attributes?.sections) all.push(...attributes.sections);
     return vi.filterSections(all, filter);
-  }, [attributes, filter, node, snapshot]);
+  }, [attributes, filter, level, node, snapshot]);
   const loading = snapshot.content === 'views' && attributesOffered && !attributes?.sections && !attributes?.error;
 
   return (
@@ -1003,16 +1075,16 @@ interface CanvasApi {
   setSpacing: (spacing: number) => void;
 }
 
-interface DrawnItem extends vi.CanvasItem {
-  node: vi.InspectorNode;
-}
-
 interface InspectorCanvasProps {
   snapshot: vi.InspectorSnapshot;
+  items: vi.SceneItem[];
+  lowestLevel: number;
+  highestLevel: number;
+  /** Changes when the person changes which views are drawn. */
+  fitKey: string;
   screenshotUrl: string | null;
   images: Map<string, string>;
   mode: Mode;
-  showHidden: boolean;
   wireframes: boolean;
   selectedId: string | null;
   hoveredId: string | null;
@@ -1038,10 +1110,13 @@ function union(rects: Rect[]): Rect | null {
 
 function InspectorCanvas({
   snapshot,
+  items,
+  lowestLevel,
+  highestLevel,
+  fitKey,
   screenshotUrl,
   images,
   mode,
-  showHidden,
   wireframes,
   selectedId,
   hoveredId,
@@ -1060,32 +1135,15 @@ function InspectorCanvas({
   const hoverEl = useRef<HTMLDivElement | null>(null);
   const fittedOnce = useRef<vi.InspectorSnapshot | null>(null);
   const modeRef = useRef(mode);
+  // Whether the camera is still where fitting put it, so a change of what is drawn fits again.
+  const isFitted = useRef(true);
   const onCameraRef = useRef(onCamera);
   onCameraRef.current = onCamera;
 
-  const items = useMemo<DrawnItem[]>(() => {
-    const result: DrawnItem[] = [];
-    for (const node of snapshot.nodes) {
-      if (node.hidden && !showHidden) continue;
-      const rect = vi.drawnFrame(node, snapshot.screen);
-      if (!rect) continue;
-      result.push({ id: node.id, frame: rect, level: node.level, drawOrder: node.drawOrder, node });
-    }
-    return result;
-  }, [showHidden, snapshot]);
   const itemsRef = useRef(items);
   itemsRef.current = items;
 
-  const levels = useMemo<readonly [number, number]>(() => {
-    if (items.length === 0) return [0, 0];
-    let low = Infinity;
-    let high = -Infinity;
-    for (const item of items) {
-      low = Math.min(low, item.level);
-      high = Math.max(high, item.level);
-    }
-    return [low, high];
-  }, [items]);
+  const levels = useMemo<readonly [number, number]>(() => [lowestLevel, highestLevel], [highestLevel, lowestLevel]);
   const scene = useMemo(() => union(items.map((item) => item.frame)), [items]);
 
   const projectionFor = useCallback((cam: vi.Camera): vi.Projection => ({
@@ -1103,6 +1161,7 @@ function InspectorCanvas({
       const el = layerEls.current.get(item.id);
       if (!el) continue;
       el.style.transform = vi.cssMatrix(vi.planeTransform(projection, item.level, { x: item.frame.x, y: item.frame.y }));
+      el.style.visibility = item.level >= projection.levels[0] && item.level <= projection.levels[1] ? '' : 'hidden';
     }
     // Painter's order flips when the stack is seen from behind.
     const ordered = vi.paintersOrder(projection, itemsRef.current);
@@ -1149,6 +1208,7 @@ function InspectorCanvas({
   }, [apply, stopAnimation]);
 
   const targetFor = useCallback((nextMode: Mode): vi.Camera => {
+    isFitted.current = true;
     const angles = nextMode === '3D' ? { ...vi.EXPLODED, spacing: spacing3D.current } : vi.FLAT;
     return vi.fitted(projectionRef.current(angles), itemsRef.current, FIT_MARGIN);
   }, []);
@@ -1158,14 +1218,17 @@ function InspectorCanvas({
   useEffect(() => {
     apiRef.current = {
       zoomBy: (factor) => {
+        isFitted.current = false;
         stopAnimation();
         setCamera(vi.zoomed(projectionRef.current(camera.current), camera.current.zoom * factor, center()));
       },
       zoomTo: (zoom) => {
+        isFitted.current = false;
         stopAnimation();
         setCamera(vi.zoomed(projectionRef.current(camera.current), zoom, center()));
       },
       fit: (animated) => {
+        isFitted.current = true;
         const target = vi.fitted(projectionRef.current(camera.current), itemsRef.current, FIT_MARGIN);
         if (animated) animateTo(target);
         else setCamera(target);
@@ -1213,7 +1276,15 @@ function InspectorCanvas({
   useLayoutEffect(() => {
     orderKey.current = '';
     schedule();
-  }, [items, schedule]);
+  }, [items, levels, schedule]);
+
+  const shownKey = useRef(fitKey);
+  useEffect(() => {
+    if (shownKey.current === fitKey) return;
+    shownKey.current = fitKey;
+    if (!isFitted.current) return;
+    animateTo(vi.fitted(projectionRef.current(camera.current), itemsRef.current, FIT_MARGIN));
+  }, [animateTo, fitKey]);
 
   useEffect(() => {
     if (modeRef.current === mode) return;
@@ -1264,6 +1335,7 @@ function InspectorCanvas({
         current.moved = true;
         hostRef.current?.setAttribute('data-dragging', '');
         setHover(null);
+        isFitted.current = false;
       }
       setCamera(vi.dragCamera(current.camera, dx, dy, current.pan));
       return;
@@ -1286,6 +1358,7 @@ function InspectorCanvas({
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       stopAnimation();
+      isFitted.current = false;
       const scale = event.deltaMode === 1 ? 16 : 1;
       if (event.ctrlKey || event.metaKey) {
         const factor = Math.exp(-event.deltaY * scale * 0.01);
@@ -1335,7 +1408,7 @@ const Layers3D = memo(function Layers3D({
   selectedId,
   register,
 }: {
-  items: DrawnItem[];
+  items: vi.SceneItem[];
   images: Map<string, string>;
   screenshotUrl: string | null;
   screen: Size;

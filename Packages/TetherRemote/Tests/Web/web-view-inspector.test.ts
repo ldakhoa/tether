@@ -126,6 +126,52 @@ check('views are drawn cut to the screen, and those wholly off it are left out',
   assert.deepEqual(vi.drawnFrame(snapshot.byId.get('#1')!, snapshot.screen), rect(0, 0, 400, 800));
 });
 
+check('Show Clipped Content draws what the screen cuts off, as on the Mac', () => {
+  const snapshot = vi.snapshotFromHierarchy({
+    ...HIERARCHY,
+    views: [
+      view(1, null, ['UIWindow', 'UIView'], rect(0, 0, 400, 800)),
+      view(3, 1, ['UIStackView', 'UIView'], rect(16, 300, 368, 5000), { backgroundAlpha: 1 }),
+      view(5, 3, ['UIView'], rect(16, 4000, 368, 100), { backgroundAlpha: 1 }),
+    ],
+  });
+  const clipped = vi.canvasScene(snapshot, { showHidden: false, showClipped: false });
+  assert.deepEqual(clipped.items.map((item) => item.id), ['#1', '#3']);
+  assert.deepEqual(clipped.items[1].frame, rect(16, 300, 368, 500));
+  assert.equal(clipped.maxLevel, 0);
+  const whole = vi.canvasScene(snapshot, { showHidden: false, showClipped: true });
+  assert.deepEqual(whole.items.map((item) => item.id), ['#1', '#3', '#5']);
+  assert.deepEqual(whole.items[1].frame, rect(16, 300, 368, 5000));
+  assert.equal(whole.items[2].level, 1, 'the view off the screen lies over the stack that holds it');
+  assert.equal(whole.maxLevel, 1);
+  assert.deepEqual(vi.imageCandidates(snapshot, new Set(), { showHidden: false, showClipped: true }).map((node) => node.id), ['#3', '#5']);
+});
+
+check('views left out of the canvas cost no level', () => {
+  const snapshot = vi.parseHierarchy(reply(JSON.stringify(HIERARCHY)));
+  const shown = vi.canvasScene(snapshot, { showHidden: false, showClipped: false });
+  assert.deepEqual(shown.items.map((item) => item.id), ['#1', '#3', '#5']);
+  assert.equal(shown.maxLevel, 1);
+  assert.equal(shown.levels.get('#7'), undefined);
+  const hidden = vi.canvasScene(snapshot, { showHidden: true, showClipped: false });
+  assert.equal(hidden.levels.get('#9'), 2);
+  assert.equal(hidden.maxLevel, 2);
+  assert.equal(vi.identitySection(snapshot, snapshot.byId.get('#5')!, 7).rows.at(-1)?.value, '7');
+  assert.equal(vi.identitySection(snapshot, snapshot.byId.get('#5')!).rows.at(-1)?.value, '1');
+});
+
+check('the level range keeps its ends in order and is all levels when it covers them', () => {
+  assert.deepEqual(vi.drawnLevels(null, 5), [0, 5]);
+  assert.deepEqual(vi.withLevel(null, 'farthest', 2, 5), [2, 5]);
+  assert.deepEqual(vi.withLevel([2, 5], 'nearest', 1, 5), [1, 1]);
+  assert.deepEqual(vi.withLevel([1, 3], 'farthest', 4, 5), [4, 4]);
+  assert.deepEqual(vi.withLevel(null, 'nearest', 9, 5), null);
+  assert.equal(vi.withLevel([1, 5], 'farthest', -3, 5), null);
+  // A stack that became shallower keeps the range inside it.
+  assert.deepEqual(vi.drawnLevels([3, 8], 4), [3, 4]);
+  assert.deepEqual(vi.drawnLevels([6, 8], 4), [4, 4]);
+});
+
 check('levels follow the Mac: children above parents, siblings side by side share one', () => {
   const item = (parent: number | null, frame: ReturnType<typeof rect>, isVisible = true, drawsContent = true) => ({ parent, frame, isVisible, drawsContent });
   assert.deepEqual(vi.assignLevels([item(null, rect(0, 0, 100, 100)), item(0, rect(10, 10, 50, 50)), item(1, rect(20, 20, 10, 10))]), [0, 1, 2]);
@@ -180,7 +226,7 @@ check('without LookinServer, the accessibility elements stand in, cut from a scr
   assert.deepEqual(sections[0].rows.map((row) => `${row.title}: ${row.value}`), ['Role: Button', 'Label: About', 'Traits: button', 'Enabled: Yes']);
   assert.deepEqual(sections[1].rows.map((row) => `${row.title}: ${row.value}`), ['Frame: (16, 150) 100 × 24', 'Children: 0']);
   assert.equal(vi.identitySection(snapshot, node('0.1.0')).title, 'Hierarchy');
-  assert.deepEqual(vi.imageCandidates(snapshot, new Set(), true), [], 'elements are cut from the screenshot, not drawn by the app');
+  assert.deepEqual(vi.imageCandidates(snapshot, new Set(), { showHidden: true, showClipped: true }), [], 'elements are cut from the screenshot, not drawn by the app');
 });
 
 check('the outline opens containers, filters by class, text or address, and moves with the keys', () => {
@@ -406,9 +452,9 @@ check('images are asked for in batches, only for views that draw, and matched by
   // The controller's view (a background) and the label draw; the window and plain views without a
   // background (the spinner is one) do not; the hidden button and its image only with hidden views
   // shown; the off-screen view never.
-  assert.deepEqual(vi.imageCandidates(snapshot, new Set(), false).map((node) => node.id), ['#3', '#5']);
-  assert.deepEqual(vi.imageCandidates(snapshot, new Set(), true).map((node) => node.id), ['#3', '#5', '#7', '#9']);
-  assert.deepEqual(vi.imageCandidates(snapshot, new Set(['#3']), false).map((node) => node.id), ['#5']);
+  assert.deepEqual(vi.imageCandidates(snapshot, new Set(), { showHidden: false, showClipped: false }).map((node) => node.id), ['#3', '#5']);
+  assert.deepEqual(vi.imageCandidates(snapshot, new Set(), { showHidden: true, showClipped: false }).map((node) => node.id), ['#3', '#5', '#7', '#9']);
+  assert.deepEqual(vi.imageCandidates(snapshot, new Set(['#3']), { showHidden: false, showClipped: false }).map((node) => node.id), ['#5']);
   const many = Array.from({ length: 70 }, (_, index) => ({ viewId: index, childIds: index % 2 ? [] : ['#x'] }) as unknown as vi.InspectorNode);
   // Leaves are drawn with their subviews (LookinServer draws a layer alone only when it has
   // sublayers), the rest alone; each call takes at most 32.
