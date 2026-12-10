@@ -38,6 +38,14 @@ Tether may offer more tools than this file lists.
 - `duplicate_emulator`: `device`*, `name`*. Copies a shut-down Android emulator with its apps and
   data under a new name; its AVD ID is made from the name as for `create_simulator`, and a taken
   one is refused, never overwritten. The copy is shut down and boots cold the first time.
+- `list_emulator_snapshots`: `format` (`text` | `json`). A running Android emulator's snapshots,
+  newest first: name, id, when saved, size and whether it can be loaded. Without the Quick Boot
+  state.
+- `save_emulator_snapshot`: `name`*. Saves a running emulator's whole state under a name: 1 to 64
+  letters, digits, single spaces and - _ . , ( ) ' +. A taken name (in any case) is refused.
+- `load_emulator_snapshot`: `name`*. Puts a running emulator back in a snapshot's state (by name
+  or id), discarding the state it is in. Asks the person every time.
+- `delete_emulator_snapshot`: `name`*. Deletes a snapshot for good. Asks the person every time.
 - `remove_device_from_list`: `device`*. Simulators and emulators only; not deleted, and the
   list shows it again while it runs.
 - `unpair_device`: `device`*. A paired real iPhone or iPad only. Closes its mirror and session,
@@ -365,6 +373,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether keychain reset` | `reset_keychain` |
 | `tether incoming-call [ring] <number>`, `tether incoming-call end <number>`, `tether sms <number> <text>` | `incoming_call`, `incoming_sms` |
 | `tether emulator edit <device> [--name n] [--memory MB] [--cores n] [--boot quick\|cold]`, `tether emulator duplicate <device> <name>`, `tether emulator wipe <device>` | `edit_emulator`, `duplicate_emulator`, `wipe_emulator_data` |
+| `tether snapshots [list]`, `tether snapshots save <name>`, `tether snapshots load <name>`, `tether snapshots delete <name>` | `list_emulator_snapshots`, `save_emulator_snapshot`, `load_emulator_snapshot`, `delete_emulator_snapshot` |
 | `tether audit [label] [--id i] [--area x,y,w,h] [--no-contrast] [--largest-text]` | `accessibility_audit` |
 | `tether views`, `tether views tree [--root id] [--depth n]`, `tether views attributes <id>`, `tether views image [id…] [-o file]`, `tether views find [--class c] [--text t]`, `tether views modify <id> <attribute> <value>` (each takes `--bundle-id`) | `lookin_status`, `lookin_hierarchy`, `lookin_view_attributes`, `lookin_view_image`, `lookin_find_views`, `lookin_modify_view` |
 | `tether builds [--scheme s] [--project p] [--since 7d] [--result r] [--limit n]` | `build_history` |

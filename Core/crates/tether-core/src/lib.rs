@@ -51,6 +51,7 @@ pub mod orientation;
 pub mod prompts;
 pub mod server;
 pub mod settings;
+pub mod snapshot;
 pub mod statefile;
 pub mod temporary;
 pub mod terminal;

@@ -23,6 +23,7 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 3. If the device you need is shut down, `boot_device` it; it returns when the device is ready (`cold_boot` starts an
    Android emulator without its saved state, if that is stuck). Boot only what the task needs and leave a device the
    person already had running as it was. `shutdown_device` is for a device you booted and are done with, if the task is over.
+   `save_emulator_snapshot` keeps a running emulator's state to come back to with `load_emulator_snapshot` (which asks).
 4. A real iPhone must be paired and unlocked. If it is locked, use `request_user` (section 9).
 5. `create_simulator` makes a shut-down simulator from a device type (`model`, such as "iPhone 17 Pro", or the Android
    profile "Pixel 9" for an emulator, and optionally `os_version`; `list_simulator_models` lists them); `boot_device`
@@ -124,8 +125,7 @@ as a result. Use refs on added elements for the next gesture.
   `running_only=true` lists only the apps running now, where the device can tell).
 - `launch_app` takes a `bundle_id` or the app's display `name` (case does not matter; if several
   apps match, it lists them), optional `arguments`, `environment` (names and values for the
-  launched process; simulators only) and `terminate_running=true` to start from a clean launch.
-  `terminate_app` quits one.
+  launched process; simulators only) and `terminate_running=true` to start from a clean launch. `terminate_app` quits one.
 - `install_app` takes the absolute `path` of a `.app`, `.ipa` or (Android) `.apk`; a wrong kind is
   refused. `uninstall_app` removes an app and its data. Both ask the person first (section 8).
 - `open_url` opens a web page or deep link, after the person approves.
@@ -145,12 +145,11 @@ as a result. Use refs on added elements for the next gesture.
    project, or folder holding one).
 2. `build_and_run` with `project`, `scheme` (or Gradle module on Android) and optional `configuration`
    (default Debug) builds, installs and launches after approval, returning compiler errors on failure.
-3. After it launches, look (section 2) and check the change on the device. A successful build
-   is not a working feature.
+3. After it launches, look (section 2) and check the change on the device. A successful build is not a working feature.
 
 ## 8. When a tool needs the person's approval
 
-`install_app`, `uninstall_app`, `delete_simulator`, `wipe_emulator_data`, `open_url`, `download_app_data`,
+`install_app`, `uninstall_app`, `delete_simulator`, `wipe_emulator_data`, `load_emulator_snapshot`, `delete_emulator_snapshot`, `open_url`, `download_app_data`,
 `write_app_file`, `build_and_run`, `lookin_modify_view`, `set_tether_setting`, `unpair_device`, `start_browser_pairing` and `network_start` make Tether ask the person (in its window, the daemon's terminal, a notification, or the
 terminal a person typed the `tether` command in) and wait for their answer. That wait is normal.
 

@@ -600,6 +600,34 @@ pub trait DeviceSession: Send + Sync {
         Err(DeviceError::Unsupported("pasting text".into()))
     }
 
+    // MARK: Emulator snapshots
+
+    /// The snapshots of a running Android emulator, newest first, without its Quick Boot state.
+    async fn list_emulator_snapshots(
+        &self,
+    ) -> DeviceResult<Vec<crate::snapshot::EmulatorSnapshot>> {
+        Err(DeviceError::Unsupported("snapshots".into()))
+    }
+
+    /// Saves the running emulator's state under `name`, which must be free.
+    async fn save_emulator_snapshot(
+        &self,
+        _name: &str,
+    ) -> DeviceResult<crate::snapshot::EmulatorSnapshot> {
+        Err(DeviceError::Unsupported("snapshots".into()))
+    }
+
+    /// Puts the emulator back in the state of the snapshot with this name or id, discarding
+    /// the state it is in.
+    async fn load_emulator_snapshot(&self, _name: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("snapshots".into()))
+    }
+
+    /// Deletes the snapshot with this name or id.
+    async fn delete_emulator_snapshot(&self, _name: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("snapshots".into()))
+    }
+
     async fn get_camera_feed(&self) -> DeviceResult<CameraFeedReport> {
         Err(DeviceError::Unsupported(
             "reading the simulator camera".into(),

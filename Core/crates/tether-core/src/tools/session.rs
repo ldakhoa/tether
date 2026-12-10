@@ -381,6 +381,16 @@ impl ToolSession {
                     what,
                 }
             }
+            ToolCall::Snapshots(call) => {
+                let Some((title, detail, what)) = call.approval(&client, device_descriptor)? else {
+                    return Ok(None);
+                };
+                Approval {
+                    title,
+                    detail,
+                    what,
+                }
+            }
             ToolCall::AppActions(call) => {
                 let Some((title, detail, what)) = call.approval(&client, device) else {
                     return Ok(None);

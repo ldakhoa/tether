@@ -42,6 +42,7 @@ pub mod prompts;
 pub mod remote_tools;
 pub mod server;
 pub mod settings;
+pub mod snapshots;
 pub mod types;
 pub mod user_defaults;
 pub mod webinspector;

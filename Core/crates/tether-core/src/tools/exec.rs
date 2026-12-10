@@ -101,6 +101,17 @@ impl Executor<'_> {
             ToolCall::Simulators(call) => {
                 return super::simulators::run(self.host, self.owner, device, call).await;
             }
+            ToolCall::Snapshots(call) => {
+                let device = require(device)?;
+                super::snapshots::refuse_unless_running_emulator(device)?;
+                let session = self.host.registry.session(&device.id).await?;
+                let output = super::snapshots::run(session.as_ref(), device, call).await?;
+                if let super::snapshots::SnapshotsCall::Load { .. } = call {
+                    // The screen is another one now: element refs from before mean nothing.
+                    self.retire_refs(&device.id);
+                }
+                return Ok(output);
+            }
             ToolCall::Navigation(NavigationCall::Rotate(target)) => {
                 // The device's own session: the upright one would hide how it is held.
                 let device = require(device)?;
@@ -682,6 +693,7 @@ impl Executor<'_> {
             | ToolCall::Alert(_)
             | ToolCall::Web(_)
             | ToolCall::Simulators(_)
+            | ToolCall::Snapshots(_)
             | ToolCall::AppFiles(_)
             | ToolCall::Window(_)
             | ToolCall::Tether(_)

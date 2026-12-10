@@ -341,6 +341,27 @@ impl DeviceSession for UprightSession {
         self.inner.paste_text(text, insert).await
     }
 
+    async fn list_emulator_snapshots(
+        &self,
+    ) -> DeviceResult<Vec<crate::snapshot::EmulatorSnapshot>> {
+        self.inner.list_emulator_snapshots().await
+    }
+
+    async fn save_emulator_snapshot(
+        &self,
+        name: &str,
+    ) -> DeviceResult<crate::snapshot::EmulatorSnapshot> {
+        self.inner.save_emulator_snapshot(name).await
+    }
+
+    async fn load_emulator_snapshot(&self, name: &str) -> DeviceResult<()> {
+        self.inner.load_emulator_snapshot(name).await
+    }
+
+    async fn delete_emulator_snapshot(&self, name: &str) -> DeviceResult<()> {
+        self.inner.delete_emulator_snapshot(name).await
+    }
+
     async fn get_camera_feed(&self) -> DeviceResult<CameraFeedReport> {
         self.inner.get_camera_feed().await
     }

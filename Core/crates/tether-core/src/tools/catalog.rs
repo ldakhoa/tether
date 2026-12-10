@@ -108,6 +108,10 @@ pub enum Tool {
     WipeEmulatorData,
     EditEmulator,
     DuplicateEmulator,
+    ListEmulatorSnapshots,
+    SaveEmulatorSnapshot,
+    LoadEmulatorSnapshot,
+    DeleteEmulatorSnapshot,
     SetDeviceLanguage,
     ListAppFiles,
     ReadAppFile,
@@ -136,7 +140,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 115] = [
+    pub const ALL: [Self; 119] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -238,6 +242,10 @@ impl Tool {
         Self::WipeEmulatorData,
         Self::EditEmulator,
         Self::DuplicateEmulator,
+        Self::ListEmulatorSnapshots,
+        Self::SaveEmulatorSnapshot,
+        Self::LoadEmulatorSnapshot,
+        Self::DeleteEmulatorSnapshot,
         Self::SetDeviceLanguage,
         Self::ListAppFiles,
         Self::ReadAppFile,
@@ -398,6 +406,10 @@ impl Tool {
             | Self::WipeEmulatorData
             | Self::EditEmulator
             | Self::DuplicateEmulator => super::simulators::name(self),
+            Self::ListEmulatorSnapshots
+            | Self::SaveEmulatorSnapshot
+            | Self::LoadEmulatorSnapshot
+            | Self::DeleteEmulatorSnapshot => super::snapshots::name(self),
             Self::SetDeviceLanguage => super::language::NAME,
             Self::ListAppFiles | Self::ReadAppFile | Self::WriteAppFile => {
                 super::app_files::name(self)
@@ -479,6 +491,9 @@ impl Tool {
                 | Self::WipeEmulatorData
                 | Self::EditEmulator
                 | Self::DuplicateEmulator
+                | Self::SaveEmulatorSnapshot
+                | Self::LoadEmulatorSnapshot
+                | Self::DeleteEmulatorSnapshot
                 | Self::SetDeviceLanguage
                 | Self::WriteAppFile
                 | Self::UnpairDevice
@@ -500,6 +515,8 @@ impl Tool {
                 | Self::EvaluateWebviewJs
                 | Self::DeleteSimulator
                 | Self::WipeEmulatorData
+                | Self::LoadEmulatorSnapshot
+                | Self::DeleteEmulatorSnapshot
                 | Self::WriteAppFile
                 | Self::SetTetherSetting
                 | Self::UnpairDevice
@@ -529,6 +546,8 @@ impl Tool {
                 | Self::ResetKeychain
                 | Self::DeleteSimulator
                 | Self::WipeEmulatorData
+                | Self::LoadEmulatorSnapshot
+                | Self::DeleteEmulatorSnapshot
                 | Self::UnpairDevice
         )
     }
@@ -663,6 +682,10 @@ impl Tool {
             | Self::WipeEmulatorData
             | Self::EditEmulator
             | Self::DuplicateEmulator => super::simulators::title(self),
+            Self::ListEmulatorSnapshots
+            | Self::SaveEmulatorSnapshot
+            | Self::LoadEmulatorSnapshot
+            | Self::DeleteEmulatorSnapshot => super::snapshots::title(self),
             Self::SetDeviceLanguage => super::language::TITLE,
             Self::ListAppFiles | Self::ReadAppFile | Self::WriteAppFile => {
                 super::app_files::title(self)
@@ -865,6 +888,10 @@ impl Tool {
             | Self::WipeEmulatorData
             | Self::EditEmulator
             | Self::DuplicateEmulator => super::simulators::description(self),
+            Self::ListEmulatorSnapshots
+            | Self::SaveEmulatorSnapshot
+            | Self::LoadEmulatorSnapshot
+            | Self::DeleteEmulatorSnapshot => super::snapshots::description(self),
             Self::SetDeviceLanguage => super::language::DESCRIPTION,
             Self::ListAppFiles | Self::ReadAppFile | Self::WriteAppFile => {
                 super::app_files::description(self)
@@ -925,6 +952,7 @@ impl Tool {
                 | Self::GetUserDefaults
                 | Self::ListAppFiles
                 | Self::ReadAppFile
+                | Self::ListEmulatorSnapshots
         );
         if read_only {
             return Annotations {
@@ -948,6 +976,8 @@ impl Tool {
                     | Self::EvaluateWebviewJs
                     | Self::DeleteSimulator
                     | Self::WipeEmulatorData
+                    | Self::LoadEmulatorSnapshot
+                    | Self::DeleteEmulatorSnapshot
                     | Self::UnpairDevice
             )),
             idempotent: Some(matches!(
@@ -1652,6 +1682,10 @@ impl Tool {
             | Self::WipeEmulatorData
             | Self::EditEmulator
             | Self::DuplicateEmulator => super::simulators::input_schema(self),
+            Self::ListEmulatorSnapshots
+            | Self::SaveEmulatorSnapshot
+            | Self::LoadEmulatorSnapshot
+            | Self::DeleteEmulatorSnapshot => super::snapshots::input_schema(self),
             Self::SetDeviceLanguage => super::language::input_schema(),
             Self::ListAppFiles | Self::ReadAppFile | Self::WriteAppFile => {
                 super::app_files::input_schema(self)
@@ -1976,7 +2010,7 @@ pub fn instructions() -> &'static str {
      To see an app in another language and region for good, use set_device_language (the whole device changes and get_device_settings shows it; set the old language back afterwards); launch_app with language or locale changes one launch of one app only. \
      To see or change the files an app keeps (a saved document, a cached response, a database), use list_app_files, read_app_file and write_app_file on a simulator or an Android emulator; write_app_file asks the user first and keeps a file it replaces on this Mac. \
      To test an app's camera on a simulator, use set_camera_feed with an image, a video or this Mac's camera and the app's bundle_id; only apps launched that way see it. \
-     To turn a simulator or an Android emulator, use rotate; to fold or unfold a foldable (an iPhone Duo simulator, a foldable Android device), use set_device_setting with posture (closed, half_open or open) or hinge_angle, and look again afterwards, since the screen in use changes; go_back goes back one screen (Android's Back key, the navigation bar's back button or a swipe from the left edge on an iPhone or iPad) and hide_keyboard closes the on-screen keyboard; each says what it did, so check the screen afterwards. launch_app takes an app's name instead of its bundle_id and, on simulators, environment variables for the app; list_apps with running_only shows what is running. create_simulator makes a new simulator (boot_device starts it; list_simulator_models lists the device types and OS versions there are) and delete_simulator removes one with everything in it; wipe_emulator_data erases a shut-down Android emulator's apps and data, edit_emulator reads or changes its memory, cores, name and boot option, duplicate_emulator copies it, and boot_device with cold_boot starts one without its saved state. \
+     To turn a simulator or an Android emulator, use rotate; to fold or unfold a foldable (an iPhone Duo simulator, a foldable Android device), use set_device_setting with posture (closed, half_open or open) or hinge_angle, and look again afterwards, since the screen in use changes; go_back goes back one screen (Android's Back key, the navigation bar's back button or a swipe from the left edge on an iPhone or iPad) and hide_keyboard closes the on-screen keyboard; each says what it did, so check the screen afterwards. launch_app takes an app's name instead of its bundle_id and, on simulators, environment variables for the app; list_apps with running_only shows what is running. create_simulator makes a new simulator (boot_device starts it; list_simulator_models lists the device types and OS versions there are) and delete_simulator removes one with everything in it; wipe_emulator_data erases a shut-down Android emulator's apps and data, edit_emulator reads or changes its memory, cores, name and boot option, duplicate_emulator copies it, and boot_device with cold_boot starts one without its saved state. To come back to a running Android emulator's state later, save_emulator_snapshot saves it under a name, list_emulator_snapshots lists the saved ones, and load_emulator_snapshot and delete_emulator_snapshot (which ask the person) restore or remove one. \
      Tether's window is for the person watching; no tool needs it. When the user asks, select_device shows a device there, start_mirroring and stop_mirroring start and stop its mirror, reconnect_mirroring fixes a frozen one and remove_device_from_list tidies the list; unpair_device makes this Mac stop trusting a real iPhone or iPad, only when the user asks. \
      get_tether_settings lists the settings of Tether itself an agent may change and set_tether_setting changes one after the user approves; export_diagnostics writes Tether's scrubbed diagnostics to a zip on this Mac for a bug report, and sends nothing anywhere. \
      When the user wants someone elsewhere to see and control this Mac's devices in a web browser, start_browser_pairing turns browser access on until Tether quits and returns the page's links and a pairing code that lasts a few minutes: give them to that person and do not call it otherwise. \
@@ -2170,6 +2204,8 @@ mod tests {
             Tool::ResetKeychain,
             Tool::DeleteSimulator,
             Tool::WipeEmulatorData,
+            Tool::LoadEmulatorSnapshot,
+            Tool::DeleteEmulatorSnapshot,
             Tool::UnpairDevice,
         ] {
             assert!(!list.tools.contains(&erasing));

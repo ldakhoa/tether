@@ -151,6 +151,10 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("edit_emulator", "emulator edit"),
     ("duplicate_emulator", "emulator duplicate"),
     ("wipe_emulator_data", "emulator wipe"),
+    ("list_emulator_snapshots", "snapshots"),
+    ("save_emulator_snapshot", "snapshots save"),
+    ("load_emulator_snapshot", "snapshots load"),
+    ("delete_emulator_snapshot", "snapshots delete"),
     ("get_user_defaults", "defaults"),
     ("set_user_default", "defaults <bundle-id> set"),
     ("delete_user_default", "defaults <bundle-id> delete"),
@@ -2156,6 +2160,33 @@ fn emulator(p: &Parsed) -> Built {
     }
 }
 
+/// `snapshots [list]`, `snapshots save|load|delete <name>`: a running emulator's snapshots. The
+/// name is the words after the action, so it needs no quotes.
+fn snapshots(p: &Parsed) -> Built {
+    let action = p.positionals.first().map_or("list", String::as_str);
+    let name = || -> Result<Map<String, Value>, String> {
+        let name = p.positionals[1..].join(" ");
+        if name.trim().is_empty() {
+            return Err("missing snapshot name".into());
+        }
+        Ok(Map::from_iter([("name".into(), json!(name))]))
+    };
+    match action {
+        "list" => {
+            at_most(p, 1)?;
+            let mut args = Map::new();
+            json_format(p, &mut args);
+            plan("list_emulator_snapshots", args)
+        }
+        "save" => plan("save_emulator_snapshot", name()?),
+        "load" => plan("load_emulator_snapshot", name()?),
+        "delete" => plan("delete_emulator_snapshot", name()?),
+        other => Err(format!(
+            "unknown action \"{other}\"; use list, save, load or delete"
+        )),
+    }
+}
+
 // MARK: App preferences
 
 fn defaults(p: &Parsed) -> Built {
@@ -3213,6 +3244,22 @@ pub static COMMANDS: &[Cmd] = &[
 The emulator must be stopped. Without <device>, --device or $TETHER_DEVICE names it.",
         example: "tether emulator edit \"Pixel 9\" --memory 4096 --boot cold\n  tether emulator duplicate \"Pixel 9\" \"Pixel 9 clean\"\n  tether emulator wipe \"Pixel 9 clean\"",
         build: emulator,
+    },
+    Cmd {
+        name: "snapshots",
+        group: Group::Devices,
+        summary: "List, save, load or delete a running Android emulator's snapshots.",
+        usage: "[list] | save <name> | load <name> | delete <name>",
+        options: &[],
+        max_positionals: usize::MAX,
+        notes: "  list    The snapshots, newest first (the default).
+  save    Save the emulator's whole state under a new name.
+  load    Put the emulator back in a snapshot's state (asks you first, every time).
+  delete  Delete a snapshot for good (asks you first, every time).
+
+A name is 1 to 64 letters, digits, spaces and - _ . , ( ) ' +; load and delete also take an id.",
+        example: "tether snapshots save Logged in\n  tether snapshots --device \"Pixel 9\"\n  tether snapshots load Logged in",
+        build: snapshots,
     },
     Cmd {
         name: "screenshot",
@@ -5316,6 +5363,30 @@ mod tests {
         );
         assert!(refused("emulator", &["wipe", "Pixel", "--memory", "512"]).contains("--memory"));
         assert!(refused("emulator", &["delete"]).contains("edit, duplicate or wipe"));
+
+        maps(&["snapshots"], "list_emulator_snapshots", json!({}));
+        maps(
+            &["snapshots", "list", "--json"],
+            "list_emulator_snapshots",
+            json!({"format": "json"}),
+        );
+        maps(
+            &["snapshots", "save", "Logged", "in"],
+            "save_emulator_snapshot",
+            json!({"name": "Logged in"}),
+        );
+        maps(
+            &["snapshots", "load", "Logged in"],
+            "load_emulator_snapshot",
+            json!({"name": "Logged in"}),
+        );
+        maps(
+            &["snapshots", "delete", "Logged_in"],
+            "delete_emulator_snapshot",
+            json!({"name": "Logged_in"}),
+        );
+        assert!(refused("snapshots", &["save"]).contains("snapshot name"));
+        assert!(refused("snapshots", &["restore", "x"]).contains("list, save, load or delete"));
     }
 
     #[test]

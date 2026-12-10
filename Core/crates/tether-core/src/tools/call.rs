@@ -305,6 +305,8 @@ pub enum ToolCall {
     /// `create_simulator`, `delete_simulator`, `list_simulator_models`, `wipe_emulator_data`,
     /// `edit_emulator` and `duplicate_emulator`.
     Simulators(SimulatorsCall),
+    /// The emulator snapshot tools.
+    Snapshots(super::snapshots::SnapshotsCall),
     /// What Tether's window shows or trusts: `select_device`, the mirroring tools,
     /// `remove_device_from_list`, `unpair_device`.
     Window(WindowCall),
@@ -927,6 +929,12 @@ impl ToolCall {
             | Tool::WipeEmulatorData
             | Tool::EditEmulator
             | Tool::DuplicateEmulator => Self::Simulators(SimulatorsCall::parse(tool, args)?),
+            Tool::ListEmulatorSnapshots
+            | Tool::SaveEmulatorSnapshot
+            | Tool::LoadEmulatorSnapshot
+            | Tool::DeleteEmulatorSnapshot => {
+                Self::Snapshots(super::snapshots::SnapshotsCall::parse(tool, args)?)
+            }
             Tool::SelectDevice
             | Tool::StartMirroring
             | Tool::StopMirroring
@@ -1044,6 +1052,8 @@ impl ToolCall {
                             | Tool::WipeEmulatorData
                             | Tool::EditEmulator
                             | Tool::DuplicateEmulator
+                            | Tool::LoadEmulatorSnapshot
+                            | Tool::DeleteEmulatorSnapshot
                             | Tool::GetTetherSettings
                             | Tool::SetTetherSetting
                             | Tool::ExportDiagnostics
@@ -1214,6 +1224,7 @@ impl ToolCall {
             Self::Alert(call) => super::alert::summary(call),
             Self::Navigation(call) => call.summary(),
             Self::Simulators(call) => call.summary(),
+            Self::Snapshots(call) => call.summary(),
             Self::Window(call) => call.summary(),
             Self::Tether(call) => call.summary(),
             Self::Browser(call) => call.summary(),

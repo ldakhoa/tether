@@ -24,6 +24,7 @@ struct BrowserToolsTests {
         "list_app_permissions", "set_ca_debug", "simulate_memory_warning", "incoming_call", "incoming_sms",
         "get_camera_feed", "set_camera_feed", "get_foreground_app",
         "get_user_defaults", "list_app_files", "read_app_file",
+        "list_emulator_snapshots", "save_emulator_snapshot",
     ]
     /// The tools that act on the Mac rather than a device (the New Simulator sheet), after `listed`.
     static let onTheMac = ["list_simulator_models", "create_simulator"]
@@ -124,6 +125,8 @@ struct BrowserToolsTests {
             ("set_user_default", #"{"bundle_id":"com.example.Notes","key":"a","value":1}"#),
             ("delete_user_default", #"{"bundle_id":"com.example.Notes","key":"a"}"#),
             ("download_app_data", #"{"bundle_id":"com.example.Notes"}"#),
+            ("load_emulator_snapshot", #"{"name":"Signed in"}"#),
+            ("delete_emulator_snapshot", #"{"name":"Signed in"}"#),
         ] {
             do {
                 _ = try await fixture.call(tool, arguments)

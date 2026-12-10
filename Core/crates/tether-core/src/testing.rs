@@ -341,6 +341,10 @@ pub enum FakeEvent {
     },
     /// An app launched with the simulator camera.
     LaunchWithCamera(String),
+    /// A snapshot saved, loaded or deleted, by name.
+    SnapshotSaved(String),
+    SnapshotLoaded(String),
+    SnapshotDeleted(String),
     /// The device was turned.
     Rotate(DeviceOrientation),
     /// The system Back (Android's key, a TV's Menu button).
@@ -423,6 +427,8 @@ struct SessionState {
     /// Makes `pull_app_file` fail with this message, to test what happens when a copy cannot be
     /// kept.
     pull_failure: Option<String>,
+    /// The emulator's snapshots, newest first; `None` for a device that keeps none.
+    snapshots: Option<Vec<crate::snapshot::EmulatorSnapshot>>,
 }
 
 fn fake_file_entry(name: &str, file: &FakeFile) -> AppFileEntry {
@@ -531,6 +537,7 @@ impl FakeSession {
                 files: HashMap::new(),
                 files_supported: true,
                 pull_failure: None,
+                snapshots: None,
             }),
         }
     }
@@ -751,6 +758,16 @@ impl FakeSession {
     /// Makes every pull fail with `message`, or work again with `None`.
     pub fn set_pull_failure(&self, message: Option<&str>) {
         self.state().pull_failure = message.map(str::to_owned);
+    }
+
+    /// Makes the device keep snapshots, like an Android emulator, starting with these.
+    pub fn set_snapshots(&self, snapshots: Option<Vec<crate::snapshot::EmulatorSnapshot>>) {
+        self.state().snapshots = snapshots;
+    }
+
+    /// The snapshots the device keeps now.
+    pub fn snapshots(&self) -> Option<Vec<crate::snapshot::EmulatorSnapshot>> {
+        self.state().snapshots.clone()
     }
 
     /// What the status bar is overridden with, `None` when it shows the real values.
@@ -1268,6 +1285,86 @@ impl DeviceSession for FakeSession {
             text: text.into(),
             insert,
         });
+        Ok(())
+    }
+
+    async fn list_emulator_snapshots(
+        &self,
+    ) -> DeviceResult<Vec<crate::snapshot::EmulatorSnapshot>> {
+        self.state()
+            .snapshots
+            .clone()
+            .ok_or_else(|| DeviceError::Unsupported("snapshots".into()))
+    }
+
+    async fn save_emulator_snapshot(
+        &self,
+        name: &str,
+    ) -> DeviceResult<crate::snapshot::EmulatorSnapshot> {
+        let mut state = self.state();
+        let Some(snapshots) = state.snapshots.as_mut() else {
+            return Err(DeviceError::Unsupported("snapshots".into()));
+        };
+        if snapshots.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
+            return Err(DeviceError::OperationFailed(format!(
+                "The emulator already has a snapshot named \u{201c}{name}\u{201d}."
+            )));
+        }
+        let snapshot = crate::snapshot::EmulatorSnapshot {
+            id: name.replace(' ', "_"),
+            name: name.to_owned(),
+            created_at: Some(1_700_000_000),
+            size_bytes: Some(2_000_000_000),
+            status: crate::snapshot::SnapshotStatus::Compatible,
+        };
+        snapshots.insert(0, snapshot.clone());
+        state.events.push(FakeEvent::SnapshotSaved(name.to_owned()));
+        Ok(snapshot)
+    }
+
+    async fn load_emulator_snapshot(&self, name: &str) -> DeviceResult<()> {
+        let mut state = self.state();
+        let Some(snapshots) = state.snapshots.as_mut() else {
+            return Err(DeviceError::Unsupported("snapshots".into()));
+        };
+        let Some(index) = snapshots
+            .iter()
+            .position(|s| s.name == name || s.id == name)
+        else {
+            return Err(DeviceError::OperationFailed(format!(
+                "The emulator has no snapshot named \u{201c}{name}\u{201d}."
+            )));
+        };
+        for (i, snapshot) in snapshots.iter_mut().enumerate() {
+            if i == index {
+                snapshot.status = crate::snapshot::SnapshotStatus::Loaded;
+            } else if snapshot.status == crate::snapshot::SnapshotStatus::Loaded {
+                snapshot.status = crate::snapshot::SnapshotStatus::Compatible;
+            }
+        }
+        state
+            .events
+            .push(FakeEvent::SnapshotLoaded(name.to_owned()));
+        Ok(())
+    }
+
+    async fn delete_emulator_snapshot(&self, name: &str) -> DeviceResult<()> {
+        let mut state = self.state();
+        let Some(snapshots) = state.snapshots.as_mut() else {
+            return Err(DeviceError::Unsupported("snapshots".into()));
+        };
+        let Some(index) = snapshots
+            .iter()
+            .position(|s| s.name == name || s.id == name)
+        else {
+            return Err(DeviceError::OperationFailed(format!(
+                "The emulator has no snapshot named \u{201c}{name}\u{201d}."
+            )));
+        };
+        snapshots.remove(index);
+        state
+            .events
+            .push(FakeEvent::SnapshotDeleted(name.to_owned()));
         Ok(())
     }
 

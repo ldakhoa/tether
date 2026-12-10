@@ -73,6 +73,15 @@
 //! Mac ([`recording_answer`]): the host that serves the browser reads the finished movie's path
 //! from `stop_recording`'s answer and lets only the browser that made the recording download it.
 //!
+//! A running Android emulator's snapshots are listed too, and the page may save one:
+//! `list_emulator_snapshots` and `save_emulator_snapshot`. Saving is bounded the same way, since a
+//! snapshot takes as much of the Mac's disk as the emulator has memory: the name follows the rule
+//! for a simulator's ([`check_remote_snapshot_name`]), a taken name is refused rather than
+//! replaced, and one client may have at most [`MAX_REMOTE_SNAPSHOTS`] of the snapshots it saved on
+//! the Mac at once. Loading and deleting stay out, with no argument of the listed tools reaching
+//! them: `load_emulator_snapshot` discards the emulator's state and `delete_emulator_snapshot`
+//! loses a snapshot, both erase data and ask the person, so they are done in Tether on the Mac.
+//!
 //! Calls run through [`ToolSession`] like an agent's, so they appear in the activity list under
 //! the client's name and wait for the device's turn like any other call.
 
@@ -97,6 +106,9 @@ pub const MAX_REMOTE_SIMULATOR_NAME: usize = 64;
 /// How many of the simulators and Android emulators one remote client made may be on the Mac at
 /// once.
 pub const MAX_REMOTE_SIMULATORS: usize = 10;
+/// How many of the emulator snapshots one remote client saved may be on the Mac at once. Each
+/// takes about as much disk as the emulator has memory, a few gigabytes.
+pub const MAX_REMOTE_SNAPSHOTS: usize = 3;
 
 /// A tool a remote client may call, with the arguments it may pass. The device is never one of
 /// them: it comes from the call itself, or, for the tools in [`REMOTE_HOST_TOOLS`], there is
@@ -148,7 +160,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 54] = [
+pub const REMOTE_TOOLS: [RemoteTool; 56] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "reading_order", "format"],
@@ -421,6 +433,15 @@ pub const REMOTE_TOOLS: [RemoteTool; 54] = [
             "hosts",
         ],
     },
+    // A running emulator's snapshots: list and save only (see the module documentation).
+    RemoteTool {
+        tool: Tool::ListEmulatorSnapshots,
+        arguments: &["format"],
+    },
+    RemoteTool {
+        tool: Tool::SaveEmulatorSnapshot,
+        arguments: &["name"],
+    },
 ];
 
 // Camera approval depends on the source. Remote camera calls are checked below before
@@ -448,19 +469,32 @@ pub fn remote_tool(name: &str) -> Option<&'static RemoteTool> {
 /// an Android emulator's AVD ID is made from: a name without one has no AVD ID (Tether's sheet on
 /// the Mac refuses it too), so it is refused for every platform.
 pub fn check_remote_simulator_name(name: &str) -> Result<(), String> {
+    check_browser_name(name, "simulator")
+}
+
+/// Checks a snapshot name a remote client gave, by the rule for a simulator's
+/// ([`check_remote_simulator_name`]). `save_emulator_snapshot` then checks its own rule too
+/// (`crate::snapshot::check_snapshot_name`), which also refuses a leading dot and the emulator's
+/// Quick Boot snapshot.
+pub fn check_remote_snapshot_name(name: &str) -> Result<(), String> {
+    check_browser_name(name, "snapshot")
+}
+
+/// The rule for a name made from a browser; `what` is the thing named, for the messages.
+fn check_browser_name(name: &str, what: &str) -> Result<(), String> {
     let count = name.chars().count();
     if count == 0 || name.trim().is_empty() {
-        return Err("A simulator needs a name.".into());
+        return Err(format!("A {what} needs a name."));
     }
     if count > MAX_REMOTE_SIMULATOR_NAME {
         return Err(format!(
-            "A simulator name made from a browser can be at most {MAX_REMOTE_SIMULATOR_NAME} characters long."
+            "A {what} name made from a browser can be at most {MAX_REMOTE_SIMULATOR_NAME} characters long."
         ));
     }
     if name.trim() != name || name.contains("  ") {
-        return Err(
-            "A simulator name cannot start or end with a space or have two spaces in a row.".into(),
-        );
+        return Err(format!(
+            "A {what} name cannot start or end with a space or have two spaces in a row."
+        ));
     }
     if let Some(bad) = name.chars().find(|c| {
         !(c.is_alphanumeric()
@@ -475,13 +509,13 @@ pub fn check_remote_simulator_name(name: &str) -> Result<(), String> {
             format!("U+{:04X}", bad as u32)
         };
         return Err(format!(
-            "A simulator name can hold letters, digits, spaces and - _ . , ( ) ' + only, not {shown}."
+            "A {what} name can hold letters, digits, spaces and - _ . , ( ) ' + only, not {shown}."
         ));
     }
     if !name.chars().any(|c| c.is_ascii_alphanumeric()) {
-        return Err(
-            "A simulator name needs at least one letter from A to Z or a digit from 0 to 9.".into(),
-        );
+        return Err(format!(
+            "A {what} name needs at least one letter from A to Z or a digit from 0 to 9."
+        ));
     }
     Ok(())
 }
@@ -577,6 +611,12 @@ pub fn remote_arguments(
         check_remote_simulator_name(simulator)
             .map_err(|reason| ToolFailure::Invalid(format!("{name}: {reason}")))?;
     }
+    if spec.tool == Tool::SaveEmulatorSnapshot
+        && let Some(Value::String(snapshot)) = arguments.get("name")
+    {
+        check_remote_snapshot_name(snapshot)
+            .map_err(|reason| ToolFailure::Invalid(format!("save_emulator_snapshot: {reason}")))?;
+    }
     if spec.takes_device() {
         arguments.insert("device".into(), Value::String(device_id.to_owned()));
     }
@@ -653,6 +693,11 @@ impl RemoteTools {
         } else {
             None
         };
+        let saving = if spec.tool == Tool::SaveEmulatorSnapshot {
+            Some(self.reserve_snapshot(&client, device_id).await?)
+        } else {
+            None
+        };
         let session = ToolSession::new(Arc::clone(&self.host), client);
         // A browser cannot open a file on this Mac, so a file it reads comes with the answer.
         session.return_app_files();
@@ -690,6 +735,13 @@ impl RemoteTools {
         {
             reservation.record(id);
         }
+        if let (Some(reservation), Ok(output)) = (saving, &result)
+            && !output.is_error
+            && let Some(Content::Text(text)) = output.content.first()
+            && let Some(id) = super::snapshots::saved_snapshot_id(text)
+        {
+            reservation.record(id);
+        }
         match (spec.tool, result) {
             (Tool::StartRecording | Tool::StopRecording, Ok(output)) if !output.is_error => {
                 let device = self
@@ -701,6 +753,124 @@ impl RemoteTools {
                 Ok(recording_answer(spec.tool, &device.name, &output))
             }
             (_, result) => result,
+        }
+    }
+
+    /// Lets `client` save one more snapshot on the device it named, counting the snapshots it
+    /// saved that are still there.
+    async fn reserve_snapshot(
+        &self,
+        client: &AgentClient,
+        device_id: &str,
+    ) -> Result<SnapshotReservation<'_>, ToolFailure> {
+        let registry = &self.host.registry;
+        let device = registry
+            .resolve(Some(device_id))
+            .await
+            .map_err(|error| ToolFailure::Failed(error.to_string()))?;
+        let devices: Vec<String> = registry
+            .devices(false)
+            .await
+            .into_iter()
+            .map(|device| device.id)
+            .collect();
+        // The device's snapshots now, when it can say; a stopped one is refused by the tool.
+        let existing = if device.state == crate::model::DeviceState::Booted {
+            match registry.session(&device.id).await {
+                Ok(session) => session
+                    .list_emulator_snapshots()
+                    .await
+                    .ok()
+                    .map(|list| list.into_iter().map(|s| s.id).collect::<Vec<_>>()),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        self.host
+            .remote_snapshots
+            .reserve(&client.id, &device.id, existing.as_deref(), &devices)
+    }
+}
+
+/// The emulator snapshots each remote client saved, by client id, so that one client cannot fill
+/// the Mac's disk: see [`MAX_REMOTE_SNAPSHOTS`]. Kept while Tether runs.
+#[derive(Default)]
+pub struct RemoteSnapshots {
+    state: Mutex<HashMap<String, ClientSnapshots>>,
+}
+
+#[derive(Default)]
+struct ClientSnapshots {
+    /// The device id and snapshot id of each snapshot the client saved.
+    made: Vec<(String, String)>,
+    /// Calls to `save_emulator_snapshot` running now.
+    running: usize,
+}
+
+impl RemoteSnapshots {
+    /// Lets `client` save one more snapshot on `device` when fewer than [`MAX_REMOTE_SNAPSHOTS`]
+    /// of the ones it saved are still on the Mac, counting its calls still running. A snapshot
+    /// stops counting when it is not among `existing` (the device's snapshot ids now, when it
+    /// could list them) or its device is not among `devices` (the ids on the Mac now).
+    pub fn reserve(
+        &self,
+        client: &str,
+        device: &str,
+        existing: Option<&[String]>,
+        devices: &[String],
+    ) -> Result<SnapshotReservation<'_>, ToolFailure> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = state.entry(client.to_owned()).or_default();
+        entry.made.retain(|(made_on, id)| {
+            devices.contains(made_on)
+                && (made_on != device || existing.is_none_or(|ids| ids.contains(id)))
+        });
+        if entry.made.len() + entry.running >= MAX_REMOTE_SNAPSHOTS {
+            return Err(ToolFailure::Failed(format!(
+                "This browser has saved {MAX_REMOTE_SNAPSHOTS} emulator snapshots that are still on the Mac, the most it may. Delete some in Tether on the Mac to make room."
+            )));
+        }
+        entry.running += 1;
+        Ok(SnapshotReservation {
+            owner: self,
+            client: client.to_owned(),
+            device: device.to_owned(),
+        })
+    }
+
+    /// How many snapshots `client` saved that it still counts.
+    pub fn count(&self, client: &str) -> usize {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.get(client).map_or(0, |entry| entry.made.len())
+    }
+}
+
+/// One `save_emulator_snapshot` call [`RemoteSnapshots::reserve`] let through; dropping it ends
+/// the call.
+pub struct SnapshotReservation<'a> {
+    owner: &'a RemoteSnapshots,
+    client: String,
+    device: String,
+}
+
+impl SnapshotReservation<'_> {
+    /// The call saved the snapshot `id`.
+    pub fn record(self, id: &str) {
+        let mut state = self.owner.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .entry(self.client.clone())
+            .or_default()
+            .made
+            .push((self.device.clone(), id.to_owned()));
+    }
+}
+
+impl Drop for SnapshotReservation<'_> {
+    fn drop(&mut self) {
+        let mut state = self.owner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = state.get_mut(&self.client) {
+            entry.running = entry.running.saturating_sub(1);
         }
     }
 }
@@ -892,6 +1062,8 @@ mod tests {
                 "network_stop",
                 "network_clear",
                 "network_set_conditions",
+                "list_emulator_snapshots",
+                "save_emulator_snapshot",
             ]
         );
     }
@@ -1291,5 +1463,134 @@ mod tests {
         assert!(simulators.reserve("browser", &existing).is_err());
         drop(again);
         assert!(simulators.reserve("browser", &existing).is_ok());
+    }
+
+    #[test]
+    fn a_browser_may_list_and_save_snapshots_but_never_load_or_delete_one() {
+        for tool in [Tool::LoadEmulatorSnapshot, Tool::DeleteEmulatorSnapshot] {
+            assert!(remote_tool(tool.name()).is_none(), "{tool:?}");
+            assert!(
+                !all_remote_tools().any(|spec| spec.tool == tool),
+                "{tool:?} is listed"
+            );
+            let refused = remote_arguments(tool.name(), "EMU", r#"{"name":"Logged in"}"#);
+            assert!(
+                matches!(&refused, Err(ToolFailure::Invalid(m)) if m.contains("not one of the tools a browser may call")),
+                "{refused:?}"
+            );
+        }
+        // No listed tool takes an argument that could reach them.
+        for spec in all_remote_tools() {
+            for argument in spec.arguments {
+                assert!(
+                    !argument.split('_').any(|word| [
+                        "load", "delete", "restore", "wipe", "snapshot", "tool", "steps"
+                    ]
+                    .contains(&word)),
+                    "{}: {argument}",
+                    spec.name()
+                );
+            }
+        }
+        for (name, arguments) in [
+            ("list_emulator_snapshots", r#"{"name":"Logged in"}"#),
+            ("save_emulator_snapshot", r#"{"name":"A","load":true}"#),
+            (
+                "save_emulator_snapshot",
+                r#"{"name":"A","tool":"load_emulator_snapshot"}"#,
+            ),
+        ] {
+            let refused = remote_arguments(name, "EMU", arguments);
+            assert!(
+                matches!(&refused, Err(ToolFailure::Invalid(m)) if m.contains("a browser cannot pass")),
+                "{name} {arguments}: {refused:?}"
+            );
+        }
+        let (spec, arguments) =
+            remote_arguments("save_emulator_snapshot", "EMU", r#"{"name":"Logged in"}"#).unwrap();
+        assert_eq!(spec.tool, Tool::SaveEmulatorSnapshot);
+        assert_eq!(arguments["device"], "EMU");
+        assert!(spec.takes_device());
+    }
+
+    #[test]
+    fn snapshot_names_from_a_browser_follow_the_simulator_rule() {
+        for name in ["Logged in", "Café (2) it’s+ok", "v1.2_beta-3"] {
+            assert_eq!(check_remote_snapshot_name(name), Ok(()), "{name}");
+        }
+        for name in [
+            " Logged in",
+            "a  b",
+            "a/b",
+            "Ωμέγα",
+            "rtl\u{202E}",
+            &"x".repeat(65),
+        ] {
+            let refused = remote_arguments(
+                "save_emulator_snapshot",
+                "EMU",
+                &serde_json::json!({ "name": name }).to_string(),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&refused, ToolFailure::Invalid(m) if m.starts_with("save_emulator_snapshot: A snapshot")),
+                "{name:?}: {refused:?}"
+            );
+        }
+        // The simulator messages are unchanged.
+        assert_eq!(
+            check_remote_simulator_name("").unwrap_err(),
+            "A simulator needs a name."
+        );
+    }
+
+    #[test]
+    fn one_client_may_keep_a_bounded_number_of_snapshots() {
+        let snapshots = RemoteSnapshots::default();
+        let devices = vec!["EMU".to_owned(), "OTHER".to_owned()];
+        let mut existing: Vec<String> = Vec::new();
+        for index in 0..MAX_REMOTE_SNAPSHOTS {
+            let reservation = snapshots
+                .reserve("browser", "EMU", Some(&existing), &devices)
+                .unwrap();
+            let id = format!("snap-{index}");
+            reservation.record(&id);
+            existing.push(id);
+        }
+        assert_eq!(snapshots.count("browser"), MAX_REMOTE_SNAPSHOTS);
+        let error = snapshots
+            .reserve("browser", "OTHER", None, &devices)
+            .err()
+            .unwrap();
+        assert!(
+            matches!(&error, ToolFailure::Failed(m) if m.contains("the most it may")),
+            "{error:?}"
+        );
+        // Another client has its own allowance.
+        drop(
+            snapshots
+                .reserve("other", "EMU", Some(&existing), &devices)
+                .unwrap(),
+        );
+        // A device that cannot list keeps its snapshots counted.
+        assert!(snapshots.reserve("browser", "EMU", None, &devices).is_err());
+        // A snapshot deleted on the Mac makes room again, and calls running at once count too.
+        existing.remove(0);
+        let again = snapshots
+            .reserve("browser", "EMU", Some(&existing), &devices)
+            .unwrap();
+        assert!(
+            snapshots
+                .reserve("browser", "EMU", Some(&existing), &devices)
+                .is_err()
+        );
+        drop(again);
+        // An emulator gone from the Mac takes its snapshots with it.
+        assert!(
+            snapshots
+                .reserve("browser", "OTHER", None, &["OTHER".to_owned()])
+                .is_ok()
+        );
+        assert_eq!(snapshots.count("browser"), 0);
     }
 }

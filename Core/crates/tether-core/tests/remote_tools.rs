@@ -745,6 +745,8 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "get_user_defaults",
             "list_app_files",
             "read_app_file",
+            "list_emulator_snapshots",
+            "save_emulator_snapshot",
         ]
     );
 }
@@ -1364,4 +1366,150 @@ mod network {
         assert!(conditions[0].ends_with("3G"), "{conditions:?}");
         assert!(conditions[2].ends_with("off"), "{conditions:?}");
     }
+}
+
+/// The sample devices and a running Android emulator, "EMU", with no snapshots yet.
+fn with_running_emulator(h: &Harness) {
+    use tether_core::model::*;
+    let mut devices = tether_core::testing::sample_devices("fake");
+    devices.push(DeviceDescriptor {
+        id: "EMU".into(),
+        name: "Test Pixel".into(),
+        kind: DeviceKind::Emulator,
+        platform: DevicePlatform::Android,
+        os_version: "15".into(),
+        model_name: "Pixel 9".into(),
+        model_identifier: None,
+        state: DeviceState::Booted,
+        backend_id: "fake".into(),
+        unavailability_reason: None,
+    });
+    h.backend.set_devices(devices);
+    h.backend
+        .fake_session("EMU")
+        .unwrap()
+        .set_snapshots(Some(Vec::new()));
+}
+
+async fn call_on_emulator(
+    h: &Harness,
+    client: AgentClient,
+    tool: &str,
+    arguments: &str,
+) -> Result<tether_core::tools::ToolOutput, ToolFailure> {
+    RemoteTools::new(h.host.clone())
+        .call(
+            client,
+            "EMU",
+            tool,
+            arguments,
+            Duration::from_secs(10),
+            CancellationToken::new(),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_browser_lists_and_saves_snapshots_within_a_limit_and_never_loads_or_deletes() {
+    use tether_core::tools::remote::MAX_REMOTE_SNAPSHOTS;
+    let h = Harness::new(vec![]);
+    with_running_emulator(&h);
+    let me = browser();
+    for index in 0..MAX_REMOTE_SNAPSHOTS {
+        let saved = call_on_emulator(
+            &h,
+            me.clone(),
+            "save_emulator_snapshot",
+            &format!(r#"{{"name":"Step {index}"}}"#),
+        )
+        .await
+        .unwrap();
+        assert!(
+            saved.joined_text().contains(&format!("(id Step_{index}")),
+            "{}",
+            saved.joined_text()
+        );
+    }
+    assert_eq!(h.host.remote_snapshots.count(&me.id), MAX_REMOTE_SNAPSHOTS);
+    let listed: Value = serde_json::from_str(
+        &call_on_emulator(
+            &h,
+            me.clone(),
+            "list_emulator_snapshots",
+            r#"{"format":"json"}"#,
+        )
+        .await
+        .unwrap()
+        .joined_text(),
+    )
+    .unwrap();
+    assert_eq!(
+        listed["snapshots"].as_array().unwrap().len(),
+        MAX_REMOTE_SNAPSHOTS
+    );
+
+    let error = call_on_emulator(
+        &h,
+        me.clone(),
+        "save_emulator_snapshot",
+        r#"{"name":"More"}"#,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, ToolFailure::Failed(m) if m.contains("the most it may")),
+        "{error:?}"
+    );
+    // One deleted on the Mac makes room.
+    let session = h.backend.fake_session("EMU").unwrap();
+    let mut kept = session.snapshots().unwrap();
+    kept.retain(|s| s.name != "Step 0");
+    session.set_snapshots(Some(kept));
+    call_on_emulator(
+        &h,
+        me.clone(),
+        "save_emulator_snapshot",
+        r#"{"name":"More"}"#,
+    )
+    .await
+    .unwrap();
+    // A taken name is refused, not replaced, and counts nothing.
+    let other = AgentClient::new("Other Browser");
+    let taken = call_on_emulator(
+        &h,
+        other.clone(),
+        "save_emulator_snapshot",
+        r#"{"name":"more"}"#,
+    )
+    .await;
+    assert!(
+        matches!(&taken, Err(ToolFailure::Failed(m)) if m.contains("already has a snapshot")),
+        "{taken:?}"
+    );
+    assert_eq!(h.host.remote_snapshots.count(&other.id), 0);
+
+    // Loading and deleting are not the browser's, whatever it sends.
+    for tool in ["load_emulator_snapshot", "delete_emulator_snapshot"] {
+        let refused = call_on_emulator(&h, me.clone(), tool, r#"{"name":"More"}"#)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&refused, ToolFailure::Invalid(m) if m.contains("not one of the tools a browser may call")),
+            "{refused:?}"
+        );
+    }
+    let batch = call_on_emulator(
+        &h,
+        me.clone(),
+        "batch",
+        r#"{"steps":[{"tool":"load_emulator_snapshot","arguments":{"name":"More"}}]}"#,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(&batch, ToolFailure::Invalid(_)), "{batch:?}");
+    assert!(!session.events().iter().any(|e| matches!(
+        e,
+        FakeEvent::SnapshotLoaded(_) | FakeEvent::SnapshotDeleted(_)
+    )));
+    assert!(h.approvals.asked.lock().unwrap().is_empty());
 }

@@ -25,6 +25,7 @@ pub mod settings;
 mod settle;
 mod simulator_controls;
 pub mod simulators;
+pub mod snapshots;
 pub mod standalone;
 pub mod tether_app;
 pub mod user_defaults;
@@ -202,6 +203,8 @@ pub struct ToolHost {
     pub temporary: crate::temporary::TemporarySimulators,
     /// The simulators each paired browser made, which bound how many it may make.
     pub remote_simulators: remote::RemoteSimulators,
+    /// The emulator snapshots each paired browser saved, which bound how many it may save.
+    pub remote_snapshots: remote::RemoteSnapshots,
     /// How long an approval question waits for an answer before the call gives up.
     pub approval_timeout: Duration,
     pub paths: HostPaths,
@@ -255,6 +258,7 @@ impl ToolHost {
             ax_refs: Default::default(),
             temporary: crate::temporary::TemporarySimulators::default(),
             remote_simulators: remote::RemoteSimulators::default(),
+            remote_snapshots: remote::RemoteSnapshots::default(),
             approval_timeout: Self::DEFAULT_APPROVAL_TIMEOUT,
             paths,
             headless: false,

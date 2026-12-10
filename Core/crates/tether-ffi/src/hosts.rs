@@ -353,6 +353,19 @@ pub trait FfiSessionHost: Send + Sync {
     async fn send_emulator_event(&self, event: FfiEmulatorEvent) -> Result<(), FfiDeviceError>;
     async fn add_media(&self, paths: Vec<String>) -> Result<(), FfiDeviceError>;
     async fn paste_text(&self, text: String, insert: bool) -> Result<(), FfiDeviceError>;
+    /// A running emulator's snapshots, newest first, without its Quick Boot state.
+    async fn list_emulator_snapshots(
+        &self,
+    ) -> Result<Vec<crate::snapshots::FfiEmulatorSnapshot>, FfiDeviceError>;
+    /// Saves the emulator's state under `name`, which must be free; returns the new snapshot.
+    async fn save_emulator_snapshot(
+        &self,
+        name: String,
+    ) -> Result<crate::snapshots::FfiEmulatorSnapshot, FfiDeviceError>;
+    /// Loads the snapshot with this name or id.
+    async fn load_emulator_snapshot(&self, name: String) -> Result<(), FfiDeviceError>;
+    /// Deletes the snapshot with this name or id.
+    async fn delete_emulator_snapshot(&self, name: String) -> Result<(), FfiDeviceError>;
     async fn get_camera_feed(&self) -> Result<FfiCameraFeedReport, FfiDeviceError>;
     async fn set_camera_mirror(&self, mirror: String) -> Result<(), FfiDeviceError>;
     async fn list_cameras(&self) -> Result<Vec<FfiMacCamera>, FfiDeviceError>;
@@ -811,6 +824,33 @@ impl DeviceSession for SessionAdapter {
 
     async fn paste_text(&self, text: &str, insert: bool) -> DeviceResult<()> {
         Ok(self.0.paste_text(text.into(), insert).await?)
+    }
+
+    async fn list_emulator_snapshots(
+        &self,
+    ) -> DeviceResult<Vec<tether_core::snapshot::EmulatorSnapshot>> {
+        Ok(self
+            .0
+            .list_emulator_snapshots()
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    async fn save_emulator_snapshot(
+        &self,
+        name: &str,
+    ) -> DeviceResult<tether_core::snapshot::EmulatorSnapshot> {
+        Ok(self.0.save_emulator_snapshot(name.into()).await?.into())
+    }
+
+    async fn load_emulator_snapshot(&self, name: &str) -> DeviceResult<()> {
+        Ok(self.0.load_emulator_snapshot(name.into()).await?)
+    }
+
+    async fn delete_emulator_snapshot(&self, name: &str) -> DeviceResult<()> {
+        Ok(self.0.delete_emulator_snapshot(name.into()).await?)
     }
 
     async fn get_camera_feed(&self) -> DeviceResult<CameraFeedReport> {
