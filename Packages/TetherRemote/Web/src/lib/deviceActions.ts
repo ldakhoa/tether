@@ -180,6 +180,21 @@ export function muteArguments(mute: boolean, previous: number | null): { setting
   return { setting: 'volume', value };
 }
 
+/** More Actions' Mute item while a change is under way: a simulator's volume moves one button
+ *  press at a time, so muting can take a few seconds. */
+export function muteMenuItem(muted: boolean, busy: boolean): { label: string; disabled: boolean } {
+  if (busy) return { label: muted ? 'Unmuting…' : 'Muting…', disabled: true };
+  return { label: muted ? 'Unmute' : 'Mute', disabled: false };
+}
+
+/** What the page says while, and once, a simulator is muted or unmuted. */
+export function muteProgress(name: string, mute: boolean, done: boolean): string {
+  if (done) return mute ? `Muted ${name}.` : `Unmuted ${name}.`;
+  return mute
+    ? `Muting ${name}: the volume steps down one button press at a time…`
+    : `Unmuting ${name}: the volume steps up one button press at a time…`;
+}
+
 /** The volume in `get_device_settings`' JSON (a fraction 0 to 1), or null when it has none. */
 export function volumeFrom(result: RemoteResult): number | null {
   const value = parseJSON<{ settings?: { volume?: { value?: unknown } } }>(result, 'device settings')

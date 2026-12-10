@@ -431,3 +431,25 @@ enum SimulatorLocation {
         }
     }
 }
+
+/// The settings support worked out from a recent read of a simulator's settings. Reading them takes a
+/// second or more (`simctl ui` twice, the accessibility preferences, the audio port), and
+/// `set_device_setting` asks for the support before every change, so a read made moments earlier,
+/// such as the one before a Mute, answers instead of a new one.
+struct SimulatorSettingsSupportCache {
+    /// How long a read stays good. What a simulator can report changes only when it boots or its
+    /// runtime changes, which ends the session; the limit covers the audio settings file appearing
+    /// shortly after boot.
+    static let lifetime: Duration = .seconds(30)
+
+    private var entry: (support: DeviceSettingsSupport, at: ContinuousClock.Instant)?
+
+    mutating func record(_ support: DeviceSettingsSupport, at now: ContinuousClock.Instant) {
+        entry = (support, now)
+    }
+
+    func support(at now: ContinuousClock.Instant) -> DeviceSettingsSupport? {
+        guard let entry, now - entry.at < Self.lifetime, now >= entry.at else { return nil }
+        return entry.support
+    }
+}

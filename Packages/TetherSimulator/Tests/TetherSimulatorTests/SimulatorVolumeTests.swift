@@ -119,6 +119,17 @@ struct SimulatorVolumeTests {
         #expect(volume.presses.isEmpty)
     }
 
+    @Test func aRecentSettingsReadAnswersForTheSupport() {
+        var cache = SimulatorSettingsSupportCache()
+        let start = ContinuousClock.now
+        #expect(cache.support(at: start) == nil)
+        let support = SimulatorSettings.support(state: DeviceSettingsState(volume: 0.5), audioAvailable: false, volumeAvailable: true, locationReason: nil)
+        cache.record(support, at: start)
+        #expect(cache.support(at: start + .seconds(2)) == support)
+        #expect(cache.support(at: start + SimulatorSettingsSupportCache.lifetime) == nil)
+        #expect(cache.support(at: start - .seconds(1)) == nil)
+    }
+
     @Test func supportDependsOnButtonsAndTheSettingsFile() {
         var state = DeviceSettingsState()
         #expect(!SimulatorSettings.support(state: state, audioAvailable: true, volumeAvailable: true, locationReason: nil).isSupported(.volume))

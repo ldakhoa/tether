@@ -30,7 +30,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { Ref } from 'react';
-import { assistantButton } from '../lib/deviceActions.ts';
+import { assistantButton, muteMenuItem } from '../lib/deviceActions.ts';
 import type { SystemActionName, SystemMenuItem } from '../lib/deviceActions.ts';
 import { describeSystem } from '../lib/devices.ts';
 import type { StreamCodecPreference } from '../lib/streamCodec.ts';
@@ -108,6 +108,8 @@ interface TitlebarProps {
   onSystemAction: (action: SystemActionName) => void;
   canMute: boolean;
   muted: boolean;
+  /** Mute or Unmute is still stepping the volume. */
+  muting: boolean;
   onToggleMute: () => void;
   onCopyScreen: () => void;
   canInspectViews: boolean;
@@ -178,6 +180,7 @@ export function Titlebar({
   onSystemAction,
   canMute,
   muted,
+  muting,
   onToggleMute,
   onCopyScreen,
   canInspectViews,
@@ -442,8 +445,8 @@ export function Titlebar({
                 {canMute && (
                   <MacMenuItem
                     icon={<VolumeX className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
-                    label={muted ? 'Unmute' : 'Mute'}
-                    disabled={device.state !== 'booted'}
+                    label={muteMenuItem(muted, muting).label}
+                    disabled={device.state !== 'booted' || muteMenuItem(muted, muting).disabled}
                     onClick={onToggleMute}
                   />
                 )}

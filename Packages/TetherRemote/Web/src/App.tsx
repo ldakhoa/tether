@@ -40,6 +40,7 @@ import {
   canMute,
   deviceRowMenu,
   muteArguments,
+  muteProgress,
   systemMenuItems,
   volumeFrom,
 } from './lib/deviceActions.ts';
@@ -273,6 +274,8 @@ export function App() {
   const stoppedMirrorIdRef = useRef<string | null>(null);
   /** Simulators this page muted, with the volume each had (null when it was not known). */
   const [mutedVolumes, setMutedVolumes] = useState(() => new Map<string, number | null>());
+  /** Devices whose Mute or Unmute is still stepping the volume. */
+  const [mutingIds, setMutingIds] = useState<ReadonlySet<string>>(() => new Set());
   const runRowActionRef = useRef<(device: Device, action: RowAction) => void>(() => {});
   const [viewInspectorOpen, setViewInspectorOpen] = useState(false);
   const [designTools, setDesignTools] = useState<DesignToolsState>(() => readDesignTools());
@@ -1411,8 +1414,10 @@ export function App() {
   /** Mute turns a simulator's volume to 0 and remembers the one it had; Unmute brings it back. */
   const toggleMute = useCallback(async () => {
     const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
-    if (!device) return;
+    if (!device || mutingIds.has(device.id)) return;
     const muted = mutedVolumes.has(device.id);
+    setMutingIds((prev) => new Set(prev).add(device.id));
+    showToast(muteProgress(device.name, !muted, false));
     try {
       let previous: number | null = null;
       if (!muted) {
@@ -1427,10 +1432,17 @@ export function App() {
         else next.set(device.id, previous);
         return next;
       });
+      showToast(muteProgress(device.name, !muted, true));
     } catch (error) {
       showToast(errorMessage(error));
+    } finally {
+      setMutingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(device.id);
+        return next;
+      });
     }
-  }, [callDeviceTool, mutedVolumes, showToast]);
+  }, [callDeviceTool, mutedVolumes, mutingIds, showToast]);
 
   const setOrientation = useCallback(async (orientation: Orientation) => {
     const mirror = mirrorRef.current;
@@ -1602,6 +1614,7 @@ export function App() {
             onSystemAction={(action) => void systemAction(action)}
             canMute={Boolean(selectedDevice && canMute(selectedDevice, toolNameSet))}
             muted={Boolean(selectedDevice && mutedVolumes.has(selectedDevice.id))}
+            muting={Boolean(selectedDevice && mutingIds.has(selectedDevice.id))}
             onToggleMute={() => void toggleMute()}
             onCopyScreen={() => void copyScreen()}
             canInspectViews={canInspect}

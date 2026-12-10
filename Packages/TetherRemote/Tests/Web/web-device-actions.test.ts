@@ -10,6 +10,8 @@ import {
   deviceRowMenu,
   identifierLabel,
   muteArguments,
+  muteMenuItem,
+  muteProgress,
   renameArguments,
   renameProblem,
   shutDownPrompt,
@@ -188,4 +190,14 @@ test('the assistant button is Siri on Apple devices and Assistant on Android', (
 test('the orientation picker lists the four orientations in the Mac order', () => {
   assert.deepEqual(ORIENTATIONS.map((entry) => entry.label), ['Portrait', 'Landscape Left', 'Upside Down', 'Landscape Right']);
   assert.deepEqual(ORIENTATIONS.map((entry) => entry.value), ['portrait', 'landscapeLeft', 'portraitUpsideDown', 'landscapeRight']);
+});
+
+test('Mute shows that it is still stepping the volume and cannot be chosen twice', () => {
+  assert.deepEqual(muteMenuItem(false, false), { label: 'Mute', disabled: false });
+  assert.deepEqual(muteMenuItem(true, false), { label: 'Unmute', disabled: false });
+  assert.deepEqual(muteMenuItem(false, true), { label: 'Muting…', disabled: true });
+  assert.deepEqual(muteMenuItem(true, true), { label: 'Unmuting…', disabled: true });
+  assert.match(muteProgress('Test iPhone', true, false), /^Muting Test iPhone: .*one button press at a time…$/);
+  assert.equal(muteProgress('Test iPhone', true, true), 'Muted Test iPhone.');
+  assert.equal(muteProgress('Test iPhone', false, true), 'Unmuted Test iPhone.');
 });

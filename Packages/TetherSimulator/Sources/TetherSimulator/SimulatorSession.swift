@@ -31,6 +31,8 @@ public final class SimulatorSession: DeviceSession {
     private let strokePacer = Mutex(StrokePacer())
     /// Whether a tree read has succeeded in this session (see `firstReadRetried`).
     private let hasReadTree = Mutex(false)
+    /// The settings support from the last read of the settings (see `SimulatorSettingsSupportCache`).
+    private let settingsSupportCache = Mutex(SimulatorSettingsSupportCache())
     private let logChildren = LogChildren()
     /// Identifies the boot this session talks to (see `SimulatorBootState`).
     let bootTime: String?
@@ -1167,18 +1169,26 @@ public final class SimulatorSession: DeviceSession {
     public func settings() async throws -> DeviceSettingsState {
         try checkOpen()
         let audio = try? await audioRoutes()
-        return try await SimulatorSettings.read(
-            simctl: simctl, guest: guest, audio: audio, volume: volumeControl(), location: SimulatedLocations.shared.location(for: device.id.rawValue, bootTime: bootTime))
+        let volume = volumeControl()
+        let state = try await SimulatorSettings.read(
+            simctl: simctl, guest: guest, audio: audio, volume: volume, location: SimulatedLocations.shared.location(for: device.id.rawValue, bootTime: bootTime))
+        let support = SimulatorSettings.support(state: state, audioAvailable: audio != nil, volumeAvailable: volume != nil, locationReason: locationReason)
+        settingsSupportCache.withLock { $0.record(support, at: .now) }
+        return state
     }
 
+    private var locationReason: String? { capabilities.contains(.location) ? nil : "This simulator cannot simulate a location." }
+
     public func settingsSupport() async -> DeviceSettingsSupport {
-        let locationReason = capabilities.contains(.location) ? nil : "This simulator cannot simulate a location."
         guard (try? checkOpen()) != nil else { return .none(reason: "The session for \(device.name) was closed.") }
+        if let cached = settingsSupportCache.withLock({ $0.support(at: .now) }) { return cached }
         let audio = try? await audioRoutes()
         do {
             let volume = volumeControl()
             let state = try await SimulatorSettings.read(simctl: simctl, guest: guest, audio: audio, volume: volume, location: nil)
-            return SimulatorSettings.support(state: state, audioAvailable: audio != nil, volumeAvailable: volume != nil, locationReason: locationReason)
+            let support = SimulatorSettings.support(state: state, audioAvailable: audio != nil, volumeAvailable: volume != nil, locationReason: locationReason)
+            settingsSupportCache.withLock { $0.record(support, at: .now) }
+            return support
         } catch {
             var support = DeviceSettingsSupport.none(reason: "The simulator's settings could not be read: \(error.localizedDescription)")
             support[.simulatedLocation] = locationReason.map { .unsupported(reason: $0) } ?? .supported
