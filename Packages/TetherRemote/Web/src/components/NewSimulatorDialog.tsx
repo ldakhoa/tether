@@ -30,6 +30,7 @@ import type { NewDevicePlatform, NewSimulatorForm, SimulatorCatalog } from '../l
 import { replyText } from '../lib/tools.ts';
 import { MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
+import { errorMessage } from '../types.ts';
 
 interface NewSimulatorDialogProps {
   open: boolean;
@@ -86,7 +87,7 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
         setForm(initialForm(catalog));
       })
       .catch((reason: unknown) => {
-        if (!cancelled) setCatalogState({ name: 'failed', message: messageOf(reason) });
+        if (!cancelled) setCatalogState({ name: 'failed', message: errorMessage(reason) });
       });
     return () => { cancelled = true; };
   }, [open, callHostTool]);
@@ -119,7 +120,7 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
       const answer = replyText(await callHostTool('create_simulator', args), 'answer');
       onCreated(createdSimulatorId(answer));
     } catch (reason) {
-      setError(messageOf(reason));
+      setError(errorMessage(reason));
     } finally {
       setCreating(false);
     }
@@ -287,8 +288,4 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
       </form>
     </dialog>
   );
-}
-
-function messageOf(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason);
 }

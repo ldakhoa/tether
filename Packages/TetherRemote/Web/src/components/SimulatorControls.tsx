@@ -7,6 +7,7 @@ import { errorMessage } from '../types.ts';
 import type { CallTool } from '../types.ts';
 import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
 import { Icon } from './Icon.tsx';
+import { forPeople } from '../lib/wording.ts';
 
 /**
  * The simulator's camera feed and debugging tools. `memoryWarningOnly` keeps only Simulate
@@ -66,7 +67,7 @@ export function SimulatorControls({ callTool, toolNames, memoryWarningOnly = fal
     void run(async (current) => {
       const text = replyText(await callTool('set_camera_feed', args), 'camera reply');
       if (!current()) return;
-      setStatus(text);
+      setStatus(forPeople(text));
       if (canReadCamera) {
         await readCamera(current);
       } else {
@@ -77,10 +78,12 @@ export function SimulatorControls({ callTool, toolNames, memoryWarningOnly = fal
 
   function setDebugOption(option: CADebugOption, enabled: boolean) {
     void run(async (current) => {
-      const text = replyText(await callTool('set_ca_debug', { option, enabled }), 'debug reply');
+      replyText(await callTool('set_ca_debug', { option, enabled }), 'debug reply');
       if (current()) {
         setDebug((previous) => ({ ...previous, [option]: enabled }));
-        setStatus(text);
+        // The reply names the option as the tool does; say it as the switch does.
+        const label = CA_DEBUG_OPTIONS.find(([key]) => key === option)?.[1] ?? option;
+        setStatus(`Turned “${label}” ${enabled ? 'on' : 'off'}.`);
       }
     });
   }

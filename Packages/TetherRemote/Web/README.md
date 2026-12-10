@@ -251,6 +251,10 @@ deliver a text message (`incoming_call`, `incoming_sms`). When
 offered, the toolbar also includes a **Record Screen** toggle (`start_recording`, `stop_recording`)
 that saves to Tether's default recordings folder on the Mac.
 
+The tools answer agents, so some of their replies name the tool or argument to use next. The page
+shows those in its own words (`src/lib/wording.ts`); its tests fail when a sentence it rewords is
+no longer in the tools' source.
+
 ## Accessibility Audit
 
 An audit's issues are outlined on the live screen. While one is, the page reads the screen's

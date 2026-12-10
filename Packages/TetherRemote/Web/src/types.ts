@@ -1,3 +1,5 @@
+
+import { forPeople } from './lib/wording.ts';
 export interface Device {
   id: string;
   name: string;
@@ -279,6 +281,7 @@ export interface StageMessage {
   button: { label: string; action: () => void } | null;
 }
 
+/** An error as the page shows it, with a tool's advice to agents put for a person. */
 export function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
+  return forPeople(error instanceof Error ? error.message : String(error));
 }

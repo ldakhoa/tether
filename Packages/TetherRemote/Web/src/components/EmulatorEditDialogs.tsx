@@ -32,6 +32,7 @@ import { MAX_SIMULATOR_NAME, avdId } from '../lib/newSimulator.ts';
 import { replyText } from '../lib/tools.ts';
 import { MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
+import { errorMessage } from '../types.ts';
 
 /** Calls a tool on one device. */
 export type CallDeviceTool = (deviceId: string, tool: string, args: Record<string, unknown>) => Promise<RemoteResult>;
@@ -139,7 +140,7 @@ export function EditEmulatorDialog({ device, onClose, callDeviceTool, onSaved }:
         setForm(editForm(settings));
       })
       .catch((reason: unknown) => {
-        if (!cancelled) setState({ name: 'failed', message: messageOf(reason) });
+        if (!cancelled) setState({ name: 'failed', message: errorMessage(reason) });
       });
     return () => { cancelled = true; };
   }, [deviceId, callDeviceTool]);
@@ -163,7 +164,7 @@ export function EditEmulatorDialog({ device, onClose, callDeviceTool, onSaved }:
     try {
       onSaved(replyText(await callDeviceTool(device.id, EDIT_TOOL, args), 'answer'));
     } catch (reason) {
-      setError(messageOf(reason));
+      setError(errorMessage(reason));
     } finally {
       setSaving(false);
     }
@@ -325,7 +326,7 @@ export function DuplicateEmulatorDialog({ device, devices, onClose, callDeviceTo
       const answer = replyText(await callDeviceTool(device.id, DUPLICATE_TOOL, args), 'answer');
       onDuplicated(duplicatedId(answer));
     } catch (reason) {
-      setError(messageOf(reason));
+      setError(errorMessage(reason));
     } finally {
       setDuplicating(false);
     }
@@ -389,8 +390,4 @@ export function DuplicateEmulatorDialog({ device, devices, onClose, callDeviceTo
       </form>
     </dialog>
   );
-}
-
-function messageOf(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason);
 }

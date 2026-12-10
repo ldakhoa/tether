@@ -3,6 +3,7 @@ import { filterWebConsole, parseWebElementFrame, parseWebViews } from '../lib/si
 import { replyText } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool, ElementHighlight, Rect, Size } from '../types.ts';
+import { forPeople } from '../lib/wording.ts';
 
 interface WebViewsTabProps {
   callTool: CallTool;
@@ -37,9 +38,10 @@ export function WebViewsTab({ callTool, toolNames, screen, onHighlightChange }: 
         const next = parseWebViews(text);
         setPages(next);
         setPage((selected) => next.some((item) => item.id === selected) ? selected : next[0]?.id ?? '');
-        if (!next.length) setOutput(text);
+        if (!next.length) setOutput(forPeople(text));
       } else {
-        setOutput(text);
+        // Markup is the page's own text; everything else may tell an agent what to call next.
+        setOutput(tool === 'get_webview_html' ? text : forPeople(text));
         if (tool === 'inspect_webview_element') setFrame(parseWebElementFrame(text));
       }
     } catch (failure) {

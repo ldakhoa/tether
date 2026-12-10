@@ -11,6 +11,7 @@ import type { CallTool, Device } from '../types.ts';
 import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
+import { forPeople } from '../lib/wording.ts';
 
 export interface AppChoice {
   name: string;
@@ -250,7 +251,7 @@ function PushNotificationCard({ apps, callTool }: { apps: AppChoice[]; callTool:
     setStatus('Sending notification…');
     try {
       const text = replyText(await callTool('send_push_notification', args), 'push reply');
-      setStatus(text.trim() || 'Notification sent.');
+      setStatus(forPeople(text.trim()) || 'Notification sent.');
     } catch (failure) {
       setStatus('');
       setError(errorMessage(failure));
@@ -542,7 +543,7 @@ function PermissionsCard({ isAndroid, isSimulator, apps, callTool, canChange, ca
     setStatus('Updating permission…');
     try {
       const text = replyText(await callTool('set_app_permission', args), 'permission reply');
-      setStatus(text.trim() || 'Permission updated.');
+      setStatus(forPeople(text.trim()) || 'Permission updated.');
       if (canList) await refreshPermissions();
     } catch (failure) {
       setStatus('');
@@ -740,7 +741,7 @@ function RelaunchCard({ isAndroid, apps, callTool }: { isAndroid: boolean; apps:
       if (locale.trim()) args.locale = locale.trim();
       if (timeZone.trim()) args.time_zone = timeZone.trim();
       const text = replyText(await callTool('launch_app', args), 'relaunch reply');
-      setStatus(text.trim() || 'App relaunched.');
+      setStatus(forPeople(text.trim()) || 'App relaunched.');
     } catch (failure) {
       setStatus('');
       setError(errorMessage(failure));

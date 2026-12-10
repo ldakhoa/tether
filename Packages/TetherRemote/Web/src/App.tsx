@@ -44,6 +44,7 @@ import { ViewInspector } from './components/ViewInspector.tsx';
 import { canInspectViews } from './lib/viewInspector.ts';
 import { MacTooltipProvider } from './ui/MacTooltip.tsx';
 import { errorMessage } from './types.ts';
+import { forPeople } from './lib/wording.ts';
 import type {
   AccessibilitySeverity,
   ConnectionState,
@@ -1223,7 +1224,7 @@ export function App() {
     if (!device || !connection) return;
     try {
       const result = await connection.request((requestId) => callToolMessage(requestId, device.id, 'hide_keyboard', {}));
-      const msg = replyText(result, 'keyboard reply').trim();
+      const msg = forPeople(replyText(result, 'keyboard reply').trim());
       if (msg) showToast(msg);
     } catch (error) {
       showToast(errorMessage(error));
@@ -1251,7 +1252,7 @@ export function App() {
       const result = await connection.request((requestId) =>
         callToolMessage(requestId, device.id, 'system_action', { action: 'touch_fingerprint' }));
       // The reply says what the touch needs, which nothing on the screen would otherwise.
-      showToast(replyText(result, 'fingerprint reply'));
+      showToast(forPeople(replyText(result, 'fingerprint reply')));
     } catch (error) {
       showToast(errorMessage(error));
     }

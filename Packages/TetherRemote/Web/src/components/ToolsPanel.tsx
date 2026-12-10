@@ -53,6 +53,7 @@ import { DiagnosticReports } from './DiagnosticReports.tsx';
 import { Icon } from './Icon.tsx';
 import { NetworkTab } from './NetworkTab.tsx';
 import { WebViewsTab } from './WebViewsTab.tsx';
+import { forPeople } from '../lib/wording.ts';
 
 const TAB_KEY = 'tether.remote.toolsTab';
 
@@ -1062,7 +1063,7 @@ export function ToolsPanel({
                       className="py-1 px-1 text-secondary italic whitespace-pre-wrap break-words"
                       data-note="true"
                     >
-                      {line.text}
+                      {forPeople(line.text)}
                     </li>
                   ) : (
                     <li
