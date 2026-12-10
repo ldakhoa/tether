@@ -150,7 +150,7 @@ as a result. Use refs on added elements for the next gesture.
 
 ## 8. When a tool needs the person's approval
 
-`install_app`, `uninstall_app`, `delete_simulator`, `open_url`, `download_app_data`,
+`install_app`, `uninstall_app`, `delete_simulator`, `wipe_emulator_data`, `open_url`, `download_app_data`,
 `write_app_file`, `build_and_run`, `lookin_modify_view`, `set_tether_setting`, `unpair_device`, `start_browser_pairing` and `network_start` make Tether ask the person (in its window, or
 in a terminal or a notification when headless) and wait for their answer. That wait is normal.
 

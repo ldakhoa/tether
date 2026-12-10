@@ -882,6 +882,12 @@ pub trait DeviceBackend: Send + Sync {
         Err(DeviceError::Unsupported("deleting devices".into()))
     }
 
+    /// Erases a stopped Android emulator's apps and data, keeping the emulator and its
+    /// settings. Refuses a running one.
+    async fn wipe_device_data(&self, _id: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("wiping data".into()))
+    }
+
     /// The device types and runtimes `create_simulator` can use here. Reads only.
     async fn simulator_catalog(&self) -> DeviceResult<SimulatorCatalog> {
         Err(DeviceError::Unsupported(
@@ -972,6 +978,10 @@ impl DeviceRegistry {
 
     pub async fn delete_device(&self, id: &str) -> DeviceResult<()> {
         self.backend_owning(id).await?.delete_device(id).await
+    }
+
+    pub async fn wipe_device_data(&self, id: &str) -> DeviceResult<()> {
+        self.backend_owning(id).await?.wipe_device_data(id).await
     }
 
     /// The catalog of the first backend that makes simulators, as `create_simulator` uses it.

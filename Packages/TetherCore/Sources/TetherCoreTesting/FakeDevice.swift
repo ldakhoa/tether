@@ -14,6 +14,7 @@ public final class FakeBackend: DeviceBackend {
     private struct State {
         var folders: [DeviceID: URL] = [:]
         var bootOptions: [DeviceID: BootOptions] = [:]
+        var wiped: [DeviceID] = []
         var devices: [DeviceDescriptor]
         var sessions: [DeviceID: FakeSession] = [:]
         var createdCount = 0
@@ -193,6 +194,18 @@ public final class FakeBackend: DeviceBackend {
 
     public func renameDevice(_ id: DeviceID, to name: String) async throws {
         try update(id) { $0.name = name }
+    }
+
+    /// The devices whose data was wiped, in order.
+    public var wiped: [DeviceID] { state.withLock { $0.wiped } }
+
+    /// Records the wipe; a device that is not shut down is refused, as on an emulator.
+    public func wipeDeviceData(_ id: DeviceID) async throws {
+        try state.withLock { state in
+            guard let device = state.devices.first(where: { $0.id == id }) else { throw DeviceError.deviceNotFound(id.rawValue) }
+            guard device.state == .shutdown else { throw DeviceError.operationFailed("\(device.name) is running. Shut it down first.") }
+            state.wiped.append(id)
+        }
     }
 
     /// Gives a device a folder for `deviceFolder(_:)`, which is nil until then.

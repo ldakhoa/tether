@@ -18,6 +18,7 @@ struct DeviceSidebar: View {
     @State private var deleting: DeviceDescriptor?
     @State private var shuttingDown: DeviceDescriptor?
     @State private var unpairing: DeviceDescriptor?
+    @State private var wiping: DeviceDescriptor?
     @State private var isCreating = false
     @State private var creatingPlatform: DevicePlatform?
     @State private var showsAllSimulators = false
@@ -76,7 +77,7 @@ struct DeviceSidebar: View {
             if let id = ids.first, let device = devices.device(id) {
                 DeviceContextMenu(
                     device: device, renaming: $renaming, newName: $newName, deleting: $deleting,
-                    shuttingDown: $shuttingDown, unpairing: $unpairing)
+                    shuttingDown: $shuttingDown, unpairing: $unpairing, wiping: $wiping)
             }
         } primaryAction: { ids in
             // Double-click: a running device gets its own window, a stopped one starts.
@@ -147,6 +148,13 @@ struct DeviceSidebar: View {
                 : "The simulator and all of its apps and data will be deleted. This can’t be undone.")
         }
         .confirmationDialog(
+            WipeDataPrompt.title(for: wiping?.name ?? ""), isPresented: isPresented($wiping), presenting: wiping
+        ) { device in
+            Button(WipeDataPrompt.buttonTitle, role: .destructive) { devices.wipeData(device.id) }
+        } message: { device in
+            Text(WipeDataPrompt.message(for: device.name))
+        }
+        .confirmationDialog(
             UnpairPrompt.title(for: unpairing?.name ?? ""), isPresented: isPresented($unpairing), presenting: unpairing
         ) { device in
             Button(UnpairPrompt.buttonTitle, role: .destructive) { model.unpair(device.id) }
@@ -187,6 +195,7 @@ struct DeviceContextMenu: View {
     @Binding var deleting: DeviceDescriptor?
     @Binding var shuttingDown: DeviceDescriptor?
     @Binding var unpairing: DeviceDescriptor?
+    @Binding var wiping: DeviceDescriptor?
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
 
@@ -226,6 +235,11 @@ struct DeviceContextMenu: View {
                 renaming = device
             }
             .disabled(busy)
+            if devices.isManagedEmulator(device) {
+                // Erases its apps and data; only while it is stopped, and the dialog asks first.
+                Button("Wipe Data…", role: .destructive) { wiping = device }
+                    .disabled(device.state != .shutdown || busy)
+            }
             Button("Delete…", role: .destructive) { deleting = device }
                 .disabled(busy)
         }
@@ -242,13 +256,27 @@ struct DeviceContextMenu: View {
             } else {
                 Button("Start") { devices.boot(device.id) }
                     .disabled(device.state != .shutdown || busy)
-                if devices.offersColdBoot(device) {
+                if devices.isManagedEmulator(device) {
                     // Boots Android from the start instead of resuming its saved state.
                     Button("Cold Boot") { devices.coldBoot(device.id) }
                         .disabled(device.state != .shutdown || busy)
                 }
             }
         }
+    }
+}
+
+/// The confirmation for Wipe Data…, which names the emulator and says what is lost and what stays.
+enum WipeDataPrompt {
+    static let buttonTitle = "Wipe Data"
+
+    static func title(for name: String) -> String {
+        "Wipe the data of “\(name)”?"
+    }
+
+    static func message(for name: String) -> String {
+        "Every app and all the data on “\(name)” will be erased, and it will start as new on its next boot. "
+            + "The emulator and its settings stay. This can’t be undone."
     }
 }
 

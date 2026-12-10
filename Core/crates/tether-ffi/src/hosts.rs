@@ -69,6 +69,8 @@ pub trait FfiDeviceHost: Send + Sync {
     ) -> Result<FfiDevice, FfiDeviceError>;
     /// Deletes the device and everything on it, shutting it down first if it is running.
     async fn delete_device(&self, device_id: String) -> Result<(), FfiDeviceError>;
+    /// Erases a stopped Android emulator's apps and data, keeping the emulator and its settings.
+    async fn wipe_device_data(&self, device_id: String) -> Result<(), FfiDeviceError>;
     /// The device types and runtimes `create_simulator` can use, Android's profiles and system
     /// images among them when the Mac has an Android SDK. Reads only.
     async fn simulator_catalog(&self) -> Result<FfiSimulatorCatalog, FfiDeviceError>;
@@ -416,6 +418,10 @@ impl DeviceBackend for DeviceHostBackend {
 
     async fn delete_device(&self, id: &str) -> DeviceResult<()> {
         Ok(self.0.delete_device(id.to_owned()).await?)
+    }
+
+    async fn wipe_device_data(&self, id: &str) -> DeviceResult<()> {
+        Ok(self.0.wipe_device_data(id.to_owned()).await?)
     }
 
     async fn simulator_catalog(&self) -> DeviceResult<SimulatorCatalog> {

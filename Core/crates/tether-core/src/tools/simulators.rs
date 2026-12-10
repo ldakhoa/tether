@@ -13,6 +13,11 @@
 //! be deleted: a real device or an emulator is refused with a sentence saying so, before anyone is
 //! asked.
 //!
+//! `wipe_emulator_data` erases a stopped Android emulator's apps and data so it starts as new,
+//! keeping the emulator and its settings. It erases data for good, so it asks the person the same
+//! way `delete_simulator` does, every time; it is refused, before anyone is asked, for anything
+//! but an emulator and for an emulator that is running.
+//!
 //! A simulator made with `temporary` belongs to the connection that made it: Tether deletes it
 //! when that connection closes, without asking, because it was made for that session and holds
 //! nothing of the person's. That same connection may delete it early without being asked too;
@@ -41,6 +46,8 @@ pub enum SimulatorsCall {
         temporary: bool,
     },
     Delete,
+    /// Erase an Android emulator's apps and data.
+    WipeData,
     /// The device types and the runtimes that run each.
     ListModels {
         json: bool,
@@ -53,7 +60,10 @@ impl Tool {
     pub fn is_simulators(self) -> bool {
         matches!(
             self,
-            Self::CreateSimulator | Self::DeleteSimulator | Self::ListSimulatorModels
+            Self::CreateSimulator
+                | Self::DeleteSimulator
+                | Self::ListSimulatorModels
+                | Self::WipeEmulatorData
         )
     }
 }
@@ -63,6 +73,7 @@ pub fn name(tool: Tool) -> &'static str {
         Tool::CreateSimulator => "create_simulator",
         Tool::DeleteSimulator => "delete_simulator",
         Tool::ListSimulatorModels => "list_simulator_models",
+        Tool::WipeEmulatorData => "wipe_emulator_data",
         other => unreachable!("{other:?} is not a simulator-management tool"),
     }
 }
@@ -72,6 +83,7 @@ pub fn title(tool: Tool) -> &'static str {
         Tool::CreateSimulator => "Create simulator",
         Tool::DeleteSimulator => "Delete simulator",
         Tool::ListSimulatorModels => "List simulator models",
+        Tool::WipeEmulatorData => "Wipe emulator data",
         other => unreachable!("{other:?} is not a simulator-management tool"),
     }
 }
@@ -83,6 +95,9 @@ pub fn description(tool: Tool) -> &'static str {
         }
         Tool::DeleteSimulator => {
             "Delete a simulator and everything in it, apps and data, after the user approves; this cannot be undone. A booted simulator is shut down first, and the result says so. Only simulators can be deleted: a real device or an Android emulator is refused. device is required, so a call can never delete whichever simulator happens to be booted."
+        }
+        Tool::WipeEmulatorData => {
+            "Erase a stopped Android emulator's apps and data, after the user approves, so it starts as new on its next boot; this cannot be undone. The emulator, its name, its hardware and its system image stay. It must be shut down: a running emulator is refused, so shutdown_device it first. Only Android emulators can be wiped; a simulator or a real device is refused. device is required, so a call can never wipe whichever emulator happens to be booted."
         }
         Tool::ListSimulatorModels => {
             "List the simulator device types create_simulator can make on this Mac, grouped by platform (iOS for iPhones, iPadOS, watchOS, tvOS, visionOS, and android for Android emulators when the Mac has an Android SDK), each with the installed OS versions or Android system images that can run it, newest first. A device type no installed runtime runs is left out, and so is a runtime for a type it cannot run. Takes no device. format json returns {\"models\": [{\"id\", \"name\", \"platform\", \"hardware\" (Android profiles only), \"runtimes\": [runtime ids, newest first]}], \"runtimes\": [{\"id\", \"name\", \"platform\", \"version\"}], \"unavailable\": [{\"platform\", \"reason\"}]}; either id can be passed to create_simulator as model or os_version, and unavailable says why a platform cannot be made now (Android with no system image installed)."
@@ -119,6 +134,13 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             properties.insert(
                 "device".into(),
                 json!({"type": "string", "description": "Id or name of the simulator to delete, from list_devices. Required."}),
+            );
+        }
+        Tool::WipeEmulatorData => {
+            required.push("device");
+            properties.insert(
+                "device".into(),
+                json!({"type": "string", "description": "Id or name of the stopped Android emulator to wipe, from list_devices. Required."}),
             );
         }
         Tool::ListSimulatorModels => {
@@ -169,6 +191,10 @@ impl SimulatorsCall {
                 args.required_string("device")?;
                 Self::Delete
             }
+            Tool::WipeEmulatorData => {
+                args.required_string("device")?;
+                Self::WipeData
+            }
             Tool::ListSimulatorModels => Self::ListModels {
                 json: args.choice("format", &["text", "json"])? == Some("json"),
             },
@@ -181,6 +207,7 @@ impl SimulatorsCall {
         match self {
             Self::Create { name, .. } => format!("Create simulator {name}"),
             Self::Delete => "Delete simulator".into(),
+            Self::WipeData => "Wipe emulator data".into(),
             Self::ListModels { .. } => "List simulator models".into(),
         }
     }
@@ -193,6 +220,18 @@ impl SimulatorsCall {
         client: &str,
         device: &DeviceDescriptor,
     ) -> Result<Option<(String, String, String)>, ToolFailure> {
+        if let Self::WipeData = self {
+            refuse_unless_stopped_emulator(device)?;
+            let name = &device.name;
+            let id = &device.id;
+            return Ok(Some((
+                format!("Wipe the data of the emulator {name}?"),
+                format!(
+                    "{client} wants to wipe the Android emulator {name} ({id}). Every app and all the data on it are erased, and it cannot be undone. The emulator and its settings stay, and it starts as new on its next boot."
+                ),
+                format!("wipe the emulator {name}"),
+            )));
+        }
         let Self::Delete = self else {
             return Ok(None);
         };
@@ -228,6 +267,27 @@ fn refuse_unless_simulator(device: &DeviceDescriptor) -> Result<(), ToolFailure>
         "delete_simulator deletes simulators only, and {} is {what}. Nothing was deleted.",
         device.name
     )))
+}
+
+/// Only a stopped Android emulator can be wiped. Checked before anyone is asked, and again
+/// before it runs.
+fn refuse_unless_stopped_emulator(device: &DeviceDescriptor) -> Result<(), ToolFailure> {
+    let name = &device.name;
+    if device.kind != DeviceKind::Emulator {
+        let what = match device.kind {
+            DeviceKind::Simulator => "a simulator",
+            _ => "a real device",
+        };
+        return Err(ToolFailure::Failed(format!(
+            "wipe_emulator_data wipes Android emulators only, and {name} is {what}. Nothing was erased."
+        )));
+    }
+    if device.state != DeviceState::Shutdown {
+        return Err(ToolFailure::Failed(format!(
+            "{name} is not shut down, so its data cannot be wiped; shutdown_device it first. Nothing was erased."
+        )));
+    }
+    Ok(())
 }
 
 // MARK: Running
@@ -320,6 +380,18 @@ pub async fn run(
                 device.name, device.id
             ))
             .with_summary(format!("Delete simulator {}", device.name)))
+        }
+        SimulatorsCall::WipeData => {
+            let device = device.ok_or_else(|| {
+                ToolFailure::Invalid("wipe_emulator_data: \"device\" is required.".into())
+            })?;
+            refuse_unless_stopped_emulator(device)?;
+            host.registry.wipe_device_data(&device.id).await?;
+            Ok(ToolOutput::text(format!(
+                "Wiped the Android emulator \"{}\" ({}): every app and all the data on it are gone, and it starts as new on its next boot. boot_device starts it.",
+                device.name, device.id
+            ))
+            .with_summary(format!("Wipe emulator {}", device.name)))
         }
     }
 }

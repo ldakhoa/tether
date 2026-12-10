@@ -485,6 +485,33 @@ public final class AndroidBackend: DeviceBackend {
         try FileManager.default.removeItem(at: avd.iniURL)
     }
 
+    /// Erases the AVD's apps and data, as the emulator's `-wipe-data` would: removes the user
+    /// data and cache images and the saved snapshots from its `.avd` folder
+    /// (`AndroidAVDFiles.wipedFiles`), and nothing else, so the next boot makes them again from
+    /// the system image and Android starts as new. `config.ini`, the `.ini` that points to the
+    /// folder and any SD card stay. Refused while the emulator runs.
+    public func wipeDeviceData(_ id: DeviceID) async throws {
+        let sdk = try sdkOrThrow()
+        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        if AndroidSDK.runningEmulators().contains(where: { $0.avdName == avd.name })
+            || state.withLock({ $0.booting.contains(avd.name) })
+        {
+            throw DeviceError.operationFailed("\(avd.displayName) is running. Shut it down before wiping its data.")
+        }
+        guard avd.folderURL.pathExtension == "avd" else {
+            throw DeviceError.operationFailed("\(avd.name)'s folder is not an .avd folder; not wiping it.")
+        }
+        let fileManager = FileManager.default
+        let names = (try? fileManager.contentsOfDirectory(atPath: avd.folderURL.path)) ?? []
+        for name in AndroidAVDFiles.wipedFiles(in: names) {
+            do {
+                try fileManager.removeItem(at: avd.folderURL.appending(path: name))
+            } catch {
+                throw DeviceError.operationFailed("Could not wipe \(avd.displayName): \(error.localizedDescription)")
+            }
+        }
+    }
+
     /// The AVD's `.avd` folder, where its disk images, snapshots and `config.ini` live.
     public func deviceFolder(_ id: DeviceID) async -> URL? {
         guard case .success(let sdk) = sdk(), let avd = sdk.avd(named: id.rawValue) else { return nil }
@@ -535,6 +562,16 @@ enum AndroidAVDFiles {
         let cleaned = result.trimmingCharacters(in: CharacterSet(charactersIn: "_."))
         guard cleaned.contains(where: { $0.isASCII && ($0.isLetter || $0.isNumber) }) else { return nil }
         return cleaned
+    }
+
+    /// Of the names in an `.avd` folder, those Wipe Data removes: the user data image
+    /// (`userdata-qemu.img` and its `.qcow2` overlay), the cache and encryption key images, and
+    /// the `snapshots` folder, whose saved states hold the old data too.
+    static func wipedFiles(in names: [String]) -> [String] {
+        let prefixes = ["userdata-qemu.img", "cache.img", "encryptionkey.img"]
+        return names.filter { name in
+            name == "snapshots" || prefixes.contains { name == $0 || name.hasPrefix("\($0).") }
+        }.sorted()
     }
 
     /// A display name as `config.ini` can hold it: trimmed, not empty, on one line.

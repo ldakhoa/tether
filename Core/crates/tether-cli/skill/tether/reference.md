@@ -27,6 +27,8 @@ Tether may offer more tools than this file lists.
   no system image is installed).
 - `delete_simulator`: `device`*. Asks the person first; simulators only. A temporary simulator
   that this same connection made is deleted without asking.
+- `wipe_emulator_data`: `device`*. Erases a shut-down Android emulator's apps and data so it starts
+  as new; the emulator and its settings stay. Asks the person every time; refused while it runs.
 - `remove_device_from_list`: `device`*. Simulators and emulators only; not deleted, and the
   list shows it again while it runs.
 - `unpair_device`: `device`*. A paired real iPhone or iPad only. Closes its mirror and session,

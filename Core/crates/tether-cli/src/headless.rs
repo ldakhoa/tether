@@ -524,6 +524,7 @@ mod tests {
             "uninstall_app",
             "reset_keychain",
             "delete_simulator",
+            "wipe_emulator_data",
             "unpair_device",
         ] {
             assert!(!names.split(',').any(|n| n == erasing), "{names}");

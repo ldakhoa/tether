@@ -318,9 +318,15 @@ final class DeviceListModel {
         perform(on: id, failure: "Could not start the emulator") { try await $0.boot(id, options: BootOptions(coldBoot: true)) }
     }
 
-    /// Whether the context menu offers Cold Boot: for a stopped Android emulator Tether manages.
-    func offersColdBoot(_ device: DeviceDescriptor) -> Bool {
+    /// Whether the context menu offers Cold Boot and Wipe Data…: for an Android emulator Tether
+    /// manages, while it is stopped.
+    func isManagedEmulator(_ device: DeviceDescriptor) -> Bool {
         device.kind == .emulator && device.platform == .android && canManage(device)
+    }
+
+    /// Erases a stopped Android emulator's apps and data. The sidebar asks first.
+    func wipeData(_ id: DeviceID) {
+        perform(on: id, failure: "Could not wipe the emulator") { try await $0.wipeDeviceData(id) }
     }
 
     func shutdown(_ id: DeviceID) {

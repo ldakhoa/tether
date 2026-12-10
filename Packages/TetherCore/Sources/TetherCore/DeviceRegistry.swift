@@ -169,6 +169,14 @@ public actor DeviceRegistry {
         await refresh()
     }
 
+    /// Closes the device's session, then asks its backend to erase its apps and data.
+    public func wipeDeviceData(_ id: DeviceID) async throws {
+        let backend = try await backend(owning: id)
+        await closeSession(for: id)
+        try await backend.wipeDeviceData(id)
+        await refresh()
+    }
+
     /// The folder that holds the device's files, for Show in Finder; nil when there is none.
     public func deviceFolder(_ id: DeviceID) async -> URL? {
         guard let backend = try? await backend(owning: id) else { return nil }

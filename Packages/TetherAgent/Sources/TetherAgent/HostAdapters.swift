@@ -75,6 +75,11 @@ final class RegistryDeviceHost: FfiDeviceHost {
         sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
     }
 
+    func wipeDeviceData(deviceId: String) async throws {
+        try await bridging { try await registry.wipeDeviceData(DeviceID(deviceId)) }
+        sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
+    }
+
     func simulatorCatalog() async throws -> FfiSimulatorCatalog {
         let catalogs = await registry.catalogs()
         guard !catalogs.isEmpty else {

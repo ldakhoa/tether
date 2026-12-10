@@ -168,7 +168,8 @@ reverse proxy.
   sidebar, with sorting, a filter and sections you can collapse.
 - Create, rename, boot, shut down and delete simulators and Android emulators without opening
   Xcode or Android Studio. An emulator can also start with a cold boot, without the state it saved
-  when it last stopped, and show its AVD folder in Finder.
+  when it last stopped, have its apps and data wiped once it is shut down (agents must ask you
+  first, and the browser page cannot), and show its AVD folder in Finder.
 - A device that cannot be used says why and how to fix it (not paired, Developer Mode off, USB
   debugging unauthorized, locked since it restarted, out of reach).
 

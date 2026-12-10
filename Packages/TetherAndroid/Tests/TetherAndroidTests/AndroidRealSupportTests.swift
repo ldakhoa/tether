@@ -525,4 +525,45 @@ struct AndroidAVDCreationTests {
         // Never the flags that would throw the saved state away or skip saving it.
         #expect(!cold.contains("-no-snapshot") && !cold.contains("-no-snapshot-save") && !cold.contains("-wipe-data"))
     }
+
+    @Test func wipingRemovesTheDataImagesAndSnapshotsAndNothingElse() async throws {
+        let (sdk, base) = try makeSDK()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let backend = AndroidBackend(sdk: sdk)
+        let image = try #require(try await backend.catalog().runtimes.first)
+        let created = try await backend.createDevice(name: "TetherTest Pixel", templateID: "pixel-9", runtimeID: image.id)
+        let folder = sdk.avdHome.appending(path: "TetherTest_Pixel.avd")
+        let fileManager = FileManager.default
+        // What a booted AVD folder holds.
+        let wiped = [
+            "cache.img", "cache.img.qcow2", "encryptionkey.img", "encryptionkey.img.qcow2", "userdata-qemu.img",
+            "userdata-qemu.img.qcow2",
+        ]
+        let kept = ["config.ini", "hardware-qemu.ini", "emu-launch-params.txt", "sdcard.img", "userdata.img", "quickbootChoice.ini"]
+        for name in wiped + kept where name != "config.ini" {
+            try Data("x".utf8).write(to: folder.appending(path: name))
+        }
+        try fileManager.createDirectory(at: folder.appending(path: "snapshots/default_boot"), withIntermediateDirectories: true)
+        try Data("ram".utf8).write(to: folder.appending(path: "snapshots/default_boot/ram.bin"))
+        let config = try String(contentsOf: folder.appending(path: "config.ini"), encoding: .utf8)
+
+        try await backend.wipeDeviceData(created.id)
+        let left = Set(try fileManager.contentsOfDirectory(atPath: folder.path))
+        #expect(left == Set(kept))
+        #expect(try String(contentsOf: folder.appending(path: "config.ini"), encoding: .utf8) == config)
+        #expect(sdk.avd(named: "TetherTest_Pixel")?.displayName == "TetherTest Pixel")
+        // Wiping again finds nothing to remove and is fine.
+        try await backend.wipeDeviceData(created.id)
+        await #expect(throws: DeviceError.self) { try await backend.wipeDeviceData(DeviceID("Nope")) }
+    }
+
+    @Test func theWipedFilesAreOnlyTheDataImagesAndSnapshots() {
+        let names = [
+            "snapshots", "userdata-qemu.img", "userdata-qemu.img.qcow2", "cache.img", "cache.img.qcow2", "encryptionkey.img",
+            "config.ini", "userdata.img", "sdcard.img", "userdata-qemu.imgx", "snapshots.ini", "hardware-qemu.ini.lock",
+        ]
+        #expect(AndroidAVDFiles.wipedFiles(in: names) == [
+            "cache.img", "cache.img.qcow2", "encryptionkey.img", "snapshots", "userdata-qemu.img", "userdata-qemu.img.qcow2",
+        ])
+    }
 }

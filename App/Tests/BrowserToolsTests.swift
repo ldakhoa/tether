@@ -116,6 +116,7 @@ struct BrowserToolsTests {
             ("batch", #"{"steps":[{"tool":"uninstall_app","arguments":{"bundle_id":"com.example.Notes"}}]}"#),
             ("uninstall_app", #"{"bundle_id":"com.example.Notes"}"#),
             ("erase_device", "{}"),
+            ("wipe_emulator_data", #"{"device":"FAKE-IPAD"}"#),
             ("evaluate_webview_js", #"{"script":"1"}"#),
             ("write_app_file", #"{"bundle_id":"com.example.Notes","path":"a","content":"b"}"#),
         ] {
@@ -130,6 +131,10 @@ struct BrowserToolsTests {
         await #expect(throws: RemoteToolRefusal.self) {
             try await fixture.call("launch_app", #"{"bundle_id":"com.example.Notes","environment":{"DYLD_INSERT_LIBRARIES":"/x"}}"#)
         }
+        await #expect(throws: RemoteToolRefusal.self) {
+            try await fixture.call("shutdown_device", #"{"wipe_data":true}"#)
+        }
+        #expect(fixture.backend.wiped.isEmpty)
         #expect(try await fixture.phoneEvents().isEmpty)
         #expect(fixture.approvals.requests.isEmpty)
     }

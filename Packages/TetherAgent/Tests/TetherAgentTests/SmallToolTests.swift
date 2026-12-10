@@ -195,6 +195,30 @@ struct SmallToolTests {
         #expect(android.bootOptions["Test_Pixel"]?.coldBoot == false)
     }
 
+    @Test func wipeEmulatorDataAsksThePersonAndWipesOnlyWhenAllowed() async throws {
+        let emulator = DeviceDescriptor(
+            id: "Test_Pixel", name: "Test Pixel", kind: .emulator, platform: .android, osVersion: "16",
+            modelName: "Pixel 9", state: .shutdown, backendID: "android")
+        let declined = FakeBackend(id: "android", displayName: "Android", devices: [emulator])
+        let denying = Fixture(approvals: [.decide(.deny)], registryBackends: { [$0, declined] })
+        let refused = try await denying.started()
+        let answer = try await refused.call("wipe_emulator_data", ["device": "Test Pixel"])
+        refused.close()
+        #expect(answer.isError)
+        #expect(answer.text.hasPrefix("The user declined to "), "\(answer.text)")
+        #expect(declined.wiped.isEmpty)
+
+        let android = FakeBackend(id: "android", displayName: "Android", devices: [emulator])
+        let fixture = Fixture(approvals: [.decide(.allowOnce)], registryBackends: { [$0, android] })
+        let client = try await fixture.started()
+        defer { client.close() }
+        let result = try await client.call("wipe_emulator_data", ["device": "Test Pixel"])
+        #expect(!result.isError, "\(result.text)")
+        #expect(android.wiped == ["Test_Pixel"])
+        let request = try #require(fixture.approvals.requests.first)
+        #expect(request.title == "Wipe the data of the emulator Test Pixel?")
+    }
+
     @Test func listSimulatorModelsSaysWhyAndroidCannotBeMadeWithoutASystemImage() async throws {
         let fixture = Fixture(registryBackends: { [$0, Self.androidBackend(images: false)] })
         let client = try await fixture.started()

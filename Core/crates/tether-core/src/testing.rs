@@ -1550,6 +1550,8 @@ pub struct FakeBackend {
     deleted: Mutex<Vec<String>>,
     /// The ids of every device started with a cold boot.
     cold_booted: Mutex<Vec<String>>,
+    /// The ids of every device whose data was wiped.
+    wiped: Mutex<Vec<String>>,
     /// What the catalog says of Android: nothing (no SDK), or the SDK with or without images.
     android: Mutex<FakeAndroid>,
 }
@@ -1664,6 +1666,7 @@ impl FakeBackend {
             created_temporary: Mutex::new(Vec::new()),
             deleted: Mutex::new(Vec::new()),
             cold_booted: Mutex::new(Vec::new()),
+            wiped: Mutex::new(Vec::new()),
             android: Mutex::new(FakeAndroid::NoSdk),
         }
     }
@@ -1686,6 +1689,11 @@ impl FakeBackend {
     /// The ids of the devices deleted through this backend.
     pub fn deleted(&self) -> Vec<String> {
         self.deleted.lock().unwrap().clone()
+    }
+
+    /// The ids of the devices whose data was wiped through this backend.
+    pub fn wiped(&self) -> Vec<String> {
+        self.wiped.lock().unwrap().clone()
     }
 
     /// The ids of the devices started with a cold boot through this backend.
@@ -1835,6 +1843,24 @@ impl DeviceBackend for FakeBackend {
         }
         self.sessions.lock().unwrap().remove(id);
         self.deleted.lock().unwrap().push(id.into());
+        Ok(())
+    }
+
+    async fn wipe_device_data(&self, id: &str) -> DeviceResult<()> {
+        let state = self
+            .devices
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.state)
+            .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))?;
+        if state != DeviceState::Shutdown {
+            return Err(DeviceError::OperationFailed(format!(
+                "{id} is running; shut it down first."
+            )));
+        }
+        self.wiped.lock().unwrap().push(id.into());
         Ok(())
     }
 
