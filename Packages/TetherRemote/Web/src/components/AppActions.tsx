@@ -158,6 +158,20 @@ function PushNotificationCard({ apps, callTool }: { apps: AppChoice[]; callTool:
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
 
+  /** What was said about the app chosen before does not hold for another. */
+  function forget() {
+    setStatus('');
+    setError('');
+  }
+  function chooseApp(value: string) {
+    setSelectedBundle(value);
+    forget();
+  }
+  function typeBundle(value: string) {
+    setCustomBundle(value);
+    forget();
+  }
+
   const rawMode = mode === 'json';
   const bundleId = selectedBundle === CUSTOM_BUNDLE ? customBundle.trim() : selectedBundle;
 
@@ -336,7 +350,7 @@ function PushNotificationCard({ apps, callTool }: { apps: AppChoice[]; callTool:
               disabled={busy}
               align="start"
               className="w-full"
-              onValueChange={setSelectedBundle}
+              onValueChange={chooseApp}
             />
           </div>
 
@@ -351,7 +365,7 @@ function PushNotificationCard({ apps, callTool }: { apps: AppChoice[]; callTool:
                 autoComplete="off"
                 value={customBundle}
                 disabled={busy}
-                onChange={(event) => setCustomBundle(event.target.value)}
+                onChange={(event) => typeBundle(event.target.value)}
               />
             </label>
           )}
@@ -460,6 +474,20 @@ function PermissionsCard({ isAndroid, isSimulator, apps, callTool, canChange, ca
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
+
+  /** What was said about the app chosen before does not hold for another. */
+  function forget() {
+    setStatus('');
+    setError('');
+  }
+  function chooseApp(value: string) {
+    setSelectedBundle(value);
+    forget();
+  }
+  function typeBundle(value: string) {
+    setCustomBundle(value);
+    forget();
+  }
   const [permissions, setPermissions] = useState<PermissionEntry[] | null>(null);
 
   const bundleId = selectedBundle === CUSTOM_BUNDLE
@@ -538,7 +566,7 @@ function PermissionsCard({ isAndroid, isSimulator, apps, callTool, canChange, ca
             disabled={busy}
             align="start"
             className="w-full"
-            onValueChange={setSelectedBundle}
+            onValueChange={chooseApp}
           />
         </div>
 
@@ -553,7 +581,7 @@ function PermissionsCard({ isAndroid, isSimulator, apps, callTool, canChange, ca
               autoComplete="off"
               value={customBundle}
               disabled={busy}
-              onChange={(event) => setCustomBundle(event.target.value)}
+              onChange={(event) => typeBundle(event.target.value)}
             />
           </label>
         )}
@@ -663,6 +691,20 @@ function RelaunchCard({ isAndroid, apps, callTool }: { isAndroid: boolean; apps:
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
 
+  /** What was said about the app chosen before does not hold for another. */
+  function forget() {
+    setStatus('');
+    setError('');
+  }
+  function chooseApp(value: string) {
+    setSelectedBundle(value);
+    forget();
+  }
+  function typeBundle(value: string) {
+    setCustomBundle(value);
+    forget();
+  }
+
   const bundleId = selectedBundle === CUSTOM_BUNDLE ? customBundle.trim() : selectedBundle;
   const appOptions = useMemo(() => [
     ...apps.map((app) => ({ value: app.bundleId, label: app.name || app.bundleId })),
@@ -720,7 +762,7 @@ function RelaunchCard({ isAndroid, apps, callTool }: { isAndroid: boolean; apps:
             disabled={busy}
             align="start"
             className="w-full"
-            onValueChange={setSelectedBundle}
+            onValueChange={chooseApp}
           />
         </div>
 
@@ -735,7 +777,7 @@ function RelaunchCard({ isAndroid, apps, callTool }: { isAndroid: boolean; apps:
               autoComplete="off"
               value={customBundle}
               disabled={busy}
-              onChange={(event) => setCustomBundle(event.target.value)}
+              onChange={(event) => typeBundle(event.target.value)}
             />
           </label>
         )}

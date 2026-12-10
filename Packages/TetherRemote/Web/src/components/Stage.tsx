@@ -199,7 +199,14 @@ export function Stage({
   const draggingMeasureRef = useRef(false);
 
   const upload = useRef<AbortController | null>(null);
-  const [dropNotice, setDropNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [dropNotice, setDropNotice] = useState<{ text: string; error?: boolean; done?: boolean } | null>(null);
+
+  // A finished import is news for a moment; a problem stays until it is dismissed.
+  useEffect(() => {
+    if (!dropNotice?.done) return;
+    const timer = setTimeout(() => setDropNotice(null), 6000);
+    return () => clearTimeout(timer);
+  }, [dropNotice]);
 
   useEffect(() => {
     setDropNotice(null);
@@ -250,7 +257,7 @@ export function Stage({
         }, controller.signal);
         imported += 1;
       }
-      setDropNotice({ text: `Imported ${imported} ${imported === 1 ? 'file' : 'files'}.` });
+      setDropNotice({ text: `Imported ${imported} ${imported === 1 ? 'file' : 'files'}.`, done: true });
     } catch (error) {
       if (!controller.signal.aborted) {
         const prefix = imported ? `Imported ${imported} of ${media.length} files. ` : '';
