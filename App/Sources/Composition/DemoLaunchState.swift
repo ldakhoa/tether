@@ -24,6 +24,10 @@ import TetherCore
 ///   `-DemoSnapshotWindow popover`.
 /// - `-DemoLongContent YES` gives the demo's running devices long reports and about 80 apps
 ///   (see `DemoContent`).
+/// - `-DemoEmulatorSheet edit|duplicate|menu` opens the selected Android emulator's Edit… or
+///   Duplicate… sheet, or a sheet picturing its context menu as a column of buttons (a real menu
+///   can't be photographed). `-DemoAndroid YES -DemoSelect "Test Pixel"` gives the demo one.
+///   Photograph it with `-DemoSnapshotWindow sheet`.
 /// - `-DemoAppearance light|dark` overrides the system appearance (`-AppleInterfaceStyle Light`
 ///   cannot turn a dark system light).
 ///
@@ -41,6 +45,7 @@ enum DemoLaunchState {
     static let userDefaultsKey = "DemoUserDefaults"
     static let targetAppPickerKey = "DemoTargetAppPicker"
     static let targetAppSearchKey = "DemoTargetAppSearch"
+    static let emulatorSheetKey = "DemoEmulatorSheet"
 
     private static var hasApplied = false
 
@@ -92,7 +97,9 @@ enum DemoLaunchState {
         let opensDeviceWindow = defaults.bool(forKey: openDeviceWindowKey)
         let opensSettings = defaults.bool(forKey: openSettingsKey)
         let opensViewInspector = defaults.bool(forKey: openViewInspectorKey)
-        guard opensDeviceWindow || opensSettings || opensViewInspector else { return }
+        let emulatorSheet = defaults.string(forKey: emulatorSheetKey)
+            .flatMap { EmulatorSheetRequest.Sheet(rawValue: $0.lowercased()) }
+        guard opensDeviceWindow || opensSettings || opensViewInspector || emulatorSheet != nil else { return }
 
         if opensDeviceWindow {
             // Backends list their devices a moment after launch.
@@ -113,6 +120,14 @@ enum DemoLaunchState {
         }
         if opensViewInspector {
             await openViewInspector(for: model, defaults: defaults)
+        }
+        if let emulatorSheet {
+            for _ in 0..<100 where model.selectedDevice == nil {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            if let device = model.selectedDevice, model.devices.isManagedEmulator(device) {
+                model.devices.emulatorSheetRequest = EmulatorSheetRequest(sheet: emulatorSheet, device: device.id)
+            }
         }
     }
 
@@ -143,5 +158,23 @@ enum DemoLaunchState {
         if let snapshot = views.snapshot, let node = ViewInspectorUI.firstNode(matching: query, in: snapshot) {
             views.select(node.id)
         }
+    }
+}
+
+/// `-DemoEmulatorSheet menu`: a device's sidebar context menu drawn as a column of buttons in a
+/// sheet, to show which items appear and which are enabled.
+struct DemoContextMenuPicture: View {
+    let device: DeviceDescriptor
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            DeviceContextMenu(
+                device: device, renaming: .constant(nil), newName: .constant(""), deleting: .constant(nil),
+                shuttingDown: .constant(nil), unpairing: .constant(nil), wiping: .constant(nil)
+            )
+        }
+        .buttonStyle(.borderless)
+        .padding(16)
+        .frame(width: 240, alignment: .topLeading)
     }
 }

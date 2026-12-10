@@ -67,6 +67,9 @@ final class DeviceListModel {
     }
     /// The device a Rename… menu command asked the sidebar to rename.
     var renameRequest: DeviceID?
+    /// The emulator whose Edit… or Duplicate… sheet the sidebar shows (asked by its context menu,
+    /// or by a demo launch argument).
+    var emulatorSheetRequest: EmulatorSheetRequest?
     /// The platform a File ▸ New Simulator command asked the sidebar to create a device for.
     var createRequest: DevicePlatform?
     /// What each backend that can create devices offers. Empty until loaded.
@@ -324,6 +327,42 @@ final class DeviceListModel {
         device.kind == .emulator && device.platform == .android && canManage(device)
     }
 
+    /// An emulator's settings for Edit…, read from its files.
+    func emulatorConfiguration(_ id: DeviceID) async throws -> EmulatorConfiguration {
+        try await registry.emulatorConfiguration(id)
+    }
+
+    /// Saves Edit…'s settings for the emulator's next start; the reason when it can't.
+    func configureEmulator(_ id: DeviceID, _ configuration: EmulatorConfiguration) async -> String? {
+        guard !transitioning.contains(id) else { return "\(device(id)?.name ?? "The emulator") is busy; try again in a moment." }
+        transitioning.insert(id)
+        defer { transitioning.remove(id) }
+        do {
+            try await registry.configureEmulator(id, configuration)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Copies a stopped emulator under `name` and selects the copy; the reason when it can't. A
+    /// cancelled copy returns nil and leaves nothing behind. `progress` hears the share copied.
+    func duplicateEmulator(_ id: DeviceID, name: String, progress: @escaping @Sendable (Double) -> Void) async -> String? {
+        guard !transitioning.contains(id) else { return "\(device(id)?.name ?? "The emulator") is busy; try again in a moment." }
+        transitioning.insert(id)
+        defer { transitioning.remove(id) }
+        do {
+            let copy = try await registry.duplicateDevice(id, name: name, progress: progress)
+            apply(await registry.devices())
+            selection = copy.id
+            return nil
+        } catch is CancellationError {
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     /// Erases a stopped Android emulator's apps and data. The sidebar asks first.
     func wipeData(_ id: DeviceID) {
         perform(on: id, failure: "Could not wipe the emulator") { try await $0.wipeDeviceData(id) }
@@ -437,6 +476,20 @@ final class DeviceListModel {
             transitioning.remove(id)
         }
     }
+}
+
+/// Which of the emulator sheets the sidebar shows, and for which emulator.
+struct EmulatorSheetRequest: Equatable, Identifiable {
+    enum Sheet: String {
+        case edit, duplicate
+        /// The demo's picture of the device's context menu, for snapshots (`-DemoEmulatorSheet`).
+        case menu
+    }
+
+    var sheet: Sheet
+    var device: DeviceID
+
+    var id: String { "\(sheet.rawValue) \(device.rawValue)" }
 }
 
 extension DeviceDescriptor {

@@ -130,6 +130,15 @@ struct DeviceSidebar: View {
         .sheet(isPresented: $isCreating, onDismiss: { creatingPlatform = nil }) {
             CreateSimulatorSheet(catalogs: devices.catalogs, platform: creatingPlatform)
         }
+        .sheet(item: $devices.emulatorSheetRequest) { request in
+            if let device = devices.device(request.device) {
+                switch request.sheet {
+                case .edit: EditEmulatorSheet(device: device)
+                case .duplicate: DuplicateEmulatorSheet(device: device, existing: devices.devices)
+                case .menu: DemoContextMenuPicture(device: device)
+                }
+            }
+        }
         .alert("Rename Device", isPresented: isPresented($renaming), presenting: renaming) { device in
             TextField("Name", text: $newName)
             Button("Rename") { devices.rename(device.id, to: newName) }
@@ -236,6 +245,13 @@ struct DeviceContextMenu: View {
             }
             .disabled(busy)
             if devices.isManagedEmulator(device) {
+                // Both change files the running emulator holds open, so only while it is stopped.
+                Button("Edit…") { devices.emulatorSheetRequest = EmulatorSheetRequest(sheet: .edit, device: device.id) }
+                    .disabled(device.state != .shutdown || busy)
+                Button("Duplicate…") {
+                    devices.emulatorSheetRequest = EmulatorSheetRequest(sheet: .duplicate, device: device.id)
+                }
+                .disabled(device.state != .shutdown || busy)
                 // Erases its apps and data; only while it is stopped, and the dialog asks first.
                 Button("Wipe Data…", role: .destructive) { wiping = device }
                     .disabled(device.state != .shutdown || busy)

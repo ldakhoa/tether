@@ -169,7 +169,10 @@ reverse proxy.
 - Create, rename, boot, shut down and delete simulators and Android emulators without opening
   Xcode or Android Studio. An emulator can also start with a cold boot, without the state it saved
   when it last stopped, have its apps and data wiped once it is shut down (agents must ask you
-  first, and the browser page cannot), and show its AVD folder in Finder.
+  first, and the browser page cannot), and show its AVD folder in Finder. While it is shut down,
+  Edit… changes its name, memory, processor cores and boot option (quick or cold) for its next
+  start, and Duplicate… copies it with its apps and data under a new name and AVD ID (in the Mac
+  app only).
 - A device that cannot be used says why and how to fix it (not paired, Developer Mode off, USB
   debugging unauthorized, locked since it restarted, out of reach).
 
@@ -280,6 +283,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No | No |
 | Network capture | [App Metrics](#urlsession-metrics-on-ios-simulators) or automatically routed Proxy | You set the proxy and trust the certificate on the device; Tether lists the steps (a browser cannot start it) | Routed automatically | Routed automatically via `adb reverse` (a browser cannot start it) |
 | Rotate | Yes | No | Yes | Yes (via `user_rotation`) |
+| Edit hardware settings, duplicate | No | No | While shut down, in the Mac app | No |
 | Foldables | iPhone Duo, with Xcode 27 or later | No | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend | Live posture & Cover/Inner display tracking + 3D bend |
 | Build & Run | Xcode projects | Xcode projects | Android Gradle projects | Android Gradle projects |
 | App actions | Push, rich permissions (TCC, notifications, location) & listing, status bar, keychain, CA debug overlays, memory warning, media import, Unicode paste | No | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste |

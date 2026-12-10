@@ -12,9 +12,26 @@ import TetherSimulator
 /// `-DemoDuo YES`: the demo also lists a booted iPhone Duo with the simulator's two screens, which
 /// folds as one does (`FakeBackend.sampleFoldable`), drawn with Xcode's model of it when this Mac
 /// has an Xcode that ships the model. For recording the fold (`-DemoFoldClip`).
+///
+/// `-DemoAndroid YES`: the demo also lists a stopped Android emulator, "Test Pixel", for its
+/// Edit… and Duplicate… sheets (`-DemoEmulatorSheet`).
 enum DemoContent {
     static let longContentKey = "DemoLongContent"
     static let duoKey = "DemoDuo"
+    static let androidKey = "DemoAndroid"
+
+    /// Whether `-DemoAndroid` asks for the Android emulator.
+    static func wantsAndroid(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Bool {
+        !options.isTestHost && defaults.bool(forKey: androidKey)
+    }
+
+    /// The stopped Android emulator `-DemoAndroid` lists. Its id is an AVD ID, as a real one's is.
+    static func androidEmulator(backendID: String = "fake") -> DeviceDescriptor {
+        DeviceDescriptor(
+            id: "Test_Pixel", name: "Test Pixel", kind: .emulator, platform: .android, osVersion: "16",
+            modelName: "Pixel 9", modelIdentifier: "pixel_9", state: .shutdown, backendID: backendID
+        )
+    }
 
     /// Whether `-DemoLongContent` asks for the long content.
     static func wantsLongContent(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Bool {
@@ -36,6 +53,7 @@ enum DemoContent {
     static func backend(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> any DeviceBackend {
         var devices = FakeBackend.sampleDevices()
         if wantsDuo(options: options, defaults: defaults) { devices.append(FakeBackend.sampleFoldable()) }
+        if wantsAndroid(options: options, defaults: defaults) { devices.append(androidEmulator()) }
         let fake = FakeBackend(devices: devices, simulatorAppActions: appActions)
         return wantsLongContent(options: options, defaults: defaults) ? LongContentBackend(base: fake) : fake
     }
@@ -179,6 +197,20 @@ final class LongContentBackend: DeviceBackend {
     func deleteDevice(_ id: DeviceID) async throws { try await base.deleteDevice(id) }
     func deviceFolder(_ id: DeviceID) async -> URL? { await base.deviceFolder(id) }
     func wipeDeviceData(_ id: DeviceID) async throws { try await base.wipeDeviceData(id) }
+
+    func emulatorConfiguration(_ id: DeviceID) async throws -> EmulatorConfiguration {
+        try await base.emulatorConfiguration(id)
+    }
+
+    func configureEmulator(_ id: DeviceID, _ configuration: EmulatorConfiguration) async throws {
+        try await base.configureEmulator(id, configuration)
+    }
+
+    func duplicateDevice(
+        _ id: DeviceID, name: String, progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> DeviceDescriptor {
+        try await base.duplicateDevice(id, name: name, progress: progress)
+    }
 
     func openSession(for id: DeviceID) async throws -> any DeviceSession {
         let session = try await base.openSession(for: id)
