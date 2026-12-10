@@ -511,6 +511,17 @@ public final class SimulatorSession: DeviceSession {
     }
 
     public func sendTouches(_ touches: [TouchPoint]) async throws {
+        try await deliverTouches(touches, paced: true)
+    }
+
+    /// Sends each frame as it comes, without `StrokePacer`: a person's drag jitters by more than
+    /// a corner's angle all the time, and resting on every such turn would leave the device
+    /// further and further behind the pointer.
+    public func sendLiveTouches(_ touches: [TouchPoint]) async throws {
+        try await deliverTouches(touches, paced: false)
+    }
+
+    private func deliverTouches(_ touches: [TouchPoint], paced: Bool) async throws {
         guard let hid, let simulatorDisplay, capabilities.contains(.touch) else {
             throw DeviceError.unsupported("touch input")
         }
@@ -526,6 +537,12 @@ public final class SimulatorSession: DeviceSession {
                     hid.sendTouchAt(x: ratio.x, y: ratio.y, phase: SimulatorMapping.touchPhase(touch.phase), completion: completion)
                 }
             }
+            return
+        }
+        guard paced else {
+            // A scripted stroke that follows starts with a pacer that remembers nothing of this one.
+            strokePacer.withLock { $0 = StrokePacer() }
+            try await sendDigitizerFrame(touches, hid: hid, pointSize: pointSize)
             return
         }
         // A one-finger stroke is paced so that the app sees its corners and its end (StrokePacer).

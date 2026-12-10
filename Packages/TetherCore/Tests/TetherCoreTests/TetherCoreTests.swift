@@ -328,7 +328,30 @@ private final class OneFingerSession: DeviceSession, @unchecked Sendable {
     }
 }
 
+/// A session that implements only `sendTouches`, as a multi-touch backend that does not pace.
+private final class MultiTouchSession: DeviceSession, @unchecked Sendable {
+    let device = FakeBackend.sampleDevices()[0]
+    let capabilities: DeviceCapabilities = [.touch, .multiTouch]
+    private let recorded = Mutex<[[TouchPoint]]>([])
+
+    var batches: [[TouchPoint]] { recorded.withLock { $0 } }
+
+    func sendTouches(_ touches: [TouchPoint]) async throws {
+        recorded.withLock { $0.append(touches) }
+    }
+}
+
 @Suite struct NewSessionDefaultsTests {
+    @Test func liveTouchesGoThroughSendTouchesUnchanged() async throws {
+        let session = MultiTouchSession()
+        let touches = [
+            TouchPoint(finger: 0, phase: .moved, location: CGPoint(x: 1, y: 2)),
+            TouchPoint(finger: 1, phase: .began, location: CGPoint(x: 3, y: 4)),
+        ]
+        try await session.sendLiveTouches(touches)
+        #expect(session.batches == [touches])
+    }
+
     @Test func oneFingerUpdatesGoThroughSendTouchAndASecondFingerIsRefused() async throws {
         let session = OneFingerSession()
         try await session.sendTouches([TouchPoint(phase: .began, location: CGPoint(x: 5, y: 6))])

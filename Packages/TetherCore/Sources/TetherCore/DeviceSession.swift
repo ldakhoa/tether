@@ -110,8 +110,16 @@ public protocol DeviceSession: AnyObject, Sendable {
 
     /// Single-finger touch primitive. A gesture is `began`, any number of `moved`, then `ended`.
     func sendTouch(_ phase: TouchPhase, at point: CGPoint) async throws
-    /// Multi-finger touch primitive: every finger whose state changed, delivered together.
+    /// Multi-finger touch primitive: every finger whose state changed, delivered together. This
+    /// is the call for scripted strokes (agent tools, gestures built from moves a few
+    /// milliseconds apart): a backend may pace them, holding a move back or resting on a corner,
+    /// so that an app sees the whole path that was sent.
     func sendTouches(_ touches: [TouchPoint]) async throws
+    /// Touches a person is making right now (a drag on a mirrored screen). They are delivered at
+    /// once and never held back or rested, because the newest position matters more than every
+    /// position: a pause would only leave the device behind the pointer. The default forwards to
+    /// `sendTouches`, which suits every backend that does not pace.
+    func sendLiveTouches(_ touches: [TouchPoint]) async throws
     func tap(at point: CGPoint) async throws
     func longPress(at point: CGPoint, duration: Duration) async throws
     func swipe(from start: CGPoint, to end: CGPoint, duration: Duration) async throws
@@ -292,6 +300,10 @@ extension DeviceSession {
         for touch in touches {
             try await sendTouch(touch.phase, at: touch.location)
         }
+    }
+
+    public func sendLiveTouches(_ touches: [TouchPoint]) async throws {
+        try await sendTouches(touches)
     }
 
     public func tap(at point: CGPoint) async throws {

@@ -229,7 +229,10 @@ struct LoopbackTests {
                 if case .touch(.moved, let point) = event { return point }
                 return nil
             }
-            return second.map(\.phase) == [.began, .moved, .moved, .ended] && second.allSatisfy { $0.finger == 1 }
+            // Moves that pile up on the host are coalesced to the newest, so one or both arrive.
+            let phases = second.map(\.phase)
+            return phases.first == .began && phases.last == .ended && (3...4).contains(phases.count)
+                && phases.dropFirst().dropLast().allSatisfy { $0 == .moved } && second.allSatisfy { $0.finger == 1 }
                 && firstMoves.contains { abs($0.x - 402 * 0.2) < 0.5 && $0.y == 437 }
         }
         let spreadEnd = fake.events.compactMap { event -> TouchPoint? in

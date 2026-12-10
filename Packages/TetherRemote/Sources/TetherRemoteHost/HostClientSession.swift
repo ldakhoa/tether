@@ -7,9 +7,10 @@ import TetherRemoteKit
 /// One connected client: its handshake, its subscriptions and streams, and the input it sends.
 ///
 /// Input runs through one serial queue, so touches reach the device in the order the person made
-/// them even while a slow command (a boot, a screenshot) is still running. Tool calls run in
-/// tasks of their own, off that queue and off this actor, so video and input keep flowing while
-/// one runs.
+/// them even while a slow command (a boot, a screenshot) is still running. Moves that pile up
+/// behind a slow delivery are coalesced to the newest (`HostInputQueue`), so the device never
+/// falls further and further behind the pointer. Tool calls run in tasks of their own, off that
+/// queue and off this actor, so video and input keep flowing while one runs.
 actor HostClientSession {
     nonisolated let id = UUID()
     let link: HostLink
@@ -29,8 +30,7 @@ actor HostClientSession {
     private var streams: [UInt32: StreamPipeline] = [:]
     private var nextStreamID: UInt32 = 1
     private var sessions: [String: any DeviceSession] = [:]
-    private let input: AsyncStream<ClientMessage>.Continuation
-    private let inputStream: AsyncStream<ClientMessage>
+    private let input = HostInputQueue()
     private var inputTask: Task<Void, Never>?
     private var closed = false
     /// Set when the last message is on its way and the connection closes once it is sent.
@@ -42,18 +42,13 @@ actor HostClientSession {
         self.registry = registry
         self.server = server
         self.isBrowser = isBrowser
-        let (stream, continuation) = AsyncStream<ClientMessage>.makeStream()
-        self.input = continuation
-        self.inputStream = stream
     }
 
     /// Reads until the connection ends. Closes it if the handshake does not finish in time.
     func run(handshakeTimeout: Duration) async {
-        let stream = inputStream
-        inputTask = Task { [weak self] in
-            for await message in stream {
-                await self?.applyInput(message)
-            }
+        let input = self.input
+        inputTask = Task {
+            await input.run { [weak self] message in await self?.applyInput(message) }
         }
         let link = self.link
         let timeout = Task {
@@ -158,7 +153,7 @@ actor HostClientSession {
         case .stopStream(let streamID):
             await streams[streamID]?.stop(allowQueuedTouches: true)
             // Keep the touch coordinates until all earlier input has been handled.
-            input.yield(message)
+            input.send(message)
         case .requestKeyframe(let streamID):
             await streams[streamID]?.requestKeyframe()
         case .feedback(let feedback):
@@ -168,7 +163,7 @@ actor HostClientSession {
         case .goodbye:
             link.channel.close()
         case .touches, .button, .text, .key, .setOrientation, .screenshot, .setPosture, .foldableTouches:
-            input.yield(message)
+            input.send(message)
         case .listTools(let requestID):
             listTools(requestID: requestID)
         case .callTool(let requestID, let deviceID, let tool, let argumentsJSON):
@@ -499,20 +494,25 @@ actor HostClientSession {
                 )
             }
         guard !points.isEmpty else { return }
-        let summary = points.map { "\($0.finger):\($0.phase) (\(Int($0.location.x)),\(Int($0.location.y)))" }
-        await attempt("touches \(summary.joined(separator: " "))", quietly: points.allSatisfy { $0.phase == .moved }) {
-            try await session.sendTouches(points)
+        // A person's touches go out at once, never paced like a scripted stroke.
+        await attempt(Self.describe(points), quietly: points.allSatisfy { $0.phase == .moved }) {
+            try await session.sendLiveTouches(points)
         }
     }
 
+    private static func describe(_ points: [TouchPoint]) -> String {
+        "touches " + points.map { "\($0.finger):\($0.phase) (\(Int($0.location.x)),\(Int($0.location.y)))" }.joined(separator: " ")
+    }
+
     /// Runs one input and logs it, and its failure, for diagnosis. Moves of a finger are only
-    /// logged when they fail.
-    private func attempt(_ what: String, quietly: Bool = false, _ body: () async throws -> Void) async {
+    /// logged when they fail. `what` is built only when a line is written, so a quiet move that
+    /// succeeds allocates nothing for the log.
+    private func attempt(_ what: @autoclosure () -> String, quietly: Bool = false, _ body: () async throws -> Void) async {
         do {
             try await body()
-            if !quietly { server.log("input: \(what)") }
+            if !quietly { server.log("input: \(what())") }
         } catch {
-            server.log("input: \(what) failed: \(error.localizedDescription)")
+            server.log("input: \(what()) failed: \(error.localizedDescription)")
         }
     }
 }
