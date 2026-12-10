@@ -1,7 +1,7 @@
-// The sidebar: mirrors Tether Mac's DeviceSidebar — vibrant blue selected row with light device
-// tile, collapsible sections (Devices, Simulators capped at 5 with "Show N More", Android
-// Emulators, Unavailable), double-click to boot, bottom Filter (⌘F) capsule with Sort & Show, and
-// the Add Simulator menu (New Simulator…, Start a Simulator) when Tether lets this browser make one.
+// The sidebar: mirrors Tether Mac's DeviceSidebar — a neutral fill on the selected row,
+// collapsible sections (Devices, Simulators capped at 5 with "Show N More", Android Emulators,
+// Unavailable), double-click to boot, bottom Filter (⌘F) capsule with Sort & Show, and the Add
+// Simulator menu (New Simulator…, Start a Simulator) when Tether lets this browser make one.
 
 import { ArrowUpDown, ChevronDown, ListFilter, Plus, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -112,9 +112,7 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot }: {
       <button
         type="button"
         className={`device group grid grid-cols-[var(--tile-size)_minmax(0,1fr)_auto] gap-2.5 items-center w-full min-h-[50px] my-0.5 px-2 py-1 rounded-[10px] border-0 text-left transition-colors ${
-          selected
-            ? 'bg-accent text-on-accent hover:bg-accent'
-            : 'bg-transparent hover:bg-hover active:bg-pressed'
+          selected ? '' : 'bg-transparent hover:bg-hover active:bg-pressed'
         }`}
         data-device-id={device.id}
         data-state={device.state}
@@ -130,24 +128,18 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot }: {
         <DeviceTile device={device} status={status} />
         <span className="flex flex-col gap-0.5 min-w-0">
           <span
-            className={`text-[12.5px] font-medium truncate leading-tight ${
-              selected ? 'text-white' : 'text-primary'
-            }`}
+            className="text-[12.5px] font-medium truncate leading-tight text-primary"
           >
             {device.name}
           </span>
           <span
-            className={`text-[11px] truncate leading-tight ${
-              selected ? 'text-white/80' : 'text-secondary'
-            }`}
+            className="text-[11px] truncate leading-tight text-secondary"
           >
             {describeSubtitle(device)}
           </span>
         </span>
         <span
-          className={`text-[11px] tabular-nums whitespace-nowrap ${
-            selected ? 'text-white/80' : 'text-secondary'
-          }`}
+          className="text-[11px] tabular-nums whitespace-nowrap text-secondary"
         >
           {device.osVersion ?? ''}
         </span>

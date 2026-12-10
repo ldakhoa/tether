@@ -862,37 +862,11 @@
     stroke: var(--accent);
   }
 
-  /* Selected macOS sidebar row: vibrant blue pill, light tile, crisp high-contrast glyph & text. */
-  button.device[aria-current="true"] {
-    background: var(--accent);
-    color: var(--on-accent);
-  }
-
+  /* The selected row is the Mac sidebar's: a neutral fill, with the tile, glyph and text as on
+     any other row. */
+  button.device[aria-current="true"],
   button.device[aria-current="true"]:hover {
-    background: var(--accent);
-  }
-
-  button.device[aria-current="true"] .device-tile {
-    background: rgb(255 255 255 / 0.8);
-    box-shadow: none;
-  }
-
-  button.device[aria-current="true"]:not([data-state="booted"]) .glyph-screen {
-    fill: rgb(0 0 0 / 0.08);
-    fill-opacity: 1;
-  }
-
-  button.device[aria-current="true"]:not([data-state="booted"]) .glyph-outline,
-  button.device[aria-current="true"]:not([data-state="booted"]) .glyph-line {
-    stroke: rgb(0 0 0 / 0.5);
-  }
-
-  button.device[aria-current="true"]:not([data-state="booted"]) .glyph-mark {
-    fill: rgb(0 0 0 / 0.5);
-  }
-
-  button.device[aria-current="true"] .status-dot {
-    border-color: var(--accent);
+    background: var(--pressed-fill);
   }
 
   .status-dot {
