@@ -219,7 +219,7 @@ function LinkRow({ icon, label, setting, presets, presetLabel, currentLabel, edi
   const selected = customOpen || isCustom ? CUSTOM : setting.value?.preset ?? null;
   const options = [
     ...presets.map((preset) => ({ value: preset, label: presetLabel(preset) })),
-    { value: CUSTOM, label: isCustom && currentLabel ? `Custom (${currentLabel})` : 'Custom…' },
+    { value: CUSTOM, label: isCustom && currentLabel ? currentLabel : 'Custom…' },
   ];
   return (
     <div className="flex flex-col">

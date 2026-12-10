@@ -36,6 +36,7 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "system_action", title: "System action"),
             RemoteTool(name: "get_device_settings", title: "Read device settings"),
             RemoteTool(name: "set_device_setting", title: "Change a device setting"),
+            RemoteTool(name: "simulate_memory_warning", title: "Simulate a memory warning"),
             RemoteTool(name: "list_simulator_models", title: "List simulator models"),
             RemoteTool(name: "create_simulator", title: "Create simulator"),
             RemoteTool(name: "lookin_status", title: "Find apps to inspect"),
@@ -142,6 +143,10 @@ final class DemoToolRunner: RemoteToolRunner {
             try await session.perform(.shake)
             append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Shaken for \(call.clientName)"))
             return RemoteToolOutput(text: "Shook the device.")
+        case "simulate_memory_warning":
+            // The fake devices run no apps that could receive one, so the demo only logs it.
+            append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Memory warning for \(call.clientName)"))
+            return RemoteToolOutput(text: "Sent a memory warning.")
         case "get_device_settings":
             return RemoteToolOutput(text: try await DemoDeviceSettings.read(session))
         case "set_device_setting":
