@@ -66,6 +66,11 @@
 //! cores are bounded by the tool's own parsing, and a duplicate counts against the same
 //! [`MAX_REMOTE_SIMULATORS`] as the simulators and emulators the client created.
 //!
+//! `start_recording` and `stop_recording` take no arguments, so a recording goes to Tether's
+//! recordings folder under the name Tether gives it, and their answers never name a path on the
+//! Mac ([`recording_answer`]): the host that serves the browser reads the finished movie's path
+//! from `stop_recording`'s answer and lets only the browser that made the recording download it.
+//!
 //! Calls run through [`ToolSession`] like an agent's, so they appear in the activity list under
 //! the client's name and wait for the device's turn like any other call.
 
@@ -679,8 +684,49 @@ impl RemoteTools {
         {
             reservation.record(id);
         }
-        result
+        match (spec.tool, result) {
+            (Tool::StartRecording | Tool::StopRecording, Ok(output)) if !output.is_error => {
+                let device = self
+                    .host
+                    .registry
+                    .resolve(Some(device_id))
+                    .await
+                    .map_err(|error| ToolFailure::Failed(error.to_string()))?;
+                Ok(recording_answer(spec.tool, &device.name, &output))
+            }
+            (_, result) => result,
+        }
     }
+}
+
+/// What a remote client is told when a recording starts or stops, in place of the tool's own
+/// answer, which names the movie's path on the Mac. `start_recording` says only that the device is
+/// recording. `stop_recording` answers with JSON: `message`, a sentence for the person, and `file`,
+/// the movie's path, for the host alone: it hands the movie to the browser that made the recording
+/// and never passes the path on (see `BrowserRecordings` in TetherRemoteHost).
+pub fn recording_answer(tool: Tool, device_name: &str, output: &ToolOutput) -> ToolOutput {
+    if tool == Tool::StartRecording {
+        return ToolOutput::text(format!("Recording {device_name}."));
+    }
+    let text = output.joined_text();
+    // A recording an agent started with `write_index` stops with a JSON answer.
+    let file = match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(answer)) => answer
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        _ => text
+            .strip_prefix(&format!("Saved the recording of {device_name} to "))
+            .and_then(|rest| rest.strip_suffix('.'))
+            .filter(|path| path.starts_with('/'))
+            .map(str::to_owned),
+    };
+    let mut answer =
+        serde_json::json!({ "message": format!("Saved the recording of {device_name}.") });
+    if let Some(file) = file {
+        answer["file"] = Value::String(file);
+    }
+    ToolOutput::text(answer.to_string())
 }
 
 /// The simulators each remote client made, by client id, so that one client cannot fill the
@@ -841,6 +887,43 @@ mod tests {
                 "network_set_conditions",
             ]
         );
+    }
+
+    #[test]
+    fn recording_answers_keep_the_path_out_of_the_message() {
+        let started = recording_answer(
+            Tool::StartRecording,
+            "Test iPhone",
+            &ToolOutput::text(
+                "Recording Test iPhone to /Users/someone/Movies/a.mp4. Call stop_recording to finish the movie.",
+            ),
+        );
+        assert_eq!(started.joined_text(), "Recording Test iPhone.");
+
+        let read = |text: &str, name: &str| -> Value {
+            serde_json::from_str(
+                &recording_answer(Tool::StopRecording, name, &ToolOutput::text(text)).joined_text(),
+            )
+            .unwrap()
+        };
+        let plain = read(
+            "Saved the recording of Test iPhone to /Users/someone/Movies/Test iPhone 1.mp4.",
+            "Test iPhone",
+        );
+        assert_eq!(plain["message"], "Saved the recording of Test iPhone.");
+        assert_eq!(plain["file"], "/Users/someone/Movies/Test iPhone 1.mp4");
+
+        let indexed = read(
+            r#"{"path":"/Users/someone/a.mov","index_path":"/Users/someone/a.index.jsonl"}"#,
+            "Test iPhone",
+        );
+        assert_eq!(indexed["file"], "/Users/someone/a.mov");
+        assert!(!indexed.to_string().contains("index"));
+
+        // An answer it cannot read gives the sentence alone.
+        let other = read("Saved somewhere.", "Test iPhone");
+        assert_eq!(other["message"], "Saved the recording of Test iPhone.");
+        assert!(other.get("file").is_none());
     }
 
     #[test]

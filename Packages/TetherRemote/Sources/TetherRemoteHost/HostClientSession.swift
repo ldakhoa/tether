@@ -282,6 +282,7 @@ actor HostClientSession {
         )
         let callID = UUID()
         let server = self.server
+        let sessionID = id
         toolCalls[callID] = Task.detached { [weak self] in
             let result: ReplyResult
             do {
@@ -297,7 +298,7 @@ actor HostClientSession {
                     throw RemoteToolRefusal("The tool or device name is not valid.")
                 }
                 let output = try await withTimeout(RemoteToolLimits.timeout, what: tool) {
-                    try await server.runBrowserTool(call, on: runner)
+                    try await server.runBrowserTool(call, session: sessionID, on: runner)
                 }
                 result = .tool(RemoteToolLimits.reply(output))
                 server.log("tool: \(tool)\(output.isError ? " reported an error" : "")")

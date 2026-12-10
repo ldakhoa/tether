@@ -32,6 +32,10 @@ struct WebSocketUpstream: Sendable {
 /// with a `.br` or `.gz` copy beside it (written by the build) is sent compressed when the
 /// request's `Accept-Encoding` allows, which matters when the page comes through an SSH forward.
 ///
+/// `GET /downloads/<reference>` sends a file the host made for one browser connection, a finished
+/// recording, which `downloads` gave that connection the reference for (see `BrowserDownloads`).
+/// The reference is good once; the file is streamed from disk in pieces, never read whole.
+///
 /// `GET /ws` with `Upgrade: websocket` is not answered here: the server checks it, then opens a
 /// loopback connection to the WebSocket listener (`upstream`), replays the request there with the
 /// relay token added, and pipes bytes both ways until either side closes (`ByteRelay`). The
@@ -75,6 +79,8 @@ final class WebClientServer: Sendable {
     /// The compressed copies the build writes beside a file, by the `Content-Encoding` each
     /// stands for, in order of preference.
     static let precompressedEncodings: [(encoding: String, suffix: String)] = [("br", "br"), ("gzip", "gz")]
+    /// How much of a download is read from disk and sent at a time.
+    static let downloadChunkBytes = 256 * 1024
 
     static let contentTypes: [String: String] = [
         "html": "text/html; charset=utf-8",
@@ -97,6 +103,7 @@ final class WebClientServer: Sendable {
     private let policy: BrowserHostPolicy
     private let config: @Sendable () -> Data
     private let upstream: @Sendable () -> WebSocketUpstream?
+    private let downloads: BrowserDownloads?
     private let queue = DispatchQueue(label: "dev.tether.remote.web", qos: .userInitiated)
     private let listener = Mutex<NWListener?>(nil)
     private let relays = Mutex<[ObjectIdentifier: ByteRelay]>([:])
@@ -109,9 +116,10 @@ final class WebClientServer: Sendable {
     ///   - policy: the extra host names allowed besides the loopback ones.
     ///   - config: the body of `/config.json`.
     ///   - upstream: where to hand WebSocket upgrades, or nil while there is nowhere (503).
+    ///   - downloads: the files offered to browser connections; nil serves none.
     init(
         root: URL?, port: NWEndpoint.Port, scope: Scope = .loopback, policy: BrowserHostPolicy, config: @escaping @Sendable () -> Data,
-        upstream: @escaping @Sendable () -> WebSocketUpstream?
+        upstream: @escaping @Sendable () -> WebSocketUpstream?, downloads: BrowserDownloads? = nil
     ) {
         self.root = root?.resolvingSymlinksInPath().standardizedFileURL
         self.requestedPort = port
@@ -119,6 +127,7 @@ final class WebClientServer: Sendable {
         self.policy = policy
         self.config = config
         self.upstream = upstream
+        self.downloads = downloads
     }
 
     /// The port it listens on, once started.
@@ -220,6 +229,8 @@ final class WebClientServer: Sendable {
                 switch self.action(forHead: head) {
                 case .respond(let response):
                     self.send(response, on: connection)
+                case .download(let download, let contentSecurityPolicy):
+                    self.sendDownload(download, contentSecurityPolicy: contentSecurityPolicy, on: connection)
                 case .relay(let replayedHead, let upstream):
                     // Bytes the client sent after the head go along; a browser sends none before
                     // the upgrade is answered.
@@ -243,6 +254,48 @@ final class WebClientServer: Sendable {
         })
     }
 
+    /// Sends the head, then the file in pieces of `downloadChunkBytes`, each read once the last
+    /// one has gone, so a large movie is never held in memory. A client that goes away ends it.
+    private func sendDownload(_ download: BrowserDownloads.Download, contentSecurityPolicy: String, on connection: NWConnection) {
+        guard let file = try? FileHandle(forReadingFrom: download.file),
+              let size = try? file.seekToEnd(), (try? file.seek(toOffset: 0)) != nil
+        else {
+            send(.error(404, "Not Found"), on: connection)
+            return
+        }
+        var head = HTTPResponse(status: 200, reason: "OK", contentType: download.contentType, body: Data())
+        head.contentLength = Int(size)
+        head.contentSecurityPolicy = contentSecurityPolicy
+        head.headers.append(("Content-Disposition", BrowserDownloads.contentDisposition(download.name)))
+        let reader = DownloadReader(file: file, remaining: size)
+        connection.send(content: head.serialized(), completion: .contentProcessed { [weak self] error in
+            guard let self, error == nil else {
+                reader.close()
+                connection.cancel()
+                return
+            }
+            self.sendNextPiece(of: reader, on: connection)
+        })
+    }
+
+    private func sendNextPiece(of reader: DownloadReader, on connection: NWConnection) {
+        guard let piece = reader.next(Self.downloadChunkBytes) else {
+            reader.close()
+            connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+                connection.cancel()
+            })
+            return
+        }
+        connection.send(content: piece, completion: .contentProcessed { [weak self] error in
+            guard let self, error == nil else {
+                reader.close()
+                connection.cancel()
+                return
+            }
+            self.sendNextPiece(of: reader, on: connection)
+        })
+    }
+
     private func relay(_ connection: NWConnection, to upstream: WebSocketUpstream, sending initial: Data) {
         let target = NWConnection(host: "127.0.0.1", port: upstream.port, using: BrowserAccess.loopbackParameters())
         let relay = ByteRelay(client: connection, upstream: target, queue: queue) { [weak self] relay in
@@ -262,6 +315,8 @@ final class WebClientServer: Sendable {
     /// What to do with a request: answer it, or relay it to the WebSocket listener.
     enum Action {
         case respond(HTTPResponse)
+        /// Stream a file offered to a browser connection, under the page's policy for the host.
+        case download(BrowserDownloads.Download, contentSecurityPolicy: String)
         /// `head` is the request to replay upstream, blank line included.
         case relay(head: Data, upstream: WebSocketUpstream)
     }
@@ -322,14 +377,23 @@ final class WebClientServer: Sendable {
             return .relay(head: Data((replayed.joined(separator: "\r\n") + "\r\n\r\n").utf8), upstream: upstream)
         }
 
+        let pagePolicy: String = if case .localNetwork = scope {
+            BrowserHosts.contentSecurityPolicy(host: host, extra: [], secureOnly: true)
+        } else {
+            BrowserHosts.contentSecurityPolicy(host: host, extra: extra)
+        }
+        if path.hasPrefix("/" + BrowserDownloads.pathPrefix) {
+            // GET only: a HEAD would use up the reference.
+            guard method == "GET" else { return .respond(.methodNotAllowed("GET")) }
+            let reference = path.dropFirst(BrowserDownloads.pathPrefix.count + 1)
+            guard let download = downloads?.claim(reference) else { return .respond(.error(404, "Not Found")) }
+            return .download(download, contentSecurityPolicy: pagePolicy)
+        }
+
         guard method == "GET" || method == "HEAD" else { return .respond(.methodNotAllowed("GET, HEAD")) }
         var response = file(for: target, acceptedEncodings: Self.acceptedEncodings(values("Accept-Encoding")))
         response.includesBody = method == "GET"
-        if case .localNetwork = scope {
-            response.contentSecurityPolicy = BrowserHosts.contentSecurityPolicy(host: host, extra: [], secureOnly: true)
-        } else {
-            response.contentSecurityPolicy = BrowserHosts.contentSecurityPolicy(host: host, extra: extra)
-        }
+        response.contentSecurityPolicy = pagePolicy
         return .respond(response)
     }
 
@@ -407,6 +471,8 @@ struct HTTPResponse {
     var contentType: String
     var body: Data
     var includesBody = true
+    /// The length to announce when the body is sent apart from the head; `body.count` otherwise.
+    var contentLength: Int?
     /// Errors are never kept; `WebClientServer.file(for:)` sets the files' own rule.
     var cacheControl = "no-store"
     var headers: [(String, String)] = []
@@ -435,7 +501,7 @@ struct HTTPResponse {
         var lines = ["HTTP/1.1 \(status) \(reason)"]
         let all: [(String, String)] = [
             ("Content-Type", contentType),
-            ("Content-Length", "\(body.count)"),
+            ("Content-Length", "\(contentLength ?? body.count)"),
             ("Cache-Control", cacheControl),
             ("X-Content-Type-Options", "nosniff"),
             ("Content-Security-Policy", contentSecurityPolicy),
@@ -447,6 +513,34 @@ struct HTTPResponse {
         var data = Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
         if includesBody { data.append(body) }
         return data
+    }
+}
+
+/// Reads a download from disk a piece at a time, at most `remaining` bytes in all: a file that grew
+/// since the head was sent is cut at the length the head announced.
+final class DownloadReader: Sendable {
+    private let state: Mutex<(file: FileHandle?, remaining: UInt64)>
+
+    init(file: FileHandle, remaining: UInt64) {
+        state = Mutex((file, remaining))
+    }
+
+    /// The next piece of at most `count` bytes, or nil at the end or on a read error.
+    func next(_ count: Int) -> Data? {
+        state.withLock { state in
+            guard let file = state.file, state.remaining > 0,
+                  let data = try? file.read(upToCount: Int(min(UInt64(count), state.remaining))), !data.isEmpty
+            else { return nil }
+            state.remaining -= UInt64(data.count)
+            return data
+        }
+    }
+
+    func close() {
+        state.withLock { state in
+            try? state.file?.close()
+            state.file = nil
+        }
     }
 }
 

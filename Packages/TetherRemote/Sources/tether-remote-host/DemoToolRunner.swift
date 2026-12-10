@@ -12,6 +12,7 @@ final class DemoToolRunner: RemoteToolRunner {
     /// The apps launched here and not quit since: the fake devices do not track what runs.
     private let launched = Mutex<Set<String>>([])
     private let network = DemoNetwork()
+    let recording = DemoRecording()
 
     init(registry: DeviceRegistry) {
         self.registry = registry
@@ -53,6 +54,8 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "lookin_hierarchy", title: "Read the view hierarchy"),
             RemoteTool(name: "lookin_view_attributes", title: "Read a view's attributes"),
             RemoteTool(name: "lookin_view_image", title: "Render a view"),
+            RemoteTool(name: "start_recording", title: "Start recording"),
+            RemoteTool(name: "stop_recording", title: "Stop recording"),
         ] + DemoNetwork.tools
     }
 
@@ -208,6 +211,10 @@ final class DemoToolRunner: RemoteToolRunner {
             }
         case "lookin_status", "lookin_hierarchy", "lookin_view_attributes", "lookin_view_image":
             return try await lookin(call, arguments: arguments, session: session)
+        case "start_recording":
+            return recording.start(deviceID: call.deviceID, deviceName: session.device.name)
+        case "stop_recording":
+            return await recording.stop(deviceID: call.deviceID, deviceName: session.device.name)
         default:
             throw RemoteToolRefusal("\"\(call.tool)\" is not one of the tools a browser may call.")
         }

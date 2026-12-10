@@ -308,13 +308,14 @@ func run(_ options: Options) async {
     let verbose = options.verbose
     let log: @Sendable (String) -> Void = { line in if verbose { say(line) } }
     let server: RemoteControlServer
+    let demoTools = options.demo ? DemoToolRunner(registry: registry) : nil
     do {
         server = try RemoteControlServer(
             registry: registry, store: secureStore, hostName: options.name, port: options.port, advertises: options.bonjour,
             browserPort: options.browserPort, browserAllowedHosts: options.browserHosts,
             allowsBrowserNetwork: options.browserNetworkPort != nil,
             browserNetworkPort: options.browserNetworkPort ?? RemoteControlServer.defaultBrowserNetworkPort,
-            toolRunner: options.demo ? DemoToolRunner(registry: registry) : nil, log: log,
+            toolRunner: demoTools, log: log,
             logsStreamStatistics: verbose
         )
         // The demo's network capture is canned, so the page's Network tab can be tried at once.
@@ -382,6 +383,7 @@ func run(_ options: Options) async {
     for await _ in signals {
         say("stopping")
         server.stop()
+        demoTools?.recording.removeMovies()
         try? await Task.sleep(for: .milliseconds(300))
         exit(0)
     }

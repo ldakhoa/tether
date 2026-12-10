@@ -10,6 +10,8 @@ import { foldableDisplayLabel } from './lib/frame.ts';
 import { InputController } from './lib/input.ts';
 import { acceptsMedia } from './lib/mediaUpload.ts';
 import { keepRoutes } from './lib/routes.ts';
+import { formatBytes } from './lib/network.ts';
+import { captureName, downloadURL, parseRecordingReply, saveURL } from './lib/saving.ts';
 import { normalizeText, typingRefusal } from './lib/typing.ts';
 import { Mirror } from './lib/mirror.ts';
 import { loadProtocol } from './lib/protocol.ts';
@@ -199,12 +201,7 @@ function readClampedWidth(key: string, fallback: number, min: number, max: numbe
 
 /** "iPhone 17 Pro 2026-12-05 at 14.03.27.png" */
 function screenshotName(deviceName: string) {
-  const now = new Date();
-  const pad = (value: number) => String(value).padStart(2, '0');
-  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const time = `${pad(now.getHours())}.${pad(now.getMinutes())}.${pad(now.getSeconds())}`;
-  const name = deviceName.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Device';
-  return `${name} ${date} at ${time}.png`;
+  return `${captureName(deviceName)}.png`;
 }
 
 // Read before anything slow, so the pairing code leaves the address bar at once.
@@ -990,7 +987,13 @@ export function App() {
       const message = replyText(result, 'recording reply').trim();
       if (stopping) {
         setRecording(null);
-        showToast(message || `Saved the recording of ${device.name}.`);
+        const reply = parseRecordingReply(message, device.name);
+        if (reply.download) {
+          saveURL(downloadURL(reply.download, document.baseURI), reply.download.name);
+          showToast(`Recording Saved. Downloading “${reply.download.name}” (${formatBytes(reply.download.size)}).`);
+        } else {
+          showToast(reply.message);
+        }
       } else {
         setRecording({ deviceId: device.id, startedAt: Date.now() });
       }

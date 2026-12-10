@@ -463,6 +463,33 @@ async fn a_browser_runs_app_actions_status_bar_and_language_changes() {
 }
 
 #[tokio::test]
+async fn a_browser_recording_names_no_path_and_hands_the_host_the_movie() {
+    let h = Harness::new(vec![]);
+    let started = call(&h, "start_recording", "{}")
+        .await
+        .unwrap()
+        .joined_text();
+    assert!(!started.contains('/'), "{started}");
+    assert!(started.starts_with("Recording "), "{started}");
+
+    let stopped: Value = serde_json::from_str(
+        &call(&h, "stop_recording", "{}")
+            .await
+            .unwrap()
+            .joined_text(),
+    )
+    .unwrap();
+    let message = stopped["message"].as_str().unwrap();
+    assert!(message.starts_with("Saved the recording of "), "{message}");
+    assert!(!message.contains('/'), "{message}");
+    // The path is for the host, which keeps it from the browser.
+    assert_eq!(stopped["file"], "/tmp/Fake Recording.mov");
+
+    // A failure passes through as it is.
+    assert!(call(&h, "stop_recording", "{}").await.is_err());
+}
+
+#[tokio::test]
 async fn launching_runs_without_asking_and_shows_in_the_activity_list() {
     let h = Harness::new(vec![]);
     call(&h, "launch_app", r#"{"bundle_id":"com.example.Notes"}"#)

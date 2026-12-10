@@ -310,8 +310,16 @@ points and speed, until a place is set or cleared; **Stop** clears it. The Apps 
 push notifications (`send_push_notification`) and privacy permissions (`set_app_permission`). When
 an Android emulator is selected, the Settings tab can also ring it with a call, end that call and
 deliver a text message (`incoming_call`, `incoming_sms`). When
-offered, the toolbar also includes a **Record Screen** toggle (`start_recording`, `stop_recording`)
-that saves to Tether's default recordings folder on the Mac.
+offered, the toolbar also includes a **Record Screen** toggle (`start_recording`, `stop_recording`).
+The movie is made on the Mac, in Tether's recordings folder and in the format, frame and background
+that Tether's Capture settings choose, as the Mac's own Record button makes it; the Mac keeps it there.
+When the browser that started the recording stops it, the host offers that browser the movie
+once and the page has the browser download it (`GET downloads/<reference>`, next to the page).
+The reference is 32 random bytes, told only to that connection, good for one download within
+15 minutes and forgotten when the connection closes; the host streams the file from the
+recordings folder in pieces and serves nothing else there. Neither the tool answers nor the page
+name the path on the Mac. Another browser that stops the recording is told only that it was saved
+on the Mac. `tether serve` delivers recordings the same way.
 
 The tools answer agents, so some of their replies name the tool or argument to use next. The page
 shows those in its own words (`src/lib/wording.ts`); its tests fail when a sentence it rewords is

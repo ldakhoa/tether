@@ -140,6 +140,9 @@ public final class RemoteControlServer: Sendable {
     private let localHostName: @Sendable () -> String?
     private let toolRunner: (any RemoteToolRunner)?
     private let browserCapture = BrowserNetworkCapture()
+    /// Movies browsers recorded, and the files offered to browser connections to download.
+    let browserDownloads = BrowserDownloads()
+    private let browserRecordings: BrowserRecordings
     let log: @Sendable (String) -> Void
     /// Whether each running stream also sends `log` a line of statistics once a second.
     let logsStreamStatistics: Bool
@@ -235,6 +238,7 @@ public final class RemoteControlServer: Sendable {
         logsStreamStatistics: Bool = false
     ) throws {
         self.toolRunner = toolRunner
+        self.browserRecordings = BrowserRecordings(downloads: browserDownloads)
         self.browserHosts = BrowserHostPolicy(BrowserHostList(parsing: browserAllowedHosts).names)
         self.requestedNetworkPort = browserNetworkPort
         self.certificates = BrowserCertificateStore(store: store, commonName: Tether.identity.displayName)
@@ -571,6 +575,7 @@ public final class RemoteControlServer: Sendable {
             return (removed, gone)
         }
         if removed { updateRunningStatus() }
+        browserDownloads.sessionEnded(session.id)
         if let gone, let toolRunner {
             let name = pairedClients.first { $0.id == gone }?.name ?? "Browser"
             browserCapture.clientLeft(gone, name: name, runner: toolRunner, log: log)
@@ -653,7 +658,8 @@ public final class RemoteControlServer: Sendable {
             let webServer = WebClientServer(
                 root: webRoot, port: port, policy: browserHosts,
                 config: { [weak self] in self?.browserConfig() ?? Data("{}".utf8) },
-                upstream: { [weak self] in self?.state.withLock { $0.webSocketUpstream } }
+                upstream: { [weak self] in self?.state.withLock { $0.webSocketUpstream } },
+                downloads: browserDownloads
             )
             guard state.withLock({ state -> Bool in
                 guard state.browserToken == token else { return false }
@@ -783,8 +789,11 @@ public final class RemoteControlServer: Sendable {
 
     /// Runs one browser call on `runner`, refusing network tools while they are not allowed and
     /// noting the captures a browser starts and stops.
-    func runBrowserTool(_ call: RemoteToolCall, on runner: any RemoteToolRunner) async throws -> RemoteToolOutput {
-        try await browserCapture.run(call, on: runner)
+    /// Runs a browser's call that came on the connection `session`.
+    func runBrowserTool(_ call: RemoteToolCall, session: UUID, on runner: any RemoteToolRunner) async throws -> RemoteToolOutput {
+        try await browserRecordings.run(call, session: session) {
+            try await browserCapture.run(call, on: runner)
+        }
     }
 
     private func stopBrowserCaptures() {
@@ -860,7 +869,8 @@ public final class RemoteControlServer: Sendable {
             scope: .localNetwork(tls: tls, names: { LocalNetworkNames.current(localHostName: localHostName) }),
             policy: browserHosts,
             config: { [weak self] in self?.browserConfig() ?? Data("{}".utf8) },
-            upstream: { [weak self] in self?.state.withLock { $0.webSocketUpstream } }
+            upstream: { [weak self] in self?.state.withLock { $0.webSocketUpstream } },
+            downloads: browserDownloads
         )
         guard state.withLock({ state -> Bool in
             guard state.networkToken == token else { return false }
