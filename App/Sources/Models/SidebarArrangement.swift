@@ -69,6 +69,14 @@ struct SidebarArrangement: Equatable, Sendable {
         return SidebarArrangement(available: available, unavailable: unavailable)
     }
 
+    /// `devices` as one list in the order the sidebar's Recent sort shows them: section by
+    /// section, then the unavailable ones. Remote control sends its clients this order.
+    static func recentOrder(of devices: [DeviceDescriptor], lastUsed: [DeviceID: Date]) -> [DeviceDescriptor] {
+        let arrangement = arrange(
+            DeviceSection.sections(for: devices), query: "", groups: .all, order: .recent, lastUsed: lastUsed)
+        return arrangement.available.flatMap(\.devices) + arrangement.unavailable
+    }
+
     /// `.name` keeps the sections' own order (running first, then name).
     private static func sorted(
         _ devices: [DeviceDescriptor], by order: DeviceSortOrder, lastUsed: [DeviceID: Date]

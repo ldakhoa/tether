@@ -257,6 +257,13 @@ final class DeviceListModel {
             forKey: Keys.lastUsed)
     }
 
+    /// The whole list in the Recent order, whatever order the sidebar shows, for remote control's
+    /// clients. A list can reach them before `apply` has seen it, so its use is noted first.
+    func inRecentOrder(_ devices: [DeviceDescriptor], now: Date = .now) -> [DeviceDescriptor] {
+        if devices != self.devices { noteUse(of: devices, now: now) }
+        return SidebarArrangement.recentOrder(of: devices, lastUsed: lastUsed)
+    }
+
     /// What a launch argument asked to select instead of the first running device.
     enum LaunchSelection: Equatable {
         case device(named: String)

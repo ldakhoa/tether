@@ -154,6 +154,10 @@ final class AppModel {
             keepsPasscodesUntilQuit: environment.secretStorage.keepsPasscodesUntilQuit
         )
         promptMonitor.automation = environment.automation
+        // Remote control's clients are sent the devices as the sidebar's Recent order lists them.
+        environment.remoteControl.setDeviceOrder { [weak devices] list in
+            await devices?.inRecentOrder(list) ?? list
+        }
         loginItem = LoginItemModel(service: environment.loginItems)
         buildCache = BuildCacheModel(folder: environment.buildCacheFolder)
         connectHandoffs()

@@ -35,6 +35,31 @@ struct RemoteBrowserLiveServerTests {
         return registry
     }
 
+    /// The order set before the server exists reaches the one made later.
+    @Test func sendsThePairedBrowserTheDevicesInTheOrderSet() async throws {
+        let registry = await Self.fakeDevices()
+        let listed = await registry.devices().map(\.id.rawValue)
+        let service = Self.liveService(registry: registry)
+        service.setDeviceOrder { $0.reversed() }
+        let model = RemoteModel(service: service, store: nil)
+        defer { model.stop() }
+
+        let pairing = try await model.startBrowserPairing()
+        let port = try #require(pairing.link.port.flatMap { UInt16(exactly: $0) })
+        let credentials = try ClientCredentials(store: MemorySecureStore(), deviceName: "Test Browser")
+        let session = try await RemoteSession.open(
+            endpoint: .hostPort(host: "127.0.0.1", port: try #require(NWEndpoint.Port(rawValue: port))),
+            connection: try RemoteClientConnection.pair(config: credentials.config, code: pairing.code),
+            credentials: credentials, timeout: .seconds(10), channel: Self.webSocketChannel(port: port)
+        )
+        defer { session.close() }
+        var updates = session.deviceUpdates().makeAsyncIterator()
+        var devices = await updates.next() ?? []
+        while devices.isEmpty { devices = await updates.next() ?? [] }
+        #expect(listed.count > 1)
+        #expect(devices.map(\.id) == listed.reversed())
+    }
+
     @Test func theLinksPageAnswersAndItsCodePairsABrowser() async throws {
         let registry = await Self.fakeDevices()
         let service = Self.liveService(registry: registry)

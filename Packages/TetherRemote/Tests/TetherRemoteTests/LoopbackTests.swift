@@ -119,6 +119,26 @@ struct LoopbackTests {
         throw TestFailure("missing JPEG frames")
     }
 
+    @Test func sendsTheDevicesInTheOrderTheHostSets() async throws {
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let registry = await loop.registry.devices().map(\.id.rawValue)
+        loop.server.setDeviceOrder { devices in devices.reversed() }
+        let session = try await loop.pair()
+        defer { session.close() }
+
+        var updates = session.deviceUpdates().makeAsyncIterator()
+        var devices = await updates.next() ?? []
+        while devices.isEmpty { devices = await updates.next() ?? [] }
+        #expect(registry.count > 1)
+        #expect(devices.map(\.id) == registry.reversed())
+
+        // A later list is ordered too.
+        try await loop.registry.boot("FAKE-IPAD")
+        repeat { devices = await updates.next() ?? [] } while devices.first { $0.id == "FAKE-IPAD" }?.state != .booted
+        #expect(devices.map(\.id) == registry.reversed())
+    }
+
     @Test func pairsListsStreamsAndDeliversInput() async throws {
         let loop = try await Loopback()
         let session = try await loop.pair()

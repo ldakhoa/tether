@@ -65,6 +65,10 @@ protocol RemoteControlService: AnyObject, Sendable {
     /// tools. Applies at once, running or not, and is kept for a server made later; turning it
     /// off stops the captures browsers started.
     func setAllowsBrowserNetworkCapture(_ allowed: Bool)
+
+    /// Sets the order paired devices and browsers are sent the device list in. Applies with the
+    /// next list sent, and is kept for a server made later.
+    func setDeviceOrder(_ order: @escaping RemoteDeviceOrder)
 }
 
 /// The app's one `RemoteControlServer`, made on first use so a Mac that never turns remote
@@ -79,6 +83,7 @@ final class LiveRemoteControl: RemoteControlService {
     /// Whether a paired browser may call the debugging tools, for the server once it is made.
     private let allowsTools = Mutex(true)
     private let allowsCapture = Mutex(false)
+    private let deviceOrder = Mutex<RemoteDeviceOrder?>(nil)
 
     /// - Parameters:
     ///   - store: where the Mac's identity and the paired devices are kept.
@@ -107,6 +112,7 @@ final class LiveRemoteControl: RemoteControlService {
             let made = try make(allowedHosts.withLock { $0 }, allowsNetwork.withLock { $0 })
             made.setAllowsBrowserTools(allowsTools.withLock { $0 })
             made.setAllowsBrowserNetworkCapture(allowsCapture.withLock { $0 })
+            made.setDeviceOrder(deviceOrder.withLock { $0 })
             server = made
             return made
         }
@@ -190,6 +196,14 @@ final class LiveRemoteControl: RemoteControlService {
         }
     }
 
+    func setDeviceOrder(_ order: @escaping RemoteDeviceOrder) {
+        // Under the server's lock, as for the host names.
+        server.withLock { server in
+            deviceOrder.withLock { $0 = order }
+            server?.setDeviceOrder(order)
+        }
+    }
+
     private static func just<Value: Sendable>(_ value: Value) -> AsyncStream<Value> {
         AsyncStream { continuation in
             continuation.yield(value)
@@ -224,6 +238,7 @@ final class FakeRemoteControl: RemoteControlService {
         var allowsNetwork = false
         var allowsTools = true
         var allowsCapture = false
+        var deviceOrder: RemoteDeviceOrder?
         var pairingsOpened = 0
     }
 
@@ -400,6 +415,13 @@ final class FakeRemoteControl: RemoteControlService {
 
     func setAllowsBrowserNetworkCapture(_ allowed: Bool) {
         state.withLock { $0.allowsCapture = allowed }
+    }
+
+    /// The order last given to `setDeviceOrder`.
+    var deviceOrder: RemoteDeviceOrder? { state.withLock { $0.deviceOrder } }
+
+    func setDeviceOrder(_ order: @escaping RemoteDeviceOrder) {
+        state.withLock { $0.deviceOrder = order }
     }
 
     var pairedClients: [PairedClient] { clientsBroadcaster.latest ?? [] }

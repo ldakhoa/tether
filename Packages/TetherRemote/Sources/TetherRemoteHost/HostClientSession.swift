@@ -324,11 +324,13 @@ actor HostClientSession {
         let updates = registry.deviceUpdates()
         let registry = self.registry
         let link = self.link
+        let server = self.server
         deviceTask = Task {
             // A registry nobody started yet has an empty list; ask the backends once.
             if await registry.devices().isEmpty { _ = await registry.refresh() }
             for await devices in updates {
-                link.send(.devices(devices: devices.map(RemoteDevice.init)))
+                let ordered = await server.ordered(devices)
+                link.send(.devices(devices: ordered.map(RemoteDevice.init)))
             }
         }
     }

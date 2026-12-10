@@ -48,6 +48,10 @@ public enum RemoteServerError: Error, LocalizedError, Equatable {
     }
 }
 
+/// Puts the devices in the order a client is sent them. It gets the registry's whole list and
+/// returns the same devices, reordered.
+public typealias RemoteDeviceOrder = @Sendable ([DeviceDescriptor]) async -> [DeviceDescriptor]
+
 /// Serves the devices of a `DeviceRegistry` to paired iPhones and iPads on the local network.
 ///
 /// Off until `start()`. Every connection is encrypted and both ends prove their long-term keys
@@ -177,6 +181,7 @@ public final class RemoteControlServer: Sendable {
         var networkRefresh: Task<Void, Never>?
         /// Whether paired browsers may call the tool runner's tools.
         var toolsAllowed: Bool
+        var deviceOrder: RemoteDeviceOrder?
     }
 
     private let state: Mutex<State>
@@ -356,6 +361,20 @@ public final class RemoteControlServer: Sendable {
             Task { await session.close(reason: .serverStopping) }
         }
         setStatus(.stopped)
+    }
+
+    // MARK: Device list
+
+    /// Sets the order clients are sent the devices in; nil (the default) keeps the registry's.
+    /// The browser page's Recent order keeps it. It is asked each time a list is sent, so a change
+    /// of what it orders by shows with the next device update, not at once.
+    public func setDeviceOrder(_ order: RemoteDeviceOrder?) {
+        state.withLock { $0.deviceOrder = order }
+    }
+
+    func ordered(_ devices: [DeviceDescriptor]) async -> [DeviceDescriptor] {
+        guard let order = state.withLock({ $0.deviceOrder }) else { return devices }
+        return await order(devices)
     }
 
     // MARK: Pairing

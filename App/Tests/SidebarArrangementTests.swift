@@ -3,6 +3,7 @@ import Foundation
 import Testing
 import TetherCore
 import TetherCoreTesting
+import TetherRemoteHost
 @testable import Tether
 
 private func device(_ name: String, _ kind: DeviceKind, _ state: DeviceState, os: String = "26.0") -> DeviceDescriptor {
@@ -51,6 +52,17 @@ struct SidebarArrangementTests {
         // With nothing recorded it is the name order.
         let fresh = SidebarArrangement.arrange(sections, query: "", groups: .all, order: .recent)
         #expect(fresh.available.first?.devices.map(\.name) == ["iPhone B", "iPhone A", "iPhone C"])
+    }
+
+    @Test func theRecentOrderAsOneListIsTheSidebarsOrder() {
+        let used: [DeviceID: Date] = [
+            "iPhone C": Date(timeIntervalSinceReferenceDate: 200), "My Phone": Date(timeIntervalSinceReferenceDate: 100),
+        ]
+        let devices = sections.flatMap(\.devices)
+        let arrangement = SidebarArrangement.arrange(sections, query: "", groups: .all, order: .recent, lastUsed: used)
+        let ordered = SidebarArrangement.recentOrder(of: devices.reversed(), lastUsed: used)
+        #expect(ordered == arrangement.available.flatMap(\.devices) + arrangement.unavailable)
+        #expect(ordered.map(\.name) == ["iPhone B", "iPhone C", "iPhone A", "Pixel", "My Phone", "Old Watch"])
     }
 
     @Test func showsOneKindAndHonoursTheFilter() {
@@ -113,6 +125,43 @@ struct SidebarPersistenceTests {
 
         let second = DeviceListModel(registry: DeviceRegistry(backends: []), store: defaults) { _ in nil }
         #expect(second.lastUsed["Stopped"] == elsewhere)
+    }
+
+    /// Remote control may ask for the order of a list the window has not applied yet: a simulator
+    /// that just shut down counts as used when it did.
+    @Test func ordersAListItHasNotAppliedByItsOwnUse() {
+        let old = device("Old", .simulator, .shutdown), justStopped = device("Stopped", .simulator, .shutdown)
+        let times = ["Old": 50.0, "Stopped": 900.0]
+        let model = DeviceListModel(registry: DeviceRegistry(backends: []), store: scratchDefaults()) {
+            times[$0.name].map(Date.init(timeIntervalSinceReferenceDate:))
+        }
+        #expect(model.inRecentOrder([old, justStopped]).map(\.name) == ["Stopped", "Old"])
+        // A list already applied is not noted again, so asking does not move a running device.
+        let running = device("Running", .simulator, .booted)
+        model.apply([old, justStopped, running])
+        let before = model.lastUsed
+        _ = model.inRecentOrder([old, justStopped, running], now: .now.addingTimeInterval(600))
+        #expect(model.lastUsed == before)
+    }
+
+    @Test func theAppOrdersRemoteControlsDevicesAsItsSidebarDoes() async throws {
+        let remote = FakeRemoteControl()
+        let model = AppModel(environment: AppEnvironment(
+            registry: DeviceRegistry(backends: []), agentServer: FakeAgentServer(),
+            approvals: ApprovalCenter(), remoteControl: remote
+        ))
+        let order = try #require(remote.deviceOrder)
+        let devices = [
+            device("Alpha", .simulator, .shutdown), device("Beta", .simulator, .shutdown),
+            device("Gamma", .simulator, .booted),
+        ]
+        // Beta ran after Alpha, so Recent lists it first although the names say otherwise.
+        model.devices.noteUse(of: [device("Beta", .simulator, .booted)])
+        model.devices.apply(devices)
+        let arrangement = model.devices.arrangement
+        let ordered = await order(devices)
+        #expect(ordered.map(\.name) == ["Gamma", "Beta", "Alpha"])
+        #expect(ordered == arrangement.available.flatMap(\.devices) + arrangement.unavailable)
     }
 
     @Test func theDemoAndTestsRememberNothing() {
