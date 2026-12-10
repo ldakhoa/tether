@@ -6,6 +6,15 @@ import { Loader2, Play, Square, Trash2, Upload } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SIGNAL_RECHECK_MS } from '../lib/emulatorLink.ts';
 import type { NetworkLatencyValue, NetworkSpeedValue } from '../lib/emulatorLink.ts';
+import {
+  CUSTOM_LOCATION,
+  LOCATION_PRESETS,
+  locationChoice,
+  locationGroups,
+  locationSummary,
+  NO_LOCATION,
+  ROUTE_LOCATION,
+} from '../lib/location.ts';
 import { playingRoute, routeStatus, setPlayingRoute } from '../lib/routes.ts';
 import type { PlayingRoute } from '../lib/routes.ts';
 import { buildStatusBarArgs, parseJSON, replyText } from '../lib/tools.ts';
@@ -545,6 +554,8 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
   const [parsing, setParsing] = useState(false);
   const [error, setError] = useState('');
   const [route, setRoute] = useState(() => playingRoute(deviceId));
+  const latitudeField = useRef<HTMLInputElement>(null);
+  const routeField = useRef<HTMLInputElement>(null);
   const fileRead = useRef(0);
   useEffect(() => () => { fileRead.current += 1; }, []);
   // A new place from the device fills the fields. The card stays as it is, open or closed.
@@ -572,13 +583,30 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
   const canPlay = setting.supported && toolNames.has('play_route');
   const locked = busy || parsing;
 
-  const summary = !setting.supported
-    ? 'Unavailable'
-    : route
-      ? route.name
-      : setting.value
-        ? `${setting.value.latitude.toFixed(2)}, ${setting.value.longitude.toFixed(2)}`
-        : 'None';
+  const routeName = route?.name ?? null;
+  const choice = locationChoice(setting.value, routeName);
+  const places = locationGroups(choice, routeName, { set: canSet, clear: canClear, play: canPlay });
+  const summary = setting.supported ? locationSummary(setting.value, routeName) : 'Unavailable';
+
+  // A preset is set at once; the two that need more are filled in below.
+  async function choosePlace(next: string) {
+    setError('');
+    if (next === NO_LOCATION) return clearLocation();
+    if (next === CUSTOM_LOCATION) {
+      requestAnimationFrame(() => latitudeField.current?.focus());
+      return;
+    }
+    if (next === ROUTE_LOCATION) {
+      routeField.current?.click();
+      return;
+    }
+    const preset = LOCATION_PRESETS.find(({ name }) => name === next);
+    if (!preset) return;
+    if (!await sync('set_location', { latitude: preset.latitude, longitude: preset.longitude })) return;
+    noteRoute(null);
+    setLatitude(String(preset.latitude));
+    setLongitude(String(preset.longitude));
+  }
 
   async function playRoute(file: File) {
     const current = ++fileRead.current;
@@ -606,6 +634,21 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
       {!setting.supported && (
         <p className="text-[11.5px] text-secondary">{setting.reason ?? 'Location is unavailable.'}</p>
       )}
+      {places.length > 0 && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-medium text-secondary">Place</span>
+          <MacSelect
+            id="location-preset"
+            variant="boxed"
+            ariaLabel="Place"
+            value={choice}
+            groups={places}
+            disabled={locked}
+            className="w-[168px]"
+            onValueChange={(next) => void choosePlace(next)}
+          />
+        </div>
+      )}
       {canSet && (
         <form
           className="flex flex-col gap-2"
@@ -620,6 +663,7 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
             <label className="flex flex-col gap-1 text-[11px] text-secondary">
               Latitude
               <input
+                ref={latitudeField}
                 type="number"
                 className="mac-input tabular-nums"
                 required
@@ -681,6 +725,7 @@ function LocationControls({ deviceId, setting, toolNames, busy, sync }: {
               <Upload className="w-3 h-3 flex-none text-secondary" strokeWidth={1.9} aria-hidden />
               <span className="truncate">{routeFile ? routeFile.name : 'Choose .gpx…'}</span>
               <input
+                ref={routeField}
                 type="file"
                 className="visually-hidden"
                 accept=".gpx,application/gpx+xml"

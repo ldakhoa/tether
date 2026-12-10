@@ -243,8 +243,8 @@ reverse proxy.
   simulator permissions for the app in front, camera placeholder/mirroring and Core Animation debug
   overlays, and Reports. Reports shows recent logs and lets you filter crash, hang and
   diagnostic reports and read their summaries or originals. Settings shows the device's appearance,
-  accessibility options, sound and simulated location, including GPX routes, with controls for the
-  options that device supports. The panel uses the browser's paired access, and each call shows in
+  accessibility options, sound and simulated location (preset places, coordinates or a GPX route),
+  with controls for the options that device supports. The panel uses the browser's paired access, and each call shows in
   the activity list under the browser's name. Settings ▸ Remote ▸ Allow Debugging Tools in the
   Browser controls access to the panel. Its Network tab starts and stops capture on a simulator or
   emulator and follows the requests live, with headers, bodies, timing, Copy as cURL and network
