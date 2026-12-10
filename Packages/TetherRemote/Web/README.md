@@ -251,6 +251,11 @@ deliver a text message (`incoming_call`, `incoming_sms`). When
 offered, the toolbar also includes a **Record Screen** toggle (`start_recording`, `stop_recording`)
 that saves to Tether's default recordings folder on the Mac.
 
+## Accessibility Audit
+
+An audit's issues are outlined on the live screen. While one is, the page reads the screen's
+elements every couple of seconds and takes the outlines away once the device shows something else.
+
 ## View Inspector
 
 More Actions ▸ Inspect Views… opens the device's views over the page, as the Mac's View Inspector

@@ -4,7 +4,8 @@
 
 import { AlertCircle, AlertTriangle, Check, CheckCircle2, Contrast, Copy, Info, Loader2, Scan, Type } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { parseAuditReport } from '../lib/tools.ts';
+import { screenChanged } from '../lib/screenCheck.ts';
+import { parseAuditReport, parseTree } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
 import type {
   AccessibilityAuditIssue,
@@ -12,6 +13,7 @@ import type {
   AccessibilitySeverity,
   CallTool,
   ElementHighlight,
+  ElementTree,
   Size,
 } from '../types.ts';
 import { MacSection } from '../ui/MacControls.tsx';
@@ -23,6 +25,9 @@ interface AccessibilityTabProps {
   fallbackScreen: Size | null;
   onHighlightChange: (highlight: ElementHighlight | null) => void;
 }
+
+/** How long between looks at the screen while an issue is outlined on it. */
+const SCREEN_CHECK_MS = 2000;
 
 const SEVERITIES: readonly {
   key: AccessibilitySeverity;
@@ -79,48 +84,57 @@ export function AccessibilityTab({ callTool, fallbackScreen, onHighlightChange }
   const [showsAll, setShowsAll] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
+  // The elements as the audit left them, and whether the device has since moved to another screen.
+  const [audited, setAudited] = useState<ElementTree | null>(null);
+  const [moved, setMoved] = useState(false);
 
   const treeScreen = report?.screen ?? fallbackScreen;
+  const outlined = useMemo(() => {
+    if (!report) return [];
+    const issues = showsAll ? report.issues : report.issues.filter((issue) => issue.id === selectedId);
+    return issues.flatMap((issue) => issue.elements.map((element) => element.frame))
+      .filter((frame) => frame.width > 0 && frame.height > 0);
+  }, [report, selectedId, showsAll]);
+
+  // While something is outlined, look now and then at whether its screen is still the one shown.
+  useEffect(() => {
+    if (!audited || !outlined.length) return;
+    let current = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      try {
+        const now = parseTree(await callTool('describe_ui', { format: 'json' }));
+        if (current) setMoved(screenChanged(audited, now, outlined));
+      } catch {
+        // A read that fails says nothing about the screen.
+      }
+      if (current) timer = setTimeout(check, SCREEN_CHECK_MS);
+    };
+    timer = setTimeout(check, SCREEN_CHECK_MS);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [audited, outlined, callTool]);
 
   // Clear highlight on unmount.
   useEffect(() => () => onHighlightChange(null), [onHighlightChange]);
 
-  // Publish selected issue (or all issues) highlight onto the mirrored canvas.
+  // Publish the outlines onto the mirrored canvas, unless their screen has gone.
   useEffect(() => {
-    if (!report || !treeScreen) {
+    if (!report || !treeScreen || moved || !outlined.length) {
       onHighlightChange(null);
       return;
     }
-    if (showsAll) {
-      const frames = report.issues.flatMap((issue) => issue.elements.map((el) => el.frame))
-        .filter((f) => f.width > 0 && f.height > 0);
-      if (frames.length === 0) {
-        onHighlightChange(null);
-      } else {
-        onHighlightChange({
-          frame: frames[0],
-          treeScreen,
-          isHover: false,
-          severity: report.issues[0]?.severity,
-          extraFrames: frames.slice(1),
-        });
-      }
-      return;
-    }
-    const chosen = report.issues.find((issue) => issue.id === selectedId);
-    const frames = chosen?.elements.map((el) => el.frame).filter((f) => f.width > 0 && f.height > 0) ?? [];
-    if (!chosen || frames.length === 0) {
-      onHighlightChange(null);
-      return;
-    }
+    const chosen = showsAll ? report.issues[0] : report.issues.find((issue) => issue.id === selectedId);
     onHighlightChange({
-      frame: frames[0],
+      frame: outlined[0],
       treeScreen,
       isHover: false,
-      severity: chosen.severity,
-      extraFrames: frames.slice(1),
+      severity: chosen?.severity,
+      extraFrames: outlined.slice(1),
     });
-  }, [report, treeScreen, selectedId, showsAll, onHighlightChange]);
+  }, [report, treeScreen, selectedId, showsAll, moved, outlined, onHighlightChange]);
 
   const grouped = useMemo(() => {
     if (!report) return [];
@@ -142,6 +156,9 @@ export function AccessibilityTab({ callTool, fallbackScreen, onHighlightChange }
         largest_text: checksLargestText,
       });
       const parsed = parseAuditReport(result);
+      const tree = await callTool('describe_ui', { format: 'json' }).then(parseTree).catch(() => null);
+      setAudited(tree);
+      setMoved(false);
       setReport(parsed);
       setSelectedId(parsed.issues[0]?.id ?? null);
     } catch (failure) {
@@ -219,6 +236,12 @@ export function AccessibilityTab({ callTool, fallbackScreen, onHighlightChange }
       {!report && !auditing && (
         <p className="px-1 text-[11.5px] leading-relaxed text-secondary">
           Checks the screen the device shows now: labels, touch targets, text contrast, images and repeated labels.
+        </p>
+      )}
+
+      {report && moved && outlined.length > 0 && (
+        <p id="audit-moved" className="px-1 text-[11.5px] leading-relaxed text-secondary" role="status">
+          The screen has changed since this audit, so its issues are not outlined. Run it again.
         </p>
       )}
 
