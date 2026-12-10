@@ -219,6 +219,36 @@ struct SmallToolTests {
         #expect(request.title == "Wipe the data of the emulator Test Pixel?")
     }
 
+    @Test func editEmulatorAndDuplicateEmulatorReachTheRegistryWithoutAsking() async throws {
+        let emulator = DeviceDescriptor(
+            id: "Test_Pixel", name: "Test Pixel", kind: .emulator, platform: .android, osVersion: "16",
+            modelName: "Pixel 9", state: .shutdown, backendID: "android")
+        let android = FakeBackend(id: "android", displayName: "Android", devices: [emulator])
+        let fixture = Fixture(registryBackends: { [$0, android] })
+        let client = try await fixture.started()
+        defer { client.close() }
+
+        let read = try await client.call("edit_emulator", ["device": "Test Pixel", "format": "json"])
+        let settings = try #require(try JSONSerialization.jsonObject(with: Data(read.text.utf8)) as? [String: Any])
+        #expect(settings["memory_mb"] as? Int == 2048)
+        #expect(settings["storage_mb"] as? Int == 6144)
+        #expect(settings["boot"] as? String == "quick")
+
+        let edited = try await client.call(
+            "edit_emulator", ["device": "Test Pixel", "memory_mb": 3072, "cores": 2, "boot": "cold", "name": "Renamed"])
+        #expect(!edited.isError, "\(edited.text)")
+        let saved = try await android.emulatorConfiguration("Test_Pixel")
+        #expect(saved == EmulatorConfiguration(name: "Renamed", memoryMB: 3072, cores: 2, storageMB: 6144, bootOption: .coldBoot))
+
+        let copy = try await client.call("duplicate_emulator", ["device": "Test_Pixel", "name": "Test Copy"])
+        #expect(!copy.isError, "\(copy.text)")
+        #expect(copy.text.contains("id Test_Copy."), "\(copy.text)")
+        #expect(try await android.devices().contains { $0.id == "Test_Copy" && $0.state == .shutdown })
+        let taken = try await client.call("duplicate_emulator", ["device": "Test_Pixel", "name": "test copy"])
+        #expect(taken.isError && taken.text.contains("already exists"), "\(taken.text)")
+        #expect(fixture.approvals.requests.isEmpty)
+    }
+
     @Test func listSimulatorModelsSaysWhyAndroidCannotBeMadeWithoutASystemImage() async throws {
         let fixture = Fixture(registryBackends: { [$0, Self.androidBackend(images: false)] })
         let client = try await fixture.started()

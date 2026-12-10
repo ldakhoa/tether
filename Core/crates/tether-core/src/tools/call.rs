@@ -299,7 +299,8 @@ pub enum ToolCall {
     Alert(AlertCall),
     /// `rotate`, `go_back` and `hide_keyboard`.
     Navigation(NavigationCall),
-    /// `create_simulator`, `delete_simulator`, `list_simulator_models` and `wipe_emulator_data`.
+    /// `create_simulator`, `delete_simulator`, `list_simulator_models`, `wipe_emulator_data`,
+    /// `edit_emulator` and `duplicate_emulator`.
     Simulators(SimulatorsCall),
     /// What Tether's window shows or trusts: `select_device`, the mirroring tools,
     /// `remove_device_from_list`, `unpair_device`.
@@ -903,7 +904,9 @@ impl ToolCall {
             Tool::CreateSimulator
             | Tool::DeleteSimulator
             | Tool::ListSimulatorModels
-            | Tool::WipeEmulatorData => Self::Simulators(SimulatorsCall::parse(tool, args)?),
+            | Tool::WipeEmulatorData
+            | Tool::EditEmulator
+            | Tool::DuplicateEmulator => Self::Simulators(SimulatorsCall::parse(tool, args)?),
             Tool::SelectDevice
             | Tool::StartMirroring
             | Tool::StopMirroring
@@ -1019,6 +1022,8 @@ impl ToolCall {
                             | Tool::DeleteSimulator
                             | Tool::ListSimulatorModels
                             | Tool::WipeEmulatorData
+                            | Tool::EditEmulator
+                            | Tool::DuplicateEmulator
                             | Tool::GetTetherSettings
                             | Tool::SetTetherSetting
                             | Tool::ExportDiagnostics

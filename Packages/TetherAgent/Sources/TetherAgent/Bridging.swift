@@ -74,6 +74,23 @@ extension FfiDevicePlatform {
     }
 }
 
+extension FfiEmulatorConfiguration {
+    init(_ configuration: EmulatorConfiguration) {
+        self.init(
+            name: configuration.name, memoryMb: UInt32(clamping: configuration.memoryMB),
+            cores: UInt32(clamping: configuration.cores), storageMb: UInt32(clamping: configuration.storageMB),
+            boot: configuration.bootOption == .coldBoot ? .cold : .quick)
+    }
+}
+
+extension EmulatorConfiguration {
+    init(_ configuration: FfiEmulatorConfiguration) {
+        self.init(
+            name: configuration.name, memoryMB: Int(configuration.memoryMb), cores: Int(configuration.cores),
+            storageMB: Int(configuration.storageMb), bootOption: configuration.boot == .cold ? .coldBoot : .quickBoot)
+    }
+}
+
 extension FfiSimulatorCatalog {
     /// What `create_simulator` can make from `catalogs`: see `CreatableDevices`. Android profiles
     /// and system images are in it when the Mac has an Android SDK, and Android is named as

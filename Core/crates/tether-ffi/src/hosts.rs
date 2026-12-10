@@ -74,6 +74,73 @@ pub trait FfiDeviceHost: Send + Sync {
     /// The device types and runtimes `create_simulator` can use, Android's profiles and system
     /// images among them when the Mac has an Android SDK. Reads only.
     async fn simulator_catalog(&self) -> Result<FfiSimulatorCatalog, FfiDeviceError>;
+    /// A stopped Android emulator's settings, read from its files.
+    async fn emulator_configuration(
+        &self,
+        device_id: String,
+    ) -> Result<FfiEmulatorConfiguration, FfiDeviceError>;
+    /// Writes a stopped Android emulator's settings for its next start; refuses a running one
+    /// and a storage change.
+    async fn configure_emulator(
+        &self,
+        device_id: String,
+        configuration: FfiEmulatorConfiguration,
+    ) -> Result<(), FfiDeviceError>;
+    /// Copies a stopped Android emulator under `name` and the AVD ID made from it; refuses a
+    /// running one and a taken AVD ID.
+    async fn duplicate_emulator(
+        &self,
+        device_id: String,
+        name: String,
+    ) -> Result<FfiDevice, FfiDeviceError>;
+}
+
+/// How an Android emulator starts: `EmulatorBootOption`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiEmulatorBootOption {
+    Quick,
+    Cold,
+}
+
+/// A stopped Android emulator's settings: `EmulatorConfiguration`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiEmulatorConfiguration {
+    pub name: String,
+    pub memory_mb: u32,
+    pub cores: u32,
+    /// Read only.
+    pub storage_mb: u32,
+    pub boot: FfiEmulatorBootOption,
+}
+
+impl From<FfiEmulatorConfiguration> for EmulatorConfiguration {
+    fn from(c: FfiEmulatorConfiguration) -> Self {
+        Self {
+            name: c.name,
+            memory_mb: c.memory_mb,
+            cores: c.cores,
+            storage_mb: c.storage_mb,
+            boot: match c.boot {
+                FfiEmulatorBootOption::Quick => EmulatorBootOption::Quick,
+                FfiEmulatorBootOption::Cold => EmulatorBootOption::Cold,
+            },
+        }
+    }
+}
+
+impl From<&EmulatorConfiguration> for FfiEmulatorConfiguration {
+    fn from(c: &EmulatorConfiguration) -> Self {
+        Self {
+            name: c.name.clone(),
+            memory_mb: c.memory_mb,
+            cores: c.cores,
+            storage_mb: c.storage_mb,
+            boot: match c.boot {
+                EmulatorBootOption::Quick => FfiEmulatorBootOption::Quick,
+                EmulatorBootOption::Cold => FfiEmulatorBootOption::Cold,
+            },
+        }
+    }
 }
 
 /// A simulator device type and the runtimes that run it: `SimulatorModel`.
@@ -426,6 +493,29 @@ impl DeviceBackend for DeviceHostBackend {
 
     async fn simulator_catalog(&self) -> DeviceResult<SimulatorCatalog> {
         Ok(self.0.simulator_catalog().await?.into())
+    }
+
+    async fn emulator_configuration(&self, id: &str) -> DeviceResult<EmulatorConfiguration> {
+        Ok(self.0.emulator_configuration(id.to_owned()).await?.into())
+    }
+
+    async fn configure_emulator(
+        &self,
+        id: &str,
+        configuration: &EmulatorConfiguration,
+    ) -> DeviceResult<()> {
+        Ok(self
+            .0
+            .configure_emulator(id.to_owned(), configuration.into())
+            .await?)
+    }
+
+    async fn duplicate_emulator(&self, id: &str, name: &str) -> DeviceResult<DeviceDescriptor> {
+        Ok(self
+            .0
+            .duplicate_emulator(id.to_owned(), name.to_owned())
+            .await?
+            .into())
     }
 }
 

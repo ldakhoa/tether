@@ -18,6 +18,15 @@
 //! way `delete_simulator` does, every time; it is refused, before anyone is asked, for anything
 //! but an emulator and for an emulator that is running.
 //!
+//! `edit_emulator` reads a stopped Android emulator's settings (name, memory, processor cores,
+//! internal storage, boot option) and changes any of them but the storage for its next start;
+//! `duplicate_emulator` copies a stopped emulator, apps and data, under a new name and AVD ID.
+//! Neither erases or overwrites anything (a taken AVD ID is refused, and the backend copies into a
+//! folder of its own before the copy appears), so like `create_simulator` they ask no one. Both are
+//! refused, before they run, for anything but an Android emulator and for an emulator that is
+//! running. Memory and cores are bounded here ([`EMULATOR_MEMORY_MB`], [`EMULATOR_CORES`]) as well as
+//! by the backend, which also holds cores to this Mac's.
+//!
 //! A simulator made with `temporary` belongs to the connection that made it: Tether deletes it
 //! when that connection closes, without asking, because it was made for that session and holds
 //! nothing of the person's. That same connection may delete it early without being asked too;
@@ -29,8 +38,42 @@ use super::args::Args;
 use super::catalog::Tool;
 use super::{ToolFailure, ToolHost, ToolOutput};
 use crate::model::{
-    DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, DeviceState, SimulatorCatalog,
+    DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, DeviceState, EmulatorBootOption,
+    EmulatorConfiguration, SimulatorCatalog,
 };
+
+/// The memory `edit_emulator` accepts, in MB.
+pub const EMULATOR_MEMORY_MB: std::ops::RangeInclusive<u32> = 512..=65_536;
+/// The processor cores `edit_emulator` accepts; the backend also holds them to this Mac's.
+pub const EMULATOR_CORES: std::ops::RangeInclusive<u32> = 1..=64;
+/// The longest emulator name `edit_emulator` and `duplicate_emulator` accept, in characters.
+pub const MAX_EMULATOR_NAME: usize = 128;
+
+/// What `edit_emulator` changes; `None` keeps the current value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EmulatorChanges {
+    pub name: Option<String>,
+    pub memory_mb: Option<u32>,
+    pub cores: Option<u32>,
+    pub boot: Option<EmulatorBootOption>,
+}
+
+impl EmulatorChanges {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// `current` with these changes made.
+    pub fn applied_to(&self, current: &EmulatorConfiguration) -> EmulatorConfiguration {
+        EmulatorConfiguration {
+            name: self.name.clone().unwrap_or_else(|| current.name.clone()),
+            memory_mb: self.memory_mb.unwrap_or(current.memory_mb),
+            cores: self.cores.unwrap_or(current.cores),
+            storage_mb: current.storage_mb,
+            boot: self.boot.unwrap_or(current.boot),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SimulatorsCall {
@@ -52,6 +95,15 @@ pub enum SimulatorsCall {
     ListModels {
         json: bool,
     },
+    /// Read a stopped Android emulator's settings, and change those given.
+    Edit {
+        changes: EmulatorChanges,
+        json: bool,
+    },
+    /// Copy a stopped Android emulator under a new name.
+    Duplicate {
+        name: String,
+    },
 }
 
 // MARK: Catalog entries
@@ -64,6 +116,8 @@ impl Tool {
                 | Self::DeleteSimulator
                 | Self::ListSimulatorModels
                 | Self::WipeEmulatorData
+                | Self::EditEmulator
+                | Self::DuplicateEmulator
         )
     }
 }
@@ -74,6 +128,8 @@ pub fn name(tool: Tool) -> &'static str {
         Tool::DeleteSimulator => "delete_simulator",
         Tool::ListSimulatorModels => "list_simulator_models",
         Tool::WipeEmulatorData => "wipe_emulator_data",
+        Tool::EditEmulator => "edit_emulator",
+        Tool::DuplicateEmulator => "duplicate_emulator",
         other => unreachable!("{other:?} is not a simulator-management tool"),
     }
 }
@@ -84,6 +140,8 @@ pub fn title(tool: Tool) -> &'static str {
         Tool::DeleteSimulator => "Delete simulator",
         Tool::ListSimulatorModels => "List simulator models",
         Tool::WipeEmulatorData => "Wipe emulator data",
+        Tool::EditEmulator => "Edit emulator",
+        Tool::DuplicateEmulator => "Duplicate emulator",
         other => unreachable!("{other:?} is not a simulator-management tool"),
     }
 }
@@ -98,6 +156,12 @@ pub fn description(tool: Tool) -> &'static str {
         }
         Tool::WipeEmulatorData => {
             "Erase a stopped Android emulator's apps and data, after the user approves, so it starts as new on its next boot; this cannot be undone. The emulator, its name, its hardware and its system image stay. It must be shut down: a running emulator is refused, so shutdown_device it first. Only Android emulators can be wiped; a simulator or a real device is refused. device is required, so a call can never wipe whichever emulator happens to be booted."
+        }
+        Tool::EditEmulator => {
+            "Read a shut-down Android emulator's settings and change any of them for its next start: name, memory_mb (512 to 65536, and at most what this Mac can give), cores (1 to this Mac's processor cores) and boot (quick resumes the state it saved when it last stopped, cold starts Android from the beginning every time). Called with only device it changes nothing and reports the settings; format json returns {\"name\", \"memory_mb\", \"cores\", \"storage_mb\", \"boot\"} as they are after the call, with \"host_cores\", this Mac's processor cores. The internal storage (storage_mb) is reported but cannot be changed: growing it loses the emulator's recent data. Nothing is erased; the emulator's apps and data stay. It must be shut down: a running emulator is refused, so shutdown_device it first. Only Android emulators can be edited."
+        }
+        Tool::DuplicateEmulator => {
+            "Copy a shut-down Android emulator, with its apps, data and settings, under a new name; its AVD ID is made from the name (letters, digits, . - _, other characters become _), and a name whose AVD ID is taken is refused, so nothing is overwritten. Saved states are not copied, so the copy's first boot is a cold boot. Returns the copy's id and name; it is shut down, and boot_device starts it. It stays on this Mac until it is deleted in Tether. The original must be shut down: a running emulator is refused, so shutdown_device it first. Only Android emulators can be duplicated."
         }
         Tool::ListSimulatorModels => {
             "List the simulator device types create_simulator can make on this Mac, grouped by platform (iOS for iPhones, iPadOS, watchOS, tvOS, visionOS, and android for Android emulators when the Mac has an Android SDK), each with the installed OS versions or Android system images that can run it, newest first. A device type no installed runtime runs is left out, and so is a runtime for a type it cannot run. Takes no device. format json returns {\"models\": [{\"id\", \"name\", \"platform\", \"hardware\" (Android profiles only), \"runtimes\": [runtime ids, newest first]}], \"runtimes\": [{\"id\", \"name\", \"platform\", \"version\"}], \"unavailable\": [{\"platform\", \"reason\"}]}; either id can be passed to create_simulator as model or os_version, and unavailable says why a platform cannot be made now (Android with no system image installed)."
@@ -141,6 +205,44 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             properties.insert(
                 "device".into(),
                 json!({"type": "string", "description": "Id or name of the stopped Android emulator to wipe, from list_devices. Required."}),
+            );
+        }
+        Tool::EditEmulator => {
+            required.push("device");
+            properties.insert(
+                "device".into(),
+                json!({"type": "string", "description": "Id or name of the shut-down Android emulator, from list_devices. Required."}),
+            );
+            properties.insert(
+                "name".into(),
+                json!({"type": "string", "description": "A new name, as list_devices will show it. The AVD ID stays."}),
+            );
+            properties.insert(
+                "memory_mb".into(),
+                json!({"type": "integer", "minimum": 512, "maximum": 65536, "description": "Memory in MB, such as 2048 or 4096."}),
+            );
+            properties.insert(
+                "cores".into(),
+                json!({"type": "integer", "minimum": 1, "maximum": 64, "description": "Processor cores, at most this Mac's."}),
+            );
+            properties.insert(
+                "boot".into(),
+                json!({"type": "string", "enum": ["quick", "cold"], "description": "quick resumes the state saved when it last stopped; cold starts from the beginning every time."}),
+            );
+            properties.insert(
+                "format".into(),
+                json!({"type": "string", "enum": ["text", "json"], "description": "text (default) or json."}),
+            );
+        }
+        Tool::DuplicateEmulator => {
+            required.extend(["device", "name"]);
+            properties.insert(
+                "device".into(),
+                json!({"type": "string", "description": "Id or name of the shut-down Android emulator to copy, from list_devices. Required."}),
+            );
+            properties.insert(
+                "name".into(),
+                json!({"type": "string", "description": "The copy's name; its AVD ID is made from it. Required."}),
             );
         }
         Tool::ListSimulatorModels => {
@@ -198,6 +300,43 @@ impl SimulatorsCall {
             Tool::ListSimulatorModels => Self::ListModels {
                 json: args.choice("format", &["text", "json"])? == Some("json"),
             },
+            Tool::EditEmulator => {
+                args.required_string("device")?;
+                if args.has("storage_mb") {
+                    return Err(ToolFailure::Invalid(
+                        "edit_emulator: storage_mb cannot be changed: growing an emulator's internal storage loses its recent data. Nothing was changed.".into(),
+                    ));
+                }
+                let name = match args.string("name")? {
+                    Some(name) => Some(emulator_name(args, "name", &name)?),
+                    None => None,
+                };
+                let bounded = |key: &str, range: std::ops::RangeInclusive<u32>| {
+                    Ok::<_, ToolFailure>(
+                        args.int(key, i64::from(*range.start()), i64::from(*range.end()))?
+                            .and_then(|value| u32::try_from(value).ok()),
+                    )
+                };
+                Self::Edit {
+                    changes: EmulatorChanges {
+                        name,
+                        memory_mb: bounded("memory_mb", EMULATOR_MEMORY_MB)?,
+                        cores: bounded("cores", EMULATOR_CORES)?,
+                        boot: match args.choice("boot", &["quick", "cold"])? {
+                            Some("quick") => Some(EmulatorBootOption::Quick),
+                            Some(_) => Some(EmulatorBootOption::Cold),
+                            None => None,
+                        },
+                    },
+                    json: args.choice("format", &["text", "json"])? == Some("json"),
+                }
+            }
+            Tool::DuplicateEmulator => {
+                args.required_string("device")?;
+                Self::Duplicate {
+                    name: emulator_name(args, "name", &text("name")?)?,
+                }
+            }
             other => unreachable!("{other:?} is not a simulator-management tool"),
         })
     }
@@ -209,6 +348,9 @@ impl SimulatorsCall {
             Self::Delete => "Delete simulator".into(),
             Self::WipeData => "Wipe emulator data".into(),
             Self::ListModels { .. } => "List simulator models".into(),
+            Self::Edit { changes, .. } if changes.is_empty() => "Read emulator settings".into(),
+            Self::Edit { .. } => "Edit emulator".into(),
+            Self::Duplicate { name } => format!("Duplicate emulator as {name}"),
         }
     }
 
@@ -253,6 +395,21 @@ impl SimulatorsCall {
     }
 }
 
+/// A name for an emulator: trimmed, not empty, on one line and not too long.
+fn emulator_name(args: &Args, key: &str, name: &str) -> Result<String, ToolFailure> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(args.required_error(key));
+    }
+    if name.chars().any(char::is_control) || name.chars().count() > MAX_EMULATOR_NAME {
+        return Err(args.invalid(
+            key,
+            &format!("a name on one line of at most {MAX_EMULATOR_NAME} characters"),
+        ));
+    }
+    Ok(name.to_owned())
+}
+
 fn is_running(device: &DeviceDescriptor) -> bool {
     matches!(device.state, DeviceState::Booted | DeviceState::Booting)
 }
@@ -288,6 +445,56 @@ fn refuse_unless_stopped_emulator(device: &DeviceDescriptor) -> Result<(), ToolF
         )));
     }
     Ok(())
+}
+
+/// Only a shut-down Android emulator can be edited or duplicated (`action` is "edited" or
+/// "duplicated"). Checked before the call runs; the backend checks again.
+fn refuse_unless_stopped_emulator_for(
+    tool: &str,
+    action: &str,
+    device: &DeviceDescriptor,
+) -> Result<(), ToolFailure> {
+    let name = &device.name;
+    if device.kind != DeviceKind::Emulator || device.platform != DevicePlatform::Android {
+        let what = match device.kind {
+            DeviceKind::Simulator => "a simulator",
+            DeviceKind::Emulator => "not an Android emulator",
+            DeviceKind::Physical => "a real device",
+        };
+        return Err(ToolFailure::Failed(format!(
+            "{tool}: only Android emulators can be {action}, and {name} is {what}. Nothing was changed."
+        )));
+    }
+    if device.state != DeviceState::Shutdown {
+        return Err(ToolFailure::Failed(format!(
+            "{name} is not shut down, so it cannot be {action}; shutdown_device it first. Nothing was changed."
+        )));
+    }
+    Ok(())
+}
+
+/// `edit_emulator`'s answer: the settings as they are now.
+pub fn configuration_json(configuration: &EmulatorConfiguration) -> Value {
+    json!({
+        "name": configuration.name,
+        "memory_mb": configuration.memory_mb,
+        "cores": configuration.cores,
+        "storage_mb": configuration.storage_mb,
+        "boot": configuration.boot.as_str(),
+        // The most cores the emulator can use, so a form can offer that many.
+        "host_cores": std::thread::available_parallelism().map_or(1, |cores| cores.get()),
+    })
+}
+
+fn configuration_text(configuration: &EmulatorConfiguration) -> String {
+    format!(
+        "name {}, memory {} MB, {} cores, internal storage {} MB (fixed), {} boot",
+        configuration.name,
+        configuration.memory_mb,
+        configuration.cores,
+        configuration.storage_mb,
+        configuration.boot.as_str()
+    )
 }
 
 // MARK: Running
@@ -392,6 +599,56 @@ pub async fn run(
                 device.name, device.id
             ))
             .with_summary(format!("Wipe emulator {}", device.name)))
+        }
+        SimulatorsCall::Edit { changes, json } => {
+            let device = device.ok_or_else(|| {
+                ToolFailure::Invalid("edit_emulator: \"device\" is required.".into())
+            })?;
+            refuse_unless_stopped_emulator_for("edit_emulator", "edited", device)?;
+            let current = host.registry.emulator_configuration(&device.id).await?;
+            let wanted = changes.applied_to(&current);
+            let changed = wanted != current;
+            if changed {
+                host.registry
+                    .configure_emulator(&device.id, &wanted)
+                    .await?;
+            }
+            let text = if *json {
+                configuration_json(&wanted).to_string()
+            } else if changed {
+                format!(
+                    "Saved the settings of the Android emulator {} ({}) for its next start: {}.",
+                    device.name,
+                    device.id,
+                    configuration_text(&wanted)
+                )
+            } else {
+                format!(
+                    "The Android emulator {} ({}): {}. Nothing was changed.",
+                    device.name,
+                    device.id,
+                    configuration_text(&wanted)
+                )
+            };
+            let summary = if changed {
+                format!("Edit emulator {}", device.name)
+            } else {
+                format!("Read emulator settings of {}", device.name)
+            };
+            Ok(ToolOutput::text(text).with_summary(summary))
+        }
+        SimulatorsCall::Duplicate { name } => {
+            let device = device.ok_or_else(|| {
+                ToolFailure::Invalid("duplicate_emulator: \"device\" is required.".into())
+            })?;
+            refuse_unless_stopped_emulator_for("duplicate_emulator", "duplicated", device)?;
+            let copy = host.registry.duplicate_emulator(&device.id, name).await?;
+            // ", id <id>." is what `created_simulator_id` reads, as for `create_simulator`.
+            Ok(ToolOutput::text(format!(
+                "Duplicated the Android emulator \"{}\" as \"{}\", id {}. It is shut down; boot_device starts it, with a cold boot the first time.",
+                device.name, copy.name, copy.id
+            ))
+            .with_summary(format!("Duplicate emulator {} as {}", device.name, copy.name)))
         }
     }
 }

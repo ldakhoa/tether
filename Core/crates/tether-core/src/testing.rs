@@ -1588,6 +1588,8 @@ pub struct FakeBackend {
     cold_booted: Mutex<Vec<String>>,
     /// The ids of every device whose data was wiped.
     wiped: Mutex<Vec<String>>,
+    /// The settings `configure_emulator` saved, by device id.
+    configurations: Mutex<HashMap<String, EmulatorConfiguration>>,
     /// What the catalog says of Android: nothing (no SDK), or the SDK with or without images.
     android: Mutex<FakeAndroid>,
 }
@@ -1703,6 +1705,7 @@ impl FakeBackend {
             deleted: Mutex::new(Vec::new()),
             cold_booted: Mutex::new(Vec::new()),
             wiped: Mutex::new(Vec::new()),
+            configurations: Mutex::new(HashMap::new()),
             android: Mutex::new(FakeAndroid::NoSdk),
         }
     }
@@ -1730,6 +1733,11 @@ impl FakeBackend {
     /// The ids of the devices whose data was wiped through this backend.
     pub fn wiped(&self) -> Vec<String> {
         self.wiped.lock().unwrap().clone()
+    }
+
+    /// The settings saved for `id` with `configure_emulator`, if any.
+    pub fn configuration(&self, id: &str) -> Option<EmulatorConfiguration> {
+        self.configurations.lock().unwrap().get(id).cloned()
     }
 
     /// The ids of the devices started with a cold boot through this backend.
@@ -1898,6 +1906,91 @@ impl DeviceBackend for FakeBackend {
         }
         self.wiped.lock().unwrap().push(id.into());
         Ok(())
+    }
+
+    /// What `configure_emulator` last saved, or 2 GB, 4 cores, 6 GB of storage and quick boot.
+    /// Anything but an emulator is refused.
+    async fn emulator_configuration(&self, id: &str) -> DeviceResult<EmulatorConfiguration> {
+        let device = self
+            .devices
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|d| d.id == id)
+            .cloned()
+            .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))?;
+        if device.kind != DeviceKind::Emulator {
+            return Err(DeviceError::Unsupported("editing devices".into()));
+        }
+        Ok(self.configuration(id).unwrap_or(EmulatorConfiguration {
+            name: device.name,
+            memory_mb: 2048,
+            cores: 4,
+            storage_mb: 6144,
+            boot: EmulatorBootOption::Quick,
+        }))
+    }
+
+    /// Saves the settings and the name; a running emulator or a storage change is refused.
+    async fn configure_emulator(
+        &self,
+        id: &str,
+        configuration: &EmulatorConfiguration,
+    ) -> DeviceResult<()> {
+        let current = self.emulator_configuration(id).await?;
+        let mut devices = self.devices.lock().unwrap();
+        let device = devices
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))?;
+        if device.state != DeviceState::Shutdown {
+            return Err(DeviceError::OperationFailed(format!(
+                "{id} is running; shut it down first."
+            )));
+        }
+        if configuration.storage_mb != current.storage_mb {
+            return Err(DeviceError::OperationFailed(
+                "An emulator's internal storage can't be changed.".into(),
+            ));
+        }
+        device.name = configuration.name.clone();
+        self.configurations
+            .lock()
+            .unwrap()
+            .insert(id.into(), configuration.clone());
+        Ok(())
+    }
+
+    /// Adds a shut-down copy whose id is the name with spaces as `_`; a running emulator and a
+    /// taken id (ignoring case) are refused.
+    async fn duplicate_emulator(&self, id: &str, name: &str) -> DeviceResult<DeviceDescriptor> {
+        let mut devices = self.devices.lock().unwrap();
+        let source = devices
+            .iter()
+            .find(|d| d.id == id)
+            .cloned()
+            .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))?;
+        if source.kind != DeviceKind::Emulator {
+            return Err(DeviceError::Unsupported("duplicating devices".into()));
+        }
+        if source.state != DeviceState::Shutdown {
+            return Err(DeviceError::OperationFailed(format!(
+                "{id} is running; shut it down first."
+            )));
+        }
+        let copy_id = name.replace(' ', "_");
+        if devices.iter().any(|d| d.id.eq_ignore_ascii_case(&copy_id)) {
+            return Err(DeviceError::OperationFailed(format!(
+                "An Android emulator with the AVD ID {copy_id} already exists."
+            )));
+        }
+        let copy = DeviceDescriptor {
+            id: copy_id,
+            name: name.into(),
+            ..source
+        };
+        devices.push(copy.clone());
+        Ok(copy)
     }
 
     /// Two iPhones and an iPad on iOS 27.0 and 26.3; the older iPhone also runs 26.3. With

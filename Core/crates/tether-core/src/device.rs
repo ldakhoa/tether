@@ -894,6 +894,27 @@ pub trait DeviceBackend: Send + Sync {
             "listing simulator device types".into(),
         ))
     }
+
+    /// A stopped Android emulator's settings, read from its files.
+    async fn emulator_configuration(&self, _id: &str) -> DeviceResult<EmulatorConfiguration> {
+        Err(DeviceError::Unsupported("editing emulators".into()))
+    }
+
+    /// Writes a stopped Android emulator's settings for its next start. Refuses a running one
+    /// and a change of its storage.
+    async fn configure_emulator(
+        &self,
+        _id: &str,
+        _configuration: &EmulatorConfiguration,
+    ) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("editing emulators".into()))
+    }
+
+    /// Copies a stopped Android emulator, apps and data, under `name` and the AVD ID made from
+    /// it. Refuses a running one and a taken AVD ID; never overwrites anything.
+    async fn duplicate_emulator(&self, _id: &str, _name: &str) -> DeviceResult<DeviceDescriptor> {
+        Err(DeviceError::Unsupported("duplicating emulators".into()))
+    }
 }
 
 /// Merges every backend's devices and resolves what an agent typed to one of them.
@@ -982,6 +1003,31 @@ impl DeviceRegistry {
 
     pub async fn wipe_device_data(&self, id: &str) -> DeviceResult<()> {
         self.backend_owning(id).await?.wipe_device_data(id).await
+    }
+
+    pub async fn emulator_configuration(&self, id: &str) -> DeviceResult<EmulatorConfiguration> {
+        self.backend_owning(id)
+            .await?
+            .emulator_configuration(id)
+            .await
+    }
+
+    pub async fn configure_emulator(
+        &self,
+        id: &str,
+        configuration: &EmulatorConfiguration,
+    ) -> DeviceResult<()> {
+        self.backend_owning(id)
+            .await?
+            .configure_emulator(id, configuration)
+            .await
+    }
+
+    pub async fn duplicate_emulator(&self, id: &str, name: &str) -> DeviceResult<DeviceDescriptor> {
+        self.backend_owning(id)
+            .await?
+            .duplicate_emulator(id, name)
+            .await
     }
 
     /// The catalog of the first backend that makes simulators, as `create_simulator` uses it.

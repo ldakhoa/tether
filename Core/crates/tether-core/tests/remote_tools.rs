@@ -327,6 +327,8 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "describe_ui",
             "accessibility_audit",
             "shutdown_device",
+            "edit_emulator",
+            "duplicate_emulator",
             "go_back",
             "hide_keyboard",
             "system_action",

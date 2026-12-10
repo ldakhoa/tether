@@ -29,6 +29,15 @@ Tether may offer more tools than this file lists.
   that this same connection made is deleted without asking.
 - `wipe_emulator_data`: `device`*. Erases a shut-down Android emulator's apps and data so it starts
   as new; the emulator and its settings stay. Asks the person every time; refused while it runs.
+- `edit_emulator`: `device`*, `name`, `memory_mb` (512 to 65536), `cores` (1 to 64, and at most
+  this Mac's), `boot` (`quick` | `cold`), `format` (`text` | `json`). Changes a shut-down Android
+  emulator's settings for its next start, and only those that differ; with `device` alone it
+  changes nothing and reports them; the JSON adds the internal storage, which cannot change, and
+  this Mac's cores.
+  Erases nothing and never asks; refused while it runs.
+- `duplicate_emulator`: `device`*, `name`*. Copies a shut-down Android emulator with its apps and
+  data under a new name; its AVD ID is made from the name as for `create_simulator`, and a taken
+  one is refused, never overwritten. The copy is shut down and boots cold the first time.
 - `remove_device_from_list`: `device`*. Simulators and emulators only; not deleted, and the
   list shows it again while it runs.
 - `unpair_device`: `device`*. A paired real iPhone or iPad only. Closes its mirror and session,

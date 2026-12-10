@@ -40,6 +40,13 @@
 //! stays out: `delete_simulator` erases data and asks the person, so the page offers no delete and
 //! the person removes a simulator or an emulator in Tether on the Mac.
 //!
+//! `edit_emulator` and `duplicate_emulator` act on a shut-down Android emulator the call names.
+//! Neither erases or overwrites: editing changes the name, memory, cores and boot option (the
+//! storage, which would lose data, is not an argument at all), and a duplicate whose AVD ID is
+//! taken is refused. A new name given to either passes [`check_remote_simulator_name`], memory and
+//! cores are bounded by the tool's own parsing, and a duplicate counts against the same
+//! [`MAX_REMOTE_SIMULATORS`] as the simulators and emulators the client created.
+//!
 //! Calls run through [`ToolSession`] like an agent's, so they appear in the activity list under
 //! the client's name and wait for the device's turn like any other call.
 
@@ -106,7 +113,7 @@ pub const REMOTE_HOST_TOOLS: [RemoteTool; 2] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 44] = [
+pub const REMOTE_TOOLS: [RemoteTool; 46] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "format"],
@@ -118,6 +125,14 @@ pub const REMOTE_TOOLS: [RemoteTool; 44] = [
     RemoteTool {
         tool: Tool::ShutdownDevice,
         arguments: &[],
+    },
+    RemoteTool {
+        tool: Tool::EditEmulator,
+        arguments: &["name", "memory_mb", "cores", "boot", "format"],
+    },
+    RemoteTool {
+        tool: Tool::DuplicateEmulator,
+        arguments: &["name"],
     },
     RemoteTool {
         tool: Tool::GoBack,
@@ -478,11 +493,13 @@ pub fn remote_arguments(
         ));
     }
     // A missing name, or one that is not text, is left to the tool's own parsing to report.
-    if spec.tool == Tool::CreateSimulator
-        && let Some(Value::String(simulator)) = arguments.get("name")
+    if matches!(
+        spec.tool,
+        Tool::CreateSimulator | Tool::EditEmulator | Tool::DuplicateEmulator
+    ) && let Some(Value::String(simulator)) = arguments.get("name")
     {
         check_remote_simulator_name(simulator)
-            .map_err(|reason| ToolFailure::Invalid(format!("create_simulator: {reason}")))?;
+            .map_err(|reason| ToolFailure::Invalid(format!("{name}: {reason}")))?;
     }
     if spec.takes_device() {
         arguments.insert("device".into(), Value::String(device_id.to_owned()));
@@ -547,7 +564,7 @@ impl RemoteTools {
             )));
         }
         // Held until the call ends, so calls running at once count against the limit too.
-        let creating = if spec.tool == Tool::CreateSimulator {
+        let creating = if matches!(spec.tool, Tool::CreateSimulator | Tool::DuplicateEmulator) {
             let existing: Vec<String> = self
                 .host
                 .registry
@@ -705,6 +722,8 @@ mod tests {
                 "describe_ui",
                 "accessibility_audit",
                 "shutdown_device",
+                "edit_emulator",
+                "duplicate_emulator",
                 "go_back",
                 "hide_keyboard",
                 "system_action",

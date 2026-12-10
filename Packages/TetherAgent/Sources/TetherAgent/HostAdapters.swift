@@ -80,6 +80,20 @@ final class RegistryDeviceHost: FfiDeviceHost {
         sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
     }
 
+    func emulatorConfiguration(deviceId: String) async throws -> FfiEmulatorConfiguration {
+        FfiEmulatorConfiguration(try await bridging { try await registry.emulatorConfiguration(DeviceID(deviceId)) })
+    }
+
+    func configureEmulator(deviceId: String, configuration: FfiEmulatorConfiguration) async throws {
+        try await bridging {
+            try await registry.configureEmulator(DeviceID(deviceId), EmulatorConfiguration(configuration))
+        }
+    }
+
+    func duplicateEmulator(deviceId: String, name: String) async throws -> FfiDevice {
+        FfiDevice(try await bridging { try await registry.duplicateDevice(DeviceID(deviceId), name: name) })
+    }
+
     func simulatorCatalog() async throws -> FfiSimulatorCatalog {
         let catalogs = await registry.catalogs()
         guard !catalogs.isEmpty else {

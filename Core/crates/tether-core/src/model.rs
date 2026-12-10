@@ -151,6 +151,35 @@ pub struct SimulatorCatalog {
     pub unavailable: Vec<UnavailablePlatform>,
 }
 
+/// How an Android emulator starts: from the state it saved when it last stopped (quick), or
+/// from the beginning every time (cold).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EmulatorBootOption {
+    Quick,
+    Cold,
+}
+
+impl EmulatorBootOption {
+    /// The word `edit_emulator` takes and answers with.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Quick => "quick",
+            Self::Cold => "cold",
+        }
+    }
+}
+
+/// A stopped Android emulator's settings that `edit_emulator` reads and changes. The internal
+/// storage is only read: growing it loses the emulator's recent data.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EmulatorConfiguration {
+    pub name: String,
+    pub memory_mb: u32,
+    pub cores: u32,
+    pub storage_mb: u32,
+    pub boot: EmulatorBootOption,
+}
+
 /// A platform `create_simulator` cannot make devices for right now, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UnavailablePlatform {
