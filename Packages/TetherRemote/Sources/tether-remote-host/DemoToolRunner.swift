@@ -35,6 +35,10 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "system_action", title: "System action"),
             RemoteTool(name: "list_simulator_models", title: "List simulator models"),
             RemoteTool(name: "create_simulator", title: "Create simulator"),
+            RemoteTool(name: "lookin_status", title: "Find apps to inspect"),
+            RemoteTool(name: "lookin_hierarchy", title: "Read the view hierarchy"),
+            RemoteTool(name: "lookin_view_attributes", title: "Read a view's attributes"),
+            RemoteTool(name: "lookin_view_image", title: "Render a view"),
         ]
     }
 
@@ -129,8 +133,62 @@ final class DemoToolRunner: RemoteToolRunner {
             try await session.perform(.shake)
             append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Shaken for \(call.clientName)"))
             return RemoteToolOutput(text: "Shook the device.")
+        case "lookin_status", "lookin_hierarchy", "lookin_view_attributes", "lookin_view_image":
+            return try await lookin(call, arguments: arguments, session: session)
         default:
             throw RemoteToolRefusal("\"\(call.tool)\" is not one of the tools a browser may call.")
+        }
+    }
+
+    /// The `lookin_` tools against `DemoLookin`, on iPhones and iPads only.
+    private func lookin(_ call: RemoteToolCall, arguments: [String: Any], session: any DeviceSession) async throws -> RemoteToolOutput {
+        let device = await registry.devices().first { $0.id == DeviceID(call.deviceID) }
+        let deviceName = device?.name ?? call.deviceID
+        guard let device, device.platform == .iOS || device.platform == .iPadOS else {
+            if call.tool == "lookin_status" {
+                return RemoteToolOutput(text: #"{"apps":[],"device":"\#(deviceName)","foreground":null,"setup":"\#(DemoLookin.setup)"}"#)
+            }
+            return RemoteToolOutput(text: "No app on \(deviceName) is exposing LookinServer. \(DemoLookin.setup)", isError: true)
+        }
+        let foregroundID = try? await session.foregroundApp()?.bundleID
+        let inFront = foregroundID == nil || foregroundID == DemoLookin.bundleID
+        let demo = DemoLookin(screen: try await session.uiTree().frame.size)
+        if call.tool == "lookin_status" {
+            return RemoteToolOutput(text: demo.status(device: deviceName, foreground: inFront))
+        }
+        let wanted = arguments["bundle_id"] as? String
+        if wanted == DemoLookin.backgroundBundleID {
+            return RemoteToolOutput(
+                text: "\(DemoLookin.backgroundName) (\(DemoLookin.backgroundBundleID)) is in the background, and LookinServer answers only while the app is active. Bring it to the foreground and try again.",
+                isError: true
+            )
+        }
+        guard inFront else {
+            return RemoteToolOutput(
+                text: "\(DemoLookin.name) (\(DemoLookin.bundleID)) is in the background, and LookinServer answers only while the app is active. Bring it to the foreground and try again.",
+                isError: true
+            )
+        }
+        func viewID(_ value: Any?) -> Int? {
+            if let number = value as? Int { return number }
+            return (value as? String).flatMap { Int($0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "#"))) }
+        }
+        switch call.tool {
+        case "lookin_hierarchy":
+            return RemoteToolOutput(text: demo.hierarchy(
+                device: deviceName,
+                includeHidden: arguments["include_hidden"] as? Bool ?? false,
+                includeText: arguments["include_text"] as? Bool ?? true,
+                limit: min(max(arguments["limit"] as? Int ?? 300, 1), 2000)
+            ))
+        case "lookin_view_attributes":
+            guard let id = viewID(arguments["id"]), let text = demo.attributes(id) else {
+                return RemoteToolOutput(text: "There is no view \(arguments["id"].map { "\($0)" } ?? "") in \(DemoLookin.name).", isError: true)
+            }
+            return RemoteToolOutput(text: text)
+        default:
+            let ids = (arguments["ids"] as? [Any])?.compactMap(viewID) ?? viewID(arguments["id"]).map { [$0] } ?? []
+            return demo.images(Array(ids.prefix(32)))
         }
     }
 
