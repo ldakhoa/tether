@@ -391,6 +391,7 @@ public final class FakeSession: DeviceSession {
         case crown(Double, Duration)
         case fold(FoldRequest)
         case systemAction(SystemAction)
+        case emulatorEvent(EmulatorEvent)
         case downloadAppData(String)
         case replaceAppData(String)
         case deleteReport(String)
@@ -455,14 +456,15 @@ public final class FakeSession: DeviceSession {
     }
 
     public let device: DeviceDescriptor
-    /// A phone's capabilities; a watch adds the Digital Crown and the Action button, and a
-    /// device made foldable adds `.foldable`.
+    /// A phone's capabilities; a watch adds the Digital Crown and the Action button, an emulator
+    /// takes calls and messages, and a device made foldable adds `.foldable`.
     public var capabilities: DeviceCapabilities {
         var capabilities: DeviceCapabilities = [
             .display, .touch, .multiTouch, .keyboard, .hardwareButtons, .systemActions, .uiTree, .apps, .openURL,
             .appData, .diagnosticReports, .logs, .rotation, .settings, .location,
         ]
         if device.platform == .watchOS { capabilities.formUnion([.digitalCrown, .actionButton]) }
+        if device.kind == .emulator { capabilities.insert(.emulatorEvents) }
         if state.withLock({ $0.fold != nil }) { capabilities.insert(.foldable) }
         return capabilities
     }
@@ -490,7 +492,8 @@ public final class FakeSession: DeviceSession {
         self.fakeDisplay = FakeDisplay(pixelSize: pixelSize, scale: scale)
         let pointSize = CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
         var state = State(uiTree: Self.sampleTree(pointSize: pointSize), apps: Self.sampleApps)
-        // An emulator has a battery, a network link and a cellular radio, as an Android emulator does.
+        // An emulator has a battery, a network link and a cellular radio, and takes calls and
+        // messages, as an Android emulator does.
         if device.kind == .emulator {
             state.settings.batteryLevel = 100
             state.settings.charger = .ac
@@ -747,6 +750,13 @@ public final class FakeSession: DeviceSession {
 
     public func perform(_ action: SystemAction) async throws {
         record(.systemAction(action))
+    }
+
+    public func send(_ event: EmulatorEvent) async throws {
+        guard device.kind == .emulator else {
+            throw DeviceError.unsupported("incoming calls and messages, which only an Android emulator takes")
+        }
+        record(.emulatorEvent(event))
     }
 
     public func pressButton(_ button: HardwareButton) async throws {

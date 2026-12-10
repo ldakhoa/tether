@@ -94,6 +94,8 @@ pub enum Tool {
     PasteText,
     GetCameraFeed,
     ListCameras,
+    IncomingCall,
+    IncomingSms,
     GetUserDefaults,
     SetUserDefault,
     DeleteUserDefault,
@@ -134,7 +136,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 113] = [
+    pub const ALL: [Self; 115] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -222,6 +224,8 @@ impl Tool {
         Self::PasteText,
         Self::GetCameraFeed,
         Self::ListCameras,
+        Self::IncomingCall,
+        Self::IncomingSms,
         Self::GetUserDefaults,
         Self::SetUserDefault,
         Self::DeleteUserDefault,
@@ -383,6 +387,7 @@ impl Tool {
             | Self::PasteText
             | Self::GetCameraFeed
             | Self::ListCameras => super::simulator_controls::name(self),
+            Self::IncomingCall | Self::IncomingSms => super::emulator_events::name(self),
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::name(self)
             }
@@ -461,6 +466,8 @@ impl Tool {
                 | Self::SetCameraFeed
                 | Self::SetCaDebug
                 | Self::SimulateMemoryWarning
+                | Self::IncomingCall
+                | Self::IncomingSms
                 | Self::AddMedia
                 | Self::PasteText
                 | Self::SetUserDefault
@@ -645,6 +652,7 @@ impl Tool {
             | Self::PasteText
             | Self::GetCameraFeed
             | Self::ListCameras => super::simulator_controls::title(self),
+            Self::IncomingCall | Self::IncomingSms => super::emulator_events::title(self),
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::title(self)
             }
@@ -844,6 +852,7 @@ impl Tool {
             | Self::PasteText
             | Self::GetCameraFeed
             | Self::ListCameras => super::simulator_controls::description(self),
+            Self::IncomingCall | Self::IncomingSms => super::emulator_events::description(self),
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::description(self)
             }
@@ -1617,6 +1626,7 @@ impl Tool {
             | Self::PasteText
             | Self::GetCameraFeed
             | Self::ListCameras => super::simulator_controls::input_schema(self),
+            Self::IncomingCall | Self::IncomingSms => super::emulator_events::input_schema(self),
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::input_schema(self)
             }

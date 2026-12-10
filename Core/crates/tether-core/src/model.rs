@@ -603,6 +603,17 @@ impl HardwareButton {
     }
 }
 
+/// Something that reaches an Android emulator from outside, through its console.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmulatorEvent {
+    /// A call from `number` starts ringing.
+    IncomingCall { number: String },
+    /// The call from `number` ends.
+    EndCall { number: String },
+    /// A text message from `number` arrives.
+    IncomingSms { number: String, text: String },
+}
+
 /// Something the system does that is not a hardware button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SystemAction {

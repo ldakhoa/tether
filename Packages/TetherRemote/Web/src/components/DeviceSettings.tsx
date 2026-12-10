@@ -14,6 +14,7 @@ import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
+import { EmulatorEvents } from './EmulatorEvents.tsx';
 import { BatteryControls, CellularControls, NetworkLinkControls, shown } from './EmulatorSettings.tsx';
 import type { EmulatorSetting } from './EmulatorSettings.tsx';
 import { Icon } from './Icon.tsx';
@@ -281,6 +282,10 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
                 busy={busy}
                 onApply={apply}
               />
+            )}
+
+            {device.kind === 'emulator' && isAndroid && (toolNames.has('incoming_call') || toolNames.has('incoming_sms')) && (
+              <EmulatorEvents callTool={callTool} toolNames={toolNames} />
             )}
 
             {location && location.supported && (

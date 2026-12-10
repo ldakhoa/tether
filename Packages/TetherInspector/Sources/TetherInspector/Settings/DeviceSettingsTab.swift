@@ -105,6 +105,9 @@ private struct DeviceSettingsContent: View {
                                 }
                             }
                         }
+                        if let events = model.emulatorEvents {
+                            EmulatorEventsCard(model: events)
+                        }
                     }
                     .padding(10)
                 }

@@ -483,6 +483,26 @@ impl From<model::SystemAction> for FfiSystemAction {
     }
 }
 
+/// Mirrors `model::EmulatorEvent`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiEmulatorEvent {
+    IncomingCall { number: String },
+    EndCall { number: String },
+    IncomingSms { number: String, text: String },
+}
+
+impl From<&model::EmulatorEvent> for FfiEmulatorEvent {
+    fn from(event: &model::EmulatorEvent) -> Self {
+        match event.clone() {
+            model::EmulatorEvent::IncomingCall { number } => Self::IncomingCall { number },
+            model::EmulatorEvent::EndCall { number } => Self::EndCall { number },
+            model::EmulatorEvent::IncomingSms { number, text } => {
+                Self::IncomingSms { number, text }
+            }
+        }
+    }
+}
+
 // MARK: UI tree
 
 /// One accessibility element. The tree crosses the boundary flattened depth-first (parents

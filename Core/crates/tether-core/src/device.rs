@@ -587,6 +587,13 @@ pub trait DeviceSession: Send + Sync {
         ))
     }
 
+    /// Makes something reach the device from outside, such as a call or a text message.
+    async fn send_emulator_event(&self, _event: &EmulatorEvent) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported(
+            "incoming calls and messages, which only an Android emulator takes".into(),
+        ))
+    }
+
     async fn add_media(&self, _paths: &[String]) -> DeviceResult<()> {
         Err(DeviceError::Unsupported("importing media".into()))
     }

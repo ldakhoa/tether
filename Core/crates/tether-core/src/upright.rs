@@ -329,6 +329,10 @@ impl DeviceSession for UprightSession {
         self.inner.simulate_memory_warning().await
     }
 
+    async fn send_emulator_event(&self, event: &EmulatorEvent) -> DeviceResult<()> {
+        self.inner.send_emulator_event(event).await
+    }
+
     async fn add_media(&self, paths: &[String]) -> DeviceResult<()> {
         self.inner.add_media(paths).await
     }

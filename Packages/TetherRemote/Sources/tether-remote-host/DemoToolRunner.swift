@@ -37,6 +37,8 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "get_device_settings", title: "Read device settings"),
             RemoteTool(name: "set_device_setting", title: "Change a device setting"),
             RemoteTool(name: "simulate_memory_warning", title: "Simulate a memory warning"),
+            RemoteTool(name: "incoming_call", title: "Incoming call"),
+            RemoteTool(name: "incoming_sms", title: "Incoming SMS"),
             RemoteTool(name: "list_simulator_models", title: "List simulator models"),
             RemoteTool(name: "create_simulator", title: "Create simulator"),
             RemoteTool(name: "edit_emulator", title: "Edit emulator"),
@@ -151,6 +153,8 @@ final class DemoToolRunner: RemoteToolRunner {
             // The fake devices run no apps that could receive one, so the demo only logs it.
             append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Memory warning for \(call.clientName)"))
             return RemoteToolOutput(text: "Sent a memory warning.")
+        case "incoming_call", "incoming_sms":
+            return try await emulatorEvent(call, arguments: arguments, session: session)
         case "get_device_settings":
             return RemoteToolOutput(text: try await DemoDeviceSettings.read(session))
         case "set_device_setting":
@@ -216,6 +220,35 @@ final class DemoToolRunner: RemoteToolRunner {
         } catch {
             return RemoteToolOutput(text: "\(call.tool): \(error.localizedDescription)", isError: true)
         }
+    }
+
+    /// `incoming_call` and `incoming_sms`, which only the fake emulator takes.
+    private func emulatorEvent(_ call: RemoteToolCall, arguments: [String: Any], session: any DeviceSession) async throws -> RemoteToolOutput {
+        let number = arguments["number"] as? String ?? ""
+        let event: EmulatorEvent
+        let reply: String
+        if call.tool == "incoming_sms" {
+            event = .incomingSMS(number: number, text: arguments["text"] as? String ?? "")
+            reply = "Delivered a text message from \(number)."
+        } else if arguments["action"] as? String == "ring" {
+            event = .incomingCall(number: number)
+            reply = "A call from \(number) is ringing."
+        } else if arguments["action"] as? String == "end" {
+            event = .endCall(number: number)
+            reply = "Ended the call from \(number), if there was one."
+        } else {
+            return RemoteToolOutput(text: "incoming_call: action must be ring or end.", isError: true)
+        }
+        guard event.isValid else {
+            return RemoteToolOutput(text: "\(call.tool): the number or the text is not one the emulator takes.", isError: true)
+        }
+        do {
+            try await session.send(event)
+        } catch {
+            return RemoteToolOutput(text: "\(call.tool): \(error.localizedDescription)", isError: true)
+        }
+        append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "\(call.tool) for \(call.clientName)"))
+        return RemoteToolOutput(text: reply)
     }
 
     /// The `lookin_` tools against `DemoLookin`, on iPhones and iPads only.

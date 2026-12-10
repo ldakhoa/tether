@@ -26,6 +26,10 @@ extension SessionAdapter {
         try await bridging { try await session.simulateMemoryWarning() }
     }
 
+    func sendEmulatorEvent(event: FfiEmulatorEvent) async throws {
+        try await bridging { try await session.send(EmulatorEvent(event)) }
+    }
+
     func addMedia(paths: [String]) async throws {
         let urls = paths.map { URL(filePath: $0) }
         try await bridging { try await session.addMedia(urls) }

@@ -85,6 +85,36 @@ enum EmulatorConsoleCommands {
         return (data: state("gsm data state"), voice: state("gsm voice state"))
     }
 
+    // MARK: Calls and messages
+
+    /// The console command for one event; nil when its number or message is outside the limits,
+    /// so nothing typed can reach the console as a command of its own.
+    static func event(_ event: EmulatorEvent) -> String? {
+        guard event.isValid else { return nil }
+        return switch event {
+        case .incomingCall(let number): "gsm call \(number)"
+        case .endCall(let number): "gsm cancel \(number)"
+        case .incomingSMS(let number, let text): "sms send \(number) \(escaped(text))"
+        }
+    }
+
+    /// A message as `sms send` reads it: one line, with `\\` and `\n` for a backslash and a
+    /// newline, and a character beyond the first plane (most emoji) as its two UTF-16 units,
+    /// which is the only way it arrives whole.
+    private static func escaped(_ text: String) -> String {
+        var result = ""
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "\\": result += "\\\\"
+            case "\n": result += "\\n"
+            case _ where scalar.value > 0xFFFF:
+                for unit in scalar.utf16 { result += String(format: "\\u%04x", unit) }
+            default: result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
+    }
+
     // MARK: Battery
 
     /// What `power display` reports:

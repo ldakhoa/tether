@@ -439,6 +439,7 @@ public final class AndroidSession: DeviceSession {
         if controller != nil || agent != nil { caps.insert(.multiTouch) }
         if controller != nil || console != nil { caps.insert(.location) }
         if foldableSpec != nil { caps.insert(.foldable) }
+        if !isPhysicalDevice, console != nil { caps.insert(.emulatorEvents) }
         return caps
     }
 

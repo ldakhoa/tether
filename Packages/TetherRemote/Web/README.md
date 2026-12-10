@@ -228,6 +228,8 @@ Liquid Glass, sound volume, an Android emulator's battery, network speed and lat
 device language and region (`set_device_language`), and status bar overrides including the 9:41
 preset (`set_status_bar`, `clear_status_bar`). The Apps tab adds an **Actions** view for simulator
 push notifications (`send_push_notification`) and privacy permissions (`set_app_permission`). When
+an Android emulator is selected, the Settings tab can also ring it with a call, end that call and
+deliver a text message (`incoming_call`, `incoming_sms`). When
 offered, the toolbar also includes a **Record Screen** toggle (`start_recording`, `stop_recording`)
 that saves to Tether's default recordings folder on the Mac.
 

@@ -151,6 +151,7 @@ impl Executor<'_> {
             ToolCall::AppActions(call) => super::app_actions::run(session, device, call).await,
             ToolCall::Navigation(call) => super::navigation::run(session, device, call).await,
             ToolCall::SimulatorControls(call) => call.run(session).await,
+            ToolCall::EmulatorEvents(call) => call.run(session).await,
             ToolCall::Camera(call) => super::camera::run(session, device, call).await,
             ToolCall::UserDefaults(call) => super::user_defaults::run(session, device, call).await,
             ToolCall::Language(call) => super::language::run(session, device, call).await,

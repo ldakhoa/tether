@@ -294,6 +294,13 @@ step, after which only apps that trust user certificates (such as Chrome) are re
   slow_animations), `enabled`* (boolean).
 - `simulate_memory_warning`: no extra arguments. On Android it goes to the app in the foreground
   as onTrimMemory with TRIM_MEMORY_RUNNING_CRITICAL.
+- `incoming_call`: `action`* ("ring" or "end"), `number`* (an optional "+" and 1 to 15 digits,
+  such as "5550100"). Android emulators only: a call rings on the device until it is answered or
+  declined there, or ended.
+- `incoming_sms`: `number`*, `text`* (up to 500 characters, an emoji counting as two; newlines are
+  the only control characters). Android emulators only. In a message long enough to be sent in
+  parts, the emulator can lose or garble a character where one part ends, most often one of
+  `\ [ ] { } ^ ~ |`, a euro sign or an emoji.
 - `add_media`: `paths`* (a nonempty array of absolute image or video paths on the Mac). On
   Android the files go to the shared Pictures and Movies folders and into the media library.
 - `paste_text`: `text`*, `insert` (defaults to true). Requests approval every time before writing

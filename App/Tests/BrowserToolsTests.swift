@@ -21,7 +21,8 @@ struct BrowserToolsTests {
         "get_device_settings", "set_device_setting", "set_location", "clear_location", "play_route",
         "set_device_language", "send_push_notification", "set_app_permission", "set_status_bar", "clear_status_bar",
         "start_recording", "stop_recording",
-        "list_app_permissions", "set_ca_debug", "simulate_memory_warning", "get_camera_feed", "set_camera_feed",
+        "list_app_permissions", "set_ca_debug", "simulate_memory_warning", "incoming_call", "incoming_sms",
+        "get_camera_feed", "set_camera_feed",
     ]
     /// The tools that act on the Mac rather than a device (the New Simulator sheet), after `listed`.
     static let onTheMac = ["list_simulator_models", "create_simulator"]

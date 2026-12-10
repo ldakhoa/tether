@@ -83,6 +83,17 @@ extension AndroidSession {
         }
     }
 
+    public func send(_ event: EmulatorEvent) async throws {
+        guard !isPhysicalDevice else {
+            throw DeviceError.unsupported("incoming calls and messages, which only an Android emulator takes")
+        }
+        guard let console else { throw DeviceError.operationFailed("The emulator's console is not reachable.") }
+        guard let command = EmulatorConsoleCommands.event(event) else {
+            throw DeviceError.operationFailed("The number or the message is not one the emulator takes.")
+        }
+        _ = try await console.commandAsync(command)
+    }
+
     public func addMedia(_ fileURLs: [URL]) async throws {
         let files = try fileURLs.map { url in
             guard let path = AndroidDebugActions.mediaPath(for: url) else {

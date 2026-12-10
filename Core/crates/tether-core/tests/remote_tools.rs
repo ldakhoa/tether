@@ -353,6 +353,8 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "list_app_permissions",
             "set_ca_debug",
             "simulate_memory_warning",
+            "incoming_call",
+            "incoming_sms",
             "get_camera_feed",
             "set_camera_feed",
         ]

@@ -350,6 +350,7 @@ pub trait FfiSessionHost: Send + Sync {
     ) -> Result<String, FfiDeviceError>;
     async fn set_ca_debug(&self, option: String, enabled: bool) -> Result<(), FfiDeviceError>;
     async fn simulate_memory_warning(&self) -> Result<(), FfiDeviceError>;
+    async fn send_emulator_event(&self, event: FfiEmulatorEvent) -> Result<(), FfiDeviceError>;
     async fn add_media(&self, paths: Vec<String>) -> Result<(), FfiDeviceError>;
     async fn paste_text(&self, text: String, insert: bool) -> Result<(), FfiDeviceError>;
     async fn get_camera_feed(&self) -> Result<FfiCameraFeedReport, FfiDeviceError>;
@@ -798,6 +799,10 @@ impl DeviceSession for SessionAdapter {
 
     async fn simulate_memory_warning(&self) -> DeviceResult<()> {
         Ok(self.0.simulate_memory_warning().await?)
+    }
+
+    async fn send_emulator_event(&self, event: &EmulatorEvent) -> DeviceResult<()> {
+        Ok(self.0.send_emulator_event(event.into()).await?)
     }
 
     async fn add_media(&self, paths: &[String]) -> DeviceResult<()> {

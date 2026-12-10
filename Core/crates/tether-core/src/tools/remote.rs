@@ -113,7 +113,7 @@ pub const REMOTE_HOST_TOOLS: [RemoteTool; 2] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 46] = [
+pub const REMOTE_TOOLS: [RemoteTool; 48] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "format"],
@@ -253,6 +253,14 @@ pub const REMOTE_TOOLS: [RemoteTool; 46] = [
     RemoteTool {
         tool: Tool::SimulateMemoryWarning,
         arguments: &[],
+    },
+    RemoteTool {
+        tool: Tool::IncomingCall,
+        arguments: &["action", "number"],
+    },
+    RemoteTool {
+        tool: Tool::IncomingSms,
+        arguments: &["number", "text"],
     },
     RemoteTool {
         tool: Tool::GetCameraFeed,
@@ -748,6 +756,8 @@ mod tests {
                 "list_app_permissions",
                 "set_ca_debug",
                 "simulate_memory_warning",
+                "incoming_call",
+                "incoming_sms",
                 "get_camera_feed",
                 "set_camera_feed",
                 "list_webviews",

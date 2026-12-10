@@ -285,6 +285,7 @@ pub enum ToolCall {
     /// `set_camera_feed`.
     Camera(CameraCall),
     SimulatorControls(super::simulator_controls::Call),
+    EmulatorEvents(super::emulator_events::Call),
     /// `get_user_defaults`, `set_user_default` and `delete_user_default`.
     UserDefaults(UserDefaultsCall),
     /// `set_device_language`.
@@ -886,6 +887,9 @@ impl ToolCall {
                 Self::SimulatorControls(super::simulator_controls::Call::parse(tool, args, home)?)
             }
             Tool::SetCameraFeed => Self::Camera(CameraCall::parse(args, home)?),
+            Tool::IncomingCall | Tool::IncomingSms => {
+                Self::EmulatorEvents(super::emulator_events::Call::parse(tool, args)?)
+            }
             Tool::GetUserDefaults | Tool::SetUserDefault | Tool::DeleteUserDefault => {
                 Self::UserDefaults(UserDefaultsCall::parse(tool, args)?)
             }
@@ -1185,6 +1189,7 @@ impl ToolCall {
             Self::AppActions(call) => call.summary(),
             Self::Camera(call) => call.summary(),
             Self::SimulatorControls(call) => call.summary().into(),
+            Self::EmulatorEvents(call) => call.summary(),
             Self::UserDefaults(call) => call.summary(),
             Self::Language(call) => call.summary(),
             Self::AppFiles(call) => call.summary(),

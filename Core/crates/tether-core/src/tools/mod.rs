@@ -12,6 +12,7 @@ pub mod build_history;
 pub mod call;
 pub mod camera;
 pub mod catalog;
+pub mod emulator_events;
 pub mod exec;
 pub mod language;
 pub mod locks;

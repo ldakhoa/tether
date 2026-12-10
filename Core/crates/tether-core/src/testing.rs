@@ -313,6 +313,7 @@ pub enum FakeEvent {
     /// A foldable asked to fold or unfold.
     Fold(FoldRequest),
     SystemAction(SystemAction),
+    EmulatorEvent(EmulatorEvent),
     Screenshot(ScreenshotRequest),
     Launch(String),
     Terminate(String),
@@ -973,6 +974,16 @@ impl DeviceSession for FakeSession {
 
     async fn perform(&self, action: SystemAction) -> DeviceResult<()> {
         self.record(FakeEvent::SystemAction(action));
+        Ok(())
+    }
+
+    async fn send_emulator_event(&self, event: &EmulatorEvent) -> DeviceResult<()> {
+        if self.device.kind != DeviceKind::Emulator {
+            return Err(DeviceError::Unsupported(
+                "incoming calls and messages, which only an Android emulator takes".into(),
+            ));
+        }
+        self.record(FakeEvent::EmulatorEvent(event.clone()));
         Ok(())
     }
 

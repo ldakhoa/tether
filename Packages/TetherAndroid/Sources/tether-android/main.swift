@@ -58,6 +58,8 @@ let usage = """
       set <avd> signalStrength <0-4>
       paste <avd> <text>                       put text on the device clipboard and paste it
       memory-warning <avd>                     tell the foreground app memory is critically low
+      call <avd> <number>                      ring the emulator; end-call <avd> <number> ends it
+      sms <avd> <number> <text>                deliver a text message to the emulator
       add-media <avd> <file…>                  photos and videos into the device's media library
       location <avd> set <lat> <lon>
       watch-frames <avd> [seconds]
@@ -449,6 +451,13 @@ func run(_ arguments: [String]) async throws {
         try await withSession(try argument(1, arguments)) { session in try await session.pasteText(text, insert: true) }
     case "memory-warning":
         try await withSession(try argument(1, arguments)) { session in try await session.simulateMemoryWarning() }
+    case "call", "end-call":
+        let number = try argument(2, arguments)
+        let event: EmulatorEvent = command == "call" ? .incomingCall(number: number) : .endCall(number: number)
+        try await withSession(try argument(1, arguments)) { session in try await session.send(event) }
+    case "sms":
+        let event = EmulatorEvent.incomingSMS(number: try argument(2, arguments), text: try argument(3, arguments))
+        try await withSession(try argument(1, arguments)) { session in try await session.send(event) }
     case "add-media":
         let files = arguments.dropFirst(2).map { URL(filePath: $0) }
         guard !files.isEmpty else { throw UsageError() }

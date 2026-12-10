@@ -264,6 +264,17 @@ extension SystemAction {
     }
 }
 
+extension EmulatorEvent {
+    init(_ event: FfiEmulatorEvent) {
+        self =
+            switch event {
+            case .incomingCall(let number): .incomingCall(number: number)
+            case .endCall(let number): .endCall(number: number)
+            case .incomingSms(let number, let text): .incomingSMS(number: number, text: text)
+            }
+    }
+}
+
 // MARK: Inspection, apps and diagnostics
 
 extension FfiUiNode {

@@ -32,6 +32,8 @@ public struct DeviceCapabilities: OptionSet, Hashable, Sendable {
     public static let digitalCrown = DeviceCapabilities(rawValue: 1 << 16)
     /// `pressButton(.action)` works (Apple Watch Ultra).
     public static let actionButton = DeviceCapabilities(rawValue: 1 << 17)
+    /// `send(_:)` works: an Android emulator whose console is reachable.
+    public static let emulatorEvents = DeviceCapabilities(rawValue: 1 << 18)
 }
 
 /// What `DeviceSession.hideKeyboard()` found.
@@ -162,6 +164,8 @@ public protocol DeviceSession: AnyObject, Sendable {
     func uninstallApp(bundleID: String) async throws
     func setCADebugOption(_ option: CADebugOption, enabled: Bool) async throws
     func simulateMemoryWarning() async throws
+    /// Makes a call or a text message reach an Android emulator.
+    func send(_ event: EmulatorEvent) async throws
     func addMedia(_ fileURLs: [URL]) async throws
     func pasteText(_ text: String, insert: Bool) async throws
 
@@ -222,6 +226,10 @@ extension DeviceSession {
 
     public func simulateMemoryWarning() async throws {
         throw DeviceError.unsupported("simulating a memory warning")
+    }
+
+    public func send(_ event: EmulatorEvent) async throws {
+        throw DeviceError.unsupported("incoming calls and messages, which only an Android emulator takes")
     }
 
     public func addMedia(_ fileURLs: [URL]) async throws {
