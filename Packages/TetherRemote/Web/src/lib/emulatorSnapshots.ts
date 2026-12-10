@@ -47,10 +47,10 @@ export function parseSnapshots(result: RemoteResult | null | undefined): Emulato
   return snapshots.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
 }
 
-/** The space a snapshot takes, as the Mac shows it: "1.9 GB" or "750 MB". */
+/** The space a snapshot takes, in the Mac's decimal units, as Tether and the tools say it. */
 export function formatSnapshotSize(bytes: number): string {
-  const MB = 1024 * 1024;
-  const GB = MB * 1024;
+  const MB = 1_000_000;
+  const GB = 1_000_000_000;
   return bytes >= GB ? `${(bytes / GB).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / MB))} MB`;
 }
 

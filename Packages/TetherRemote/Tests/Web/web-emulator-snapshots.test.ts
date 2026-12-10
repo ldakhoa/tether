@@ -44,11 +44,11 @@ test('a refusal or an answer the page cannot read is said plainly', () => {
 });
 
 test('sizes and details read as they do on the Mac', () => {
-  assert.equal(formatSnapshotSize(2_040_109_465), '1.9 GB');
-  assert.equal(formatSnapshotSize(786_432_000), '750 MB');
+  assert.equal(formatSnapshotSize(2_098_367_553), '2.1 GB');
+  assert.equal(formatSnapshotSize(786_432_000), '786 MB');
   assert.equal(formatSnapshotSize(10), '1 MB');
-  assert.match(snapshotDetail(saved[0], 'en-US'), /^.+ · 1\.9 GB · Loaded$/);
-  assert.equal(snapshotDetail({ ...saved[1], createdAt: null }), '750 MB');
+  assert.match(snapshotDetail(saved[0], 'en-US'), /^.+ · 2\.0 GB · Loaded$/);
+  assert.equal(snapshotDetail({ ...saved[1], createdAt: null }), '786 MB');
   assert.equal(snapshotDetail({ id: 'x', name: 'x', createdAt: null, sizeBytes: null, status: 'incompatible' }),
     'Cannot be loaded by this emulator');
 });
