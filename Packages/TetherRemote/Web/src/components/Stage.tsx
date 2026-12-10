@@ -4,9 +4,10 @@
 // and the empty/status message overlay.
 
 import { Loader2, Smartphone } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { DragEvent, PointerEvent, Ref } from 'react';
 import type { Connection } from '../lib/connection.ts';
+import type { TouchStore } from '../lib/liveStore.ts';
 import { classifyDrop, MAX_MEDIA_BYTES, MEDIA_ACCEPT, uploadMedia } from '../lib/mediaUpload.ts';
 import { errorMessage } from '../types.ts';
 import type {
@@ -16,7 +17,6 @@ import type {
   Rect,
   Size,
   StageMessage,
-  TouchIndicator,
 } from '../types.ts';
 
 interface MeasureBox {
@@ -56,7 +56,7 @@ interface StageProps {
   designTools: DesignToolsState;
   onStopMeasuring: () => void;
   showTouches: boolean;
-  touches: TouchIndicator[];
+  touches: TouchStore;
   mode: StageMode;
   onInspectDown: (event: PointerEvent) => void;
   onInspectMove: (event: PointerEvent) => void;
@@ -164,6 +164,19 @@ function RulersOverlay({ screenRect, points }: { screenRect: Rect; points: Size 
       </div>
     </div>
   );
+}
+
+/** The Show Touches rings. They follow every pointer move, so only this renders when one does. */
+function TouchRings({ store }: { store: TouchStore }) {
+  const touches = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  return touches.map((touch) => (
+    <div
+      key={touch.id}
+      className="touch-ring"
+      aria-hidden="true"
+      style={{ left: `${touch.x}px`, top: `${touch.y}px` }}
+    />
+  ));
 }
 
 export function Stage({
@@ -463,14 +476,7 @@ export function Stage({
       </div>
 
       {/* Show Touches visual rings */}
-      {showTouches && touches.map((touch) => (
-        <div
-          key={touch.id}
-          className="touch-ring"
-          aria-hidden="true"
-          style={{ left: `${touch.x}px`, top: `${touch.y}px` }}
-        />
-      ))}
+      {showTouches && <TouchRings store={touches} />}
 
       {/* Interactive Measure overlay. */}
       {mode === 'measure' && (

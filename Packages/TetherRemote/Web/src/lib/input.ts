@@ -4,7 +4,7 @@ import { isModifierUsage, modifierBits, usageForCode } from './hid.ts';
 import { PINCH_SLOP, pinchFingers, pinchStartSpan, pinchWheelFactor } from './pinch.ts';
 import type { Connection } from './connection.ts';
 import type { Mirror, TouchTarget } from './mirror.ts';
-import type { Orientation, Point, Protocol, Rect, Size } from '../types.ts';
+import type { Orientation, Point, Protocol, Rect, Size, TouchIndicator } from '../types.ts';
 
 /** Command shortcuts sent to the device rather than left to the browser. */
 const DEVICE_COMMAND_KEYS = new Set([
@@ -83,7 +83,8 @@ export interface InputControllerOptions {
   connection: Connection;
   mirror: Mirror;
   stage: HTMLElement;
-  onTouchVisual?: (touches: Array<{ id: number; x: number; y: number }>) => void;
+  /** Told where the fingers are, only while `enabled`, for Show Touches. */
+  touchVisuals?: { readonly enabled: boolean; set(touches: TouchIndicator[]): void };
   /** Pasted text as it is to be typed, or null when the device cannot type it. */
   prepareText?: (text: string) => string | null;
 }
@@ -93,7 +94,7 @@ export class InputController {
   #connection: Connection;
   #mirror: Mirror;
   #stage: HTMLElement;
-  #onTouchVisual?: (touches: Array<{ id: number; x: number; y: number }>) => void;
+  #touchVisuals: InputControllerOptions['touchVisuals'];
   #prepareText?: (text: string) => string | null;
   #capturesKeyboard = false;
   #held = false;
@@ -105,13 +106,13 @@ export class InputController {
   #pinch: Pinch | null = null;
   #cleanups: Array<() => void> = [];
 
-  constructor({ protocol, connection, mirror, stage, onTouchVisual, prepareText }: InputControllerOptions) {
+  constructor({ protocol, connection, mirror, stage, touchVisuals, prepareText }: InputControllerOptions) {
     this.#prepareText = prepareText;
     this.#protocol = protocol;
     this.#connection = connection;
     this.#mirror = mirror;
     this.#stage = stage;
-    this.#onTouchVisual = onTouchVisual;
+    this.#touchVisuals = touchVisuals;
 
     const listen = <T extends Event>(
       target: EventTarget,
@@ -355,8 +356,9 @@ export class InputController {
   }
 
   #emitTouchVisuals(): void {
-    if (!this.#onTouchVisual) return;
-    const active: Array<{ id: number; x: number; y: number }> = [];
+    const visuals = this.#touchVisuals;
+    if (!visuals?.enabled) return;
+    const active: TouchIndicator[] = [];
     const screen = this.#mirror.frame;
     for (const [id, pointer] of this.#pointers) {
       active.push({ id: id * 2, x: pointer.viewX, y: pointer.viewY });
@@ -368,7 +370,7 @@ export class InputController {
     }
     // Negative, so a pinch's rings are never taken for a pointer's.
     this.#pinch?.fingers?.forEach((finger, index) => active.push({ id: -1 - index, ...finger.view }));
-    this.#onTouchVisual(active);
+    visuals.set(active);
   }
 
   #sendLast(pointer: TrackedPointer, phase: TouchPhase): void {

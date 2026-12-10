@@ -8,6 +8,7 @@ import { Credentials } from './lib/credentials.ts';
 import { canShake, canTouchFingerprint, describeState, isShakeShortcut } from './lib/devices.ts';
 import { foldableDisplayLabel } from './lib/frame.ts';
 import { InputController } from './lib/input.ts';
+import { TouchStore, createStatisticsStore } from './lib/liveStore.ts';
 import { acceptsMedia } from './lib/mediaUpload.ts';
 import { keepRoutes } from './lib/routes.ts';
 import { formatBytes } from './lib/network.ts';
@@ -78,7 +79,6 @@ import type {
   Screenshot,
   Size,
   StageMessage,
-  TouchIndicator,
 } from './types.ts';
 
 interface FoldRequest {
@@ -253,7 +253,12 @@ export function App() {
   const [toolsOpen, setToolsOpen] = useState(() => readToolsOpen());
   const [showsFrame, setShowsFrame] = useState(() => readShowFrame());
   const [showTouches, setShowTouches] = useState(() => readShowTouches());
-  const [touches, setTouches] = useState<TouchIndicator[]>([]);
+  // Both change too often to be state of this component: see `lib/liveStore.ts`.
+  const [touchStore] = useState(() => new TouchStore(readShowTouches()));
+  const [statisticsStore] = useState(createStatisticsStore);
+  useLayoutEffect(() => {
+    touchStore.setEnabled(showTouches);
+  }, [touchStore, showTouches]);
   const [capturesKeyboard, setCapturesKeyboard] = useState(false);
   const [typeTextOpen, setTypeTextOpen] = useState(false);
   // The device whose Shut Down is waiting to be confirmed.
@@ -309,13 +314,11 @@ export function App() {
     info: null,
     isModel3D: false,
   });
-  const [stats, setStats] = useState<ReturnType<Mirror['statistics']>>(null);
   const [pendingFoldAngle, setPendingFoldAngle] = useState<number | null>(null);
   const [capturingScreenshot, setCapturingScreenshot] = useState(false);
   const [screenshot, setScreenshot] = useState<Screenshot | null>(null);
   const [recording, setRecording] = useState<{ deviceId: string; startedAt: number } | null>(null);
   const [recordingBusy, setRecordingBusy] = useState(false);
-  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [toastMessage, setToastMessage] = useState('');
   const [pairDialogRequested, setPairDialogRequested] = useState(false);
 
@@ -559,7 +562,7 @@ export function App() {
         connection,
         mirror,
         stage,
-        onTouchVisual: (active) => setTouches(active),
+        touchVisuals: touchStore,
         prepareText: (text) => {
           const typed = normalizeText(text);
           const device = devicesRef.current.find((entry) => entry.id === mirror.deviceId);
@@ -656,8 +659,7 @@ export function App() {
         globalThis.tetherStats = samples;
       }
       const statsTimer = setInterval(() => {
-        const current = mirror.statistics();
-        setStats(current);
+        statisticsStore.set(mirror.statistics());
         if (samples) {
           const entry = {
             visibility: document.visibilityState,
@@ -708,7 +710,7 @@ export function App() {
       clearTimeout(toastTimerRef.current);
       cleanupAll();
     };
-  }, [layoutHighlight, syncMirror]);
+  }, [layoutHighlight, syncMirror, touchStore, statisticsStore]);
 
   const selectedDevice = useMemo(
     () => devices.find((device) => device.id === selectedId) ?? null,
@@ -958,19 +960,8 @@ export function App() {
     stageRef.current?.focus({ preventScroll: true });
   }, []);
 
-  // Screen recording elapsed timer & auto-reset on device switch / disconnect.
+  // Screen recording of the selected device, and auto-reset on disconnect.
   const isRecordingSelected = Boolean(recording && selectedId && recording.deviceId === selectedId);
-  useEffect(() => {
-    if (!recording) {
-      setRecordingSeconds(0);
-      return undefined;
-    }
-    const tick = () => setRecordingSeconds(Math.floor((Date.now() - recording.startedAt) / 1000));
-    tick();
-    const timer = setInterval(tick, 500);
-    return () => clearInterval(timer);
-  }, [recording]);
-
   useEffect(() => {
     if (connectionState.name !== 'connected' && recording) {
       setRecording(null);
@@ -1653,7 +1644,7 @@ export function App() {
             designTools={designTools}
             onStopMeasuring={stopMeasuring}
             showTouches={showTouches}
-            touches={touches}
+            touches={touchStore}
             mode={stageMode}
             onInspectDown={handleInspectDown}
             onInspectMove={handleInspectMove}
@@ -1682,7 +1673,7 @@ export function App() {
               mirrorStatus={mirrorView.status}
               mirrorDeviceId={mirrorView.deviceId}
               capabilities={activeCapabilities}
-              stats={stats}
+              statistics={statisticsStore}
               posture={mirrorView.posture}
               pendingAngle={pendingFoldAngle}
               capturingScreenshot={capturingScreenshot}
@@ -1690,7 +1681,7 @@ export function App() {
               canGoBack={canGoBack}
               recording={isRecordingSelected}
               recordingBusy={recordingBusy}
-              recordingSeconds={recordingSeconds}
+              recordingStartedAt={recording?.startedAt ?? null}
               onRetryMirror={selectDevice}
               onPressButton={pressButton}
               onGoBack={() => void goBack()}
@@ -1718,7 +1709,7 @@ export function App() {
           connection={connectionRef.current}
           mirror={mirrorRef.current}
           mirrorView={mirrorView}
-          stats={stats}
+          statistics={statisticsStore}
           booting={Boolean(selectedDevice && (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting'))}
           shuttingDown={Boolean(selectedDevice && shuttingDownIds.has(selectedDevice.id))}
           onReconnect={reconnectMirror}

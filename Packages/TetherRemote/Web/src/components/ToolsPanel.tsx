@@ -7,6 +7,7 @@ import { Check, ChevronRight, Copy } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, RefObject } from 'react';
 import type { Connection } from '../lib/connection.ts';
+import type { StatisticsStore } from '../lib/liveStore.ts';
 import type { Mirror } from '../lib/mirror.ts';
 import { errorMessage } from '../types.ts';
 import type {
@@ -15,7 +16,6 @@ import type {
   ElementHighlight,
   ElementTree,
   InspectAPI,
-  MirrorStatisticsView,
   MirrorStatus,
   MirrorView,
   Orientation,
@@ -140,7 +140,7 @@ interface ToolsPanelProps {
   connection: Connection | null;
   mirror: Mirror | null;
   mirrorView: MirrorView;
-  stats: MirrorStatisticsView | null;
+  statistics: StatisticsStore;
   booting: boolean;
   shuttingDown: boolean;
   onReconnect: () => void;
@@ -176,7 +176,7 @@ export function ToolsPanel({
   connection,
   mirror,
   mirrorView,
-  stats,
+  statistics,
   booting,
   shuttingDown,
   onReconnect,
@@ -673,7 +673,7 @@ export function ToolsPanel({
           <DeviceInfo
             device={selectedDevice}
             mirrorView={mirrorView}
-            stats={stats}
+            statistics={statistics}
             readScreenshot={readScreenshot}
             booting={booting}
             canShutdown={toolNames.has('shutdown_device')}

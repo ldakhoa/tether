@@ -2,18 +2,19 @@
 // active foldable posture, screen resolution, live stream metrics, and Reconnect / Start / Shut Down.
 
 import { Check, Copy, Play, Power, RefreshCw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { describeState } from '../lib/devices.ts';
 import { postureAngle } from '../lib/frame.ts';
+import type { StatisticsStore } from '../lib/liveStore.ts';
 import { displayPixels, formatScreen, pngSize } from '../lib/screenInfo.ts';
-import type { Device, MirrorStatisticsView, MirrorView, Size } from '../types.ts';
+import type { Device, MirrorView, Size } from '../types.ts';
 import { MacSection } from '../ui/MacControls.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 
 interface DeviceInfoProps {
   device: Device | null;
   mirrorView: MirrorView;
-  stats: MirrorStatisticsView | null;
+  statistics: StatisticsStore;
   /** A PNG of the device's screen, for its size in pixels. */
   readScreenshot: (deviceId: string) => Promise<Uint8Array>;
   booting: boolean;
@@ -105,10 +106,33 @@ function InfoRow({ label, value, mono = false, action }: {
   );
 }
 
+/** The live stream's numbers. They change every second, so only these rows render when they do. */
+function StreamRows({ statistics }: { statistics: StatisticsStore }) {
+  const stats = useSyncExternalStore(statistics.subscribe, statistics.getSnapshot);
+  if (!stats) return null;
+  return (
+    <>
+      <InfoRow label="Frame rate" value={`${Math.round(stats.fps)} fps`} />
+      {stats.latencyMedianMs !== undefined && (
+        <InfoRow
+          label="Latency"
+          value={stats.latencyP95Ms !== undefined
+            ? `${Math.round(stats.latencyMedianMs)} ms (p95 ${Math.round(stats.latencyP95Ms)} ms)`
+            : `${Math.round(stats.latencyMedianMs)} ms`}
+        />
+      )}
+      <InfoRow label="Bitrate" value={`${stats.bitrateMbps.toFixed(1)} Mb/s`} />
+      {stats.roundTripMs !== undefined && (
+        <InfoRow label="Round trip" value={`${stats.roundTripMs.toFixed(1)} ms`} />
+      )}
+    </>
+  );
+}
+
 export function DeviceInfo({
   device,
   mirrorView,
-  stats,
+  statistics,
   readScreenshot,
   booting,
   canShutdown,
@@ -216,23 +240,7 @@ export function DeviceInfo({
                     : mirrorView.info.codec === 'mjpeg' ? 'MJPEG' : 'H.264 (WebCodecs)'}
                 />
               )}
-              {stats && (
-                <>
-                  <InfoRow label="Frame rate" value={`${Math.round(stats.fps)} fps`} />
-                  {stats.latencyMedianMs !== undefined && (
-                    <InfoRow
-                      label="Latency"
-                      value={stats.latencyP95Ms !== undefined
-                        ? `${Math.round(stats.latencyMedianMs)} ms (p95 ${Math.round(stats.latencyP95Ms)} ms)`
-                        : `${Math.round(stats.latencyMedianMs)} ms`}
-                    />
-                  )}
-                  <InfoRow label="Bitrate" value={`${stats.bitrateMbps.toFixed(1)} Mb/s`} />
-                  {stats.roundTripMs !== undefined && (
-                    <InfoRow label="Round trip" value={`${stats.roundTripMs.toFixed(1)} ms`} />
-                  )}
-                </>
-              )}
+              <StreamRows statistics={statistics} />
               {inputLabels.length > 0 && (
                 <InfoRow label="Input" value={inputLabels.join(', ')} />
               )}

@@ -3,8 +3,10 @@
 // live/reconnect status pill. The rotate button's context menu turns either way or picks an
 // orientation, as the Mac's does.
 
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ORIENTATIONS } from '../lib/deviceActions.ts';
 import { isAndroidFlip, postureAngle } from '../lib/frame.ts';
+import type { StatisticsStore } from '../lib/liveStore.ts';
 import { formatDuration } from '../lib/tools.ts';
 import type {
   Device, DeviceCapabilities, FoldableState, HardwareButton, MirrorStatus, Orientation, Posture,
@@ -20,7 +22,7 @@ interface ToolbarProps {
   mirrorStatus: MirrorStatus;
   mirrorDeviceId: string | null;
   capabilities: DeviceCapabilities | undefined;
-  stats: { text: string; details: string } | null;
+  statistics: StatisticsStore;
   posture: FoldableState | null;
   pendingAngle: number | null;
   capturingScreenshot: boolean;
@@ -28,7 +30,8 @@ interface ToolbarProps {
   canGoBack: boolean;
   recording: boolean;
   recordingBusy: boolean;
-  recordingSeconds: number;
+  /** When the recording under way began, in `Date.now()` time. */
+  recordingStartedAt: number | null;
   onRetryMirror: (id: string) => void;
   onPressButton: (button: HardwareButton) => void;
   onGoBack: () => void;
@@ -56,13 +59,61 @@ const POSTURE_BUTTONS: { preset: Posture; label: string; bookIcon: string; flipI
   { preset: 'open', label: 'Open', bookIcon: 'fold-open', flipIcon: 'flip-open' },
 ];
 
+/** The statistics change every second, so only this renders when they do. */
+function StatusPill({ statistics, state, label, onClick }: {
+  statistics: StatisticsStore;
+  state: MirrorStatus;
+  label: string;
+  onClick: () => void;
+}) {
+  const stats = useSyncExternalStore(statistics.subscribe, statistics.getSnapshot);
+  return (
+    <div id="mirror-pill" className="capsule status-pill" data-state={state}>
+      <MacTooltip
+        label={state === 'ended' ? 'Try Again' : (stats?.details ?? label)}
+        side="top"
+      >
+        <button
+          id="mirror-state"
+          type="button"
+          className="flex items-center gap-1.5 h-[30px] px-2.5 rounded-full border-0 bg-transparent text-[12px] font-medium text-primary whitespace-nowrap tabular-nums hover:bg-hover disabled:hover:bg-transparent transition-colors"
+          disabled={state !== 'ended'}
+          onClick={onClick}
+        >
+          <span className="status-pill-dot" aria-hidden="true" />
+          <span id="mirror-state-text">
+            {state === 'live' && stats ? stats.text : label}
+          </span>
+        </button>
+      </MacTooltip>
+    </div>
+  );
+}
+
+/** How long the recording has run. It ticks here, so the rest of the page does not render with it. */
+function RecordingTime({ startedAt }: { startedAt: number }) {
+  const elapsed = () => Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  const [seconds, setSeconds] = useState(elapsed);
+  useEffect(() => {
+    const tick = () => setSeconds(elapsed());
+    tick();
+    const timer = setInterval(tick, 500);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+  return (
+    <span className="text-[11px] font-semibold tabular-nums">
+      {formatDuration(seconds)}
+    </span>
+  );
+}
+
 export function Toolbar({
   device,
   connected,
   mirrorStatus,
   mirrorDeviceId,
   capabilities,
-  stats,
+  statistics,
   posture,
   pendingAngle,
   capturingScreenshot,
@@ -70,7 +121,7 @@ export function Toolbar({
   canGoBack,
   recording,
   recordingBusy,
-  recordingSeconds,
+  recordingStartedAt,
   onRetryMirror,
   onPressButton,
   onGoBack,
@@ -189,11 +240,7 @@ export function Toolbar({
               onClick={onToggleRecording}
             >
               <Icon name={recording ? 'stop' : 'record'} className="icon w-4 h-4" />
-              {recording && (
-                <span className="text-[11px] font-semibold tabular-nums">
-                  {formatDuration(recordingSeconds)}
-                </span>
-              )}
+              {recording && recordingStartedAt !== null && <RecordingTime startedAt={recordingStartedAt} />}
             </button>
           </MacTooltip>
         )}
@@ -289,27 +336,14 @@ export function Toolbar({
       </div>
 
       {/* Capsule 3: Compact live stats / reconnect status pill. */}
-      <div id="mirror-pill" className="capsule status-pill" data-state={pillState}>
-        <MacTooltip
-          label={pillState === 'ended' ? 'Try Again' : (stats?.details ?? pillLabel)}
-          side="top"
-        >
-          <button
-            id="mirror-state"
-            type="button"
-            className="flex items-center gap-1.5 h-[30px] px-2.5 rounded-full border-0 bg-transparent text-[12px] font-medium text-primary whitespace-nowrap tabular-nums hover:bg-hover disabled:hover:bg-transparent transition-colors"
-            disabled={pillState !== 'ended'}
-            onClick={() => {
-              if (device && mirrorStatus === 'ended') onRetryMirror(device.id);
-            }}
-          >
-            <span className="status-pill-dot" aria-hidden="true" />
-            <span id="mirror-state-text">
-              {pillState === 'live' && stats ? stats.text : pillLabel}
-            </span>
-          </button>
-        </MacTooltip>
-      </div>
+      <StatusPill
+        statistics={statistics}
+        state={pillState}
+        label={pillLabel}
+        onClick={() => {
+          if (device && mirrorStatus === 'ended') onRetryMirror(device.id);
+        }}
+      />
 
       <p
         id="posture-reason"

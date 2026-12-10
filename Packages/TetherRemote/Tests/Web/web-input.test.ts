@@ -49,6 +49,7 @@ function fixture(t) {
   const stage = new Stage();
   const sent = [];
   const rings = [];
+  const visuals = { enabled: true, set: (touches) => rings.push(touches) };
   const mirror = {
     deviceId: 'test-phone',
     capabilities: { touch: true, multiTouch: true },
@@ -66,7 +67,7 @@ function fixture(t) {
   };
   const input = new InputController({
     protocol: wasm, connection: { send: (message) => sent.push(message) }, mirror, stage,
-    onTouchVisual: (touches) => rings.push(touches),
+    touchVisuals: visuals,
   });
   t.after(() => input.destroy());
 
@@ -76,7 +77,7 @@ function fixture(t) {
     return event.defaultPrevented;
   };
   return {
-    input, stage, frames, mirror, sent, rings, dispatch,
+    input, stage, frames, mirror, sent, rings, visuals, dispatch,
     touches: () => sent.flatMap((message) => message.touches),
     wheel: (fields = {}) => dispatch('wheel', {
       clientX: 170, clientY: 190, deltaX: 0, deltaY: 20, deltaMode: 0, ctrlKey: false, ...fields,
@@ -549,4 +550,32 @@ test('pasted text is prepared before it is typed, and dropped when the device ca
   }
   assert.deepEqual(asked, ['no', 'yes']);
   assert.deepEqual(sent, [{ type: 'text', deviceId: 'test-phone', text: 'YES' }]);
+});
+
+test('Show Touches is told where the fingers are, and while it is off nothing is worked out', (t) => {
+  const f = fixture(t);
+  // The rings are the only extra reader of the picture's frame, so its reads show what they cost.
+  let frameReads = 0;
+  Object.defineProperty(f.mirror, 'frame', { get: () => { frameReads += 1; return screen; } });
+  const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190, altKey: false };
+  const drag = () => {
+    f.dispatch('pointerdown', pointer);
+    f.dispatch('pointermove', { ...pointer, clientX: 180 });
+    f.dispatch('pointerup', { ...pointer, clientX: 180 });
+  };
+  drag();
+  const shownReads = frameReads;
+  assert.deepEqual(f.rings, [[{ id: 2, x: 70, y: 140 }], [{ id: 2, x: 80, y: 140 }], []]);
+
+  f.visuals.enabled = false;
+  f.rings.length = 0;
+  frameReads = 0;
+  drag();
+  // One read fewer each for the finger going down, moving and lifting.
+  assert.equal(frameReads, shownReads - 3);
+  f.wheel({ ctrlKey: true, deltaY: -25 });
+  f.input.cancelAll();
+  assert.deepEqual(f.rings, []);
+  // The device still gets every finger.
+  assert.equal(f.touches().filter(({ phase }) => phase === 'moved').length, 4);
 });
