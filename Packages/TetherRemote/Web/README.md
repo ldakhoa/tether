@@ -164,6 +164,9 @@ reports gesture events. The page does not zoom while the pointer is on the pictu
 while dragging pinches about the centre of the screen. Pinching and scrolling outside the device
 picture keep their usual behavior in the browser.
 
+While the Elements tab's element picker or the **Measure** tool is on, the screen belongs to that
+tool: clicks, drags, scrolling, pinching, keys and paste on it do not reach the device.
+
 **More Actions ▸ Shake** (⌃⌘Z, while the keyboard is not captured) shakes an iPhone or iPad
 simulator. It calls `system_action`, so it is there only while the debugging tools are allowed.
 

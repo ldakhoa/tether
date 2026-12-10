@@ -31,6 +31,7 @@ import { PairDialog } from './components/PairDialog.tsx';
 import { ScreenshotDialog } from './components/ScreenshotDialog.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { Stage } from './components/Stage.tsx';
+import type { StageMode } from './components/Stage.tsx';
 import { Titlebar } from './components/Titlebar.tsx';
 import type { ThemeMode } from './components/Titlebar.tsx';
 import { Toolbar } from './components/Toolbar.tsx';
@@ -264,6 +265,12 @@ export function App() {
     canZoomOut: true,
   });
   const [inspecting, setInspecting] = useState(false);
+  const stageMode: StageMode = inspecting ? 'inspect' : designTools.measuring ? 'measure' : null;
+  const stageModeRef = useRef(stageMode);
+  stageModeRef.current = stageMode;
+  useLayoutEffect(() => {
+    inputRef.current?.setHeld(stageMode !== null);
+  }, [stageMode]);
 
   // Mirror snapshot state (updated only when mirror status, info, orientation or posture changes).
   const [mirrorView, setMirrorView] = useState<MirrorView>({
@@ -527,6 +534,7 @@ export function App() {
         stage,
         onTouchVisual: (active) => setTouches(active),
       });
+      input.setHeld(stageModeRef.current !== null);
       inputRef.current = input;
 
       let devicesArrived = false;
@@ -1472,7 +1480,7 @@ export function App() {
             onStopMeasuring={stopMeasuring}
             showTouches={showTouches}
             touches={touches}
-            inspecting={inspecting}
+            mode={stageMode}
             onInspectDown={handleInspectDown}
             onInspectMove={handleInspectMove}
             onInspectLeave={handleInspectLeave}

@@ -93,6 +93,7 @@ export class InputController {
   #stage: HTMLElement;
   #onTouchVisual?: (touches: Array<{ id: number; x: number; y: number }>) => void;
   #capturesKeyboard = false;
+  #held = false;
   #pointers = new Map<number, TrackedPointer>();
   #wheel: WheelDrag | null = null;
   #wheelFrame: number | undefined;
@@ -156,6 +157,18 @@ export class InputController {
     this.#capturesKeyboard = Boolean(enabled);
   }
 
+  /**
+   * Holds the screen for a tool of the page's own, such as the element picker: while held, nothing
+   * done on the stage reaches the device. Everything this class sends goes through `#send`, so a
+   * gesture added later is held back too.
+   */
+  setHeld(held: boolean): void {
+    if (held === this.#held) return;
+    // Fingers already down lift first, while the device can still be told.
+    if (held) this.cancelAll();
+    this.#held = held;
+  }
+
   destroy(): void {
     this.cancelAll();
     for (const cleanup of this.#cleanups) cleanup();
@@ -188,6 +201,11 @@ export class InputController {
       changed = true;
     }
     if (changed) this.#emitTouchVisuals();
+  }
+
+  /** The only way to the device. */
+  #send(message: Parameters<Connection['send']>[0]): void {
+    if (!this.#held) this.#connection.send(message);
   }
 
   /** Whether a gesture's screen has gone since it began: another stream, turn or display. */
@@ -223,6 +241,7 @@ export class InputController {
 
   #down(event: PointerEvent): void {
     const capabilities = this.#mirror.capabilities;
+    if (this.#held) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     if (this.#mirror.isModel3D && capabilities?.buttons && this.#mirror.deviceId) {
       const bounds = this.#stage.getBoundingClientRect();
@@ -235,7 +254,7 @@ export class InputController {
         this.#finishPinch('ended');
         event.preventDefault();
         this.#stage.focus({ preventScroll: true });
-        this.#connection.send({ type: 'button', deviceId: this.#mirror.deviceId, button: hitButton });
+        this.#send({ type: 'button', deviceId: this.#mirror.deviceId, button: hitButton });
         return;
       }
     }
@@ -277,6 +296,10 @@ export class InputController {
   }
 
   #move(event: PointerEvent): void {
+    if (this.#held) {
+      this.#stage.dataset.overButton = 'false';
+      return;
+    }
     const pointer = this.#pointers.get(event.pointerId);
     if (!pointer) {
       const view = this.#viewPoint(event);
@@ -349,7 +372,7 @@ export class InputController {
     if (pointer.fingers.length === 2) {
       touches.push({ finger: pointer.fingers[1], phase, x: 1 - pointer.x, y: 1 - pointer.y });
     }
-    this.#connection.send({ ...pointer.target, touches });
+    this.#send({ ...pointer.target, touches });
   }
 
   // MARK: Wheel
@@ -380,7 +403,7 @@ export class InputController {
 
   #triggerHome(target: TouchTarget, edgeView: Point, edgeNative: Point): void {
     if (this.#mirror.capabilities?.buttons && this.#mirror.deviceId) {
-      this.#connection.send({ type: 'button', deviceId: this.#mirror.deviceId, button: 'home' });
+      this.#send({ type: 'button', deviceId: this.#mirror.deviceId, button: 'home' });
       return;
     }
     const screen = this.#mirror.screenBounds;
@@ -388,12 +411,17 @@ export class InputController {
       ? { x: edgeView.x, y: screen.y + screen.height * 0.45 }
       : edgeView;
     const midNative = this.#normalised(midView, true) ?? edgeNative;
-    this.#connection.send({ ...target, touches: [{ finger: 0, phase: 'began', ...edgeNative }] });
-    this.#connection.send({ ...target, touches: [{ finger: 0, phase: 'moved', ...midNative }] });
-    this.#connection.send({ ...target, touches: [{ finger: 0, phase: 'ended', ...midNative }] });
+    this.#send({ ...target, touches: [{ finger: 0, phase: 'began', ...edgeNative }] });
+    this.#send({ ...target, touches: [{ finger: 0, phase: 'moved', ...midNative }] });
+    this.#send({ ...target, touches: [{ finger: 0, phase: 'ended', ...midNative }] });
   }
 
   #scroll(event: WheelEvent): void {
+    if (this.#held) {
+      // A held pinch does not zoom the page instead.
+      if (event.ctrlKey && this.#takesPinch(event)) event.preventDefault();
+      return;
+    }
     // A trackpad pinch, in the browsers that report it as a wheel with Control.
     if (event.ctrlKey) {
       this.#wheelPinch(event);
@@ -496,7 +524,7 @@ export class InputController {
   }
 
   #sendWheel(wheel: WheelDrag, point: Point, phase: TouchPhase): void {
-    this.#connection.send({ ...wheel.target, touches: [{ finger: 0, phase, ...point }] });
+    this.#send({ ...wheel.target, touches: [{ finger: 0, phase, ...point }] });
   }
 
   // MARK: Pinch
@@ -570,7 +598,7 @@ export class InputController {
     this.#finishPinch('ended');
     if (!this.#takesPinch(event)) return;
     event.preventDefault();
-    this.#startPinch(event, 'gesture');
+    if (!this.#held) this.#startPinch(event, 'gesture');
   }
 
   #gestureChange(event: GestureLikeEvent): void {
@@ -640,33 +668,33 @@ export class InputController {
 
   #sendPinch(pinch: Pinch, phase: TouchPhase): void {
     const touches = (pinch.fingers ?? []).map((finger, index) => ({ finger: index, phase, ...finger.native }));
-    this.#connection.send({ ...pinch.target, touches });
+    this.#send({ ...pinch.target, touches });
   }
 
   // MARK: Keyboard
 
   #key(event: KeyboardEvent, captured: boolean): void {
     const deviceId = this.#mirror.deviceId;
-    if (!deviceId || !this.#mirror.capabilities?.keyboard) return;
+    if (this.#held || !deviceId || !this.#mirror.capabilities?.keyboard) return;
     if (event.isComposing || event.key === 'Process') return;
     if (!captured && event.code === 'Tab') return;
     const usage = usageForCode(event.code);
     if (usage === undefined || isModifierUsage(usage)) return;
     if (event.metaKey && !captured && !DEVICE_COMMAND_KEYS.has(event.code)) return;
     event.preventDefault();
-    this.#connection.send({ type: 'key', deviceId, usage, modifiers: modifierBits(event) });
+    this.#send({ type: 'key', deviceId, usage, modifiers: modifierBits(event) });
   }
 
   #paste(event: ClipboardEvent): void {
     const deviceId = this.#mirror.deviceId;
-    if (!deviceId || !this.#mirror.capabilities?.keyboard) return;
+    if (this.#held || !deviceId || !this.#mirror.capabilities?.keyboard) return;
     if (document.activeElement !== this.#stage && (!this.#capturesKeyboard || isEditableTarget(event.target))) {
       return;
     }
     const text = event.clipboardData?.getData('text/plain');
     if (!text) return;
     event.preventDefault();
-    this.#connection.send({ type: 'text', deviceId, text });
+    this.#send({ type: 'text', deviceId, text });
   }
 }
 

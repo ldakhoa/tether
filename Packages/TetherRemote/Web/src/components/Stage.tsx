@@ -26,6 +26,12 @@ interface MeasureBox {
   endY: number;
 }
 
+/**
+ * A tool of the page's own that has the screen while it is on. The device gets no input from the
+ * stage while any of them is on, so a new one belongs here.
+ */
+export type StageMode = 'inspect' | 'measure' | null;
+
 interface StageProps {
   hidden: boolean;
   connection: Connection | null;
@@ -50,7 +56,7 @@ interface StageProps {
   onStopMeasuring: () => void;
   showTouches: boolean;
   touches: TouchIndicator[];
-  inspecting: boolean;
+  mode: StageMode;
   onInspectDown: (event: PointerEvent) => void;
   onInspectMove: (event: PointerEvent) => void;
   onInspectLeave: () => void;
@@ -183,7 +189,7 @@ export function Stage({
   onStopMeasuring,
   showTouches,
   touches,
-  inspecting,
+  mode,
   onInspectDown,
   onInspectMove,
   onInspectLeave,
@@ -351,7 +357,7 @@ export function Stage({
       }}
       onDrop={(event) => void dropMedia(event)}
       data-live={String(mirrorStatus === 'live')}
-      data-inspecting={String(inspecting || designTools.measuring)}
+      data-inspecting={String(mode !== null)}
     >
       {dropNotice && (
         <div className="absolute bottom-3 left-1/2 z-30 flex max-w-[90%] -translate-x-1/2 items-center gap-2 rounded-lg border border-separator bg-elevated px-3 py-2 shadow-lg">
@@ -437,8 +443,8 @@ export function Stage({
         />
       ))}
 
-      {/* Interactive Measure overlay (blocks device touches while Measure is on). */}
-      {designTools.measuring && !inspecting && (
+      {/* Interactive Measure overlay. */}
+      {mode === 'measure' && (
         <div
           id="measure-layer"
           className="absolute inset-0 cursor-crosshair z-10"
@@ -474,13 +480,12 @@ export function Stage({
         </div>
       )}
 
-      {/* Over the whole canvas while Inspect is on: a click picks an element and never reaches
-          the device. */}
+      {/* Over the whole canvas while Inspect is on, where a click picks an element. */}
       <div
         id="inspect-layer"
         className="inspect-layer"
         aria-hidden="true"
-        hidden={!inspecting}
+        hidden={mode !== 'inspect'}
         onPointerDown={onInspectDown}
         onPointerMove={onInspectMove}
         onPointerLeave={onInspectLeave}

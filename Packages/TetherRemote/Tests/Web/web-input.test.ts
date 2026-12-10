@@ -467,3 +467,62 @@ test('stopping the input cancels a pinch and leaves no timer', (t) => {
   t.mock.timers.tick(160);
   assert.deepEqual(f.touches().map(({ phase }) => phase), ['began', 'began', 'moved', 'moved', 'cancelled', 'cancelled']);
 });
+
+// Every way the stage has of reaching the device, so a held screen is checked against all of them.
+function useStage(f) {
+  const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190, altKey: false };
+  f.dispatch('pointerdown', pointer);
+  f.dispatch('pointermove', { ...pointer, clientX: 180 });
+  f.dispatch('pointerup', pointer);
+  f.wheel();
+  f.refresh();
+  f.wheel({ clientY: 285, deltaY: 40 });
+  f.wheel({ ctrlKey: true, deltaY: -25 });
+  f.dispatch('gesturestart', { clientX: 170, clientY: 190, scale: 1 });
+  f.dispatch('gesturechange', { clientX: 170, clientY: 190, scale: 2 });
+  f.dispatch('gestureend', { clientX: 170, clientY: 190, scale: 2 });
+  const key = { code: 'KeyA', key: 'a', isComposing: false, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false };
+  f.dispatch('keydown', key);
+  // A key with Capture Keyboard on arrives at the window instead.
+  (globalThis as any).window.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), key));
+  (globalThis as any).document.activeElement = f.stage;
+  (globalThis as any).document.dispatchEvent(Object.assign(new Event('paste', { cancelable: true }), {
+    clipboardData: { getData: () => 'text' },
+  }));
+}
+
+test('while the screen is held, nothing done on the stage reaches the device', (t) => {
+  const f = fixture(t);
+  f.mirror.capabilities = { touch: true, multiTouch: true, buttons: true, keyboard: true };
+  f.mirror.isModel3D = true;
+  f.mirror.viewToNative3D = (x, y) => ({ x: (x - screen.x) / screen.width, y: (y - screen.y) / screen.height });
+  // A side button of the 3D model under the pointer.
+  f.mirror.model3DHitButton = () => 'lock';
+  (globalThis as any).HTMLElement = class {};
+  f.input.setCapturesKeyboard(true);
+
+  f.input.setHeld(true);
+  useStage(f);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(f.sent, []);
+
+  // The same events reach the device once the screen is let go, so they were really tried.
+  f.input.setHeld(false);
+  useStage(f);
+  t.mock.timers.tick(1000);
+  assert.deepEqual([...new Set(f.sent.map(({ type }) => type))].sort(), ['button', 'key', 'text', 'touches']);
+});
+
+test('holding the screen lifts the fingers that are down first', (t) => {
+  const f = fixture(t);
+  const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190, altKey: false };
+  f.dispatch('pointerdown', pointer);
+  f.input.setHeld(true);
+  f.dispatch('pointermove', { ...pointer, clientX: 180 });
+  f.dispatch('pointerup', pointer);
+  assert.deepEqual(f.touches().map(({ phase }) => phase), ['began', 'cancelled']);
+  // A held pinch is still kept from zooming the page.
+  assert.equal(f.wheel({ ctrlKey: true, deltaY: -25 }), true);
+  // A scroll is the page's again.
+  assert.equal(f.wheel(), false);
+});
