@@ -83,6 +83,8 @@ public final class DeviceSettingsModel {
     public let session: any DeviceSession
     /// The Calls and Messages card, on an Android emulator.
     public let emulatorEvents: EmulatorEventsModel?
+    /// The Snapshots card, on a running Android emulator whose snapshots Tether can reach.
+    public let emulatorSnapshots: EmulatorSnapshotsModel?
 
     /// The settings as last read, with a change shown at once while it is applied.
     public var state: DeviceSettingsState? {
@@ -189,6 +191,13 @@ public final class DeviceSettingsModel {
 
     public init(session: any DeviceSession, audioDevices: any AudioDeviceProvider = CoreAudioDeviceProvider()) {
         emulatorEvents = session.capabilities.contains(.emulatorEvents) ? EmulatorEventsModel(session: session) : nil
+        emulatorSnapshots =
+            if let snapshots = session as? any EmulatorSnapshotSession,
+               session.device.kind == .emulator, snapshots.snapshotsUnsupportedReason == nil {
+                EmulatorSnapshotsModel(session: snapshots)
+            } else {
+                nil
+            }
         self.session = session
         self.audioDevices = audioDevices
     }
@@ -267,7 +276,7 @@ public final class DeviceSettingsModel {
     public var hasAvailableControls: Bool {
         !availableDisplayFields.isEmpty || showsLocationCard || !availableSoundFields.isEmpty
             || !availableBatteryFields.isEmpty || !availableNetworkLinkFields.isEmpty || !availableCellularFields.isEmpty
-            || emulatorEvents != nil
+            || emulatorEvents != nil || emulatorSnapshots != nil
     }
 
     /// Platform-idiomatic row title for `field`.

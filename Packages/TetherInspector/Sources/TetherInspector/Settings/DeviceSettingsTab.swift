@@ -108,6 +108,9 @@ private struct DeviceSettingsContent: View {
                         if let events = model.emulatorEvents {
                             EmulatorEventsCard(model: events)
                         }
+                        if let snapshots = model.emulatorSnapshots {
+                            EmulatorSnapshotsCard(model: snapshots)
+                        }
                     }
                     .padding(10)
                 }
