@@ -14,7 +14,8 @@ import TetherSimulator
 /// has an Xcode that ships the model. For recording the fold (`-DemoFoldClip`).
 ///
 /// `-DemoAndroid YES`: the demo also lists a stopped Android emulator, "Test Pixel", for its
-/// Edit… and Duplicate… sheets (`-DemoEmulatorSheet`).
+/// Edit… and Duplicate… sheets (`-DemoEmulatorSheet`). `-DemoAndroid running` lists it running,
+/// with two snapshots for the Settings tab's Snapshots card.
 enum DemoContent {
     static let longContentKey = "DemoLongContent"
     static let duoKey = "DemoDuo"
@@ -22,8 +23,23 @@ enum DemoContent {
 
     /// Whether `-DemoAndroid` asks for the Android emulator.
     static func wantsAndroid(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Bool {
-        !options.isTestHost && defaults.bool(forKey: androidKey)
+        !options.isTestHost && (defaults.bool(forKey: androidKey) || wantsRunningAndroid(options: options, defaults: defaults))
     }
+
+    /// Whether `-DemoAndroid running` asks for the emulator running.
+    static func wantsRunningAndroid(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Bool {
+        !options.isTestHost && defaults.string(forKey: androidKey)?.lowercased() == "running"
+    }
+
+    /// The made-up snapshots of the running demo emulator.
+    static let androidSnapshots = [
+        EmulatorSnapshot(
+            id: "Signed_in", name: "Signed in", createdAt: Date(timeIntervalSince1970: 1_765_000_000),
+            sizeBytes: 2_098_367_553, status: .loaded),
+        EmulatorSnapshot(
+            id: "Fresh_install", name: "Fresh install", createdAt: Date(timeIntervalSince1970: 1_764_000_000),
+            sizeBytes: 1_874_219_008),
+    ]
 
     /// The stopped Android emulator `-DemoAndroid` lists. Its id is an AVD ID, as a real one's is.
     static func androidEmulator(backendID: String = "fake") -> DeviceDescriptor {
@@ -53,8 +69,18 @@ enum DemoContent {
     static func backend(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> any DeviceBackend {
         var devices = FakeBackend.sampleDevices()
         if wantsDuo(options: options, defaults: defaults) { devices.append(FakeBackend.sampleFoldable()) }
-        if wantsAndroid(options: options, defaults: defaults) { devices.append(androidEmulator()) }
-        let fake = FakeBackend(devices: devices, simulatorAppActions: appActions)
+        let running = wantsRunningAndroid(options: options, defaults: defaults)
+        if wantsAndroid(options: options, defaults: defaults) {
+            var emulator = androidEmulator()
+            if running { emulator.state = .booted }
+            devices.append(emulator)
+        }
+        let fake = FakeBackend(devices: devices, simulatorAppActions: appActions) { device in
+            guard running, device.id.rawValue == "Test_Pixel" else { return nil }
+            let session = FakeSession(device: device)
+            session.setSnapshots(androidSnapshots)
+            return session
+        }
         return wantsLongContent(options: options, defaults: defaults) ? LongContentBackend(base: fake) : fake
     }
 
