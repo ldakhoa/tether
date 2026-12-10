@@ -236,7 +236,7 @@ reverse proxy.
   the activity list under the browser's name. Settings ▸ Remote ▸ Allow Debugging Tools in the
   Browser controls access to the panel. Its Network tab starts and stops capture on a simulator or
   emulator and follows the requests live, with headers, bodies, timing, Copy as cURL and network
-  conditions; it needs Settings ▸ Remote ▸ Allow Network Capture in the Browser (off at first),
+  conditions; Settings ▸ Remote ▸ Allow Network Capture in the Browser turns it off,
   and a capture the browser started stops a minute after the last browser leaves. `tether serve`
   has no capture proxy, and its page says so.
 - **Themes**: 27 built-in colour themes and your own, imported and exported as JSON files.

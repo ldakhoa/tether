@@ -43,9 +43,9 @@ enum Preferences {
     /// ▸ Allow Debugging Tools in the Browser). Kept only in the live app, like
     /// `remoteControlEnabled`.
     static let remoteBrowserToolsEnabled = "RemoteBrowserToolsEnabled"
-    /// Bool, default false: a paired browser may also capture network traffic on simulators and
-    /// emulators and read it (Settings ▸ Remote ▸ Allow Network Capture in the Browser). Off by
-    /// default, apart from the debugging tools, because captured traffic shows credentials.
+    /// Bool, default true: a paired browser may also capture network traffic on simulators and
+    /// emulators and read it (Settings ▸ Remote ▸ Allow Network Capture in the Browser). A switch
+    /// of its own, apart from the debugging tools, because captured traffic shows credentials.
     /// Kept only in the live app.
     static let remoteBrowserNetworkCaptureEnabled = "RemoteBrowserNetworkCaptureEnabled"
     /// Bool, default false: show Tether's item in the menu bar (Settings ▸ General).

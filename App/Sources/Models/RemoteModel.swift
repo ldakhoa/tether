@@ -32,8 +32,8 @@ final class RemoteModel {
     /// Whether a paired browser may call the debugging tools from its side panel. On until the
     /// person turns it off; remembered in the live app and given to the service at once.
     private(set) var allowsBrowserTools: Bool
-    /// Whether a paired browser may also start network capture and read what it records. Off
-    /// until the person turns it on; applies only while `allowsBrowserTools` is on.
+    /// Whether a paired browser may also start network capture and read what it records. On
+    /// until the person turns it off; applies only while `allowsBrowserTools` is on.
     private(set) var allowsBrowserNetworkCapture: Bool
     private(set) var pairing: RemotePairingState
     private(set) var clients: [PairedClient]
@@ -85,7 +85,7 @@ final class RemoteModel {
         browserAllowedHostsText = store?.string(forKey: Preferences.remoteBrowserAllowedHosts) ?? ""
         allowsBrowserNetwork = store?.bool(forKey: Preferences.remoteBrowserNetworkEnabled) ?? false
         allowsBrowserTools = store?.object(forKey: Preferences.remoteBrowserToolsEnabled) as? Bool ?? true
-        allowsBrowserNetworkCapture = store?.bool(forKey: Preferences.remoteBrowserNetworkCaptureEnabled) ?? false
+        allowsBrowserNetworkCapture = store?.object(forKey: Preferences.remoteBrowserNetworkCaptureEnabled) as? Bool ?? true
         status = .stopped
         pairing = .closed
         clients = []
@@ -236,14 +236,15 @@ final class RemoteModel {
     }
 
     /// Allows or stops a paired browser capturing network traffic, remembers the choice and
-    /// applies it at once. Turning it off stops the captures browsers started.
+    /// applies it at once. Turning it off stops the captures browsers started. Only the change
+    /// from the default (on) is kept.
     func setAllowsBrowserNetworkCapture(_ allowed: Bool) {
         guard allowed != allowsBrowserNetworkCapture else { return }
         allowsBrowserNetworkCapture = allowed
         if allowed {
-            store?.set(true, forKey: Preferences.remoteBrowserNetworkCaptureEnabled)
-        } else {
             store?.removeObject(forKey: Preferences.remoteBrowserNetworkCaptureEnabled)
+        } else {
+            store?.set(false, forKey: Preferences.remoteBrowserNetworkCaptureEnabled)
         }
         service.setAllowsBrowserNetworkCapture(allowed)
     }

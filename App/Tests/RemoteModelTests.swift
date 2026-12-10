@@ -297,25 +297,25 @@ struct RemoteModelTests {
         #expect(defaults.object(forKey: Preferences.remoteBrowserToolsEnabled) == nil)
     }
 
-    @Test func browserNetworkCaptureIsOffByDefaultAndTurningItOnIsRemembered() {
+    @Test func browserNetworkCaptureIsOnByDefaultAndTurningItOffIsRemembered() {
         let defaults = scratchDefaults()
         let fake = FakeRemoteControl()
         let model = RemoteModel(service: fake, store: defaults)
-        #expect(!model.allowsBrowserNetworkCapture)
-        #expect(!fake.allowsBrowserNetworkCapture)
-
-        model.setAllowsBrowserNetworkCapture(true)
+        #expect(model.allowsBrowserNetworkCapture)
         #expect(fake.allowsBrowserNetworkCapture)
-        #expect(defaults.object(forKey: Preferences.remoteBrowserNetworkCaptureEnabled) as? Bool == true)
+
+        model.setAllowsBrowserNetworkCapture(false)
+        #expect(!fake.allowsBrowserNetworkCapture)
+        #expect(defaults.object(forKey: Preferences.remoteBrowserNetworkCaptureEnabled) as? Bool == false)
 
         // The next launch gives the choice to the server before it starts.
         let nextService = FakeRemoteControl()
         let next = RemoteModel(service: nextService, store: defaults)
-        #expect(next.allowsBrowserNetworkCapture)
-        #expect(nextService.allowsBrowserNetworkCapture)
+        #expect(!next.allowsBrowserNetworkCapture)
+        #expect(!nextService.allowsBrowserNetworkCapture)
 
-        model.setAllowsBrowserNetworkCapture(false)
-        #expect(!fake.allowsBrowserNetworkCapture)
+        model.setAllowsBrowserNetworkCapture(true)
+        #expect(fake.allowsBrowserNetworkCapture)
         #expect(defaults.object(forKey: Preferences.remoteBrowserNetworkCaptureEnabled) == nil)
     }
 

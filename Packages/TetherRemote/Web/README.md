@@ -253,7 +253,7 @@ pretty-printed, images shown, the first 64 KB with Show More up to 256 KB) and C
 Network Conditions applies a preset or custom values with `network_set_conditions`. HAR export
 is left out: it writes a file on the Mac and can be larger than one reply.
 
-The Mac's **Allow Network Capture in the Browser** setting, off at first, controls the tab; with it
+The Mac's **Allow Network Capture in the Browser** setting, on at first, controls the tab; with it
 off the tab says where to turn it on. A capture a browser started stops a minute after the last
 browser connection closes, so a reload keeps it; captures started on the Mac are left alone.
 `tether serve` has no capture proxy, so its page shows the tab as unavailable. The parsing,

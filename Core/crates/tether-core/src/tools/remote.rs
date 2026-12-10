@@ -13,7 +13,7 @@
 //!
 //! Network capture is listed but takes a second consent: the host offers and runs the
 //! `network_*` tools only when it was made with `network_capture` on, which the app does only
-//! while the person has turned on Allow Network Capture in the Browser (off by default).
+//! while Allow Network Capture in the Browser is on (it is until the person turns it off).
 //! Captured traffic shows credentials as the app sent them, so this is a separate choice from
 //! the debugging tools themselves. Within it:
 //!
@@ -496,7 +496,7 @@ pub const NETWORK_CAPTURE_OFF: &str = "Network capture in the browser is turned 
 /// Runs remote clients' calls on one tool host.
 pub struct RemoteTools {
     host: Arc<ToolHost>,
-    /// Whether the `network_*` tools are offered: the person's second consent, off by default.
+    /// Whether the `network_*` tools are offered: the person's second consent, off unless the host turns it on.
     network_capture: bool,
 }
 
