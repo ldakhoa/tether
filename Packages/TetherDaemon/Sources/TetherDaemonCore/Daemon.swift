@@ -18,7 +18,10 @@ public enum Daemon {
             interactive: interactive, output: output
         )
         let (stops, stop) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let signals = [SIGINT, SIGTERM].map { number in
+        // Closing the terminal stops the daemon the same way, so no device is left on its capture
+        // proxy. `nohup` leaves the hangup ignored, and then it stays ignored.
+        let hangsUp = unsafeBitCast(signal(SIGHUP, SIG_IGN), to: Int.self) != unsafeBitCast(SIG_IGN, to: Int.self)
+        let signals = (hangsUp ? [SIGINT, SIGTERM, SIGHUP] : [SIGINT, SIGTERM]).map { number in
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number)
             source.setEventHandler { stop.finish() }

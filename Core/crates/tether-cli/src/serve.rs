@@ -394,7 +394,7 @@ fn run_supervised(
             });
             tokio::select! {
                 _ = interrupt.recv() => {
-                    let _ = child.kill().await;
+                    stop_daemon(&mut child).await;
                     if let Some(mut tunnel) = quick_tunnel { let _ = tunnel.stop().await; }
                     if let Some(h) = forwarder_handle { h.abort(); }
                     if let Some(h) = stdout_task { h.abort(); }
@@ -409,7 +409,7 @@ fn run_supervised(
                         return Err(failure);
                     }
                     Err(_) => {
-                        let _ = child.kill().await;
+                        stop_daemon(&mut child).await;
                         if let Some(mut tunnel) = quick_tunnel { let _ = tunnel.stop().await; }
                         if let Some(h) = forwarder_handle { h.abort(); }
                         if let Some(h) = stdout_task { h.abort(); }
@@ -450,13 +450,13 @@ fn run_supervised(
         let result = match (quick_tunnel.as_mut(), bridge_handle) {
             (Some(tunnel), Some(mut bridge)) => tokio::select! {
                 _ = interrupt.recv() => {
-                    let _ = child.kill().await;
+                    stop_daemon(&mut child).await;
                     let _ = tunnel.stop().await;
                     bridge.abort();
                     Ok(())
                 }
                 failure = tunnel.wait_exit() => {
-                    let _ = child.kill().await;
+                    stop_daemon(&mut child).await;
                     bridge.abort();
                     Err(failure)
                 }
@@ -466,19 +466,19 @@ fn run_supervised(
                     daemon_exited(status)
                 }
                 res = &mut bridge => {
-                    let _ = child.kill().await;
+                    stop_daemon(&mut child).await;
                     let _ = tunnel.stop().await;
                     bridge_task_exited(res)
                 }
             },
             (Some(tunnel), None) => tokio::select! {
                 _ = interrupt.recv() => {
-                    let _ = child.kill().await;
+                    stop_daemon(&mut child).await;
                     let _ = tunnel.stop().await;
                     Ok(())
                 }
                 failure = tunnel.wait_exit() => {
-                    let _ = child.kill().await;
+                    stop_daemon(&mut child).await;
                     Err(failure)
                 }
                 status = child.wait() => {
@@ -488,7 +488,7 @@ fn run_supervised(
             },
             (None, Some(mut bridge)) => tokio::select! {
                 _ = interrupt.recv() => {
-                    let _ = child.kill().await;
+                    stop_daemon(&mut child).await;
                     bridge.abort();
                     Ok(())
                 }
@@ -497,13 +497,13 @@ fn run_supervised(
                     daemon_exited(status)
                 }
                 res = &mut bridge => {
-                    let _ = child.kill().await;
+                    stop_daemon(&mut child).await;
                     bridge_task_exited(res)
                 }
             },
             (None, None) => tokio::select! {
                 _ = interrupt.recv() => {
-                    let _ = child.kill().await;
+                    stop_daemon(&mut child).await;
                     Ok(())
                 }
                 status = child.wait() => daemon_exited(status),
@@ -517,6 +517,21 @@ fn run_supervised(
         }
         result
     })
+}
+
+/// Asks the daemon to stop and waits for it, so it can take devices off its capture proxy and
+/// delete its temporary simulators. Kills it only if it does not exit in time.
+async fn stop_daemon(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok()) {
+        // SAFETY: the child has not been waited for, so the process id is still its own.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+    if tokio::time::timeout(Duration::from_secs(20), child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.kill().await;
+    }
 }
 
 fn daemon_exited(status: io::Result<std::process::ExitStatus>) -> Result<(), Failure> {
@@ -607,6 +622,27 @@ mod tests {
             wait: Duration::from_millis(10),
             poll: Duration::from_millis(1),
         }
+    }
+
+    #[tokio::test]
+    async fn stopping_the_daemon_lets_it_finish_what_it_was_doing() {
+        use tokio::io::AsyncReadExt;
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "trap 'kill $!; echo cleaned up; exit 0' TERM; echo ready; sleep 30 & wait",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        output.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "ready\n");
+        stop_daemon(&mut child).await;
+        let mut rest = String::new();
+        output.read_to_string(&mut rest).await.unwrap();
+        assert_eq!(rest, "cleaned up\n");
     }
 
     #[test]
