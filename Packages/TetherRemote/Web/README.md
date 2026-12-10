@@ -187,6 +187,8 @@ live previews. Select a card or **Focus** to control that device, or use the car
 action for a simulator or emulator. The section below the previews offers **Boot** for stopped
 devices.
 
+**Shut Down**, wherever the page offers it, asks first, as the Mac's sidebar does.
+
 ## New simulators
 
 When the host offers `list_simulator_models` and `create_simulator`, the sidebar's **+** menu (Add

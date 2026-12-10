@@ -37,6 +37,7 @@ import { Titlebar } from './components/Titlebar.tsx';
 import type { ThemeMode } from './components/Titlebar.tsx';
 import { Toolbar } from './components/Toolbar.tsx';
 import { ToolsPanel } from './components/ToolsPanel.tsx';
+import { ShutdownDialog } from './components/ShutdownDialog.tsx';
 import { TypeTextDialog } from './components/TypeTextDialog.tsx';
 import { ViewInspector } from './components/ViewInspector.tsx';
 import { canInspectViews } from './lib/viewInspector.ts';
@@ -240,6 +241,8 @@ export function App() {
   const [touches, setTouches] = useState<TouchIndicator[]>([]);
   const [capturesKeyboard, setCapturesKeyboard] = useState(false);
   const [typeTextOpen, setTypeTextOpen] = useState(false);
+  // The device whose Shut Down is waiting to be confirmed.
+  const [shutdownAsked, setShutdownAsked] = useState<string | null>(null);
   const [newSimulatorOpen, setNewSimulatorOpen] = useState(false);
   // The stopped Android emulator whose Edit… or Duplicate… sheet is open.
   const [editingEmulator, setEditingEmulator] = useState<Device | null>(null);
@@ -1274,6 +1277,10 @@ export function App() {
     }
   }, [canShutdown, showToast]);
 
+  const askToShutDown = useCallback((device: Device) => setShutdownAsked(device.id), []);
+  // Gone when the device stops or leaves the list while the question is up.
+  const shutdownCandidate = devices.find((device) => device.id === shutdownAsked && device.state === 'booted') ?? null;
+
   const activeDisplayLabel = useMemo<'Cover' | 'Inner' | null>(() => {
     const info = mirrorView.info;
     if (!selectedDevice || !info || mirrorView.deviceId !== selectedDevice.id) return null;
@@ -1455,7 +1462,7 @@ export function App() {
             onReconnect={reconnectMirror}
             canShutdown={canShutdown}
             onBoot={(dev) => void bootDevice(dev)}
-            onShutdown={(dev) => void shutdownDevice(dev)}
+            onShutdown={askToShutDown}
             inspectorAvailable={inspectorAvailable}
             inspectorShown={inspectorShown}
             onToggleInspector={toggleTools}
@@ -1510,7 +1517,7 @@ export function App() {
               shuttingDownIds={shuttingDownIds}
               onFocus={selectDevice}
               onBoot={bootDevice}
-              onShutdown={shutdownDevice}
+              onShutdown={askToShutDown}
             />
           ) : (
             <Toolbar
@@ -1558,7 +1565,7 @@ export function App() {
           shuttingDown={Boolean(selectedDevice && shuttingDownIds.has(selectedDevice.id))}
           onReconnect={reconnectMirror}
           onBoot={(dev) => void bootDevice(dev)}
-          onShutdown={(dev) => void shutdownDevice(dev)}
+          onShutdown={askToShutDown}
           mirrorOrientation={mirrorView.orientation}
           mirrorStatus={mirrorView.status}
           inspecting={inspecting}
@@ -1605,6 +1612,12 @@ export function App() {
           onClose={closeViewInspector}
         />
       )}
+
+      <ShutdownDialog
+        device={shutdownCandidate}
+        onClose={() => setShutdownAsked(null)}
+        onConfirm={(device) => void shutdownDevice(device)}
+      />
 
       <TypeTextDialog
         open={typeTextOpen}
