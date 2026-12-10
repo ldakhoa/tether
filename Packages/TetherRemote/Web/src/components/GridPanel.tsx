@@ -183,7 +183,7 @@ export function GridPanel({
       {stopped.length > 0 && (
         <details className="mt-4 rounded-xl border border-card-border bg-card px-3">
           <summary className="cursor-pointer py-2.5 text-[12px] font-semibold text-secondary">
-            Simulators and emulators to boot
+            Simulators and emulators to start
           </summary>
           <ul className="m-0 max-h-64 list-none overflow-y-auto p-0 thin-scroll">
             {stopped.map((device) => {
@@ -195,11 +195,11 @@ export function GridPanel({
                     <p className="text-[11px] text-secondary">{describeSystem(device)}</p>
                   </div>
                   <button
-                    type="button" className="push-button small" aria-label={`Boot ${device.name}`}
+                    type="button" className="push-button small" aria-label={`Start ${device.name}`}
                     disabled={booting} onClick={() => onBoot(device)}
                   >
                     <Play size={12} aria-hidden="true" />
-                    {booting ? 'Booting…' : 'Boot'}
+                    {booting ? 'Starting…' : 'Start'}
                   </button>
                 </li>
               );

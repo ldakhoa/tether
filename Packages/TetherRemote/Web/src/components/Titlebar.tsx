@@ -431,7 +431,7 @@ export function Titlebar({
                 {device.kind !== 'physical' && device.state === 'shutdown' && device.canBoot && (
                   <MacMenuItem
                     icon={<Play className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
-                    label="Boot"
+                    label="Start"
                     onClick={() => onBoot(device)}
                   />
                 )}

@@ -353,7 +353,7 @@ export function DuplicateEmulatorDialog({ device, devices, onClose, callDeviceTo
           id="duplicate-emulator-title"
           icon={<Copy className="w-4.5 h-4.5" strokeWidth={1.85} aria-hidden />}
           title={`Duplicate ${device?.name ?? 'Emulator'}`}
-          subtitle="A copy with its apps and data, shut down until you boot it"
+          subtitle="A copy with its apps and data, shut down until you start it"
         />
 
         <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5">

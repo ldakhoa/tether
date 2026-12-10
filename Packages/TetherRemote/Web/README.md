@@ -184,7 +184,7 @@ fingerprint is enrolled.
 
 Use **Grid View** in the title bar to see running devices together. Each page shows up to four
 live previews. Select a card or **Focus** to control that device, or use the card's **Shut Down**
-action for a simulator or emulator. The section below the previews offers **Boot** for stopped
+action for a simulator or emulator. The section below the previews offers **Start** for stopped
 devices.
 
 **Shut Down**, wherever the page offers it, asks first, as the Mac's sidebar does.
@@ -199,7 +199,7 @@ Android SDK the sheet also offers **Android** beside **Apple**, as the Mac's she
 profile (**Device**, with its screen under **Hardware**), an installed **System Image**, and the
 **AVD ID** made from the name when it differs from it. An SDK without a system image this Mac runs
 shows Android with the reason instead. The new simulator or emulator appears in the sidebar,
-selected and shut down, with **Boot**. These two tools act on the Mac, not on a device: the page
+selected and shut down, with **Start**. These two tools act on the Mac, not on a device: the page
 sends them with no device, and Tether refuses one that names a device.
 
 Tether bounds what a browser may make: a name of at most 64 characters of letters, digits, spaces

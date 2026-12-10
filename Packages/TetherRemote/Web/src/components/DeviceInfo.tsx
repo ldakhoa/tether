@@ -1,5 +1,5 @@
 // Device Info & Session inspector tab matching Tether Mac's Info pane: hardware & OS metadata,
-// active foldable posture, screen resolution, live stream metrics, and Reconnect / Boot / Shut Down.
+// active foldable posture, screen resolution, live stream metrics, and Reconnect / Start / Shut Down.
 
 import { Check, Copy, Play, Power, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -260,7 +260,7 @@ export function DeviceInfo({
             onClick={() => onBoot(device)}
           >
             <Play className="w-3 h-3 fill-current" strokeWidth={1.8} aria-hidden />
-            {booting ? 'Starting…' : 'Boot'}
+            {booting ? 'Starting…' : 'Start'}
           </button>
         )}
         {device.state === 'booted' && device.kind !== 'physical' && canShutdown && (

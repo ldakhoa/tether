@@ -827,7 +827,7 @@ export function App() {
     if (id) selectDevice(id);
   }, [selectDevice]);
 
-  /** The sheet made a simulator: select it, so it shows with Boot as soon as Tether lists it. */
+  /** The sheet made a simulator: select it, so it shows with Start as soon as Tether lists it. */
   const simulatorCreated = useCallback((id: string | null) => {
     setNewSimulatorOpen(false);
     if (id) selectDevice(id);
@@ -1051,7 +1051,7 @@ export function App() {
       } else if (selectedDevice.state === 'shutdown') {
         text = 'This device is shut down.';
         if (selectedDevice.canBoot) {
-          button = { label: 'Boot', action: () => bootDevice(selectedDevice) };
+          button = { label: 'Start', action: () => bootDevice(selectedDevice) };
         }
       } else if (selectedDevice.state === 'unavailable') {
         text = selectedDevice.unavailabilityReason || 'This device is not available.';

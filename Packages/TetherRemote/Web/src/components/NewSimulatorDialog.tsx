@@ -152,7 +152,7 @@ export function NewSimulatorDialog({ open, onClose, callHostTool, onCreated }: N
               {labels.title}
             </h2>
             <p className="text-[11.5px] text-secondary truncate">
-              Made on the Mac, shut down until you boot it
+              Made on the Mac, shut down until you start it
             </p>
           </div>
         </div>
