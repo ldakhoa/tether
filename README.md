@@ -233,7 +233,11 @@ reverse proxy.
   accessibility options, sound and simulated location, including GPX routes, with controls for the
   options that device supports. The panel uses the browser's paired access, and each call shows in
   the activity list under the browser's name. Settings ▸ Remote ▸ Allow Debugging Tools in the
-  Browser controls access to the panel.
+  Browser controls access to the panel. Its Network tab starts and stops capture on a simulator or
+  emulator and follows the requests live, with headers, bodies, timing, Copy as cURL and network
+  conditions; it needs Settings ▸ Remote ▸ Allow Network Capture in the Browser (off at first),
+  and a capture the browser started stops a minute after the last browser leaves. `tether serve`
+  has no capture proxy, and its page says so.
 - **Themes**: 27 built-in colour themes and your own, imported and exported as JSON files.
 - **Diagnostics export** for bug reports, with names, paths and device identifiers scrubbed.
 - No analytics and no account. The only server Tether calls on its own is GitHub, to check for
@@ -271,7 +275,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | Logs | Yes | Not yet | Yes | Yes |
 | Device settings, simulated location | Yes (volume is the simulator's own, on top of the Mac's; 0 mutes it) | Yes | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume, location & routes) | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume) |
 | Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No | No |
-| Network capture | [App Metrics](#urlsession-metrics-on-ios-simulators) or automatically routed Proxy | You set the proxy and trust the certificate on the device; Tether lists the steps | Routed automatically | Routed automatically via `adb reverse` |
+| Network capture | [App Metrics](#urlsession-metrics-on-ios-simulators) or automatically routed Proxy | You set the proxy and trust the certificate on the device; Tether lists the steps (a browser cannot start it) | Routed automatically | Routed automatically via `adb reverse` (a browser cannot start it) |
 | Rotate | Yes | No | Yes | Yes (via `user_rotation`) |
 | Foldables | iPhone Duo, with Xcode 27 or later | No | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend | Live posture & Cover/Inner display tracking + 3D bend |
 | Build & Run | Xcode projects | Xcode projects | Android Gradle projects | Android Gradle projects |

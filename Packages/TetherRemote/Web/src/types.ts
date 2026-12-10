@@ -160,7 +160,8 @@ export type RemoteResult =
   | { type: 'tools'; tools: RemoteTool[] }
   | { type: 'tool'; text: string; images?: ToolImage[]; isError: boolean; truncated: boolean };
 
-/** An image a tool returned, such as a view `lookin_view_image` drew. */
+/** An image a tool sent with its text (a view `lookin_view_image` drew, a response body), as the
+ * protocol hands it over. */
 export interface ToolImage {
   mimeType: string;
   data: Uint8Array<ArrayBuffer>;

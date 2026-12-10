@@ -1,6 +1,7 @@
 // The debugging & info inspector column beside the mirror: Device Settings, Device Info &
 // Session, Elements tree & picker, Apps list & launch/quit controls, Logs (with level/window
-// filters) & Diagnostic Reports, App Actions (Push/Permissions/Relaunch), and Accessibility Audit.
+// filters) & Diagnostic Reports, App Actions (Push/Permissions/Relaunch), Accessibility Audit, Web
+// Views and Network.
 
 import { Check, ChevronRight, Copy, Play, RotateCw, Square } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -50,6 +51,7 @@ import { DeviceInfo } from './DeviceInfo.tsx';
 import { DeviceSettings } from './DeviceSettings.tsx';
 import { DiagnosticReports } from './DiagnosticReports.tsx';
 import { Icon } from './Icon.tsx';
+import { NetworkTab } from './NetworkTab.tsx';
 import { WebViewsTab } from './WebViewsTab.tsx';
 
 const TAB_KEY = 'tether.remote.toolsTab';
@@ -193,7 +195,7 @@ export function ToolsPanel({
   const hasReports = canReadReports(toolNames);
 
   // Build ordered inspector tabs: Settings, Info (always when a device is selected),
-  // Elements, Apps, Reports, App Actions, Accessibility.
+  // Elements, Apps, Reports, App Actions, Accessibility, Web Views, Network.
   const visibleTabs = useMemo<VisibleInspectorTab[]>(() => {
     const list: VisibleInspectorTab[] = [];
     const byId = new Map(TABS.map((t) => [t.id, t]));
@@ -214,6 +216,7 @@ export function ToolsPanel({
     pushTool('actions');
     pushTool('accessibility');
     pushTool('webviews');
+    pushTool('network');
     return list;
   }, [toolTabIds, hasReports, selectedDevice]);
 
@@ -224,6 +227,9 @@ export function ToolsPanel({
   const [reportsSection, setReportsSection] = useState<'logs' | 'diagnostics'>('logs');
   const readingReports = hasReports && (!hasLogs || reportsSection === 'diagnostics');
   const logsActive = shown && activeTab === 'logs' && hasLogs && !readingReports;
+  // The Network tab asks the host nothing until it is first opened for a device.
+  const [networkOpened, setNetworkOpened] = useState(false);
+  if (shown && activeTab === 'network' && !networkOpened) setNetworkOpened(true);
 
   const [tree, setTree] = useState<ElementTree | null>(null);
   const [treeFilter, setTreeFilter] = useState('');
@@ -1141,6 +1147,19 @@ export function ToolsPanel({
               screen={uprightScreen}
               onHighlightChange={onHighlightChange}
             />
+          </section>
+        )}
+
+        {/* Network tab: kept while another tab is shown, so the list and its place stay */}
+        {networkOpened && device && deviceId && (
+          <section
+            id="panel-network"
+            className="inspector-panel flex flex-1 flex-col gap-2 min-h-0 px-3"
+            role="tabpanel"
+            aria-labelledby="tab-network"
+            hidden={!(shown && activeTab === 'network')}
+          >
+            <NetworkTab key={deviceId} callTool={callTool} device={device} active={shown && activeTab === 'network'} />
           </section>
         )}
 

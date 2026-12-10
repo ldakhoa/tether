@@ -16,6 +16,7 @@ import {
   Layers,
   LayoutGrid,
   Navigation,
+  Network,
   Palette,
   PanelLeft,
   PanelRight,
@@ -74,6 +75,7 @@ const LUCIDE_MAP: Record<string, ComponentType<LucideProps>> = {
   location: Navigation,
   speaker: Volume2,
   globe: Globe,
+  network: Network,
   'status-bar': Signal,
 };
 

@@ -235,6 +235,25 @@ rows, attribute groups) is in `src/lib/viewInspector.ts`, apart from the DOM, wi
 a small table of notes in front and a second app in the background, to try the window without a
 simulator.
 
+## Network
+
+The Network tab follows the Mac's Network tab when the host offers the `network_` tools. It starts
+and stops capture (`network_start`, `network_stop`, only on a simulator or emulator), lists the
+requests with method, path, status, type, size, duration and time, and keeps the list in place as
+new ones arrive: it reads `network_requests` with `format: "json"` every second, asking only for
+what changed (`changed_after`), and pages back with `before_id`. A filter, Errors Only, Pause and
+Clear work on that list. Select a request for its facts, timing, headers, query and bodies (JSON
+pretty-printed, images shown, the first 64 KB with Show More up to 256 KB) and Copy as cURL.
+Network Conditions applies a preset or custom values with `network_set_conditions`. HAR export
+is left out: it writes a file on the Mac and can be larger than one reply.
+
+The Mac's **Allow Network Capture in the Browser** setting, off at first, controls the tab; with it
+off the tab says where to turn it on. A capture a browser started stops a minute after the last
+browser connection closes, so a reload keeps it; captures started on the Mac are left alone.
+`tether serve` has no capture proxy, so its page shows the tab as unavailable. The parsing,
+merging and labels are in `src/lib/network.ts`, with no DOM, and its tests are in
+`Tests/Web/web-network.test.ts`.
+
 ## Measuring the stream
 
 A benchmark measures how smoothly the page shows a device's video, headless, so that changes to

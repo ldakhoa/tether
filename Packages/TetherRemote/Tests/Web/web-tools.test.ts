@@ -65,7 +65,10 @@ check('offers Shake on iPhone and iPad simulators only, with the Mac app’s sho
 
 check('shows the tabs whose tools the host offers, and none without tools', () => {
   const all = ['get_device_settings', 'describe_ui', 'list_apps', 'launch_app', 'terminate_app', 'read_logs', 'send_push_notification'].map((name) => ({ name, title: name }));
-  assert.deepEqual(tools.availableTabs(all), ['settings', 'elements', 'apps', 'logs', 'actions']);
+  assert.deepEqual(tools.availableTabs(all), ['settings', 'elements', 'apps', 'logs', 'actions', 'network']);
+  // Network shows with its tools, and on a Tether host without them, to say why.
+  assert.deepEqual(tools.availableTabs([{ name: 'network_requests' }]), ['network']);
+  assert.deepEqual(tools.availableTabs([{ name: 'describe_ui' }]), ['elements', 'network']);
   assert.deepEqual(tools.availableTabs([{ name: 'read_logs', title: 'Read logs' }]), ['logs']);
   const reportTools = [{ name: 'list_crash_reports' }, { name: 'read_crash_report' }];
   assert.deepEqual(tools.availableTabs(reportTools), ['logs']);
