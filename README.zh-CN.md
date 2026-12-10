@@ -152,6 +152,8 @@ tether headless                               # 不显示窗口；在终端里�
   - 集成了 [LookinServer](https://github.com/QMUI/LookinServer) 的应用会通过它来读取。
   - 对于没有由 Tether 重新启动的应用，窗口会先询问，也可以改为显示应用的无障碍元素。系统应用、其他模拟器、
     Android 模拟器以及 Tether 可以操控的真机同样显示无障碍元素，每个元素都配有它在屏幕上对应的那部分画面。
+  - 浏览器页面中也有（More Actions ▸ Inspect Views…，只读）：集成了 LookinServer 的应用以 3D 或 2D 显示，
+    带大纲和属性；其他应用和设备则显示从截图中裁出的无障碍元素。
 - **Web Inspector**（Device ▸ Inspect Web Views…）：Web Views 窗口按应用列出 iPhone 或 iPad 模拟器上的
   Safari 页面和可检查的网页视图，并在 Tether 的窗口中为其中任何一个打开 Safari 自带的 Web Inspector。
   检查器的元素选取器可以在镜像上使用：在设备屏幕上移动指针会高亮指针下方的元素，点击即可选中。应用内的网页

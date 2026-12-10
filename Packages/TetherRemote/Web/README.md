@@ -205,6 +205,36 @@ push notifications (`send_push_notification`) and privacy permissions (`set_app_
 offered, the toolbar also includes a **Record Screen** toggle (`start_recording`, `stop_recording`)
 that saves to Tether's default recordings folder on the Mac.
 
+## View Inspector
+
+More Actions ▸ Inspect Views… opens the device's views over the page, as the Mac's View Inspector
+shows them: an outline on the left, the canvas in the middle and the selected view's properties on
+the right. It reads only; nothing in it changes the app.
+
+- An app that includes LookinServer is read with `lookin_status`, `lookin_hierarchy`,
+  `lookin_view_attributes` and `lookin_view_image`, each with `format: "json"`. The pop-up button
+  in the title bar chooses between apps when more than one answers; an app in the background is
+  listed, and choosing it says to bring it to the front.
+- The canvas is flat 2D or exploded 3D, drawn with CSS 3D transforms. Drag to turn it, scroll to move
+  it, pinch or use the slider to zoom, and set the spacing between layers in Display Options, which also shows
+  or hides hidden views. Views are clipped to the screen as the Mac clips them: one wholly off the
+  screen is left out.
+- Images load after the outline, at most two calls at a time and 32 views a call, inside the host's
+  4 MB a reply; the views wait as wireframes until theirs arrive. A view with no subviews is asked
+  for with its subviews included, since LookinServer draws no picture of a layer alone.
+- The outline keeps its selection in step with the canvas, moves with the arrow keys and filters by
+  class, text or address. Hidden views and views with an alpha of zero are marked.
+- Without an app that includes LookinServer (or when the debugging tools aren't allowed to call the
+  `lookin_` tools), the window shows the screen's accessibility elements from `describe_ui`, each
+  cut from a `screenshot`, and says how to add LookinServer.
+
+The views of apps the Mac relaunches for inspection come from a library inside the app that only the
+Mac app talks to; the page cannot reach them. The logic (layout, clipping, image batches, outline
+rows, attribute groups) is in `src/lib/viewInspector.ts`, apart from the DOM, with its tests in
+`Tests/Web/web-view-inspector.test.ts`. `tether-remote-host --demo` answers the `lookin_` tools with
+a small table of notes in front and a second app in the background, to try the window without a
+simulator.
+
 ## Measuring the stream
 
 A benchmark measures how smoothly the page shows a device's video, headless, so that changes to

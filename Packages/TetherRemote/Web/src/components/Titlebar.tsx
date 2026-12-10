@@ -1,13 +1,14 @@
 // The title bar above the mirror canvas, matching the Mac app's CanvasToolbar: sidebar toggle,
 // device name/system, Capture Keyboard, Zoom (Out / Fit / 1:1 / In), Design Tools, Device Frame,
-// More Actions (Type Text, Hide Keyboard, Show Touches, Copy Screen, Lock, Volume, Reconnect,
-// Boot/Shut Down, Appearance), and the Right Inspector toggle.
+// More Actions (Type Text, Hide Keyboard, Copy Screen, Inspect Views, Show Touches, Lock, Volume,
+// Reconnect, Boot/Shut Down, Appearance), and the Right Inspector toggle.
 
 import {
   ChevronLeft,
   Copy,
   Keyboard,
   KeyboardOff,
+  Layers3,
   LayoutGrid,
   Lock,
   Monitor,
@@ -83,6 +84,8 @@ interface TitlebarProps {
   canShake: boolean;
   onShake: () => void;
   onCopyScreen: () => void;
+  canInspectViews: boolean;
+  onInspectViews: () => void;
   onPressButton: (button: HardwareButton) => void;
   onReconnect: () => void;
   canShutdown: boolean;
@@ -143,6 +146,8 @@ export function Titlebar({
   canShake,
   onShake,
   onCopyScreen,
+  canInspectViews,
+  onInspectViews,
   onPressButton,
   onReconnect,
   canShutdown,
@@ -340,6 +345,14 @@ export function Titlebar({
                   disabled={device.state !== 'booted'}
                   onClick={onCopyScreen}
                 />
+                {canInspectViews && (
+                  <MacMenuItem
+                    icon={<Layers3 className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                    label="Inspect Views…"
+                    disabled={device.state !== 'booted'}
+                    onClick={onInspectViews}
+                  />
+                )}
                 <MacMenuCheckboxItem
                   label="Show Touches"
                   checked={showTouches}

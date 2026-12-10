@@ -1411,3 +1411,441 @@
     transition: none !important;
   }
 }
+
+/* MARK: View Inspector
+   A page over the window, after the Mac's View Inspector: outline, canvas and inspector. The
+   canvas draws each view as an element placed with a matrix3d transform (no CSS perspective;
+   the projection divides by depth itself) and stacked by z-index in painter's order. */
+
+@layer components {
+  .view-inspector {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    background: var(--window-background);
+    color: var(--primary-text);
+    animation: vi-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .vi-toolbar {
+    display: flex;
+    flex: none;
+    gap: 12px;
+    align-items: center;
+    height: var(--titlebar-height);
+    padding: 0 16px;
+    border-bottom: 1px solid var(--separator);
+    background: var(--window-background);
+  }
+
+  .vi-zoom .capsule-button {
+    width: 26px;
+    height: 26px;
+  }
+
+  .vi-zoom .vi-zoom-menu {
+    width: auto;
+    min-width: 44px;
+    padding: 0 6px;
+    border-radius: var(--radius-capsule);
+  }
+
+  .vi-body {
+    display: grid;
+    flex: 1;
+    grid-template-columns: minmax(220px, 280px) minmax(0, 1fr) minmax(240px, 300px);
+    min-height: 0;
+  }
+
+  .vi-body.vi-no-inspector {
+    grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+  }
+
+  .vi-outline,
+  .vi-inspector {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--sidebar-background);
+  }
+
+  .vi-outline {
+    border-right: 1px solid var(--separator);
+  }
+
+  .vi-inspector {
+    border-left: 1px solid var(--separator);
+  }
+
+  .vi-outline-list {
+    flex: 1;
+    min-height: 0;
+    padding: 4px;
+    overflow: auto;
+    outline: none;
+  }
+
+  .vi-outline-footer {
+    flex: none;
+    padding: 6px 10px;
+    border-top: 1px solid var(--separator);
+    font-size: var(--text-subheadline);
+    color: var(--secondary-text);
+  }
+
+  .vi-row {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    min-height: 24px;
+    padding: 1px 6px 1px calc(2px + var(--indent, 0px));
+    border-radius: 6px;
+    font-size: var(--text-callout);
+    white-space: nowrap;
+    cursor: default;
+    user-select: none;
+  }
+
+  .vi-row:hover {
+    background: var(--hover-fill);
+  }
+
+  .vi-row[aria-selected="true"] {
+    background: var(--selection);
+  }
+
+  .vi-outline-list:focus-visible .vi-row[aria-selected="true"] {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+
+  .vi-outline-list:focus-visible .vi-row[aria-selected="true"] .vi-row-subtitle,
+  .vi-outline-list:focus-visible .vi-row[aria-selected="true"] .vi-kind,
+  .vi-outline-list:focus-visible .vi-row[aria-selected="true"] .vi-disclosure {
+    color: inherit;
+    opacity: 0.85;
+  }
+
+  .vi-row-context {
+    opacity: 0.55;
+  }
+
+  .vi-row-hidden .vi-row-text {
+    opacity: 0.6;
+  }
+
+  .vi-disclosure {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 14px;
+    height: 14px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--secondary-text);
+  }
+
+  .vi-disclosure[hidden] {
+    display: grid;
+    visibility: hidden;
+  }
+
+  .vi-kind {
+    flex: none;
+    width: 13px;
+    height: 13px;
+    color: var(--accent-text);
+  }
+
+  .vi-row-text {
+    display: flex;
+    flex: 1;
+    gap: 6px;
+    align-items: baseline;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .vi-row-class {
+    flex: none;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .vi-row-subtitle {
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--text-subheadline);
+    color: var(--secondary-text);
+    text-overflow: ellipsis;
+  }
+
+  .vi-row-mark {
+    flex: none;
+    color: var(--secondary-text);
+  }
+
+  .vi-center {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--canvas-background);
+  }
+
+  .vi-path {
+    display: flex;
+    flex: none;
+    gap: 4px;
+    align-items: center;
+    height: 30px;
+    padding: 0 10px;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--separator);
+    font-size: var(--text-subheadline);
+    color: var(--secondary-text);
+    white-space: nowrap;
+  }
+
+  .vi-path-item {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    padding: 2px 5px;
+    border: 0;
+    border-radius: 5px;
+    background: none;
+    color: inherit;
+  }
+
+  .vi-path-item:hover {
+    background: var(--hover-fill);
+    color: var(--primary-text);
+  }
+
+  .vi-note {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--separator);
+    background: var(--card-background);
+    font-size: var(--text-subheadline);
+    color: var(--secondary-text);
+  }
+
+  .vi-note-close {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: var(--pressed-fill);
+    color: var(--secondary-text);
+  }
+
+  .vi-busy {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    z-index: 2;
+    color: var(--secondary-text);
+    pointer-events: none;
+  }
+
+  .vi-canvas {
+    --vi-line: 1px;
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    contain: strict;
+  }
+
+  .vi-canvas[data-dragging] {
+    cursor: grabbing;
+  }
+
+  .vi-layer {
+    position: absolute;
+    top: 0;
+    left: 0;
+    overflow: hidden;
+    transform-origin: 0 0;
+    pointer-events: none;
+    backface-visibility: visible;
+  }
+
+  .vi-layer > img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    -webkit-user-drag: none;
+  }
+
+  .vi-layer > img.vi-crop {
+    position: absolute;
+    max-width: none;
+  }
+
+  .show-wireframes .vi-layer {
+    box-shadow: inset 0 0 0 var(--vi-line) color-mix(in srgb, var(--secondary-text) 55%, transparent);
+  }
+
+  .show-wireframes .vi-layer.has-image {
+    box-shadow: inset 0 0 0 var(--vi-line) color-mix(in srgb, var(--secondary-text) 30%, transparent);
+  }
+
+  .vi-layer.is-hidden {
+    opacity: 0.45;
+  }
+
+  .vi-layer[data-hover] {
+    background-color: color-mix(in srgb, var(--accent) 14%, transparent);
+    box-shadow: inset 0 0 0 var(--vi-line) var(--accent);
+  }
+
+  .vi-layer.is-selected,
+  .show-wireframes .vi-layer.is-selected {
+    background-color: color-mix(in srgb, var(--accent) 22%, transparent);
+    box-shadow: inset 0 0 0 calc(var(--vi-line) * 2) var(--accent);
+  }
+
+  .vi-layer.has-image.is-selected > img,
+  .vi-layer.has-image[data-hover] > img {
+    opacity: 0.85;
+  }
+
+  .vi-inspector-icon {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: var(--control-fill);
+    color: var(--accent-text);
+  }
+
+  .vi-detail-grid {
+    display: grid;
+    grid-template-columns: minmax(84px, auto) minmax(0, 1fr);
+    gap: 5px 10px;
+    margin: 0;
+    font-size: var(--text-subheadline);
+  }
+
+  .vi-detail-grid dt {
+    color: var(--secondary-text);
+    white-space: nowrap;
+  }
+
+  .vi-detail-grid dd {
+    display: flex;
+    gap: 5px;
+    align-items: baseline;
+    min-width: 0;
+    margin: 0;
+    color: var(--primary-text);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  .vi-swatch {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border: 0.5px solid var(--strong-separator);
+    border-radius: 3px;
+    transform: translateY(1px);
+  }
+
+  .vi-link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent-text);
+    text-align: left;
+  }
+
+  .vi-link:hover {
+    text-decoration: underline;
+  }
+
+  .vi-empty {
+    display: grid;
+    flex: 1;
+    place-items: center;
+    padding: 24px;
+    background: var(--canvas-background);
+  }
+
+  .vi-unavailable {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    padding: 24px;
+    text-align: center;
+  }
+
+  .vi-unavailable-icon {
+    color: var(--secondary-text);
+  }
+
+  .vi-unavailable-icon > svg {
+    width: 34px;
+    height: 34px;
+    stroke-width: 1.5;
+  }
+}
+
+@keyframes vi-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+}
+
+@media (max-width: 899px) {
+  .vi-body,
+  .vi-body.vi-no-inspector {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1.4fr) minmax(0, 1fr);
+  }
+
+  .vi-center {
+    grid-row: 1;
+    grid-column: 1 / -1;
+  }
+
+  .vi-outline,
+  .vi-inspector {
+    grid-row: 2;
+    border-top: 1px solid var(--separator);
+  }
+
+  .vi-no-inspector .vi-outline {
+    grid-column: 1 / -1;
+  }
+
+  .vi-toolbar {
+    overflow-x: auto;
+  }
+}

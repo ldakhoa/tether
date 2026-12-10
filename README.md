@@ -197,6 +197,9 @@ reverse proxy.
   - For an app it hasn't relaunched, the window asks first and can show the app's accessibility
     elements instead. System apps, other simulators, Android emulators and real devices Tether
     can control show accessibility elements too, each drawn with its part of the screen.
+  - The browser page has it too (More Actions ▸ Inspect Views…), read-only: apps that include
+    LookinServer in 3D or 2D with their outline and properties, and accessibility elements cut from
+    a screenshot for any other app or device.
 - **Web Inspector** (Device ▸ Inspect Web Views…): the Web Views window lists the Safari pages and
   inspectable web views of an iPhone or iPad simulator by app, and opens Safari's own Web
   Inspector on any of them in a Tether window. The inspector's element picker works on the mirror:
@@ -275,7 +278,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | App actions | Push, rich permissions (TCC, notifications, location) & listing, status bar, keychain, CA debug overlays, memory warning, media import, Unicode paste | No | Permissions & status bar (Demo Mode) | Permissions & status bar (Demo Mode) |
 | Camera feed | Yes (image, video, Mac camera, animated placeholder, preview mirroring, movie recording) | No | No | No |
 | Web view tools and Web Inspector | Yes | No | No | No |
-| View Inspector | Views and constraints of apps Tether relaunches for inspection, or that include LookinServer; accessibility elements of others | Accessibility elements, after Set Up Control… | Accessibility elements | Accessibility elements |
+| View Inspector | Views and constraints of apps Tether relaunches for inspection, or that include LookinServer; accessibility elements of others; in the browser page, apps that include LookinServer and accessibility elements | Accessibility elements, after Set Up Control… | Accessibility elements | Accessibility elements |
 | An app's files | Yes | No | Debuggable apps | Debuggable apps |
 
 A real iPhone or iPad must be paired with the Mac, have Developer Mode on and be unlocked.

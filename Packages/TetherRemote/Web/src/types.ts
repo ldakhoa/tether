@@ -158,7 +158,13 @@ export type RemoteResult =
   | { type: 'screenshot'; png: Uint8Array<ArrayBuffer>; orientation: Orientation }
   | { type: 'failed'; code: string; message: string }
   | { type: 'tools'; tools: RemoteTool[] }
-  | { type: 'tool'; text: string; isError: boolean; truncated: boolean };
+  | { type: 'tool'; text: string; images?: ToolImage[]; isError: boolean; truncated: boolean };
+
+/** An image a tool returned, such as a view `lookin_view_image` drew. */
+export interface ToolImage {
+  mimeType: string;
+  data: Uint8Array<ArrayBuffer>;
+}
 
 export type CallTool = (tool: string, args?: Record<string, unknown>) => Promise<RemoteResult>;
 

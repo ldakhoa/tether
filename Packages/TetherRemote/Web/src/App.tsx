@@ -33,6 +33,8 @@ import type { ThemeMode } from './components/Titlebar.tsx';
 import { Toolbar } from './components/Toolbar.tsx';
 import { ToolsPanel } from './components/ToolsPanel.tsx';
 import { TypeTextDialog } from './components/TypeTextDialog.tsx';
+import { ViewInspector } from './components/ViewInspector.tsx';
+import { canInspectViews } from './lib/viewInspector.ts';
 import { MacTooltipProvider } from './ui/MacTooltip.tsx';
 import { errorMessage } from './types.ts';
 import type {
@@ -234,6 +236,7 @@ export function App() {
   const [capturesKeyboard, setCapturesKeyboard] = useState(false);
   const [typeTextOpen, setTypeTextOpen] = useState(false);
   const [newSimulatorOpen, setNewSimulatorOpen] = useState(false);
+  const [viewInspectorOpen, setViewInspectorOpen] = useState(false);
   const [designTools, setDesignTools] = useState<DesignToolsState>(() => readDesignTools());
   const [screenGeometry, setScreenGeometry] = useState<{ rect: Rect | null; radius: string }>({
     rect: null,
@@ -292,6 +295,7 @@ export function App() {
   const canGoBack = toolNameSet.has('go_back');
   const canHideKeyboard = toolNameSet.has('hide_keyboard');
   const canShutdown = toolNameSet.has('shutdown_device');
+  const canInspect = canInspectViews(toolNameSet);
   const inspectorAvailable = !gridActive
     && (toolsTabs.length > 0 || Boolean(selectedId && devices.some((d) => d.id === selectedId)));
   const inspectorShown = inspectorAvailable && toolsOpen;
@@ -1054,6 +1058,18 @@ export function App() {
     }
   }, [mirrorView.status, capturesKeyboard]);
 
+  const openViewInspector = useCallback(() => {
+    // The inspector's outline takes arrow keys, which must not reach the device.
+    setCapturesKeyboard(false);
+    inputRef.current?.setCapturesKeyboard(false);
+    setViewInspectorOpen(true);
+  }, []);
+
+  const closeViewInspector = useCallback(() => {
+    setViewInspectorOpen(false);
+    stageRef.current?.focus({ preventScroll: true });
+  }, []);
+
   const comparisonUrlRef = useRef<string | null>(null);
   useEffect(() => () => {
     if (comparisonUrlRef.current) URL.revokeObjectURL(comparisonUrlRef.current);
@@ -1244,7 +1260,7 @@ export function App() {
   // Global keyboard shortcuts matching the Mac app (⌥⌘I toggle inspector, ⌘+/⌘−/⌘0/⌘1 zoom).
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (gridActive || !event.metaKey) return;
+      if (gridActive || viewInspectorOpen || !event.metaKey) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
         return;
@@ -1268,7 +1284,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gridActive, inspectorAvailable, capturesKeyboard, toggleTools]);
+  }, [gridActive, viewInspectorOpen, inspectorAvailable, capturesKeyboard, toggleTools]);
 
   // ⌃⌘Z shakes, as in the Mac app. It is taken before the screen's own key handling would send it
   // to the device; while the keyboard is captured, it is the device's like every other key.
@@ -1364,6 +1380,8 @@ export function App() {
             canShake={canShakeSelected}
             onShake={() => void shake()}
             onCopyScreen={() => void copyScreen()}
+            canInspectViews={canInspect}
+            onInspectViews={openViewInspector}
             onPressButton={pressButton}
             onReconnect={reconnectMirror}
             canShutdown={canShutdown}
@@ -1497,6 +1515,14 @@ export function App() {
         callHostTool={callHostTool}
         onCreated={simulatorCreated}
       />
+      {viewInspectorOpen && !gridActive && (
+        <ViewInspector
+          device={selectedDevice}
+          connection={connectionRef.current}
+          tools={toolNameSet}
+          onClose={closeViewInspector}
+        />
+      )}
 
       <TypeTextDialog
         open={typeTextOpen}

@@ -2,12 +2,13 @@
 //!
 //! Pairing is the authorization here and this list is the limit. A remote call is never put to
 //! the person as a question, so the list holds tools that read the screen, apps, logs and
-//! diagnostic reports, start and quit apps, or change reversible settings on the device. It
-//! excludes tools that erase data, access an app's files, run JavaScript in a web view, change
-//! Tether's own settings, build, record network traffic or need the
-//! person's approval. Each tool also takes only the arguments listed with it, so a listed tool
-//! cannot be stretched (`launch_app` takes no environment, which on a simulator could load code
-//! into the app). `batch` is not listed, so no call reaches another tool through it.
+//! diagnostic reports, start and quit apps, read an app's UIKit views through LookinServer, or
+//! change reversible settings on the device. It excludes tools that erase data, access an app's
+//! files, run JavaScript in a web view, change Tether's own settings, build, record network
+//! traffic or need the person's approval. Each tool also takes only the arguments listed with it,
+//! so a listed tool cannot be stretched (`launch_app` takes no environment, which on a simulator
+//! could load code into the app). `batch` is not listed, so no call reaches another tool through
+//! it.
 //! `system_action` takes `shake` only, which the page offers as More Actions ▸ Shake.
 //!
 //! Almost every listed tool acts on one device, which the call names and this module puts in the
@@ -86,7 +87,7 @@ pub const REMOTE_HOST_TOOLS: [RemoteTool; 2] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 33] = [
+pub const REMOTE_TOOLS: [RemoteTool; 37] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "format"],
@@ -242,6 +243,31 @@ pub const REMOTE_TOOLS: [RemoteTool; 33] = [
     RemoteTool {
         tool: Tool::InspectWebviewElement,
         arguments: &["page", "selector"],
+    },
+    // The page's view inspector: reading an app's UIKit views through LookinServer. Changing a
+    // view (`lookin_modify_view`) asks first, so it is not here; the inspector filters its own
+    // copy of the hierarchy rather than calling `lookin_find_views`.
+    RemoteTool {
+        tool: Tool::LookinStatus,
+        arguments: &["format"],
+    },
+    RemoteTool {
+        tool: Tool::LookinHierarchy,
+        arguments: &[
+            "bundle_id",
+            "include_hidden",
+            "include_text",
+            "limit",
+            "format",
+        ],
+    },
+    RemoteTool {
+        tool: Tool::LookinViewAttributes,
+        arguments: &["bundle_id", "id", "format"],
+    },
+    RemoteTool {
+        tool: Tool::LookinViewImage,
+        arguments: &["bundle_id", "id", "ids", "include_subviews", "format"],
     },
 ];
 
@@ -598,6 +624,10 @@ mod tests {
                 "get_webview_console",
                 "get_webview_html",
                 "inspect_webview_element",
+                "lookin_status",
+                "lookin_hierarchy",
+                "lookin_view_attributes",
+                "lookin_view_image",
             ]
         );
     }
