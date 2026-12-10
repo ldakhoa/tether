@@ -353,6 +353,20 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether crashes [--wait s]`, `tether crash <id> \| --latest [--app name] [--wait s]`, `tether logs`, `tether app-data` | `list_crash_reports`, `read_crash_report`, `read_logs`, `download_app_data` |
 | `tether app-files <bundle id> [folder]`, `tether app-file-read <bundle id> <path> [--to path]`, `tether app-file-write <bundle id> <path> (--text t \| --from file)` | `list_app_files`, `read_app_file`, `write_app_file` |
 | `tether language <language \| locale> [--region code]` | `set_device_language` |
+| `tether device-settings`, `tether device-settings set <setting> <value>` | `get_device_settings`, `set_device_setting` |
+| `tether location set <latitude> <longitude>`, `tether location route <lat,lon> <lat,lon>… [--speed m/s] [--file f]`, `tether location clear` | `set_location`, `play_route`, `clear_location` |
+| `tether status-bar clean`, `tether status-bar set [--time t] [--battery-level n] [--wifi-bars n] [--cellular-bars n] [--operator name] …`, `tether status-bar clear` | `set_status_bar`, `clear_status_bar` |
+| `tether push <bundle id> <payload file \| JSON \| ->`, `tether push <bundle id> --title t --body b [--badge n] [--sound s]` | `send_push_notification` |
+| `tether defaults <bundle id> [get [key]]`, `tether defaults <bundle id> set <key> <value> [--type t]`, `tether defaults <bundle id> delete <key>` (each takes `--domain`) | `get_user_defaults`, `set_user_default`, `delete_user_default` |
+| `tether keychain reset` | `reset_keychain` |
+| `tether incoming-call [ring] <number>`, `tether incoming-call end <number>`, `tether sms <number> <text>` | `incoming_call`, `incoming_sms` |
+| `tether emulator edit <device> [--name n] [--memory MB] [--cores n] [--boot quick\|cold]`, `tether emulator duplicate <device> <name>`, `tether emulator wipe <device>` | `edit_emulator`, `duplicate_emulator`, `wipe_emulator_data` |
+| `tether audit [label] [--id i] [--area x,y,w,h] [--no-contrast] [--largest-text]` | `accessibility_audit` |
+| `tether views`, `tether views tree [--root id] [--depth n]`, `tether views attributes <id>`, `tether views image [id…] [-o file]`, `tether views find [--class c] [--text t]`, `tether views modify <id> <attribute> <value>` (each takes `--bundle-id`) | `lookin_status`, `lookin_hierarchy`, `lookin_view_attributes`, `lookin_view_image`, `lookin_find_views`, `lookin_modify_view` |
+| `tether builds [--scheme s] [--project p] [--since 7d] [--result r] [--limit n]` | `build_history` |
+| `tether batch <file.json \| ->` | `batch` |
+| `tether ask <message> [--reason r]` | `request_user` |
+| `tether save-screenshot [file \| folder]` (kept on the Mac running Tether) | `save_screenshot` |
 | `tether settings`, `tether settings set <key> <value>`, `tether diagnostics [--output folder]` | `get_tether_settings`, `set_tether_setting`, `export_diagnostics` |
 | `tether remote browser [--network] [--allow-host name] [--tunnel \| --public-origin <url>]` | `start_browser_pairing` |
 | `tether record start --index`, `tether record stop`, `tether record status` | `start_recording`, `stop_recording`, `recording_status` |
@@ -362,7 +376,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether camera placeholder`, `tether camera mirror auto\|on\|off`, `tether camera list`, `tether camera status` | `set_camera_feed`, `list_cameras`, `get_camera_feed` |
 | `tether ca-debug <option> on\|off`, `tether memory-warning`, `tether add-media <path>...`, `tether paste [<text>] [--stdin \| --file <path>] [--no-insert]` | `set_ca_debug`, `simulate_memory_warning`, `add_media`, `paste_text` |
 | `tether tools [<tool>]` | none: the list, or one tool's full description and arguments |
-| `tether call <tool> key=value …` | any tool, including the view inspection and settings tools |
+| `tether call <tool> key=value …` | any tool, by name |
 | `tether app open [--hidden \| --headless]`, `tether app quit`, `tether headless`, `tether serve`, `tether mcp [status]`, `tether mcp on\|off`, `tether mcp setup claude\|codex [--print] [--headless]`, `tether mcp config` | no tool: they act on Tether itself, without its MCP server |
 
 ## Running the CLI from another machine

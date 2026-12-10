@@ -110,6 +110,14 @@ tether camera placeholder                     # animated test pattern, mirror mo
 tether ca-debug color-blended on              # Core Animation debug overlays & memory warnings
 tether add-media photo.png                    # import photos/videos into Photos or Android's gallery
 tether fold half-open                         # an iPhone Duo simulator
+tether device-settings set appearance dark    # appearance, text size, accessibility options
+tether location set 51.5007 -0.1246           # or play a route, then clear
+tether status-bar clean                       # 9:41 and full bars, for screenshots
+tether push com.example.app --title Hello     # a push notification on a simulator
+tether defaults com.example.app               # what the app saved in UserDefaults
+tether emulator duplicate "Pixel 9" "Clean"   # copy, edit or wipe a stopped emulator
+tether audit --largest-text                   # accessibility problems on this screen
+tether views tree --depth 4                   # live UIKit views of apps with LookinServer
 tether logs --level error --last 60
 tether network requests --status error        # recorded HTTP and HTTPS traffic
 tether build-run MyApp.xcodeproj --scheme MyApp
@@ -119,9 +127,10 @@ tether serve --demo                           # standalone daemon without Tether
 tether remote browser                         # a link and a code for remote control in a browser
 ```
 
-`tether call <tool> key=value …` reaches any tool without its own command, `tether tools` lists
-them and `tether tools <tool>` shows one with its arguments. Exit statuses tell a failed tool (1) from Tether not running (3) and from a person
-declining an approval (4), so a script can stop instead of retrying.
+Every tool has a command of its own, and `tether <command> --help` shows an example. `tether tools`
+lists the tools, `tether tools <tool>` shows one with its arguments and `tether call <tool>
+key=value …` runs any of them by name. Exit statuses tell a failed tool (1) from Tether not running
+(3) and from a person declining an approval (4), so a script can stop instead of retrying.
 
 Run `tether tunnel` on the Mac to use those tools from another machine. The tunnel prints an HTTPS
 URL and a bearer token. On the client, set `TETHER_AUTH_TOKEN` and run `tether connect <url>` to save

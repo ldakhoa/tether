@@ -229,8 +229,8 @@ you did not start the task with unless the person asked.
 
 The `tether` command reaches the same tools: `tether devices`, `tether elements --refs`,
 `tether tap @e2 --settle`, `tether back`, `tether rotate landscape-left`, `tether wait-for "Welcome" --within 20`, `tether screenshot -o shot.png`,
-`tether logs --level error --last 60`, `tether crash --latest --app <name> --wait 60`, `tether network start|requests|conditions 3g`, `tether build-run <project> --scheme <name>`. Anything
-without its own command: `tether call <tool> key=value …` (or `--args '<json>'`). `tether tools` lists what this Tether offers, `tether tools <tool>` shows one tool's arguments
+`tether logs --level error --last 60`, `tether crash --latest --app <name> --wait 60`, `tether network start|requests|conditions 3g`, `tether build-run <project> --scheme <name>`, `tether location set 51.5 -0.12`, `tether defaults <bundle id>`, `tether audit`, `tether views tree`.
+Every tool has a command (reference.md); `tether call <tool> key=value …` (or `--args '<json>'`) also reaches any by name. `tether tools` lists what this Tether offers, `tether tools <tool>` shows one tool's arguments
 and `tether <command> --help` shows an example. Texts name commands, not tools (`--json` keeps the tool's own). Results go to stdout; images are saved to files and the path is printed.
 
 Exit status: 0 success; 1 the tool failed or timed out; 2 bad usage; 3 Tether is not running or its server is off;
