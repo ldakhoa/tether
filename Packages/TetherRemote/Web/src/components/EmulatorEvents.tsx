@@ -71,7 +71,7 @@ export function EmulatorEvents({ callTool, toolNames }: { callTool: CallTool; to
       {canMessage && (
         <>
           <textarea
-            className="mac-textarea thin-scroll"
+            className="mac-textarea thin-scroll min-h-[52px] font-sans text-[12px]"
             rows={2}
             aria-label="Message"
             placeholder="Your code is 123456."
