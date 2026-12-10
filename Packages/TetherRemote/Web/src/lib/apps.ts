@@ -86,3 +86,35 @@ export function targetAppGroups(
   return [section('Developer Apps', true), section('Other Apps', false), { label: '', options: [...rest] }]
     .filter((group) => group.options.length > 0);
 }
+
+/** The largest payload file the page reads: far more than a notification may hold. */
+export const MAX_PAYLOAD_FILE_BYTES = 64 * 1024;
+
+/** The text of a push payload file from the browser's disk, or a failure saying why not. */
+export async function readPayloadFile(file: Pick<File, 'name' | 'size' | 'arrayBuffer'>): Promise<string> {
+  if (!/\.(json|apns)$/i.test(file.name)) {
+    throw new Error(`${file.name} isn’t a payload file. Choose a .json or .apns file.`);
+  }
+  if (file.size > MAX_PAYLOAD_FILE_BYTES) throw new Error(`${file.name} is too large for a push payload.`);
+  const bytes = await file.arrayBuffer();
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error(`${file.name} isn’t a text file.`);
+  }
+}
+
+/** The installed app a payload names under "Simulator Target Bundle", which becomes the target. */
+export function payloadTarget(json: string, apps: readonly InstalledAppEntry[]): string | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  const named = value && typeof value === 'object'
+    ? (value as Record<string, unknown>)['Simulator Target Bundle']
+    : undefined;
+  const bundleId = typeof named === 'string' ? named.trim() : '';
+  return apps.some((app) => app.bundleId === bundleId) ? bundleId : null;
+}

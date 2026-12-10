@@ -11,6 +11,8 @@ import {
   appsInList,
   defaultTarget,
   parseForegroundApp,
+  payloadTarget,
+  readPayloadFile,
   targetAppGroups,
 } from '../../Web/src/lib/apps.ts';
 import type { InstalledAppEntry } from '../../Web/src/lib/tools.ts';
@@ -87,4 +89,28 @@ test('the target pop-up lists the developer’s apps, then the others, then the 
   assert.deepEqual(groups[0].options.map((option) => option.label), ['Notes 9', 'notes 10']);
   assert.deepEqual(groups[1].options.map((option) => option.label), ['Journal', 'Settings']);
   assert.deepEqual(targetAppGroups([], [custom]), [{ label: '', options: [custom] }]);
+});
+
+function file(name: string, content: Uint8Array, size = content.length) {
+  return { name, size, arrayBuffer: async () => content.slice().buffer as ArrayBuffer };
+}
+
+test('a .json or .apns file of UTF-8 text opens as a payload', async () => {
+  const bytes = new TextEncoder().encode('{"aps":{"alert":"Xin chào"}}');
+  assert.equal(await readPayloadFile(file('push.apns', bytes)), '{"aps":{"alert":"Xin chào"}}');
+  assert.equal(await readPayloadFile(file('Push.JSON', bytes)), '{"aps":{"alert":"Xin chào"}}');
+  await assert.rejects(readPayloadFile(file('push.txt', bytes)),
+    { message: 'push.txt isn’t a payload file. Choose a .json or .apns file.' });
+  await assert.rejects(readPayloadFile(file('push.json', Uint8Array.of(0xff, 0xfe, 0x00))),
+    { message: 'push.json isn’t a text file.' });
+  await assert.rejects(readPayloadFile(file('push.json', bytes, 1_000_000)),
+    { message: 'push.json is too large for a push payload.' });
+});
+
+test('a payload that names an installed app picks it as the target', () => {
+  assert.equal(payloadTarget('{"Simulator Target Bundle":" com.example.Notes9 "}', APPS), 'com.example.Notes9');
+  assert.equal(payloadTarget('{"Simulator Target Bundle":"com.example.gone"}', APPS), null);
+  assert.equal(payloadTarget('{"aps":{}}', APPS), null);
+  assert.equal(payloadTarget('not JSON', APPS), null);
+  assert.equal(payloadTarget('null', APPS), null);
 });

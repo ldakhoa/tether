@@ -2,12 +2,13 @@
 // app permissions, and relaunch an app in a custom language, locale and time zone.
 
 import { BookmarkPlus, Clock, Globe, RotateCw, Send, ShieldCheck, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { DragEvent } from 'react';
 import { parsePermissions } from '../lib/simulatorTools.ts';
 import type { PermissionEntry } from '../lib/simulatorTools.ts';
 import { buildPushPayload, replyText } from '../lib/tools.ts';
 import type { InstalledAppEntry } from '../lib/tools.ts';
-import { defaultTarget, parseForegroundApp, targetAppGroups } from '../lib/apps.ts';
+import { defaultTarget, parseForegroundApp, payloadTarget, readPayloadFile, targetAppGroups } from '../lib/apps.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool, Device } from '../types.ts';
 import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
@@ -209,6 +210,42 @@ function PushNotificationCard({ apps, suggested, callTool }: CardApps) {
     forget();
   }
 
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [dropTarget, setDropTarget] = useState(false);
+
+  /** Puts a payload in the editor and chooses the installed app it names, as the Mac does. */
+  function putPayload(json: string) {
+    setRawJson(json);
+    setMode('json');
+    const named = payloadTarget(json, apps);
+    if (named) setSelectedBundle(named);
+  }
+
+  async function openFile(file: File | undefined) {
+    if (!file || busy) return;
+    forget();
+    try {
+      putPayload(await readPayloadFile(file));
+      setSelectedPresetId(null);
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  }
+
+  function dragFile(event: DragEvent<HTMLDivElement>) {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    setDropTarget(true);
+  }
+
+  function dropFile(event: DragEvent<HTMLDivElement>) {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    setDropTarget(false);
+    void openFile(event.dataTransfer.files[0]);
+  }
+
   const rawMode = mode === 'json';
   const bundleId = selectedBundle === CUSTOM_BUNDLE ? customBundle.trim() : selectedBundle;
 
@@ -256,8 +293,7 @@ function PushNotificationCard({ apps, suggested, callTool }: CardApps) {
     const preset = savedPayloads.find((item) => item.id === id);
     if (!preset) return;
     setSelectedPresetId(id);
-    setRawJson(preset.json);
-    setMode('json');
+    putPayload(preset.json);
   }
 
   function handleDeletePreset() {
@@ -313,7 +349,12 @@ function PushNotificationCard({ apps, suggested, callTool }: CardApps) {
         </MacTooltip>
       )}
     >
-      <div className="flex flex-col gap-2.5 p-2.5">
+      <div
+        className={`flex flex-col gap-2.5 p-2.5 rounded-[inherit] ${dropTarget ? 'ring-2 ring-inset ring-accent' : ''}`}
+        onDragOver={dragFile}
+        onDragLeave={() => setDropTarget(false)}
+        onDrop={dropFile}
+      >
         <MacSegmentedControl
           value={mode}
           options={PUSH_MODES}
@@ -473,14 +514,38 @@ function PushNotificationCard({ apps, suggested, callTool }: CardApps) {
             </>
           )}
 
-          <button
-            type="submit"
-            className="push-button small primary w-full mt-0.5"
-            disabled={busy || (!bundleId && !rawMode)}
-          >
-            <Send className="w-3 h-3" strokeWidth={2} aria-hidden />
-            Send Notification
-          </button>
+          <div className="flex gap-1.5 mt-0.5">
+            <MacTooltip label="Open a .json or .apns payload file. You can also drop one on this card.">
+              <button
+                type="button"
+                className="push-button small flex-none"
+                disabled={busy}
+                onClick={() => fileInput.current?.click()}
+              >
+                Open…
+              </button>
+            </MacTooltip>
+            <input
+              ref={fileInput}
+              type="file"
+              accept=".json,.apns"
+              hidden
+              aria-label="Payload file"
+              onChange={(event) => {
+                void openFile(event.target.files?.[0]);
+                // So that choosing the same file again reads it again.
+                event.target.value = '';
+              }}
+            />
+            <button
+              type="submit"
+              className="push-button small primary flex-1"
+              disabled={busy || (!bundleId && !rawMode)}
+            >
+              <Send className="w-3 h-3" strokeWidth={2} aria-hidden />
+              Send Notification
+            </button>
+          </div>
         </form>
 
         {status && (

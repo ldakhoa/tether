@@ -278,7 +278,10 @@ Removable and System on Android). A row's menu, also opened by a secondary click
 identifier or package name to the browser's own clipboard.
 
 App Actions starts on the app in front when you installed it, as on the Mac (`get_foreground_app`),
-and otherwise on the first of your apps by name; its Target App pop-ups list your apps first.
+and otherwise on the first of your apps by name; its Target App pop-ups list your apps first. The
+push card's **Open…** button, or a drop on the card, reads a `.json` or `.apns` payload from the
+browser's disk, and a payload that names an installed app under `Simulator Target Bundle` chooses
+that app.
 
 ## Device Settings, App Actions and Recording
 
