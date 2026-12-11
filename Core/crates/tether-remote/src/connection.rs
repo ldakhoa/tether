@@ -1524,6 +1524,76 @@ mod tests {
         }
     }
 
+    /// A browser on version 6 asks a host for its agents' activity; a version 5 host (an older
+    /// Mac app) settles on 5, so the page never sends the request and the host never pushes it.
+    #[test]
+    fn agent_activity_is_only_sent_on_version_six() {
+        let (host_key, client_key, paired, trusted) = paired_once();
+        for version in 4..=6 {
+            let mut config = client_config(&client_key);
+            config.versions.max = version;
+            let client = ClientConnection::connect(config, paired.clone()).unwrap();
+            let host = HostConnection::new(
+                host_config(&host_key),
+                vec![trusted.clone()],
+                Arc::new(PairingGate::new()),
+            )
+            .unwrap();
+            let mut pair = Pair {
+                client,
+                host,
+                client_events: vec![],
+                host_events: vec![],
+            };
+            pair.pump().unwrap();
+            assert_eq!(pair.client.version(), Some(version));
+            assert_eq!(pair.host.version(), Some(version));
+
+            let subscribe = ClientMessage::SubscribeAgents;
+            let agents = HostMessage::Agents(RemoteAgents {
+                server: RemoteAgentServer {
+                    status: RemoteAgentServerStatus::Running { agents: 1 },
+                    address: Some("~/Library/Application Support/Tether/mcp.sock".into()),
+                },
+                driving: vec!["A".into()],
+                replaces: true,
+                activity: vec![RemoteActivity {
+                    id: "1".into(),
+                    tool: "tap".into(),
+                    summary: "Tap at (10, 20)".into(),
+                    device_id: Some("A".into()),
+                    started_at_ms: 1_765_000_000_000,
+                    finished_at_ms: None,
+                    outcome: RemoteActivityOutcome::Running,
+                    by_this_client: false,
+                }],
+                setup: vec![],
+            });
+            if version < 6 {
+                let refused = Err(ProtocolError::NeedsVersion {
+                    needed: 6,
+                    session: version,
+                });
+                assert_eq!(pair.client.send(&subscribe), refused);
+                assert_eq!(pair.host.send(agents), refused);
+                assert!(pair.client.take_outgoing().is_empty());
+                assert!(pair.host.take_outgoing().is_empty());
+            } else {
+                pair.client.send(&subscribe).unwrap();
+                pair.host.send(agents.clone()).unwrap();
+                pair.pump().unwrap();
+                assert_eq!(
+                    pair.host_events.last(),
+                    Some(&HostEvent::Message(subscribe))
+                );
+                assert_eq!(
+                    pair.client_events.last(),
+                    Some(&ClientEvent::Message(agents))
+                );
+            }
+        }
+    }
+
     #[test]
     fn versions_that_do_not_overlap_are_refused_with_the_hosts_range() {
         let mut config = client_config(&generate_keypair());

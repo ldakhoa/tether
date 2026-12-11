@@ -347,6 +347,8 @@ pub enum ClientMessage {
         stream_id: u32,
         sequence: f64,
     },
+    /// Asks for `agents` events now and after every change; needs version 6.
+    SubscribeAgents,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -484,6 +486,7 @@ impl From<ClientMessage> for remote::ClientMessage {
                 tool,
                 arguments_json,
             },
+            ClientMessage::SubscribeAgents => R::SubscribeAgents,
             ClientMessage::MediaUploadChunk {
                 request_id,
                 device_id,
@@ -633,6 +636,7 @@ impl From<remote::ClientMessage> for ClientMessage {
                 tool,
                 arguments_json,
             },
+            R::SubscribeAgents => ClientMessage::SubscribeAgents,
             R::MediaUploadChunk {
                 request_id,
                 device_id,
@@ -870,6 +874,120 @@ impl From<remote::FoldableButtonRegion> for FoldableButtonRegion {
     }
 }
 
+/// Whether the host's MCP server is on, in an `agents` event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentServerStatus {
+    Stopped,
+    Running,
+    Failed,
+}
+
+/// The host's MCP server: `{ status, agents, message?, address? }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentServer {
+    pub status: AgentServerStatus,
+    /// Agents connected now; 0 unless running.
+    pub agents: u32,
+    /// Why it failed, for `failed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+}
+
+impl From<remote::RemoteAgentServer> for AgentServer {
+    fn from(server: remote::RemoteAgentServer) -> Self {
+        let (status, agents, message) = match server.status {
+            remote::RemoteAgentServerStatus::Stopped => (AgentServerStatus::Stopped, 0, None),
+            remote::RemoteAgentServerStatus::Running { agents } => {
+                (AgentServerStatus::Running, agents, None)
+            }
+            remote::RemoteAgentServerStatus::Failed(message) => {
+                (AgentServerStatus::Failed, 0, Some(message))
+            }
+        };
+        Self {
+            status,
+            agents,
+            message,
+            address: server.address,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActivityOutcome {
+    Running,
+    Succeeded,
+    Failed,
+    Denied,
+}
+
+/// One tool call: `{ id, tool, summary, deviceId?, startedAtMs, finishedAtMs?, outcome, message?,
+/// byThisClient }`, times in milliseconds since the Unix epoch on the host's clock.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Activity {
+    pub id: String,
+    pub tool: String,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    pub started_at_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<f64>,
+    pub outcome: ActivityOutcome,
+    /// Why it failed, for `failed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    pub by_this_client: bool,
+}
+
+impl From<remote::RemoteActivity> for Activity {
+    fn from(activity: remote::RemoteActivity) -> Self {
+        let (outcome, message) = match activity.outcome {
+            remote::RemoteActivityOutcome::Running => (ActivityOutcome::Running, None),
+            remote::RemoteActivityOutcome::Succeeded => (ActivityOutcome::Succeeded, None),
+            remote::RemoteActivityOutcome::Failed(message) => {
+                (ActivityOutcome::Failed, Some(message))
+            }
+            remote::RemoteActivityOutcome::Denied => (ActivityOutcome::Denied, None),
+        };
+        Self {
+            id: activity.id,
+            tool: activity.tool,
+            summary: activity.summary,
+            device_id: activity.device_id,
+            started_at_ms: activity.started_at_ms as f64,
+            finished_at_ms: activity.finished_at_ms.map(|ms| ms as f64),
+            outcome,
+            message,
+            by_this_client: activity.by_this_client,
+        }
+    }
+}
+
+/// How to connect one kind of agent: `{ client, snippet, hint }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgentSetup {
+    pub client: String,
+    pub snippet: String,
+    pub hint: String,
+}
+
+impl From<remote::RemoteAgentSetup> for AgentSetup {
+    fn from(setup: remote::RemoteAgentSetup) -> Self {
+        Self {
+            client: setup.client,
+            snippet: setup.snippet,
+            hint: setup.hint,
+        }
+    }
+}
+
 /// What the connection reports: its own progress (`paired`, `established`, `rejected`) and
 /// every message from the host, one object each.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -965,6 +1083,14 @@ pub enum Event {
     },
     FoldableModelUnavailable {
         stream_id: u32,
+    },
+    /// The host's MCP server and what agents do through it (version 6).
+    Agents {
+        server: AgentServer,
+        driving: Vec<String>,
+        replaces: bool,
+        activity: Vec<Activity>,
+        setup: Vec<AgentSetup>,
     },
     StreamEnded {
         stream_id: u32,
@@ -1088,6 +1214,13 @@ impl From<remote::HostMessage> for Event {
             R::FoldableModelUnavailable { stream_id } => {
                 Event::FoldableModelUnavailable { stream_id }
             }
+            R::Agents(agents) => Event::Agents {
+                server: agents.server.into(),
+                driving: agents.driving,
+                replaces: agents.replaces,
+                activity: agents.activity.into_iter().map(Into::into).collect(),
+                setup: agents.setup.into_iter().map(Into::into).collect(),
+            },
             R::StreamEnded { stream_id, reason } => Event::StreamEnded { stream_id, reason },
             R::Pong {
                 nonce,
@@ -1308,6 +1441,7 @@ mod tests {
                 tool: "read_logs".into(),
                 arguments_json: r#"{"limit":50}"#.into(),
             },
+            remote::ClientMessage::SubscribeAgents,
         ];
         for message in messages {
             let page = serde_json::to_value(ClientMessage::from(message.clone())).unwrap();
@@ -1446,6 +1580,100 @@ mod tests {
                 "images": [{ "mimeType": "image/png", "data": [1, 2] }],
                 "isError": true, "truncated": false
             })
+        );
+    }
+
+    #[test]
+    fn agent_messages_take_the_page_shape() {
+        let message: ClientMessage =
+            serde_json::from_value(json!({ "type": "subscribeAgents" })).unwrap();
+        assert_eq!(
+            remote::ClientMessage::from(message),
+            remote::ClientMessage::SubscribeAgents
+        );
+
+        let event = Event::from(remote::ClientEvent::Message(remote::HostMessage::Agents(
+            remote::RemoteAgents {
+                server: remote::RemoteAgentServer {
+                    status: remote::RemoteAgentServerStatus::Running { agents: 2 },
+                    address: Some("~/Library/Application Support/Tether/mcp.sock".into()),
+                },
+                driving: vec!["A".into()],
+                replaces: true,
+                activity: vec![
+                    remote::RemoteActivity {
+                        id: "1".into(),
+                        tool: "network_requests".into(),
+                        summary: "List network requests".into(),
+                        device_id: Some("A".into()),
+                        started_at_ms: 1_765_000_000_000,
+                        finished_at_ms: Some(1_765_000_000_005),
+                        outcome: remote::RemoteActivityOutcome::Failed("No capture.".into()),
+                        by_this_client: true,
+                    },
+                    remote::RemoteActivity {
+                        id: "2".into(),
+                        tool: "tap".into(),
+                        summary: "Tap".into(),
+                        device_id: None,
+                        started_at_ms: 1_765_000_000_100,
+                        finished_at_ms: None,
+                        outcome: remote::RemoteActivityOutcome::Running,
+                        by_this_client: false,
+                    },
+                ],
+                setup: vec![remote::RemoteAgentSetup {
+                    client: "Codex".into(),
+                    snippet: "codex mcp add tether -- tether-mcp".into(),
+                    hint: "Run it in Terminal.".into(),
+                }],
+            },
+        )));
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({
+                "type": "agents",
+                "server": {
+                    "status": "running", "agents": 2,
+                    "address": "~/Library/Application Support/Tether/mcp.sock"
+                },
+                "driving": ["A"],
+                "replaces": true,
+                "activity": [
+                    {
+                        "id": "1", "tool": "network_requests", "summary": "List network requests",
+                        "deviceId": "A", "startedAtMs": 1_765_000_000_000.0,
+                        "finishedAtMs": 1_765_000_000_005.0, "outcome": "failed",
+                        "message": "No capture.", "byThisClient": true
+                    },
+                    {
+                        "id": "2", "tool": "tap", "summary": "Tap",
+                        "startedAtMs": 1_765_000_000_100.0, "outcome": "running",
+                        "byThisClient": false
+                    }
+                ],
+                "setup": [{
+                    "client": "Codex", "snippet": "codex mcp add tether -- tether-mcp",
+                    "hint": "Run it in Terminal."
+                }]
+            })
+        );
+
+        let event = Event::from(remote::ClientEvent::Message(remote::HostMessage::Agents(
+            remote::RemoteAgents {
+                server: remote::RemoteAgentServer {
+                    status: remote::RemoteAgentServerStatus::Failed("In use.".into()),
+                    address: None,
+                },
+                driving: vec![],
+                replaces: false,
+                activity: vec![],
+                setup: vec![],
+            },
+        )));
+        assert_eq!(
+            serde_json::to_value(event).unwrap()["server"],
+            json!({ "status": "failed", "agents": 0, "message": "In use." })
         );
     }
 

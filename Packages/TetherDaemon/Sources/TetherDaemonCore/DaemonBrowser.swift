@@ -22,6 +22,7 @@ final class DaemonBrowser: AgentBrowserControl {
     private let store: any RemoteSecureStore
     private let recency: DeviceRecency
     private weak var agent: TetherAgentServer?
+    private var agents: AgentActivityFeed?
     private var remote: RemoteControlServer?
     private var starting: Task<Void, any Error>?
     private var closed = false
@@ -41,8 +42,10 @@ final class DaemonBrowser: AgentBrowserControl {
         }
     }
 
-    func attach(_ server: TetherAgentServer) {
+    /// - Parameter agents: the server's status and activity, for paired browsers' Agent tab.
+    func attach(_ server: TetherAgentServer, agents: AgentActivityFeed? = nil) {
         agent = server
+        self.agents = agents
     }
 
     func stop() {
@@ -88,7 +91,7 @@ final class DaemonBrowser: AgentBrowserControl {
             webRoot: options.webRoot ?? options.standaloneWebRoot,
             webAPIOnly: options.webAPIOnly,
             browserAllowedHosts: options.allowedHosts, allowsBrowserNetwork: options.network,
-            toolRunner: AgentToolRunner(server: agent)
+            toolRunner: AgentToolRunner(server: agent), agents: agents
         )
         // Off unless asked for: captured traffic shows a paired browser the credentials apps send.
         host.setBrowserNetworkCaptureRefusal(Self.captureTurnedOff)

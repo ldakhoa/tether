@@ -13,9 +13,10 @@ extension Duration {
 }
 
 extension UUID {
-    /// The core's ids are UUID strings; anything else gets a fresh UUID.
+    /// The core's ids are UUID strings, or a paired remote client's 32 hex digits (see
+    /// `AgentClient.id(fromCoreID:)`); anything else gets a fresh UUID.
     init(coreID: String) {
-        self = UUID(uuidString: coreID) ?? UUID()
+        self = AgentClient.id(fromCoreID: coreID) ?? UUID()
     }
 }
 

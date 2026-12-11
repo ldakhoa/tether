@@ -170,6 +170,36 @@ import TetherCoreTesting
         )
     }
 
+    @Test func readsARemoteClientsIDAsAStableUUID() {
+        let uuid = "00000000-0000-0000-0000-00000000A001"
+        #expect(AgentClient.id(fromCoreID: uuid) == UUID(uuidString: uuid))
+        #expect(AgentClient.id(fromCoreID: "000000000000000000000000000000a1") == UUID(uuidString: "00000000-0000-0000-0000-0000000000A1"))
+        #expect(AgentClient.id(fromCoreID: "000000000000000000000000000000a1") == AgentClient.id(fromCoreID: "000000000000000000000000000000A1"))
+        #expect(AgentClient.id(fromCoreID: "browser") == nil)
+        #expect(AgentClient.id(fromCoreID: "zz000000000000000000000000000000") == nil)
+    }
+
+    @Test func snippetsSetTheHelpersEnvironment() throws {
+        let helper = URL(filePath: "/Users/someone/bin/tether-mcp")
+        let environment = ["TETHER_MCP_SOCKET": "/Users/someone/state/mcp.sock"]
+        #expect(
+            AgentSetup.snippet(for: .claudeCode, executableURL: helper, environment: environment)
+                == #"claude mcp add --scope user --env "TETHER_MCP_SOCKET=/Users/someone/state/mcp.sock" tether -- "/Users/someone/bin/tether-mcp""#
+        )
+        #expect(
+            AgentSetup.snippet(for: .codex, executableURL: helper, environment: environment)
+                == #"codex mcp add tether --env "TETHER_MCP_SOCKET=/Users/someone/state/mcp.sock" -- "/Users/someone/bin/tether-mcp""#
+        )
+        for client in [AgentSetup.Client.cursor, .vsCode, .antigravity, .manual] {
+            let json = AgentSetup.snippet(for: client, executableURL: helper, environment: environment)
+            let decoded = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: [String: [String: Any]]])
+            let entry = try #require(decoded.values.first?["tether"])
+            #expect(entry["env"] as? [String: String] == environment)
+        }
+        // No environment, no `env` key.
+        #expect(!AgentSetup.snippet(for: .cursor, executableURL: helper).contains("env"))
+    }
+
     @Test func listsTheClientsWithOtherClientsLast() {
         #expect(AgentSetup.Client.allCases == [.claudeCode, .codex, .cursor, .vsCode, .antigravity, .manual])
         #expect(AgentSetup.Client.allCases.allSatisfy { !$0.displayName.isEmpty && !$0.snippetHint.isEmpty })

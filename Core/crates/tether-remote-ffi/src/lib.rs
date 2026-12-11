@@ -303,6 +303,55 @@ pub struct ToolResult {
 }
 
 #[uniffi::remote(Enum)]
+pub enum RemoteAgentServerStatus {
+    Stopped,
+    Running { agents: u32 },
+    Failed(String),
+}
+
+#[uniffi::remote(Record)]
+pub struct RemoteAgentServer {
+    pub status: RemoteAgentServerStatus,
+    pub address: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RemoteActivityOutcome {
+    Running,
+    Succeeded,
+    Failed(String),
+    Denied,
+}
+
+#[uniffi::remote(Record)]
+pub struct RemoteActivity {
+    pub id: String,
+    pub tool: String,
+    pub summary: String,
+    pub device_id: Option<String>,
+    pub started_at_ms: u64,
+    pub finished_at_ms: Option<u64>,
+    pub outcome: RemoteActivityOutcome,
+    pub by_this_client: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct RemoteAgentSetup {
+    pub client: String,
+    pub snippet: String,
+    pub hint: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct RemoteAgents {
+    pub server: RemoteAgentServer,
+    pub driving: Vec<String>,
+    pub replaces: bool,
+    pub activity: Vec<RemoteActivity>,
+    pub setup: Vec<RemoteAgentSetup>,
+}
+
+#[uniffi::remote(Enum)]
 pub enum GoodbyeReason {
     ServerStopping,
     Revoked,
@@ -408,6 +457,8 @@ pub enum ClientMessage {
         total_bytes: u32,
         data: Vec<u8>,
     },
+    /// Asks for `Agents` now and after every change (version 6).
+    SubscribeAgents,
 }
 
 #[uniffi::remote(Enum)]
@@ -449,6 +500,8 @@ pub enum HostMessage {
     FoldableModelUnavailable {
         stream_id: u32,
     },
+    /// The host's MCP server and what agents do through it (version 6).
+    Agents(RemoteAgents),
 }
 
 #[uniffi::remote(Enum)]

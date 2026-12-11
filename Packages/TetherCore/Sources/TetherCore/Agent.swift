@@ -22,6 +22,20 @@ public struct AgentClient: Identifiable, Hashable, Sendable, Codable {
     }
 }
 
+extension AgentClient {
+    /// The id the core's client id stands for: a UUID string as is, or the 32 hex digits without
+    /// dashes that paired remote clients (browsers, the iOS app) are known by. The same string
+    /// always gives the same id, so the host can tell a paired client's calls from an agent's.
+    /// Nil for anything else.
+    public static func id(fromCoreID coreID: String) -> UUID? {
+        if let id = UUID(uuidString: coreID) { return id }
+        let hex = Array(coreID)
+        guard hex.count == 32, hex.allSatisfy(\.isHexDigit) else { return nil }
+        let dashed = [0..<8, 8..<12, 12..<16, 16..<20, 20..<32].map { String(hex[$0]) }.joined(separator: "-")
+        return UUID(uuidString: dashed)
+    }
+}
+
 /// One tool call made by an agent. The server publishes it when the call starts, then again
 /// with the same `id` when it finishes.
 public struct AgentActivity: Identifiable, Hashable, Sendable, Codable {

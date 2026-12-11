@@ -6,6 +6,7 @@ import TetherCoreTesting
 import TetherLookin
 import TetherPrompts
 import TetherRecording
+import TetherRemoteHost
 import TetherSimulator
 import TetherWebInspector
 
@@ -104,7 +105,12 @@ public enum Daemon {
         let updates = registry.deviceUpdates()
         let noting = Task { for await devices in updates { await recency.note(devices) } }
         defer { noting.cancel() }
-        await browser.attach(server)
+        // Made before the browser page can start, so a browser that pairs later still gets the
+        // calls agents made before it.
+        let helper = options.agentHelper()
+        await browser.attach(server, agents: AgentActivityFeed(
+            server: server, address: options.socket, helper: helper.helper, environment: helper.environment
+        ))
         var access: DaemonBrowser.Access?
         var pairing: AgentBrowserPairing?
         do {

@@ -18,13 +18,13 @@ struct Loopback {
     let endpoint: NWEndpoint
     let credentials: ClientCredentials
 
-    init(toolRunner: (any RemoteToolRunner)? = nil) async throws {
+    init(toolRunner: (any RemoteToolRunner)? = nil, agents: AgentActivityFeed? = nil) async throws {
         backend = FakeBackend()
         registry = DeviceRegistry(backends: [backend])
         await registry.start()
         await registry.refresh()
         server = try RemoteControlServer(
-            registry: registry, store: MemorySecureStore(), hostName: "Test Mac", advertises: false, toolRunner: toolRunner
+            registry: registry, store: MemorySecureStore(), hostName: "Test Mac", advertises: false, toolRunner: toolRunner, agents: agents
         )
         try await server.start()
         guard case .running(let port, _) = server.status else {
@@ -372,7 +372,7 @@ struct LoopbackTests {
         let client = SessionCore(link: ClientLink(channel: channel, connection: connection), credentials: loop.credentials)
         defer { client.close(.closedByClient) }
         let connected = try await client.handshake(timeout: .seconds(5))
-        #expect(connected.version == 5)
+        #expect(connected.version >= 5)
 
         let nonFoldable = try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .posture(.open)) }
         guard case .failed(let unsupported) = nonFoldable else { throw TestFailure("a regular phone accepted a fold") }

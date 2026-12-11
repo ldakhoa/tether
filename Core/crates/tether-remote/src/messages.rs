@@ -8,6 +8,8 @@
 //! has settled on version 2 or later, and a host sends the new replies only in answer to them.
 //! Version 3 advertises the foldable capability through a stream's first
 //! [`HostMessage::PostureChanged`]. This keeps the original stream record readable by older peers.
+//! Version 6 appended [`ClientMessage::SubscribeAgents`] and [`HostMessage::Agents`]: what agents
+//! do through the host's MCP server, for a browser's Agent tab.
 //!
 //! Coordinates: touches carry **normalised native display coordinates**, 0…1 across the device's
 //! framebuffer in its native (portrait) orientation, origin top-left. The host multiplies by the
@@ -355,6 +357,81 @@ pub struct ToolResult {
     pub truncated: bool,
 }
 
+/// The host's MCP server, as its Agent tab and MCP pill show it (version 6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteAgentServerStatus {
+    /// Off: agents cannot connect.
+    Stopped,
+    /// Listening; `agents` are connected now.
+    Running { agents: u32 },
+    /// It could not start or stopped with an error. User-facing, from the host.
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAgentServer {
+    pub status: RemoteAgentServerStatus,
+    /// The socket agents connect to, with the home folder shortened to `~`, as the Mac shows it.
+    pub address: Option<String>,
+}
+
+/// How one tool call ended, or that it is still running (version 6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteActivityOutcome {
+    Running,
+    Succeeded,
+    /// User-facing, as the Mac's Activity list shows it.
+    Failed(String),
+    /// The person refused the approval prompt.
+    Denied,
+}
+
+/// One tool call an agent (or a paired browser) made, with what the Mac's Activity list shows of
+/// it and nothing more: never the call's arguments or its client (version 6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteActivity {
+    /// The same for the call's running and finished updates.
+    pub id: String,
+    /// The tool's name, e.g. `tap`.
+    pub tool: String,
+    /// The line the Mac shows, e.g. `Tap "Sign In" at (201, 295)`.
+    pub summary: String,
+    pub device_id: Option<String>,
+    /// Milliseconds since the Unix epoch, on the host's clock.
+    pub started_at_ms: u64,
+    pub finished_at_ms: Option<u64>,
+    pub outcome: RemoteActivityOutcome,
+    /// This client made the call (a browser's own Tools panel), not an agent.
+    pub by_this_client: bool,
+}
+
+/// How to connect one kind of agent to this host's MCP server (version 6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAgentSetup {
+    /// The agent, e.g. "Claude Code", or "Other clients".
+    pub client: String,
+    /// A command to run, or the configuration to add.
+    pub snippet: String,
+    /// Where the snippet goes, as one sentence.
+    pub hint: String,
+}
+
+/// What the host tells a client that sent [`ClientMessage::SubscribeAgents`] (version 6): first
+/// everything, with `replaces` set, then each change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAgents {
+    pub server: RemoteAgentServer,
+    /// The devices an agent is acting on now or acted on in the last few seconds. Calls a paired
+    /// client made do not count.
+    pub driving: Vec<String>,
+    /// True: `activity` is the host's recent list, newest first, and replaces what the client
+    /// holds. False: each entry is new, or replaces the entry with its `id`.
+    pub replaces: bool,
+    pub activity: Vec<RemoteActivity>,
+    /// Sent with the first message only: how to connect an agent to this host.
+    pub setup: Vec<RemoteAgentSetup>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GoodbyeReason {
     /// The person turned remote control off on the Mac, or the app quit.
@@ -474,6 +551,8 @@ pub enum ClientMessage {
         total_bytes: u32,
         data: Vec<u8>,
     },
+    /// Asks for [`HostMessage::Agents`] now and after every change (version 6).
+    SubscribeAgents,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -516,6 +595,8 @@ pub enum HostMessage {
     FoldableModelUnavailable {
         stream_id: u32,
     },
+    /// The host's MCP server and what agents do through it (version 6).
+    Agents(RemoteAgents),
 }
 
 impl ClientMessage {
@@ -527,6 +608,7 @@ impl ClientMessage {
             {
                 5
             }
+            ClientMessage::SubscribeAgents => 6,
             ClientMessage::MediaUploadChunk { .. } => 5,
             ClientMessage::ConfigureFoldableModel { .. }
             | ClientMessage::FoldableModelAck { .. } => 4,
@@ -541,6 +623,7 @@ impl HostMessage {
     /// The first protocol version that has this message.
     pub fn min_version(&self) -> u16 {
         match self {
+            HostMessage::Agents(_) => 6,
             HostMessage::StreamFormat(info)
             | HostMessage::Reply {
                 result: ReplyResult::StreamStarted(info),
@@ -839,6 +922,46 @@ mod tests {
             result: ReplyResult::Tools { tools: vec![] },
         };
         assert_eq!(postcard::to_allocvec(&tools).unwrap(), vec![1, 0, 4, 0]);
+    }
+
+    #[test]
+    fn agent_messages_round_trip_after_every_older_variant() {
+        assert_eq!(ClientMessage::SubscribeAgents.min_version(), 6);
+        assert_eq!(
+            postcard::to_allocvec(&ClientMessage::SubscribeAgents).unwrap(),
+            vec![22]
+        );
+        let message = HostMessage::Agents(RemoteAgents {
+            server: RemoteAgentServer {
+                status: RemoteAgentServerStatus::Failed("The socket is in use.".into()),
+                address: None,
+            },
+            driving: vec![],
+            replaces: false,
+            activity: vec![RemoteActivity {
+                id: "00000000-0000-0000-0000-00000000A001".into(),
+                tool: "network_requests".into(),
+                summary: "List network requests".into(),
+                device_id: None,
+                started_at_ms: 1_765_000_000_000,
+                finished_at_ms: Some(1_765_000_000_005),
+                outcome: RemoteActivityOutcome::Failed("No capture is running.".into()),
+                by_this_client: true,
+            }],
+            setup: vec![RemoteAgentSetup {
+                client: "Claude Code".into(),
+                snippet: "claude mcp add --scope user tether -- \"/Users/someone/tether-mcp\""
+                    .into(),
+                hint: "Run it in Terminal.".into(),
+            }],
+        });
+        assert_eq!(message.min_version(), 6);
+        let bytes = postcard::to_allocvec(&message).unwrap();
+        assert_eq!(bytes[0], 11);
+        assert_eq!(
+            postcard::from_bytes::<HostMessage>(&bytes).unwrap(),
+            message
+        );
     }
 
     #[test]

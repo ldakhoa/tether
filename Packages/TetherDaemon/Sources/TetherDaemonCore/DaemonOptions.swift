@@ -162,6 +162,16 @@ public struct DaemonOptions: Sendable {
         return Self.hasWebPage(in: root) ? root : nil
     }
 
+    /// The `tether-mcp` helper an agent runs to reach this host, beside the daemon (`executable`,
+    /// this process by default), and what it must be told: the socket, when the host listens
+    /// somewhere other than Tether's own socket, which the helper finds by itself.
+    func agentHelper(executable: URL? = Bundle.main.executableURL) -> (helper: URL, environment: [String: String]) {
+        let folder = executable?.deletingLastPathComponent() ?? URL(filePath: "/usr/local/bin", directoryHint: .isDirectory)
+        let helper = folder.appending(path: Tether.mcpExecutableName)
+        let isDefault = socket.standardizedFileURL == Tether.identity.mcpSocketURL().standardizedFileURL
+        return (helper, isDefault ? [:] : ["TETHER_MCP_SOCKET": socket.path(percentEncoded: false)])
+    }
+
     private static func hasWebPage(in root: URL) -> Bool {
         let index = root.appending(path: "index.html").resolvingSymlinksInPath()
         return (try? index.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true

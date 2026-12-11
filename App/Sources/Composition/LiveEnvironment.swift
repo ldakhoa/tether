@@ -106,7 +106,14 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     // turns it on; the Keychain is read only then. A paired browser's debugging panel calls the
     // core's short list of remote tools through the agent server (Settings ▸ Remote can turn it
     // off).
-    let remote = LiveRemoteControl(registry: registry, store: secrets.remoteStore(), toolRunner: AgentToolRunner(server: server))
+    // A paired browser's Agent tab and MCP pill follow the agent server through this feed, made now
+    // so a browser that pairs later still gets the calls agents made before it.
+    let agents = AgentActivityFeed(
+        server: server, address: server.socketURL, helper: AgentSetup.executableURL(inAppBundle: Bundle.main.bundleURL)
+    )
+    let remote = LiveRemoteControl(
+        registry: registry, store: secrets.remoteStore(), toolRunner: AgentToolRunner(server: server), agents: agents
+    )
     let prepareToQuit: @Sendable () async -> Void = {
         // Disconnects paired devices and stops advertising.
         remote.stop()

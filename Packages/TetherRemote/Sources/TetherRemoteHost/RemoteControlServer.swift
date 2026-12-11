@@ -139,6 +139,8 @@ public final class RemoteControlServer: Sendable {
     private let certificates: BrowserCertificateStore
     private let localHostName: @Sendable () -> String?
     private let toolRunner: (any RemoteToolRunner)?
+    /// The host's MCP server as paired browsers see it; nil sends none.
+    let agentFeed: AgentActivityFeed?
     private let browserCapture = BrowserNetworkCapture()
     /// Movies browsers recorded, and the files offered to browser connections to download.
     let browserDownloads = BrowserDownloads()
@@ -214,6 +216,8 @@ public final class RemoteControlServer: Sendable {
     ///     offers none.
     ///   - allowsBrowserTools: whether paired browsers may call them; on by default. Change it
     ///     later with `setAllowsBrowserTools(_:)`.
+    ///   - agents: the host's MCP server and its recent activity, sent to paired browsers that
+    ///     ask (protocol version 6). Nil (the default) sends none.
     ///   - log: receives a line for each input a client sends and each input the device refused,
     ///     for diagnosing remote control. Ignored by default.
     ///   - logsStreamStatistics: whether `log` also gets a line per running stream once a second
@@ -234,10 +238,12 @@ public final class RemoteControlServer: Sendable {
         localHostName: (@Sendable () -> String?)? = nil,
         toolRunner: (any RemoteToolRunner)? = nil,
         allowsBrowserTools: Bool = true,
+        agents: AgentActivityFeed? = nil,
         log: @escaping @Sendable (String) -> Void = { _ in },
         logsStreamStatistics: Bool = false
     ) throws {
         self.toolRunner = toolRunner
+        self.agentFeed = agents
         self.browserRecordings = BrowserRecordings(downloads: browserDownloads)
         self.browserHosts = BrowserHostPolicy(BrowserHostList(parsing: browserAllowedHosts).names)
         self.requestedNetworkPort = browserNetworkPort

@@ -66,3 +66,17 @@ func rejectsInvalidArguments(arguments: [String]) {
     #expect(await DaemonApprovals(policy: broad, interactive: false, output: DaemonOutput(json: false))
         .decideIfAttended(open) == .allowedWithoutAsking)
 }
+
+@Test func agentsAreToldTheSocketOnlyWhenItIsNotTethersOwn() throws {
+    let daemon = URL(filePath: "/Users/someone/tether/bin/tether-daemon")
+    let plain = try DaemonOptions.parse([], environment: [:]).agentHelper(executable: daemon)
+    #expect(plain.helper.path(percentEncoded: false) == "/Users/someone/tether/bin/tether-mcp")
+    #expect(plain.environment.isEmpty)
+
+    let own = try DaemonOptions.parse(["--socket", "/Users/someone/state/mcp.sock"], environment: [:])
+        .agentHelper(executable: daemon)
+    #expect(own.environment == ["TETHER_MCP_SOCKET": "/Users/someone/state/mcp.sock"])
+    let fromEnvironment = try DaemonOptions.parse([], environment: ["TETHER_MCP_SOCKET": "/Users/someone/other.sock"])
+        .agentHelper(executable: daemon)
+    #expect(fromEnvironment.environment == ["TETHER_MCP_SOCKET": "/Users/someone/other.sock"])
+}

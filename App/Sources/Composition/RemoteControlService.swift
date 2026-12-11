@@ -88,11 +88,15 @@ final class LiveRemoteControl: RemoteControlService {
     /// - Parameters:
     ///   - store: where the Mac's identity and the paired devices are kept.
     ///   - toolRunner: runs the debugging tools a paired browser calls; nil offers none.
-    convenience init(registry: DeviceRegistry, store: any RemoteSecureStore, toolRunner: (any RemoteToolRunner)? = nil) {
+    ///   - agents: the agent server's status and activity, for a paired browser's Agent tab.
+    convenience init(
+        registry: DeviceRegistry, store: any RemoteSecureStore, toolRunner: (any RemoteToolRunner)? = nil,
+        agents: AgentActivityFeed? = nil
+    ) {
         self.init { allowedHosts, allowsNetwork in
             try RemoteControlServer(
                 registry: registry, store: store, browserPort: RemoteControlServer.defaultBrowserPort, browserAllowedHosts: allowedHosts,
-                allowsBrowserNetwork: allowsNetwork, toolRunner: toolRunner
+                allowsBrowserNetwork: allowsNetwork, toolRunner: toolRunner, agents: agents
             )
         }
     }

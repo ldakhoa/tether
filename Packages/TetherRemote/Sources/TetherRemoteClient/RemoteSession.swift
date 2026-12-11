@@ -131,6 +131,15 @@ public final class RemoteSession: Sendable {
 
     public var devices: [RemoteDevice] { core.devices.latest ?? [] }
 
+    /// The Mac's MCP server and what agents do through it: the recent calls first (`replaces`),
+    /// then every change. The Mac sends it to browsers only, on protocol version 6 or later; the
+    /// stream stays empty otherwise.
+    public func agentUpdates() -> AsyncStream<RemoteAgents> {
+        let stream = core.agents.stream()
+        core.send(.subscribeAgents)
+        return stream
+    }
+
     /// The round trip to the Mac, once measured.
     public var roundTrip: Duration? {
         core.clock.roundTripUs().map { .microseconds(Int64($0)) }
@@ -287,6 +296,7 @@ final class SessionCore: Sendable {
     let link: ClientLink
     let credentials: ClientCredentials
     let devices = Fanout<[RemoteDevice]>()
+    let agents = Fanout<RemoteAgents>(buffering: .unbounded)
     let states = Fanout<RemoteSessionState>(initial: .connected, buffering: .unbounded)
     let clock = RemoteClockSync()
 
@@ -480,6 +490,8 @@ final class SessionCore: Sendable {
         case .postureChanged, .foldableModelFrame, .foldableModelUnavailable:
             // The native client follows the stream format and orientation.
             break
+        case .agents(let agents):
+            self.agents.send(agents)
         case .streamEnded(let streamID, let reason):
             removeStream(streamID, reason: reason)
         case .pong(let nonce, let clientTime, let hostTime):

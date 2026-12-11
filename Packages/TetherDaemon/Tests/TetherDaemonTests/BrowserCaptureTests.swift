@@ -118,6 +118,46 @@ private let iPhone = "FAKE-IPHONE"
     #expect(stored?["slim_simulators"] as? Bool == false)
 }
 
+@Test func aPairedBrowserSeesWhatAgentsDoOnTheStandaloneHost() async throws {
+    let state = URL(filePath: "/tmp/td-state-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: state) }
+    let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--pair", "--state-dir", state.path])
+    _ = try await daemon.event("started")
+    // An agent acts before any browser is paired.
+    let agent = try TestMCP(socket: daemon.socket)
+    _ = try agent.initialize()
+    let boot = try agent.call("boot_device", arguments: ["device": "FAKE-IPAD"])
+    #expect(boot["isError"] as? Bool != true)
+
+    let browser = try await pairedBrowser(daemon)
+    var updates = browser.agentUpdates().makeAsyncIterator()
+    let first = try #require(await updates.next())
+    #expect(first.replaces)
+    guard case .running(let agents) = first.server.status else {
+        Issue.record("the server is not running: \(first.server.status)")
+        return
+    }
+    #expect(agents >= 1)
+    let booted = try #require(first.activity.first { $0.tool == "boot_device" })
+    #expect(booted.deviceId == "FAKE-IPAD")
+    #expect(booted.outcome == .succeeded)
+    #expect(!booted.byThisClient)
+    // How to connect an agent to this host: its own helper, told this host's socket.
+    let claude = try #require(first.setup.first { $0.client == "Claude Code" })
+    #expect(claude.snippet.contains("--env \"TETHER_MCP_SOCKET=\(daemon.socket.path)\""), "\(claude.snippet)")
+    #expect(claude.snippet.contains("/tether-mcp\""), "\(claude.snippet)")
+
+    // The browser's own debugging tool call shows up as its own.
+    _ = try await browser.callTool("get_tether_settings", on: "")
+    var own: RemoteActivity?
+    while own == nil, let update = await updates.next() {
+        own = update.activity.first { $0.tool == "get_tether_settings" }
+    }
+    #expect(own?.byThisClient == true)
+    browser.close()
+    try await daemon.stop()
+}
+
 /// Pairs with the daemon over its WebSocket as the page does.
 private func pairedBrowser(_ daemon: TestDaemon) async throws -> RemoteSession {
     let pairing = try await daemon.event("pairing")

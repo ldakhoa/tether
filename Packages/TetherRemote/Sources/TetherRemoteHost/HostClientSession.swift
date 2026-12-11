@@ -27,6 +27,7 @@ actor HostClientSession {
     private(set) var clientID: String?
     private(set) var clientName: String?
     private var deviceTask: Task<Void, Never>?
+    private var agentTask: Task<Void, Never>?
     private var streams: [UInt32: StreamPipeline] = [:]
     private var nextStreamID: UInt32 = 1
     private var sessions: [String: any DeviceSession] = [:]
@@ -82,6 +83,7 @@ actor HostClientSession {
         guard !closed else { return }
         closed = true
         deviceTask?.cancel()
+        agentTask?.cancel()
         mediaUpload = nil
         mediaImportTask?.cancel()
         for call in toolCalls.values { call.cancel() }
@@ -177,6 +179,8 @@ actor HostClientSession {
             )
         case .foldableModelAck(let streamID, let sequence):
             await streams[streamID]?.ackFoldableModel(sequence: sequence)
+        case .subscribeAgents:
+            subscribeAgents()
         }
     }
 
@@ -313,6 +317,46 @@ actor HostClientSession {
 
     private func toolCallEnded(_ id: UUID) {
         toolCalls[id] = nil
+    }
+
+    // MARK: Agents
+
+    /// Sends a browser on version 6 or later the host's MCP server and its recent activity, then
+    /// every change. The request has no reply: anyone else, or a host with no feed, gets nothing.
+    private func subscribeAgents() {
+        guard agentTask == nil, isBrowser, version >= 6, let feed = server.agentFeed else { return }
+        let link = self.link
+        let server = self.server
+        let me = clientID.flatMap(AgentClient.id(fromCoreID:))
+        agentTask = Task {
+            // Before the snapshot, so a call made in between arrives as a change (the page
+            // replaces an entry it has by id).
+            let updates = feed.updates()
+            // Calls from paired clients (this browser's debugging tools, another browser's) are
+            // in the list but do not count as an agent driving the device.
+            @Sendable func driving() -> [String] {
+                feed.driving(excluding: Set(server.pairedClients.compactMap { AgentClient.id(fromCoreID: $0.id) }))
+            }
+            @Sendable func remote(_ activity: AgentActivity) -> RemoteActivity {
+                AgentActivityFeed.remote(activity, byThisClient: me != nil && activity.client.id == me)
+            }
+            var sent = driving()
+            link.send(.agents(RemoteAgents(
+                server: feed.server, driving: sent, replaces: true,
+                activity: feed.entries.map { remote($0.activity) }, setup: feed.setup
+            )))
+            for await change in updates {
+                let now = driving()
+                var activity: [RemoteActivity] = []
+                switch change {
+                case .activity(let changed): activity = [remote(changed)]
+                case .status: break
+                case .expired: guard now != sent else { continue }
+                }
+                sent = now
+                link.send(.agents(RemoteAgents(server: feed.server, driving: now, replaces: false, activity: activity, setup: [])))
+            }
+        }
     }
 
     private func subscribeDevices() {

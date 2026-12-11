@@ -17,6 +17,8 @@ let usage = """
 
       --demo                 serve fake devices instead of the Mac's simulators, and canned
                              debugging tools to a paired browser
+      --agents <state>       with --demo, what the MCP server shows a paired browser: busy
+                             (the default: an agent at work on the demo iPhone), idle or off
       --animate [fps]        with --demo, make the fake devices' pictures move at this many
                              frames a second (default 60): a bar advances a fixed number of
                              pixels a frame and rows scroll, for measuring the stream
@@ -50,6 +52,7 @@ let usage = """
 
 struct Options {
     var demo = false
+    var agents: DemoAgentState?
     var animateFPS: Double?
     var jitterMilliseconds: Double = 0
     var only: [String] = []
@@ -88,6 +91,10 @@ func parse(_ arguments: [String]) -> Options {
     while let argument = remaining.popFirst() {
         switch argument {
         case "--demo": options.demo = true
+        case "--agents":
+            let state = value(argument)
+            guard let agents = DemoAgentState(rawValue: state) else { fail("--agents takes busy, idle or off") }
+            options.agents = agents
         case "--animate":
             // The rate is optional: take the next argument only if it is a number.
             if let next = remaining.first, let rate = Double(next) {
@@ -145,6 +152,7 @@ func parse(_ arguments: [String]) -> Options {
         options.browserPort = RemoteControlServer.defaultBrowserPort
     }
     if options.animateFPS != nil, !options.demo { fail("--animate needs --demo") }
+    if options.agents != nil, !options.demo { fail("--agents needs --demo") }
     if options.jitterMilliseconds > 0, options.animateFPS == nil { fail("--jitter needs --animate") }
     return options
 }
@@ -327,13 +335,14 @@ func run(_ options: Options) async {
     let log: @Sendable (String) -> Void = { line in if verbose { say(line) } }
     let server: RemoteControlServer
     let demoTools = options.demo ? DemoToolRunner(registry: registry) : nil
+    let agents = options.demo ? demoAgents(options.agents ?? .busy) : nil
     do {
         server = try RemoteControlServer(
             registry: registry, store: secureStore, hostName: options.name, port: options.port, advertises: options.bonjour,
             browserPort: options.browserPort, browserAllowedHosts: options.browserHosts,
             allowsBrowserNetwork: options.browserNetworkPort != nil,
             browserNetworkPort: options.browserNetworkPort ?? RemoteControlServer.defaultBrowserNetworkPort,
-            toolRunner: demoTools, log: log,
+            toolRunner: demoTools, agents: agents, log: log,
             logsStreamStatistics: verbose
         )
         // The demo's network capture is canned, so the page's Network tab can be tried at once.

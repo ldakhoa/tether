@@ -122,17 +122,25 @@ public enum AgentSetup {
 
     /// A shell command for `claudeCode` and `codex`; for the others, the JSON document their MCP
     /// settings file takes (VS Code's `mcp.json` uses `servers`, the rest `mcpServers`).
-    public static func snippet(for client: Client, executableURL: URL) -> String {
+    /// `environment` is set for the helper when the agent starts it, e.g. `TETHER_MCP_SOCKET` for
+    /// a standalone host that listens somewhere other than the app's socket.
+    public static func snippet(for client: Client, executableURL: URL, environment: [String: String] = [:]) -> String {
         let path = executableURL.path(percentEncoded: false)
+        let flags = environment.keys.sorted().map { "--env \(shellQuoted("\($0)=\(environment[$0] ?? "")"))" }
         switch client {
         case .claudeCode:
-            return "claude mcp add --scope user \(Tether.mcpServerName) -- \(shellQuoted(path))"
+            return (["claude mcp add --scope user"] + flags + ["\(Tether.mcpServerName) -- \(shellQuoted(path))"])
+                .joined(separator: " ")
         case .codex:
-            return "codex mcp add \(Tether.mcpServerName) -- \(shellQuoted(path))"
+            return (["codex mcp add \(Tether.mcpServerName)"] + flags + ["-- \(shellQuoted(path))"]).joined(separator: " ")
         case .vsCode:
-            return json(["servers": [Tether.mcpServerName: vsCodeServerEntry(executableURL)]], pretty: true)
+            var entry = vsCodeServerEntry(executableURL)
+            if !environment.isEmpty { entry["env"] = environment }
+            return json(["servers": [Tether.mcpServerName: entry]], pretty: true)
         case .cursor, .antigravity, .manual:
-            return json(["mcpServers": [Tether.mcpServerName: serverEntry(executableURL)]], pretty: true)
+            var entry = serverEntry(executableURL)
+            if !environment.isEmpty { entry["env"] = environment }
+            return json(["mcpServers": [Tether.mcpServerName: entry]], pretty: true)
         }
     }
 
