@@ -817,6 +817,7 @@ export class Mirror {
         this.#modelOverlay,
         (frame) => this.#positionModel3D(frame),
       );
+      this.#foldable3D.setHostClock((hostUs) => this.#connection.hostTimeToPageMs?.(hostUs));
       return this.#foldable3D;
     } catch {
       this.#model3dSupported = false;

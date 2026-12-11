@@ -72,6 +72,15 @@ export class Connection {
     bench?.setClock((hostUs) => this.#client?.hostToClientUs(hostUs));
   }
 
+  /**
+   * Turns a time on the host's clock into the page's `performance.now()` clock, or undefined until
+   * the first ping has measured the offset between the two.
+   */
+  hostTimeToPageMs(hostUs: number): number | undefined {
+    const clientUs = this.#client?.hostToClientUs(hostUs);
+    return clientUs === undefined ? undefined : clientUs / 1000 - performance.timeOrigin;
+  }
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   on(type: string, listener: (detail: any) => void): () => void {
     let list = this.#listeners.get(type);

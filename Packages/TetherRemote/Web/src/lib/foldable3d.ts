@@ -1,7 +1,9 @@
 // 3D iPhone Duo projection maths, hit-testing and WebGL2 screen-warping renderer for the browser
-// client. Pairs with `Foldable3DAnimator` on the Mac host (protocol version 4).
+// client. Pairs with `Foldable3DAnimator` on the Mac host (protocol version 4; the shells carry the
+// time to show them at from version 7).
 
 import { bench } from './bench.ts';
+import { ShellClock } from './shellClock.ts';
 import { treePoint, treeTurns, turnRect } from './tools.ts';
 import type { ElementHighlight, HardwareButton, Point, Rect, Size } from '../types.ts';
 
@@ -51,6 +53,11 @@ export interface FoldableModelFrame {
   screen: FoldableScreenMesh | null;
   outgoing: FoldableScreenMesh | null;
   buttons: readonly FoldableButtonRegion[];
+  /**
+   * When to show the shell, in microseconds on the host's animation clock (protocol version 7).
+   * Absent from an older host: the shell is shown when it arrives.
+   */
+  presentationUs?: number;
 }
 
 interface PendingShell {
@@ -58,7 +65,9 @@ interface PendingShell {
   bitmap: ImageBitmap | null;
 }
 
-const MODEL_QUEUE_LIMIT = 4;
+// Room for the shells the host renders ahead (about 50 ms) plus the page's buffer of two refreshes,
+// with some to spare for a burst after a stall.
+const MODEL_QUEUE_LIMIT = 12;
 
 interface AnisotropyInfo {
   ext: EXT_texture_filter_anisotropic;
@@ -575,6 +584,8 @@ export class Foldable3DCanvas {
   #frame: FoldableModelFrame | null = null;
   #pendingShells: PendingShell[] = [];
   #lastShellRefresh: number | undefined;
+  /** Picks the shell each refresh shows from the presentation times the host stamps. */
+  #clock = new ShellClock();
   #rafId = 0;
   #visible = false;
   #decodingSeq = 0;
@@ -672,7 +683,7 @@ export class Foldable3DCanvas {
     if (!this.#visible) {
       this.#canvas.hidden = true;
       this.#overlay?.setAttribute('hidden', '');
-    } else if (this.#pendingShells[0]?.bitmap) {
+    } else if (this.#pendingShells.some((shell) => shell.bitmap)) {
       this.#schedulePaint();
     } else if (this.#frame) {
       this.paint();
@@ -682,6 +693,7 @@ export class Foldable3DCanvas {
 
   /** Resets sequence tracking when a replacement stream starts on resize, keeping the picture up. */
   resetStream(keepPending = false): void {
+    this.#clock.reset();
     if (!keepPending) {
       for (const pending of this.#pendingShells) this.#discardShell(pending, 'streamReplaced');
       this.#pendingShells.length = 0;
@@ -714,11 +726,14 @@ export class Foldable3DCanvas {
       cancelAnimationFrame(this.#rafId);
       this.#rafId = 0;
     }
-    this.#flushPaint(refreshMs);
+    this.#flushPaint(refreshMs, true);
     if (bench) bench.videoPresentedIn3D(uploaded - started, performance.now() - uploaded);
   }
 
-  /** Accepts a host `FoldableModelFrame`, decodes its cropped shell PNG off-thread and paints on vsync. */
+  /**
+   * Accepts a host `FoldableModelFrame`, decodes its cropped shell PNG off-thread and paints it at
+   * the refresh its presentation time falls on (see `ShellClock`).
+   */
   async applyFrame(frame: FoldableModelFrame, onApplied?: (frame: FoldableModelFrame) => void): Promise<void> {
     if (this.#destroyed) return;
     if (frame.sequence <= this.#decodingSeq) return;
@@ -739,7 +754,7 @@ export class Foldable3DCanvas {
       if (index >= 0) {
         this.#pendingShells.splice(index, 1);
         this.#discardShell(pending, 'decodeError');
-        if (this.#pendingShells[0]?.bitmap) this.#schedulePaint();
+        if (this.#pendingShells.some((shell) => shell.bitmap)) this.#schedulePaint();
       }
       return;
     }
@@ -755,12 +770,12 @@ export class Foldable3DCanvas {
     onApplied?.(frame);
     if (isFirst) {
       this.#flushPaint();
-    } else if (this.#pendingShells[0]?.bitmap) {
+    } else {
       this.#schedulePaint();
     }
   }
 
-  #discardShell(pending: PendingShell, cause: 'streamReplaced' | 'queue' | 'decodeError'): void {
+  #discardShell(pending: PendingShell, cause: 'streamReplaced' | 'queue' | 'decodeError' | 'late'): void {
     pending.bitmap?.close();
     bench?.modelFrameDiscarded(pending.frame.streamId, pending.frame.sequence, cause);
   }
@@ -777,15 +792,35 @@ export class Foldable3DCanvas {
     }
   }
 
-  #flushPaint(refreshMs?: number): void {
+  /**
+   * Shows the shell due at this refresh, if any, and paints. `videoChanged` is set when a new video
+   * picture was uploaded, which needs a paint even when the shell stays.
+   */
+  #flushPaint(refreshMs?: number, videoChanged = false): void {
     if (this.#destroyed) return;
-    // The video and shell callbacks may both run on one refresh. Keep the next shell for
-    // the following refresh in that case, so both frames are visible in order.
-    const next = this.#pendingShells[0];
-    const pending = refreshMs === undefined || refreshMs !== this.#lastShellRefresh ? next : undefined;
+    // The video and shell callbacks may both run on one refresh: pick the shell once per refresh.
+    let pending: PendingShell | undefined;
+    if (refreshMs === undefined || refreshMs !== this.#lastShellRefresh) {
+      const queue = this.#pendingShells;
+      let take: number;
+      if (this.#frame === null) {
+        // The first shell of all shows as soon as it is decoded.
+        take = queue[0]?.bitmap ? 1 : 0;
+      } else {
+        take = this.#clock.pick(queue.map((shell) => ({
+          presentationUs: shell.frame.presentationUs,
+          settled: shell.frame.settled,
+          ready: shell.bitmap !== null,
+        })), refreshMs ?? performance.now(), refreshMs !== undefined);
+      }
+      if (take > 0) {
+        const taken = queue.splice(0, take);
+        pending = taken.pop();
+        for (const late of taken) this.#discardShell(late, 'late');
+        this.#lastShellRefresh = refreshMs;
+      }
+    }
     if (pending?.bitmap) {
-      this.#pendingShells.shift();
-      this.#lastShellRefresh = refreshMs;
       const { frame, bitmap } = pending;
       this.#frame = frame;
       const gl = this.#gl;
@@ -801,12 +836,22 @@ export class Foldable3DCanvas {
         this.#ensureMask(frame.outgoing, true);
       }
     }
-    this.paint();
+    if (pending?.bitmap || videoChanged || refreshMs === undefined) this.paint();
     if (pending?.bitmap) {
       bench?.modelFramePainted(pending.frame.streamId, pending.frame.sequence, refreshMs);
       this.#updateHighlightSVG();
     }
-    if (this.#pendingShells[0]?.bitmap) this.#schedulePaint();
+    // Keep looking at each refresh while shells wait or a motion plays, so a queue that runs dry
+    // is noticed when it happens.
+    if (this.#pendingShells.some((shell) => shell.bitmap) || this.#clock.anchored) this.#schedulePaint();
+  }
+
+  /**
+   * Gives the canvas the host's clock as the page reads it, so a motion that starts while the page
+   * is busy does not play late throughout (see `ShellClock.hostToPageMs`).
+   */
+  setHostClock(hostToPageMs: (hostUs: number) => number | undefined): void {
+    this.#clock.hostToPageMs = hostToPageMs;
   }
 
   setHighlight(active: ElementHighlight | null, turns: number): void {
