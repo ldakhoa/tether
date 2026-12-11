@@ -34,7 +34,6 @@ export interface InspectorTab {
 /** The tabs, each with its Mac-style icon and the tool it needs. */
 export const TABS: readonly InspectorTab[] = [
   { id: 'settings', title: 'Device Settings', icon: 'sliders', tool: 'get_device_settings' },
-  { id: 'elements', title: 'Elements', icon: 'scope', tool: 'describe_ui' },
   { id: 'apps', title: 'Apps', icon: 'apps', tool: 'list_apps' },
   { id: 'logs', title: 'Reports', icon: 'document', tool: 'read_logs' },
   { id: 'actions', title: 'App Actions', icon: 'bolt', tool: 'send_push_notification' },
@@ -323,58 +322,6 @@ export function flattenTree(root: TreeElement | null | undefined): Array<{ eleme
   return rows;
 }
 
-/** The element at `path`, or null. */
-export function elementAt(root: TreeElement | null | undefined, path: string | null | undefined): TreeElement | null {
-  if (!root || !path) return null;
-  const steps = path.split('.').map(Number);
-  if (steps.shift() !== 0) return null;
-  let element: TreeElement | undefined = root;
-  for (const step of steps) {
-    element = element.children?.[step];
-    if (!element) return null;
-  }
-  return element;
-}
-
-function contains(frame: Rect | undefined, x: number, y: number): boolean {
-  return Boolean(frame && frame.width > 0 && frame.height > 0
-    && x >= frame.x && y >= frame.y && x < frame.x + frame.width && y < frame.y + frame.height);
-}
-
-/**
- * The deepest element whose frame holds the point (screen points), preferring a later sibling.
- * A blank sheet over the whole screen, such as the keyboard adds, gives way to what is under it.
- */
-export function deepestAt(root: TreeElement | null | undefined, x: number, y: number): TreeElement | null {
-  if (!root || !contains(root.frame, x, y)) return null;
-  let found: TreeElement = root;
-  const visit = (element: TreeElement): void => {
-    const children = element.children ?? [];
-    let sheet: TreeElement | null = null;
-    for (let index = children.length - 1; index >= 0; index -= 1) {
-      const child = children[index];
-      if (contains(child.frame, x, y)) {
-        if (!child.children?.length && !child.label && !child.identifier
-          && child.frame!.width >= root.frame!.width && child.frame!.height >= root.frame!.height) {
-          sheet ??= child;
-          continue;
-        }
-        found = child;
-        visit(child);
-        return;
-      }
-      if (!((child.frame?.width ?? 0) > 0 && (child.frame?.height ?? 0) > 0) && child.children?.length) {
-        const before = found;
-        visit(child);
-        if (found !== before) return;
-      }
-    }
-    if (sheet) found = sheet;
-  };
-  visit(root);
-  return found;
-}
-
 // MARK: Geometry
 
 /** Turns a rectangle in a `width` × `height` box a quarter turn clockwise, `turns` times. */
@@ -428,27 +375,6 @@ export function treePoint(x: number, y: number, treeScreen: Size, picture: Rect 
   return { x: back.rect.x, y: back.rect.y };
 }
 
-/** One outline row's text: the role, then the label or identifier, e.g. `Button “Sign In”`. */
-export function elementTitle(element: TreeElement): string {
-  const name = element.label || element.identifier || element.value;
-  return name ? `${element.role ?? ''} “${clip(name, 60)}”` : (element.role ?? '');
-}
-
-/** The selected element's rows for the details list, only those it has. */
-export function elementDetails(element: TreeElement): Array<[string, string]> {
-  const round = (value: number) => Math.round(Number(value) * 10) / 10;
-  const rows: Array<[string, string]> = [['Type', element.role ?? '']];
-  if (element.label) rows.push(['Label', element.label]);
-  if (element.identifier) rows.push(['Identifier', element.identifier]);
-  if (element.value) rows.push(['Value', element.value]);
-  if (element.hint) rows.push(['Hint', element.hint]);
-  const f = element.frame;
-  if (f) rows.push(['Frame', `${round(f.x)}, ${round(f.y)}, ${round(f.width)} × ${round(f.height)}`]);
-  if (element.enabled === false) rows.push(['Enabled', 'No']);
-  if (element.traits?.length) rows.push(['Traits', element.traits.join(', ')]);
-  return rows;
-}
-
 /** `list_apps` with `format: "json"`, user apps first, then by name. */
 export function parseApps(result: RemoteResult): InstalledAppEntry[] {
   const parsed = parseJSON<{ apps?: unknown }>(result, 'app list');
@@ -495,9 +421,4 @@ export function shortTime(time: string): string {
   const pad = (value: number, size = 2) => String(value).padStart(size, '0');
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.`
     + pad(date.getMilliseconds(), 3);
-}
-
-function clip(text: string, length: number): string {
-  const value = String(text);
-  return value.length > length ? `${value.slice(0, length - 1)}…` : value;
 }

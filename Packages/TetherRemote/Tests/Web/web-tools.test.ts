@@ -71,10 +71,10 @@ check('offers Shake on iPhone and iPad simulators only, with the Mac app’s sho
 
 check('shows the tabs whose tools the host offers, and none without tools', () => {
   const all = ['get_device_settings', 'describe_ui', 'list_apps', 'launch_app', 'terminate_app', 'read_logs', 'send_push_notification'].map((name) => ({ name, title: name }));
-  assert.deepEqual(tools.availableTabs(all), ['settings', 'elements', 'apps', 'logs', 'actions', 'network']);
+  assert.deepEqual(tools.availableTabs(all), ['settings', 'apps', 'logs', 'actions', 'network']);
   // Network shows with its tools, and on a Tether host without them, to say why.
   assert.deepEqual(tools.availableTabs([{ name: 'network_requests' }]), ['network']);
-  assert.deepEqual(tools.availableTabs([{ name: 'describe_ui' }]), ['elements', 'network']);
+  assert.deepEqual(tools.availableTabs([{ name: 'describe_ui' }]), ['network']);
   assert.deepEqual(tools.availableTabs([{ name: 'read_logs', title: 'Read logs' }]), ['logs']);
   const reportTools = [{ name: 'list_crash_reports' }, { name: 'read_crash_report' }];
   assert.deepEqual(tools.availableTabs(reportTools), ['logs']);
@@ -130,16 +130,12 @@ check('sends a tool call with its arguments as a JSON object', () => {
   assert.equal(tools.callToolMessage(1, 'A', 'describe_ui').argumentsJson, '{}');
 });
 
-check('reads the element tree and finds each element by its path', () => {
+check('reads the element tree and numbers each element by its path', () => {
   const tree = tools.parseTree(reply(JSON.stringify(TREE)));
   assert.equal(tree.screen.width, 400);
   const rows = tools.flattenTree(tree.root);
   assert.deepEqual(rows.map((row) => [row.element.path, row.depth]),
     [['0', 0], ['0.0', 1], ['0.1', 1], ['0.1.0', 2], ['0.2', 1], ['0.3', 1], ['0.4', 1]]);
-  assert.equal(tools.elementAt(tree.root, '0.1.0').identifier, 'email-field');
-  assert.equal(tools.elementAt(tree.root, '0.9'), null);
-  assert.equal(tools.elementAt(tree.root, '1'), null);
-  assert.equal(tools.elementAt(tree.root, null), null);
 });
 
 check('says plainly when the tree failed, was cut or is not JSON', () => {
@@ -150,32 +146,6 @@ check('says plainly when the tree failed, was cut or is not JSON', () => {
   assert.throws(() => tools.parseTree(reply('not json')), /cannot read/);
   assert.throws(() => tools.parseTree(reply('{"apps":[]}')), /cannot read/);
   assert.throws(() => tools.parseTree({ type: 'screenshot' }), /no element tree/);
-});
-
-check('inspect picks the deepest element under the point, the one drawn on top', () => {
-  const { root } = tools.parseTree(reply(JSON.stringify(TREE)));
-  assert.equal(tools.deepestAt(root, 50, 130).label, 'Welcome');
-  // Inside a group without a frame of its own.
-  assert.equal(tools.deepestAt(root, 50, 210).identifier, 'email-field');
-  // The badge is listed after the button, so it is drawn over it.
-  assert.equal(tools.deepestAt(root, 310, 280).identifier, 'badge');
-  assert.equal(tools.deepestAt(root, 100, 280).label, 'Sign In');
-  // A disabled element is still picked: the panel shows what is there.
-  assert.equal(tools.deepestAt(root, 30, 350).label, 'Help');
-  // Empty space is the application; beside the screen is nothing.
-  assert.equal(tools.deepestAt(root, 200, 700).role, 'Application');
-  assert.equal(tools.deepestAt(root, 500, 10), null);
-});
-
-check('inspect looks through a blank sheet over the whole screen', () => {
-  const sheet = { role: 'Group', frame: { x: 0, y: 0, width: 400, height: 800 }, enabled: true, traits: [], children: [] };
-  const { root } = tools.parseTree(reply(JSON.stringify({
-    ...TREE, root: { ...TREE.root, children: [...TREE.root.children, sheet] },
-  })));
-  assert.equal(tools.deepestAt(root, 100, 280).label, 'Sign In');
-  assert.equal(tools.deepestAt(root, 310, 280).identifier, 'badge');
-  // Where nothing else is, the sheet is what there is to pick.
-  assert.equal(tools.deepestAt(root, 200, 700).role, 'Group');
 });
 
 check('places a frame over the picture and maps a click back to tree points', () => {
@@ -249,10 +219,9 @@ check('after a turn the highlight follows the picture, whichever space the tree 
     width: 50 * layout.scale,
     height: 352 * layout.scale,
   });
-  // Inspect maps a click on the turned picture back to native points and picks the button.
+  // A click on the turned picture maps back to native points, inside the button.
   const point = tools.treePoint(rect.x + rect.width / 2, rect.y + rect.height / 2, tree.screen, screenRect, 1);
   near(point, { x: 200, y: 295 });
-  assert.equal(tools.deepestAt(tree.root, point.x, point.y).label, 'Sign In');
   // Three quarter turns (landscapeLeft): the top edge on the left.
   const left = frame.frameLayout(shape, 402, 874, 3, 1000, 600).screen;
   const leftRect = tools.elementRect(SIGN_IN, tree.screen, left, 3);
@@ -270,20 +239,6 @@ check('after a turn the highlight follows the picture, whichever space the tree 
   });
   // Upside down keeps the shape: the tree is taken as drawn.
   assert.equal(tools.treeTurns(tree.screen, frame.frameLayout(shape, 402, 874, 2, 600, 1000).screen, 2), 0);
-});
-
-check('names elements and lists only the details they have', () => {
-  const { root } = tools.parseTree(reply(JSON.stringify(TREE)));
-  assert.equal(tools.elementTitle(tools.elementAt(root, '0.2')), 'Button “Sign In”');
-  assert.equal(tools.elementTitle(tools.elementAt(root, '0.3')), 'Image “badge”');
-  assert.equal(tools.elementTitle(tools.elementAt(root, '0.1')), 'Group');
-  assert.equal(tools.elementTitle({ role: 'StaticText', label: 'x'.repeat(100) }).length, 'StaticText “”'.length + 60);
-  assert.deepEqual(tools.elementDetails(tools.elementAt(root, '0.2')), [
-    ['Type', 'Button'], ['Label', 'Sign In'], ['Identifier', 'sign-in'], ['Frame', '24, 270, 352 × 50'],
-  ]);
-  assert.deepEqual(tools.elementDetails(tools.elementAt(root, '0.4')).slice(-1), [['Enabled', 'No']]);
-  assert.deepEqual(tools.elementDetails({ role: 'Cell', frame: { x: 0.25, y: 1.04, width: 10, height: 2 }, traits: ['selected'] }),
-    [['Type', 'Cell'], ['Frame', '0.3, 1, 10 × 2'], ['Traits', 'selected']]);
 });
 
 check('lists apps, user apps first, and refuses an answer that is not a list', () => {
@@ -341,8 +296,6 @@ check('filters log lines by every word, ignoring case', () => {
 check('keeps device text as text', () => {
   // React escapes text nodes by default; neither the helpers nor the components parse device text
   // as HTML, and index.html stays within the host's strict Content-Security-Policy.
-  const element = { role: 'StaticText', label: '<img src=x onerror=alert(1)>', frame: { x: 0, y: 0, width: 1, height: 1 } };
-  assert.equal(tools.elementTitle(element), 'StaticText “<img src=x onerror=alert(1)>”');
   const sources = [
     ...readdirSync(join(web, 'lib')).map((file) => join(web, 'lib', file)),
     join(web, 'App.tsx'),

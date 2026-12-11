@@ -263,8 +263,7 @@ reverse proxy.
   `tether remote browser` (or an agent's `start_browser_pairing`) prints the link, an SSH forward
   and a pairing code to hand to someone elsewhere. The person at the Mac approves each pairing
   unless the run was started with `--allow start_browser_pairing`, and nothing of it is saved in
-  Settings. Beside the mirror, the page has a panel of debugging tools: the screen's element tree
-  (pick an element on the mirror to see its label, identifier, type and frame), read-only WebKit
+  Settings. Beside the mirror, the page has a panel of debugging tools: read-only WebKit
   inspection (page list, console, DOM HTML, CSS selector highlighting and picking an element by
   pointing at the mirror), installed apps with
   the Mac's scopes, launch and quit controls, Copy Bundle Identifier, read-only views of an app's

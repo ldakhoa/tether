@@ -53,6 +53,7 @@ import type {
   NetworkUnavailable,
   StatusTone,
 } from '../lib/network.ts';
+import { parseForegroundAppName } from '../lib/apps.ts';
 import { replyText } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool, Device } from '../types.ts';
@@ -89,9 +90,11 @@ interface NetworkTabProps {
   device: Device;
   /** False while another tab is shown: the list stays as it is and nothing is asked for. */
   active: boolean;
+  /** Whether the host lets this page find the app in front and launch it again. */
+  canRelaunch: boolean;
 }
 
-export function NetworkTab({ callTool, device, active }: NetworkTabProps) {
+export function NetworkTab({ callTool, device, active, canRelaunch }: NetworkTabProps) {
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
   const [status, setStatus] = useState<NetworkStatus | null>(null);
   const [entries, setEntries] = useState<readonly NetworkEntry[]>([]);
@@ -102,8 +105,10 @@ export function NetworkTab({ callTool, device, active }: NetworkTabProps) {
   const [paused, setPaused] = useState(false);
   const [newWhilePaused, setNewWhilePaused] = useState(0);
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [busy, setBusy] = useState<'' | 'start' | 'stop' | 'clear' | 'earlier' | 'export'>('');
+  const [busy, setBusy] = useState<'' | 'start' | 'stop' | 'clear' | 'earlier' | 'export' | 'relaunch'>('');
   const [notice, setNotice] = useState('');
+  /** The app the hint's button launched again, to say so until its requests arrive. */
+  const [relaunched, setRelaunched] = useState('');
 
   const nowRef = useRef<string | null>(null);
   const entriesRef = useRef(entries);
@@ -237,6 +242,26 @@ export function NetworkTab({ callTool, device, active }: NetworkTabProps) {
       }
       const next = await readStatus();
       if (action !== 'stop' && next) await reloadList();
+    } catch (failure) {
+      if (!isStale(failure)) setNotice(errorMessage(failure));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  /** Launches the app in front again, so that it starts on the proxy and its requests show. */
+  async function relaunchFrontApp() {
+    setBusy('relaunch');
+    setNotice('');
+    setRelaunched('');
+    try {
+      const front = parseForegroundAppName(replyText(await callTool('get_foreground_app'), 'foreground app'));
+      if (!front) {
+        setNotice(`No app is in front on ${device.name}. Open the app whose requests you want to see, then relaunch it.`);
+        return;
+      }
+      replyText(await callTool('launch_app', { bundle_id: front.bundleId, terminate_running: true }), 'relaunch reply');
+      setRelaunched(front.name);
     } catch (failure) {
       if (!isStale(failure)) setNotice(errorMessage(failure));
     } finally {
@@ -437,9 +462,26 @@ export function NetworkTab({ callTool, device, active }: NetworkTabProps) {
       </div>
 
       {showsRelaunchHint(status) && (
-        <p className="flex-none px-1 text-[11px] text-secondary" role="note">
-          Apps already running must be relaunched before their traffic shows here.
-        </p>
+        <div className="flex flex-none items-center gap-2 px-1">
+          <p className="flex-1 min-w-0 text-[11px] text-secondary" role="note">
+            {relaunched
+              ? `Relaunched ${relaunched}. Its requests show here as it makes them.`
+              : 'Apps already running must be relaunched before their traffic shows here.'}
+          </p>
+          {canRelaunch && (
+            <MacTooltip label="Quit the app in front and open it again">
+              <button
+                type="button"
+                id="network-relaunch"
+                className="push-button small flex-none"
+                disabled={busy !== ''}
+                onClick={() => void relaunchFrontApp()}
+              >
+                {busy === 'relaunch' ? 'Relaunching…' : 'Relaunch App'}
+              </button>
+            </MacTooltip>
+          )}
+        </div>
       )}
       {capturing && status?.routing === 'manual' && status.certificateStep && (
         <p className="flex-none px-1 text-[11px] text-secondary" role="note">{status.certificateStep}</p>

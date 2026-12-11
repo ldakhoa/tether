@@ -1239,11 +1239,6 @@
     content: " · ";
   }
 
-  /* Element Tree Row Depth */
-  .element-row {
-    padding-left: calc(6px + var(--depth, 0) * 12px);
-  }
-
   /* MARK: Toast Banner */
 
   .toast {

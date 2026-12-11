@@ -24,7 +24,6 @@ import {
   TOOLS_PROTOCOL_VERSION,
   availableTabs,
   callToolMessage,
-  deepestAt,
   elementRect,
   replyText,
   treePoint,
@@ -74,7 +73,6 @@ import type {
   ElementTree,
   FoldTarget,
   HardwareButton,
-  InspectAPI,
   MirrorView,
   Orientation,
   Rect,
@@ -237,7 +235,6 @@ export function App() {
   const connectionRef = useRef<Connection | null>(null);
   const mirrorRef = useRef<Mirror | null>(null);
   const inputRef = useRef<InputController | null>(null);
-  const inspectApiRef = useRef<InspectAPI | null>(null);
   const highlightStateRef = useRef<ElementHighlight | null>(null);
 
   // Core UI state.
@@ -303,10 +300,9 @@ export function App() {
     canZoomIn: true,
     canZoomOut: true,
   });
-  const [inspecting, setInspecting] = useState(false);
-  // The Web Views tab's element picker, which takes the stage the way Inspect does.
+  // The Web Views tab's element picker, which takes the stage: input does not reach the device.
   const [stagePicker, setStagePicker] = useState<StagePicker | null>(null);
-  const stageMode: StageMode = inspecting || stagePicker ? 'inspect'
+  const stageMode: StageMode = stagePicker ? 'inspect'
     : designTools.measuring ? 'measure' : designTools.magnifying ? 'magnify' : null;
   const stageModeRef = useRef(stageMode);
   stageModeRef.current = stageMode;
@@ -488,7 +484,6 @@ export function App() {
     }
     gridActiveRef.current = true;
     syncMirror();
-    setInspecting(false);
     setGridActive(true);
   }, [syncMirror]);
 
@@ -671,7 +666,6 @@ export function App() {
           input.cancelAll();
           setDevicesReady(false);
           setOfferedTools([]);
-          setInspecting(false);
         }),
       ];
 
@@ -1049,40 +1043,20 @@ export function App() {
 
   const handleInspectMove = useCallback((event: ReactPointerEvent) => {
     event.stopPropagation();
-    if (stagePicker) {
-      stagePicker.move(inspectTreePoint(event, stagePicker));
-      return;
-    }
-    const api = inspectApiRef.current;
-    const tree = api?.getTree();
-    if (!api || !tree) return;
-    const point = inspectTreePoint(event, tree);
-    api.hover(point ? deepestAt(tree.root, point.x, point.y)?.path ?? null : null);
+    stagePicker?.move(inspectTreePoint(event, stagePicker));
   }, [inspectTreePoint, stagePicker]);
 
-  const handleInspectDown = useCallback(async (event: ReactPointerEvent) => {
+  const handleInspectDown = useCallback((event: ReactPointerEvent) => {
     event.preventDefault();
     event.stopPropagation();
     if (event.pointerType === 'mouse' && event.button !== 0) return;
-    if (stagePicker) {
-      const point = inspectTreePoint(event, stagePicker);
-      if (point) stagePicker.pick(point);
-      return;
-    }
-    const api = inspectApiRef.current;
-    if (!api) return;
-    const savedEvent = { clientX: event.clientX, clientY: event.clientY };
-    const refreshed = await api.refreshTree();
-    if (!refreshed) return;
-    const point = inspectTreePoint(savedEvent, refreshed);
-    const element = point ? deepestAt(refreshed.root, point.x, point.y) : null;
-    setInspecting(false);
-    if (element) api.select(element.path);
+    if (!stagePicker) return;
+    const point = inspectTreePoint(event, stagePicker);
+    if (point) stagePicker.pick(point);
   }, [inspectTreePoint, stagePicker]);
 
   const handleInspectLeave = useCallback(() => {
     stagePicker?.move(null);
-    inspectApiRef.current?.hover(null);
   }, [stagePicker]);
 
   const tapScreen = useCallback((point: Point, treeScreen: Size) => inputRef.current?.tapAt(point, treeScreen) ?? false, []);
@@ -1758,7 +1732,6 @@ export function App() {
           selectedDevice={selectedDevice}
           device={liveDevice}
           connection={connectionRef.current}
-          mirror={mirrorRef.current}
           mirrorView={mirrorView}
           statistics={statisticsStore}
           booting={Boolean(selectedDevice && (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting'))}
@@ -1767,13 +1740,9 @@ export function App() {
           onBoot={(dev) => void bootDevice(dev)}
           onShutdown={askToShutDown}
           mirrorOrientation={mirrorView.orientation}
-          mirrorStatus={mirrorView.status}
-          inspecting={inspecting}
-          onSetInspecting={setInspecting}
           onStagePicker={setStagePicker}
           onHighlightChange={handleHighlightChange}
           onTapScreen={tapScreen}
-          inspectApiRef={inspectApiRef}
           onResizeStart={(event) => startPanelResize('inspector', event)}
         />
       </div>

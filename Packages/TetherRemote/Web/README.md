@@ -164,7 +164,7 @@ reports gesture events. The page does not zoom while the pointer is on the pictu
 while dragging pinches about the centre of the screen. Pinching and scrolling outside the device
 picture keep their usual behavior in the browser.
 
-While the Elements tab's element picker, the Web Views tab's **Select Element**, the **Measure**
+While the Web Views tab's **Select Element**, the **Measure**
 tool or the **Magnifier** is on, the screen belongs to that tool: clicks, drags, scrolling,
 pinching, keys and paste on it do not reach the device.
 
@@ -444,6 +444,11 @@ file in the page, in the layout of Tether's own export, with bodies cut at 256 K
 bodies left out (marked `_truncated`); `network_export_har` is not offered, since it writes its
 file on the Mac. Copies go to the clipboard of the computer the browser runs on, never the Mac's.
 Network Conditions applies a preset or custom values with `network_set_conditions`.
+
+A simulator's app is captured only when it starts while capture is on. Until the first request
+arrives the tab says so, with **Relaunch App**: it asks which app is in front
+(`get_foreground_app`) and starts it again (`launch_app` with `terminate_running`), when the host
+offers both tools.
 
 The Mac's **Allow Network Capture in the Browser** setting, on at first, controls the tab; with it
 off the tab says where to turn it on. A capture a browser started stops a minute after the last

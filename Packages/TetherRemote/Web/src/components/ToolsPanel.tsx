@@ -1,22 +1,18 @@
 // The debugging & info inspector column beside the mirror: Device Settings, Device Info &
-// Session, Elements tree & picker, Apps list & launch/quit controls, Logs (with level/window
+// Session, Apps list & launch/quit controls, Logs (with level/window
 // filters) & Diagnostic Reports, App Actions (Push/Permissions/Relaunch), Accessibility Audit, Web
 // Views and Network.
 
-import { Check, ChevronRight, Copy } from 'lucide-react';
+import { Check, Copy } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, KeyboardEvent, RefObject } from 'react';
+import type { KeyboardEvent } from 'react';
 import type { Connection } from '../lib/connection.ts';
 import type { StatisticsStore } from '../lib/liveStore.ts';
-import type { Mirror } from '../lib/mirror.ts';
 import { errorMessage } from '../types.ts';
 import type {
   CallTool,
   Device,
   ElementHighlight,
-  ElementTree,
-  InspectAPI,
-  MirrorStatus,
   MirrorView,
   Orientation,
   RemoteTool,
@@ -32,14 +28,9 @@ import {
   availableTabs,
   canReadReports,
   callToolMessage,
-  elementAt,
-  elementDetails,
-  elementTitle,
   filterLogs,
-  flattenTree,
   parseApps,
   parseLogs,
-  parseTree,
   replyText,
   shortTime,
 } from '../lib/tools.ts';
@@ -56,7 +47,6 @@ import { Icon } from './Icon.tsx';
 import { NetworkTab } from './NetworkTab.tsx';
 import { WebViewsTab } from './WebViewsTab.tsx';
 import { forPeople } from '../lib/wording.ts';
-import { rereadTree } from '../lib/screenCheck.ts';
 import { appScopeOptions, appsInList, isDeveloperApp } from '../lib/apps.ts';
 import type { AppScope } from '../lib/apps.ts';
 import { AppRow } from './AppRow.tsx';
@@ -64,8 +54,6 @@ import { UserDefaultsView } from './UserDefaultsView.tsx';
 import { AppFilesView } from './AppFilesView.tsx';
 
 const TAB_KEY = 'tether.remote.toolsTab';
-/** How often the Elements tab reads the screen again while an element is outlined or picked. */
-const SCREEN_CHECK_MS = 2000;
 
 const REPORT_SECTIONS = [
   { value: 'logs', label: 'Logs' },
@@ -106,14 +94,6 @@ function appBadgeStyle(key: string): string {
   return BADGE_PALETTE[Math.abs(hash) % BADGE_PALETTE.length];
 }
 
-function roleAccentClass(role?: string): string {
-  const lower = (role ?? '').toLowerCase();
-  if (lower.includes('button') || lower.includes('link')) return 'text-accent-text';
-  if (lower.includes('textfield') || lower.includes('secure') || lower.includes('search')) return 'text-success';
-  if (lower.includes('image') || lower.includes('icon')) return 'text-warning';
-  return 'text-secondary';
-}
-
 function readStorage(key: string) {
   try {
     return localStorage.getItem(key);
@@ -143,7 +123,6 @@ interface ToolsPanelProps {
   selectedDevice: Device | null;
   device: Device | null;
   connection: Connection | null;
-  mirror: Mirror | null;
   mirrorView: MirrorView;
   statistics: StatisticsStore;
   booting: boolean;
@@ -152,14 +131,10 @@ interface ToolsPanelProps {
   onBoot: (device: Device) => void;
   onShutdown: (device: Device) => void;
   mirrorOrientation: Orientation;
-  mirrorStatus: MirrorStatus;
-  inspecting: boolean;
-  onSetInspecting: (value: boolean) => void;
   onStagePicker: (picker: StagePicker | null) => void;
   onHighlightChange: (value: ElementHighlight | null) => void;
   /** Taps a point of the element tree's screen; false when the screen takes no touch now. */
   onTapScreen: (point: Point, treeScreen: Size) => boolean;
-  inspectApiRef: RefObject<InspectAPI | null>;
   onResizeStart?: (event: React.PointerEvent<HTMLDivElement>) => void;
 }
 
@@ -182,7 +157,6 @@ export function ToolsPanel({
   selectedDevice,
   device,
   connection,
-  mirror,
   mirrorView,
   statistics,
   booting,
@@ -191,13 +165,9 @@ export function ToolsPanel({
   onBoot,
   onShutdown,
   mirrorOrientation,
-  mirrorStatus,
-  inspecting,
-  onSetInspecting,
   onStagePicker,
   onHighlightChange,
   onTapScreen,
-  inspectApiRef,
   onResizeStart,
 }: ToolsPanelProps) {
   const toolTabIds = useMemo(() => availableTabs(offeredTools), [offeredTools]);
@@ -206,7 +176,7 @@ export function ToolsPanel({
   const hasReports = canReadReports(toolNames);
 
   // Build ordered inspector tabs: Settings, Info (always when a device is selected),
-  // Elements, Apps, Reports, App Actions, Accessibility, Web Views, Network.
+  // Apps, Reports, App Actions, Accessibility, Web Views, Network.
   const visibleTabs = useMemo<VisibleInspectorTab[]>(() => {
     const list: VisibleInspectorTab[] = [];
     const byId = new Map(TABS.map((t) => [t.id, t]));
@@ -221,7 +191,6 @@ export function ToolsPanel({
     if (selectedDevice) {
       list.push({ id: 'info', title: 'Info', icon: 'info' });
     }
-    pushTool('elements');
     pushTool('apps');
     pushTool('logs');
     pushTool('actions');
@@ -242,14 +211,6 @@ export function ToolsPanel({
   const [networkOpened, setNetworkOpened] = useState(false);
   if (shown && activeTab === 'network' && !networkOpened) setNetworkOpened(true);
 
-  const [tree, setTree] = useState<ElementTree | null>(null);
-  const [treeFilter, setTreeFilter] = useState('');
-  const [collapsedPaths, setCollapsedPaths] = useState(() => new Set<string>());
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const [hoverPath, setHoverPath] = useState<string | null>(null);
-  const [treeStatus, setTreeStatus] = useState('');
-  const [treeBusy, setTreeBusy] = useState(false);
-
   const [apps, setApps] = useState<InstalledApp[]>([]);
   const [appsFilter, setAppsFilter] = useState('');
   const [appScope, setAppScope] = useState<AppScope>('all');
@@ -269,15 +230,10 @@ export function ToolsPanel({
   const [copiedLogs, setCopiedLogs] = useState(false);
 
   const generationRef = useRef(0);
-  const treeOrientationRef = useRef<Orientation | null>(null);
   const logsInFlightRef = useRef(false);
   const logsListRef = useRef<HTMLOListElement>(null);
-  const treeListRef = useRef<HTMLUListElement>(null);
   const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const treeRef = useRef<ElementTree | null>(null);
   const deviceIdRef = useRef<string | null>(null);
-
-  treeRef.current = tree;
 
   const deviceId = device?.id;
   // Advance generation synchronously during render before any keyed child's mount `useEffect`
@@ -302,27 +258,6 @@ export function ToolsPanel({
     if (result.type !== 'screenshot') throw new Error('Tether sent no picture.');
     return result.png;
   }, [connection]);
-
-  const refreshTree = useCallback(async () => {
-    if (!device) return null;
-    setTreeBusy(true);
-    setTreeStatus('Reading the screen…');
-    const orientation = mirror?.orientation ?? mirrorOrientation;
-    try {
-      const parsed = parseTree(await callTool('describe_ui', { format: 'json' }));
-      treeOrientationRef.current = orientation;
-      setTree(parsed);
-      setSelectedPath((current) => (elementAt(parsed.root, current) ? current : null));
-      setTreeStatus(parsed.omitted ? `${parsed.omitted} more elements are not shown.` : '');
-      return parsed;
-    } catch (error) {
-      if (error instanceof StaleReply) return null;
-      setTreeStatus(errorMessage(error));
-      return null;
-    } finally {
-      setTreeBusy(false);
-    }
-  }, [callTool, device, mirror, mirrorOrientation]);
 
   const refreshApps = useCallback(async () => {
     if (!device) return;
@@ -367,44 +302,19 @@ export function ToolsPanel({
     const nextId = deviceId ?? null;
     if (nextId === prevResetDeviceIdRef.current) return;
     prevResetDeviceIdRef.current = nextId;
-    treeOrientationRef.current = null;
-    setTree(null);
-    setCollapsedPaths(new Set());
-    setSelectedPath(null);
-    setHoverPath(null);
     setApps([]);
     setAppData(null);
     setLogs([]);
-    setTreeStatus('');
     setAppsStatus('');
     setLogsStatus('');
-    onSetInspecting(false);
-  }, [deviceId, onSetInspecting]);
-
-  // Turn inspect mode off whenever the panel or Elements tab hides.
-  useEffect(() => {
-    if (!shown || activeTab !== 'elements' || !device) {
-      onSetInspecting(false);
-      setHoverPath(null);
-    }
-  }, [shown, activeTab, device, onSetInspecting]);
+  }, [deviceId]);
 
   // Load the shown tab's data the first time it opens for the current device.
   useEffect(() => {
     if (!shown || !device) return;
-    if (activeTab === 'elements' && !tree && !treeBusy) refreshTree();
     if ((activeTab === 'apps' || activeTab === 'actions') && !apps.length && !appsBusy && !appsStatus) refreshApps();
     if (logsActive && !logs.length && !logsInFlightRef.current && !logsStatus) refreshLogs();
-  }, [shown, activeTab, device, tree, apps.length, logs.length, treeBusy, appsBusy, appsStatus, logsStatus, logsActive, refreshTree, refreshApps, refreshLogs]);
-
-  // A turned device lays its screen out again: read the tree in the new orientation.
-  useEffect(() => {
-    if (shown && activeTab === 'elements' && tree && device && mirrorStatus === 'live'
-        && treeOrientationRef.current !== null && treeOrientationRef.current !== mirrorOrientation) {
-      treeOrientationRef.current = mirrorOrientation;
-      refreshTree();
-    }
-  }, [shown, activeTab, tree, device, mirrorStatus, mirrorOrientation, refreshTree]);
+  }, [shown, activeTab, device, apps.length, logs.length, appsBusy, appsStatus, logsStatus, logsActive, refreshApps, refreshLogs]);
 
   // Poll logs while they are shown, the page is visible and Follow is on.
   useEffect(() => {
@@ -423,107 +333,6 @@ export function ToolsPanel({
     };
   }, [logsActive, device, logsFollow, refreshLogs]);
 
-  // While an element is outlined or the picker is on, read the screen again every few seconds, as
-  // the Accessibility tab does, so that the outline goes when the screen changes and the picker
-  // chooses among what is shown now (a search field's suggestions cover the list below them).
-  useEffect(() => {
-    if (!shown || activeTab !== 'elements' || !tree || !device || mirrorStatus !== 'live') return undefined;
-    if (!selectedPath && !inspecting) return undefined;
-    let current = true;
-    let timer = 0;
-    const check = async () => {
-      if (document.visibilityState === 'visible' && !treeBusy) {
-        try {
-          const now = parseTree(await callTool('describe_ui', { format: 'json' }));
-          const next = current ? rereadTree(tree, now, selectedPath) : null;
-          if (next) {
-            setTree(next.tree);
-            setSelectedPath(next.selectedPath);
-            setHoverPath(null);
-            setTreeStatus(next.tree.omitted ? `${next.tree.omitted} more elements are not shown.` : '');
-          }
-        } catch {
-          // A failed read leaves the tree as it was; Refresh Elements shows the error.
-        }
-      }
-      if (current) timer = window.setTimeout(check, SCREEN_CHECK_MS);
-    };
-    timer = window.setTimeout(check, SCREEN_CHECK_MS);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [shown, activeTab, tree, device, mirrorStatus, selectedPath, inspecting, treeBusy, callTool]);
-
-  // Hovering while inspecting needs a tree to pick from.
-  useEffect(() => {
-    if (inspecting && !tree && device && !treeBusy) refreshTree();
-  }, [inspecting, tree, device, treeBusy, refreshTree]);
-
-  // Escape leaves inspect mode before reaching the device.
-  useEffect(() => {
-    if (!inspecting) return undefined;
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onSetInspecting(false);
-      }
-    };
-    document.addEventListener('keydown', onKeyDown, { capture: true });
-    return () => document.removeEventListener('keydown', onKeyDown, { capture: true });
-  }, [inspecting, onSetInspecting]);
-
-  // Expose inspect helpers to App / Stage without re-rendering on pointer move.
-  useEffect(() => {
-    inspectApiRef.current = {
-      getTree: () => treeRef.current,
-      refreshTree,
-      hover: (path) => setHoverPath(path),
-      select: (path) => {
-        const parts = path.split('.');
-        if (parts.length > 1) {
-          setCollapsedPaths((prev) => {
-            if (!prev.size) return prev;
-            const next = new Set(prev);
-            let changed = false;
-            for (let i = 1; i < parts.length; i += 1) {
-              const ancestor = parts.slice(0, i).join('.');
-              if (next.delete(ancestor)) changed = true;
-            }
-            return changed ? next : prev;
-          });
-        }
-        setSelectedPath(path);
-        setHoverPath(null);
-        requestAnimationFrame(() => {
-          const row = treeListRef.current?.querySelector<HTMLButtonElement>(`.element-row[data-path="${CSS.escape(path)}"]`);
-          row?.scrollIntoView({ block: 'nearest' });
-        });
-      },
-    };
-    return () => { inspectApiRef.current = null; };
-  }, [inspectApiRef, refreshTree]);
-
-  // Tell Stage which element (if any) to highlight when on the Elements tab.
-  const activeElement = useMemo(() => {
-    if (!shown || activeTab !== 'elements' || !tree) return null;
-    const path = hoverPath ?? selectedPath;
-    const element = elementAt(tree.root, path);
-    if (!element?.frame) return null;
-    return {
-      frame: element.frame,
-      treeScreen: tree.screen,
-      isHover: hoverPath !== null && hoverPath !== selectedPath,
-    };
-  }, [shown, activeTab, tree, hoverPath, selectedPath]);
-
-  useEffect(() => {
-    if (activeTab !== 'accessibility' && activeTab !== 'webviews') {
-      onHighlightChange(activeElement);
-    }
-  }, [activeTab, activeElement, onHighlightChange]);
-
   const uprightScreen = useMemo<Size | null>(() => {
     const info = mirrorView.info;
     if (!info || !info.pointWidth || !info.pointHeight) return null;
@@ -533,37 +342,6 @@ export function ToolsPanel({
       height: turned ? info.pointWidth : info.pointHeight,
     };
   }, [mirrorView.info, mirrorOrientation]);
-
-  const allTreeRows = useMemo(() => flattenTree(tree?.root), [tree]);
-  const visibleTreeRows = useMemo(() => {
-    const query = treeFilter.trim().toLowerCase();
-    if (query) {
-      return allTreeRows.filter(({ element }) => {
-        const hay = `${element.role ?? ''} ${element.label ?? ''} ${element.identifier ?? ''} ${element.value ?? ''}`.toLowerCase();
-        return hay.includes(query);
-      });
-    }
-    if (!collapsedPaths.size) return allTreeRows;
-    const result: typeof allTreeRows = [];
-    let skippedDepth: number | null = null;
-    for (const row of allTreeRows) {
-      if (skippedDepth !== null) {
-        if (row.depth > skippedDepth) continue;
-        skippedDepth = null;
-      }
-      result.push(row);
-      if (collapsedPaths.has(row.element.path)) {
-        skippedDepth = row.depth;
-      }
-    }
-    return result;
-  }, [allTreeRows, treeFilter, collapsedPaths]);
-
-  const selectedElement = useMemo(() => elementAt(tree?.root, selectedPath), [tree, selectedPath]);
-  const detailsRows = useMemo(
-    () => (selectedElement ? elementDetails(selectedElement) : []),
-    [selectedElement],
-  );
 
   const isAndroidDevice = device?.platform === 'android';
   const filteredApps = useMemo(
@@ -623,15 +401,6 @@ export function ToolsPanel({
     const next = tabIds[(index + step + tabIds.length) % tabIds.length];
     showTab(next);
     tabButtonRefs.current[next]?.focus();
-  }
-
-  function toggleCollapse(path: string) {
-    setCollapsedPaths((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
   }
 
   async function handleAppAction(tool: 'launch_app' | 'terminate_app', app: InstalledApp) {
@@ -740,145 +509,6 @@ export function ToolsPanel({
         className="flex flex-1 flex-col min-h-0"
         hidden={!needsRunningDevice || noRunningDevice}
       >
-        {/* Elements tab */}
-        <section
-          id="panel-elements"
-          className="inspector-panel flex flex-1 flex-col gap-2 min-h-0 px-3"
-          role="tabpanel"
-          data-tab="elements"
-          aria-labelledby="tab-elements"
-          hidden={activeTab !== 'elements'}
-        >
-          <div className="inspector-bar flex flex-none items-center gap-1.5">
-            <MacTooltip label="Pick an element on the screen (Esc stops)">
-              <button
-                id="tree-inspect"
-                type="button"
-                className="push-button small flex-none"
-                aria-pressed={inspecting}
-                disabled={noRunningDevice}
-                onClick={() => onSetInspecting(!inspecting)}
-              >
-                <Icon name="scope" className="icon w-3.5 h-3.5" />
-                Inspect
-              </button>
-            </MacTooltip>
-            <MacSearchField
-              value={treeFilter}
-              placeholder="Filter elements"
-              ariaLabel="Filter elements"
-              onChange={setTreeFilter}
-            />
-          </div>
-
-          <div className="mac-card inspector-list flex flex-1 flex-col min-h-0 overflow-hidden">
-            <ul
-              ref={treeListRef}
-              id="tree"
-              className="flex-1 min-h-0 m-0 p-1 overflow-auto thin-scroll list-none"
-              role="tree"
-              aria-label="Elements on the screen"
-            >
-              {visibleTreeRows.length === 0 && !treeBusy && (
-                <li className="px-2.5 py-6 text-center text-[11.5px] text-secondary">
-                  {treeFilter ? 'No matching elements.' : 'No elements loaded.'}
-                </li>
-              )}
-              {visibleTreeRows.map(({ element, depth }) => {
-                const hasChildren = Boolean(element.children?.length);
-                const isCollapsed = collapsedPaths.has(element.path);
-                const nameText = element.label || element.identifier || '';
-                return (
-                  <li key={element.path} role="none" className="flex items-center">
-                    <button
-                      type="button"
-                      className="element-row group flex items-center gap-1 w-full min-h-[24px] py-0.5 pr-2 border-0 rounded-[6px] bg-transparent text-[11.5px] text-left truncate hover:bg-hover aria-selected:bg-selection aria-selected:font-medium transition-colors"
-                      role="treeitem"
-                      aria-level={depth + 1}
-                      aria-expanded={hasChildren && !treeFilter ? !isCollapsed : undefined}
-                      aria-selected={element.path === selectedPath}
-                      data-path={element.path}
-                      data-disabled={element.enabled === false ? 'true' : undefined}
-                      style={{ '--depth': String(treeFilter ? 0 : Math.min(depth, 20)) } as CSSProperties}
-                      title={elementTitle(element)}
-                      onClick={() => setSelectedPath(element.path)}
-                      onPointerEnter={() => setHoverPath(element.path)}
-                      onPointerLeave={() => setHoverPath(null)}
-                    >
-                      {hasChildren && !treeFilter ? (
-                        <span
-                          role="presentation"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            toggleCollapse(element.path);
-                          }}
-                          className="flex items-center justify-center w-3.5 h-3.5 flex-none rounded hover:bg-pressed text-tertiary"
-                        >
-                          <ChevronRight
-                            className={`w-3 h-3 transition-transform duration-150 ${isCollapsed ? '' : 'rotate-90'}`}
-                            strokeWidth={2}
-                            aria-hidden
-                          />
-                        </span>
-                      ) : (
-                        <span className="w-3.5 flex-none" aria-hidden="true" />
-                      )}
-                      <span className={`font-medium flex-none ${roleAccentClass(element.role)}`}>
-                        {element.role || 'Element'}
-                      </span>
-                      {nameText && (
-                        <span className={`truncate ${element.enabled === false ? 'text-tertiary line-through' : 'text-primary'}`}>
-                          “{nameText}”
-                        </span>
-                      )}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-
-          <dl
-            id="element-details"
-            className="mac-card details grid grid-cols-[max-content_minmax(0,1fr)] flex-none max-h-[38%] px-2.5 overflow-auto thin-scroll text-[11.5px]"
-            aria-label="Selected element"
-            hidden={!selectedElement}
-          >
-            {detailsRows.flatMap(([term, value], index) => [
-              <dt
-                key={`${term}-dt`}
-                className={`py-1.5 pr-3 text-secondary ${index > 0 ? 'border-t border-separator' : ''}`}
-              >
-                {term}
-              </dt>,
-              <dd
-                key={`${term}-dd`}
-                className={`m-0 py-1.5 text-right text-primary break-words select-text font-mono text-[11px] ${index > 0 ? 'border-t border-separator' : ''}`}
-              >
-                {value}
-              </dd>,
-            ])}
-          </dl>
-
-          <footer className="inspector-footer flex flex-none items-center gap-2 min-h-[36px] mt-auto -mx-3 pl-3.5 pr-2 py-1 border-t border-separator">
-            <span id="tree-status" className="inspector-status flex-1 min-w-0 text-[11px] text-secondary break-words" role="status">
-              {treeStatus || (tree ? `${allTreeRows.length} elements` : '')}
-            </span>
-            <MacTooltip label="Refresh Elements" side="top">
-              <button
-                id="tree-refresh"
-                type="button"
-                className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-accent hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
-                aria-label="Refresh Elements"
-                disabled={treeBusy}
-                onClick={() => refreshTree()}
-              >
-                <Icon name="refresh" className={`icon w-3.5 h-3.5 ${treeBusy ? 'animate-spin' : ''}`} />
-              </button>
-            </MacTooltip>
-          </footer>
-        </section>
-
         {/* Apps tab */}
         <section
           id="panel-apps"
@@ -1186,7 +816,13 @@ export function ToolsPanel({
             aria-labelledby="tab-network"
             hidden={!(shown && activeTab === 'network')}
           >
-            <NetworkTab key={deviceId} callTool={callTool} device={device} active={shown && activeTab === 'network'} />
+            <NetworkTab
+              key={deviceId}
+              callTool={callTool}
+              device={device}
+              active={shown && activeTab === 'network'}
+              canRelaunch={toolNames.has('launch_app') && toolNames.has('get_foreground_app')}
+            />
           </section>
         )}
 

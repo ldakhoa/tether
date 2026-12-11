@@ -270,13 +270,6 @@ export interface StagePicker {
   pick: (point: Point) => void;
 }
 
-export interface InspectAPI {
-  getTree: () => ElementTree | null;
-  refreshTree: () => Promise<ElementTree | null>;
-  hover: (path: string | null) => void;
-  select: (path: string) => void;
-}
-
 export interface Screenshot {
   url: string;
   blob: Blob;

@@ -58,6 +58,12 @@ export function parseForegroundApp(answer: string): string | null {
   return match ? match[1] : null;
 }
 
+/** The name and identifier in `get_foreground_app`'s answer, or null when it names no app. */
+export function parseForegroundAppName(answer: string): { name: string; bundleId: string } | null {
+  const match = /^Foreground app: (.*) \(([^()\s]+)\)\.$/s.exec(answer.trim());
+  return match ? { name: match[1].trim() || match[2], bundleId: match[2] } : null;
+}
+
 /**
  * The app App Actions starts on, as on the Mac: the one in front when a developer installed it,
  * else the first of the developer's apps by name, else none.

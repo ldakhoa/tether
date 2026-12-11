@@ -11,6 +11,7 @@ import {
   appsInList,
   defaultTarget,
   parseForegroundApp,
+  parseForegroundAppName,
   payloadTarget,
   readPayloadFile,
   targetAppGroups,
@@ -72,6 +73,9 @@ test('the app in front is read from the tool’s sentence, which is still the to
   assert.equal(parseForegroundApp('Foreground app: Notes (com.example.Notes).'), 'com.example.Notes');
   assert.equal(parseForegroundApp('Foreground app: Notes (beta) (com.example.Notes).'), 'com.example.Notes');
   assert.equal(parseForegroundApp('No app is in the foreground (the Home Screen, or the device cannot tell).'), null);
+  assert.deepEqual(parseForegroundAppName('Foreground app: Notes (beta) (com.example.Notes).'),
+    { name: 'Notes (beta)', bundleId: 'com.example.Notes' });
+  assert.equal(parseForegroundAppName('No app is in the foreground (the Home Screen, or the device cannot tell).'), null);
 });
 
 test('App Actions starts on the developer’s app in front, else their first by name', () => {
