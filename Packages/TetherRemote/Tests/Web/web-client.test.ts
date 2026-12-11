@@ -65,7 +65,7 @@ check('makes identities with fresh 32-byte keys', () => {
 check('reads typed pairing codes', () => {
   assert.equal(protocol.normalizeCode(' 123 456 '), '123456');
   assert.equal(protocol.normalizeCode('123-456'), '123456');
-  assert.equal(protocol.protocolVersion(), 6);
+  assert.equal(protocol.protocolVersion(), 7);
 });
 
 /**
@@ -80,7 +80,7 @@ function assertClientHello(bytes) {
   const body = bytes.subarray(5);
   assert.deepEqual([...body.subarray(0, 4)], [...Buffer.from('TTHR')]);
   // Big-endian minimum and maximum versions: older hosts still pair without newer features.
-  assert.deepEqual([...body.subarray(4, 8)], [0, 1, 0, 6]);
+  assert.deepEqual([...body.subarray(4, 8)], [0, 1, 0, 7]);
 }
 
 check('a pairing client opens with the Tether hello', () => {

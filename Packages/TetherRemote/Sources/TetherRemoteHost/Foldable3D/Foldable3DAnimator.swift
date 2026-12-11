@@ -13,8 +13,11 @@ import TetherRemoteKit
 ///   (0.22 s) and hardware button presses (0.05 s in, 0.12 s out).
 /// - Immediate `openingPreview` when unfolding from the closed cover display, keeping the cover's
 ///   picture turning away on its half while the inner display lights up.
-/// - Flow-controlled frame pacing during motion, followed by one
-///   full-Retina settled frame (up to 2048 px) once all springs come to rest.
+/// - Springs stepped in fixed steps of animation time (`Foldable3DMotionClock`), each frame stamped
+///   with the time it should be shown at, rendered at most a short lead ahead of real time and
+///   flow-controlled by the browser's acknowledgements, followed by one full-Retina settled frame
+///   (up to 2048 px) once all springs come to rest.
+/// - The PNG encode of one frame overlaps the GPU render of the next; frames are sent in order.
 @MainActor
 final class Foldable3DAnimator {
     private let streamID: UInt32
@@ -98,27 +101,46 @@ final class Foldable3DAnimator {
 
     private var hasSentFirstFrame = false
     private var drawnPose: Pose?
+    /// A pose is being drawn on the GPU.
     private var isRendering = false
+    /// Drawn shells waiting for their encode and send.
+    private var encodesInFlight = 0
+    /// Frames rendered or being rendered that have not been sent yet.
+    private var unsentFrames: UInt64 = 0
+    /// Sends the encoded shells in the order they were drawn.
+    private var sendChain: Task<Void, Never>?
     private var needsRender = false
     private var stopped = false
 
     private var sequence: UInt64 = 0
     private var ackedSequence: UInt64 = 0
-    private var loopTask: Task<Void, Never>?
-    private var lastTick: ContinuousClock.Instant?
+    private var clock = Foldable3DMotionClock()
+    /// Wakes the motion up when the next step comes within the lead, or when acknowledgements
+    /// have stopped for too long.
+    private var wakeTask: Task<Void, Never>?
+    /// Since when flow control has held the next moving frame back.
+    private var ackBlockedSince: UInt64?
     private var renderWait: (began: UInt64, attempts: Int)?
     private var ackWait: (began: UInt64, attempts: Int)?
     private var pendingAckTimes: [UInt64: UInt64] = [:]
 
-    /// Maximum unacknowledged motion frames in flight so localhost/LAN stays at 60 fps while
-    /// slower links adapt smoothly without building latency.
-    static let maxInFlight: UInt64 = 4
+    /// Maximum unacknowledged motion frames in flight. It covers the frames rendered up to the
+    /// clock's lead ahead plus those on the way, so a local network keeps every 60 Hz step while
+    /// slower links fall behind and skip steps instead of building latency.
+    static let maxInFlight: UInt64 = 6
+    /// At most this many drawn shells wait for their encode, so the renderer's ring of three
+    /// surfaces always has a free one for the next draw.
+    private static let maxEncodesInFlight = 2
+    /// When acknowledgements stop for this long while the shell moves (a page that went away or
+    /// stalled), the springs go on to real time without rendering, so the settled frame still
+    /// goes out.
+    private static let ackStallMicros: UInt64 = 300_000
     private static let minimumPressDepth = 0.6
     private static let viewMargin: CGFloat = 16
     private static let innerDisplayMinimumWidth: CGFloat = 560
-    // Keep a moving shell cheap to send at display cadence, including its projected meshes.
-    private static let maxMotionPixels = 608
-    private static let motionInterval = Duration.milliseconds(18)
+    /// The largest side of a moving shell, in pixels: as sharp as the page's stage at 2x allows
+    /// while its draw, crop and encode stay well within one 60 Hz step.
+    static let maxMotionPixels = 1280
 
     init(
         streamID: UInt32,
@@ -150,7 +172,7 @@ final class Foldable3DAnimator {
     isolated deinit {
         liveCounts.remove(.animators)
         if !stopped { liveCounts.remove(.runningAnimators) }
-        if loopTask != nil { liveCounts.remove(.loops) }
+        if clock.isRunning { liveCounts.remove(.loops) }
     }
 
     var isMoving: Bool {
@@ -163,9 +185,7 @@ final class Foldable3DAnimator {
         guard !stopped else { return }
         stopped = true
         liveCounts.remove(.runningAnimators)
-        if loopTask != nil { liveCounts.remove(.loops) }
-        loopTask?.cancel()
-        loopTask = nil
+        endMotion()
         openingPreviewTimeout?.cancel()
         openingPreviewTimeout = nil
     }
@@ -241,7 +261,6 @@ final class Foldable3DAnimator {
         presses[joint] = .press(from: existing?.value ?? 0, velocity: existing?.velocity ?? 0)
         pendingReleases.insert(joint)
         scheduleRender()
-        ensureLoop()
     }
 
     func ack(sequence: UInt64) {
@@ -262,14 +281,15 @@ final class Foldable3DAnimator {
         }
     }
 
-    /// Advances all springs by `dt` seconds (for tests and the 60 Hz animation loop).
-    func advance(by dt: Double) {
-        let step = min(max(dt, 0), 0.05)
-        hinge.step(step)
-        framing.step(step)
-        orientation.step(step)
-        stepPresses(step)
-        scheduleRender()
+    /// Advances all springs by `steps` steps of the animation clock.
+    private func advance(steps: Int) {
+        let dt = 1 / Double(Foldable3DMotionClock.stepsPerSecond)
+        for _ in 0..<max(steps, 1) {
+            hinge.step(dt)
+            framing.step(dt)
+            orientation.step(dt)
+            stepPresses(dt)
+        }
     }
 
     // MARK: Layout & Springs
@@ -410,7 +430,6 @@ final class Foldable3DAnimator {
         }
 
         scheduleRender()
-        if isMoving { ensureLoop() }
     }
 
     private func showsOutgoing(_ outgoing: Outgoing, outgoingSignedArea: CGFloat, incomingSignedArea: CGFloat) -> Bool {
@@ -426,45 +445,51 @@ final class Foldable3DAnimator {
         renderer.keepsShowing = nil
     }
 
-    // MARK: 60 Hz Animation Loop
+    // MARK: Motion
 
-    private func ensureLoop() {
-        guard !stopped, loopTask == nil else { return }
-        lastTick = .now
-        liveCounts.add(.loops)
-        loopTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                // Leave room for decode and paint before the next shell reaches a 60 Hz page.
-                try? await Task.sleep(for: Self.motionInterval, tolerance: .zero)
-                guard let self, !self.stopped else { return }
-                let now = ContinuousClock.now
-                let elapsed = self.lastTick.map { now - $0 } ?? Self.motionInterval
-                self.lastTick = now
-                let dt = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-                if let log = self.statisticsLog {
-                    log("model tick \(self.streamID) \(RemoteClock.nowMicros()) \(UInt64(dt * 1e6))")
-                }
-                self.advance(by: dt)
-                if !self.isMoving {
-                    liveCounts.remove(.loops)
-                    self.loopTask = nil
-                    self.lastTick = nil
-                    // Ensure the crisp full-Retina settled frame is queued.
-                    self.scheduleRender()
-                    return
-                }
+    private func endMotion() {
+        wakeTask?.cancel()
+        wakeTask = nil
+        ackBlockedSince = nil
+        if clock.isRunning {
+            clock.end()
+            liveCounts.remove(.loops)
+        }
+    }
+
+    private func wake(atMicros time: UInt64) {
+        wakeTask?.cancel()
+        wakeTask = Task { @MainActor [weak self] in
+            let now = RemoteClock.nowMicros()
+            if time > now {
+                try? await Task.sleep(for: .microseconds(time - now), tolerance: .microseconds(500))
             }
+            guard let self, !Task.isCancelled, !self.stopped else { return }
+            self.wakeTask = nil
+            self.scheduleRender()
+        }
+    }
+
+    /// Acknowledgements stopped while the shell moves: step the springs to real time without
+    /// rendering, so that once they rest the settled frame, which flow control lets through,
+    /// still goes out.
+    private func catchUpWithoutRendering() {
+        let now = RemoteClock.nowMicros()
+        while clock.isRunning, isMoving, case .render(let steps) = clock.next(nowMicros: now) {
+            advance(steps: steps)
+            _ = clock.take(steps: steps)
         }
     }
 
     // MARK: Rendering
 
+    /// Renders what comes next: the next step of a motion when its time is within the lead and the
+    /// pipeline and flow control have room, or the pose at rest when something changed.
     private func scheduleRender() {
         guard !stopped else { return }
-        let settled = !isMoving
         let poseTime = statisticsLog == nil ? 0 : RemoteClock.nowMicros()
-        if isRendering {
-            if !settled, poseTime != 0 {
+        if isRendering || encodesInFlight >= Self.maxEncodesInFlight {
+            if isMoving, poseTime != 0 {
                 if renderWait == nil { renderWait = (poseTime, 0) }
                 renderWait?.attempts += 1
             }
@@ -475,19 +500,63 @@ final class Foldable3DAnimator {
             statisticsLog?("model wait \(streamID) render \(poseTime) \(poseTime - wait.began) \(wait.attempts)")
             renderWait = nil
         }
-        // Flow control during motion; settled frames always go through.
-        if !settled, sequence - ackedSequence >= Self.maxInFlight {
-            if poseTime != 0 {
-                if ackWait == nil { ackWait = (poseTime, 0) }
-                ackWait?.attempts += 1
+
+        var settled = !isMoving
+        var stamp: UInt64
+        if settled && !clock.isRunning {
+            stamp = 0
+        } else {
+            let now = RemoteClock.nowMicros()
+            if !clock.isRunning {
+                clock.begin(nowMicros: now)
+                liveCounts.add(.loops)
             }
-            needsRender = true
-            return
+            // Flow control during motion; settled frames always go through.
+            if sequence + unsentFrames - min(ackedSequence, sequence) >= Self.maxInFlight {
+                if poseTime != 0 {
+                    if ackWait == nil { ackWait = (poseTime, 0) }
+                    ackWait?.attempts += 1
+                }
+                let blockedSince = ackBlockedSince ?? now
+                ackBlockedSince = blockedSince
+                needsRender = true
+                guard now - blockedSince >= Self.ackStallMicros else {
+                    wake(atMicros: blockedSince + Self.ackStallMicros)
+                    return
+                }
+                catchUpWithoutRendering()
+                if isMoving {
+                    wake(atMicros: now + Self.ackStallMicros)
+                    return
+                }
+                needsRender = false
+                settled = true
+            }
+            ackBlockedSince = nil
+            if let wait = ackWait {
+                statisticsLog?("model wait \(streamID) ack \(poseTime) \(poseTime - wait.began) \(wait.attempts)")
+                ackWait = nil
+            }
+            if !settled {
+                switch clock.next(nowMicros: now) {
+                case .wait(let time):
+                    wake(atMicros: time)
+                    return
+                case .render(let steps):
+                    advance(steps: steps)
+                    stamp = clock.take(steps: steps)
+                    settled = !isMoving
+                    statisticsLog?("model tick \(streamID) \(now) \(steps) \(stamp)")
+                }
+            } else {
+                stamp = clock.take(steps: 0)
+            }
         }
-        if let wait = ackWait {
-            statisticsLog?("model wait \(streamID) ack \(poseTime) \(poseTime - wait.began) \(wait.attempts)")
-            ackWait = nil
+        if settled {
+            endMotion()
+            if stamp == 0 { stamp = clock.stamp(nowMicros: RemoteClock.nowMicros()) }
         }
+
         guard let binding, let camera = currentCamera, let grid = gridLayout else { return }
         let opening = hinge.value
         let turn = orientation.value
@@ -520,7 +589,11 @@ final class Foldable3DAnimator {
             viewSize: CGSize(width: viewport.width, height: viewport.height),
             pixels: pixels, settled: settled
         )
-        guard pose != drawnPose else { return }
+        guard pose != drawnPose else {
+            // Nothing visible changed in this step: go on to the next one.
+            if clock.isRunning { scheduleRender() }
+            return
+        }
 
         var buttonRegions: [RemoteFoldableButtonRegion] = []
         if !buttonBinding.matches.isEmpty {
@@ -529,6 +602,8 @@ final class Foldable3DAnimator {
         }
 
         isRendering = true
+        unsentFrames += 1
+        drawnPose = pose
         let activeDisplayKind = display.remoteKind
         let isPreviewing = openingPreview != nil
         let viewWidth = Float(viewport.width)
@@ -539,48 +614,78 @@ final class Foldable3DAnimator {
         let liveCounts = self.liveCounts
         liveCounts.add(.renders)
         Task { @MainActor [weak self] in
-            defer { liveCounts.remove(.renders) }
-            guard let self else { return }
+            guard let self else {
+                liveCounts.remove(.renders)
+                return
+            }
             let renderStart = poseTime == 0 ? 0 : RemoteClock.nowMicros()
-            let shell = await self.renderer.render(
+            let drawn = await self.renderer.draw(
                 opening: opening, orientation: turn, camera: camera, square: square, pixels: pixels, presses: depths, measure: poseTime != 0
             )
             self.isRendering = false
-            if !self.stopped, let shell {
-                self.drawnPose = pose
-                self.hasSentFirstFrame = true
-                self.sequence += 1
-                let frame = RemoteFoldableModelFrame(
-                    streamId: self.streamID,
-                    sequence: self.sequence,
-                    activeDisplay: activeDisplayKind,
-                    previewingOpening: isPreviewing,
-                    hingeAngle: Float(opening),
-                    settled: settled,
-                    viewWidth: viewWidth,
-                    viewHeight: viewHeight,
-                    shellPng: shell.png,
-                    shellX: Float(shell.rect.minX),
-                    shellY: Float(shell.rect.minY),
-                    shellWidth: Float(shell.rect.width),
-                    shellHeight: Float(shell.rect.height),
-                    meshes: meshes,
-                    buttons: buttonRegions
-                )
-                let sendStart = poseTime == 0 ? 0 : RemoteClock.nowMicros()
-                self.send(.foldableModelFrame(frame))
-                if let log = self.statisticsLog, let timing = shell.timing {
-                    let sent = RemoteClock.nowMicros()
-                    if !settled { self.pendingAckTimes[self.sequence] = sent }
-                    log("model frame \(self.streamID) \(self.sequence) \(poseTime) \(renderStart) "
-                        + "\(timing.gpuStart) \(timing.gpuEnd) \(timing.scanStart) \(timing.scanEnd) \(timing.encodeEnd) "
-                        + "\(sendStart) \(sent) \(self.sequence - min(self.sequence, self.ackedSequence))")
+            guard let drawn, !self.stopped else {
+                liveCounts.remove(.renders)
+                self.unsentFrames -= 1
+                if drawn == nil { self.drawnPose = nil }
+                self.renderNextIfNeeded()
+                return
+            }
+            // Encode off the main actor while the next pose is drawn; send in drawing order.
+            self.encodesInFlight += 1
+            let encoding = Task.detached(priority: .userInitiated) { drawn.encode() }
+            let previous = self.sendChain
+            self.sendChain = Task { @MainActor [weak self] in
+                let shell = await encoding.value
+                await previous?.value
+                defer { liveCounts.remove(.renders) }
+                guard let self else { return }
+                self.encodesInFlight -= 1
+                self.unsentFrames -= 1
+                if !self.stopped, let shell {
+                    self.hasSentFirstFrame = true
+                    self.sequence += 1
+                    let frame = RemoteFoldableModelFrame(
+                        streamId: self.streamID,
+                        sequence: self.sequence,
+                        activeDisplay: activeDisplayKind,
+                        previewingOpening: isPreviewing,
+                        hingeAngle: Float(opening),
+                        settled: settled,
+                        viewWidth: viewWidth,
+                        viewHeight: viewHeight,
+                        shellPng: shell.png,
+                        shellX: Float(shell.rect.minX),
+                        shellY: Float(shell.rect.minY),
+                        shellWidth: Float(shell.rect.width),
+                        shellHeight: Float(shell.rect.height),
+                        meshes: meshes,
+                        buttons: buttonRegions,
+                        presentationMicros: stamp
+                    )
+                    let sendStart = poseTime == 0 ? 0 : RemoteClock.nowMicros()
+                    self.send(.foldableModelFrame(frame))
+                    if let log = self.statisticsLog, let timing = shell.timing {
+                        let sent = RemoteClock.nowMicros()
+                        if !settled { self.pendingAckTimes[self.sequence] = sent }
+                        log("model frame \(self.streamID) \(self.sequence) \(poseTime) \(renderStart) "
+                            + "\(timing.gpuStart) \(timing.gpuEnd) \(timing.scanStart) \(timing.scanEnd) \(timing.encodeEnd) "
+                            + "\(sendStart) \(sent) \(self.sequence - min(self.sequence, self.ackedSequence)) \(stamp) \(pixels)")
+                    }
+                } else if shell == nil {
+                    self.drawnPose = nil
                 }
+                self.renderNextIfNeeded()
             }
-            if self.needsRender, !self.stopped {
-                self.needsRender = false
-                self.scheduleRender()
-            }
+            self.renderNextIfNeeded()
+        }
+    }
+
+    /// Goes on with what waited for the pipeline: a change asked for meanwhile, or the next step.
+    private func renderNextIfNeeded() {
+        guard !stopped else { return }
+        if needsRender || clock.isRunning {
+            needsRender = false
+            scheduleRender()
         }
     }
 

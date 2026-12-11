@@ -20,7 +20,10 @@ use serde::{Deserialize, Serialize};
 /// - 5: adds `VideoCodec::Mjpeg` for clients without H.264 decoding or hosts without hardware video encoding. Adds browser media upload chunks.
 /// - 6: adds what agents do through the host's MCP server (`SubscribeAgents`, `Agents`), for a
 ///   browser's Agent tab and MCP pill.
-pub const PROTOCOL_VERSION: u16 = 6;
+/// - 7: adds a presentation time to `FoldableModelFrame`, so a client plays the 3D shell's motion
+///   by the host's animation clock instead of by arrival. Appended as the frame's last field,
+///   which older peers ignore.
+pub const PROTOCOL_VERSION: u16 = 7;
 /// The oldest version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 

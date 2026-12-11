@@ -1080,6 +1080,9 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         outgoing: Option<Box<FoldableScreenMesh>>,
         buttons: Vec<FoldableButtonRegion>,
+        /// When to show the frame, in microseconds on the host's animation clock (version 7).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        presentation_us: Option<f64>,
     },
     FoldableModelUnavailable {
         stream_id: u32,
@@ -1209,6 +1212,7 @@ impl From<remote::HostMessage> for Event {
                     screen,
                     outgoing,
                     buttons: frame.buttons.into_iter().map(Into::into).collect(),
+                    presentation_us: frame.presentation_micros.map(|us| us as f64),
                 }
             }
             R::FoldableModelUnavailable { stream_id } => {

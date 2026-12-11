@@ -1597,7 +1597,11 @@ mod tests {
     #[test]
     fn versions_that_do_not_overlap_are_refused_with_the_hosts_range() {
         let mut config = client_config(&generate_keypair());
-        config.versions = VersionRange { min: 7, max: 9 };
+        // A range wholly above what the host speaks.
+        config.versions = VersionRange {
+            min: crate::PROTOCOL_VERSION + 1,
+            max: crate::PROTOCOL_VERSION + 3,
+        };
         let client = ClientConnection::pair(config, "123456").unwrap();
         let gate = Arc::new(PairingGate::new());
         gate.open();

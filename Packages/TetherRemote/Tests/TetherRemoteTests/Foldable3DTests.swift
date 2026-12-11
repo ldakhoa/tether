@@ -52,6 +52,127 @@ import TetherRemoteKit
         #expect(hinge.value == 180)
     }
 
+    @Test func theMotionClockStepsBySixtiethsAndRendersOnlyALeadAhead() {
+        var clock = Foldable3DMotionClock(leadMicros: 50_000, maximumBacklogMicros: 150_000)
+        let start: UInt64 = 10_000_000
+        clock.begin(nowMicros: start)
+        // The first frames of a motion go out at once, up to the lead.
+        var stamps: [UInt64] = []
+        while case .render(let steps) = clock.next(nowMicros: start) {
+            #expect(steps == 1)
+            stamps.append(clock.take(steps: steps))
+        }
+        #expect(stamps == [10_016_667, 10_033_333, 10_050_000])
+        #expect(clock.next(nowMicros: start) == .wait(untilMicros: 10_016_667))
+
+        // Then one step per step of real time.
+        #expect(clock.next(nowMicros: 10_016_667) == .render(steps: 1))
+        #expect(clock.take(steps: 1) == 10_066_667)
+        #expect(clock.next(nowMicros: 10_020_000) == .wait(untilMicros: 10_033_333))
+
+        // A retarget does not restart the clock: begin is ignored while the motion runs.
+        clock.begin(nowMicros: 10_030_000)
+        #expect(clock.next(nowMicros: 10_033_333) == .render(steps: 1))
+        #expect(clock.take(steps: 1) == 10_083_333)
+    }
+
+    @Test func theMotionClockMakesUpAStallStepByStepAndSkipsOnlyPastTheBacklog() {
+        var clock = Foldable3DMotionClock(leadMicros: 50_000, maximumBacklogMicros: 150_000)
+        let start: UInt64 = 10_000_000
+        clock.begin(nowMicros: start)
+        _ = clock.take(steps: 1)
+
+        // An 80 ms stall: the missed steps are rendered one by one, as fast as they render, and
+        // keep the motion's time base.
+        let afterStall = start + 96_667
+        var stamps: [UInt64] = []
+        while case .render(let steps) = clock.next(nowMicros: afterStall) {
+            #expect(steps == 1)
+            stamps.append(clock.take(steps: steps))
+        }
+        #expect(stamps.count == 7)
+        #expect(stamps.first == 10_033_333)
+        #expect(stamps.last == 10_133_333)
+        #expect(zip(stamps, stamps.dropFirst()).allSatisfy { $1 - $0 >= 16_666 && $1 - $0 <= 16_667 })
+
+        // Half a second behind: skip to the step that lies the backlog behind real time.
+        let farBehind: UInt64 = 10_150_000 + 500_000
+        guard case .render(let skipped) = clock.next(nowMicros: farBehind) else {
+            Issue.record("expected to render")
+            return
+        }
+        #expect(skipped > 1)
+        let caughtUp = clock.take(steps: skipped)
+        #expect(caughtUp <= farBehind - 150_000 && caughtUp > farBehind - 150_000 - 16_667)
+    }
+
+    @Test func theMotionClockNeverGoesBackwardsAcrossMotions() {
+        var clock = Foldable3DMotionClock(leadMicros: 50_000, maximumBacklogMicros: 150_000)
+        clock.begin(nowMicros: 1_000_000)
+        var last: UInt64 = 0
+        while case .render(let steps) = clock.next(nowMicros: 1_000_000) { last = clock.take(steps: steps) }
+        // The springs come to rest within the lead, and a new motion starts at once.
+        #expect(clock.take(steps: 0) > last)
+        last = clock.lastStampMicros
+        clock.end()
+        #expect(!clock.isRunning)
+        clock.begin(nowMicros: 1_010_000)
+        #expect(clock.originMicros == last)
+        // Its first step lies after the last frame sent, so it waits until that is within the lead.
+        #expect(clock.next(nowMicros: 1_010_000) == .wait(untilMicros: last + 16_667 - 50_000))
+        #expect(clock.next(nowMicros: 1_020_000) == .render(steps: 1))
+        #expect(clock.take(steps: 1) > last)
+        clock.end()
+        // A frame at rest is stamped now, or just after the last frame when that lies ahead.
+        #expect(clock.stamp(nowMicros: 900_000) == clock.lastStampMicros)
+        #expect(clock.lastStampMicros > last)
+        #expect(clock.stamp(nowMicros: 5_000_000) == 5_000_000)
+    }
+
+    @Test @MainActor func movingFramesCarryEvenlySteppedPresentationTimes() async throws {
+        guard let url = Foldable3DLocator.discoverModelURL() else { return }
+        let model = try await Foldable3DModel.load(contentsOf: url)
+        let frames = Mutex<[RemoteFoldableModelFrame]>([])
+        let animator = try Foldable3DAnimator(
+            streamID: 7, model: model,
+            viewport: .init(width: 900, height: 700, pixelsPerPoint: 2, appearance: .dark),
+            displaySize: CGSize(width: 466, height: 678), orientation: .portrait, hingeAngle: 0
+        ) { message in
+            if case .foldableModelFrame(let frame) = message { frames.withLock { $0.append(frame) } }
+        }
+        defer { animator.stop() }
+        for _ in 0..<100 {
+            if frames.withLock({ !$0.isEmpty }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        animator.ack(sequence: UInt64.max)
+        let began = RemoteClock.nowMicros()
+        animator.willFold(to: .posture(.open))
+        animator.updateDevice(
+            displaySize: CGSize(width: 669, height: 951), orientation: .landscapeRight, hingeAngle: 180, switchedDisplay: true
+        )
+        for _ in 0..<300 {
+            if let latest = frames.withLock({ $0.last }) {
+                animator.ack(sequence: latest.sequence)
+                if latest.settled && latest.hingeAngle > 179 { break }
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let all = frames.withLock { $0 }
+        let motion = all.dropFirst()
+        try #require(motion.last?.settled == true)
+        let times = motion.compactMap(\.presentationMicros)
+        #expect(times.count == motion.count, "every frame carries a presentation time")
+        #expect(zip(times, times.dropFirst()).allSatisfy { $0 < $1 }, "times only go forward")
+        // Steps of 1/60 s, with gaps only where a step changed nothing visible.
+        let moving = motion.filter { !$0.settled }.compactMap(\.presentationMicros)
+        let gaps = zip(moving, moving.dropFirst()).map { $1 - $0 }
+        #expect(gaps.allSatisfy { $0 % 16_667 <= 1 || $0 % 16_667 >= 16_665 }, "\(gaps)")
+        // Never rendered more than the lead ahead of real time when sent.
+        let first = try #require(moving.first)
+        #expect(first > began && first <= began + 50_000 + 16_667)
+    }
+
     @Test func alphaCropUsesOnlyPixelAlphaAndClampsPaddingAtTheEdges() {
         let width = 9
         let height = 7

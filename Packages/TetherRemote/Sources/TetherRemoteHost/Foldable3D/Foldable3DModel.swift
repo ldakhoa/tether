@@ -1163,12 +1163,41 @@ final class Foldable3DRenderer {
         var timing: RenderTiming?
     }
 
+    /// A shell drawn on the GPU into one of the renderer's surfaces, waiting for its crop and PNG
+    /// encode. The renderer keeps three surfaces in a ring, so at most two drawn shells may wait
+    /// for their encode while the next one is drawn.
+    struct DrawnShell: @unchecked Sendable {
+        fileprivate let surface: IOSurface
+        let square: CGRect
+        let pixels: Int
+        let timing: RenderTiming?
+
+        /// Crops to the tight non-empty alpha bounding box and encodes a PNG. Call it off the main
+        /// actor.
+        func encode() -> RenderedShell? {
+            Foldable3DRenderer.cropAndEncodePNG(surface: surface, square: square, pixels: pixels, timing: timing)
+        }
+    }
+
     /// Renders the shell into an IOSurface on the GPU, then crops to the tight non-empty alpha
     /// bounding box and encodes a PNG off the main actor.
     func render(
         opening: Double, orientation: simd_quatf, camera view: Foldable3DCamera, square: CGRect, pixels: Int,
         presses: [Int: Double], measure: Bool
     ) async -> RenderedShell? {
+        guard let drawn = await draw(
+            opening: opening, orientation: orientation, camera: view, square: square, pixels: pixels,
+            presses: presses, measure: measure
+        ) else { return nil }
+        return await Task.detached(priority: .userInitiated) { drawn.encode() }.value
+    }
+
+    /// Renders the shell into the next IOSurface of the ring on the GPU and returns once the GPU
+    /// has finished, leaving the crop and encode to the caller.
+    func draw(
+        opening: Double, orientation: simd_quatf, camera view: Foldable3DCamera, square: CGRect, pixels: Int,
+        presses: [Int: Double], measure: Bool
+    ) async -> DrawnShell? {
         let rig = model.rig
         let poses = rig.localPoses(atClipTime: rig.clipTime(forOpening: opening), presses: presses)
         model.skinned.jointTransforms = poses.map { Transform(scale: $0.scale, rotation: $0.rotation, translation: $0.translation) }
@@ -1178,7 +1207,6 @@ final class Foldable3DRenderer {
 
         let clampedPixels = min(max(pixels, 32), Self.maximumPixels)
         guard let target = nextTarget(pixels: clampedPixels) else { return nil }
-        let surfaceBox = UncheckedBox(target.surface)
         let gpuStart = measure ? RemoteClock.nowMicros() : 0
         let gpuEnd: UInt64? = await withCheckedContinuation { continuation in
             do {
@@ -1192,9 +1220,7 @@ final class Foldable3DRenderer {
         }
         guard let gpuEnd else { return nil }
         let timing = measure ? RenderTiming(gpuStart: gpuStart, gpuEnd: gpuEnd) : nil
-        return await Task.detached(priority: .userInitiated) {
-            Self.cropAndEncodePNG(surface: surfaceBox.value, square: square, pixels: clampedPixels, timing: timing)
-        }.value
+        return DrawnShell(surface: target.surface, square: square, pixels: clampedPixels, timing: timing)
     }
 
     static let maximumPixels = 2048
@@ -1396,8 +1422,4 @@ final class Foldable3DRenderer {
     }
 }
 
-private struct UncheckedBox<Value>: @unchecked Sendable {
-    let value: Value
-    init(_ value: Value) { self.value = value }
-}
 #endif

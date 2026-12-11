@@ -10,6 +10,7 @@
 //! [`HostMessage::PostureChanged`]. This keeps the original stream record readable by older peers.
 //! Version 6 appended [`ClientMessage::SubscribeAgents`] and [`HostMessage::Agents`]: what agents
 //! do through the host's MCP server, for a browser's Agent tab.
+//! Version 7 appended [`FoldableModelFrame::presentation_micros`], the time to show a 3D shell at.
 //!
 //! Coordinates: touches carry **normalised native display coordinates**, 0…1 across the device's
 //! framebuffer in its native (portrait) orientation, origin top-left. The host multiplies by the
@@ -209,6 +210,16 @@ pub struct FoldableModelFrame {
     pub meshes: Vec<FoldableScreenMesh>,
     /// Projected hardware buttons on the 3D body.
     pub buttons: Vec<FoldableButtonRegion>,
+    /// When to show this frame (version 7): microseconds on the host's animation clock, which
+    /// advances in fixed steps while the shell moves and keeps running across retargets. A client
+    /// anchors the clock to its own refresh clock at the first moving frame after rest and shows
+    /// each shell when its time comes, so the motion plays at an even pace however unevenly the
+    /// frames arrive. Times never go backwards within a stream. `None` from an older host: show
+    /// the frame when it arrives.
+    ///
+    /// It is the last field of the last message field so a version 4 to 6 peer, which decodes
+    /// only the fields it knows, ignores it.
+    pub presentation_micros: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -692,6 +703,77 @@ mod tests {
             assert_eq!(postcard::to_allocvec(&codec).unwrap(), vec![index]);
             assert_eq!(postcard::from_bytes::<VideoCodec>(&[index]).unwrap(), codec);
         }
+    }
+
+    #[test]
+    fn older_peers_read_a_model_frame_with_a_presentation_time() {
+        // The frame as versions 4 to 6 declare it, without `presentation_micros`.
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[allow(dead_code)] // Only decoded, to show the bytes still read.
+        struct FrameBeforeVersion7 {
+            stream_id: u32,
+            sequence: u64,
+            active_display: FoldableDisplayKind,
+            previewing_opening: bool,
+            hinge_angle: f32,
+            settled: bool,
+            view_width: f32,
+            view_height: f32,
+            #[serde(with = "serde_bytes")]
+            shell_png: Vec<u8>,
+            shell_x: f32,
+            shell_y: f32,
+            shell_width: f32,
+            shell_height: f32,
+            meshes: Vec<FoldableScreenMesh>,
+            buttons: Vec<FoldableButtonRegion>,
+        }
+        #[derive(Debug, PartialEq, Deserialize)]
+        enum EnvelopeBeforeVersion7 {
+            Frame(FrameBeforeVersion7),
+        }
+        #[derive(Serialize)]
+        enum Envelope {
+            Frame(FoldableModelFrame),
+        }
+
+        let frame = FoldableModelFrame {
+            stream_id: 3,
+            sequence: 41,
+            active_display: FoldableDisplayKind::Inner,
+            previewing_opening: false,
+            hinge_angle: 90.5,
+            settled: false,
+            view_width: 800.0,
+            view_height: 600.0,
+            shell_png: vec![0x89, 0x50, 0x4E, 0x47],
+            shell_x: 1.0,
+            shell_y: 2.0,
+            shell_width: 300.0,
+            shell_height: 400.0,
+            meshes: vec![],
+            buttons: vec![FoldableButtonRegion {
+                button: HardwareButton::Lock,
+                outline: vec![0.0, 1.0, 2.0],
+                centre_x: 1.0,
+                centre_y: 2.0,
+                depth: 0.5,
+            }],
+            presentation_micros: Some(123_456_789),
+        };
+        let bytes = postcard::to_allocvec(&Envelope::Frame(frame.clone())).unwrap();
+        let EnvelopeBeforeVersion7::Frame(old) = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(old.sequence, 41);
+        assert_eq!(old.shell_png, frame.shell_png);
+        assert_eq!(old.buttons, frame.buttons);
+
+        let message = HostMessage::FoldableModelFrame(frame);
+        let bytes = postcard::to_allocvec(&message).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<HostMessage>(&bytes).unwrap(),
+            message
+        );
+        assert_eq!(message.min_version(), 4);
     }
 
     #[test]

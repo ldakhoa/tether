@@ -190,6 +190,7 @@ pub struct FoldableModelFrame {
     pub shell_height: f32,
     pub meshes: Vec<FoldableScreenMesh>,
     pub buttons: Vec<FoldableButtonRegion>,
+    pub presentation_micros: Option<u64>,
 }
 
 #[uniffi::remote(Record)]
