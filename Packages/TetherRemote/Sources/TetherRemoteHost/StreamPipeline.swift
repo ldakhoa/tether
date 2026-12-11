@@ -53,6 +53,8 @@ actor StreamPipeline {
     private var lastCaptureMicros: UInt64 = 0
     /// When the display delivered its last picture (`RemoteClock`), for the statistics.
     private var lastArrivalMicros: UInt64?
+    /// Whether the display switched to has delivered a picture yet, for the fold timeline in the statistics log.
+    private var awaitingFirstPicture = false
     private var trailing: Task<Void, Never>?
     private var forceKeyframe = true
     private var clientBacklog: UInt64 = 0
@@ -196,6 +198,10 @@ actor StreamPipeline {
         publishedPostureRead = read
         let switched = current !== display
         if switched {
+            if reportsFoldableModel {
+                statisticsLog?("fold \(streamID) \(RemoteClock.nowMicros()) switched \(current.info.pointSize.width)x\(current.info.pointSize.height)")
+                awaitingFirstPicture = true
+            }
             do {
                 display = current
                 displayRevision &+= 1
@@ -334,7 +340,14 @@ actor StreamPipeline {
     }
 
     func willFold(to target: RemoteFoldTarget) async {
+        if reportsFoldableModel { statisticsLog?("fold \(streamID) \(RemoteClock.nowMicros()) start") }
         await foldable3D?.willFold(to: target)
+    }
+
+    /// The device has reached the posture asked for in `willFold(to:)`.
+    func didFinishFold() async {
+        if reportsFoldableModel { statisticsLog?("fold \(streamID) \(RemoteClock.nowMicros()) done") }
+        await foldable3D?.didFinishFold()
     }
 
     func didFailFold() async {
@@ -497,6 +510,10 @@ actor StreamPipeline {
     private func arrived(_ frame: DisplayFrame, revision: UInt32) {
         guard !stopped, revision == displayRevision else { return }
         let arrivedMicros = RemoteClock.nowMicros()
+        if awaitingFirstPicture {
+            awaitingFirstPicture = false
+            statisticsLog?("fold \(streamID) \(arrivedMicros) picture")
+        }
         let queued = link.channel.queuedBytes
         let gap = lastArrivalMicros.map { arrivedMicros &- $0 }
         lastArrivalMicros = arrivedMicros

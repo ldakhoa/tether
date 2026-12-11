@@ -502,6 +502,7 @@ actor HostClientSession {
             throw error
         }
         for stream in streams.values where stream.deviceID == deviceID {
+            await stream.didFinishFold()
             await stream.refreshFoldable()
         }
         return .done

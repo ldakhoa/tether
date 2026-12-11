@@ -116,6 +116,53 @@ import TetherRemoteKit
         #expect(frames.withLock { $0.filter { !$0.settled }.count } == limit + 1)
     }
 
+    @Test @MainActor func aFoldKeepsItsTargetWhileTheDeviceReportsTheAnglesOnTheWay() async throws {
+        guard let url = Foldable3DLocator.discoverModelURL() else { return }
+        let model = try await Foldable3DModel.load(contentsOf: url)
+        let frames = Mutex<[RemoteFoldableModelFrame]>([])
+        let animator = try Foldable3DAnimator(
+            streamID: 7, model: model,
+            viewport: .init(width: 900, height: 700, pixelsPerPoint: 2, appearance: .dark),
+            displaySize: CGSize(width: 466, height: 678), orientation: .portrait, hingeAngle: 0
+        ) { message in
+            if case .foldableModelFrame(let frame) = message { frames.withLock { $0.append(frame) } }
+        }
+        defer { animator.stop() }
+        for _ in 0..<100 {
+            if frames.withLock({ !$0.isEmpty }) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        animator.ack(sequence: UInt64.max)
+
+        animator.willFold(to: .posture(.open))
+        // The device lights its inner display while its own hinge has barely moved.
+        animator.updateDevice(
+            displaySize: CGSize(width: 669, height: 951), orientation: .landscapeRight, hingeAngle: 3, switchedDisplay: true
+        )
+        for _ in 0..<150 {
+            if let latest = frames.withLock({ $0.last }) {
+                animator.ack(sequence: latest.sequence)
+                if latest.hingeAngle > 170 { break }
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(frames.withLock { $0.last?.hingeAngle ?? 0 } > 170, "the shell kept opening toward the angle asked for")
+
+        // Once the fold is over, the angle the device reports is followed again.
+        animator.didFinishFold()
+        animator.updateDevice(
+            displaySize: CGSize(width: 669, height: 951), orientation: .landscapeRight, hingeAngle: 120, switchedDisplay: false
+        )
+        for _ in 0..<150 {
+            if let latest = frames.withLock({ $0.last }) {
+                animator.ack(sequence: latest.sequence)
+                if latest.settled && abs(latest.hingeAngle - 120) < 1 { break }
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(abs((frames.withLock { $0.last?.hingeAngle } ?? 0) - 120) < 1)
+    }
+
     @Test @MainActor func unavailableModelNotifiesBrowserClientGracefully() async throws {
         let device = FakeBackend.sampleFoldable()
         let backend = FakeBackend(id: "fake", devices: [device])

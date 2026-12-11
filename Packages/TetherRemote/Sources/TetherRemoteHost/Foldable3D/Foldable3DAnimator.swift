@@ -72,6 +72,9 @@ final class Foldable3DAnimator {
     private var actualDisplaySize: CGSize
     private var actualOrientation: DeviceOrientation
     private var targetHingeAngle: Double?
+    /// Between `willFold(to:)` and `didFinishFold()`: the device's hinge is still easing toward
+    /// the angle asked for, so the angles it reports on the way are not the shell's target.
+    private var foldInFlight = false
 
     private var display = Foldable3DDisplay.cover
     private var gridLayout: GridLayout?
@@ -171,6 +174,7 @@ final class Foldable3DAnimator {
         }
         guard let angle else { return }
         targetHingeAngle = angle
+        foldInFlight = true
         let actualKind = Self.displayKind(for: actualDisplaySize)
         let wantsInner = DevicePosture.showsInnerDisplay(hingeAngle: angle, showingInner: openingPreview != nil || actualKind == .inner)
         if actualKind == .cover, wantsInner, openingPreview == nil {
@@ -188,18 +192,27 @@ final class Foldable3DAnimator {
 
     /// Reverts any optimistic opening preview when a fold command fails.
     func didFailFold() {
+        foldInFlight = false
         guard !stopped, openingPreview != nil else { return }
         cancelOpeningPreview()
         recomputeLayout(animated: true)
     }
 
+    /// The device reached the posture asked for: its reported angle is the shell's target again.
+    func didFinishFold() {
+        foldInFlight = false
+    }
+
     /// Called when the host reports a new live display size, orientation or posture from the device.
+    /// While a fold asked for here is under way, the angle reported is where the device's hinge
+    /// has got to, behind the shell that already moves toward the angle asked for: following it
+    /// would stop the shell and start it again with each reading.
     func updateDevice(displaySize: CGSize, orientation: DeviceOrientation, hingeAngle: Double?, switchedDisplay: Bool) {
         guard !stopped else { return }
         let displayChanged = switchedDisplay || Self.displayKind(for: displaySize) != Self.displayKind(for: actualDisplaySize)
         actualDisplaySize = displaySize
         actualOrientation = orientation
-        if let hingeAngle { targetHingeAngle = hingeAngle }
+        if let hingeAngle, !foldInFlight { targetHingeAngle = hingeAngle }
         if displayChanged, openingPreview != nil {
             // The real inner display arrived (or went back to cover): end the preview seamlessly.
             cancelOpeningPreview()
