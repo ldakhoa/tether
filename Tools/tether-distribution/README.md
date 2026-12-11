@@ -49,10 +49,11 @@ The script uses the version reported by `tether --version` and writes two files 
 The script creates local files. A release needs the archive at the generated formula's URL,
 the formula in the tap, and the archive published under `@ldakhoa1/tether` in the npm registry.
 
-Attach the archive to the Mac app release alongside the signed `appcast.xml`, or host it separately.
-For a CLI-only GitHub release, use a separate tag such as `cli-v0.1.0` and set `--latest=false` when
-creating the release. Keep the app release as GitHub's latest release so Sparkle can still fetch
-its appcast.
+The Mac app and the `tether` command share one version number, so one GitHub release carries both:
+attach the archive to the Mac app's release, tagged `v<version>`, alongside the disk image and the
+signed `appcast.xml`, and pass that release's download directory to the packaging script. Keep that
+release as GitHub's latest so Sparkle can still fetch its appcast. Releases up to 0.2.1 kept the
+archive under tags of its own (`cli-v0.2.1`).
 
 Verify the downloaded package with `brew test tether` and `npx @ldakhoa1/tether serve --demo` on a
 clean Apple silicon Mac. Check that the pairing link opens and that a second device can connect
