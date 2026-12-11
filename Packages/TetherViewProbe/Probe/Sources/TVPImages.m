@@ -1,4 +1,5 @@
-// Images: one layer drawn without its sublayers (what a 3D view stacks), and the whole screen.
+// Images: one layer drawn without its sublayers (what a 3D view stacks) or with them (a group),
+// and the whole screen.
 
 #import "TVPProbe.h"
 
@@ -25,7 +26,32 @@ static UIScreen *TVPScreenOfLayer(CALayer *layer) {
     return nil;
 }
 
-UIImage *TVPRenderLayer(uint64_t identifier, NSInteger maxPixels, NSError **error) {
+/// The layers a group image of `root` must not draw: the sublayers of every secure text input
+/// (a password field) at or inside `root`, which hold what was typed. A secure input's own layer
+/// (its background and border) still draws. When `root` itself sits inside a secure input, all
+/// of `root`'s sublayers. The walk does not go into a secure input's sublayers: hiding them hides
+/// everything under them.
+static NSArray<CALayer *> *TVPSecureTextSublayers(CALayer *root) {
+    for (CALayer *ancestor = root.superlayer; ancestor; ancestor = ancestor.superlayer) {
+        if (TVPIsSecureTextEntry(ancestor.delegate)) return [root.sublayers copy] ?: @[];
+    }
+    NSMutableArray<CALayer *> *hidden = [NSMutableArray array];
+    NSMutableArray<CALayer *> *pending = [NSMutableArray arrayWithObject:root];
+    while (pending.count > 0) {
+        CALayer *layer = pending.lastObject;
+        [pending removeLastObject];
+        NSArray<CALayer *> *sublayers = layer.sublayers;
+        if (sublayers.count == 0) continue;
+        if (TVPIsSecureTextEntry(layer.delegate)) {
+            [hidden addObjectsFromArray:sublayers];
+        } else {
+            [pending addObjectsFromArray:sublayers];
+        }
+    }
+    return hidden;
+}
+
+UIImage *TVPRenderLayer(uint64_t identifier, NSInteger maxPixels, BOOL sublayers, NSError **error) {
     id object = TVPLookup(identifier);
     CALayer *layer = [object isKindOfClass:UIView.class] ? ((UIView *)object).layer : object;
     if (![layer isKindOfClass:CALayer.class]) {
@@ -45,13 +71,14 @@ UIImage *TVPRenderLayer(uint64_t identifier, NSInteger maxPixels, NSError **erro
     format.opaque = NO;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:bounds.size format:format];
 
-    // Hide the sublayers for the moment of drawing, with implicit animations off, and put them back
+    // Hide what must not be drawn for the moment of drawing (every sublayer for the layer alone;
+    // what secure text inputs hold for a group), with implicit animations off, and put it back
     // before the transaction ends, so nothing changes on screen.
-    NSArray<CALayer *> *sublayers = [layer.sublayers copy];
-    NSMutableArray<NSNumber *> *wasHidden = [NSMutableArray arrayWithCapacity:sublayers.count];
+    NSArray<CALayer *> *hidden = sublayers ? TVPSecureTextSublayers(layer) : ([layer.sublayers copy] ?: @[]);
+    NSMutableArray<NSNumber *> *wasHidden = [NSMutableArray arrayWithCapacity:hidden.count];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    for (CALayer *sublayer in sublayers) {
+    for (CALayer *sublayer in hidden) {
         [wasHidden addObject:@(sublayer.hidden)];
         sublayer.hidden = YES;
     }
@@ -62,7 +89,7 @@ UIImage *TVPRenderLayer(uint64_t identifier, NSInteger maxPixels, NSError **erro
             [layer renderInContext:context.CGContext];
         }];
     } @finally {
-        [sublayers enumerateObjectsUsingBlock:^(CALayer *sublayer, NSUInteger index, BOOL *stop) {
+        [hidden enumerateObjectsUsingBlock:^(CALayer *sublayer, NSUInteger index, BOOL *stop) {
             sublayer.hidden = wasHidden[index].boolValue;
         }];
         [CATransaction commit];

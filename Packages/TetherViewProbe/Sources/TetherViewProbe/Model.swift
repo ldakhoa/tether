@@ -364,11 +364,15 @@ public struct ViewProbeImage: Sendable, Equatable {
     public var pixelHeight: Int
     /// Pixels per point.
     public var scale: Double
+    /// For a layer image asked for with its sublayers: whether the probe drew them. False when it
+    /// drew the layer alone, as a probe from before the `sublayers` flag does.
+    public var includesSublayers: Bool
 
-    public init(png: Data, pixelWidth: Int, pixelHeight: Int, scale: Double = 1) {
+    public init(png: Data, pixelWidth: Int, pixelHeight: Int, scale: Double = 1, includesSublayers: Bool = false) {
         self.png = png
         self.pixelWidth = pixelWidth
         self.pixelHeight = pixelHeight
         self.scale = scale
+        self.includesSublayers = includesSublayers
     }
 }

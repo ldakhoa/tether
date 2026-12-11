@@ -115,6 +115,51 @@ struct ClientTests {
         await client.disconnectAll()
     }
 
+    @Test("A group image sends the sublayers flag and reads the probe's answer that it drew them")
+    func groupImage() async throws {
+        let folder = try TemporaryFolder()
+        defer { folder.remove() }
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let probe = try ScriptedProbe(folder: folder.socketFolder) { request in
+            guard request.method == "layerImage" else { return [] }
+            let drawn = request.params["sublayers"] as? Bool == true ? #","sublayers":true"# : ""
+            return [.reply(ScriptedProbe.result(request.id, #"{"format":"png","width":30,"height":12,"scale":3"# + drawn + "}"), attachment: png)]
+        }
+        defer { probe.stop() }
+        let client = ViewProbeClient.testing(folder.socketFolder)
+        let app = testApp(probe)
+
+        let group = try await client.layerImage(of: app, layerID: 74, sublayers: true)
+        #expect(group.includesSublayers)
+        #expect(group.png == png && group.pixelWidth == 30)
+        let groupRequest = try #require(probe.requests.last)
+        #expect(groupRequest.int("id") == 74)
+        #expect(groupRequest.params["sublayers"] as? Bool == true)
+
+        // A plain layer image is the request it was before the flag.
+        let alone = try await client.layerImage(of: app, layerID: 74)
+        #expect(!alone.includesSublayers)
+        #expect(probe.requests.last?.params["sublayers"] == nil)
+        await client.disconnectAll()
+    }
+
+    @Test("A probe from before the flag answers without it: the image is the layer alone")
+    func groupImageFromAnOlderProbe() async throws {
+        let folder = try TemporaryFolder()
+        defer { folder.remove() }
+        let probe = try ScriptedProbe(folder: folder.socketFolder) { request in
+            guard request.method == "layerImage" else { return [] }
+            return [.reply(ScriptedProbe.result(request.id, #"{"format":"png","width":1,"height":1,"scale":3}"#), attachment: Data([1, 2, 3]))]
+        }
+        defer { probe.stop() }
+        let client = ViewProbeClient.testing(folder.socketFolder)
+
+        let image = try await client.layerImage(of: testApp(probe), layerID: 9, sublayers: true)
+        #expect(!image.includesSublayers)
+        #expect(probe.requests.last?.params["sublayers"] as? Bool == true)
+        await client.disconnectAll()
+    }
+
     @Test("An image result without PNG data is malformed")
     func imageWithoutAttachment() async throws {
         let folder = try TemporaryFolder()

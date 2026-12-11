@@ -82,9 +82,10 @@ NSDictionary *TVPApplicationSnapshot(void);
 NSDictionary *_Nullable TVPHierarchy(NSDictionary *params, NSError **error);
 /// The details result of PROTOCOL.md for the view or layer `identifier`.
 NSDictionary *_Nullable TVPDetails(uint64_t identifier, NSError **error);
-/// The layer (or the view's layer) drawn without its sublayers, at the screen's scale capped so
-/// the longer side has at most `maxPixels` pixels.
-UIImage *_Nullable TVPRenderLayer(uint64_t identifier, NSInteger maxPixels, NSError **error);
+/// The layer (or the view's layer) at the screen's scale capped so the longer side has at most
+/// `maxPixels` pixels. Without `sublayers`, drawn alone; with it, drawn with everything inside it
+/// except what a secure text input holds (see `layerImage` in PROTOCOL.md).
+UIImage *_Nullable TVPRenderLayer(uint64_t identifier, NSInteger maxPixels, BOOL sublayers, NSError **error);
 /// The app's foreground scene as it draws it, windows back to front.
 UIImage *_Nullable TVPRenderScreen(NSInteger maxPixels, NSError **error);
 

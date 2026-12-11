@@ -5,7 +5,7 @@
 //   tether-viewprobe apps --udid <udid>
 //   tether-viewprobe hierarchy --udid <udid> --bundle <id>
 //   tether-viewprobe details --udid <udid> --bundle <id> (--id <n> | --accessibility-id <s>)
-//   tether-viewprobe layer-image --udid <udid> --bundle <id> (--id <n> | --accessibility-id <s>) --out <png>
+//   tether-viewprobe layer-image --udid <udid> --bundle <id> (--id <n> | --accessibility-id <s>) --out <png> [--sublayers]
 //   tether-viewprobe screenshot --udid <udid> --bundle <id> --out <png>
 //   tether-viewprobe raw --udid <udid> --bundle <id> --method <name> [--id <n>]
 //
@@ -26,7 +26,7 @@ struct Arguments {
             let argument = arguments[index]
             guard argument.hasPrefix("--") else { throw Failure.message("Unexpected argument \(argument).") }
             let name = String(argument.dropFirst(2))
-            if ["simctl", "json"].contains(name) {
+            if ["simctl", "json", "sublayers"].contains(name) {
                 flags.insert(name)
                 index += 1
             } else {
@@ -163,11 +163,16 @@ func run() async throws {
 
     case "layer-image", "screenshot":
         let app = try await app()
-        let image = arguments.command == "screenshot"
-            ? try await client.screenshot(of: app) : try await client.layerImage(of: app, layerID: try await targetID(in: app))
+        let sublayers = arguments.flags.contains("sublayers")
+        let image =
+            arguments.command == "screenshot"
+            ? try await client.screenshot(of: app)
+            : try await client.layerImage(of: app, layerID: try await targetID(in: app), sublayers: sublayers)
         let output = URL(filePath: try arguments.required("out"))
         try image.png.write(to: output)
-        print("\(output.path): \(image.pixelWidth)×\(image.pixelHeight) px at \(number(image.scale))x")
+        var description = "\(output.path): \(image.pixelWidth)×\(image.pixelHeight) px at \(number(image.scale))x"
+        if sublayers { description += image.includesSublayers ? ", with sublayers" : ", the layer alone (an older probe)" }
+        print(description)
 
     case "raw":
         var parameters: [String: Int64] = [:]

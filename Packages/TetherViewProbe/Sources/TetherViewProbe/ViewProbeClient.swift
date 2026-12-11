@@ -141,9 +141,18 @@ public final class ViewProbeClient: ViewProbeService {
     }
 
     public func layerImage(of app: ViewProbeApp, layerID: UInt64) async throws -> ViewProbeImage {
+        try await layerImage(of: app, layerID: layerID, sublayers: false)
+    }
+
+    public func layerImage(of app: ViewProbeApp, layerID: UInt64, sublayers: Bool) async throws -> ViewProbeImage {
+        var params: [String: ProbeJSON] = [
+            "id": .int(Int64(bitPattern: layerID)), "maxPixels": .int(Int64(configuration.layerImageMaxPixels)),
+        ]
+        // Sent only when wanted, so a plain layer image is the same request as before the flag.
+        if sublayers { params["sublayers"] = .bool(true) }
         let response = try await exchange(
-            "layerImage", ["id": .int(Int64(bitPattern: layerID)), "maxPixels": .int(Int64(configuration.layerImageMaxPixels))],
-            with: app, timeout: configuration.imageTimeout, operation: "drawing layer \(layerID)")
+            "layerImage", params, with: app, timeout: configuration.imageTimeout,
+            operation: sublayers ? "drawing layer \(layerID) with its sublayers" : "drawing layer \(layerID)")
         return try image(from: response)
     }
 
@@ -167,7 +176,9 @@ public final class ViewProbeClient: ViewProbeService {
     private func image(from response: ProbeResponse) throws -> ViewProbeImage {
         let wire = try response.result(WireImage.self)
         guard !response.attachment.isEmpty else { throw ViewProbeError.malformedResponse("an image without PNG data") }
-        return ViewProbeImage(png: response.attachment, pixelWidth: wire.width, pixelHeight: wire.height, scale: wire.scale ?? 1)
+        return ViewProbeImage(
+            png: response.attachment, pixelWidth: wire.width, pixelHeight: wire.height, scale: wire.scale ?? 1,
+            includesSublayers: wire.sublayers ?? false)
     }
 
     // MARK: Connections
