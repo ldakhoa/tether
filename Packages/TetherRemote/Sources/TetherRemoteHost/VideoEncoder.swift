@@ -35,11 +35,14 @@ final class VideoEncoder: @unchecked Sendable {
     private let dropped: (@Sendable () -> Void)?
     /// The session is used from the pipeline actor only; this guards against invalidation races.
     private let lock = Mutex(false)
+    private let liveCounts: HostLiveCounts
 
     init(
-        width: Int32, height: Int32, fps: Int, bitrate: Int, dropped: (@Sendable () -> Void)? = nil,
+        width: Int32, height: Int32, fps: Int, bitrate: Int, liveCounts: HostLiveCounts = .unowned,
+        dropped: (@Sendable () -> Void)? = nil,
         output: @escaping @Sendable (EncodedFrame) -> Void
     ) throws {
+        self.liveCounts = liveCounts
         self.width = width
         self.height = height
         self.output = output
@@ -95,6 +98,7 @@ final class VideoEncoder: @unchecked Sendable {
         }
         VTSessionSetProperty(transferSession, key: kVTPixelTransferPropertyKey_ScalingMode, value: kVTScalingMode_Normal)
         transfer = transferSession
+        liveCounts.add(.encoders)
     }
 
     deinit {
@@ -107,6 +111,7 @@ final class VideoEncoder: @unchecked Sendable {
             return invalid
         }
         guard !wasInvalid else { return }
+        liveCounts.remove(.encoders)
         VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
         VTCompressionSessionInvalidate(session)
         VTPixelTransferSessionInvalidate(transfer)

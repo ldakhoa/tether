@@ -1079,6 +1079,7 @@ struct Foldable3DButtonBinding: Sendable {
 @MainActor
 final class Foldable3DRenderer {
     let model: Foldable3DModel
+    private let liveCounts: HostLiveCounts
     private let renderer: RealityRenderer
     private let wrapper = Entity()
     private let dropper = Entity()
@@ -1095,7 +1096,8 @@ final class Foldable3DRenderer {
         didSet { if keepsShowing != oldValue { applyMaterials() } }
     }
 
-    init(model: Foldable3DModel) throws {
+    init(model: Foldable3DModel, liveCounts: HostLiveCounts = .unowned) throws {
+        self.liveCounts = liveCounts
         guard let device = MTLCreateSystemDefaultDevice() else { throw Foldable3DModel.Failure("No Metal device.") }
         self.device = device
         self.model = model
@@ -1117,6 +1119,11 @@ final class Foldable3DRenderer {
         if let light = Self.defaultLight() { renderer.lighting.resource = light }
         renderer.lighting.intensityExponent = Self.lightExponent
         setActiveDisplay(.inner)
+        liveCounts.add(.renderers)
+    }
+
+    deinit {
+        liveCounts.remove(.renderers)
     }
 
     func setActiveDisplay(_ display: Foldable3DDisplay) {

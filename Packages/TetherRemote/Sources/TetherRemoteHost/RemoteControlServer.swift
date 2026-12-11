@@ -148,6 +148,10 @@ public final class RemoteControlServer: Sendable {
     let log: @Sendable (String) -> Void
     /// Whether each running stream also sends `log` a line of statistics once a second.
     let logsStreamStatistics: Bool
+    /// With the statistics, logs `HostLiveCounts` each second they changed.
+    /// How many of its streaming objects exist; logged with the stream statistics.
+    let liveCounts: HostLiveCounts
+    private let liveCountsTask: Task<Void, Never>?
     private let queue = DispatchQueue(label: "dev.tether.remote.listener", qos: .userInitiated)
     private let statusBroadcaster: Broadcaster<RemoteServerStatus>
     private let pairingBroadcaster: Broadcaster<RemotePairingState>
@@ -251,6 +255,19 @@ public final class RemoteControlServer: Sendable {
         self.localHostName = localHostName ?? { LocalNetworkNames.systemLocalHostName() }
         self.log = log
         self.logsStreamStatistics = logsStreamStatistics
+        let liveCounts = HostLiveCounts()
+        self.liveCounts = liveCounts
+        self.liveCountsTask = logsStreamStatistics ? Task.detached(priority: .utility) {
+            var last = ""
+            while !Task.isCancelled {
+                let line = liveCounts.describe()
+                if line != last {
+                    last = line
+                    log(line)
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        } : nil
         self.advertises = advertises
         self.requestedBrowserPort = browserPort
         self.webAPIOnly = webAPIOnly
@@ -270,6 +287,7 @@ public final class RemoteControlServer: Sendable {
     }
 
     deinit {
+        liveCountsTask?.cancel()
         stop()
     }
 

@@ -21,6 +21,7 @@ final class Foldable3DAnimator {
     private let renderer: Foldable3DRenderer
     private var rig: Foldable3DRig { renderer.model.rig }
     private let statisticsLog: (@Sendable (String) -> Void)?
+    private let liveCounts: HostLiveCounts
     private let send: @Sendable (HostMessage) -> Void
 
     struct Viewport: Equatable {
@@ -127,10 +128,12 @@ final class Foldable3DAnimator {
         orientation: DeviceOrientation,
         hingeAngle: Double?,
         statisticsLog: (@Sendable (String) -> Void)? = nil,
+        liveCounts: HostLiveCounts = .unowned,
         send: @escaping @Sendable (HostMessage) -> Void
     ) throws {
         self.streamID = streamID
-        self.renderer = try Foldable3DRenderer(model: model)
+        self.liveCounts = liveCounts
+        self.renderer = try Foldable3DRenderer(model: model, liveCounts: liveCounts)
         self.buttonBinding = Foldable3DButtonBinding(rig: model.rig)
         self.viewport = viewport
         self.actualDisplaySize = displaySize
@@ -139,7 +142,15 @@ final class Foldable3DAnimator {
         self.send = send
         self.statisticsLog = statisticsLog
         renderer.setAppearance(viewport.appearance)
+        liveCounts.add(.animators)
+        liveCounts.add(.runningAnimators)
         recomputeLayout(animated: false)
+    }
+
+    isolated deinit {
+        liveCounts.remove(.animators)
+        if !stopped { liveCounts.remove(.runningAnimators) }
+        if loopTask != nil { liveCounts.remove(.loops) }
     }
 
     var isMoving: Bool {
@@ -149,7 +160,10 @@ final class Foldable3DAnimator {
     var drawnHingeAngle: Double { hinge.value }
 
     func stop() {
+        guard !stopped else { return }
         stopped = true
+        liveCounts.remove(.runningAnimators)
+        if loopTask != nil { liveCounts.remove(.loops) }
         loopTask?.cancel()
         loopTask = nil
         openingPreviewTimeout?.cancel()
@@ -417,6 +431,7 @@ final class Foldable3DAnimator {
     private func ensureLoop() {
         guard !stopped, loopTask == nil else { return }
         lastTick = .now
+        liveCounts.add(.loops)
         loopTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 // Leave room for decode and paint before the next shell reaches a 60 Hz page.
@@ -431,6 +446,7 @@ final class Foldable3DAnimator {
                 }
                 self.advance(by: dt)
                 if !self.isMoving {
+                    liveCounts.remove(.loops)
                     self.loopTask = nil
                     self.lastTick = nil
                     // Ensure the crisp full-Retina settled frame is queued.
@@ -520,7 +536,10 @@ final class Foldable3DAnimator {
         var meshes = [activeProjected.mesh]
         if let outgoingMesh { meshes.append(outgoingMesh) }
 
+        let liveCounts = self.liveCounts
+        liveCounts.add(.renders)
         Task { @MainActor [weak self] in
+            defer { liveCounts.remove(.renders) }
             guard let self else { return }
             let renderStart = poseTime == 0 ? 0 : RemoteClock.nowMicros()
             let shell = await self.renderer.render(

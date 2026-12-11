@@ -18,6 +18,7 @@ actor HostClientSession {
     private let server: RemoteControlServer
     /// The client came through the browser's WebSocket; only browsers are offered tools.
     private let isBrowser: Bool
+    private let liveCounts: HostLiveCounts
     /// The protocol version the session settled on.
     private var version: UInt16 = 1
     private var mediaUpload: BrowserMediaUpload?
@@ -43,6 +44,12 @@ actor HostClientSession {
         self.registry = registry
         self.server = server
         self.isBrowser = isBrowser
+        self.liveCounts = server.liveCounts
+        liveCounts.add(.sessions)
+    }
+
+    deinit {
+        liveCounts.remove(.sessions)
     }
 
     /// Reads until the connection ends. Closes it if the handshake does not finish in time.
@@ -425,7 +432,8 @@ actor HostClientSession {
                 reportsPosture: version >= 3,
                 reportsFoldableModel: reportsFoldableModel,
                 startBitrate: startBitrate,
-                statisticsLog: server.logsStreamStatistics ? server.log : nil
+                statisticsLog: server.logsStreamStatistics ? server.log : nil,
+                liveCounts: liveCounts
             )
             let info = try await pipeline.prepare()
             if reportsFoldableModel {

@@ -68,14 +68,18 @@ actor StreamPipeline {
     private let statistics = StreamStatistics()
     /// Receives a line of statistics once a second while the stream runs; nil for none.
     private let statisticsLog: (@Sendable (String) -> Void)?
+    /// What the host's statistics log counts this pipeline, its encoders and its animator in.
+    private let liveCounts: HostLiveCounts
 
     init(
         streamID: UInt32, deviceID: String, session: any DeviceSession, display: any DeviceDisplay, link: HostLink, maxFPS: Int, maxLongSide: Int,
         preferredCodec: VideoCodec, allowsMjpeg: Bool,
         reportsPosture: Bool = false, reportsFoldableModel: Bool = false, startBitrate: UInt32? = nil,
-        statisticsLog: (@Sendable (String) -> Void)? = nil
+        statisticsLog: (@Sendable (String) -> Void)? = nil,
+        liveCounts: HostLiveCounts = .unowned
     ) {
         self.statisticsLog = statisticsLog
+        self.liveCounts = liveCounts
         self.streamID = streamID
         self.deviceID = deviceID
         self.session = session
@@ -96,6 +100,13 @@ actor StreamPipeline {
         let encoded = VideoEncoder.encodedSize(for: size, maxLongSide: maxLongSide)
         self.bitrate = RemoteBitrateController(width: UInt32(encoded.width), height: UInt32(encoded.height), fps: UInt32(self.maxFPS))
         if let startBitrate { bitrate.startAt(bitrateBps: startBitrate) }
+        liveCounts.add(.pipelines)
+        liveCounts.add(.runningPipelines)
+    }
+
+    deinit {
+        liveCounts.remove(.pipelines)
+        if !stopped { liveCounts.remove(.runningPipelines) }
     }
 
     /// The encoder's target bitrate now.
@@ -315,6 +326,7 @@ actor StreamPipeline {
         let link = self.link
         let streamID = self.streamID
         let statisticsLog = self.statisticsLog
+        let liveCounts = self.liveCounts
         let size = display.info.pointSize
         let orientation = session.orientation
         let hingeAngle = lastPosture?.hingeAngle
@@ -327,7 +339,8 @@ actor StreamPipeline {
                     displaySize: size,
                     orientation: orientation,
                     hingeAngle: hingeAngle,
-                    statisticsLog: statisticsLog
+                    statisticsLog: statisticsLog,
+                    liveCounts: liveCounts
                 ) { [weak self] message in
                     self?.modelRetired.withLock { retired in
                         if !retired { link.send(message) }
@@ -417,6 +430,7 @@ actor StreamPipeline {
     func stop(allowQueuedTouches: Bool = false) {
         guard !stopped else { return }
         stopped = true
+        liveCounts.remove(.runningPipelines)
         allowsQueuedTouches = allowQueuedTouches
         videoStopped.withLock { $0 = true }
         pendingViewport = nil
@@ -491,6 +505,7 @@ actor StreamPipeline {
         let videoLog = reportsFoldableModel ? statisticsLog : nil
         return try VideoEncoder(
             width: encoded.width, height: encoded.height, fps: maxFPS, bitrate: Int(bitrate.bitrateBps()),
+            liveCounts: liveCounts,
             dropped: {
                 statistics.update { $0.encoderDropped += 1 }
                 videoLog?("model video \(streamID) \(RemoteClock.nowMicros()) encoderDropped")

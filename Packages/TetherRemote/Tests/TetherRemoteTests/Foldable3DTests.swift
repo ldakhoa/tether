@@ -116,6 +116,39 @@ import TetherRemoteKit
         #expect(frames.withLock { $0.filter { !$0.settled }.count } == limit + 1)
     }
 
+    @Test @MainActor func aStoppedAnimatorStopsTicking() async throws {
+        guard let url = Foldable3DLocator.discoverModelURL() else { return }
+        let model = try await Foldable3DModel.load(contentsOf: url)
+        let counts = HostLiveCounts()
+        let frames = Mutex(0)
+        var animator: Foldable3DAnimator? = try Foldable3DAnimator(
+            streamID: 7, model: model,
+            viewport: .init(width: 900, height: 700, pixelsPerPoint: 2, appearance: .dark),
+            displaySize: CGSize(width: 466, height: 678), orientation: .portrait, hingeAngle: 0,
+            liveCounts: counts
+        ) { message in
+            if case .foldableModelFrame = message { frames.withLock { $0 += 1 } }
+        }
+        #expect(counts.value(.animators) == 1 && counts.value(.runningAnimators) == 1 && counts.value(.renderers) == 1)
+        for _ in 0..<100 where frames.withLock({ $0 }) == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // A fold under way, its frames never acknowledged: the stream it served was replaced.
+        animator?.willFold(to: .posture(.open))
+        try await Task.sleep(for: .milliseconds(50))
+        animator?.stop()
+        animator?.stop()
+        #expect(counts.value(.runningAnimators) == 0 && counts.value(.loops) == 0)
+        let sent = frames.withLock { $0 }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(frames.withLock { $0 } == sent)
+        animator = nil
+        for _ in 0..<100 where counts.value(.renders) > 0 || counts.value(.animators) > 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(counts.describe() == "live sessions 0 pipelines 0 running 0 encoders 0 animators 0 animating 0 renderers 0 renders 0 loops 0")
+    }
+
     @Test @MainActor func aFoldKeepsItsTargetWhileTheDeviceReportsTheAnglesOnTheWay() async throws {
         guard let url = Foldable3DLocator.discoverModelURL() else { return }
         let model = try await Foldable3DModel.load(contentsOf: url)
