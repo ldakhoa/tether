@@ -2281,7 +2281,7 @@ dependencies = [
 
 [[package]]
 name = "tether-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "base64",
@@ -2306,7 +2306,7 @@ dependencies = [
 
 [[package]]
 name = "tether-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "base64",
@@ -2328,7 +2328,7 @@ dependencies = [
 
 [[package]]
 name = "tether-ffi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "serde_json",
@@ -2342,7 +2342,7 @@ dependencies = [
 
 [[package]]
 name = "tether-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "serde_json",
@@ -2352,7 +2352,7 @@ dependencies = [
 
 [[package]]
 name = "tether-net"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "brotli",
@@ -2384,7 +2384,7 @@ dependencies = [
 
 [[package]]
 name = "tether-remote"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "getrandom 0.2.17",
  "hkdf 0.12.4",
@@ -2399,7 +2399,7 @@ dependencies = [
 
 [[package]]
 name = "tether-remote-ffi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "tether-remote",
  "thiserror",
@@ -2408,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "tether-remote-wasm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "getrandom 0.2.17",
  "getrandom 0.4.3",
@@ -2698,7 +2698,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen-swift"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "uniffi",
 ]
