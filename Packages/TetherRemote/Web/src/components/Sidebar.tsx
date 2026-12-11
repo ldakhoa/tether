@@ -19,6 +19,7 @@ import {
   inDisplayOrder,
 } from '../lib/devices.ts';
 import type { DeviceGroupFilter, DeviceSortOrder } from '../lib/devices.ts';
+import { NO_DEVICES_ROW } from '../lib/selection.ts';
 import { MacFilterField } from '../ui/MacControls.tsx';
 import { MacContextMenu, MacMenu, MacMenuGroup, MacMenuItem, MacMenuRadioGroup, MacMenuSeparator } from '../ui/MacMenu.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
@@ -151,10 +152,21 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
   );
 }
 
-function EmptyPhysicalRow() {
+/** The "No devices" row under Devices: selectable like a device row, and choosing it shows
+ *  Connect a Device, as on the Mac (`NoDevicesRow`). */
+function EmptyPhysicalRow({ selected, onSelect }: { selected: boolean; onSelect: (id: string) => void }) {
   return (
     <li>
-      <span className="device grid grid-cols-[var(--tile-size)_minmax(0,1fr)] gap-2.5 items-center w-full min-h-[50px] my-0.5 px-2 py-1 rounded-[10px]">
+      <button
+        type="button"
+        className={`device grid grid-cols-[var(--tile-size)_minmax(0,1fr)] gap-2.5 items-center w-full min-h-[50px] my-0.5 px-2 py-1 rounded-[10px] border-0 text-left transition-colors ${
+          selected ? '' : 'bg-transparent hover:bg-hover active:bg-pressed'
+        }`}
+        data-device-id={NO_DEVICES_ROW}
+        aria-current={selected ? 'true' : undefined}
+        aria-label="No devices, Connect an iPhone, iPad or Android"
+        onClick={() => onSelect(NO_DEVICES_ROW)}
+      >
         <DeviceTile device={null} status={null} />
         <span className="flex flex-col gap-0.5 min-w-0">
           <span className="text-[13px] font-medium text-primary truncate leading-tight">
@@ -164,7 +176,7 @@ function EmptyPhysicalRow() {
             Connect an iPhone, iPad or Android
           </span>
         </span>
-      </span>
+      </button>
     </li>
   );
 }
@@ -446,7 +458,7 @@ export function Sidebar({
                           actions={deviceActions?.(device) ?? []}
                         />
                       ))
-                      : <EmptyPhysicalRow />}
+                      : <EmptyPhysicalRow selected={selectedId === NO_DEVICES_ROW} onSelect={onSelect} />}
                     {limited && hiddenCount > 0 && (
                       <li>
                         <button

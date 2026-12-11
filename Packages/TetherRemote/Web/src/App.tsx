@@ -69,6 +69,7 @@ import { canInspectViews } from './lib/viewInspector.ts';
 import { MacTooltipProvider } from './ui/MacTooltip.tsx';
 import { errorMessage } from './types.ts';
 import { forPeople } from './lib/wording.ts';
+import { CONNECT_DEVICE, remembersSelection, showsConnectDevice } from './lib/selection.ts';
 import type {
   AccessibilitySeverity,
   ConnectionState,
@@ -831,7 +832,7 @@ export function App() {
     selectedIdRef.current = id;
     setSelectedId(id);
     try {
-      localStorage.setItem(SELECTION_KEY, id);
+      if (remembersSelection(id)) localStorage.setItem(SELECTION_KEY, id);
     } catch {
       // Storage unavailable.
     }
@@ -1110,11 +1111,13 @@ export function App() {
       if (connectionState.name === 'waiting') {
         button = { label: 'Try Now', action: () => connectionRef.current?.retryNow() };
       }
+    } else if (showsConnectDevice(devices.length, Boolean(selectedDevice))) {
+      title = CONNECT_DEVICE.title;
+      text = CONNECT_DEVICE.text;
+      style = 'connect';
     } else if (!selectedDevice) {
-      title = devices.length ? 'No Device Selected' : 'No Devices';
-      text = devices.length
-        ? 'Choose a device in the sidebar to see its screen.'
-        : 'Devices appear here when Tether finds simulators, emulators or connected devices.';
+      title = 'No Devices';
+      text = 'Devices appear here when Tether finds simulators, emulators or connected devices.';
     } else if (selectedDevice.state !== 'booted') {
       device = selectedDevice;
       if (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting'

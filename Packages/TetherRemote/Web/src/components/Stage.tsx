@@ -11,6 +11,7 @@ import type { TouchStore } from '../lib/liveStore.ts';
 import { classifyDrop, MAX_MEDIA_BYTES, MEDIA_ACCEPT, uploadMedia } from '../lib/mediaUpload.ts';
 import { DevicePlaceholder } from './DevicePlaceholder.tsx';
 import { MagnifierLayer } from './Magnifier.tsx';
+import { ConnectDevice } from './ConnectDevice.tsx';
 import { errorMessage } from '../types.ts';
 import type {
   AccessibilitySeverity,
@@ -575,6 +576,8 @@ export function Stage({
         <DevicePlaceholder device={message.device} showsFrame={showsFrame}>
           <PlaceholderMessage message={message} />
         </DevicePlaceholder>
+      ) : message.style === 'connect' ? (
+        <ConnectDevice message={message} />
       ) : (
         <div
           id="stage-message"

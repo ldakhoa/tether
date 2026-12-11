@@ -290,8 +290,9 @@ export interface StageMessage {
   /**
    * How the message over a drawn device looks, as on the Mac: a large Start button alone, a
    * spinner with what is happening, or a warning with advice. Anything else shows title and text.
+   * With no device, `connect` shows Connect a Device: the title and text under its illustration.
    */
-  style?: 'start' | 'busy' | 'warning';
+  style?: 'start' | 'busy' | 'warning' | 'connect';
 }
 
 /** An error as the page shows it, with a tool's advice to agents put for a person. */
