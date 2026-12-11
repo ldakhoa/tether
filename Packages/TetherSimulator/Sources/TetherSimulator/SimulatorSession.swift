@@ -220,6 +220,17 @@ public final class SimulatorSession: DeviceSession {
             isExternal = true
             velocity = 0
         }
+
+        /// Starts easing the hinge to `target`: from the last angle known, or, before any is
+        /// known, from where the screen shown before the fold puts it, closed for the cover and
+        /// open for the inner display. `showingInner` must describe the screen from before the
+        /// fold switches to the one its angle shows: read after the switch, it would start an
+        /// unfold from the cover at the open angle, and the guest would get one jump instead of
+        /// a hinge it sees move.
+        mutating func beginEase(to target: Double, showingInner: Bool) -> HingeEase {
+            activeEases += 1
+            return HingeEase(value: angle ?? (showingInner ? 180 : 0), target: target, velocity: velocity)
+        }
     }
 
     private let hinge = Mutex(HingeReading())
@@ -293,7 +304,7 @@ public final class SimulatorSession: DeviceSession {
             }
             foldHeldOrientation.withLock { $0 = nil }
         }
-        try await easeHinge(to: angle, with: hid)
+        try await easeHinge(to: angle, showingInner: showingInner, with: hid)
         try await waitForLitScreen(named: screen)
         if switchingDisplay, let orientationMonitor {
             // Re-send the virtual orientation sensor value after switching displays, as Device Hub does,
@@ -310,13 +321,10 @@ public final class SimulatorSession: DeviceSession {
     static let hingeSmoothTime = 0.2
 
     /// Sends the hinge angle about every display frame, easing from the last angle sent to
-    /// `target`. Cancelled, it stops where it is and remembers how fast it was going.
-    private func easeHinge(to target: Double, with hid: TSBHIDClient) async throws {
-        let fallback = simulatorDisplay?.screenName == Self.innerScreenName ? 180.0 : 0.0
-        var ease = hinge.withLock { reading in
-            reading.activeEases += 1
-            return HingeEase(value: reading.angle ?? fallback, target: target, velocity: reading.velocity)
-        }
+    /// `target` (see `HingeReading.beginEase`). Cancelled, it stops where it is and remembers how
+    /// fast it was going.
+    private func easeHinge(to target: Double, showingInner: Bool, with hid: TSBHIDClient) async throws {
+        var ease = hinge.withLock { $0.beginEase(to: target, showingInner: showingInner) }
         defer { hinge.withLock { $0.activeEases -= 1 } }
         let clock = ContinuousClock()
         var last = clock.now

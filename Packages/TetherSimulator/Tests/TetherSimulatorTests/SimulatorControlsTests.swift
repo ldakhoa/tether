@@ -136,6 +136,25 @@ struct SimulatorMediaTests {
     }
 }
 
+/// Before any angle is known, an unfold from the cover starts at the closed angle and a fold from
+/// the inner display at the open angle, so the guest sees the hinge move all the way.
+@Test func aHingeEaseStartsFromTheLastAngleOrTheScreenShownBeforeTheFold() {
+    var unknown = SimulatorSession.HingeReading()
+    let opening = unknown.beginEase(to: 180, showingInner: false)
+    #expect(opening.value == 0)
+    #expect(unknown.activeEases == 1)
+    var first = opening
+    first.step(1.0 / 60)
+    #expect(first.value > 0 && first.value < 20)
+    var unknownOpen = SimulatorSession.HingeReading()
+    #expect(unknownOpen.beginEase(to: 0, showingInner: true).value == 180)
+
+    var known = SimulatorSession.HingeReading(angle: 75, velocity: -40)
+    let resumed = known.beginEase(to: 180, showingInner: false)
+    #expect(resumed.value == 75)
+    #expect(resumed.velocity == -40)
+}
+
 @Test func externalHingeReadingsRespectLocalEasing() {
     var reading = SimulatorSession.HingeReading()
     reading.acceptExternalAngle(61.5)
