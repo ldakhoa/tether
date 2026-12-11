@@ -558,7 +558,14 @@ export class Foldable3DCanvas {
   #ibo: WebGLBuffer;
   #vao: WebGLVertexArrayObject;
   #videoTextures: { cover: WebGLTexture; inner: WebGLTexture };
+  /** The screens whose texture holds a picture of the stream now going (cover or inner). */
   #displaysWithVideo = new Set<'cover' | 'inner'>();
+  /**
+   * The screens whose texture holds a picture at all, perhaps from the last time that screen was
+   * on. A fold shows that picture on the screen turning toward the viewer until the screen's
+   * first new one arrives, rather than black: the device lights it a few hundred milliseconds in.
+   */
+  #displaysWithPicture = new Set<'cover' | 'inner'>();
   #videoDisplay: 'cover' | 'inner' | null = null;
   #shellTex: WebGLTexture;
   #screenMaskTex: WebGLTexture;
@@ -698,13 +705,17 @@ export class Foldable3DCanvas {
   presentVideo(videoFrame: TexImageSource, refreshMs?: number): void {
     const display = this.#videoDisplay;
     if (this.#destroyed || !display) return;
+    const started = bench ? performance.now() : 0;
     this.#uploadVideoSource(this.#videoTextures[display], videoFrame);
+    const uploaded = bench ? performance.now() : 0;
     this.#displaysWithVideo.add(display);
+    this.#displaysWithPicture.add(display);
     if (this.#rafId && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.#rafId);
       this.#rafId = 0;
     }
     this.#flushPaint(refreshMs);
+    if (bench) bench.videoPresentedIn3D(uploaded - started, performance.now() - uploaded);
   }
 
   /** Accepts a host `FoldableModelFrame`, decodes its cropped shell PNG off-thread and paints on vsync. */
@@ -812,6 +823,7 @@ export class Foldable3DCanvas {
     this.#frame = null;
     this.#visible = false;
     this.#displaysWithVideo.clear();
+    this.#displaysWithPicture.clear();
     this.#videoDisplay = null;
     this.resetStream();
     this.#canvas.hidden = true;
@@ -867,13 +879,15 @@ export class Foldable3DCanvas {
 
     const activeDisplay = frame.activeDisplay;
     if (frame.screen) {
-      const drawBlack = frame.previewingOpening || !this.#displaysWithVideo.has(activeDisplay);
+      const drawBlack = !this.#displaysWithPicture.has(activeDisplay);
+      // While the picture leaving still covers the incoming screen, that screen is not seen.
+      bench?.screenPainted(drawBlack && (activeDisplay === 'inner' || !frame.outgoing));
       this.#drawMesh(frame.screen, this.#videoTextures[activeDisplay], this.#screenMaskTex,
         drawBlack, frame.viewWidth, frame.viewHeight);
     }
 
     const outgoingDisplay: 'cover' | 'inner' = activeDisplay === 'inner' ? 'cover' : 'inner';
-    if (frame.outgoing && this.#displaysWithVideo.has(outgoingDisplay)) {
+    if (frame.outgoing && this.#displaysWithPicture.has(outgoingDisplay)) {
       this.#drawMesh(frame.outgoing, this.#videoTextures[outgoingDisplay], this.#outgoingMaskTex,
         false, frame.viewWidth, frame.viewHeight);
     }

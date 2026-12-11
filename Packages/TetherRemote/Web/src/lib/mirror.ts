@@ -26,7 +26,7 @@ import {
   viewToNative3D,
 } from './foldable3d.ts';
 import type { FoldableModelFrame } from './foldable3d.ts';
-import { bench } from './bench.ts';
+import { bench, measureSharpness } from './bench.ts';
 import { Presenter } from './presenter.ts';
 import type { QueuedFrame } from './presenter.ts';
 import { decodeJpeg, MJPEG_PROTOCOL_VERSION, streamCodecs } from './streamCodec.ts';
@@ -205,6 +205,12 @@ export class Mirror {
   #codecPreference: StreamCodecPreference;
   #switchingToMjpeg = false;
   #lastScreenLength = 0;
+  /**
+   * A foldable's two screens are shown at different sizes. The stream asks for the larger of the
+   * sizes each screen was last shown at, so that a fold does not start the new screen at the old
+   * screen's size and replace the stream (a new encoder and keyframe) once the page notices.
+   */
+  #foldableLongSides: Partial<Record<'cover' | 'inner', number>> = {};
   #resizeTimer: ReturnType<typeof setTimeout> | undefined = undefined;
   #decoder: VideoDecoder | null = null;
   #jpegDecode: AbortController | null = null;
@@ -556,6 +562,7 @@ export class Mirror {
 
   async show(deviceId: string, device: Device | null = null): Promise<void> {
     this.stop();
+    if (deviceId !== this.deviceId) this.#foldableLongSides = {};
     this.deviceId = deviceId;
     this.#device = device;
     this.status = 'starting';
@@ -684,7 +691,12 @@ export class Mirror {
   #checkSize(): void {
     const screen = this.#screenRect;
     if (this.status !== 'live' || !this.info || !screen || this.#pendingResize !== null) return;
-    const wanted = wantedLongSide(Math.max(screen.width, screen.height), globalThis.devicePixelRatio);
+    let wanted = wantedLongSide(Math.max(screen.width, screen.height), globalThis.devicePixelRatio);
+    if (this.posture) {
+      const display = foldableDisplayKind(this.info.pointWidth, this.info.pointHeight);
+      this.#foldableLongSides[display] = wanted;
+      wanted = Math.max(wanted, this.#foldableLongSides[display === 'cover' ? 'inner' : 'cover'] ?? 0);
+    }
     const next = resizedLongSide({
       wanted,
       requested: this.#requestedLongSide,
@@ -1098,6 +1110,12 @@ export class Mirror {
   /** The decoder returned a picture: it waits for its refresh. */
   #decoded(captureUs: number, picture: DecodedPicture): void {
     bench?.frameDecoded(captureUs);
+    if (bench && this.posture && typeof VideoFrame === 'function' && picture.source instanceof VideoFrame) {
+      // How sharp each picture of a foldable is, to time how soon a fold's new screen is sharp.
+      void measureSharpness(picture.source).then((value) => {
+        if (value !== null) bench?.frameSharpness(captureUs, value, picture.width, picture.height);
+      });
+    }
     const streamId = this.#streamId;
     if (streamId === null) {
       picture.close();
