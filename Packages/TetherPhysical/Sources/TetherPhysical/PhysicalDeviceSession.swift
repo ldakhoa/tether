@@ -9,11 +9,14 @@ import TetherCore
 ///   screenshots.
 /// - The XCUITest driver: touches, typing, hardware buttons, the UI tree, the foreground app.
 /// - AVFoundation (USB) or repeated screenshots: the mirror.
+///
+/// The session follows its device between Wi-Fi and USB. When the backend lists the device on
+/// another transport it calls `follow(_:)`, and the mirror moves to the live USB stream or back
+/// to screenshots. The switch is announced through `activeDisplayUpdates()`, the way a foldable
+/// announces a change of screen, so the Mac window and browser streams carry on with the new
+/// display instead of reconnecting, and the input driver keeps running.
 public final class PhysicalDeviceSession: DeviceSession {
-    public let device: DeviceDescriptor
     public let capabilities: DeviceCapabilities
-    /// The USB screen-capture stream, when it could be opened.
-    private let captureDisplay: ScreenCaptureDisplay?
 
     let record: PhysicalMapping.DeviceRecord
     let deviceCtl: DeviceCtl
@@ -22,8 +25,15 @@ public final class PhysicalDeviceSession: DeviceSession {
     /// Why there is no driver and how to get one, for the errors input gives without it.
     private let driverSetupHint: String
     let displayInfo: DisplayInfo
-    private let mirrorDescription: String
     private let orientations: Broadcaster<DeviceOrientation>
+    /// Opens the live USB stream, or returns nil when the mirror has to use screenshots.
+    private let openCapture: CaptureOpener
+    /// The display shown now, announced again whenever the mirror changes source.
+    private let activeDisplays = Broadcaster<ActiveDisplay>(delivery: .latestOnly, replaysLatest: true)
+
+    /// Opens the live stream of a device on USB; nil when there is none to open (no camera
+    /// access, or the device's screen is not offered).
+    typealias CaptureOpener = @Sendable (_ record: PhysicalMapping.DeviceRecord, _ fallbackInfo: DisplayInfo) async -> (any DeviceDisplay)?
 
     private struct State {
         var touches: [Int: DriverInput.Track] = [:]
@@ -33,7 +43,23 @@ public final class PhysicalDeviceSession: DeviceSession {
         var invalidated = false
     }
 
+    /// Where the mirror's picture comes from, and the device as last listed.
+    private struct Mirror {
+        var device: DeviceDescriptor
+        /// The live USB stream, when open.
+        var capture: (any DeviceDisplay)?
+        /// Screenshots, when there is no live stream and the device has a display.
+        var polling: PollingDisplay?
+        /// Counts display switches, so each one is announced as a new `ActiveDisplay`.
+        var revision = 0
+        /// The connection `follow(_:)` was last given, and the task moving the mirror to it.
+        var wanted: DeviceConnection?
+        var following: Task<Void, Never>?
+        var invalidated = false
+    }
+
     private let state = Mutex(State())
+    private let mirror: Mutex<Mirror>
 
     /// devicectl names the device by its CoreDevice identifier.
     private var deviceArguments: [String] { ["--device", device.id.rawValue] }
@@ -45,20 +71,19 @@ public final class PhysicalDeviceSession: DeviceSession {
         driverSetupHint: String,
         displayInfo: DisplayInfo,
         orientation: DeviceOrientation,
-        captureDisplay: ScreenCaptureDisplay?,
-        mirrorDescription: String,
+        captureDisplay: (any DeviceDisplay)?,
+        openCapture: @escaping CaptureOpener,
         capabilities: DeviceCapabilities
     ) {
         self.record = record
-        self.device = record.descriptor
         self.deviceCtl = deviceCtl
         self.driver = driver
         self.driverSetupHint = driverSetupHint
         self.displayInfo = displayInfo
         self.orientations = Broadcaster(delivery: .latestOnly, replaysLatest: true, initial: orientation)
-        self.captureDisplay = captureDisplay
-        self.mirrorDescription = mirrorDescription
+        self.openCapture = openCapture
         self.capabilities = capabilities
+        self.mirror = Mutex(Mirror(device: record.descriptor, capture: captureDisplay, wanted: record.descriptor.connection))
     }
 
     static func open(record: PhysicalMapping.DeviceRecord, backend: PhysicalDeviceBackend) async throws -> PhysicalDeviceSession {
@@ -94,13 +119,9 @@ public final class PhysicalDeviceSession: DeviceSession {
         }
 
         // The live stream needs USB and camera access; anything else falls back to screenshots.
-        var capture: ScreenCaptureDisplay?
-        var mirror = "Screenshots"
-        if backend.options.mirror == .automatic, !record.isSimulator, record.descriptor.connection == .usb, let udid = record.udid {
-            capture = await ScreenCaptureDisplay.open(
-                udid: udid, coreDeviceID: record.descriptor.id.rawValue, name: record.descriptor.name, fallbackInfo: info, asksForAccess: backend.options.asksForCameraAccess)
-            if capture != nil { mirror = "Screen capture · USB" }
-        }
+        let mayCapture = backend.options.mirror == .automatic && !record.isSimulator && record.udid != nil
+        let openCapture: CaptureOpener = mayCapture ? backend.captureOpener : { @Sendable _, _ in nil }
+        let capture = record.descriptor.connection == .usb ? await openCapture(record, info) : nil
 
         let session = PhysicalDeviceSession(
             record: record,
@@ -110,26 +131,109 @@ public final class PhysicalDeviceSession: DeviceSession {
             displayInfo: info,
             orientation: orientation,
             captureDisplay: capture,
-            mirrorDescription: mirror,
+            openCapture: openCapture,
             capabilities: capabilities
         )
         if capture == nil, capabilities.contains(.display) {
-            let polling = PollingDisplay(info: info, interval: .milliseconds(50)) { [weak session] in
-                guard let session else { throw CancellationError() }
-                return try await session.mirrorImage()
-            }
-            session.pollingDisplay.withLock { $0 = polling }
+            session.mirror.withLock { $0.polling = session.makePollingDisplay() }
         }
+        session.announceDisplay()
         return session
     }
 
-    // The polling display needs the session to exist first, so it is set after `init`.
-    private let pollingDisplay = Mutex<PollingDisplay?>(nil)
+    /// A display built from screenshots: the driver's when it runs, else devicectl's. It needs
+    /// the session, so it is made after `init`.
+    private func makePollingDisplay() -> PollingDisplay {
+        PollingDisplay(info: displayInfo, interval: .milliseconds(50)) { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.mirrorImage()
+        }
+    }
+
+    /// The device as last listed: its connection follows the cable.
+    public var device: DeviceDescriptor { mirror.withLock { $0.device } }
 
     /// The live stream on USB, else a display built from screenshots.
     public var display: (any DeviceDisplay)? {
-        if let captureDisplay { return captureDisplay }
-        return pollingDisplay.withLock { $0 }
+        mirror.withLock { $0.capture ?? $0.polling }
+    }
+
+    /// Where the mirror's picture comes from now, for the diagnostics.
+    var mirrorDescription: String {
+        mirror.withLock { $0.capture != nil ? "Screen capture · USB" : "Screenshots" }
+    }
+
+    /// The display now, then a new one each time the mirror changes source (the USB stream or
+    /// screenshots). Whoever shows the picture re-reads `display` when one arrives.
+    public func activeDisplayUpdates() -> AsyncStream<ActiveDisplay> {
+        activeDisplays.stream()
+    }
+
+    private func announceDisplay() {
+        let announcement = mirror.withLock { mirror -> ActiveDisplay? in
+            guard let current = mirror.capture ?? mirror.polling else { return nil }
+            return ActiveDisplay(id: mirror.revision, name: mirror.capture != nil ? "Screen capture" : "Screenshots", info: current.info)
+        }
+        if let announcement { activeDisplays.send(announcement) }
+    }
+
+    // MARK: Following the connection
+
+    /// Called by the backend with the device as it is listed now. When its connection changed,
+    /// the mirror moves to the live USB stream (cable plugged in) or back to screenshots (cable
+    /// pulled while the device stays reachable over Wi-Fi). Returns at once: the move happens in
+    /// the background, and a newer call overrides one still in progress.
+    func follow(_ listed: DeviceDescriptor) {
+        guard listed.id == record.descriptor.id, let connection = listed.connection else { return }
+        mirror.withLock { mirror in
+            guard !mirror.invalidated, mirror.wanted != connection else { return }
+            mirror.device.connection = connection
+            mirror.wanted = connection
+            guard mirror.following == nil else { return }
+            mirror.following = Task { [weak self] in await self?.followConnection() }
+        }
+    }
+
+    /// Moves the mirror to the wanted connection's source, again if it changed meanwhile.
+    private func followConnection() async {
+        while !Task.isCancelled {
+            let (wanted, hasCapture) = mirror.withLock { ($0.wanted, $0.capture != nil) }
+            if wanted == .usb, !hasCapture {
+                var listed = record
+                listed.descriptor = device
+                // Waits for macOS to offer the device's screen, which follows the cable by a moment.
+                // Without it (no camera access) the mirror stays on screenshots.
+                if let opened = await openCapture(listed, displayInfo), !Task.isCancelled {
+                    let swapped = mirror.withLock { mirror -> Bool in
+                        guard mirror.wanted == .usb, !mirror.invalidated else { return false }
+                        mirror.capture = opened
+                        mirror.polling = nil
+                        mirror.revision += 1
+                        return true
+                    }
+                    if swapped { announceDisplay() }
+                }
+            } else if wanted != .usb, hasCapture {
+                mirror.withLock { mirror in
+                    mirror.capture = nil
+                    if capabilities.contains(.display) { mirror.polling = makePollingDisplay() }
+                    mirror.revision += 1
+                }
+                announceDisplay()
+            }
+            let settled = mirror.withLock { mirror -> Bool in
+                guard mirror.wanted == wanted || mirror.invalidated else { return false }
+                mirror.following = nil
+                return true
+            }
+            if settled { return }
+        }
+        mirror.withLock { $0.following = nil }
+    }
+
+    /// Returns once the mirror has finished following the connection (for tests).
+    func followingFinished() async {
+        while let task = mirror.withLock({ $0.following }) { await task.value }
     }
 
     // MARK: Screenshots
@@ -669,6 +773,13 @@ public final class PhysicalDeviceSession: DeviceSession {
         }
         poll?.cancel()
         orientations.finish()
+        let following = mirror.withLock { mirror -> Task<Void, Never>? in
+            mirror.invalidated = true
+            defer { mirror.following = nil }
+            return mirror.following
+        }
+        following?.cancel()
+        activeDisplays.finish()
         await driver?.stop()
     }
 

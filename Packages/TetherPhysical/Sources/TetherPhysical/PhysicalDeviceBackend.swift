@@ -98,10 +98,33 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         var monitor: USBDeviceMonitor?
         var subscribers = 0
         var refreshRequested = false
+        /// Sessions this backend opened, so they can follow their device between Wi-Fi and USB.
+        var sessions: [DeviceID: WeakSession] = [:]
         /// Devices just unpaired, so a list that still shows them as paired for a moment (or no
         /// longer shows them) does not bring the Unpair… item back.
         var recentlyUnpaired: [DeviceID: (record: PhysicalMapping.DeviceRecord, at: ContinuousClock.Instant)] = [:]
     }
+
+    private struct WeakSession {
+        weak var session: PhysicalDeviceSession?
+    }
+
+    /// How the device list is watched. After a USB device arrives or leaves, CoreDevice can take
+    /// several seconds to list the device on its new transport (it moves its tunnel to the
+    /// cable, or back to the network), so the list is read again every `settleInterval` until it
+    /// has changed and then held still, or `settleWindow` has passed.
+    struct WatchTiming: Sendable {
+        /// The pause between a USB notification and the first listing.
+        var firstListingDelay: Duration = .seconds(1)
+        var settleInterval: Duration = .milliseconds(1500)
+        var settleWindow: Duration = .seconds(15)
+        /// How often the loop checks for a USB notification.
+        var tick: Duration = .milliseconds(500)
+    }
+
+    let timing: WatchTiming
+    /// Opens a device's live USB stream for a session; tests replace it.
+    let captureOpener: PhysicalDeviceSession.CaptureOpener
 
     private let state = Mutex(State())
     private static let lockStateLifetime = Duration.seconds(30)
@@ -110,12 +133,31 @@ public final class PhysicalDeviceBackend: DeviceBackend {
     public init(options: PhysicalBackendOptions = PhysicalBackendOptions()) {
         self.options = options
         self.deviceCtl = DeviceCtl(environment: options.environment)
+        self.timing = WatchTiming()
+        self.captureOpener = Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
     }
 
-    /// For tests: the same backend with devicectl replaced.
-    init(options: PhysicalBackendOptions = PhysicalBackendOptions(), deviceCtl: DeviceCtl) {
+    /// For tests: the same backend with devicectl, the timing and the live stream replaced.
+    init(
+        options: PhysicalBackendOptions = PhysicalBackendOptions(),
+        deviceCtl: DeviceCtl,
+        timing: WatchTiming = WatchTiming(),
+        captureOpener: PhysicalDeviceSession.CaptureOpener? = nil
+    ) {
         self.options = options
         self.deviceCtl = deviceCtl
+        self.timing = timing
+        self.captureOpener = captureOpener ?? Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
+    }
+
+    static func screenCaptureOpener(asksForAccess: Bool) -> PhysicalDeviceSession.CaptureOpener {
+        { record, fallbackInfo in
+            guard let udid = record.udid else { return nil }
+            return await ScreenCaptureDisplay.open(
+                udid: udid, coreDeviceID: record.descriptor.id.rawValue, name: record.descriptor.name,
+                fallbackInfo: fallbackInfo, asksForAccess: asksForAccess
+            )
+        }
     }
 
     deinit {
@@ -163,8 +205,14 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         }
         records = applyingRecentUnpairings(to: records)
         let sorted = records.sorted { $0.descriptor.name.localizedStandardCompare($1.descriptor.name) == .orderedAscending }
-        state.withLock { state in
+        let sessions = state.withLock { state -> [DeviceID: PhysicalDeviceSession] in
             state.records = Dictionary(sorted.map { ($0.descriptor.id, $0) }, uniquingKeysWith: { $1 })
+            state.sessions = state.sessions.filter { $0.value.session != nil }
+            return state.sessions.compactMapValues(\.session)
+        }
+        // An open session moves its mirror when its device changes between Wi-Fi and USB.
+        for record in sorted where record.descriptor.state == .booted {
+            sessions[record.descriptor.id]?.follow(record.descriptor)
         }
         return sorted
     }
@@ -242,8 +290,10 @@ public final class PhysicalDeviceBackend: DeviceBackend {
     }
 
     /// The current list now, then a new list whenever it changes. A USB device arriving or
-    /// leaving is noticed at once through IOKit; Wi-Fi devices and state changes are found by
-    /// listing again every `pollInterval` (30 s by default) while someone is subscribed.
+    /// leaving is noticed at once through IOKit, and the list is then read every second or two
+    /// until CoreDevice has caught up with it (see `WatchTiming`); Wi-Fi devices and state changes
+    /// are found by listing again every `pollInterval` (30 s by default) while someone is
+    /// subscribed.
     public func deviceChanges() -> AsyncStream<[DeviceDescriptor]> {
         let upstream = broadcaster.stream()
         startWatching()
@@ -281,33 +331,53 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         }
     }
 
-    private func requestRefresh() {
+    func requestRefresh() {
         state.withLock { $0.refreshRequested = true }
     }
 
     private func watch() async {
         var last: [DeviceDescriptor]?
         var lastList = ContinuousClock.now - options.pollInterval
+        var settling: Settling?
         while !Task.isCancelled {
             let requested = state.withLock { state -> Bool in
                 defer { state.refreshRequested = false }
                 return state.refreshRequested
             }
-            if requested || ContinuousClock.now - lastList >= options.pollInterval {
-                if requested {
-                    // A USB device takes a moment to show up in CoreDevice after it is plugged in.
-                    try? await Task.sleep(for: .seconds(2))
-                    state.withLock { $0.lockStates.removeAll() }
-                }
-                lastList = .now
-                if let devices = try? await devices(), devices != last {
-                    last = devices
-                    broadcaster.send(devices)
-                }
+            if requested {
+                // A USB device takes a moment to show up in CoreDevice after it is plugged in.
+                state.withLock { $0.lockStates.removeAll() }
+                settling = Settling(until: .now + timing.settleWindow)
+                try? await Task.sleep(for: timing.firstListingDelay)
             }
-            // Checks for a USB notification twice a second; devicectl runs only on a change or
-            // when the poll interval has passed.
-            try? await Task.sleep(for: .milliseconds(500))
+            let interval = settling == nil ? options.pollInterval : timing.settleInterval
+            if requested || ContinuousClock.now - lastList >= interval {
+                lastList = .now
+                if let devices = try? await devices() {
+                    let changed = devices != last
+                    if changed {
+                        last = devices
+                        broadcaster.send(devices)
+                    }
+                    settling = settling?.after(listingChanged: changed)
+                }
+                if let current = settling, ContinuousClock.now >= current.until { settling = nil }
+            }
+            // Checks for a USB notification twice a second; devicectl runs only on a change,
+            // while the list settles after one, or when the poll interval has passed.
+            try? await Task.sleep(for: timing.tick)
+        }
+    }
+
+    /// The listings after a USB notification, until the list has changed and then held still.
+    struct Settling: Equatable {
+        var until: ContinuousClock.Instant
+        var changed = false
+
+        /// The state after one more listing, or nil once the list has settled.
+        func after(listingChanged: Bool) -> Settling? {
+            if listingChanged { return Settling(until: until, changed: true) }
+            return changed ? nil : self
         }
     }
 
@@ -321,7 +391,9 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         if !record.isSimulator, let lock = await lockState(for: id), lock.unlockedSinceBoot == false {
             throw DeviceError.operationFailed("\(record.descriptor.name) has not been unlocked since it restarted. Unlock it once, then try again.")
         }
-        return try await PhysicalDeviceSession.open(record: record, backend: self)
+        let session = try await PhysicalDeviceSession.open(record: record, backend: self)
+        state.withLock { $0.sessions[id] = WeakSession(session: session) }
+        return session
     }
 
     // MARK: Lookups for tools
