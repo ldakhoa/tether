@@ -58,6 +58,13 @@ export const MAX_LONG_SIDE = 2560;
 export const MIN_LONG_SIDE = 320;
 const RESIZE_DELAY_MS = 400;
 const ZOOM_ANIMATION_MS = 240;
+/**
+ * How long the page may stay hidden (a background tab, a minimized window) before it gives its
+ * stream back to the host. Each stream costs the host a capture, an encoder and, for a foldable,
+ * a 3D renderer, so tabs left in the background would otherwise add up. A shorter look away keeps
+ * the stream and comes back without a restart.
+ */
+export const HIDDEN_RELEASE_MS = 10_000;
 
 export function wantedLongSide(cssLength: number, pixelRatio: number): number {
   const pixels = Math.ceil(cssLength * (pixelRatio > 0 ? pixelRatio : 1));
@@ -214,6 +221,9 @@ export class Mirror {
    */
   #foldableLongSides: Partial<Record<'cover' | 'inner', number>> = {};
   #resizeTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+  #hiddenTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+  /** Set while the stream is given back because the page is hidden; it restarts when shown. */
+  #released = false;
   #decoder: VideoDecoder | null = null;
   #jpegDecode: AbortController | null = null;
   #pendingJpeg: VideoFrameMessage | null = null;
@@ -299,7 +309,14 @@ export class Mirror {
       this.#cleanups.push(() => scheme.removeEventListener('change', onScheme));
     }
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && this.#streamId !== null) {
+      if (document.visibilityState !== 'visible') {
+        this.#scheduleRelease();
+        return;
+      }
+      clearTimeout(this.#hiddenTimer);
+      if (this.#released && this.deviceId) {
+        void this.show(this.deviceId, this.#device);
+      } else if (this.#streamId !== null) {
         this.#awaitingKeyframe = true;
         bench?.keyframeRequested();
         this.#connection.send({ type: 'requestKeyframe', streamId: this.#streamId });
@@ -592,22 +609,49 @@ export class Mirror {
     } finally {
       if (this.#pendingStart === start) this.#pendingStart = null;
     }
+    if (document.visibilityState !== 'visible') this.#scheduleRelease();
   }
 
   stop(): void {
+    this.#releaseStream();
+    this.deviceId = null;
+    this.#device = null;
+    this.status = 'idle';
+    this.#changed();
+  }
+
+  /** Ends the stream and everything decoding or drawing it, keeping which device is shown. */
+  #releaseStream(): void {
     const streamId = this.#streamId;
+    clearTimeout(this.#hiddenTimer);
+    this.#released = false;
     this.#resetDecoder();
     this.#resetFoldable3D();
     this.#streamId = null;
     this.#cancelStreamRequests();
-    this.deviceId = null;
-    this.#device = null;
     this.info = null;
     this.posture = null;
-    this.status = 'idle';
     this.#canvas.hidden = true;
-    this.#changed();
     if (streamId !== null) this.#connection.send({ type: 'stopStream', streamId });
+  }
+
+  #scheduleRelease(): void {
+    clearTimeout(this.#hiddenTimer);
+    if (this.#released || !this.deviceId || this.status === 'ended' || this.status === 'idle') return;
+    this.#hiddenTimer = setTimeout(() => this.#releaseWhileHidden(), HIDDEN_RELEASE_MS);
+  }
+
+  /**
+   * Gives the stream back while the page is hidden. The device stays chosen and the mirror reads
+   * as starting, so the rest of the page keeps its state, and showing the page starts it again.
+   */
+  #releaseWhileHidden(): void {
+    if (document.visibilityState === 'visible' || this.#released || !this.deviceId) return;
+    if (this.status === 'ended' || this.status === 'idle') return;
+    this.#releaseStream();
+    this.#released = true;
+    this.status = 'starting';
+    this.#changed();
   }
 
   #started(info: StreamInfo): boolean {
@@ -737,6 +781,8 @@ export class Mirror {
   }
 
   #end(reason: string): void {
+    clearTimeout(this.#hiddenTimer);
+    this.#released = false;
     this.#resetDecoder();
     this.#resetFoldable3D();
     this.#streamId = null;
