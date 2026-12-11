@@ -385,23 +385,45 @@ the right. It reads only; nothing in it changes the app.
   listed, and choosing it says to bring it to the front.
 - The canvas is flat 2D or exploded 3D, drawn with CSS 3D transforms. Drag to turn it, scroll to move
   it, and pinch or use the slider to zoom.
+- The canvas follows the outline, as the Mac's does. A view closed in the outline is one item: a
+  single picture of the view with everything inside it, on one plane. Opening it takes it apart,
+  each item sliding from the plane its group was on to its own. A double-click on a closed group
+  opens it; on a view that is already open, or has nothing inside, it focuses the canvas on that
+  view and what is inside it, and All Views in the path bar shows everything again. Option-click
+  on a disclosure triangle opens or closes everything inside.
+- A layer at rest is its picture and nothing else. The one under the pointer is tinted, the
+  selected one outlined in the accent colour, and Wireframes outlines them all.
+- Holding Option measures: lines with the distance in points run from the selected view to the
+  one under the pointer. Apart on an axis, the gap between their nearest edges; overlapping or one
+  inside the other, the distance between their edges on each side.
+- A secondary click on a view, on the canvas or in the outline, offers Focus on This View, Expand
+  or Collapse (and everything inside), Hide From Canvas, Copy Class Name and Copy Text. A view
+  hidden from the canvas is left out with everything inside it and struck through in the outline,
+  where the eye at the end of its row shows it again; Display Options shows them all.
 - Display Options has what the Mac's has: the spacing between layers, the farthest and nearest
   level drawn (and Show All Levels), Show Hidden Views, Show Clipped Content and Wireframes. Views
   are clipped to the screen as the Mac clips them, and one wholly off it is left out, until Show
   Clipped Content draws them whole.
 - A read that fails offers Try Again.
 - Images load after the outline, at most two calls at a time and 32 views a call, inside the host's
-  4 MB a reply; the views wait as wireframes until theirs arrive. A view with no subviews is asked
-  for with its subviews included, since LookinServer draws no picture of a layer alone.
+  4 MB a reply; the views wait as outlines until theirs arrive. Only what the canvas draws is asked
+  for: an open view's own picture, and one picture of a closed group with its subviews. A view with
+  no subviews is asked for with its subviews included, since LookinServer draws no picture of a
+  layer alone. A group with a view hidden from the canvas inside it is pieced together from its
+  members' pictures instead.
 - The outline keeps its selection in step with the canvas, moves with the arrow keys and filters by
-  class, text or address. Hidden views and views with an alpha of zero are marked.
+  class, text or address. The selected row is a bar in the accent colour across the outline, each
+  symbol's colour says what kind of view it is, and hidden views and views with an alpha of zero
+  are marked and struck through.
+- In the inspector a frame is four fields, each with its letter (X, Y, W, H), and a yes or no is a
+  checkmark or a dash.
 - Without an app that includes LookinServer (or when the debugging tools aren't allowed to call the
   `lookin_` tools), the window shows the screen's accessibility elements from `describe_ui`, each
   cut from a `screenshot`, and says how to add LookinServer.
 
 The views of apps the Mac relaunches for inspection come from a library inside the app that only the
-Mac app talks to; the page cannot reach them. The logic (layout, clipping, image batches, outline
-rows, attribute groups) is in `src/lib/viewInspector.ts`, apart from the DOM, with its tests in
+Mac app talks to; the page cannot reach them. The logic (layout, clipping, groups, measuring, image batches,
+outline rows, attribute groups) is in `src/lib/viewInspector.ts`, apart from the DOM, with its tests in
 `Tests/Web/web-view-inspector.test.ts`. `tether-remote-host --demo` answers the `lookin_` tools with
 a small table of notes in front and a second app in the background, to try the window without a
 simulator.

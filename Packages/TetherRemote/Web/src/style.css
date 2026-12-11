@@ -1432,6 +1432,14 @@
     background: var(--window-background);
     color: var(--primary-text);
     animation: vi-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+
+    /* The canvas's backdrop: a flat neutral, near black in the dark so pictures stand off it. */
+    --vi-backdrop: light-dark(#e9e9ee, #141416);
+    --kind-text: light-dark(#1f9bb0, #40c8e0);
+    --kind-image: light-dark(#28a745, #30d158);
+    --kind-bar: light-dark(#5856d6, #7d7aff);
+    --kind-scroll: light-dark(#b0802f, #d4a45a);
+    --measure: light-dark(#f56b00, #ff9f0a);
   }
 
   .vi-toolbar {
@@ -1488,7 +1496,7 @@
   .vi-outline-list {
     flex: 1;
     min-height: 0;
-    padding: 4px;
+    padding: 4px 0;
     overflow: auto;
     outline: none;
   }
@@ -1506,8 +1514,7 @@
     gap: 4px;
     align-items: center;
     min-height: 24px;
-    padding: 1px 6px 1px calc(2px + var(--indent, 0px));
-    border-radius: 6px;
+    padding: 1px 8px 1px calc(8px + var(--indent, 0px));
     font-size: var(--text-callout);
     white-space: nowrap;
     cursor: default;
@@ -1518,18 +1525,17 @@
     background: var(--hover-fill);
   }
 
+  /* The selected row is a full-width accent bar, with everything on it in the accent's text colour. */
   .vi-row[aria-selected="true"] {
-    background: var(--selection);
-  }
-
-  .vi-outline-list:focus-visible .vi-row[aria-selected="true"] {
     background: var(--accent);
     color: var(--on-accent);
   }
 
-  .vi-outline-list:focus-visible .vi-row[aria-selected="true"] .vi-row-subtitle,
-  .vi-outline-list:focus-visible .vi-row[aria-selected="true"] .vi-kind,
-  .vi-outline-list:focus-visible .vi-row[aria-selected="true"] .vi-disclosure {
+  .vi-row[aria-selected="true"] .vi-row-subtitle,
+  .vi-row[aria-selected="true"] .vi-kind,
+  .vi-row[aria-selected="true"] .vi-disclosure,
+  .vi-row[aria-selected="true"] .vi-row-mark,
+  .vi-row[aria-selected="true"] .vi-row-eye {
     color: inherit;
     opacity: 0.85;
   }
@@ -1540,6 +1546,38 @@
 
   .vi-row-hidden .vi-row-text {
     opacity: 0.6;
+  }
+
+  .vi-row-hidden .vi-row-class,
+  .vi-row-off-canvas .vi-row-class {
+    text-decoration: line-through;
+  }
+
+  .vi-row-off-canvas .vi-row-text {
+    opacity: 0.6;
+  }
+
+  /* Hides the view from the canvas: shown under the pointer, and kept while the view is hidden. */
+  .vi-row-eye {
+    display: none;
+    flex: none;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: var(--secondary-text);
+  }
+
+  .vi-row:hover .vi-row-eye,
+  .vi-row-off-canvas .vi-row-eye {
+    display: grid;
+  }
+
+  .vi-row-eye:hover {
+    background: var(--pressed-fill);
   }
 
   .vi-disclosure {
@@ -1554,8 +1592,8 @@
     color: var(--secondary-text);
   }
 
-  .vi-disclosure[hidden] {
-    display: grid;
+  /* A row with nothing inside keeps the triangle's room, so names line up down a level. */
+  .vi-disclosure-none {
     visibility: hidden;
   }
 
@@ -1564,6 +1602,31 @@
     width: 13px;
     height: 13px;
     color: var(--accent-text);
+  }
+
+  /* A symbol's colour says what kind of view it is. */
+  .vi-kind-plain {
+    color: var(--secondary-text);
+  }
+
+  .vi-kind-text {
+    color: var(--kind-text);
+  }
+
+  .vi-kind-image {
+    color: var(--kind-image);
+  }
+
+  .vi-kind-control {
+    color: var(--accent-text);
+  }
+
+  .vi-kind-bar {
+    color: var(--kind-bar);
+  }
+
+  .vi-kind-scroll {
+    color: var(--kind-scroll);
   }
 
   .vi-row-text {
@@ -1601,18 +1664,47 @@
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    background: var(--canvas-background);
+    background: var(--vi-backdrop);
+  }
+
+  .vi-path-bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 30px;
+    border-bottom: 1px solid var(--separator);
+    background: var(--window-background);
+  }
+
+  /* Leaves the focus on one view: back to everything. */
+  .vi-path-back {
+    display: inline-flex;
+    flex: none;
+    gap: 3px;
+    align-items: center;
+    height: 22px;
+    margin-left: 8px;
+    padding: 0 8px 0 5px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--control-fill);
+    font-size: var(--text-subheadline);
+    color: var(--primary-text);
+  }
+
+  .vi-path-back:hover {
+    background: var(--pressed-fill);
   }
 
   .vi-path {
     display: flex;
-    flex: none;
+    flex: 1;
     gap: 4px;
     align-items: center;
-    height: 30px;
+    min-width: 0;
+    height: 100%;
     padding: 0 10px;
     overflow-x: auto;
-    border-bottom: 1px solid var(--separator);
     font-size: var(--text-subheadline);
     color: var(--secondary-text);
     white-space: nowrap;
@@ -1684,6 +1776,39 @@
     cursor: grabbing;
   }
 
+  .vi-canvas[data-measuring]:not([data-dragging]) {
+    cursor: crosshair;
+  }
+
+  /* The distances Option draws from the selected view, above every layer. */
+  .vi-measure {
+    position: absolute;
+    inset: 0;
+    z-index: 100000;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  .vi-measure-line {
+    stroke: var(--measure);
+    stroke-width: 1;
+  }
+
+  .vi-measure-tag {
+    fill: var(--measure);
+  }
+
+  .vi-measure-text {
+    fill: #fff;
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-anchor: middle;
+    dominant-baseline: central;
+  }
+
   .vi-layer {
     position: absolute;
     top: 0;
@@ -1694,19 +1819,25 @@
     backface-visibility: visible;
   }
 
-  .vi-layer > img {
+  .vi-layer img.vi-crop {
+    position: absolute;
     display: block;
-    width: 100%;
-    height: 100%;
+    max-width: none;
     -webkit-user-drag: none;
   }
 
-  .vi-layer > img.vi-crop {
+  /* One member of a closed group, where its own picture goes. */
+  .vi-fragment {
     position: absolute;
-    max-width: none;
+    overflow: hidden;
   }
 
-  .show-wireframes .vi-layer {
+  /* A layer at rest is its picture and nothing else: only Wireframes, or a picture still on its
+     way, outlines it. */
+  .show-wireframes .vi-layer,
+  .show-wireframes .vi-fragment,
+  .is-loading .vi-layer:not(.has-image),
+  .is-loading .vi-layer:not(.has-image) > .vi-fragment {
     box-shadow: inset 0 0 0 var(--vi-line) color-mix(in srgb, var(--secondary-text) 55%, transparent);
   }
 
@@ -1714,7 +1845,8 @@
     box-shadow: inset 0 0 0 var(--vi-line) color-mix(in srgb, var(--secondary-text) 30%, transparent);
   }
 
-  .vi-layer.is-hidden {
+  .vi-layer.is-hidden,
+  .vi-fragment.is-hidden {
     opacity: 0.45;
   }
 
@@ -1729,8 +1861,8 @@
     box-shadow: inset 0 0 0 calc(var(--vi-line) * 2) var(--accent);
   }
 
-  .vi-layer.has-image.is-selected > img,
-  .vi-layer.has-image[data-hover] > img {
+  .vi-layer.has-image.is-selected img,
+  .vi-layer.has-image[data-hover] img {
     opacity: 0.85;
   }
 
@@ -1768,6 +1900,36 @@
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
     user-select: text;
+  }
+
+  /* A frame as four fields, each with its letter inside. */
+  .vi-detail-grid dd.vi-rect {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 3px;
+  }
+
+  .vi-rect-field {
+    display: flex;
+    gap: 4px;
+    align-items: baseline;
+    justify-content: space-between;
+    min-width: 0;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--control-fill);
+  }
+
+  .vi-rect-letter {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--tertiary-text);
+    user-select: none;
+  }
+
+  .vi-detail-grid dd.vi-flag {
+    align-items: center;
+    justify-content: flex-end;
   }
 
   .vi-swatch {
