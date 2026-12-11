@@ -162,6 +162,9 @@ public final class RemoteControlServer: Sendable {
     /// Connections that have not finished their handshake, at most this many at once.
     static let maxPendingConnections = 8
     static let handshakeTimeout = Duration.seconds(10)
+    /// How long a browser page may send nothing before its session is closed. A running page
+    /// pings every second, and even a background tab's throttled timers fire well within this.
+    static let browserSilenceLimit = Duration.seconds(120)
 
     private struct State {
         var listener: NWListener?
@@ -172,6 +175,7 @@ public final class RemoteControlServer: Sendable {
         var sessions: [UUID: HostClientSession] = [:]
         var established: [UUID: String] = [:]
         var browserStatus: BrowserAccessStatus = .off
+        var browserSilenceLimit = RemoteControlServer.browserSilenceLimit
         /// Set while browser access is starting or running; a start that finds it changed was
         /// overtaken by `stop()`.
         var browserToken: UUID?
@@ -194,6 +198,12 @@ public final class RemoteControlServer: Sendable {
     }
 
     private let state: Mutex<State>
+
+    /// `browserSilenceLimit`, shortened by tests.
+    var browserSilenceLimit: Duration {
+        get { state.withLock { $0.browserSilenceLimit } }
+        set { state.withLock { $0.browserSilenceLimit = newValue } }
+    }
 
     /// - Parameters:
     ///   - registry: the devices to serve.
@@ -553,7 +563,10 @@ public final class RemoteControlServer: Sendable {
                 self.sessionEnded(session)
                 return
             }
-            await session.run(handshakeTimeout: Self.handshakeTimeout)
+            await session.run(
+                handshakeTimeout: Self.handshakeTimeout,
+                silenceLimit: framing == .webSocket ? self.browserSilenceLimit : nil
+            )
         }
     }
 

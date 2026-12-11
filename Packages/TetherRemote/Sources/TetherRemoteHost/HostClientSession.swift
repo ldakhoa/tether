@@ -37,6 +37,8 @@ actor HostClientSession {
     private var closed = false
     /// Set when the last message is on its way and the connection closes once it is sent.
     private var flushing = false
+    /// When the client last sent anything.
+    private var lastHeard = ContinuousClock.now
     private var stopReading = false
 
     init(link: HostLink, registry: DeviceRegistry, server: RemoteControlServer, isBrowser: Bool = false) {
@@ -52,8 +54,13 @@ actor HostClientSession {
         liveCounts.remove(.sessions)
     }
 
-    /// Reads until the connection ends. Closes it if the handshake does not finish in time.
-    func run(handshakeTimeout: Duration) async {
+    /// Reads until the connection ends. Closes it if the handshake does not finish in time, or,
+    /// given a `silenceLimit`, if the established client then sends nothing for that long.
+    ///
+    /// A browser page pings every second while it runs. One that falls silent is frozen in a
+    /// background tab, or on a computer that went to sleep, and its streams and 3D renders would
+    /// otherwise keep running here until it wakes, if it ever does.
+    func run(handshakeTimeout: Duration, silenceLimit: Duration? = nil) async {
         let input = self.input
         inputTask = Task {
             await input.run { [weak self] message in await self?.applyInput(message) }
@@ -63,9 +70,16 @@ actor HostClientSession {
             try? await Task.sleep(for: handshakeTimeout)
             if !Task.isCancelled && !link.isEstablished { link.channel.close() }
         }
-        defer { timeout.cancel() }
+        let watchdog = silenceLimit.map { limit in
+            Task { [weak self] in await self?.closeWhenSilent(for: limit) }
+        }
+        defer {
+            timeout.cancel()
+            watchdog?.cancel()
+        }
         do {
             for try await data in link.channel.incoming() {
+                lastHeard = .now
                 let events = try link.receive(data)
                 for event in events {
                     await handle(event)
@@ -76,6 +90,17 @@ actor HostClientSession {
             // A protocol or network error ends the session; nothing to tell a peer that broke it.
         }
         await shutDown()
+    }
+
+    private func closeWhenSilent(for limit: Duration) async {
+        while !Task.isCancelled && !closed {
+            let silent = ContinuousClock.now - lastHeard
+            if silent >= limit && link.isEstablished {
+                link.channel.close()
+                return
+            }
+            try? await Task.sleep(for: max(limit - silent, limit / 10))
+        }
     }
 
     func close(reason: GoodbyeReason) async {
