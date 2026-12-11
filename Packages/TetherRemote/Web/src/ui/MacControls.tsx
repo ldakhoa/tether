@@ -7,20 +7,23 @@ export function MacSegmentedControl<T extends string>({
   value,
   options,
   ariaLabel,
+  disabled = false,
   onChange,
 }: {
   value: T;
   options: readonly { value: T; label: string }[];
   ariaLabel: string;
+  disabled?: boolean;
   onChange: (value: T) => void;
 }) {
   return (
-    <div className="mac-segmented w-full" role="group" aria-label={ariaLabel}>
+    <div className="mac-segmented w-full" role="group" aria-label={ariaLabel} aria-disabled={disabled || undefined}>
       {options.map((option) => (
         <button
           key={option.value}
           type="button"
           className="mac-segmented-item"
+          disabled={disabled}
           aria-pressed={value === option.value}
           onClick={() => onChange(option.value)}
         >

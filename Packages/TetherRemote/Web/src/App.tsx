@@ -55,7 +55,8 @@ import { PairDialog } from './components/PairDialog.tsx';
 import { ScreenshotDialog } from './components/ScreenshotDialog.tsx';
 import { SettingsDialog } from './components/SettingsDialog.tsx';
 import { canChangeHostSettings } from './lib/tetherSettings.ts';
-import type { ThemeMode } from './components/SettingsDialog.tsx';
+import { readThemeSettings, setPageTheme } from './lib/pageTheme.ts';
+import type { ThemeMode } from './lib/pageTheme.ts';
 import { Sidebar } from './components/Sidebar.tsx';
 import { Stage } from './components/Stage.tsx';
 import type { StageMode } from './components/Stage.tsx';
@@ -109,10 +110,9 @@ const SHOW_FRAME_KEY = 'tether.remote.showFrame';
 const SHOW_TOUCHES_KEY = 'tether.remote.showTouches';
 /** Persisted Design Tools grid/ruler settings. */
 const DESIGN_TOOLS_KEY = 'tether.remote.designTools';
-/** Persisted panel widths (CSS px) and appearance preference. */
+/** Persisted panel widths (CSS px). The theme is kept by lib/pageTheme.ts. */
 const SIDEBAR_WIDTH_KEY = 'tether.remote.sidebarWidth';
 const INSPECTOR_WIDTH_KEY = 'tether.remote.inspectorWidth';
-const THEME_MODE_KEY = 'tether.remote.themeMode';
 const SCREENSHOT_FRAME_KEY = 'tether.remote.screenshotFrame';
 const SIDEBAR_MIN = 200;
 const SIDEBAR_MAX = 380;
@@ -198,16 +198,6 @@ function readDesignTools(): DesignToolsState {
   } catch {
     return defaults;
   }
-}
-
-function readThemeMode(): ThemeMode {
-  try {
-    const raw = localStorage.getItem(THEME_MODE_KEY);
-    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
-  } catch {
-    // Storage unavailable.
-  }
-  return 'system';
 }
 
 function readClampedWidth(key: string, fallback: number, min: number, max: number) {
@@ -301,7 +291,7 @@ export function App() {
     radius: '',
   });
   const [extraHighlights, setExtraHighlights] = useState<Array<{ rect: Rect; severity?: AccessibilitySeverity }>>([]);
-  const [themeMode, setThemeMode] = useState<ThemeMode>(() => readThemeMode());
+  const [theme, setTheme] = useState(readThemeSettings);
   const [streamCodec, setStreamCodec] = useState(readStreamCodec);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [screenshotFrame, setScreenshotFrame] = useState(readScreenshotFrame);
@@ -764,13 +754,12 @@ export function App() {
   const mediaDeviceId = mirrorView.status === 'live' && liveDevice?.id === mirrorView.deviceId
     && liveDevice && acceptsMedia(liveDevice) ? liveDevice.id : null;
 
-  const handleThemeChange = useCallback((mode: ThemeMode) => {
-    setThemeMode(mode);
-    try {
-      localStorage.setItem(THEME_MODE_KEY, mode);
-    } catch {
-      // Storage unavailable.
-    }
+  const handleThemeModeChange = useCallback((mode: ThemeMode) => {
+    setTheme((current) => ({ ...current, mode }));
+  }, []);
+
+  const handleThemeIdChange = useCallback((themeId: string) => {
+    setTheme((current) => ({ ...current, themeId }));
   }, []);
 
   const handleScreenshotFrameChange = useCallback((included: boolean) => {
@@ -792,14 +781,9 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const root = document.documentElement;
-    if (themeMode === 'system') {
-      delete root.dataset.theme;
-    } else {
-      root.dataset.theme = themeMode;
-    }
+    setPageTheme(theme.themeId, theme.mode);
     mirrorRef.current?.syncAppearance();
-  }, [themeMode]);
+  }, [theme]);
 
   // Keep the browser tab title updated.
   useEffect(() => {
@@ -1823,8 +1807,10 @@ export function App() {
         onShowTouchesChange={toggleShowTouches}
         streamCodec={streamCodec}
         onStreamCodecChange={handleStreamCodecChange}
-        themeMode={themeMode}
-        onThemeChange={handleThemeChange}
+        themeMode={theme.mode}
+        onThemeModeChange={handleThemeModeChange}
+        themeId={theme.themeId}
+        onThemeIdChange={handleThemeIdChange}
         screenshotFrame={screenshotFrame}
         onScreenshotFrameChange={handleScreenshotFrameChange}
         hostName={hostName}

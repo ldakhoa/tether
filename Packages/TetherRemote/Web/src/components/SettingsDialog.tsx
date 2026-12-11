@@ -6,6 +6,8 @@
 import { Bot, Camera, Palette, Settings, Smartphone } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
+import { appearanceNote, onlyScheme, themeById } from '../lib/pageTheme.ts';
+import type { ThemeMode } from '../lib/pageTheme.ts';
 import type { StreamCodecPreference } from '../lib/streamCodec.ts';
 import {
   GET_SETTINGS_TOOL,
@@ -22,8 +24,7 @@ import type { RemoteResult } from '../types.ts';
 import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
-
-export type ThemeMode = 'system' | 'light' | 'dark';
+import { ThemeList } from './ThemeList.tsx';
 
 /** The panes, named and ordered as in the Mac app's Settings. `local` ones hold the page's own
  * settings and always show; the others show when the host has a setting in them. */
@@ -62,7 +63,10 @@ interface SettingsDialogProps {
   streamCodec: StreamCodecPreference;
   onStreamCodecChange: (preference: StreamCodecPreference) => void;
   themeMode: ThemeMode;
-  onThemeChange: (mode: ThemeMode) => void;
+  onThemeModeChange: (mode: ThemeMode) => void;
+  /** The chosen colour theme (`pageTheme.ts`). */
+  themeId: string;
+  onThemeIdChange: (id: string) => void;
   screenshotFrame: boolean;
   onScreenshotFrameChange: (included: boolean) => void;
   /** The host's name, heading its settings. */
@@ -102,7 +106,9 @@ export function SettingsDialog({
   streamCodec,
   onStreamCodecChange,
   themeMode,
-  onThemeChange,
+  onThemeModeChange,
+  themeId,
+  onThemeIdChange,
   screenshotFrame,
   onScreenshotFrameChange,
   hostName,
@@ -160,6 +166,7 @@ export function SettingsDialog({
     }
   }
 
+  const selectedTheme = themeById(themeId);
   const panes = PANES.filter((item) => item.local || settingsInPane(hostSettings, item.id).length > 0);
   const shownPane = panes.some((item) => item.id === pane) ? pane : 'General';
   const hostRows = settingsInPane(hostSettings, shownPane);
@@ -264,18 +271,24 @@ export function SettingsDialog({
             )}
 
             {shownPane === 'Appearance' && (
-              <SettingCard title={THIS_BROWSER}>
-                <SettingRow title="Appearance" detail="Match the system, or always light or dark.">
-                  <div className="w-[190px]">
-                    <MacSegmentedControl
-                      value={themeMode}
-                      options={THEME_OPTIONS}
-                      ariaLabel="Appearance"
-                      onChange={onThemeChange}
-                    />
-                  </div>
-                </SettingRow>
-              </SettingCard>
+              <>
+                <SettingCard title={THIS_BROWSER}>
+                  <SettingRow title="Appearance" detail={appearanceNote(selectedTheme)}>
+                    <div className="w-[190px]">
+                      <MacSegmentedControl
+                        value={themeMode}
+                        options={THEME_OPTIONS}
+                        ariaLabel="Appearance"
+                        disabled={onlyScheme(selectedTheme) !== null && !selectedTheme.isDefault}
+                        onChange={onThemeModeChange}
+                      />
+                    </div>
+                  </SettingRow>
+                </SettingCard>
+                <MacSection title="Theme">
+                  <ThemeList themeId={themeId} themeMode={themeMode} onChange={onThemeIdChange} />
+                </MacSection>
+              </>
             )}
 
             {shownPane === 'Capture' && (

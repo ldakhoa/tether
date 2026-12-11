@@ -285,9 +285,11 @@ reverse proxy.
   page's screenshots can include the device frame, and a recording made from the browser is saved
   on the Mac and downloaded by the browser that made it, with nothing else on the Mac reachable
   that way. The page has a Settings window of its own (More Actions ▸ Settings…, or ⌘,) with
-  panes like the Mac app's: the device frame, touches and stream codec, its appearance, and the
-  frame around screenshots. They are kept in the browser.
-- **Themes**: 27 built-in colour themes and your own, imported and exported as JSON files.
+  panes like the Mac app's: the device frame, touches and stream codec, its appearance and colour
+  theme (the Mac app's built-in themes), and the frame around screenshots. They are kept in the
+  browser.
+- **Themes**: 27 built-in colour themes and your own, imported and exported as JSON files. The
+  browser page offers the same built-in themes.
 - **Diagnostics export** for bug reports, with names, paths and device identifiers scrubbed.
 - No analytics and no account. The only server Tether calls on its own is GitHub, to check for
   updates.
