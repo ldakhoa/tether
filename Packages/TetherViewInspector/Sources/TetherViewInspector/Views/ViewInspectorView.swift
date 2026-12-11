@@ -207,6 +207,10 @@ struct CanvasDisplayOptions: View {
             Toggle("Show Hidden Views", isOn: $model.showsHiddenViews)
             Toggle("Show Clipped Content", isOn: $model.showsClippedContent)
             Toggle("Wireframes", isOn: $model.wireframeOnly)
+            Divider()
+            Button("Show All on Canvas") { model.showAllOnCanvas() }
+                .disabled(model.hiddenFromCanvasIDs.isEmpty)
+                .help("Draw the views hidden from the canvas again")
         }
         .controlSize(.small)
         .frame(width: 222)

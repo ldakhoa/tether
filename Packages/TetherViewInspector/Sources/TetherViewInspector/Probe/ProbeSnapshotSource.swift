@@ -9,7 +9,9 @@ public import TetherViewProbe
 ///
 /// Lists the probed apps that are in front (when it can tell which app is), reads the chosen
 /// one's hierarchy, then each layer's own image, which arrive after the wireframes are on screen.
-/// Details are the probe's property groups, then the view's Auto Layout state and constraints.
+/// Group images are the probe's layer images with their sublayers; an app whose probe predates
+/// them gets none, and the canvas composes its own. Details are the probe's property groups, then
+/// the view's Auto Layout state and constraints.
 public final class ProbeSnapshotSource: ViewSnapshotSource {
     /// The bundle id of the app in front; nil when no app is (the Home Screen). Throws when it
     /// cannot be told, and then every probed app is offered.
@@ -19,6 +21,9 @@ public final class ProbeSnapshotSource: ViewSnapshotSource {
         var apps: [String: ViewProbeApp] = [:]
         /// Per target: each node's layer id and superview, by node id.
         var nodes: [String: [String: ProbeNodeInfo]] = [:]
+        /// Per app (one process): whether its probe draws layers with their sublayers, once known.
+        /// A probe from before the `sublayers` flag answers with the layer alone.
+        var drawsGroups: [String: Bool] = [:]
     }
 
     struct ProbeNodeInfo: Sendable {
@@ -153,6 +158,66 @@ public final class ProbeSnapshotSource: ViewSnapshotSource {
                             return ViewSnapshotImage(nodeID: item.0, image: decoded)
                         }
                     }
+                    for _ in 0..<concurrency { if let item = iterator.next() { add(item) } }
+                    for await image in group {
+                        if Task.isCancelled { break }
+                        if let image { continuation.yield(image) }
+                        if let item = iterator.next() { add(item) }
+                    }
+                    group.cancelAll()
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Each node's layer drawn by the probe with its sublayers. The first answer tells whether the
+    /// app's probe can (an older one draws the layer alone and does not say it drew sublayers):
+    /// until it is known, one node is asked alone; when it cannot, the stream finishes without
+    /// an image and the app is not asked again.
+    public func groupImages(for nodeIDs: [String], in snapshot: ViewSnapshot, of target: ViewSnapshotTarget)
+        -> AsyncStream<ViewSnapshotImage>
+    {
+        let (app, nodes, drawsGroups) = state.withLock { state in
+            (state.apps[target.id], state.nodes[target.id] ?? [:], state.apps[target.id].flatMap { state.drawsGroups[$0.id] })
+        }
+        guard let app, drawsGroups != false else { return AsyncStream { $0.finish() } }
+        let wanted = nodeIDs.compactMap { id -> (String, UInt64)? in
+            guard let node = snapshot.node(id: id), node.screenFrame.width >= 1, node.screenFrame.height >= 1,
+                let info = nodes[id]
+            else { return nil }
+            return (id, info.layerID)
+        }
+        guard !wanted.isEmpty else { return AsyncStream { $0.finish() } }
+        let service = service
+        let concurrency = max(1, imageConcurrency)
+
+        /// The node's group image; nil when drawing failed or the probe drew the layer alone,
+        /// which it then remembers.
+        @Sendable func draw(_ item: (String, UInt64)) async -> ViewSnapshotImage? {
+            guard let image = try? await service.layerImage(of: app, layerID: item.1, sublayers: true) else { return nil }
+            self.state.withLock { $0.drawsGroups[app.id] = image.includesSublayers }
+            guard image.includesSublayers, let decoded = Self.cgImage(png: image.png) else { return nil }
+            return ViewSnapshotImage(nodeID: item.0, image: decoded)
+        }
+
+        return AsyncStream { continuation in
+            let task = Task {
+                var remaining = wanted[...]
+                // Until the probe has answered once, ask one node alone, so an older probe is
+                // asked only once.
+                while self.state.withLock({ $0.drawsGroups[app.id] }) == nil, let item = remaining.popFirst() {
+                    if Task.isCancelled { break }
+                    if let image = await draw(item) { continuation.yield(image) }
+                }
+                guard !Task.isCancelled, self.state.withLock({ $0.drawsGroups[app.id] }) == true else {
+                    continuation.finish()
+                    return
+                }
+                await withTaskGroup(of: ViewSnapshotImage?.self) { group in
+                    var iterator = remaining.makeIterator()
+                    func add(_ item: (String, UInt64)) { group.addTask { await draw(item) } }
                     for _ in 0..<concurrency { if let item = iterator.next() { add(item) } }
                     for await image in group {
                         if Task.isCancelled { break }

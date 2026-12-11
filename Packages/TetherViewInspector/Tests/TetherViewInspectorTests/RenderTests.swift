@@ -141,6 +141,29 @@ import TetherLookinTesting
         try data.write(to: folder.appending(path: "view-inspector-focused-light.png"))
     }
 
+    /// Measuring with Option from a selected label to the cell around it, in 3D and 2D.
+    @Test func measuring() async throws {
+        for mode in ViewInspectorModel.CanvasMode.allCases {
+            let model = await demoModel()
+            model.mode = mode
+            let label = try #require(model.snapshot?.nodes.first { $0.className == "UILabel" && $0.subtitle == "Release checklist" })
+            let cell = try #require(model.snapshot?.ancestors(of: label.id).first { $0.className.contains("Cell") })
+            model.select(label.id)
+            model.expandedIDs.formUnion(model.snapshot?.ancestors(of: label.id).map(\.id) ?? [])
+            let window = window(for: model, size: NSSize(width: 1100, height: 700), dark: true)
+            try await settle()
+            let canvas = try #require(canvases(in: window.contentView!.superview!).first)
+            model.hoveredID = cell.id
+            try await settle()
+            canvas.setOptionHeld(true)
+            #expect(canvas.measurement != nil)
+            #expect(!canvas.measurementLabels.isEmpty)
+            guard let folder else { continue }
+            let data = try #require(png(of: window))
+            try data.write(to: folder.appending(path: "view-inspector-measure-\(mode == .threeD ? "3d" : "2d")-dark.png"))
+        }
+    }
+
     /// An app without LookinServer: its accessibility elements, with the note above the canvas,
     /// at the default size and at the narrowest the window goes.
     @Test func accessibilityElements() async throws {

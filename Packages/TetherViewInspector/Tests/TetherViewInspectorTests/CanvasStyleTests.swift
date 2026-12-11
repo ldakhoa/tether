@@ -12,13 +12,50 @@ import TetherLookinTesting
 @MainActor struct CanvasStyleTests {
     @Test func selectionOutranksHoverWhichOutranksTheResting() {
         typealias Canvas = LayerCanvasView
-        #expect(Canvas.style(selected: true, hovered: true, hasPicture: true, drawsContent: true, wireframe: false) == .selected)
-        #expect(Canvas.style(selected: false, hovered: true, hasPicture: true, drawsContent: true, wireframe: true) == .hovered)
-        #expect(Canvas.style(selected: false, hovered: false, hasPicture: true, drawsContent: true, wireframe: false) == .picture)
-        // Containers, and pictures that have not arrived, recede.
-        #expect(Canvas.style(selected: false, hovered: false, hasPicture: false, drawsContent: true, wireframe: false) == .container)
-        #expect(Canvas.style(selected: false, hovered: false, hasPicture: true, drawsContent: false, wireframe: false) == .container)
-        #expect(Canvas.style(selected: false, hovered: false, hasPicture: false, drawsContent: false, wireframe: true) == .wireframe)
+        for threeD in [false, true] {
+            #expect(Canvas.style(selected: true, hovered: true, hasPicture: true, drawsContent: true, wireframe: false, threeD: threeD) == .selected)
+            #expect(Canvas.style(selected: false, hovered: true, hasPicture: true, drawsContent: true, wireframe: true, threeD: threeD) == .hovered)
+            #expect(Canvas.style(selected: false, hovered: false, hasPicture: false, drawsContent: false, wireframe: true, threeD: threeD) == .wireframe)
+            #expect(Canvas.style(selected: false, hovered: false, hasPicture: true, drawsContent: true, wireframe: false, threeD: threeD) == .plain)
+        }
+    }
+
+    /// In 3D a layer at rest has no border, a container included; flat, containers and pictures
+    /// not yet loaded keep a faint hairline.
+    @Test func aRestingLayerHasNoBorderIn3D() {
+        typealias Canvas = LayerCanvasView
+        #expect(Canvas.style(selected: false, hovered: false, hasPicture: false, drawsContent: true, wireframe: false, threeD: true) == .plain)
+        #expect(Canvas.style(selected: false, hovered: false, hasPicture: true, drawsContent: false, wireframe: false, threeD: true) == .plain)
+        #expect(Canvas.style(selected: false, hovered: false, hasPicture: false, drawsContent: true, wireframe: false, threeD: false) == .container)
+        #expect(Canvas.style(selected: false, hovered: false, hasPicture: true, drawsContent: false, wireframe: false, threeD: false) == .container)
+    }
+
+    /// The canvas itself: in 3D only the hovered and selected layers have a border; wireframes
+    /// draw every edge.
+    @Test func theCanvasDrawsBordersOnlyOnHoverAndSelectionIn3D() {
+        let canvas = LayerCanvasView(frame: CGRect(x: 0, y: 0, width: 400, height: 400))
+        canvas.animatesChanges = false
+        let items = [
+            CanvasItem(id: "container", frame: CGRect(x: 0, y: 0, width: 100, height: 100), level: 0, drawOrder: 0, drawsContent: false),
+            CanvasItem(id: "picture", frame: CGRect(x: 10, y: 10, width: 50, height: 50), level: 1, drawOrder: 1),
+            CanvasItem(id: "hovered", frame: CGRect(x: 60, y: 60, width: 20, height: 20), level: 1, drawOrder: 2),
+            CanvasItem(id: "selected", frame: CGRect(x: 10, y: 70, width: 20, height: 20), level: 1, drawOrder: 3),
+        ]
+        func show(wireframe: Bool) {
+            canvas.update(
+                content: .init(items: items, contentSize: CGSize(width: 100, height: 100), wireframeOnly: wireframe),
+                images: [:], imageGeneration: wireframe ? 1 : 0, visibleLevels: 0...1, selectedID: "selected",
+                hoveredID: "hovered")
+        }
+        canvas.setCamera(.exploded, animated: false)
+        show(wireframe: false)
+        #expect(canvas.borderWidth(of: "container") == 0)
+        #expect(canvas.borderWidth(of: "picture") == 0)
+        #expect((canvas.borderWidth(of: "hovered") ?? 0) > 0)
+        #expect((canvas.borderWidth(of: "selected") ?? 0) > 0)
+        show(wireframe: true)
+        #expect((canvas.borderWidth(of: "container") ?? 0) > 0)
+        #expect((canvas.borderWidth(of: "picture") ?? 0) > 0)
     }
 
     @Test func theSceneSaysWhichNodesAreContainers() async {
