@@ -5,7 +5,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { Connection } from './lib/connection.ts';
 import { Credentials } from './lib/credentials.ts';
-import { canShake, canTouchFingerprint, describeState, isShakeShortcut } from './lib/devices.ts';
+import {
+  canShake, canTouchFingerprint, describeState, isShakeShortcut, unavailabilityAdvice,
+} from './lib/devices.ts';
 import { foldableDisplayLabel } from './lib/frame.ts';
 import { InputController } from './lib/input.ts';
 import { TouchStore, createStatisticsStore } from './lib/liveStore.ts';
@@ -1071,6 +1073,10 @@ export function App() {
     let title = '';
     let text = '';
     let button: StageMessage['button'] = null;
+    // Like the Mac's canvas, a selected device without its picture is drawn, with the message on
+    // its screen.
+    let device: Device | null = null;
+    let style: StageMessage['style'];
     if (!connected && !(selectedDevice && mirrorView.status === 'live')) {
       title = connectionState.name === 'needsPairing' ? 'Pair This Browser' : 'Not Connected';
       text = connectionState.name === 'needsPairing'
@@ -1088,32 +1094,41 @@ export function App() {
         ? 'Choose a device in the sidebar to see its screen.'
         : 'Devices appear here when Tether finds simulators, emulators or connected devices.';
     } else if (selectedDevice.state !== 'booted') {
-      title = selectedDevice.name;
-      if (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting') {
-        text = 'Starting…';
-      } else if (selectedDevice.state === 'shutdown') {
-        text = 'This device is shut down.';
-        if (selectedDevice.canBoot) {
-          button = { label: 'Start', action: () => bootDevice(selectedDevice) };
-        }
+      device = selectedDevice;
+      if (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting'
+          || selectedDevice.state === 'shuttingDown') {
+        style = 'busy';
+        text = selectedDevice.state === 'shuttingDown' ? 'Shutting Down…' : 'Starting…';
+      } else if (selectedDevice.state === 'shutdown' && selectedDevice.canBoot) {
+        style = 'start';
+        button = {
+          label: 'Start', help: `Start ${selectedDevice.name}`, action: () => bootDevice(selectedDevice),
+        };
       } else if (selectedDevice.state === 'unavailable') {
-        text = selectedDevice.unavailabilityReason || 'This device is not available.';
+        // The Mac also offers Check Again, which lists devices again; a browser has no way to ask
+        // for that, and the list updates by itself when the device comes back.
+        style = 'warning';
+        title = selectedDevice.unavailabilityReason?.trim() || 'Unavailable';
+        text = unavailabilityAdvice(selectedDevice);
       } else {
         text = describeState(selectedDevice);
       }
-    } else if (stoppedMirrorId === selectedDevice.id) {
-      title = 'Mirroring Stopped';
-      text = 'The device keeps running, and agents can still use it.';
-      button = { label: 'Start Mirroring', action: () => runRowActionRef.current(selectedDevice, 'reconnect') };
-    } else if (mirrorView.status === 'starting') {
-      title = '';
-      text = 'Starting the picture…';
-    } else if (mirrorView.status === 'ended') {
-      title = selectedDevice.name;
-      text = mirrorView.reason;
-      button = { label: 'Try Again', action: () => selectDevice(selectedDevice.id) };
+    } else {
+      device = mirrorView.status === 'live' ? null : selectedDevice;
+      if (stoppedMirrorId === selectedDevice.id) {
+        title = 'Mirroring Stopped';
+        text = 'The device keeps running, and agents can still use it.';
+        button = { label: 'Start Mirroring', action: () => runRowActionRef.current(selectedDevice, 'reconnect') };
+      } else if (mirrorView.status === 'starting') {
+        style = 'busy';
+        text = 'Starting the picture…';
+      } else if (mirrorView.status === 'ended') {
+        title = selectedDevice.name;
+        text = mirrorView.reason;
+        button = { label: 'Try Again', action: () => selectDevice(selectedDevice.id) };
+      }
     }
-    return { visible: Boolean(title || text), title, text, button };
+    return { visible: Boolean(title || text || button), title, text, button, device, style };
   }, [
     fatalError, connected, selectedDevice, mirrorView.status, mirrorView.reason,
     connectionState, devices.length, bootingIds, bootDevice, selectDevice, stoppedMirrorId,
@@ -1677,6 +1692,7 @@ export function App() {
             onInspectMove={handleInspectMove}
             onInspectLeave={handleInspectLeave}
             message={stageMessage}
+            showsFrame={showsFrame}
           />
 
           {gridActive ? (

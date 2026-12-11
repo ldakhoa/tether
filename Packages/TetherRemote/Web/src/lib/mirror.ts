@@ -15,6 +15,8 @@ import {
   zoomInScale,
   zoomOutScale,
   postureAngle,
+  BARE_MARGIN,
+  BARE_SHAPE,
 } from './frame.ts';
 import type { FrameLayout, FrameShape, HingeBend } from './frame.ts';
 import {
@@ -1268,18 +1270,10 @@ export class Mirror {
     const drawsBody = Boolean(body) && this.#showsFrame;
     const shape: FrameShape = drawsBody
       ? shapeForDevice(this.#device, info.pointWidth, info.pointHeight, Boolean(this.posture))
-      : {
-          family: 'generic',
-          insets: { top: 0, right: 0, bottom: 0, left: 0 },
-          screenRadius: 0,
-          bodyRadius: 0,
-          band: 0,
-          cutout: null,
-          homeButton: null,
-        };
+      : BARE_SHAPE;
     const zoomScale = this.#zoomMode === 'fit' ? null : this.#zoomMode;
     const layout = frameLayout(shape, info.pointWidth, info.pointHeight, turns,
-      this.#stage.clientWidth, this.#stage.clientHeight, drawsBody ? undefined : 12, zoomScale);
+      this.#stage.clientWidth, this.#stage.clientHeight, drawsBody ? undefined : BARE_MARGIN, zoomScale);
     if (!layout) {
       this.#screenRect = null;
       this.#bodyRect = null;

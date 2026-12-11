@@ -3,12 +3,13 @@
 // Tools overlays (Grid, Rulers, Compare with Design, interactive Measure), Show Touches rings,
 // and the empty/status message overlay.
 
-import { Loader2, Smartphone } from 'lucide-react';
+import { AlertTriangle, Loader2, Power, Smartphone } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { DragEvent, PointerEvent, Ref } from 'react';
 import type { Connection } from '../lib/connection.ts';
 import type { TouchStore } from '../lib/liveStore.ts';
 import { classifyDrop, MAX_MEDIA_BYTES, MEDIA_ACCEPT, uploadMedia } from '../lib/mediaUpload.ts';
+import { DevicePlaceholder } from './DevicePlaceholder.tsx';
 import { MagnifierLayer } from './Magnifier.tsx';
 import { errorMessage } from '../types.ts';
 import type {
@@ -64,6 +65,8 @@ interface StageProps {
   onInspectMove: (event: PointerEvent) => void;
   onInspectLeave: () => void;
   message: StageMessage;
+  /** Show Device Frame, for the device drawn while it shows no picture. */
+  showsFrame: boolean;
 }
 
 function GridOverlay({
@@ -181,6 +184,35 @@ function TouchRings({ store }: { store: TouchStore }) {
   ));
 }
 
+/**
+ * The message on a drawn device's black screen, in dark appearance whatever the page's theme, as
+ * `NotBootedMessage` and `UnavailableDeviceMessage` in the Mac app.
+ */
+function PlaceholderMessage({ message }: { message: StageMessage }) {
+  const { style, title, text, button } = message;
+  return (
+    <div id="stage-message" className="placeholder-message" role="status" hidden={!message.visible}>
+      {style === 'busy' && <Loader2 className="placeholder-spinner animate-spin" strokeWidth={2} aria-hidden />}
+      {style === 'warning' && <AlertTriangle className="placeholder-warning" strokeWidth={2} aria-hidden />}
+      <h3 id="stage-title" className="placeholder-title" hidden={!title}>{title}</h3>
+      <p id="stage-text" className="placeholder-text" hidden={!text}>{text}</p>
+      {button && (
+        <button
+          id="stage-button"
+          type="button"
+          className={style === 'start' ? 'push-button primary extra-large'
+            : style === 'warning' ? 'push-button' : 'push-button primary'}
+          title={button.help}
+          onClick={button.action}
+        >
+          {style === 'start' && <Power className="w-[17px] h-[17px]" strokeWidth={2.4} aria-hidden />}
+          {button.label}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function Stage({
   hidden,
   connection,
@@ -211,6 +243,7 @@ export function Stage({
   onInspectMove,
   onInspectLeave,
   message,
+  showsFrame,
 }: StageProps) {
   const [measureBox, setMeasureBox] = useState<MeasureBox | null>(null);
   const draggingMeasureRef = useRef(false);
@@ -538,36 +571,43 @@ export function Stage({
         onContextMenu={blockEvent}
       />
 
-      <div
-        id="stage-message"
-        className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-center text-secondary"
-        hidden={!message.visible}
-      >
-        <div className="flex items-center justify-center w-11 h-11 mb-1 rounded-2xl border border-card-border bg-card text-secondary">
-          {isLoading
-            ? <Loader2 className="w-5 h-5 animate-spin text-accent" strokeWidth={1.8} aria-hidden />
-            : <Smartphone className="w-5 h-5" strokeWidth={1.6} aria-hidden />}
+      {message.device ? (
+        <DevicePlaceholder device={message.device} showsFrame={showsFrame}>
+          <PlaceholderMessage message={message} />
+        </DevicePlaceholder>
+      ) : (
+        <div
+          id="stage-message"
+          className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-center text-secondary"
+          role="status"
+          hidden={!message.visible}
+        >
+          <div className="flex items-center justify-center w-11 h-11 mb-1 rounded-2xl border border-card-border bg-card text-secondary">
+            {isLoading
+              ? <Loader2 className="w-5 h-5 animate-spin text-accent" strokeWidth={1.8} aria-hidden />
+              : <Smartphone className="w-5 h-5" strokeWidth={1.6} aria-hidden />}
+          </div>
+          <h3
+            id="stage-title"
+            className="text-[14px] font-semibold text-primary"
+            hidden={!message.title}
+          >
+            {message.title}
+          </h3>
+          <p id="stage-text" className="max-w-[280px] text-[12px] leading-relaxed text-secondary">
+            {message.text}
+          </p>
+          <button
+            id="stage-button"
+            type="button"
+            className="push-button primary mt-2"
+            hidden={!message.button}
+            onClick={message.button?.action}
+          >
+            {message.button?.label ?? ''}
+          </button>
         </div>
-        <h3
-          id="stage-title"
-          className="text-[14px] font-semibold text-primary"
-          hidden={!message.title}
-        >
-          {message.title}
-        </h3>
-        <p id="stage-text" className="max-w-[280px] text-[12px] leading-relaxed text-secondary">
-          {message.text}
-        </p>
-        <button
-          id="stage-button"
-          type="button"
-          className="push-button primary mt-2"
-          hidden={!message.button}
-          onClick={message.button?.action}
-        >
-          {message.button?.label ?? ''}
-        </button>
-      </div>
+      )}
       <p id="stage-hint" className="visually-hidden">
         Click or touch the screen to tap. Pinch on a trackpad, or hold Option while dragging, to
         pinch. While the screen has focus, typing and pasting go to the device; Tab moves on.

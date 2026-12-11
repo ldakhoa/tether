@@ -359,6 +359,58 @@ export function shapeForDevice(
   return frameShape(frameFamily(device, width, height, foldable), width, height);
 }
 
+/** The screen of an iPhone Duo closed, in points: its cover display (`DeviceShapeCatalog`). */
+export const APPLE_FOLDABLE_COVER_SIZE: Size = { width: 466, height: 678 };
+
+/**
+ * A typical screen for the device's kind, in points, for drawing a device that is not running, as
+ * `placeholderScreenSize` in the app. A foldable is drawn closed, with its cover display's shape.
+ */
+export function placeholderScreenSize(device: DeviceHint): Size {
+  if (isAppleFoldable(device)) return APPLE_FOLDABLE_COVER_SIZE;
+  if (isAndroidFlip(device)) return { width: 400, height: 420 };
+  if (isAndroidBookFoldable(device)) return { width: 411, height: 923 };
+  if (isAndroidTablet(device)) return { width: 800, height: 1280 };
+  switch (device.platform) {
+    case 'ipadOs': return { width: 820, height: 1180 };
+    case 'watchOs': return { width: 205, height: 251 };
+    case 'tvOs': return { width: 960, height: 540 };
+    case 'visionOs': return { width: 1280, height: 720 };
+    case 'android': return { width: 412, height: 915 };
+    default: return { width: 402, height: 874 };
+  }
+}
+
+/** The shape drawn with Show Device Frame off: the screen alone, square. */
+export const BARE_SHAPE: FrameShape = {
+  family: 'generic',
+  insets: { top: 0, right: 0, bottom: 0, left: 0 },
+  screenRadius: 0,
+  bodyRadius: 0,
+  band: 0,
+  cutout: null,
+  homeButton: null,
+};
+
+/** Space around the screen alone, with Show Device Frame off, in CSS pixels. */
+export const BARE_MARGIN = 12;
+
+/**
+ * Where a device that is not running lands in a view of `viewWidth` × `viewHeight` CSS pixels:
+ * upright, with its typical screen, and with or without its frame, as the mirror would place it.
+ */
+export function placeholderLayout(
+  device: DeviceHint,
+  showsFrame: boolean,
+  viewWidth: number,
+  viewHeight: number,
+): FrameLayout | null {
+  const screen = placeholderScreenSize(device);
+  const shape = showsFrame ? shapeForDevice(device, screen.width, screen.height) : BARE_SHAPE;
+  return frameLayout(shape, screen.width, screen.height, 0, viewWidth, viewHeight,
+    showsFrame ? VIEW_MARGIN : BARE_MARGIN);
+}
+
 /**
  * Turns a rectangle inside a `width` × `height` box a quarter turn clockwise, `turns` times.
  */

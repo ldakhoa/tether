@@ -1114,6 +1114,88 @@
     box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
   }
 
+  /* A device that shows no picture: its body and a black screen, with the message on the screen. */
+  .device-placeholder {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .device-placeholder-content {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px;
+  }
+
+  /* Dark appearance whatever the page's theme: the text sits on the black screen. */
+  .placeholder-message {
+    --primary-text: rgb(255 255 255 / 0.92);
+    --secondary-text: rgb(255 255 255 / 0.56);
+    --accent: #0a84ff;
+    --accent-hover: #2994ff;
+    --warning: #ff9f0a;
+    --push-button: rgb(255 255 255 / 0.14);
+    --push-button-hover: rgb(255 255 255 / 0.2);
+    --push-button-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.1), 0 0 0 0.5px rgb(255 255 255 / 0.07), 0 1px 2px rgb(0 0 0 / 0.35);
+    color-scheme: dark;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    width: min(240px, 100%);
+    max-height: 100%;
+    overflow: auto;
+    scrollbar-width: none;
+    color: var(--primary-text);
+    text-align: center;
+    pointer-events: auto;
+  }
+
+  .placeholder-message[hidden] {
+    display: none;
+  }
+
+  .placeholder-spinner {
+    width: 18px;
+    height: 18px;
+    color: var(--secondary-text);
+  }
+
+  .placeholder-warning {
+    width: 24px;
+    height: 24px;
+    flex: none;
+    color: var(--warning);
+  }
+
+  .placeholder-title {
+    font-size: var(--text-body);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .placeholder-text {
+    font-size: var(--text-callout);
+    line-height: 1.4;
+    color: var(--secondary-text);
+  }
+
+  .placeholder-message .push-button:not(.extra-large) {
+    margin-top: 4px;
+  }
+
+  .push-button.extra-large {
+    height: 38px;
+    gap: 7px;
+    padding: 0 20px;
+    border-radius: var(--radius-capsule);
+    font-size: 15px;
+    font-weight: 600;
+  }
+
   .screen-overlay {
     position: absolute;
     overflow: hidden;

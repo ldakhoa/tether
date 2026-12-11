@@ -169,7 +169,11 @@ export function Toolbar({
       className={`relative flex flex-none items-center justify-center gap-2 px-4 pt-2 pb-3.5 overflow-hidden ${posture ? 'flex-wrap' : ''}`}
       role="toolbar"
       aria-label="Device controls"
-      hidden={device?.state !== 'booted'}
+      // A device that is not running keeps the bar's room, invisible, so the device drawn above
+      // stays where it is when it starts, as the Mac's canvas does.
+      hidden={!device}
+      inert={device?.state !== 'booted'}
+      style={device?.state === 'booted' ? undefined : { visibility: 'hidden' }}
     >
       {/* Capsule 1: Matches Mac MirrorBottomBar — Android gets Back / Home / Recents | Screenshot / Record;
           Apple devices get Home (grid) / Screenshot / Record. */}

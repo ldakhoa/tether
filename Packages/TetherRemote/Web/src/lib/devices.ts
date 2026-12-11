@@ -195,3 +195,42 @@ export function deviceSections(devices: Device[]): DeviceSection[] {
   if (unavailable.length) sections.push({ id: 'unavailable', title: 'Unavailable', devices: unavailable });
   return sections;
 }
+
+/**
+ * What a person can do about an unavailable device, from the reason Tether gives, as
+ * `UnavailabilityAdvice` in the app. Keep the two in step.
+ */
+export function unavailabilityAdvice(device: Pick<Device, 'kind' | 'unavailabilityReason'>): string {
+  const reason = device.unavailabilityReason?.toLowerCase() ?? '';
+  const isPhysical = device.kind === 'physical';
+  const mentions = (...needles: string[]) => needles.some((needle) => reason.includes(needle));
+  if (mentions('usb debugging', 'unauthorized')) {
+    return 'Unlock the Android device and tap Allow on the “Allow USB debugging?” prompt.';
+  }
+  if (mentions('offline')) {
+    return 'Reconnect the USB cable, or toggle USB debugging off and back on in Developer Options.';
+  }
+  if (mentions('recovery', 'sideload', 'bootloader')) {
+    return 'Restart the Android device normally into Android so Tether can connect.';
+  }
+  if (mentions('developer mode')) {
+    return 'On the device, open Settings › Privacy & Security › Developer Mode, turn it on and restart when asked.';
+  }
+  if (mentions('trust', 'pair')) {
+    return 'Unlock the device and tap Trust when it asks whether to trust this Mac.';
+  }
+  if (mentions('lock', 'passcode')) {
+    return 'Unlock the device, then keep it awake while Tether connects.';
+  }
+  if (mentions('runtime', 'not installed')) {
+    return 'Install the matching platform in Xcode › Settings › Components.';
+  }
+  if (mentions('disconnect', 'not connected', 'unreachable')) {
+    return isPhysical
+      ? 'Connect the device with a cable, or put it on the same Wi-Fi network as this Mac.'
+      : 'Start the device again.';
+  }
+  return isPhysical
+    ? 'Unlock the device and check its cable. If it still doesn’t appear, unplug it and plug it in again.'
+    : 'Tether will connect as soon as the device is ready.';
+}

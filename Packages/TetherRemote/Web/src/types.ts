@@ -283,7 +283,15 @@ export interface StageMessage {
   visible: boolean;
   title: string;
   text: string;
-  button: { label: string; action: () => void } | null;
+  /** `help` is the button's tooltip. */
+  button: { label: string; action: () => void; help?: string } | null;
+  /** The device to draw behind the message while it shows no picture, as the Mac's canvas does. */
+  device?: Device | null;
+  /**
+   * How the message over a drawn device looks, as on the Mac: a large Start button alone, a
+   * spinner with what is happening, or a warning with advice. Anything else shows title and text.
+   */
+  style?: 'start' | 'busy' | 'warning';
 }
 
 /** An error as the page shows it, with a tool's advice to agents put for a person. */
