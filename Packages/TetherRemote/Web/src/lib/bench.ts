@@ -59,7 +59,12 @@ interface LongTask {
   duration: number;
 }
 
-type ModelDiscardCause = 'streamReplaced' | 'queue' | 'decodeError';
+/**
+ * Why a model frame was never painted: its stream was replaced, the queue was full, its PNG did
+ * not decode, or a newer frame was already due at the refresh that would have shown it (a page
+ * slower than the host's 60 steps a second, or one that stalled).
+ */
+type ModelDiscardCause = 'streamReplaced' | 'queue' | 'decodeError' | 'late';
 
 interface ModelFrameRecord {
   streamId: number;
@@ -70,6 +75,8 @@ interface ModelFrameRecord {
   wireBytes: number;
   bytes: number;
   arrivedMs: number;
+  /** When the host asked for the shell to be shown, on its animation clock (protocol version 7). */
+  presentationUs?: number;
   decodeMs?: number;
   decodedMs?: number;
   ackMs?: number;
@@ -230,6 +237,15 @@ export interface BenchReport {
     /** Frames a second across the intervals between moving model frames. */
     fpsDuringMotion: number | null;
     paintedDuringMotion: number;
+    /**
+     * Gaps between the refreshes that painted consecutive shells while the model moved, from the
+     * first moving shell painted to the settled one; null without such a gap.
+     */
+    paintIntervalMsInMotion: { median: number; p95: number; max: number; count: number } | null;
+    /** Refreshes while the model moved that showed the same shell again, missed ones included. */
+    repeatedRefreshesInMotion: number;
+    /** Shells painted a second while the model moved. */
+    paintsPerSecondInMotion: number | null;
     movingFrames: number;
     movingDiscards: Record<ModelDiscardCause, number>;
     peakShellQueue: number;
@@ -601,7 +617,7 @@ export function buildReport(data: BenchSnapshot, fromMs: number, toMs: number): 
       animationFrameIntervalMaxMs: refreshGaps.length === 0 ? null : Math.max(...refreshGaps),
     },
     bitrateMbps: (bytes * 8) / 1e6 / seconds,
-    model: summariseModel(modelFrames, from, to, seconds),
+    model: summariseModel(modelFrames, from, to, seconds, nominal),
   };
 }
 
@@ -656,7 +672,45 @@ function summariseFolds(data: BenchSnapshot, from: number, to: number): FoldFigu
   });
 }
 
-function summariseModel(all: readonly ModelFrameRecord[], from: number, to: number, seconds: number): BenchReport['model'] {
+/**
+ * The refreshes that painted shells during motion: each motion runs from a moving shell painted
+ * after rest to the next settled shell painted. `nominalMs` is the display's refresh interval.
+ */
+function summariseMotionPaints(frames: readonly ModelFrameRecord[], nominalMs: number): Pick<
+  NonNullable<BenchReport['model']>, 'paintIntervalMsInMotion' | 'repeatedRefreshesInMotion' | 'paintsPerSecondInMotion'
+> {
+  const refresh = nominalMs > 0 ? nominalMs : 1000 / 60;
+  const paints = frames
+    .flatMap((f) => f.paintedMs === undefined ? [] : [{ t: f.refreshMs ?? f.paintedMs, settled: f.settled, streamId: f.streamId }])
+    .sort((a, b) => a.t - b.t);
+  const intervals: number[] = [];
+  let repeated = 0;
+  let motionMs = 0;
+  let motionPaints = 0;
+  let previous: (typeof paints)[number] | null = null;
+  for (const paint of paints) {
+    // A gap belongs to a motion when it leads from a moving shell of the same stream.
+    if (previous && !previous.settled && previous.streamId === paint.streamId) {
+      const gap = paint.t - previous.t;
+      intervals.push(gap);
+      repeated += Math.max(0, Math.round(gap / refresh) - 1);
+      motionMs += gap;
+      motionPaints += 1;
+    }
+    previous = paint;
+  }
+  return {
+    paintIntervalMsInMotion: intervals.length === 0 ? null : {
+      median: quantile(intervals, 0.5), p95: quantile(intervals, 0.95), max: Math.max(...intervals), count: intervals.length,
+    },
+    repeatedRefreshesInMotion: repeated,
+    paintsPerSecondInMotion: motionMs > 0 ? motionPaints / (motionMs / 1000) : null,
+  };
+}
+
+function summariseModel(
+  all: readonly ModelFrameRecord[], from: number, to: number, seconds: number, nominalRefreshMs = 0,
+): BenchReport['model'] {
   const frames = all.filter((f) => inWindow(f.arrivedMs, from, to)).sort((a, b) => a.arrivedMs - b.arrivedMs);
   if (frames.length === 0) return null;
   // Settled frames delimit motion. Include the entire interval even if the next frame was late.
@@ -681,9 +735,11 @@ function summariseModel(all: readonly ModelFrameRecord[], from: number, to: numb
       streamReplaced: moving.filter((f) => f.discard === 'streamReplaced').length,
       queue: moving.filter((f) => f.discard === 'queue').length,
       decodeError: moving.filter((f) => f.discard === 'decodeError').length,
+      late: moving.filter((f) => f.discard === 'late').length,
     },
     peakShellQueue: Math.max(0, ...moving.map((f) => f.queueSize ?? 0)),
     paintedDuringMotion: moving.filter((f) => f.paintedMs !== undefined).length,
+    ...summariseMotionPaints(frames, nominalRefreshMs),
     wireBytesPerSecondDuringMotion: motionSeconds > 0 ? motionBytes / motionSeconds : null,
     arrivalToDecodeMs: medianAndP95(moving.flatMap((f) => f.decodedMs === undefined ? [] : [f.decodedMs - f.arrivedMs])),
     decodeToAckMs: medianAndP95(moving.flatMap((f) => f.decodedMs === undefined || f.ackMs === undefined ? [] : [f.ackMs - f.decodedMs])),
@@ -830,9 +886,11 @@ export class Bench {
   /** A shell frame's socket bytes arrived, before unpacking the frame and decoding the PNG. */
   modelFrameReceived(
     sequence: number, pngBytes: number, streamId: number, settled: boolean, wireBytes: number,
-    arrivedMs: number, display: ModelFrameRecord['display'], hingeAngle: number,
+    arrivedMs: number, display: ModelFrameRecord['display'], hingeAngle: number, presentationUs?: number,
   ): void {
-    const record: ModelFrameRecord = { streamId, sequence, settled, display, hingeAngle, bytes: pngBytes, wireBytes, arrivedMs };
+    const record: ModelFrameRecord = {
+      streamId, sequence, settled, display, hingeAngle, bytes: pngBytes, wireBytes, arrivedMs, presentationUs,
+    };
     const evicted = this.#modelFrames.push(record);
     if (evicted) this.#modelBySequence.delete(`${evicted.streamId}:${evicted.sequence}`);
     this.#modelBySequence.set(`${streamId}:${sequence}`, record);

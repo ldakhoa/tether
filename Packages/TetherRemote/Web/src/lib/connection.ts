@@ -239,7 +239,7 @@ export class Connection {
       } else if (bench && event.type === 'foldableModelFrame') {
         bench.modelFrameReceived(
           event.sequence, event.shellPng.byteLength, event.streamId, event.settled, data.byteLength,
-          arrivedMs, event.activeDisplay, event.hingeAngle,
+          arrivedMs, event.activeDisplay, event.hingeAngle, event.presentationUs,
         );
       }
       this.#handle(event);

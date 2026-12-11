@@ -269,6 +269,30 @@ check('the Duo model reports motion, socket bytes, decode times and paints', () 
   assert.equal(r.bench.report(1500, 2000).model, null);
 });
 
+check('the Duo model reports the gaps between shells painted in motion and the refreshes repeated', () => {
+  const r = recorder();
+  const step = 1000 / 60;
+  // Six moving shells and a settled one; the refresh after the third shows it again, and the
+  // fifth shell is dropped as late.
+  const paints = [0, 1, 2, 4, -1, 5, 6].map((slot) => slot < 0 ? -1 : 100 + slot * step);
+  paints.forEach((paintMs, i) => {
+    const settled = i === paints.length - 1;
+    r.at(80 + i).modelFrameReceived(i + 1, 10_000, 1, settled, 10_100, 80 + i, 'inner', 90, 1_000_000 + i * 16_667);
+    if (paintMs < 0) r.at(150).modelFrameDiscarded(1, i + 1, 'late');
+    else r.at(paintMs + 1).modelFramePainted(1, i + 1, paintMs);
+  });
+  refreshes(r, Array.from({ length: 12 }, (_, k) => 100 + k * step));
+  const model = r.bench.report(0, 400).model!;
+  const gaps = model.paintIntervalMsInMotion!;
+  assert.equal(gaps.count, 5);
+  near(gaps.median, step, 1e-6);
+  near(gaps.max, 2 * step, 1e-6);
+  assert.equal(model.repeatedRefreshesInMotion, 1);
+  near(model.paintsPerSecondInMotion!, 5 / (6 * step / 1000), 1e-6);
+  assert.equal(model.movingDiscards.late, 1);
+  assert.equal(r.bench.snapshot().modelFrames[0].presentationUs, 1_000_000);
+});
+
 check('the buffers are bounded and keep the newest frames', () => {
   const r = recorder();
   for (let i = 0; i < 20_000; i += 1) r.at(i).frameReceived(1_000_000 + i, 1, false);
