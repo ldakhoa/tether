@@ -39,6 +39,12 @@ interface FrameRecord {
   dropCause?: DropCause;
   /** The presenter's added delay when it drew the frame, in ms. */
   delayMs?: number;
+  /** How much fine detail the decoded picture holds (see `Bench.frameSharpness`). */
+  sharpness?: number;
+  /** The decoded picture's size in pixels, "width x height". */
+  size?: string;
+  /** The mean brightness of the region `sharpness` reads, 0 to 255. */
+  luma?: number;
 }
 
 interface Refresh {
@@ -75,6 +81,38 @@ interface ModelFrameRecord {
 
 interface TimedEvent {
   t: number;
+}
+
+/** A video frame drawn on the Duo's 3D model: the main thread's time to upload it and to paint. */
+interface ModelVideoRecord {
+  t: number;
+  uploadMs: number;
+  paintMs: number;
+}
+
+/** The 3D model's screen changed between showing a picture and showing black. */
+interface ScreenState {
+  t: number;
+  black: boolean;
+}
+
+/** One fold of a foldable, from the page's request to the settled picture on the new screen. */
+export interface FoldFigures {
+  requestMs: number;
+  /** From the request to the stream's switch to the other screen; null when it did not switch. */
+  switchMs: number | null;
+  /** From the request to the first picture of the new screen drawn. */
+  firstPictureMs: number | null;
+  /** How long the 3D model showed its active screen black after the request. */
+  blackMs: number;
+  /**
+   * From the request to the first picture of the new screen at the size it settles at and with at
+   * least 85 % of the detail of its settled pictures, detail being sharpness over brightness so
+   * that the screen fading in does not count as blur.
+   */
+  sharpMs: number | null;
+  /** The first new picture's detail as a share of the settled pictures'. */
+  firstSharpness: number | null;
 }
 
 export interface Distribution {
@@ -153,6 +191,13 @@ export interface BenchReport {
   /** Gaps between the refreshes that presented consecutive new frames, in ms. */
   presentationInterval: Distribution | null;
   displaySwitches: { formatMs: number; pictureGapMs: number | null; repeats: number | null }[];
+  /** Each fold the page asked for in the window. */
+  folds: FoldFigures[];
+  /**
+   * The main thread's time for each video frame drawn on the Duo's 3D model: uploading the
+   * picture to its texture (with its mipmaps), and painting the model. Null when none was drawn.
+   */
+  modelVideo: { uploadMs: Distribution | null; paintMs: Distribution | null } | null;
   /** The main judder figure: |gap in presentation time - gap in capture time|, in ms. */
   cadenceError: { mean: number; p95: number; max: number; samples: number } | null;
   /** The same for consecutive refresh slots, repeats and missed refreshes included. */
@@ -208,6 +253,9 @@ export interface BenchSnapshot {
   keyframeRequests: number[];
   decoderResets: number[];
   displaySwitches?: number[];
+  foldRequests?: number[];
+  screenStates?: ScreenState[];
+  modelVideo?: ModelVideoRecord[];
 }
 
 /** A refresh counts as having the stream live when a frame arrived within this long before it. */
@@ -529,6 +577,14 @@ export function buildReport(data: BenchSnapshot, fromMs: number, toMs: number): 
         repeats: before >= 0 && after >= 0 ? after - before - 1 : null,
       };
     }),
+    folds: summariseFolds(data, from, to),
+    modelVideo: (() => {
+      const drawn = (data.modelVideo ?? []).filter((v) => inWindow(v.t, from, to));
+      return drawn.length === 0 ? null : {
+        uploadMs: distribution(drawn.map((v) => v.uploadMs)),
+        paintMs: distribution(drawn.map((v) => v.paintMs)),
+      };
+    })(),
     cadenceError: errorFigures(cadence),
     slotCadenceError: errorFigures(slotCadence),
     latencyMs: {
@@ -547,6 +603,57 @@ export function buildReport(data: BenchSnapshot, fromMs: number, toMs: number): 
     bitrateMbps: (bytes * 8) / 1e6 / seconds,
     model: summariseModel(modelFrames, from, to, seconds),
   };
+}
+
+/** A picture counts as sharp once its detail reaches this share of the settled pictures'. */
+const SHARP_SHARE = 0.85;
+/** Pictures darker than this (out of 255) are too dark to judge their detail. */
+const DARKEST_JUDGED = 8;
+
+function summariseFolds(data: BenchSnapshot, from: number, to: number): FoldFigures[] {
+  const requests = (data.foldRequests ?? []).filter((t) => inWindow(t, from, to)).sort((a, b) => a - b);
+  const switches = (data.displaySwitches ?? []).slice().sort((a, b) => a - b);
+  const states = (data.screenStates ?? []).slice().sort((a, b) => a.t - b.t);
+  return requests.map((requestMs, index) => {
+    const end = Math.min(requests[index + 1] ?? to, to);
+    const switchAt = switches.find((t) => t >= requestMs && t < end);
+    // Black time: integrate the screen state over the fold.
+    let blackMs = 0;
+    let black = [...states].reverse().find((s) => s.t <= requestMs)?.black ?? false;
+    let since = requestMs;
+    for (const state of states) {
+      if (state.t <= requestMs) continue;
+      if (state.t >= end) break;
+      if (black) blackMs += state.t - since;
+      black = state.black;
+      since = state.t;
+    }
+    if (black) blackMs += end - since;
+    if (switchAt === undefined) {
+      return { requestMs, switchMs: null, firstPictureMs: null, blackMs, sharpMs: null, firstSharpness: null };
+    }
+    const after = data.frames
+      .filter((f) => f.arrivedMs >= switchAt && f.arrivedMs < end && f.drawnMs !== undefined)
+      .sort((a, b) => (a.drawnMs as number) - (b.drawnMs as number));
+    const detail = (f: FrameRecord) => f.sharpness !== undefined && f.luma !== undefined && f.luma > DARKEST_JUDGED
+      ? f.sharpness / f.luma : null;
+    // The settled pictures: those of the last half second before the next fold.
+    const settled = after.filter((f) => f.arrivedMs >= end - 500).flatMap((f) => detail(f) ?? []);
+    const reference = settled.length > 0 ? quantile(settled, 0.5) : null;
+    const settledSize = after.at(-1)?.size;
+    const sharp = reference === null || reference <= 0 ? undefined
+      : after.find((f) => f.size === settledSize && (detail(f) ?? 0) >= SHARP_SHARE * reference);
+    const first = after[0];
+    const firstDetail = first ? detail(first) : null;
+    return {
+      requestMs,
+      switchMs: switchAt - requestMs,
+      firstPictureMs: first ? (first.drawnMs as number) - requestMs : null,
+      blackMs,
+      sharpMs: sharp ? (sharp.drawnMs as number) - requestMs : null,
+      firstSharpness: firstDetail !== null && reference ? firstDetail / reference : null,
+    };
+  });
 }
 
 function summariseModel(all: readonly ModelFrameRecord[], from: number, to: number, seconds: number): BenchReport['model'] {
@@ -607,6 +714,10 @@ export class Bench {
   readonly #displaySwitches = new Ring<TimedEvent>(EVENT_CAPACITY);
   readonly #keyframeRequests = new Ring<TimedEvent>(EVENT_CAPACITY);
   readonly #decoderResets = new Ring<TimedEvent>(EVENT_CAPACITY);
+  readonly #foldRequests = new Ring<TimedEvent>(EVENT_CAPACITY);
+  readonly #screenStates = new Ring<ScreenState>(EVENT_CAPACITY);
+  readonly #modelVideo = new Ring<ModelVideoRecord>(FRAME_CAPACITY);
+  #screenBlack: boolean | null = null;
   #lastDrawn: number | null = null;
   #hostToClientUs: ((hostUs: number) => number | undefined) | null = null;
   #stop: (() => void) | null = null;
@@ -684,6 +795,36 @@ export class Bench {
 
   displaySwitched(): void {
     this.#displaySwitches.push({ t: this.#now() });
+  }
+
+  /** A video frame was drawn on the 3D model, taking `uploadMs` to upload and `paintMs` to paint. */
+  videoPresentedIn3D(uploadMs: number, paintMs: number): void {
+    this.#modelVideo.push({ t: this.#now(), uploadMs, paintMs });
+  }
+
+  /** The page asked the host to fold or unfold the device. */
+  foldRequested(): void {
+    this.#foldRequests.push({ t: this.#now() });
+  }
+
+  /** The 3D model was painted with its active screen showing black (true) or a picture (false). */
+  screenPainted(black: boolean): void {
+    if (black === this.#screenBlack) return;
+    this.#screenBlack = black;
+    this.#screenStates.push({ t: this.#now(), black });
+  }
+
+  /**
+   * How much fine detail a decoded frame holds: the mean difference between neighbouring luma
+   * samples. A blurred picture of the same screen scores lower than a sharp one.
+   */
+  frameSharpness(captureUs: number, { sharpness, luma }: Sharpness, width?: number, height?: number): void {
+    const record = this.#byCapture.get(captureUs);
+    if (record) {
+      record.sharpness = sharpness;
+      record.luma = luma;
+      if (width && height) record.size = `${width}x${height}`;
+    }
   }
 
   /** A shell frame's socket bytes arrived, before unpacking the frame and decoding the PNG. */
@@ -787,6 +928,9 @@ export class Bench {
       displaySwitches: this.#displaySwitches.toArray().map((e) => e.t),
       keyframeRequests: this.#keyframeRequests.toArray().map((e) => e.t),
       decoderResets: this.#decoderResets.toArray().map((e) => e.t),
+      foldRequests: this.#foldRequests.toArray().map((e) => e.t),
+      screenStates: this.#screenStates.toArray(),
+      modelVideo: this.#modelVideo.toArray(),
     };
   }
 
@@ -813,6 +957,10 @@ export class Bench {
     this.#modelBySequence.clear();
     this.#keyframeRequests.clear();
     this.#decoderResets.clear();
+    this.#foldRequests.clear();
+    this.#screenStates.clear();
+    this.#modelVideo.clear();
+    this.#screenBlack = null;
     this.#lastDrawn = null;
   }
 
@@ -839,4 +987,56 @@ export const bench: Bench | null = wanted() ? new Bench() : null;
 if (bench) {
   globalThis.tetherBench = bench;
   if (typeof requestAnimationFrame === 'function') bench.start();
+}
+
+/**
+ * The detail in the middle of a decoded picture, for `Bench.frameSharpness`: the mean absolute
+ * difference between horizontally and vertically neighbouring samples of a region of at most
+ * 512 by 512 pixels, read from the luma plane (or the green channel of an RGB picture). Takes its
+ * own copy of the frame, so the caller may close it at once. Null when the picture cannot be read.
+ */
+export interface Sharpness {
+  sharpness: number;
+  luma: number;
+}
+
+export async function measureSharpness(frame: VideoFrame): Promise<Sharpness | null> {
+  const format = frame.format;
+  if (!format) return null;
+  const width = Math.min(512, frame.codedWidth) & ~1;
+  const height = Math.min(512, frame.codedHeight) & ~1;
+  const rect = {
+    x: ((frame.codedWidth - width) >> 1) & ~1,
+    y: ((frame.codedHeight - height) >> 1) & ~1,
+    width,
+    height,
+  };
+  const planar = format.startsWith('I4') || format.startsWith('NV12');
+  const rgb = format === 'RGBA' || format === 'RGBX' || format === 'BGRA' || format === 'BGRX';
+  if (!planar && !rgb) return null;
+  const copy = frame.clone();
+  try {
+    const buffer = new Uint8Array(copy.allocationSize({ rect }));
+    const layout = await copy.copyTo(buffer, { rect });
+    const { offset, stride } = layout[0];
+    const step = rgb ? 4 : 1;
+    const channel = rgb ? 1 : 0;
+    let sum = 0;
+    let count = 0;
+    let luma = 0;
+    for (let y = 0; y + 1 < height; y += 2) {
+      const row = offset + y * stride + channel;
+      for (let x = 0; x + 1 < width; x += 1) {
+        const here = buffer[row + x * step];
+        luma += here;
+        sum += Math.abs(here - buffer[row + (x + 1) * step]) + Math.abs(here - buffer[row + stride + x * step]);
+        count += 2;
+      }
+    }
+    return count > 0 ? { sharpness: sum / count, luma: (luma * 2) / count } : null;
+  } catch {
+    return null;
+  } finally {
+    copy.close();
+  }
 }

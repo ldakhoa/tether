@@ -372,6 +372,8 @@ interface Host {
   port: number;
   seconds: HostSecond[];
   model: string[];
+  /** The foldable's timeline lines (`fold <stream> <host µs> start|switched|picture|done`). */
+  folds: string[];
   output: string[];
   /** The pairing code the host opened. */
   code: string;
@@ -403,7 +405,7 @@ async function startHost(
   const args = hostArguments(simulator ? { simulator } : { animate, jitter }, port, codeFile, stateDir);
   const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   cleanups.push(() => stopProcess(child));
-  const host: Host = { port, seconds: [], model: [], output: [], code: '', child };
+  const host: Host = { port, seconds: [], model: [], folds: [], output: [], code: '', child };
   let pending = '';
   const take = (chunk: Buffer) => {
     pending += chunk.toString('utf8');
@@ -416,6 +418,7 @@ async function startHost(
       const second = parseStatisticsLine(line, Date.now());
       if (second) host.seconds.push(second);
       if (line.startsWith('model ')) host.model.push(line);
+      if (line.startsWith('fold ')) host.folds.push(line);
     }
   };
   child.stdout.on('data', take);
@@ -1094,6 +1097,7 @@ async function measure(context: Context, name: string, body: Body, contentMode =
       JSON.stringify({
         name, fromMs: from, toMs: to, hostFromMs: hostFrom, timeline,
         hostSeconds: host.seconds.filter((line) => line.arrivedMs >= hostFrom - 1000 && line.arrivedMs <= hostTo + 1500),
+        hostFolds: host.folds,
       }),
     );
   }
@@ -1528,6 +1532,25 @@ export const ROWS: Array<Row | string> = [
     return bytes === null ? null : bytes / 1000;
   } },
   { label: 'host CPU time', unit: ' s', digits: 2, path: (r) => r.hostCpuSeconds ?? null },
+  'folds (from the click, median and worst of the window\'s folds)',
+  ...([
+    ['switchMs', 'to the switch of screens'],
+    ['firstPictureMs', 'to the first picture of the new screen'],
+    ['blackMs', 'screen shown black'],
+    ['sharpMs', 'to the first sharp picture'],
+  ] as const).flatMap(([key, label]) => (['median', 'worst'] as const).map((which) => ({
+    label: `${label}, ${which}`, unit: ' ms', digits: 0,
+    path: (r: ScenarioResult) => foldFigure(r, key, which),
+  }))),
+  { label: 'first picture\'s detail, median', unit: ' %', digits: 0, path: (r) => {
+    const value = foldFigure(r, 'firstSharpness', 'median');
+    return value === null ? null : value * 100;
+  } },
+  { label: '3D video upload, median', unit: ' ms', digits: 2, path: page('modelVideo.uploadMs.median') },
+  { label: '3D video upload, p95', unit: ' ms', digits: 2, path: page('modelVideo.uploadMs.p95') },
+  { label: '3D model paint, median', unit: ' ms', digits: 2, path: page('modelVideo.paintMs.median') },
+  { label: '3D model paint, p95', unit: ' ms', digits: 2, path: page('modelVideo.paintMs.p95') },
+  { label: 'folds measured', digits: 0, path: (r) => (r.page as { folds?: unknown[] } | undefined)?.folds?.length ?? null },
   'moving model timing (ms)',
   ...Object.entries({
     prepare: 'prepare pose and meshes', rendererSetup: 'prepare renderer', gpu: 'render submit to GPU completion',
@@ -1548,6 +1571,16 @@ export const ROWS: Array<Row | string> = [
   { label: 'pointer moves sent', unit: '/s', digits: 1, path: (r) => r.input?.movesPerSecond ?? null },
   { label: 'pointer moves the page got', unit: '/s', digits: 1, path: (r) => r.input?.handledPerSecond ?? null },
 ];
+
+/** The median or the worst of one figure over a scenario's folds; the first fold, which finds no earlier picture of the screen it opens, counts too. */
+function foldFigure(r: ScenarioResult, key: string, which: 'median' | 'worst'): number | null {
+  const folds = (r.page as { folds?: Record<string, number | null>[] } | undefined)?.folds;
+  if (!folds) return null;
+  const values = folds.map((fold) => fold[key]).filter((v): v is number => typeof v === 'number');
+  if (values.length === 0) return null;
+  if (which === 'worst') return key === 'firstSharpness' ? Math.min(...values) : Math.max(...values);
+  return median(values);
+}
 
 function format(value: number | null, row: Row): string {
   if (value === null) return '–';

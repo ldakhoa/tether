@@ -17,6 +17,7 @@ import { framedScreenshotPNG } from './lib/framedScreenshot.ts';
 import { captureName, downloadURL, parseRecordingReply, saveURL } from './lib/saving.ts';
 import { normalizeText, typingRefusal } from './lib/typing.ts';
 import { Mirror } from './lib/mirror.ts';
+import { bench } from './lib/bench.ts';
 import { loadProtocol } from './lib/protocol.ts';
 import { readStreamCodec, saveStreamCodec } from './lib/streamCodec.ts';
 import type { StreamCodecPreference } from './lib/streamCodec.ts';
@@ -893,6 +894,7 @@ export function App() {
     const input = inputRef.current;
     if (!mirror?.deviceId || !mirror.posture || !connection) return;
     queuedFoldRef.current = { deviceId: mirror.deviceId, target };
+    bench?.foldRequested();
     setPendingFoldAngle(target.type === 'hingeAngle' ? target.degrees : null);
     if (activeFoldRef.current) return;
     function takeQueuedFold() {

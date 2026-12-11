@@ -572,6 +572,35 @@ check('the content page\'s own animation frames are summarised for the scenario\
   assert.equal(summariseContent(ticks, 'pause', 0, 10_000), null);
 });
 
+check('a fold is timed from the request: switch, first picture, black screen and the first sharp picture at the settled size', () => {
+  const t = timeline();
+  t.add(1000, (b) => b.screenPainted(false));
+  t.add(1000, (b) => b.foldRequested());
+  t.add(1040, (b) => b.displaySwitched());
+  // The new screen stays black from 1100 until its first picture is drawn at 1500.
+  t.add(1100, (b) => b.screenPainted(true));
+  t.add(1500, (b) => b.screenPainted(false));
+  // Dim and featureless at first, at a smaller size, then sharp at the settled size from 1700.
+  const pictures: Array<[number, number, number, number]> = [
+    [1490, 0.1, 20, 1000], [1590, 1.0, 50, 1000], [1690, 1.0, 50, 1400], [1790, 1.1, 55, 1400],
+  ];
+  for (let ms = 1890; ms < 3000; ms += 100) pictures.push([ms, 1.0, 50, 1400]);
+  for (const [arrived, sharpness, luma, width] of pictures) {
+    const captureUs = arrived * 1000;
+    t.frame(captureUs, arrived, arrived + 5, arrived + 10);
+    t.add(arrived + 6, (b) => b.frameSharpness(captureUs, { sharpness, luma }, width, 2000));
+  }
+  t.add(3000, (b) => b.foldRequested());
+  const [fold] = buildReport(t.run().snapshot(), 900, 3000).folds;
+  assert.equal(fold.requestMs, 1000);
+  assert.equal(fold.switchMs, 40);
+  assert.equal(fold.firstPictureMs, 500);
+  assert.equal(fold.blackMs, 400);
+  // 1590's detail is high enough but at the smaller size: the first sharp one is 1690's.
+  assert.equal(fold.sharpMs, 700);
+  near(fold.firstSharpness!, (0.1 / 20) / (1.0 / 50));
+});
+
 check('outside a browser with ?bench the recorder is off: no object, no global', () => {
   assert.equal(benchModule.bench, null);
   assert.equal(globalThis.tetherBench, undefined);
