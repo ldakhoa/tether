@@ -5,7 +5,7 @@
 // menu: New Simulator… when Tether lets this browser make one, then Start a Simulator and Start an
 // Emulator for the ones that are shut down.
 
-import { ArrowUpDown, ChevronDown, Plus } from 'lucide-react';
+import { ArrowUpDown, ChevronDown, Plus, Settings } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, Ref } from 'react';
 import type { ConnectionState, Device } from '../types.ts';
@@ -253,6 +253,8 @@ interface SidebarProps {
   shown: boolean;
   compact: boolean;
   onHide: () => void;
+  /** Opens the page's Settings window. */
+  onOpenSettings: () => void;
   sidebarRef: Ref<HTMLElement>;
   hideButtonRef: Ref<HTMLButtonElement>;
   onResizeStart?: (event: React.PointerEvent<HTMLDivElement>) => void;
@@ -273,6 +275,7 @@ export function Sidebar({
   shown,
   compact,
   onHide,
+  onOpenSettings,
   sidebarRef,
   hideButtonRef,
   onResizeStart,
@@ -492,8 +495,9 @@ export function Sidebar({
         />
 
         {/* Bottom Filter (⌘F) pill + Sort & Show menu, matching macOS DeviceSidebar */}
-        <footer className="flex-none px-2.5 py-2.5 border-t border-separator">
+        <footer className="flex flex-none items-center gap-1.5 px-2.5 py-2.5 border-t border-separator">
           <MacFilterField
+            className="flex-1 min-w-0"
             inputRef={filterInputRef}
             id="sidebar-filter"
             value={filter}
@@ -533,6 +537,18 @@ export function Sidebar({
               </MacMenu>
             )}
           />
+          {/* A browser has no app menu to hold Settings, so it sits here, where it shows whatever
+              device is chosen. The title bar's menu and ⌘, open the same window. */}
+          <button
+            type="button"
+            id="button-settings"
+            aria-label="Settings"
+            title="Settings (⌘,)"
+            className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-secondary transition-colors hover:bg-hover hover:text-primary"
+            onClick={onOpenSettings}
+          >
+            <Settings className="w-4 h-4" strokeWidth={1.8} aria-hidden />
+          </button>
         </footer>
 
         {!compact && onResizeStart && (

@@ -1617,6 +1617,7 @@ export function App() {
           shown={sidebarShown}
           compact={compact}
           onHide={() => showSidebar(false)}
+          onOpenSettings={() => setSettingsOpen(true)}
           sidebarRef={sidebarRef}
           hideButtonRef={hideSidebarButtonRef}
           onResizeStart={(event) => startPanelResize('sidebar', event)}
