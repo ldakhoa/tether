@@ -126,22 +126,18 @@ public struct TetherIdentity: Sendable, Hashable {
         applicationSupportDirectory(base: base).appending(path: "Remote Control", directoryHint: .isDirectory)
     }
 
-    /// The loopback port the remote control web page is served on: 48631 for the release, 48635
-    /// for the `browser` variant, and 48632 for any other build. A browser keeps its key and
-    /// pairings per origin, and the port is part of the origin, so each build is paired separately
-    /// and can run side by side without port conflicts.
+    /// The loopback port the remote control web page is served on: 48631 for the release and
+    /// 48632 for any other build. A browser keeps its key and pairings per origin, and the port is
+    /// part of the origin, so each build is paired separately and the two can run side by side.
     public var remoteBrowserPort: UInt16 {
         if isRelease { return 48631 }
-        if variant?.hasPrefix("browser") == true { return 48635 }
         return 48632
     }
 
     /// The port the same page is served on over HTTPS to other machines on the local network,
-    /// when the person allows it: 48633 for the release, 48636 for the `browser` variant, and
-    /// 48634 for any other build.
+    /// when the person allows it: 48633 for the release and 48634 for any other build.
     public var remoteBrowserSecurePort: UInt16 {
         if isRelease { return 48633 }
-        if variant?.hasPrefix("browser") == true { return 48636 }
         return 48634
     }
 }

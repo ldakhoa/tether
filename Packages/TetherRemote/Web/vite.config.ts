@@ -19,7 +19,7 @@ function hostPort(): number {
   try {
     const identity = readFileSync(
       fileURLToPath(new URL('../../TetherCore/Sources/TetherCore/Tether.swift', import.meta.url)), 'utf8');
-    // The last line of `remoteBrowserPort`, after the release and variant cases.
+    // The last line of `remoteBrowserPort`, after the release's.
     const match = /var remoteBrowserPort: UInt16 \{[\s\S]*?\n\s+return (\d+)\n/.exec(identity);
     return match ? Number(match[1]) : fallback;
   } catch {

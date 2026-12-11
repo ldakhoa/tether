@@ -27,7 +27,7 @@ origin differs from Tether’s direct address. Use `localhost` or HTTPS for vide
 | Option | Default | Behavior |
 | --- | --- | --- |
 | `basePath` | `/.tether` | The URL pathname of the preview. Trailing slashes are trimmed and `/` mounts at the root. Percent-encode special characters. |
-| `target` | `http://127.0.0.1:48632` | The browser server’s HTTP(S) origin. Standard development builds use port `48632`, release builds use `48631`, and browser-variant builds use `48635`. Set this to the origin shown in Tether. |
+| `target` | `http://127.0.0.1:48632` | The browser server’s HTTP(S) origin. Development builds use port `48632` and release builds use `48631`. Set this to the origin shown in Tether. |
 | `metroUrl` | Disabled | Optional HTTP(S) origin of a Metro server that exposes `/reload`. Use `127.0.0.1`, `localhost` (connects over IPv4), or `[::1]`. |
 
 The middleware redirects a bare mount URL to the trailing slash and keeps page
