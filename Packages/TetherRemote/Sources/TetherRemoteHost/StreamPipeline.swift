@@ -130,6 +130,13 @@ actor StreamPipeline {
                     }
                 })
             }
+        } else {
+            // A device with one screen can still change displays: a real iPhone moves from
+            // screenshots to its live USB stream when its cable goes in, and back when it comes out.
+            let updates = session.activeDisplayUpdates()
+            tasks.append(Task { [weak self] in
+                for await _ in updates { await self?.followDisplay() }
+            })
         }
         if frameTask == nil { watchFrames() }
         let orientations = session.orientationUpdates()
@@ -202,22 +209,7 @@ actor StreamPipeline {
                 statisticsLog?("fold \(streamID) \(RemoteClock.nowMicros()) switched \(current.info.pointSize.width)x\(current.info.pointSize.height)")
                 awaitingFirstPicture = true
             }
-            do {
-                display = current
-                displayRevision &+= 1
-                trailing?.cancel()
-                trailing = nil
-                pending = nil
-                pacer.reset()
-                try makeEncoder(for: current.latestFrame?.pixelSize ?? current.info.pixelSize)
-                let info = info()
-                lastOrientation = info.orientation
-                link.send(.streamFormat(info))
-            } catch {
-                link.send(.streamEnded(streamId: streamID, reason: error.localizedDescription))
-                stop()
-                return
-            }
+            guard adopt(current) else { return }
         }
         if let posture {
             let state = RemoteFoldableState(posture, displayRevision: displayRevision)
@@ -234,6 +226,35 @@ actor StreamPipeline {
                 hingeAngle: posture?.hingeAngle ?? lastPosture?.hingeAngle,
                 switchedDisplay: switched
             )
+        }
+    }
+
+    /// Moves a device that does not fold to the display its session shows now, when that changed.
+    func followDisplay() async {
+        guard !foldable, !stopped, let current = session.display, current !== display else { return }
+        guard adopt(current) else { return }
+        watchFrames()
+    }
+
+    /// Makes `current` the stream's display: an encoder for its size, and its format sent to the
+    /// client, which resets its decoder for it. False when that failed and the stream ended.
+    private func adopt(_ current: any DeviceDisplay) -> Bool {
+        do {
+            display = current
+            displayRevision &+= 1
+            trailing?.cancel()
+            trailing = nil
+            pending = nil
+            pacer.reset()
+            try makeEncoder(for: current.latestFrame?.pixelSize ?? current.info.pixelSize)
+            let info = info()
+            lastOrientation = info.orientation
+            link.send(.streamFormat(info))
+            return true
+        } catch {
+            link.send(.streamEnded(streamId: streamID, reason: error.localizedDescription))
+            stop()
+            return false
         }
     }
 

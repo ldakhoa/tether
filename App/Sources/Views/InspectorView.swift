@@ -351,6 +351,8 @@ struct SessionCard: View {
     private struct DiagnosticsTaskKey: Equatable {
         let deviceID: DeviceID
         let isConnected: Bool
+        /// A real device's mirror changes source (and description) when its cable goes in or out.
+        let display: ObjectIdentifier?
     }
 
     var body: some View {
@@ -368,7 +370,9 @@ struct SessionCard: View {
             }
             InspectorRow("Status", Self.status(of: mirror.phase))
         }
-        .task(id: DiagnosticsTaskKey(deviceID: mirror.deviceID, isConnected: mirror.isConnected)) {
+        .task(id: DiagnosticsTaskKey(
+                deviceID: mirror.deviceID, isConnected: mirror.isConnected, display: mirror.display.map(ObjectIdentifier.init)
+            )) {
             diagnostics = nil
             diagnostics = await mirror.diagnostics()
         }

@@ -310,6 +310,56 @@ struct LoopbackTests {
         #expect(!before.events.contains(.button(.home)))
     }
 
+    /// A real iPhone's mirror moves from screenshots to the live USB stream when its cable goes
+    /// in. The session swaps its display, and a running stream carries on with the new one.
+    @Test func aStreamFollowsADisplaySwitchOnADeviceThatDoesNotFold() async throws {
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let deviceID = "FAKE-IPHONE"
+        let fake = try #require(try await loop.registry.session(for: DeviceID(deviceID)) as? FakeSession)
+        fake.makeDisplaySwitchable()
+        let client = try await loop.pairCore()
+        defer { client.close(.closedByClient) }
+
+        let request = StreamRequest(deviceId: deviceID, maxFps: 30, maxLongSide: 320, codecs: [.h264])
+        let reply = try await client.request { .startStream(requestId: $0, request: request) }
+        guard case .streamStarted(let started) = reply else { throw TestFailure("the stream did not start") }
+        let stream = try #require(client.stream(started.streamId))
+        var events = stream.events.makeAsyncIterator()
+        // The first picture, from the display the stream started with.
+        while let event = await events.next() {
+            if case .frame(let frame) = event {
+                stream.didDisplay(frame)
+                break
+            }
+        }
+
+        // Same screen in points, at a different resolution, as the USB stream may deliver.
+        let live = FakeDisplay(pixelSize: CGSize(width: 804, height: 1748), scale: 2)
+        fake.switchDisplay(to: live)
+        var newFormat: StreamInfo?
+        while let event = await events.next() {
+            switch event {
+            case .format(let format):
+                newFormat = format
+            case .frame(let frame) where newFormat != nil:
+                #expect(frame.keyframe)
+                let picture = try #require(try VideoDecoder().decode(frame))
+                #expect(picture.height == 320)
+                stream.didDisplay(frame)
+            case .ended(let reason):
+                Issue.record("the stream ended: \(reason)")
+            default:
+                continue
+            }
+            if newFormat != nil, case .frame = event { break }
+        }
+        let format = try #require(newFormat)
+        #expect(format.streamId == started.streamId)
+        #expect(format.pointWidth == Float(live.info.pointSize.width))
+        #expect(format.pointHeight == Float(live.info.pointSize.height))
+    }
+
     @Test func foldsAndStreamsTheNewDisplayWithItsOwnTouchCoordinates() async throws {
         let loop = try await Loopback()
         defer { loop.server.stop() }

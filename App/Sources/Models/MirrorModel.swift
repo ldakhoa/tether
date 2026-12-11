@@ -203,11 +203,21 @@ final class MirrorModel {
     }
 
     /// A foldable shows one display at a time, and it changes when the device folds. The mirror
-    /// shows whichever the session reports now, and the window refits to its size.
+    /// shows whichever the session reports now, and the window refits to its size. A device that
+    /// does not fold can change displays too: a real iPhone moves from screenshots to its live USB
+    /// stream when its cable is plugged in.
     private func followActiveDisplay(of session: any DeviceSession) {
         activeDisplayTask?.cancel()
-        guard session.capabilities.contains(.foldable) else { return }
         let updates = session.activeDisplayUpdates()
+        guard session.capabilities.contains(.foldable) else {
+            activeDisplayTask = Task { [weak self] in
+                for await _ in updates {
+                    guard let self, !Task.isCancelled else { return }
+                    if self.display !== session.display { self.display = session.display }
+                }
+            }
+            return
+        }
         activeDisplayTask = Task { [weak self] in
             for await active in updates {
                 let posture = try? await session.postureState()

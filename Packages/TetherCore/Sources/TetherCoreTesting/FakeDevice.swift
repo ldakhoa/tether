@@ -441,6 +441,9 @@ public final class FakeSession: DeviceSession {
         var fold: (state: PostureState, display: ActiveDisplay)?
         /// Set by `makeTwoScreenFoldable` or `makeFoldable(..., inner:)`: the second screen, and whether it is the one shown.
         var innerScreen: InnerScreen?
+        /// Set by `makeDisplaySwitchable`: the display shown in place of `fakeDisplay`, once
+        /// `switchDisplay(to:)` has been called, and how many switches there have been.
+        var switchable: (display: FakeDisplay?, revision: Int)?
         var unsupportedSettings: [DeviceSettingKey: String] = [:]
         /// An emulator's snapshots, newest first.
         var snapshots: [EmulatorSnapshot] = []
@@ -488,6 +491,7 @@ public final class FakeSession: DeviceSession {
     /// `display`, as the fake display it is.
     public var shownDisplay: FakeDisplay {
         state.withLock { state -> FakeDisplay? in
+            if let switched = state.switchable?.display { return switched }
             guard let inner = state.innerScreen, inner.isShown else { return nil }
             return inner.display
         } ?? fakeDisplay
@@ -526,6 +530,24 @@ public final class FakeSession: DeviceSession {
     // MARK: Test access
 
     public var events: [Event] { state.withLock { $0.events } }
+
+    /// Lets a device that does not fold change displays later, as a real iPhone does when its
+    /// cable goes in and the mirror moves to the live USB stream: `activeDisplayUpdates()` stays
+    /// open, and `switchDisplay(to:)` makes the change.
+    public func makeDisplaySwitchable() {
+        state.withLock { $0.switchable = (nil, 0) }
+        activeDisplays.send(ActiveDisplay(id: 0, name: "Display", info: fakeDisplay.info))
+    }
+
+    /// Shows `display` in place of the current one and reports it (see `makeDisplaySwitchable`).
+    public func switchDisplay(to display: FakeDisplay) {
+        let revision = state.withLock { state -> Int in
+            let revision = (state.switchable?.revision ?? 0) + 1
+            state.switchable = (display, revision)
+            return revision
+        }
+        activeDisplays.send(ActiveDisplay(id: revision, name: "Display", info: display.info))
+    }
 
     /// Makes the device a foldable that reports `posture` and shows `display`. When `inner` is
     /// given, it also becomes a two-screen foldable with that inner display (folding immediately).
@@ -836,8 +858,8 @@ public final class FakeSession: DeviceSession {
     }
 
     public func activeDisplayUpdates() -> AsyncStream<ActiveDisplay> {
-        let (fold, twoScreens) = state.withLock { ($0.fold, $0.innerScreen != nil) }
-        if twoScreens { return activeDisplays.stream() }
+        let (fold, twoScreens, switchable) = state.withLock { ($0.fold, $0.innerScreen != nil, $0.switchable != nil) }
+        if twoScreens || switchable { return activeDisplays.stream() }
         let display = fold?.display ?? ActiveDisplay(id: 0, name: "Display", info: fakeDisplay.info)
         return AsyncStream { continuation in
             continuation.yield(display)
