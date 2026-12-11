@@ -13,7 +13,10 @@ import {
   readThemeSettings,
   resolvePageTheme,
   themeById,
-  themeSwatch,
+  filterThemes,
+  themeGridMove,
+  themePreviewColours,
+  PREVIEW_TOKENS,
   variantDisplayName,
 } from '../../Web/src/lib/pageTheme.ts';
 import { THEME_TOKENS } from '../../Web/src/lib/themeTypes.ts';
@@ -78,7 +81,7 @@ test('a theme with one appearance shows it whatever the choice, as on the Mac', 
     assert.equal(resolvePageTheme('proof', mode, 'dark').scheme, 'light');
   }
   assert.match(appearanceNote(dracula), /only a dark appearance/);
-  assert.equal(themeSwatch(dracula, 'light').background, dracula.dark?.tokens.windowBackground);
+  assert.equal(themePreviewColours(dracula, 'light').windowBackground, dracula.dark?.tokens.windowBackground);
 });
 
 test('the default theme keeps the page’s own colours in either appearance', () => {
@@ -132,4 +135,42 @@ test('a built-in theme sets every token and names its appearance; the default cl
 
   applyResolvedTheme(element, resolvePageTheme(DEFAULT_THEME_ID, 'light', 'dark'), 'light');
   assert.equal(root.dataset.theme, 'light');
+});
+
+test('a card’s miniature takes every colour it draws from the theme, or from the page for the default', () => {
+  const nord = themeById('nord');
+  const colours = themePreviewColours(nord, 'dark');
+  for (const token of PREVIEW_TOKENS) assert.equal(colours[token], nord.dark?.tokens[token], token);
+  for (const scheme of ['light', 'dark'] as const) {
+    const fallback = themePreviewColours(themeById(DEFAULT_THEME_ID), scheme);
+    assert.deepEqual(Object.keys(fallback).sort(), [...PREVIEW_TOKENS].sort());
+  }
+  assert.notEqual(
+    themePreviewColours(themeById(DEFAULT_THEME_ID), 'light').windowBackground,
+    themePreviewColours(themeById(DEFAULT_THEME_ID), 'dark').windowBackground,
+  );
+});
+
+test('the theme search matches names and ids, ignoring case and accents', () => {
+  assert.equal(filterThemes(PAGE_THEMES, ''), PAGE_THEMES);
+  assert.equal(filterThemes(PAGE_THEMES, '   '), PAGE_THEMES);
+  assert.deepEqual(filterThemes(PAGE_THEMES, 'DRAC').map((theme) => theme.id), ['dracula']);
+  const rose = filterThemes(PAGE_THEMES, 'rose').map((theme) => theme.id);
+  assert.ok(rose.includes('rose-pine') && rose.includes('rose-pine-moon'));
+  assert.deepEqual(filterThemes(PAGE_THEMES, 'no such theme'), []);
+});
+
+test('the arrow keys move through the grid by a card or a row, and stop at its edges', () => {
+  // Ten cards in three columns.
+  assert.equal(themeGridMove(4, 'ArrowRight', 3, 10), 5);
+  assert.equal(themeGridMove(4, 'ArrowLeft', 3, 10), 3);
+  assert.equal(themeGridMove(4, 'ArrowDown', 3, 10), 7);
+  assert.equal(themeGridMove(4, 'ArrowUp', 3, 10), 1);
+  assert.equal(themeGridMove(8, 'ArrowDown', 3, 10), 8);
+  assert.equal(themeGridMove(0, 'ArrowLeft', 3, 10), 0);
+  assert.equal(themeGridMove(4, 'Home', 3, 10), 0);
+  assert.equal(themeGridMove(4, 'End', 3, 10), 9);
+  assert.equal(themeGridMove(-1, 'ArrowDown', 3, 10), 0);
+  assert.equal(themeGridMove(4, 'Enter', 3, 10), null);
+  assert.equal(themeGridMove(0, 'ArrowRight', 3, 0), null);
 });

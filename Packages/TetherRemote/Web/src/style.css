@@ -1576,8 +1576,9 @@
 
   /* MARK: Settings Window */
 
+  /* Wide enough for three columns of theme cards in Settings ▸ Appearance. */
   .settings-dialog {
-    width: min(640px, calc(100vw - 32px));
+    width: min(720px, calc(100vw - 32px));
     padding: 0;
     overflow: hidden;
   }
@@ -1635,91 +1636,364 @@
     overflow-y: auto;
   }
 
-  /* Settings ▸ Appearance: the theme list, two columns when there is room. */
-  .theme-list {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-    gap: 2px;
-    padding: 4px;
+  /* Settings ▸ Appearance, laid out as the Mac's pane (TetherTheme's ThemeSettingsView): the
+     appearance choice under its heading, then the "Theme" heading with a search field over a
+     grid of theme cards. */
+  /* Tall enough that the window keeps its size while a search narrows the grid. */
+  .appearance-pane {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    min-height: min(640px, calc(100vh - 210px));
   }
 
-  .theme-row {
+  .appearance-section {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .appearance-choice {
+    width: 280px;
+    max-width: 100%;
+  }
+
+  .settings-heading {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--primary-text);
+  }
+
+  .settings-caption {
+    font-size: var(--text-callout);
+    color: var(--secondary-text);
+  }
+
+  .theme-section {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .theme-section-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+  }
+
+  /* 200px on the heading's line, as on the Mac; below the heading when that does not fit. */
+  .theme-search {
+    display: flex;
+    flex: 0 1 200px;
+    min-width: 160px;
+  }
+
+  .theme-empty {
     display: flex;
     align-items: center;
-    gap: 8px;
+    justify-content: center;
+    min-height: 80px;
+    font-size: var(--text-body);
+    color: var(--secondary-text);
+  }
+
+  /* As many columns of at least 150px as fit, 12px apart, as on the Mac. */
+  .theme-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 12px;
+  }
+
+  .theme-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
     min-width: 0;
-    height: 30px;
-    padding: 0 8px 0 4px;
+    padding: 0;
     border: 0;
-    border-radius: 7px;
     background: transparent;
-    font-size: 12.5px;
     color: var(--primary-text);
     text-align: left;
   }
 
-  .theme-row:hover:not([aria-checked="true"]) {
-    background: var(--hover-fill);
+  .theme-card:focus-visible {
+    outline: none;
   }
 
-  .theme-row[aria-checked="true"] {
-    background: var(--selection);
+  /* The selection ring: 3px around the miniature, 2.5px wide, in the page's accent. */
+  .theme-card-ring {
+    display: block;
+    padding: 3px;
+    border-radius: 9px;
+  }
+
+  .theme-card[aria-checked="true"] .theme-card-ring {
+    box-shadow: inset 0 0 0 2.5px var(--accent);
+  }
+
+  .theme-card:focus-visible .theme-card-ring {
+    outline: 3px solid var(--focus-ring);
+    outline-offset: 0;
+  }
+
+  .theme-card-label {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    padding: 0 3px;
+    font-size: var(--text-callout);
+  }
+
+  .theme-card-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .theme-card[aria-checked="true"] .theme-card-name {
     font-weight: 600;
   }
 
-  .theme-row:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: -2px;
-  }
-
-  /* A miniature window: the sidebar on the left, a line of text and the accent beside it. */
-  .theme-swatch {
+  .theme-card-schemes {
     display: flex;
     flex: none;
-    width: 30px;
-    height: 20px;
+    gap: 4px;
+    color: var(--secondary-text);
+  }
+
+  /* The miniature window, drawn in units of 1/240 of its width (`--u`) so it scales with the card
+     as the Mac's ThemePreview does. Its colours are the theme's, set on it as
+     `--preview-<token>`; the hairline around it is the page's. */
+  .theme-preview {
+    --u: calc(100cqw / 240);
+    position: relative;
+    display: block;
+    container-type: inline-size;
+    aspect-ratio: 240 / 150;
     overflow: hidden;
-    border-radius: 4px;
-    background: var(--swatch-background);
-    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--primary-text) 22%, transparent);
+    border-radius: 6px;
   }
 
-  .theme-row[aria-checked="true"] .theme-swatch {
-    box-shadow: 0 0 0 1.5px var(--accent);
+  .theme-preview::after {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-text) 12%, transparent);
+    content: "";
+    pointer-events: none;
   }
 
-  .theme-swatch-sidebar {
-    width: 9px;
-    background: var(--swatch-sidebar);
+  .theme-preview-window {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    background: var(--preview-window-background);
   }
 
-  .theme-swatch-lines {
+  .theme-preview-sidebar,
+  .theme-preview-inspector {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: calc(var(--u) * 4);
+    padding: calc(var(--u) * 13) calc(var(--u) * 5) calc(var(--u) * 5);
+  }
+
+  .theme-preview-sidebar {
+    width: calc(var(--u) * 64.8);
+    border-right: calc(var(--u) * 1) solid var(--preview-separator);
+    background: var(--preview-sidebar-background);
+  }
+
+  .theme-preview-inspector {
+    width: calc(var(--u) * 67.2);
+    border-left: calc(var(--u) * 1) solid var(--preview-separator);
+    background: var(--preview-window-background);
+  }
+
+  .theme-preview-title {
+    width: calc(var(--u) * 18);
+    height: calc(var(--u) * 3);
+    margin-bottom: calc(var(--u) * 2);
+    border-radius: 999px;
+    background: var(--preview-tertiary-text);
+  }
+
+  .theme-preview-row {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--u) * 3);
+    align-self: stretch;
+    min-height: calc(var(--u) * 10);
+    padding: 0 calc(var(--u) * 3);
+    border-radius: calc(var(--u) * 3);
+  }
+
+  .theme-preview-row[data-selected] {
+    background: var(--preview-selection);
+  }
+
+  .theme-preview-dot {
+    flex: none;
+    width: calc(var(--u) * 5);
+    height: calc(var(--u) * 5);
+    border-radius: 50%;
+    background: var(--preview-secondary-text);
+  }
+
+  .theme-preview-row[data-selected] .theme-preview-dot {
+    background: var(--preview-accent);
+  }
+
+  .theme-preview-line {
+    flex: none;
+    height: calc(var(--u) * 3);
+    border-radius: 999px;
+    background: var(--preview-primary-text);
+  }
+
+  .theme-preview-line.theme-preview-secondary {
+    background: var(--preview-secondary-text);
+  }
+
+  .theme-preview-line[data-width="14"] { width: calc(var(--u) * 14); }
+  .theme-preview-line[data-width="20"] { width: calc(var(--u) * 20); }
+  .theme-preview-line[data-width="24"] { width: calc(var(--u) * 24); }
+  .theme-preview-line[data-width="26"] { width: calc(var(--u) * 26); }
+  .theme-preview-line[data-width="30"] { width: calc(var(--u) * 30); }
+  .theme-preview-line[data-width="34"] { width: calc(var(--u) * 34); }
+
+  .theme-preview-canvas {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    background: var(--preview-canvas-background);
+  }
+
+  /* A generic phone 74% of the window's height (the Mac's DeviceSilhouette): a dark bezel, the
+     screen in the theme's raised background with an accent block and three faint bars, and a
+     sensor island. */
+  .theme-preview-phone {
+    position: relative;
+    display: flex;
+    flex: none;
+    width: calc(var(--u) * 54.4);
+    height: calc(var(--u) * 111);
+    padding: calc(var(--u) * 2.72);
+    border-radius: calc(var(--u) * 10.9);
+    background: #141414;
+    box-shadow:
+      inset 0 0 0 calc(var(--u) * 0.65) #525252,
+      0 calc(var(--u) * 1.1) calc(var(--u) * 3.3) rgb(0 0 0 / 0.25);
+  }
+
+  .theme-preview-screen {
     display: flex;
     flex: 1;
     flex-direction: column;
-    justify-content: center;
-    gap: 3px;
-    padding: 0 4px;
+    gap: calc(var(--u) * 2.78);
+    padding: calc(var(--u) * 11.1) calc(var(--u) * 5.44) 0;
+    border-radius: calc(var(--u) * 8.2);
+    background: var(--preview-elevated-background);
   }
 
-  .theme-swatch-text {
-    height: 2px;
-    border-radius: 1px;
-    background: var(--swatch-text);
-  }
-
-  .theme-swatch-accent {
-    width: 9px;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--swatch-accent);
-  }
-
-  .theme-schemes {
-    display: flex;
+  .theme-preview-hero,
+  .theme-preview-bar {
     flex: none;
-    gap: 2px;
-    color: var(--secondary-text);
+    background: var(--preview-accent);
+  }
+
+  .theme-preview-hero {
+    height: calc(var(--u) * 17.8);
+    border-radius: calc(var(--u) * 2.2);
+    opacity: 0.85;
+  }
+
+  .theme-preview-bar {
+    height: calc(var(--u) * 5.55);
+    border-radius: calc(var(--u) * 1.1);
+    opacity: 0.22;
+  }
+
+  .theme-preview-island {
+    position: absolute;
+    top: calc(var(--u) * 4.7);
+    left: 50%;
+    width: calc(var(--u) * 16.3);
+    height: calc(var(--u) * 4.35);
+    border-radius: 999px;
+    background: #000000;
+    transform: translateX(-50%);
+  }
+
+  .theme-preview-setting {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    align-self: stretch;
+    margin-top: calc(var(--u) * 2);
+  }
+
+  .theme-preview-switch {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    width: calc(var(--u) * 12);
+    height: calc(var(--u) * 7);
+    padding: calc(var(--u) * 1);
+    border-radius: 999px;
+    background: var(--preview-accent);
+  }
+
+  .theme-preview-switch::after {
+    width: calc(var(--u) * 5);
+    height: calc(var(--u) * 5);
+    border-radius: 50%;
+    background: #ffffff;
+    content: "";
+  }
+
+  .theme-preview-dots {
+    display: flex;
+    gap: calc(var(--u) * 2);
+  }
+
+  .theme-preview-dots > span {
+    width: calc(var(--u) * 4);
+    height: calc(var(--u) * 4);
+    border-radius: 50%;
+  }
+
+  .theme-preview-dots > [data-status="success"] { background: var(--preview-success); }
+  .theme-preview-dots > [data-status="warning"] { background: var(--preview-warning); }
+  .theme-preview-dots > [data-status="error"] { background: var(--preview-error); }
+
+  .theme-preview-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    align-self: stretch;
+    height: calc(var(--u) * 9);
+    margin-top: auto;
+    border-radius: 999px;
+    background: var(--preview-accent);
+  }
+
+  .theme-preview-button::after {
+    width: calc(var(--u) * 14);
+    height: calc(var(--u) * 2);
+    border-radius: 999px;
+    background: var(--preview-on-accent);
+    content: "";
   }
 
   @media (max-width: 559px) {

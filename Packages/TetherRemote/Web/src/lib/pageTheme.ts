@@ -94,7 +94,7 @@ export function appearanceNote(theme: PageTheme): string {
   const light = theme.light?.variantName;
   const dark = theme.dark?.variantName;
   if (light && dark) return `${theme.name} uses ${light} in light mode and ${dark} in dark mode.`;
-  return 'Match the system, or always light or dark.';
+  return 'Themes with both appearances follow this setting.';
 }
 
 /** The CSS variable of a token: `windowBackground` is `--window-background`. */
@@ -102,30 +102,102 @@ export function cssVariable(token: ThemeToken): string {
   return `--${token.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
 }
 
-/** The colours a theme's swatch in Settings shows. */
-export interface ThemeSwatch {
-  background: string;
-  sidebar: string;
-  text: string;
-  accent: string;
-}
+/** The tokens a theme's card in Settings ▸ Appearance draws its miniature window with, as the
+ * Mac's `ThemePreview` uses them. */
+export const PREVIEW_TOKENS = [
+  'windowBackground',
+  'sidebarBackground',
+  'canvasBackground',
+  'elevatedBackground',
+  'primaryText',
+  'secondaryText',
+  'tertiaryText',
+  'separator',
+  'accent',
+  'onAccent',
+  'selection',
+  'success',
+  'warning',
+  'error',
+] as const satisfies readonly ThemeToken[];
 
-/** The default theme's swatch: style.css's own window, sidebar, text and accent colours. */
-const DEFAULT_SWATCHES: Readonly<Record<ThemeScheme, ThemeSwatch>> = {
-  light: { background: '#f5f5f7', sidebar: '#e8e8ea', text: '#1f1f1f', accent: '#007aff' },
-  dark: { background: '#222224', sidebar: '#2c2c2f', text: '#ebebeb', accent: '#0a84ff' },
+export type PreviewToken = typeof PREVIEW_TOKENS[number];
+
+/** The colours of a theme's miniature, by token. */
+export type ThemePreviewColours = Readonly<Record<PreviewToken, string>>;
+
+/** The default theme's miniature: style.css's own colours for the same tokens. */
+const DEFAULT_PREVIEW_COLOURS: Readonly<Record<ThemeScheme, ThemePreviewColours>> = {
+  light: {
+    windowBackground: '#f5f5f7',
+    sidebarBackground: '#f3f3f5',
+    canvasBackground: '#ffffff',
+    elevatedBackground: '#ffffff',
+    primaryText: 'rgb(0 0 0 / 0.88)',
+    secondaryText: 'rgb(0 0 0 / 0.52)',
+    tertiaryText: 'rgb(0 0 0 / 0.28)',
+    separator: 'rgb(0 0 0 / 0.085)',
+    accent: '#007aff',
+    onAccent: '#ffffff',
+    selection: 'rgb(0 0 0 / 0.065)',
+    success: '#28cd41',
+    warning: '#ff9500',
+    error: '#ff3b30',
+  },
+  dark: {
+    windowBackground: '#222224',
+    sidebarBackground: '#222224',
+    canvasBackground: '#1a1a1c',
+    elevatedBackground: '#2c2c2f',
+    primaryText: 'rgb(255 255 255 / 0.92)',
+    secondaryText: 'rgb(255 255 255 / 0.56)',
+    tertiaryText: 'rgb(255 255 255 / 0.28)',
+    separator: 'rgb(255 255 255 / 0.08)',
+    accent: '#0a84ff',
+    onAccent: '#ffffff',
+    selection: 'rgb(255 255 255 / 0.09)',
+    success: '#30d158',
+    warning: '#ff9f0a',
+    error: '#ff453a',
+  },
 };
 
-/** A theme's swatch in the appearance `scheme`, or in its only one. */
-export function themeSwatch(theme: PageTheme, scheme: ThemeScheme): ThemeSwatch {
+/** A theme's miniature colours in the appearance `scheme`, or in its only one. */
+export function themePreviewColours(theme: PageTheme, scheme: ThemeScheme): ThemePreviewColours {
   const variant = theme[scheme] ?? theme[onlyScheme(theme) ?? scheme];
-  if (!variant) return DEFAULT_SWATCHES[scheme];
-  return {
-    background: variant.tokens.windowBackground,
-    sidebar: variant.tokens.sidebarBackground,
-    text: variant.tokens.primaryText,
-    accent: variant.tokens.accent,
-  };
+  if (!variant) return DEFAULT_PREVIEW_COLOURS[scheme];
+  const colours = {} as Record<PreviewToken, string>;
+  for (const token of PREVIEW_TOKENS) colours[token] = variant.tokens[token];
+  return colours;
+}
+
+/** Text folded for matching: lower case, without accents, so "rose" finds "Rosé Pine". */
+function folded(text: string): string {
+  return text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+}
+
+/** The themes whose name or id contains `query`, ignoring case and accents, in their order; all of
+ * them when the query is blank. */
+export function filterThemes(themes: readonly PageTheme[], query: string): readonly PageTheme[] {
+  const needle = folded(query.trim());
+  if (!needle) return themes;
+  return themes.filter((theme) => folded(theme.name).includes(needle) || folded(theme.id).includes(needle));
+}
+
+/** Where a key moves the choice in a grid of `count` cards laid out in `columns` columns: the
+ * arrows move by one card or one row, Home and End to the first and last. Returns `null` for
+ * other keys. With nothing chosen (`index` −1, the chosen theme is filtered out), any of these
+ * keys chooses the first card. A move past the edge stays where it is. */
+export function themeGridMove(index: number, key: string, columns: number, count: number): number | null {
+  const steps: Record<string, number> = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: columns, ArrowUp: -columns };
+  if (count === 0) return null;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  const step = steps[key];
+  if (step === undefined) return null;
+  if (index < 0) return 0;
+  const next = index + step;
+  return next >= 0 && next < count ? next : index;
 }
 
 // MARK: Storage

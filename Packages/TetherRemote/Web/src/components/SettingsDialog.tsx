@@ -24,7 +24,7 @@ import type { RemoteResult } from '../types.ts';
 import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
-import { ThemeList } from './ThemeList.tsx';
+import { ThemeGrid } from './ThemeGrid.tsx';
 
 /** The panes, named and ordered as in the Mac app's Settings. `local` ones hold the page's own
  * settings and always show; the others show when the host has a setting in them. */
@@ -42,7 +42,7 @@ type PaneId = typeof PANES[number]['id'];
 const THIS_BROWSER = 'This Browser';
 
 const THEME_OPTIONS: readonly { value: ThemeMode; label: string }[] = [
-  { value: 'system', label: 'System' },
+  { value: 'system', label: 'Match System' },
   { value: 'light', label: 'Light' },
   { value: 'dark', label: 'Dark' },
 ];
@@ -122,6 +122,7 @@ export function SettingsDialog({
   const baseId = useId();
   const tabId = (id: PaneId) => `${baseId}-tab-${id}`;
   const panelId = `${baseId}-panel`;
+  const appearanceHeadingId = `${baseId}-appearance`;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -271,24 +272,22 @@ export function SettingsDialog({
             )}
 
             {shownPane === 'Appearance' && (
-              <>
-                <SettingCard title={THIS_BROWSER}>
-                  <SettingRow title="Appearance" detail={appearanceNote(selectedTheme)}>
-                    <div className="w-[190px]">
-                      <MacSegmentedControl
-                        value={themeMode}
-                        options={THEME_OPTIONS}
-                        ariaLabel="Appearance"
-                        disabled={onlyScheme(selectedTheme) !== null && !selectedTheme.isDefault}
-                        onChange={onThemeModeChange}
-                      />
-                    </div>
-                  </SettingRow>
-                </SettingCard>
-                <MacSection title="Theme">
-                  <ThemeList themeId={themeId} themeMode={themeMode} onChange={onThemeIdChange} />
-                </MacSection>
-              </>
+              <div className="appearance-pane">
+                <section className="appearance-section" aria-labelledby={appearanceHeadingId}>
+                  <h3 id={appearanceHeadingId} className="settings-heading">Appearance</h3>
+                  <div className="appearance-choice">
+                    <MacSegmentedControl
+                      value={themeMode}
+                      options={THEME_OPTIONS}
+                      ariaLabel="Appearance"
+                      disabled={onlyScheme(selectedTheme) !== null && !selectedTheme.isDefault}
+                      onChange={onThemeModeChange}
+                    />
+                  </div>
+                  <p className="settings-caption">{appearanceNote(selectedTheme)}</p>
+                </section>
+                <ThemeGrid themeId={themeId} themeMode={themeMode} onChange={onThemeIdChange} />
+              </div>
             )}
 
             {shownPane === 'Capture' && (
