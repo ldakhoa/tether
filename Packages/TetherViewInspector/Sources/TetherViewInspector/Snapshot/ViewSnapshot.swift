@@ -523,6 +523,12 @@ public protocol ViewSnapshotSource: Sendable {
     func snapshot(of target: ViewSnapshotTarget) async throws -> ViewSnapshot
     /// The images `snapshot` left out, as they arrive; finishes when all have been tried.
     func images(for snapshot: ViewSnapshot, of target: ViewSnapshotTarget) -> AsyncStream<ViewSnapshotImage>
+    /// One picture per node of the node with everything inside it drawn in (its sublayers), as
+    /// the app draws it, covering the node's `screenFrame`. Yields only the nodes it could draw and
+    /// finishes when all have been tried. An empty stream means the canvas composes the nodes'
+    /// own images instead.
+    func groupImages(for nodeIDs: [String], in snapshot: ViewSnapshot, of target: ViewSnapshotTarget)
+        -> AsyncStream<ViewSnapshotImage>
     /// The node's properties, as titled sections.
     func details(for node: ViewSnapshotNode, of target: ViewSnapshotTarget) async throws -> [ViewDetailSection]
     /// Does what a note offered. `progress` says what is happening, in a few words. Throws a
@@ -531,6 +537,14 @@ public protocol ViewSnapshotSource: Sendable {
 }
 
 extension ViewSnapshotSource {
+    /// None: a source that cannot draw a node with its subtree leaves it to the canvas, which
+    /// composes the nodes' own images.
+    public func groupImages(for nodeIDs: [String], in snapshot: ViewSnapshot, of target: ViewSnapshotTarget)
+        -> AsyncStream<ViewSnapshotImage>
+    {
+        AsyncStream { $0.finish() }
+    }
+
     public func perform(_ action: ViewSnapshotAction, progress: @escaping @Sendable (String) -> Void) async throws {
         throw ViewSnapshotError.failed("“\(action.title)” isn’t available here.")
     }

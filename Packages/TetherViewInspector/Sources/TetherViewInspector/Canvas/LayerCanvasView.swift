@@ -4,9 +4,10 @@ import QuartzCore
 
 /// The exploded stack. Each open node or closed branch is drawn on a projected plane.
 ///
-/// Dragging turns the stack (or moves it, when turning is off), scrolling moves it, pinching
-/// or ⌘-scrolling zooms, a click selects the front-most node under the pointer and a double
-/// click narrows the canvas to that node. Camera changes the view makes itself are reported
+/// Dragging turns the stack (or moves it, when turning is off, or with Option), scrolling moves
+/// it, pinching or ⌘-scrolling zooms, a click selects the front-most node under the pointer and
+/// a double click narrows the canvas to that node. Holding Option while a node is selected
+/// measures from it to the node under the pointer (`CanvasMeasurement`). Camera changes the view makes itself are reported
 /// through `onCameraChange`; changes made from outside can be animated.
 @MainActor
 final class LayerCanvasView: NSView {
@@ -24,6 +25,8 @@ final class LayerCanvasView: NSView {
     /// A double click on a node (nil on empty space).
     var onFocus: (String?) -> Void = { _ in }
     var onCameraChange: (CanvasCamera) -> Void = { _ in }
+    /// The shortcut menu for a node (a secondary click on its layer).
+    var contextMenu: (String) -> NSMenu? = { _ in nil }
     /// The canvas's size changed (fitting needs it).
     var onResize: (CGSize) -> Void = { _ in }
 
@@ -35,6 +38,7 @@ final class LayerCanvasView: NSView {
     private(set) var content = Content()
     private var sceneBounds = CGRect.null
     private var images: [String: CGImage] = [:]
+    private var groupImages: [String: CGImage] = [:]
     private var imageGeneration = -1
     /// Where the camera is going; `shown` is where it is now (they differ while animating).
     private(set) var camera = CanvasCamera.exploded
@@ -51,6 +55,16 @@ final class LayerCanvasView: NSView {
     private let constraintLine = CAShapeLayer()
     private let constraintOutlines = CAShapeLayer()
     private let constraintLabel = CATextLayer()
+    /// The Option-hover measurement: its lines with end marks, the other view's outline on the
+    /// selected view's plane, and a label per line.
+    private let measureLines = CAShapeLayer()
+    private let measureOutline = CAShapeLayer()
+    private var measureLabels: [CATextLayer] = []
+    /// Whether Option is held (measuring while a node is selected and another hovered).
+    private(set) var isOptionHeld = false
+    /// What is measured now, if anything.
+    private(set) var measurement: CanvasMeasurement?
+    private var flagsMonitor: Any?
     private var nodeLayers: [String: NodeLayer] = [:]
     private var orderedIDs: [String] = []
     private var animation: (from: CanvasCamera, to: CanvasCamera, start: CFTimeInterval, duration: CFTimeInterval)?
@@ -88,6 +102,14 @@ final class LayerCanvasView: NSView {
         constraintLabel.cornerCurve = .continuous
         constraintLabel.contentsScale = 2
         root.addSublayer(constraintLabel)
+        for overlay in [measureOutline, measureLines] {
+            overlay.fillColor = nil
+            overlay.lineCap = .round
+            root.addSublayer(overlay)
+        }
+        measureLines.lineWidth = 1
+        measureOutline.lineWidth = 1
+        measureOutline.lineDashPattern = [3, 3]
         updateColors()
         setAccessibilityRole(.group)
         setAccessibilityLabel("View hierarchy canvas")
@@ -111,7 +133,8 @@ final class LayerCanvasView: NSView {
     }
 
     func update(
-        content newContent: Content, images newImages: [String: CGImage], imageGeneration generation: Int,
+        content newContent: Content, images newImages: [String: CGImage], groupImages newGroupImages: [String: CGImage] = [:],
+        imageGeneration generation: Int,
         visibleLevels levels: ClosedRange<Int>, selectedID selected: String?, hoveredID hovered: String?,
         constraint newConstraint: ViewConstraintDrawing? = nil, constraintFrames: [String: CGRect] = [:]
     ) {
@@ -126,6 +149,7 @@ final class LayerCanvasView: NSView {
         if contentChanged { sceneBounds = CanvasProjection.screenBounds(of: newContent.items) }
         content = newContent
         images = newImages
+        groupImages = newGroupImages
         visibleLevels = levels
         selectedID = selected
         hoveredID = hovered
@@ -183,7 +207,8 @@ final class LayerCanvasView: NSView {
     private func applyImages() {
         for item in content.items {
             guard let layer = nodeLayers[item.id] else { continue }
-            layer.setImages(content.wireframeOnly ? [:] : images, ownID: item.id)
+            let group = item.usesGroupImage && !content.wireframeOnly ? groupImages[item.id] : nil
+            layer.setImages(content.wireframeOnly ? [:] : images, groupImage: group, ownID: item.id)
         }
     }
 
@@ -202,6 +227,127 @@ final class LayerCanvasView: NSView {
             layer.transform = projection.planeTransform(for: item, origin: item.frame.origin).layerTransform
         }
         applyConstraint(projection)
+        applyMeasurement(projection)
+    }
+
+    // MARK: Measuring
+
+    /// Option went down or up (tests call this directly).
+    func setOptionHeld(_ held: Bool) {
+        guard held != isOptionHeld else { return }
+        isOptionHeld = held
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        applyMeasurement(projection)
+        CATransaction.commit()
+    }
+
+    /// The labels drawn now, in the order of `measurement`'s guides (for tests).
+    var measurementLabels: [String] {
+        measureLabels.filter { !$0.isHidden }.compactMap { $0.string as? String }
+    }
+
+    /// Draws the distances from the selected node to the hovered one on the selected node's
+    /// plane, through the same projection as the layers, while Option is held and no drag is
+    /// under way.
+    private func applyMeasurement(_ projection: CanvasProjection) {
+        guard isOptionHeld, dragStart == nil, let selectedID, let hoveredID, selectedID != hoveredID,
+            let selected = content.items.first(where: { $0.id == selectedID }),
+            let other = content.items.first(where: { $0.id == hoveredID }),
+            projection.visibleLevels.contains(selected.level)
+        else {
+            hideMeasurement()
+            return
+        }
+        let measured = CanvasMeasurement(selected: selected.fullFrame, other: other.fullFrame)
+        measurement = measured
+        let transform = projection.planeTransform(for: selected)
+
+        let outline = CGMutablePath()
+        let corners = transform.quad(of: other.fullFrame)
+        if corners.count == 4 {
+            outline.addLines(between: corners)
+            outline.closeSubpath()
+        }
+        measureOutline.path = outline
+
+        let lines = CGMutablePath()
+        var labelPoints: [(String, CGPoint)] = []
+        for guide in measured.guides {
+            guard let start = transform.project(guide.start), let end = transform.project(guide.end) else { continue }
+            lines.move(to: start)
+            lines.addLine(to: end)
+            let length = hypot(end.x - start.x, end.y - start.y)
+            if length > 0.5 {
+                // End marks across the line, 3 points each side, in the view.
+                let normal = CGPoint(x: -(end.y - start.y) / length * 3, y: (end.x - start.x) / length * 3)
+                for point in [start, end] {
+                    lines.move(to: CGPoint(x: point.x - normal.x, y: point.y - normal.y))
+                    lines.addLine(to: CGPoint(x: point.x + normal.x, y: point.y + normal.y))
+                }
+            }
+            labelPoints.append((guide.label, CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)))
+        }
+        measureLines.path = lines
+
+        while measureLabels.count < labelPoints.count {
+            let label = CATextLayer()
+            label.fontSize = 10
+            label.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+            label.alignmentMode = .center
+            label.cornerCurve = .continuous
+            label.backgroundColor = palette.measure
+            label.foregroundColor = .white
+            layer?.addSublayer(label)
+            measureLabels.append(label)
+        }
+        for (index, label) in measureLabels.enumerated() {
+            guard index < labelPoints.count else {
+                label.isHidden = true
+                continue
+            }
+            let (text, middle) = labelPoints[index]
+            label.isHidden = false
+            label.string = text
+            label.contentsScale = window?.backingScaleFactor ?? 2
+            let size = label.preferredFrameSize()
+            let pill = CGRect(
+                x: middle.x - size.width / 2 - 4, y: middle.y - size.height / 2 - 1,
+                width: size.width + 8, height: size.height + 2)
+            label.frame = pill
+            label.cornerRadius = pill.height / 2
+        }
+    }
+
+    private func hideMeasurement() {
+        measurement = nil
+        measureLines.path = nil
+        measureOutline.path = nil
+        for label in measureLabels { label.isHidden = true }
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        setOptionHeld(event.modifierFlags.contains(.option))
+    }
+
+    /// Follows Option while the window is key, whichever view has the keyboard: measuring is
+    /// done with the pointer over the canvas, often right after clicking a row in the outline.
+    private func watchModifierKeys() {
+        if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
+        flagsMonitor = nil
+        guard window != nil else {
+            setOptionHeld(false)
+            return
+        }
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            MainActor.assumeIsolated {
+                if let self, event.window === self.window {
+                    self.setOptionHeld(event.modifierFlags.contains(.option))
+                }
+            }
+            return event
+        }
     }
 
     /// Draws the constraint on the plane of the selected node (or, with nothing selected, of
@@ -288,7 +434,7 @@ final class LayerCanvasView: NSView {
             let style = Self.style(
                 selected: item.id == selectedID, hovered: item.id == hoveredID,
                 hasPicture: layer.hasPicture, drawsContent: item.drawsContent,
-                wireframe: content.wireframeOnly)
+                wireframe: content.wireframeOnly, threeD: !shownCamera.isFlat)
             switch style {
             case .selected:
                 layer.borderWidth = 1.75 / zoom
@@ -298,7 +444,7 @@ final class LayerCanvasView: NSView {
                 layer.borderWidth = 1 / zoom
                 layer.borderColor = colors.hover
                 layer.highlight.backgroundColor = colors.hoverFill
-            case .picture:
+            case .plain:
                 layer.borderWidth = 0
                 layer.highlight.backgroundColor = nil
             case .container:
@@ -314,27 +460,42 @@ final class LayerCanvasView: NSView {
         }
     }
 
+    /// The border a node's layer has now (nil when it has no layer), for tests.
+    func borderWidth(of id: String) -> CGFloat? {
+        nodeLayers[id]?.borderWidth
+    }
+
+    /// Whether a closed branch's layer shows its group image (for tests).
+    func showsGroupImage(of id: String) -> Bool {
+        nodeLayers[id]?.showsGroupImage ?? false
+    }
+
     /// How a layer is drawn on the canvas.
     enum LayerStyle: Equatable {
         /// Accent border and a faint accent wash.
         case selected
         /// Under the pointer (here or in the outline): an accent hairline and a lighter wash.
         case hovered
-        /// An unobstructed view of its picture.
-        case picture
-        /// Nothing of its own to show: a fainter hairline still, so containers recede.
+        /// No border: an unobstructed view of its picture, or nothing at all for a container.
+        case plain
+        /// Flat, with nothing of its own to show: a faint hairline, so the screen's structure
+        /// still shows where the pictures leave gaps.
         case container
         /// Outlines only: the hairline is all there is.
         case wireframe
     }
 
-    static func style(selected: Bool, hovered: Bool, hasPicture: Bool, drawsContent: Bool, wireframe: Bool)
-        -> LayerStyle
-    {
+    /// How a layer is drawn. In 3D a layer at rest has no border at all, containers included:
+    /// the turned stack's pictures show its structure, and edges only add noise. Hover and
+    /// selection draw one; wireframes keep their hairlines.
+    static func style(
+        selected: Bool, hovered: Bool, hasPicture: Bool, drawsContent: Bool, wireframe: Bool, threeD: Bool
+    ) -> LayerStyle {
         if selected { return .selected }
         if hovered { return .hovered }
         if wireframe { return .wireframe }
-        return hasPicture && drawsContent ? .picture : .container
+        if threeD { return .plain }
+        return hasPicture && drawsContent ? .plain : .container
     }
 
     // MARK: Appearance
@@ -350,11 +511,13 @@ final class LayerCanvasView: NSView {
         var hoverFill: CGColor
         var accent: CGColor
         var selectionFill: CGColor
+        /// The measurement's lines and labels.
+        var measure: CGColor
     }
 
     private var palette = Palette(
         background: .clear, containerEdge: .clear, wireframe: .clear, wireframeContainer: .clear,
-        hover: .clear, hoverFill: .clear, accent: .clear, selectionFill: .clear)
+        hover: .clear, hoverFill: .clear, accent: .clear, selectionFill: .clear, measure: .clear)
 
     /// The canvas's backdrop: a flat neutral, darker than the panes in dark appearance and a light
     /// grey in light, so the layers' pictures are the only colour.
@@ -382,7 +545,8 @@ final class LayerCanvasView: NSView {
                 hover: accent.withAlphaComponent(0.85).cgColor,
                 hoverFill: accent.withAlphaComponent(dark ? 0.12 : 0.09).cgColor,
                 accent: accent.cgColor,
-                selectionFill: accent.withAlphaComponent(dark ? 0.2 : 0.15).cgColor)
+                selectionFill: accent.withAlphaComponent(dark ? 0.2 : 0.15).cgColor,
+                measure: NSColor.systemPink.cgColor)
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -391,6 +555,9 @@ final class LayerCanvasView: NSView {
         constraintOutlines.strokeColor = palette.accent
         constraintLabel.backgroundColor = palette.accent
         constraintLabel.foregroundColor = .white
+        measureLines.strokeColor = palette.measure
+        measureOutline.strokeColor = palette.measure
+        for label in measureLabels { label.backgroundColor = palette.measure }
         applyStyles()
         CATransaction.commit()
     }
@@ -476,6 +643,7 @@ final class LayerCanvasView: NSView {
             planeAnimation = nil
             planeOffsets = [:]
         }
+        watchModifierKeys()
         updateTrackingAreas()
     }
 
@@ -502,6 +670,7 @@ final class LayerCanvasView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        setOptionHeld(event.modifierFlags.contains(.option))
         let id = node(at: point(of: event))
         if id != hoveredID { onHover(id) }
     }
@@ -538,7 +707,11 @@ final class LayerCanvasView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer { dragStart = nil }
+        defer {
+            dragStart = nil
+            // A press hides the measurement; it comes back once the button is up.
+            if isOptionHeld { redraw() }
+        }
         guard !didDrag else { return }
         let id = node(at: point(of: event))
         if event.clickCount >= 2 {
@@ -546,6 +719,11 @@ final class LayerCanvasView: NSView {
         } else {
             onSelect(id)
         }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard let id = node(at: point(of: event)) else { return nil }
+        return contextMenu(id)
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -717,16 +895,23 @@ private final class NodeLayer: CALayer {
         fragmentLayers = layers
     }
 
-    func setImages(_ images: [String: CGImage], ownID: String) {
+    /// Shows the node's image, or on a closed branch each fragment's; with a group image (the
+    /// node and its subtree drawn whole by the app), that alone, in the node's own fragment.
+    func setImages(_ images: [String: CGImage], groupImage: CGImage? = nil, ownID: String) {
         let image = fragmentLayers.isEmpty ? images[ownID] : nil
         contents = image
         hasPicture = image != nil
+        let showsGroup = groupImage != nil && fragmentLayers[ownID] != nil
         for (id, layer) in fragmentLayers {
-            let image = images[id]
+            let image = showsGroup ? (id == ownID ? groupImage : nil) : images[id]
             layer.contents = image
             if image != nil { hasPicture = true }
         }
+        showsGroupImage = showsGroup
     }
+
+    /// Whether the layer shows a group image rather than its fragments' own (for tests).
+    private(set) var showsGroupImage = false
 
     override func layoutSublayers() {
         super.layoutSublayers()

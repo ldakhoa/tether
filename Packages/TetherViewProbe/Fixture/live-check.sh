@@ -6,7 +6,8 @@
 #
 #   1. launches the fixture without the probe and checks nothing was loaded or served;
 #   2. launches it with the probe on its UIKit screen, prints the hierarchy, a view's details and
-#      constraints, and writes a layer image and a screenshot;
+#      constraints, and writes layer images, group images (a layer with its sublayers) and a
+#      screenshot;
 #   3. sends it to the background and brings it back;
 #   4. launches it again on its SwiftUI screen and checks it got a fresh socket;
 #   5. turns on the simulator's application accessibility and reads SwiftUI's elements;
@@ -81,6 +82,16 @@ if [ "${1:-}" = "--session" ]; then
     probe raw --method details --id "$password_id" > "$out/details-password.json" || fail "raw details of the password field"
     probe layer-image --accessibility-id fixture.card --out "$out/layer-card.png" && pass "layer image of the card" || fail "layer image"
     probe layer-image --accessibility-id fixture.title --out "$out/layer-title.png" || fail "layer image of the title"
+    # Group images: the card with everything in it, and the stack that holds the password field
+    # (whose typed text must not be drawn; look at the PNG to check).
+    if probe layer-image --accessibility-id fixture.card --sublayers --out "$out/group-card.png" | tee "$out/group-card.txt" \
+        && grep -q "with sublayers" "$out/group-card.txt"; then
+        pass "group image of the card"
+    else
+        fail "group image of the card"
+    fi
+    probe layer-image --accessibility-id fixture.stack --sublayers --out "$out/group-stack.png" || fail "group image of the stack"
+    probe layer-image --accessibility-id fixture.password --sublayers --out "$out/group-password.png" || fail "group image of the password field"
     probe screenshot --out "$out/screenshot-uikit.png" && pass "screenshot" || fail "screenshot"
 
     echo "==> 3. Background and back"

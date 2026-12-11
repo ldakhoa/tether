@@ -65,7 +65,8 @@ ignores an info file that names another process id or another simulator.
   the probe checks each peer with `getpeereid` and closes connections from any other user.
 - The probe never reads the text of a secure text field (a password field) or of anything inside
   one: no `text`, no accessibility label, nothing in details. Images are drawn as the app draws
-  them, so a secure field shows its dots.
+  them, so a secure field shows its dots; a group image (`layerImage` with `sublayers`) leaves out
+  what a secure field holds altogether.
 - It sends what is on screen and the app's view structure, nothing else: no files, no defaults,
   no network.
 - Requests over 1 MiB are refused. At most 4 connections are served at once; a connection idle
@@ -230,17 +231,27 @@ layout guides. `className` tells constraints UIKit makes itself:
 
 ### layerImage
 
-Params: `id` (a layer id; a view's id also works), `maxPixels` (default 2048, 16–8192).
+Params: `id` (a layer id; a view's id also works), `maxPixels` (default 2048, 16–8192),
+`sublayers` (default false).
 
-The layer drawn alone, without its sublayers, at the screen's scale, lowered so the longer side
-fits `maxPixels`. Result `{"format": "png", "width", "height", "scale"}` (pixels, and pixels per
-point), with the PNG as the attachment. A layer under half a point wide or high fails with
-`nothingToDraw`.
+Without `sublayers`, the layer drawn alone, without its sublayers. With `"sublayers": true`, a
+group image: the layer with everything inside it, as the app draws it, covering the layer's
+bounds. Either way at the screen's scale, lowered so the longer side fits `maxPixels`. Result
+`{"format": "png", "width", "height", "scale"}` (pixels, and pixels per point), with the PNG as
+the attachment, and `"sublayers": true` when the request asked for sublayers. A layer under half
+a point wide or high fails with `nothingToDraw`.
 
-The probe hides the sublayers for the moment of drawing, inside a transaction with animations
-off, so nothing on screen changes. It draws with `renderInContext:`, which does not draw
-everything the screen shows: backdrop and blur effects, and some system-drawn content, come out
-empty or flat.
+A probe from before the flag ignores it and draws the layer alone, and its result has no
+`sublayers` key. A client that asked for a group image and gets a result without that key should
+treat group images as unavailable for that app and build them itself from each layer's own image.
+
+The probe hides layers for the moment of drawing, inside a transaction with animations off, and
+shows them again before the transaction ends, so nothing on screen changes: for the layer alone,
+every sublayer; for a group, the sublayers of every secure text input (a password field) at or
+inside the layer, so what was typed into one is never drawn (the field's own background and
+border still are), and every sublayer when the layer itself is inside a secure text input. It
+draws with `renderInContext:`, which does not draw everything the screen shows: backdrop and blur
+effects, and some system-drawn content, come out empty or flat.
 
 ### screenshot
 

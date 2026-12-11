@@ -77,7 +77,14 @@ public final class ViewInspectorModel {
     public private(set) var images: [String: CGImage] = [:] {
         didSet { imageGeneration += 1 }
     }
-    /// Counts changes to `images`, so the canvas can tell cheaply when to update.
+    /// Pictures of closed branches drawn whole by the app (the node with everything inside it),
+    /// by node id, from `ViewSnapshotSource.groupImages`. A closed branch without one is composed
+    /// from its nodes' own images.
+    public private(set) var groupImages: [String: CGImage] = [:] {
+        didSet { imageGeneration += 1 }
+    }
+    /// Counts changes to `images` and `groupImages`, so the canvas can tell cheaply when to
+    /// update.
     public private(set) var imageGeneration = 0
     public private(set) var isLoadingImages = false
 
@@ -117,6 +124,15 @@ public final class ViewInspectorModel {
         }
     }
     public var wireframeOnly = false
+    /// Nodes the person hid from the canvas (Hide From Canvas): each is left out of the canvas
+    /// with everything inside it. The outline still lists them.
+    public private(set) var hiddenFromCanvasIDs: Set<String> = [] {
+        didSet {
+            guard hiddenFromCanvasIDs != oldValue else { return }
+            rebuildScene(keepingRange: true)
+            if isFitted { fitToView() }
+        }
+    }
     public var isInspectorPresented = true
     /// Whether the hierarchy outline is shown beside the canvas.
     public var isSidebarPresented = true
@@ -163,6 +179,9 @@ public final class ViewInspectorModel {
     @ObservationIgnored private var loadGeneration = 0
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var imageTask: Task<Void, Never>?
+    @ObservationIgnored private var groupImageTasks: [Task<Void, Never>] = []
+    /// The closed branches whose group image has been asked for, for the current snapshot.
+    @ObservationIgnored private var requestedGroupIDs: Set<String> = []
     @ObservationIgnored private var detailTask: Task<Void, Never>?
     @ObservationIgnored private var actionTask: Task<Void, Never>?
     @ObservationIgnored private var needsFit = false
@@ -206,6 +225,7 @@ public final class ViewInspectorModel {
         loadGeneration += 1
         loadTask?.cancel()
         imageTask?.cancel()
+        cancelGroupImages()
         detailTask?.cancel()
         actionTask?.cancel()
         loadTask = nil
@@ -320,12 +340,15 @@ public final class ViewInspectorModel {
     private func clearSnapshot() {
         imageTask?.cancel()
         imageTask = nil
+        cancelGroupImages()
+        groupImages = [:]
         isLoadingImages = false
         snapshot = nil
         appliedTarget = nil
         images = [:]
         scene = []
         rows = []
+        hiddenFromCanvasIDs = []
         filterKeep = nil
         outlineVersion += 1
         focusedID = nil
@@ -344,9 +367,13 @@ public final class ViewInspectorModel {
             selectedID = nil
         }
         self.snapshot = snapshot
+        hiddenFromCanvasIDs = first ? [] : hiddenFromCanvasIDs.filter(snapshot.contains)
         var images: [String: CGImage] = [:]
         for node in snapshot.nodes { if let image = node.image { images[node.id] = image } }
         self.images = images
+        // The app may have changed since the last pictures were drawn.
+        cancelGroupImages()
+        groupImages = [:]
         hoveredID = nil
         if let focusedID, !snapshot.contains(focusedID) { self.focusedID = nil }
         if first {
@@ -365,6 +392,31 @@ public final class ViewInspectorModel {
         outlineVersion += 1
         if first { fitToView() }
         loadImages(for: snapshot, target: target)
+        loadGroupImages()
+    }
+
+    /// Asks the source for pictures of the closed branches on the canvas it has not been asked
+    /// about yet. Runs after every change to the scene; a branch is asked about once per
+    /// snapshot.
+    private func loadGroupImages() {
+        guard let snapshot, let target = appliedTarget else { return }
+        let wanted = scene.filter { $0.usesGroupImage && !requestedGroupIDs.contains($0.id) }.map(\.id)
+        guard !wanted.isEmpty else { return }
+        requestedGroupIDs.formUnion(wanted)
+        let stream = source.groupImages(for: wanted, in: snapshot, of: target)
+        let task = Task { [weak self] in
+            for await image in stream {
+                if Task.isCancelled { return }
+                self?.groupImages[image.nodeID] = image.image
+            }
+        }
+        groupImageTasks.append(task)
+    }
+
+    private func cancelGroupImages() {
+        for task in groupImageTasks { task.cancel() }
+        groupImageTasks = []
+        requestedGroupIDs = []
     }
 
     private func loadImages(for snapshot: ViewSnapshot, target: ViewSnapshotTarget) {
@@ -620,6 +672,42 @@ public final class ViewInspectorModel {
 
     public var focusedNode: ViewSnapshotNode? { focusedID.flatMap { snapshot?.node(id: $0) } }
 
+    /// Leaves the node, and everything inside it, out of the canvas until shown again. A hidden
+    /// selection stays selected in the outline and the inspector.
+    public func hideFromCanvas(_ id: String) {
+        guard snapshot?.contains(id) == true else { return }
+        hiddenFromCanvasIDs.insert(id)
+    }
+
+    /// Draws the node on the canvas again: it, and an ancestor hidden with it.
+    public func showOnCanvas(_ id: String) {
+        guard let snapshot else { return }
+        let path = Set(snapshot.ancestors(of: id).map(\.id) + [id])
+        hiddenFromCanvasIDs.subtract(path)
+    }
+
+    /// Draws every node the person hid from the canvas again.
+    public func showAllOnCanvas() {
+        hiddenFromCanvasIDs = []
+    }
+
+    /// Whether the node is left out of the canvas because the person hid it or an ancestor.
+    public func isHiddenFromCanvas(_ id: String) -> Bool {
+        guard !hiddenFromCanvasIDs.isEmpty, let snapshot else { return false }
+        if hiddenFromCanvasIDs.contains(id) { return true }
+        return snapshot.ancestors(of: id).contains { hiddenFromCanvasIDs.contains($0.id) }
+    }
+
+    /// The text a node shows (a label's, a text field's, a button's title), for Copy Text; nil
+    /// for nodes without one, whose second line names their owner or role instead.
+    public func copyableText(of id: String) -> String? {
+        guard let node = snapshot?.node(id: id), let text = node.subtitle, !text.isEmpty else { return nil }
+        switch node.kind {
+        case .label, .textField, .textView, .button: return text
+        default: return nil
+        }
+    }
+
     /// Opens a group on the canvas, or isolates the subtree of an already open view.
     func openCanvasItem(_ id: String) {
         guard let node = snapshot?.node(id: id) else { return }
@@ -643,6 +731,9 @@ public final class ViewInspectorModel {
             return
         }
         let clips = !showsClippedContent
+        // What the person hid from the canvas, with everything inside it.
+        var hiddenHere: Set<String> = []
+        for id in hiddenFromCanvasIDs { hiddenHere.formUnion(snapshot.subtree(of: id).map(\.id)) }
         func isIncluded(_ node: ViewSnapshotNode) -> Bool {
             node.id == focusedID || ((showsHiddenViews || !node.isEffectivelyHidden) && (!clips || !node.isClipped))
         }
@@ -653,7 +744,7 @@ public final class ViewInspectorModel {
         var items: [CanvasItem] = []
         var inputs: [ViewLevels.Item] = []
         func visit(_ id: String, parent: Int?) {
-            guard let node = snapshot.node(id: id) else { return }
+            guard let node = snapshot.node(id: id), !hiddenHere.contains(id) else { return }
             guard isIncluded(node) else {
                 // A clipped parent can still have visible children outside its own bounds.
                 for childID in node.childIDs { visit(childID, parent: parent) }
@@ -664,9 +755,17 @@ public final class ViewInspectorModel {
                 id: id, frame: drawnFrame(node), fullFrame: node.screenFrame, level: 0,
                 drawOrder: node.drawOrder, isHidden: node.isEffectivelyHidden, drawsContent: node.drawsContent)
             if grouped {
-                for member in snapshot.subtree(of: id) where isIncluded(member) {
+                let own = drawnFrame(node).insetBy(dx: -0.5, dy: -0.5)
+                // A picture of the whole branch shows what the app draws, inside the node.
+                item.usesGroupImage = !clips ? false : !drawnFrame(node).isEmpty
+                for member in snapshot.subtree(of: id) {
+                    if hiddenHere.contains(member.id) || (showsHiddenViews && member.isEffectivelyHidden) {
+                        item.usesGroupImage = false
+                    }
+                    guard isIncluded(member), !hiddenHere.contains(member.id) else { continue }
                     let frame = drawnFrame(member)
                     guard !frame.isEmpty else { continue }
+                    if !own.contains(frame) { item.usesGroupImage = false }
                     item.frame = item.frame.isEmpty ? frame : item.frame.union(frame)
                     item.drawsContent = item.drawsContent || member.drawsContent
                     item.fragments.append(CanvasFragment(
@@ -686,6 +785,7 @@ public final class ViewInspectorModel {
         let levels = ViewLevels.assign(inputs)
         for index in items.indices { items[index].level = levels[index] }
         scene = items
+        loadGroupImages()
         let wasFull = levelRange == 0...maxLevel
         maxLevel = levels.max() ?? 0
         adaptSpacing()

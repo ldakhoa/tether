@@ -166,6 +166,62 @@ enum ViewProbeGroupSample {
         #expect(service.calls.filter { $0.name == "layerImage" }.count == 6)
     }
 
+    @Test func groupImagesAreLayerImagesWithTheirSublayers() async throws {
+        let service = ProbeSample.service()
+        service.setGroupImage(ViewProbeImage(png: Sample.twoByTwoPNG, pixelWidth: 2, pixelHeight: 2), layerID: 40)
+        let source = ProbeSample.source(service)
+        let target = try #require(try await source.targets().first)
+        let snapshot = try await source.snapshot(of: target)
+        var received: [String: CGImage] = [:]
+        for await image in source.groupImages(for: ["40", "10", "30", "999"], in: snapshot, of: target) {
+            received[image.nodeID] = image.image
+        }
+        #expect(Set(received.keys) == ["40", "10", "30"])
+        #expect(received["40"]?.width == 2)
+        let asked = service.calls.filter { $0.name == "layerImage.sublayers" }
+        // The first alone, until the probe has said it draws sublayers; the rest together.
+        #expect(asked.first?.id == 40)
+        #expect(Set(asked.compactMap(\.id)) == [40, 10, 30] && asked.count == 3)
+        #expect(!service.calls.contains { $0.name == "layerImage" })
+    }
+
+    @Test func anOlderProbeGetsNoGroupImagesAndIsNotAskedAgain() async throws {
+        let service = ProbeSample.service()
+        service.setDrawsSublayers(false)
+        let source = ProbeSample.source(service)
+        let target = try #require(try await source.targets().first)
+        let snapshot = try await source.snapshot(of: target)
+        var received: [String] = []
+        for await image in source.groupImages(for: ["40", "10", "30"], in: snapshot, of: target) {
+            received.append(image.nodeID)
+        }
+        #expect(received.isEmpty)
+        // Asked once: the answer without "sublayers" settles it for this app.
+        #expect(service.calls.filter { $0.name == "layerImage.sublayers" }.map(\.id) == [40])
+
+        for await image in source.groupImages(for: ["20"], in: snapshot, of: target) { received.append(image.nodeID) }
+        #expect(received.isEmpty)
+        #expect(service.calls.filter { $0.name == "layerImage.sublayers" }.count == 1)
+        // Its own layer images still come.
+        var own = 0
+        for await _ in source.images(for: snapshot, of: target) { own += 1 }
+        #expect(own == 6)
+    }
+
+    @Test func aFailedFirstGroupImageDoesNotDecideForTheApp() async throws {
+        let service = ProbeSample.service()
+        let source = ProbeSample.source(service)
+        let target = try #require(try await source.targets().first)
+        let snapshot = try await source.snapshot(of: target)
+        service.fail(with: .objectNotFound(40))
+        var received: [String] = []
+        for await image in source.groupImages(for: ["40"], in: snapshot, of: target) { received.append(image.nodeID) }
+        #expect(received.isEmpty)
+        service.fail(with: nil)
+        for await image in source.groupImages(for: ["40", "20"], in: snapshot, of: target) { received.append(image.nodeID) }
+        #expect(Set(received) == ["40", "20"])
+    }
+
     @Test func detailsAreTheProbesGroupsThenConstraints() async throws {
         let service = ProbeSample.service()
         service.setDetails(ProbeSample.buttonDetails())

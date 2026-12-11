@@ -163,6 +163,11 @@ static NSInteger TVPInteger(NSDictionary *params, NSString *key, NSInteger fallb
     return [value isKindOfClass:NSNumber.class] ? [value integerValue] : fallback;
 }
 
+static BOOL TVPBool(NSDictionary *params, NSString *key, BOOL fallback) {
+    id value = params[key];
+    return [value isKindOfClass:NSNumber.class] ? [value boolValue] : fallback;
+}
+
 static uint64_t TVPIdentifierParameter(NSDictionary *params) {
     id value = params[@"id"];
     return [value isKindOfClass:NSNumber.class] ? [value unsignedLongLongValue] : 0;
@@ -206,18 +211,20 @@ static TVPReply *TVPHello(NSDictionary *params, NSInteger *agreedVersion) {
     return [TVPReply result:result attachment:nil];
 }
 
-static TVPReply *TVPImageReply(UIImage *image, NSError *error) {
+/// An image result. `extra` adds keys to it, such as `sublayers` for a group image.
+static TVPReply *TVPImageReply(UIImage *image, NSError *error, NSDictionary *extra) {
     if (!image) return [TVPReply error:error ?: TVPMakeError(@"internal", @"Rendering failed.")];
     // Encoding happens on this connection's thread, not the main thread.
     NSData *png = TVPPNGData(image);
     if (!png) return [TVPReply error:TVPMakeError(@"internal", @"The image could not be encoded as PNG.")];
     CGImageRef cgImage = image.CGImage;
-    NSDictionary *result = @{
+    NSMutableDictionary *result = [@{
         @"format": @"png",
         @"width": @(CGImageGetWidth(cgImage)),
         @"height": @(CGImageGetHeight(cgImage)),
         @"scale": TVPNumber(image.scale),
-    };
+    } mutableCopy];
+    if (extra) [result addEntriesFromDictionary:extra];
     return [TVPReply result:result attachment:png];
 }
 
@@ -241,15 +248,18 @@ static TVPReply *TVPHandle(NSString *method, NSDictionary *params, NSInteger *ag
     if ([method isEqualToString:@"layerImage"]) {
         uint64_t identifier = TVPIdentifierParameter(params);
         NSInteger maxPixels = MIN(MAX(TVPInteger(params, @"maxPixels", TVPDefaultLayerMaxPixels), 16), TVPHardMaxPixels);
+        BOOL sublayers = TVPBool(params, @"sublayers", NO);
         __block UIImage *image = nil;
-        if (!TVPRunOnMain(TVPMainThreadTimeout, ^{ image = TVPRenderLayer(identifier, maxPixels, &error); })) return [TVPReply error:TVPBusyError()];
-        return TVPImageReply(image, error);
+        if (!TVPRunOnMain(TVPMainThreadTimeout, ^{ image = TVPRenderLayer(identifier, maxPixels, sublayers, &error); })) return [TVPReply error:TVPBusyError()];
+        // Saying so lets a client tell this probe from an older one, which ignores the flag and
+        // draws the layer alone.
+        return TVPImageReply(image, error, sublayers ? @{@"sublayers": @YES} : nil);
     }
     if ([method isEqualToString:@"screenshot"]) {
         NSInteger maxPixels = MIN(MAX(TVPInteger(params, @"maxPixels", TVPDefaultScreenMaxPixels), 16), TVPHardMaxPixels);
         __block UIImage *image = nil;
         if (!TVPRunOnMain(TVPMainThreadTimeout, ^{ image = TVPRenderScreen(maxPixels, &error); })) return [TVPReply error:TVPBusyError()];
-        return TVPImageReply(image, error);
+        return TVPImageReply(image, error, nil);
     }
     return [TVPReply error:TVPMakeError(@"unknownMethod", [NSString stringWithFormat:@"The probe does not know the request “%@”.", method])];
 }

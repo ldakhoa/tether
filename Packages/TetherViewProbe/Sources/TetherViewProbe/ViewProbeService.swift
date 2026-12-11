@@ -27,11 +27,21 @@ public protocol ViewProbeService: Sendable {
     /// The layer drawn alone, without its sublayers, at the screen's scale (capped in size).
     /// Pass a node's `layerID`; a view's id also works.
     func layerImage(of app: ViewProbeApp, layerID: UInt64) async throws -> ViewProbeImage
+    /// With `sublayers`, the layer drawn with everything inside it (a group image), except what
+    /// secure text inputs hold; without, the same as `layerImage(of:layerID:)`. The result's
+    /// `includesSublayers` says whether the sublayers were drawn: a probe from before the flag
+    /// ignores it and draws the layer alone.
+    func layerImage(of app: ViewProbeApp, layerID: UInt64, sublayers: Bool) async throws -> ViewProbeImage
     /// The app's screen as it draws it: its windows back to front.
     func screenshot(of app: ViewProbeApp) async throws -> ViewProbeImage
 }
 
 extension ViewProbeService {
+    /// A service that cannot draw groups: the layer alone, with `includesSublayers` false.
+    public func layerImage(of app: ViewProbeApp, layerID: UInt64, sublayers: Bool) async throws -> ViewProbeImage {
+        try await layerImage(of: app, layerID: layerID)
+    }
+
     /// `launchEnvironment(for:bundleIdentifier:library:merging:)` with nothing to merge.
     public func launchEnvironment(for device: ViewProbeDevice, bundleIdentifier: String, library: URL) throws
         -> [String: String]

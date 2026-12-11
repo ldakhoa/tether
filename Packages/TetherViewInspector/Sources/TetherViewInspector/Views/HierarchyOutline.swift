@@ -3,7 +3,11 @@ import SwiftUI
 
 /// The hierarchy as an AppKit outline view: compact rows with the system's disclosure triangles,
 /// each with its kind's symbol, the class name and, dimmer, the node's text or owner. Hidden and
-/// clipped nodes are dimmed.
+/// clipped nodes are dimmed. The selected row is the system's full-width selection.
+///
+/// Class names stay readable at the sidebar's width: deep levels are indented less, the dimmer
+/// text gives way before the class name does, and a row that still does not fit makes the outline
+/// wider than the sidebar, to scroll sideways.
 ///
 /// The model owns the state and the outline follows it: which nodes are open (`expandedIDs`, or
 /// with a filter, everything it keeps), the selection, and the node under the pointer, which the
@@ -17,32 +21,48 @@ struct HierarchyOutline: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let outline = HierarchyOutlineView()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("node"))
-        column.resizingMask = .autoresizingMask
+        column.resizingMask = []
         outline.addTableColumn(column)
         outline.outlineTableColumn = column
         outline.headerView = nil
-        outline.style = .sourceList
+        outline.style = .fullWidth
+        outline.selectionHighlightStyle = .regular
         outline.rowSizeStyle = .custom
         outline.rowHeight = HierarchyOutlineView.rowHeight
         outline.indentationPerLevel = HierarchyOutlineView.indentationStep
         outline.autoresizesOutlineColumn = false
-        outline.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        // The column is sized by `fitColumnWidth`: the sidebar's width, or wider for a row that
+        // does not fit.
+        outline.columnAutoresizingStyle = .noColumnAutoresizing
         outline.backgroundColor = .clear
         outline.allowsEmptySelection = true
         outline.allowsMultipleSelection = false
         outline.setAccessibilityLabel("View hierarchy")
         let coordinator = context.coordinator
+        // The clicked row's menu, built when it opens; the outline view outlines that row.
+        let menu = NSMenu()
+        menu.delegate = coordinator
+        outline.menu = menu
         outline.dataSource = coordinator
         outline.delegate = coordinator
         outline.onHover = { [weak coordinator] id in coordinator?.pointerMoved(to: id) }
+        outline.requiredCellWidth = { [weak coordinator, weak outline] row in
+            guard let coordinator, let outline,
+                let id = (outline.item(atRow: row) as? NSString).map({ $0 as String }),
+                let node = coordinator.model.snapshot?.node(id: id)
+            else { return nil }
+            return HierarchyCellView.requiredWidth(className: node.className)
+        }
 
         let scrollView = NSScrollView()
         scrollView.documentView = outline
         scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = false
+        scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
+        scrollView.contentView.postsFrameChangedNotifications = true
         coordinator.outline = outline
+        coordinator.observeWidth(of: scrollView.contentView)
         coordinator.sync()
         return scrollView
     }
@@ -53,7 +73,7 @@ struct HierarchyOutline: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
+    final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
         var model: ViewInspectorModel
         weak var outline: HierarchyOutlineView?
         /// The outline's items, one object per node id: an outline view tells items apart by
@@ -70,6 +90,16 @@ struct HierarchyOutline: NSViewRepresentable {
 
         init(model: ViewInspectorModel) {
             self.model = model
+        }
+
+        /// Fits the column again when the sidebar's width changes.
+        func observeWidth(of clipView: NSClipView) {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(clipViewResized), name: NSView.frameDidChangeNotification, object: clipView)
+        }
+
+        @objc private func clipViewResized(_ notification: Notification) {
+            outline?.fitColumnWidth()
         }
 
         private func item(_ id: String) -> NSString {
@@ -113,6 +143,7 @@ struct HierarchyOutline: NSViewRepresentable {
             }
             syncSelection(selected)
             syncHover(hovered)
+            outline.fitColumnWidth()
         }
 
         /// Opens and closes rows to match `expanded`, from the roots down through open rows.
@@ -171,6 +202,17 @@ struct HierarchyOutline: NSViewRepresentable {
             }
         }
 
+        // MARK: Shortcut menu
+
+        /// Fills the outline's menu with the clicked row's node's items (none off the rows).
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            guard let outline, outline.clickedRow >= 0, let id = id(of: outline.item(atRow: outline.clickedRow)) else {
+                menu.removeAllItems()
+                return
+            }
+            NodeContextMenu.fill(menu, with: NodeContextMenu.entries(for: id, in: model), for: id, in: model)
+        }
+
         // MARK: Data source
 
         func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
@@ -212,12 +254,14 @@ struct HierarchyOutline: NSViewRepresentable {
             guard !isSyncing, !model.isFiltering, let id = id(of: notification.userInfo?["NSObject"]) else { return }
             model.expandedIDs.insert(id)
             appliedExpansion = model.expandedIDs
+            outline?.fitColumnWidth()
         }
 
         func outlineViewItemDidCollapse(_ notification: Notification) {
             guard !isSyncing, !model.isFiltering, let id = id(of: notification.userInfo?["NSObject"]) else { return }
             model.expandedIDs.remove(id)
             appliedExpansion = model.expandedIDs
+            outline?.fitColumnWidth()
         }
     }
 }
@@ -272,6 +316,27 @@ final class HierarchyOutlineView: NSOutlineView {
         return frame
     }
 
+    /// The width a row's cell needs to show its class name whole (nil: no such row).
+    var requiredCellWidth: (Int) -> CGFloat? = { _ in nil }
+
+    /// Makes the column as wide as the visible area, or wider when a shown row needs more to
+    /// show its class name whole: the outline then scrolls sideways rather than cutting names.
+    func fitColumnWidth() {
+        guard let column = tableColumns.first, let clipView = enclosingScrollView?.contentView else { return }
+        var needed: CGFloat = 0
+        for row in 0..<numberOfRows {
+            guard let cellWidth = requiredCellWidth(row) else { continue }
+            needed = max(needed, frameOfCell(atColumn: 0, row: row).minX + cellWidth)
+        }
+        let width = max(clipView.bounds.width, ceil(needed + Self.trailingMargin))
+        guard abs(column.width - width) > 0.5 else { return }
+        column.width = width
+        tile()
+    }
+
+    /// Room after the widest row's class name.
+    static let trailingMargin: CGFloat = 8
+
     private var trackingArea: NSTrackingArea?
 
     override func updateTrackingAreas() {
@@ -295,8 +360,8 @@ final class HierarchyOutlineView: NSOutlineView {
     }
 }
 
-/// A row that shows a light accent wash while its node is under the pointer, here or on the
-/// canvas.
+/// A row that shows a light accent wash across its full width while its node is under the
+/// pointer, here or on the canvas.
 final class HierarchyRowView: NSTableRowView {
     var isPointedAt = false {
         didSet { if isPointedAt != oldValue { needsDisplay = true } }
@@ -306,7 +371,7 @@ final class HierarchyRowView: NSTableRowView {
         super.drawBackground(in: dirtyRect)
         guard isPointedAt, !isSelected else { return }
         NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 10, dy: 1), xRadius: 5, yRadius: 5).fill()
+        bounds.fill()
     }
 }
 
@@ -316,8 +381,8 @@ final class HierarchyCellView: NSTableCellView {
     static let font = NSFont.systemFont(ofSize: 12)
 
     private let symbol = NSImageView()
-    private let title = NSTextField(labelWithString: "")
-    private let caption = NSTextField(labelWithString: "")
+    let title = NSTextField(labelWithString: "")
+    let caption = NSTextField(labelWithString: "")
     private var nodeClassName = ""
     private var subtitle: String?
     private var kind: ViewNodeKind = .view
@@ -332,6 +397,8 @@ final class HierarchyCellView: NSTableCellView {
         title.lineBreakMode = .byTruncatingMiddle
         title.cell?.truncatesLastVisibleLine = true
         title.maximumNumberOfLines = 1
+        // The class name is what the row is for: the caption after it gives way first.
+        title.setContentCompressionResistancePriority(.defaultHigh + 1, for: .horizontal)
         caption.font = Self.font
         caption.lineBreakMode = .byTruncatingTail
         caption.cell?.truncatesLastVisibleLine = true
@@ -346,17 +413,31 @@ final class HierarchyCellView: NSTableCellView {
         imageView = symbol
         textField = title
         NSLayoutConstraint.activate([
-            symbol.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
+            symbol.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.symbolLeading),
             symbol.centerYAnchor.constraint(equalTo: centerYAnchor),
-            symbol.widthAnchor.constraint(equalToConstant: 16),
-            text.leadingAnchor.constraint(equalTo: symbol.trailingAnchor, constant: 4),
-            text.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -2),
+            symbol.widthAnchor.constraint(equalToConstant: Self.symbolWidth),
+            text.leadingAnchor.constraint(equalTo: symbol.trailingAnchor, constant: Self.textGap),
+            text.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Self.trailingGap),
             text.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not from a nib") }
+
+    /// The width a cell needs to show `className` whole: the symbol, the gap after it and the
+    /// name, with the label's own insets. The dimmer text after the name may be cut.
+    static func requiredWidth(className: String) -> CGFloat {
+        let name = (className as NSString).size(withAttributes: [.font: font]).width
+        return symbolLeading + symbolWidth + textGap + ceil(name) + labelInsets + trailingGap
+    }
+
+    static let symbolLeading: CGFloat = 1
+    static let symbolWidth: CGFloat = 16
+    static let textGap: CGFloat = 4
+    static let trailingGap: CGFloat = 2
+    /// A label draws its text 2 points in from each side.
+    static let labelInsets: CGFloat = 4
 
     func show(_ node: ViewSnapshotNode) {
         nodeClassName = node.className
@@ -374,14 +455,14 @@ final class HierarchyCellView: NSTableCellView {
         didSet { updateText() }
     }
 
-    /// The class name, then the subtitle dimmer; on an emphasized selection both in the
-    /// selection's text colour.
+    /// The class name, then the subtitle dimmer; on an emphasized selection the name, the subtitle
+    /// and the symbol all in the selection's text colour.
     private func updateText() {
         let emphasized = backgroundStyle == .emphasized
         let primary: NSColor = emphasized ? .alternateSelectedControlTextColor : .labelColor
         let secondary: NSColor =
             emphasized ? NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.75) : .secondaryLabelColor
-        symbol.contentTintColor = emphasized ? secondary : Self.tint(for: kind)
+        symbol.contentTintColor = emphasized ? primary : Self.tint(for: kind)
         let text = NSMutableAttributedString(
             string: nodeClassName, attributes: [.font: Self.font, .foregroundColor: primary])
         if isHiddenInApp {
@@ -395,6 +476,9 @@ final class HierarchyCellView: NSTableCellView {
         caption.textColor = secondary
         caption.isHidden = subtitle == nil
     }
+
+    /// The symbol's colour now (for tests).
+    var symbolTint: NSColor? { symbol.contentTintColor }
 
     private static func tint(for kind: ViewNodeKind) -> NSColor {
         switch kind {

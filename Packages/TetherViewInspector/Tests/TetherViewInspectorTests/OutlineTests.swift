@@ -197,6 +197,69 @@ import Testing
         model.stop()
     }
 
+    /// A chain twenty views deep ending in a label with a long class name and a long text.
+    static func deepSnapshot() -> ViewSnapshot {
+        var node = ViewSnapshotNode(
+            id: "deep", className: "NotesDemoExtraordinarilyLongCustomLabelClassName",
+            subtitle: "A label’s text long enough to need cutting at any sidebar width", kind: .label,
+            frame: CGRect(x: 0, y: 0, width: 10, height: 10))
+        for level in (0..<20).reversed() {
+            node = ViewSnapshotNode(
+                id: "wrapper\(level)", className: "UIView", frame: screen, children: [node])
+        }
+        return ViewSnapshot(appName: "Test", screenSize: screen.size, scale: 3, captureDate: Date(), roots: [node])
+    }
+
+    @Test func aDeepClassNameIsShownWholeAndTheOutlineScrollsSideways() async throws {
+        let model = ViewInspectorModel(source: FixedSnapshotSource(snapshot: Self.deepSnapshot()), deviceName: "Test iPhone")
+        await model.load()
+        defer { model.stop() }
+        model.select("deep")
+        let (window, outline) = try await outline(for: model)
+        defer { window.close() }
+        window.setContentSize(NSSize(width: ViewInspectorView.Layout.sidebarIdeal, height: 600))
+        try await settle(window)
+        let scrollView = try #require(outline.enclosingScrollView)
+        let row = outline.row(forItem: shownItem(outline, "deep"))
+        try #require(row >= 0)
+        let cell = try #require(outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? HierarchyCellView)
+        cell.layoutSubtreeIfNeeded()
+        // Wider than the sidebar, so it scrolls sideways; the class name is not cut.
+        #expect(outline.tableColumns[0].width > scrollView.contentView.bounds.width)
+        #expect(outline.frame.width > scrollView.contentView.bounds.width)
+        #expect(scrollView.hasHorizontalScroller)
+        #expect(cell.title.frame.width + 0.5 >= cell.title.intrinsicContentSize.width)
+        // The text after it gives way instead.
+        #expect(cell.caption.frame.width < cell.caption.intrinsicContentSize.width)
+
+        // Closing the chain again brings the outline back to the sidebar's width.
+        model.expandedIDs = []
+        try await settle(window)
+        #expect(abs(outline.tableColumns[0].width - scrollView.contentView.bounds.width) < 1)
+    }
+
+    @Test func theSelectionIsTheSystemsFullWidthSelection() async throws {
+        let model = ViewInspectorModel(source: FixedSnapshotSource(snapshot: Self.snapshot()), deviceName: "Test iPhone")
+        await model.load()
+        defer { model.stop() }
+        let (window, outline) = try await outline(for: model)
+        defer { window.close() }
+        #expect(outline.style == .fullWidth)
+        #expect(outline.selectionHighlightStyle == .regular)
+        model.select("stack")
+        try await settle(window)
+        let row = outline.selectedRow
+        try #require(row >= 0)
+        let rowView = try #require(outline.rowView(atRow: row, makeIfNecessary: false))
+        #expect(rowView.isSelected)
+        #expect(abs(rowView.frame.width - outline.bounds.width) < 1)
+        // On an emphasized selection the cell draws its text and symbol in the selection's colour.
+        let cell = try #require(outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? HierarchyCellView)
+        cell.backgroundStyle = .emphasized
+        #expect(cell.caption.textColor == NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.75) || cell.caption.isHidden)
+        #expect(cell.symbolTint == .alternateSelectedControlTextColor)
+    }
+
     /// The item the outline view shows for a node.
     func shownItem(_ outline: NSOutlineView, _ id: String) -> Any? {
         (0..<outline.numberOfRows).lazy.compactMap { outline.item(atRow: $0) }.first { ($0 as? NSString) as String? == id }

@@ -146,7 +146,9 @@ tether headless                               # 不显示窗口；在终端里�
 ### 检查视图和网页
 
 - **View Inspector**（Device ▸ Inspect Views…）：把前台应用一层层拆开，以透视 3D 或平面 2D 显示，带大纲和
-  可搜索的属性检查器。折叠一个分支可以把它的内容合并到同一个画布平面上，在画布上双击则可以把它展开。
+  可搜索的属性检查器。折叠一个分支可以把它的内容合并到同一个画布平面上（可能时由应用绘制成一张图），在画布上
+  双击则可以把它展开。按住 Option 并指向另一个视图，可以量出它与所选视图之间的距离；右键点按视图可以聚焦到它、
+  把它从画布上隐藏，或拷贝它的类名或文本。
   - 在 iPhone 和 iPad 模拟器上，只要让 Tether 重新启动应用（Relaunch to Inspect），就能看到任何应用的真实
     视图，应用无需集成 SDK：UIKit 视图及其 Auto Layout 约束，以及 SwiftUI 界面的宿主视图和绘制图层。
   - 集成了 [LookinServer](https://github.com/QMUI/LookinServer) 的应用会通过它来读取。

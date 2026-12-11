@@ -16,6 +16,10 @@ struct CanvasRepresentable: NSViewRepresentable {
             if let id { model.openCanvasItem(id) }
         }
         view.onCameraChange = { [weak model] camera in model?.cameraChangedOnCanvas(camera) }
+        view.contextMenu = { [weak model] id in
+            guard let model else { return nil }
+            return NodeContextMenu.menu(for: id, in: model)
+        }
         view.onResize = { [weak model] size in
             // After the layout pass: fitting changes the camera, which SwiftUI observes.
             Task { @MainActor in model?.canvasSize = size }
@@ -38,7 +42,8 @@ struct CanvasRepresentable: NSViewRepresentable {
         view.update(
             content: LayerCanvasView.Content(
                 items: model.scene, contentSize: model.contentSize, wireframeOnly: model.wireframeOnly),
-            images: model.images, imageGeneration: model.imageGeneration, visibleLevels: model.levelRange,
+            images: model.images, groupImages: model.groupImages, imageGeneration: model.imageGeneration,
+            visibleLevels: model.levelRange,
             selectedID: model.canvasItemID(containing: model.selectedID), hoveredID: model.canvasItemID(containing: model.hoveredID),
             constraint: constraint, constraintFrames: frames)
         view.setCamera(model.camera, animated: !model.isAdjustingCamera)

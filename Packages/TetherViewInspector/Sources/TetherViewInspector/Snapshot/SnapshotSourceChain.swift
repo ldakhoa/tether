@@ -53,6 +53,13 @@ public final class SnapshotSourceChain: ViewSnapshotSource {
         return sources[index].images(for: snapshot, of: target)
     }
 
+    public func groupImages(for nodeIDs: [String], in snapshot: ViewSnapshot, of target: ViewSnapshotTarget)
+        -> AsyncStream<ViewSnapshotImage>
+    {
+        let (index, target) = route(to: target)
+        return sources[index].groupImages(for: nodeIDs, in: snapshot, of: target)
+    }
+
     public func details(for node: ViewSnapshotNode, of target: ViewSnapshotTarget) async throws -> [ViewDetailSection] {
         let (index, target) = route(to: target)
         return try await sources[index].details(for: node, of: target)

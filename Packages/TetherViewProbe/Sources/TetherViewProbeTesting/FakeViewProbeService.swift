@@ -5,6 +5,10 @@ public import TetherViewProbe
 
 /// A scripted `ViewProbeService` for tests: apps, hierarchies, details and images are set up
 /// front; calls, and the launch environments asked for, are recorded.
+///
+/// Layer images asked for with their sublayers are recorded as "layerImage.sublayers". By default
+/// the fake draws them like a current probe; `setDrawsSublayers(false)` makes it answer like a
+/// probe from before the flag, with the layer alone.
 public final class FakeViewProbeService: ViewProbeService {
     public struct Call: Equatable, Sendable {
         public var name: String
@@ -28,6 +32,8 @@ public final class FakeViewProbeService: ViewProbeService {
         var windows: [String: [ViewProbeNode]] = [:]
         var details: [UInt64: ViewProbeDetails] = [:]
         var images: [UInt64: ViewProbeImage] = [:]
+        var groupImages: [UInt64: ViewProbeImage] = [:]
+        var drawsSublayers = true
         var screenshot: ViewProbeImage?
         var failure: ViewProbeError?
         var calls: [Call] = []
@@ -81,6 +87,18 @@ public final class FakeViewProbeService: ViewProbeService {
 
     public func setImage(_ image: ViewProbeImage, layerID: UInt64) {
         state.withLock { $0.images[layerID] = image }
+    }
+
+    /// What a layer image with its sublayers returns for `layerID` (else the layer's own image,
+    /// else a 1×1 PNG).
+    public func setGroupImage(_ image: ViewProbeImage, layerID: UInt64) {
+        state.withLock { $0.groupImages[layerID] = image }
+    }
+
+    /// False: answer layer images asked for with their sublayers like a probe from before the
+    /// flag, with the layer's own image and `includesSublayers` false.
+    public func setDrawsSublayers(_ draws: Bool) {
+        state.withLock { $0.drawsSublayers = draws }
     }
 
     public func setScreenshot(_ image: ViewProbeImage) {
@@ -137,6 +155,18 @@ public final class FakeViewProbeService: ViewProbeService {
         try record(Call("layerImage", id: layerID))
         try check(app)
         return state.withLock { $0.images[layerID] } ?? ViewProbeImage(png: Self.samplePNG, pixelWidth: 1, pixelHeight: 1)
+    }
+
+    public func layerImage(of app: ViewProbeApp, layerID: UInt64, sublayers: Bool) async throws -> ViewProbeImage {
+        guard sublayers else { return try await layerImage(of: app, layerID: layerID) }
+        try record(Call("layerImage.sublayers", id: layerID))
+        try check(app)
+        return state.withLock { state in
+            let drawn = state.drawsSublayers ? state.groupImages[layerID] ?? state.images[layerID] : state.images[layerID]
+            var image = drawn ?? ViewProbeImage(png: Self.samplePNG, pixelWidth: 1, pixelHeight: 1)
+            image.includesSublayers = state.drawsSublayers
+            return image
+        }
     }
 
     public func screenshot(of app: ViewProbeApp) async throws -> ViewProbeImage {

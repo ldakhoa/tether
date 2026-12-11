@@ -111,6 +111,30 @@ public final class LookinSnapshotSource: ViewSnapshotSource {
                 guard let layer = layers[node.id], layer.canCaptureImage else { return nil }
                 return (node.id, layer.layerOID)
             }
+        return imageStream(wanted, scope: .layerOnly, in: app)
+    }
+
+    /// LookinServer draws a layer with its sublayers itself, so every node it can draw gets one.
+    public func groupImages(for nodeIDs: [String], in snapshot: ViewSnapshot, of target: ViewSnapshotTarget)
+        -> AsyncStream<ViewSnapshotImage>
+    {
+        let (app, layers) = state.withLock { ($0.apps[target.id], $0.layers[target.id] ?? [:]) }
+        guard let app else { return AsyncStream { $0.finish() } }
+        let wanted = nodeIDs.compactMap { id -> (String, UInt64)? in
+            guard let node = snapshot.node(id: id), node.screenFrame.width >= 1, node.screenFrame.height >= 1,
+                let layer = layers[id], layer.canCaptureImage
+            else { return nil }
+            return (id, layer.layerOID)
+        }
+        return imageStream(wanted, scope: .withSublayers, in: app)
+    }
+
+    /// The images of `wanted` (node id, layer) as they arrive, `imageConcurrency` at a time,
+    /// leaving out the ones that fail. Finishes when all have been tried; stops asking when the
+    /// stream is no longer read.
+    private func imageStream(_ wanted: [(String, UInt64)], scope: LookinImageScope, in app: LookinApp)
+        -> AsyncStream<ViewSnapshotImage>
+    {
         let service = service
         let concurrency = max(1, imageConcurrency)
         return AsyncStream { continuation in
@@ -119,7 +143,7 @@ public final class LookinSnapshotSource: ViewSnapshotSource {
                     var iterator = wanted.makeIterator()
                     func add(_ item: (String, UInt64)) {
                         group.addTask {
-                            guard let image = try? await service.image(of: app, layerOID: item.1, scope: .layerOnly),
+                            guard let image = try? await service.image(of: app, layerOID: item.1, scope: scope),
                                 let decoded = Self.cgImage(png: image.png)
                             else { return nil }
                             return ViewSnapshotImage(nodeID: item.0, image: decoded)

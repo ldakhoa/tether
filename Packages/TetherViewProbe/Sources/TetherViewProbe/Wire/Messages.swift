@@ -219,6 +219,9 @@ struct WireImage: Decodable, Sendable {
     var width: Int
     var height: Int
     var scale: Double?
+    /// True when a `layerImage` asked for with `sublayers` drew them; absent otherwise, and from
+    /// probes that do not know the flag.
+    var sublayers: Bool?
 }
 
 struct WireProperty: Decodable, Sendable {

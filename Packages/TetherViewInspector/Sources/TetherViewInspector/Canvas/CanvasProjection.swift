@@ -82,6 +82,10 @@ public struct CanvasItem: Sendable, Equatable, Identifiable {
     public var drawsContent: Bool
     /// The pictures sharing this plane when the outline branch is closed.
     var fragments: [CanvasFragment] = []
+    /// A closed branch that may be drawn as one picture of the node with its subtree, when its
+    /// source has one (`ViewInspectorModel.groupImages`), instead of its fragments: nothing in it
+    /// is drawn outside the node or hidden from the canvas, and no hidden view is shown dimmed.
+    var usesGroupImage = false
 
     public init(
         id: String, frame: CGRect, fullFrame: CGRect? = nil, level: Int, drawOrder: Int, isHidden: Bool = false,

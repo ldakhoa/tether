@@ -24,6 +24,28 @@ struct FakeServiceTests {
         #expect(fake.calls.last?.id == 5)
     }
 
+    @Test("Group images: drawn like a current probe, or the layer alone like an older one")
+    func groupImages() async throws {
+        let fake = FakeViewProbeService()
+        let app = FakeViewProbeService.app(on: testDevice)
+        fake.add(app)
+        let own = ViewProbeImage(png: Data([1]), pixelWidth: 1, pixelHeight: 1)
+        let group = ViewProbeImage(png: Data([2]), pixelWidth: 2, pixelHeight: 2)
+        fake.setImage(own, layerID: 5)
+        fake.setGroupImage(group, layerID: 5)
+
+        let drawn = try await fake.layerImage(of: app, layerID: 5, sublayers: true)
+        #expect(drawn.png == group.png && drawn.includesSublayers)
+        // Without the flag, the plain layer image.
+        #expect(try await fake.layerImage(of: app, layerID: 5, sublayers: false) == own)
+
+        fake.setDrawsSublayers(false)
+        let older = try await fake.layerImage(of: app, layerID: 5, sublayers: true)
+        #expect(older.png == own.png && !older.includesSublayers)
+        #expect(fake.calls.map(\.name) == ["layerImage.sublayers", "layerImage", "layerImage.sublayers"])
+        #expect(fake.calls.map(\.id) == [5, 5, 5])
+    }
+
     @Test("It fails like the real client for apps that are gone, silent or too new")
     func failures() async throws {
         let fake = FakeViewProbeService()
