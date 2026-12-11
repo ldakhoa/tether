@@ -185,5 +185,13 @@ Packages/TetherTheme/Scripts/screenshots.sh   # writes Packages/TetherTheme/Scre
 swift run --package-path Packages/TetherTheme tether-theme-demo --list
 ```
 
+The browser page (`Packages/TetherRemote/Web`) offers the same built-in themes from a generated
+copy, `src/lib/themes.generated.ts`: every palette theme resolved by `ThemeDeriver` in each
+appearance it has. `WebThemeExportTests` fails when that copy is out of date; rewrite it with
+
+```sh
+(cd Packages/TetherTheme && TETHER_WRITE_WEB_THEMES=1 swift test --filter WebThemeExportTests)
+```
+
 The generator embeds a palette catalogue (the "Palette JSON" shape above) as a Swift string
 literal; `screenshots.sh` photographs the demo's settings pane and mock window under several themes.
