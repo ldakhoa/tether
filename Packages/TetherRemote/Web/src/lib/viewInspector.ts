@@ -1046,64 +1046,247 @@ export function drawnFrame(node: InspectorNode, screen: Size, showClipped = fals
 
 // MARK: The canvas's views
 
-/** Which views the canvas draws, as the Display Options say. */
+/** Which views the canvas draws, as the Display Options and the outline say. */
 export interface SceneOptions {
   showHidden: boolean;
   /** Also what lies off the screen, and the parts of a view that reach past it. */
   showClipped: boolean;
+  /**
+   * The nodes open in the outline. A node with children that is not open is drawn as one group:
+   * a single picture of the node with everything inside it. Left out, every node is open.
+   */
+  expanded?: ReadonlySet<string> | null;
+  /** Narrows the canvas to this node and what is inside it. */
+  focusedId?: string | null;
+  /** Nodes the person hid from the canvas, each with everything inside it. */
+  hiddenIds?: ReadonlySet<string> | null;
+}
+
+/** One node drawn inside a group, where its own picture goes when the group has none. */
+export interface SceneFragment {
+  node: InspectorNode;
+  /** In screen points. */
+  frame: Rect;
+  /** Hidden in the app while its group is not. */
+  dimmed: boolean;
 }
 
 export interface SceneItem extends CanvasItem {
   node: InspectorNode;
+  /** Stands for the node and everything inside it, because the outline has it closed. */
+  grouped: boolean;
+  /** A group's drawn members in draw order, the node itself first when it has an area. */
+  fragments: SceneFragment[];
+  /** A group with a member hidden from the canvas: one picture of the whole would show it. */
+  pieced: boolean;
 }
 
 export interface CanvasScene {
   items: SceneItem[];
-  /** Each included node's plane, also one with no area to draw. */
+  /** Each included node's plane, also one with no area to draw; a group's members share its plane. */
   levels: Map<string, number>;
+  /** The item that draws each node: itself, or the group it is inside. */
+  itemOf: Map<string, string>;
   maxLevel: number;
+}
+
+function unionRect(a: Rect | null, b: Rect): Rect {
+  if (!a) return b;
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y };
 }
 
 /**
  * The views the canvas draws and the plane of each (the Mac's `rebuildScene`). A node left out
- * passes its place in the stack to its children, so what is not shown costs no level.
+ * passes its place in the stack to its children, so what is not shown costs no level. A node
+ * closed in the outline is one item for its whole subtree, so the canvas opens as the outline
+ * does.
  */
-export function canvasScene(snapshot: InspectorSnapshot, { showHidden, showClipped }: SceneOptions): CanvasScene {
-  const included: InspectorNode[] = [];
-  const frames: Array<Rect | null> = [];
+export function canvasScene(snapshot: InspectorSnapshot, options: SceneOptions): CanvasScene {
+  const { showHidden, showClipped } = options;
+  const expanded = options.expanded ?? null;
+  const focusedId = options.focusedId && snapshot.byId.has(options.focusedId) ? options.focusedId : null;
+  const hiddenIds = options.hiddenIds ?? null;
+  const isIncluded = (node: InspectorNode): boolean =>
+    node.id === focusedId || ((showHidden || !node.hidden) && (showClipped || !node.clipped));
+  // A focused node that is clipped away is drawn whole.
+  const frameOf = (node: InspectorNode): Rect | null =>
+    drawnFrame(node, snapshot.screen, showClipped || (node.id === focusedId && node.clipped));
+
+  interface Draft { node: InspectorNode; frame: Rect | null; grouped: boolean; fragments: SceneFragment[]; pieced: boolean; members: string[] }
+  const drafts: Draft[] = [];
   const inputs: LevelItem[] = [];
-  // The nearest included node at or above each id, which its children stack on.
-  const holder = new Map<string, number | null>();
-  for (const node of snapshot.nodes) {
-    const above = node.parentId ? holder.get(node.parentId) ?? null : null;
-    if ((node.hidden && !showHidden) || (node.clipped && !showClipped)) {
-      holder.set(node.id, above);
-      continue;
+
+  const collect = (draft: Draft, id: string, hiddenGroup: boolean): boolean => {
+    const member = snapshot.byId.get(id);
+    if (!member) return false;
+    if (hiddenIds?.has(id) && id !== draft.node.id) {
+      draft.pieced = true;
+      return false;
     }
-    holder.set(node.id, included.length);
-    const rect = drawnFrame(node, snapshot.screen, showClipped);
-    included.push(node);
-    frames.push(rect);
+    let draws = false;
+    if (isIncluded(member)) {
+      draft.members.push(id);
+      const frame = frameOf(member);
+      if (frame) {
+        draft.frame = unionRect(draft.frame, frame);
+        draft.fragments.push({ node: member, frame, dimmed: member.hidden && !hiddenGroup });
+        draws = member.drawsContent;
+      }
+    }
+    for (const child of member.childIds) draws = collect(draft, child, hiddenGroup) || draws;
+    return draws;
+  };
+
+  const visit = (id: string, parent: number | null): void => {
+    const node = snapshot.byId.get(id);
+    if (!node || hiddenIds?.has(id)) return;
+    if (!isIncluded(node)) {
+      // A node left out can still have children to draw.
+      for (const child of node.childIds) visit(child, parent);
+      return;
+    }
+    const grouped = expanded !== null && node.childIds.length > 0 && !expanded.has(id) && id !== focusedId;
+    const draft: Draft = { node, frame: frameOf(node), grouped, fragments: [], pieced: false, members: [id] };
+    let drawsContent = node.drawsContent;
+    if (grouped) {
+      draft.frame = null;
+      draft.members = [];
+      drawsContent = collect(draft, id, node.hidden) || drawsContent;
+    }
+    const index = drafts.length;
+    drafts.push(draft);
     inputs.push({
-      parent: above,
-      frame: rect ?? (showClipped ? node.frame : node.visibleFrame),
+      parent,
+      frame: draft.frame ?? (showClipped ? node.frame : node.visibleFrame),
       isVisible: !node.hidden,
-      drawsContent: node.drawsContent,
+      drawsContent,
     });
-  }
+    if (!grouped) for (const child of node.childIds) visit(child, index);
+  };
+  for (const id of focusedId ? [focusedId] : snapshot.rootIds) visit(id, null);
+
   const assigned = assignLevels(inputs);
   const items: SceneItem[] = [];
   const levels = new Map<string, number>();
+  const itemOf = new Map<string, string>();
   let maxLevel = 0;
-  included.forEach((node, index) => {
+  drafts.forEach((draft, index) => {
     const level = assigned[index];
-    levels.set(node.id, level);
-    const rect = frames[index];
-    if (!rect) return;
+    levels.set(draft.node.id, level);
+    for (const member of draft.members) levels.set(member, level);
+    if (!draft.frame) return;
     maxLevel = Math.max(maxLevel, level);
-    items.push({ id: node.id, frame: rect, level, drawOrder: node.drawOrder, node });
+    itemOf.set(draft.node.id, draft.node.id);
+    for (const member of draft.members) itemOf.set(member, draft.node.id);
+    items.push({
+      id: draft.node.id, frame: draft.frame, level, drawOrder: draft.node.drawOrder, node: draft.node,
+      grouped: draft.grouped, fragments: draft.fragments, pieced: draft.pieced,
+    });
   });
-  return { items, levels, maxLevel };
+  return { items, levels, itemOf, maxLevel };
+}
+
+/** The ids of a node and everything inside it, in draw order. */
+export function subtreeIds(snapshot: InspectorSnapshot, id: string): string[] {
+  const result: string[] = [];
+  const visit = (current: string): void => {
+    const node = snapshot.byId.get(current);
+    if (!node) return;
+    result.push(current);
+    node.childIds.forEach(visit);
+  };
+  visit(id);
+  return result;
+}
+
+/** The outline's open nodes with `id` and every node inside it opened or closed (Option-click). */
+export function expandedRecursively(snapshot: InspectorSnapshot, expanded: ReadonlySet<string>, id: string, open: boolean): Set<string> {
+  const next = new Set(expanded);
+  for (const member of subtreeIds(snapshot, id)) {
+    if ((snapshot.byId.get(member)?.childIds.length ?? 0) === 0) continue;
+    if (open) next.add(member);
+    else next.delete(member);
+  }
+  return next;
+}
+
+/**
+ * What a double-click on a canvas item does, as on the Mac: a closed group opens in the outline,
+ * and a view that is already open (or has nothing inside) becomes the canvas's focus.
+ */
+export function openCanvasItem(
+  snapshot: InspectorSnapshot, expanded: ReadonlySet<string>, focusedId: string | null, id: string,
+): { expand: string } | { focus: string } | null {
+  const node = snapshot.byId.get(id);
+  if (!node) return null;
+  if (node.childIds.length > 0 && !expanded.has(id) && focusedId !== id) return { expand: id };
+  return { focus: id };
+}
+
+/** Whether the canvas, focused on `focusedId`, still holds `id`. */
+export function focusHolds(snapshot: InspectorSnapshot, focusedId: string | null, id: string): boolean {
+  if (!focusedId || focusedId === id) return true;
+  return ancestorsOf(snapshot, id).some((node) => node.id === focusedId);
+}
+
+/** The deepest a stack opens by default, as a part of the screen's longer side. */
+export const DEPTH_FRACTION = 0.6;
+export const MINIMUM_SPACING = 6;
+
+/**
+ * The spread a stack of `levelCount` levels opens with (the Mac's `defaultSpacing`): the exploded
+ * camera's, narrowed so the whole stack is at most `DEPTH_FRACTION` of the screen's longer side
+ * deep, and never below `MINIMUM_SPACING`. A real app's dozens of levels then stay behind its
+ * screen instead of trailing off to one side; the slider still spreads them further.
+ */
+export function defaultSpacing(levelCount: number, screen: Size): number {
+  const gaps = Math.max(levelCount - 1, 1);
+  const fitting = DEPTH_FRACTION * Math.max(screen.width, screen.height) / gaps;
+  return Math.min(EXPLODED.spacing, Math.max(MINIMUM_SPACING, fitting));
+}
+
+// MARK: Measuring
+
+/** One distance between two views: a line on the screen, in points, and its length. */
+export interface MeasureLine {
+  axis: 'horizontal' | 'vertical';
+  from: Point;
+  to: Point;
+  distance: number;
+}
+
+function measureAxis(a0: number, a1: number, b0: number, b1: number): Array<[number, number]> {
+  if (b0 >= a1) return [[a1, b0]];
+  if (b1 <= a0) return [[b1, a0]];
+  // Overlapping or one inside the other: each side's edges against each other.
+  return [[Math.min(a0, b0), Math.max(a0, b0)], [Math.min(a1, b1), Math.max(a1, b1)]];
+}
+
+function crossPosition(a0: number, a1: number, b0: number, b1: number): number {
+  const low = Math.max(a0, b0);
+  const high = Math.min(a1, b1);
+  return low < high ? (low + high) / 2 : (a0 + a1) / 2;
+}
+
+/**
+ * The distances between the selected view and another (held Option on the canvas): apart on an
+ * axis, the gap between their nearest edges; overlapping or nested, the distance between their
+ * edges on each side. A line runs where the two share the other axis, else through the selected
+ * view's middle. Distances of zero are left out.
+ */
+export function measureDistances(selected: Rect, other: Rect): MeasureLine[] {
+  const lines: MeasureLine[] = [];
+  const y = crossPosition(selected.y, selected.y + selected.height, other.y, other.y + other.height);
+  for (const [from, to] of measureAxis(selected.x, selected.x + selected.width, other.x, other.x + other.width)) {
+    if (to - from > 1e-6) lines.push({ axis: 'horizontal', from: { x: from, y }, to: { x: to, y }, distance: to - from });
+  }
+  const x = crossPosition(selected.x, selected.x + selected.width, other.x, other.x + other.width);
+  for (const [from, to] of measureAxis(selected.y, selected.y + selected.height, other.y, other.y + other.height)) {
+    if (to - from > 1e-6) lines.push({ axis: 'vertical', from: { x, y: from }, to: { x, y: to }, distance: to - from });
+  }
+  return lines;
 }
 
 /**
@@ -1168,21 +1351,46 @@ export const IMAGE_CALLS_AT_ONCE = 2;
 /** At most this many views get an image; the rest stay wireframes. */
 export const MAX_IMAGES = 600;
 
-/** The views to ask images for: drawn, drawing something, with an area, and not yet asked for. */
-export function imageCandidates(
-  snapshot: InspectorSnapshot,
-  asked: ReadonlySet<string>,
-  { showHidden, showClipped }: SceneOptions,
-): InspectorNode[] {
+/** One image to ask LookinServer for. */
+export interface ImageRequest {
+  /** Where the canvas keeps the image: the node's id, or `groupImageKey` of it. */
+  key: string;
+  viewId: number;
+  /** Drawn with everything inside it. */
+  withSubviews: boolean;
+}
+
+/** The key of the picture of a node with everything inside it. */
+export function groupImageKey(id: string): string {
+  return `group:${id}`;
+}
+
+function canAskFor(node: InspectorNode): boolean {
+  return node.viewId !== null && node.canDraw && node.frame.width >= 1 && node.frame.height >= 1;
+}
+
+/**
+ * The images the canvas needs for what it draws now and has not asked for, in draw order: each
+ * open view's own picture when it draws something, and one picture of each closed group with
+ * its subviews. A group LookinServer cannot draw whole, or with a member hidden from the canvas,
+ * is pieced together from its members' pictures.
+ */
+export function imageRequests(snapshot: InspectorSnapshot, scene: CanvasScene, asked: ReadonlySet<string>): ImageRequest[] {
   if (snapshot.content !== 'views') return [];
-  const result: InspectorNode[] = [];
-  for (const node of snapshot.nodes) {
-    if (result.length + asked.size >= MAX_IMAGES) break;
-    if (asked.has(node.id) || node.viewId === null || !node.canDraw || !node.drawsContent) continue;
-    if (node.clipped && !showClipped) continue;
-    if (node.hidden && !showHidden) continue;
-    if (node.frame.width < 1 || node.frame.height < 1) continue;
-    result.push(node);
+  const result: ImageRequest[] = [];
+  const add = (key: string, node: InspectorNode, withSubviews: boolean): void => {
+    if (asked.has(key) || result.length + asked.size >= MAX_IMAGES) return;
+    result.push({ key, viewId: node.viewId as number, withSubviews });
+  };
+  // LookinServer draws a layer on its own only when it has sublayers, so a node without children
+  // is asked for with its subviews, which is the same picture.
+  const own = (node: InspectorNode): void => {
+    if (node.drawsContent && canAskFor(node)) add(node.id, node, node.childIds.length === 0);
+  };
+  for (const item of scene.items) {
+    if (!item.grouped) own(item.node);
+    else if (!item.pieced && canAskFor(item.node)) add(groupImageKey(item.id), item.node, true);
+    else for (const fragment of item.fragments) own(fragment.node);
   }
   return result;
 }
@@ -1191,27 +1399,26 @@ export function imageCandidates(
 export interface ImageBatch {
   ids: number[];
   withSubviews: boolean;
+  /** Each view's key on the canvas. */
+  keys: Map<number, string>;
 }
 
-/**
- * The candidates in calls of up to `IMAGE_IDS_PER_CALL`, in draw order. LookinServer draws a
- * layer on its own only when it has sublayers, so a node without children is asked for with its
- * subviews, which is the same picture; any other node is asked for alone, as the Mac asks.
- */
-export function imageBatches(nodes: readonly InspectorNode[], size = IMAGE_IDS_PER_CALL): ImageBatch[] {
+/** The requests in calls of up to `IMAGE_IDS_PER_CALL`, in order; a call draws all its views one way. */
+export function imageBatches(requests: readonly ImageRequest[], size = IMAGE_IDS_PER_CALL): ImageBatch[] {
   const batches: ImageBatch[] = [];
   const open: Record<'alone' | 'whole', ImageBatch | null> = { alone: null, whole: null };
-  for (const node of nodes) {
-    const withSubviews = node.childIds.length === 0;
-    const key = withSubviews ? 'whole' : 'alone';
-    let batch = open[key];
-    if (!batch) {
-      batch = { ids: [], withSubviews };
-      open[key] = batch;
+  for (const request of requests) {
+    const kind = request.withSubviews ? 'whole' : 'alone';
+    let batch = open[kind];
+    // A view's own picture and its group's never share a call: both would answer to one id.
+    if (!batch || batch.keys.has(request.viewId)) {
+      batch = { ids: [], withSubviews: request.withSubviews, keys: new Map() };
+      open[kind] = batch;
       batches.push(batch);
     }
-    batch.ids.push(node.viewId as number);
-    if (batch.ids.length >= size) open[key] = null;
+    batch.ids.push(request.viewId);
+    batch.keys.set(request.viewId, request.key);
+    if (batch.ids.length >= size) open[kind] = null;
   }
   return batches;
 }

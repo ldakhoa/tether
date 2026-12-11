@@ -156,6 +156,8 @@ tether headless                               # 不显示窗口；在终端里�
     Android 模拟器以及 Tether 可以操控的真机同样显示无障碍元素，每个元素都配有它在屏幕上对应的那部分画面。
   - 浏览器页面中也有（More Actions ▸ Inspect Views…，只读）：集成了 LookinServer 的应用以 3D 或 2D 显示，
     带大纲和属性；其他应用和设备则显示从截图中裁出的无障碍元素。
+    画布与 Mac 上一样跟随大纲（折叠的分支是一张图，双击可展开或聚焦），按住 Option 可测量所选视图到指针下
+    视图的距离，辅助点按可以聚焦某个视图、把它从画布上隐藏，或拷贝它的类名或文本。
 - **Web Inspector**（Device ▸ Inspect Web Views…）：Web Views 窗口按应用列出 iPhone 或 iPad 模拟器上的
   Safari 页面和可检查的网页视图，并在 Tether 的窗口中为其中任何一个打开 Safari 自带的 Web Inspector。
   检查器的元素选取器可以在镜像上使用：在设备屏幕上移动指针会高亮指针下方的元素，点击即可选中。应用内的网页

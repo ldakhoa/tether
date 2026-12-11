@@ -1,8 +1,8 @@
 // Checks the browser view inspector's logic (Web/src/lib/viewInspector.ts) under Node, without a
 // browser or a host: reading the `lookin_` tools' JSON, the accessibility-element fallback, the
 // outline and its keys, the inspector's sections, the levels and camera of the exploded canvas
-// (the same cases as the Mac's LevelTests and ProjectionTests), and asking for images in
-// batches. Run from the repository root:
+// (the same cases as the Mac's LevelTests and ProjectionTests), the groups the canvas draws for
+// views closed in the outline, measuring, and asking for images in batches. Run from the repository root:
 //
 //   node Packages/TetherRemote/Tests/Web/web-view-inspector.test.ts
 //
@@ -18,6 +18,10 @@ const check = (name: string, body: () => void | Promise<void>) => checks.push({ 
 const reply = (text: string, extra = {}) => ({ type: 'tool', text, images: [], isError: false, truncated: false, ...extra }) as any;
 
 const rect = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
+
+/** The keys of the images the canvas asks for when it draws `snapshot` as `options` say. */
+const requested = (snapshot: vi.InspectorSnapshot, options: vi.SceneOptions, asked: string[] = []) =>
+  vi.imageRequests(snapshot, vi.canvasScene(snapshot, options), new Set(asked)).map((request) => request.key);
 
 /** A view as `lookin_hierarchy` writes it, with the facts a test does not care about filled in. */
 const view = (id: number, parent: number | null, chain: string[], screen: ReturnType<typeof rect>, extra = {}) => ({
@@ -144,7 +148,7 @@ check('Show Clipped Content draws what the screen cuts off, as on the Mac', () =
   assert.deepEqual(whole.items[1].frame, rect(16, 300, 368, 5000));
   assert.equal(whole.items[2].level, 1, 'the view off the screen lies over the stack that holds it');
   assert.equal(whole.maxLevel, 1);
-  assert.deepEqual(vi.imageCandidates(snapshot, new Set(), { showHidden: false, showClipped: true }).map((node) => node.id), ['#3', '#5']);
+  assert.deepEqual(requested(snapshot, { showHidden: false, showClipped: true }), ['#3', '#5']);
 });
 
 check('views left out of the canvas cost no level', () => {
@@ -226,7 +230,7 @@ check('without LookinServer, the accessibility elements stand in, cut from a scr
   assert.deepEqual(sections[0].rows.map((row) => `${row.title}: ${row.value}`), ['Role: Button', 'Label: About', 'Traits: button', 'Enabled: Yes']);
   assert.deepEqual(sections[1].rows.map((row) => `${row.title}: ${row.value}`), ['Frame: (16, 150) 100 × 24', 'Children: 0']);
   assert.equal(vi.identitySection(snapshot, node('0.1.0')).title, 'Hierarchy');
-  assert.deepEqual(vi.imageCandidates(snapshot, new Set(), { showHidden: true, showClipped: true }), [], 'elements are cut from the screenshot, not drawn by the app');
+  assert.deepEqual(requested(snapshot, { showHidden: true, showClipped: true }), [], 'elements are cut from the screenshot, not drawn by the app');
 });
 
 check('the outline opens containers, filters by class, text or address, and moves with the keys', () => {
@@ -452,16 +456,17 @@ check('images are asked for in batches, only for views that draw, and matched by
   // The controller's view (a background) and the label draw; the window and plain views without a
   // background (the spinner is one) do not; the hidden button and its image only with hidden views
   // shown; the off-screen view never.
-  assert.deepEqual(vi.imageCandidates(snapshot, new Set(), { showHidden: false, showClipped: false }).map((node) => node.id), ['#3', '#5']);
-  assert.deepEqual(vi.imageCandidates(snapshot, new Set(), { showHidden: true, showClipped: false }).map((node) => node.id), ['#3', '#5', '#7', '#9']);
-  assert.deepEqual(vi.imageCandidates(snapshot, new Set(['#3']), { showHidden: false, showClipped: false }).map((node) => node.id), ['#5']);
-  const many = Array.from({ length: 70 }, (_, index) => ({ viewId: index, childIds: index % 2 ? [] : ['#x'] }) as unknown as vi.InspectorNode);
+  assert.deepEqual(requested(snapshot, { showHidden: false, showClipped: false }), ['#3', '#5']);
+  assert.deepEqual(requested(snapshot, { showHidden: true, showClipped: false }), ['#3', '#5', '#7', '#9']);
+  assert.deepEqual(requested(snapshot, { showHidden: false, showClipped: false }, ['#3']), ['#5']);
+  const many = Array.from({ length: 70 }, (_, index): vi.ImageRequest => ({ key: `#${index}`, viewId: index, withSubviews: index % 2 === 1 }));
   // Leaves are drawn with their subviews (LookinServer draws a layer alone only when it has
   // sublayers), the rest alone; each call takes at most 32.
   const batches = vi.imageBatches(many);
   assert.deepEqual(batches.map((batch) => [batch.ids.length, batch.withSubviews]), [[32, false], [32, true], [3, false], [3, true]]);
   assert.deepEqual(batches[0].ids.slice(0, 3), [0, 2, 4]);
   assert.deepEqual(batches[1].ids.slice(0, 3), [1, 3, 5]);
+  assert.equal(batches[1].keys.get(3), '#3');
 
   assert.deepEqual(vi.pngSize(png(1206, 2622)), { width: 1206, height: 2622 });
   assert.equal(vi.pngSize(new Uint8Array(40)), null);
@@ -477,6 +482,150 @@ check('images are asked for in batches, only for views that draw, and matched by
   assert.deepEqual([...result.images], [[3, 0], [7, 1]]);
   assert.deepEqual(result.failed.sort(), [5, 9]);
   assert.deepEqual(result.remaining, [11]);
+});
+
+/** A screen with a card (a picture, a title and a button with its label) over a background. */
+const CARD = {
+  app: { name: 'Notes Demo', bundleId: 'com.example.Notes' },
+  device: 'Test iPhone',
+  screen: { width: 400, height: 800 },
+  views: [
+    view(1, null, ['UIWindow', 'UIView'], rect(0, 0, 400, 800)),
+    view(3, 1, ['UIView'], rect(0, 0, 400, 800), { backgroundAlpha: 1 }),
+    view(5, 3, ['UIView'], rect(20, 100, 360, 200), { backgroundAlpha: 1 }),
+    view(7, 5, ['UIImageView', 'UIView'], rect(20, 100, 360, 100)),
+    view(9, 5, ['UILabel', 'UIView'], rect(40, 220, 200, 30), { text: 'Groceries' }),
+    view(11, 5, ['UIButton', 'UIControl', 'UIView'], rect(280, 220, 80, 40), { backgroundAlpha: 1 }),
+    view(13, 11, ['UILabel', 'UIView'], rect(300, 230, 40, 20), { text: 'Open' }),
+    view(15, 5, ['UIView'], rect(40, 260, 100, 20), { hidden: true, effectivelyHidden: true, backgroundAlpha: 1 }),
+  ],
+  total: 8,
+  omitted: 0,
+  hiddenLeftOut: 0,
+};
+
+check('a view closed in the outline is one item on the canvas, as on the Mac', () => {
+  const snapshot = vi.parseHierarchy(reply(JSON.stringify(CARD)));
+  const options = { showHidden: false, showClipped: false };
+  const everything = new Set(['#1', '#3', '#5', '#11']);
+  const open = vi.canvasScene(snapshot, { ...options, expanded: everything });
+  assert.deepEqual(open.items.map((item) => item.id), ['#1', '#3', '#5', '#7', '#9', '#11', '#13']);
+  assert.ok(open.items.every((item) => !item.grouped && item.fragments.length === 0));
+  assert.deepEqual(vi.canvasScene(snapshot, options).items.map((item) => item.id), open.items.map((item) => item.id), 'with no outline every view is open');
+
+  // The card closed: one item for it and all inside, on the plane the card was on.
+  const closed = vi.canvasScene(snapshot, { ...options, expanded: new Set(['#1', '#3']) });
+  assert.deepEqual(closed.items.map((item) => item.id), ['#1', '#3', '#5']);
+  const card = closed.items[2];
+  assert.equal(card.grouped, true);
+  assert.deepEqual(card.frame, rect(20, 100, 360, 200));
+  assert.deepEqual(card.fragments.map((fragment) => fragment.node.id), ['#5', '#7', '#9', '#11', '#13'], 'the hidden view is not part of the picture');
+  assert.equal(card.level, open.items[2].level);
+  assert.ok(closed.maxLevel < open.maxLevel, 'what is closed costs no level');
+  assert.equal(closed.itemOf.get('#13'), '#5');
+  assert.equal(closed.itemOf.get('#3'), '#3');
+  assert.equal(closed.levels.get('#9'), card.level, 'a member is on its group’s plane');
+
+  // Hidden views shown: the hidden one is in the group, dimmed.
+  const withHidden = vi.canvasScene(snapshot, { showHidden: true, showClipped: false, expanded: new Set(['#1', '#3']) });
+  assert.deepEqual(withHidden.items[2].fragments.filter((fragment) => fragment.dimmed).map((fragment) => fragment.node.id), ['#15']);
+
+  // A leaf is never a group, whatever the outline says of it.
+  const leaves = vi.canvasScene(snapshot, { ...options, expanded: new Set(['#1', '#3', '#5']) });
+  assert.deepEqual(leaves.items.map((item) => [item.id, item.grouped]), [['#1', false], ['#3', false], ['#5', false], ['#7', false], ['#9', false], ['#11', true]]);
+});
+
+check('the canvas narrows to a focused view and leaves out what is hidden from it', () => {
+  const snapshot = vi.parseHierarchy(reply(JSON.stringify(CARD)));
+  const options = { showHidden: false, showClipped: false, expanded: new Set(['#1', '#3', '#5', '#11']) };
+  const focused = vi.canvasScene(snapshot, { ...options, focusedId: '#5' });
+  assert.deepEqual(focused.items.map((item) => item.id), ['#5', '#7', '#9', '#11', '#13']);
+  assert.equal(focused.items[0].level, 0, 'the focused view is the bottom of the stack');
+  // A focused view is open on the canvas even when the outline has it closed, and is drawn even when hidden.
+  assert.deepEqual(vi.canvasScene(snapshot, { ...options, expanded: new Set(), focusedId: '#5' }).items.map((item) => [item.id, item.grouped]),
+    [['#5', false], ['#7', false], ['#9', false], ['#11', true]]);
+  assert.deepEqual(vi.canvasScene(snapshot, { ...options, focusedId: '#15' }).items.map((item) => item.id), ['#15']);
+  assert.deepEqual(vi.canvasScene(snapshot, { ...options, focusedId: '#99' }).items.length, 7, 'a view that is gone narrows nothing');
+
+  assert.equal(vi.focusHolds(snapshot, '#5', '#13'), true);
+  assert.equal(vi.focusHolds(snapshot, '#5', '#5'), true);
+  assert.equal(vi.focusHolds(snapshot, '#5', '#3'), false);
+  assert.equal(vi.focusHolds(snapshot, null, '#3'), true);
+
+  // Hidden from the canvas: the view and everything inside it.
+  const without = vi.canvasScene(snapshot, { ...options, hiddenIds: new Set(['#11']) });
+  assert.deepEqual(without.items.map((item) => item.id), ['#1', '#3', '#5', '#7', '#9']);
+  // Inside a closed group it is left out of the pieces, and the group can no longer be one picture.
+  const pieced = vi.canvasScene(snapshot, { ...options, expanded: new Set(['#1', '#3']), hiddenIds: new Set(['#11']) });
+  assert.deepEqual(pieced.items[2].fragments.map((fragment) => fragment.node.id), ['#5', '#7', '#9']);
+  assert.equal(pieced.items[2].pieced, true);
+  assert.equal(pieced.itemOf.get('#13'), undefined);
+});
+
+check('a double-click opens a closed group, then focuses; Option-click opens everything inside', () => {
+  const snapshot = vi.parseHierarchy(reply(JSON.stringify(CARD)));
+  assert.deepEqual(vi.openCanvasItem(snapshot, new Set(['#1']), null, '#5'), { expand: '#5' });
+  assert.deepEqual(vi.openCanvasItem(snapshot, new Set(['#1', '#5']), null, '#5'), { focus: '#5' });
+  assert.deepEqual(vi.openCanvasItem(snapshot, new Set(), null, '#9'), { focus: '#9' }, 'a view with nothing inside');
+  assert.deepEqual(vi.openCanvasItem(snapshot, new Set(), '#5', '#5'), { focus: '#5' });
+  assert.equal(vi.openCanvasItem(snapshot, new Set(), null, '#99'), null);
+
+  assert.deepEqual(vi.subtreeIds(snapshot, '#5'), ['#5', '#7', '#9', '#11', '#13', '#15']);
+  assert.deepEqual([...vi.expandedRecursively(snapshot, new Set(['#1']), '#3', true)].sort(), ['#1', '#11', '#3', '#5']);
+  assert.deepEqual([...vi.expandedRecursively(snapshot, new Set(['#1', '#3', '#5', '#11']), '#5', false)].sort(), ['#1', '#3']);
+});
+
+check('a closed group is asked for as one picture with its subviews', () => {
+  const snapshot = vi.parseHierarchy(reply(JSON.stringify(CARD)));
+  const options = { showHidden: false, showClipped: false };
+  const closed = vi.canvasScene(snapshot, { ...options, expanded: new Set(['#1', '#3']) });
+  const requests = vi.imageRequests(snapshot, closed, new Set());
+  assert.deepEqual(requests, [
+    { key: '#3', viewId: 3, withSubviews: false },
+    { key: vi.groupImageKey('#5'), viewId: 5, withSubviews: true },
+  ]);
+  // Opened: the card's own picture and its members', the group's picture is not asked for again.
+  const open = vi.canvasScene(snapshot, { ...options, expanded: new Set(['#1', '#3', '#5']) });
+  assert.deepEqual(vi.imageRequests(snapshot, open, new Set(requests.map((request) => request.key))).map((request) => [request.key, request.withSubviews]),
+    [['#5', false], ['#7', true], ['#9', true], [vi.groupImageKey('#11'), true]]);
+  // With a member hidden from the canvas, or when LookinServer cannot draw the group, its pieces.
+  const pieced = vi.canvasScene(snapshot, { ...options, expanded: new Set(['#1', '#3']), hiddenIds: new Set(['#11']) });
+  assert.deepEqual(vi.imageRequests(snapshot, pieced, new Set(['#3'])).map((request) => request.key), ['#5', '#7', '#9']);
+  // A view's own picture and its group's never share a call.
+  const batches = vi.imageBatches([
+    { key: '#7', viewId: 7, withSubviews: true }, { key: vi.groupImageKey('#7'), viewId: 7, withSubviews: true },
+  ]);
+  assert.deepEqual(batches.map((batch) => [...batch.keys.values()]), [['#7'], [vi.groupImageKey('#7')]]);
+});
+
+check('the stack opens no deeper than a part of the screen, as on the Mac', () => {
+  const screen = { width: 400, height: 800 };
+  assert.equal(vi.defaultSpacing(1, screen), vi.EXPLODED.spacing);
+  assert.equal(vi.defaultSpacing(5, screen), vi.EXPLODED.spacing, 'a short stack takes the camera’s spread');
+  assert.equal(vi.defaultSpacing(41, screen), 12, '0.6 of 800 over 40 gaps');
+  assert.equal(vi.defaultSpacing(400, screen), vi.MINIMUM_SPACING);
+});
+
+check('Option measures from the selected view to another', () => {
+  const lengths = (lines: vi.MeasureLine[]) => lines.map((line) => [line.axis, line.distance]);
+  const selected = rect(100, 100, 100, 50);
+  // Apart on both axes: the gap between the nearest edges, through the selected view's middle.
+  const apart = vi.measureDistances(selected, rect(250, 200, 40, 40));
+  assert.deepEqual(lengths(apart), [['horizontal', 50], ['vertical', 50]]);
+  assert.deepEqual([apart[0].from, apart[0].to], [{ x: 200, y: 125 }, { x: 250, y: 125 }]);
+  assert.deepEqual([apart[1].from, apart[1].to], [{ x: 150, y: 150 }, { x: 150, y: 200 }]);
+  // To the left on the same row: one gap, drawn where the two share the row.
+  const beside = vi.measureDistances(selected, rect(20, 110, 60, 20));
+  assert.deepEqual(lengths(beside), [['horizontal', 20], ['vertical', 10], ['vertical', 20]]);
+  assert.deepEqual([beside[0].from, beside[0].to], [{ x: 80, y: 120 }, { x: 100, y: 120 }]);
+  // Inside its container: the inset on each side.
+  const inside = vi.measureDistances(selected, rect(0, 0, 400, 800));
+  assert.deepEqual(lengths(inside), [['horizontal', 100], ['horizontal', 200], ['vertical', 100], ['vertical', 650]]);
+  assert.deepEqual([inside[0].from, inside[0].to], [{ x: 0, y: 125 }, { x: 100, y: 125 }]);
+  assert.deepEqual([inside[3].from, inside[3].to], [{ x: 150, y: 150 }, { x: 150, y: 800 }]);
+  // Edges that line up measure nothing.
+  assert.deepEqual(lengths(vi.measureDistances(selected, rect(100, 100, 100, 80))), [['vertical', 30]]);
+  assert.deepEqual(vi.measureDistances(selected, selected), []);
 });
 
 let failures = 0;

@@ -3,20 +3,27 @@
 // `lookin_view_image`), or the screen's accessibility elements cut from a screenshot when no app
 // can be read. A toolbar (app, Reload, 2D/3D, zoom, Display Options, Inspector), the outline on
 // the left, the canvas in the middle (flat, or exploded in 3D with CSS transforms), and the
-// selected view's attributes on the right. It covers the window while open; the mirror keeps
-// streaming under it. The logic it draws with is in lib/viewInspector.ts.
+// selected view's attributes on the right. The canvas follows the outline: a view closed there
+// is one picture of everything inside it, and opening it takes it apart. Holding Option measures
+// from the selected view to the one under the pointer, and a secondary click on a view (on the
+// canvas or in the outline) focuses, opens, hides or copies it. It covers the window while open;
+// the mirror keeps streaming under it. The logic it draws with is in lib/viewInspector.ts.
 
 import { Popover } from '@base-ui/react/popover';
 import {
   AppWindow,
+  Check,
+  ChevronLeft,
   ChevronRight,
   Droplet,
+  Eye,
   EyeOff,
   FileText,
   Image as ImageIcon,
   Info,
   Layers,
   LoaderCircle,
+  Minus,
   MoonStar,
   PanelBottom,
   PanelRight,
@@ -51,7 +58,7 @@ import type { Device, Rect, RemoteResult, Size } from '../types.ts';
 import { errorMessage } from '../types.ts';
 import { MacSearchField, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
-import { MacMenu, MacMenuItem, MacMenuSeparator } from '../ui/MacMenu.tsx';
+import { MacContextMenu, MacMenu, MacMenuItem, MacMenuSeparator } from '../ui/MacMenu.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
 import { MacStepper } from '../ui/MacStepper.tsx';
@@ -116,6 +123,13 @@ const KIND_ICONS: Record<vi.NodeKind, typeof Square> = {
   layer: Layers,
 };
 
+/** The colour family a kind's symbol takes in the outline: text, pictures, controls, bars or plain containers. */
+const KIND_TINTS: Record<vi.NodeKind, 'plain' | 'text' | 'image' | 'control' | 'bar' | 'scroll'> = {
+  window: 'bar', view: 'plain', controllerView: 'plain', label: 'text', button: 'control', image: 'image',
+  textField: 'text', textView: 'text', scrollView: 'scroll', collection: 'scroll', stack: 'plain',
+  control: 'control', toggle: 'control', navigationBar: 'bar', tabBar: 'bar', visualEffect: 'image', layer: 'plain',
+};
+
 function isLookinPlatform(device: Device | null): boolean {
   return device?.platform === 'ios' || device?.platform === 'ipadOs';
 }
@@ -151,7 +165,10 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
   const [showHidden, setShowHidden] = useState(false);
   const [showClipped, setShowClipped] = useState(false);
   const [levelRange, setLevelRange] = useState<vi.LevelRange>(null);
-  const [wireframes, setWireframes] = useState(true);
+  const [wireframes, setWireframes] = useState(false);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => new Set());
+  const [menuId, setMenuId] = useState<string | null>(null);
   const [inspectorShown, setInspectorShown] = useState(true);
   const [noteDismissed, setNoteDismissed] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -214,6 +231,9 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
       return initial;
     });
     setSelectedId((id) => (id && sameContent && next.snapshot.byId.has(id) ? id : null));
+    setFocusedId((id) => (id && sameContent && next.snapshot.byId.has(id) ? id : null));
+    setHiddenIds((ids) => (sameContent && ids.size > 0 ? new Set([...ids].filter((id) => next.snapshot.byId.has(id))) : ids.size > 0 ? new Set() : ids));
+    setMenuId(null);
     if (!sameContent) setLevelRange(null);
     setState({ phase: 'loaded' });
   }, []);
@@ -309,24 +329,33 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
 
   const snapshot = state.phase === 'loaded' ? loaded?.snapshot ?? null : null;
 
+  // MARK: Canvas contents
+
+  const scene = useMemo(
+    () => (snapshot ? vi.canvasScene(snapshot, { showHidden, showClipped, expanded, focusedId, hiddenIds }) : null),
+    [expanded, focusedId, hiddenIds, showClipped, showHidden, snapshot],
+  );
+  const maxLevel = scene?.maxLevel ?? 0;
+  const [lowest, highest] = vi.drawnLevels(levelRange, maxLevel);
+
   // MARK: Images
 
-  // Ask LookinServer for each drawn view's image, a few calls at a time, in draw order; the
-  // canvas shows wireframes until they come.
-  const askedImages = useRef<{ snapshot: vi.InspectorSnapshot | null; ids: Set<string> }>({ snapshot: null, ids: new Set() });
+  // Ask LookinServer for the picture of each view the canvas draws (a closed group's with its
+  // subviews), a few calls at a time, in draw order; the canvas shows outlines until they come.
+  const askedImages = useRef<{ snapshot: vi.InspectorSnapshot | null; keys: Set<string> }>({ snapshot: null, keys: new Set() });
   useEffect(() => {
     const viewsSnapshot = snapshot?.content === 'views' ? snapshot : null;
     if (askedImages.current.snapshot !== viewsSnapshot) {
-      askedImages.current = { snapshot: viewsSnapshot, ids: new Set() };
+      askedImages.current = { snapshot: viewsSnapshot, keys: new Set() };
       for (const url of imagesRef.current.values()) URL.revokeObjectURL(url);
       setImages(new Map());
     }
-    if (!viewsSnapshot || !imagesOffered) return undefined;
-    const asked = askedImages.current.ids;
-    const candidates = vi.imageCandidates(viewsSnapshot, asked, { showHidden, showClipped });
-    if (candidates.length === 0) return undefined;
-    for (const node of candidates) asked.add(node.id);
-    const queue = vi.imageBatches(candidates);
+    if (!viewsSnapshot || !scene || !imagesOffered) return undefined;
+    const asked = askedImages.current.keys;
+    const requests = vi.imageRequests(viewsSnapshot, scene, asked);
+    if (requests.length === 0) return undefined;
+    for (const request of requests) asked.add(request.key);
+    const queue = vi.imageBatches(requests);
     const inFlight = new Set<vi.ImageBatch>();
     let cancelled = false;
     setLoadingImages(true);
@@ -334,29 +363,33 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
     const worker = async () => {
       for (let batch = queue.shift(); batch && !cancelled; batch = queue.shift()) {
         inFlight.add(batch);
+        const { keys, withSubviews } = batch;
         try {
           const result = await call('lookin_view_image', {
             ...(bundleId ? { bundle_id: bundleId } : {}),
             ids: batch.ids.map((id) => `#${id}`),
-            include_subviews: batch.withSubviews,
+            include_subviews: withSubviews,
             format: 'json',
           });
           if (cancelled) return;
           const reply = vi.parseImageReply(result);
           const attached = result.type === 'tool' ? result.images ?? [] : [];
-          if (reply.remaining.length > 0) queue.unshift({ ids: reply.remaining, withSubviews: batch.withSubviews });
+          if (reply.remaining.length > 0) queue.unshift({ ids: reply.remaining, withSubviews, keys });
           if (reply.images.size === 0) continue;
           setImages((old) => {
             const next = new Map(old);
             for (const [viewId, index] of reply.images) {
               const image = attached[index];
-              if (!image) continue;
-              next.set(`#${viewId}`, URL.createObjectURL(new Blob([image.data], { type: image.mimeType || 'image/png' })));
+              const key = keys.get(viewId);
+              if (!image || !key) continue;
+              const before = next.get(key);
+              if (before) URL.revokeObjectURL(before);
+              next.set(key, URL.createObjectURL(new Blob([image.data], { type: image.mimeType || 'image/png' })));
             }
             return next;
           });
         } catch {
-          // Views LookinServer could not draw stay wireframes.
+          // Views LookinServer could not draw stay outlines.
         } finally {
           inFlight.delete(batch);
         }
@@ -368,23 +401,14 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
     return () => {
       cancelled = true;
       // Ask again for what was not drawn yet when the effect runs next.
-      for (const batch of [...queue, ...inFlight]) for (const id of batch.ids) asked.delete(`#${id}`);
+      for (const batch of [...queue, ...inFlight]) for (const id of batch.ids) asked.delete(batch.keys.get(id) as string);
       setLoadingImages(false);
     };
-  }, [call, imagesOffered, showClipped, showHidden, snapshot]);
+  }, [call, imagesOffered, scene, snapshot]);
 
   useEffect(() => () => {
     for (const url of imagesRef.current.values()) URL.revokeObjectURL(url);
   }, []);
-
-  // MARK: Canvas contents
-
-  const scene = useMemo(
-    () => (snapshot ? vi.canvasScene(snapshot, { showHidden, showClipped }) : null),
-    [showClipped, showHidden, snapshot],
-  );
-  const maxLevel = scene?.maxLevel ?? 0;
-  const [lowest, highest] = vi.drawnLevels(levelRange, maxLevel);
 
   // MARK: Outline
 
@@ -410,6 +434,8 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
       return next;
     });
     if (!showHidden && snapshot.byId.get(id)?.hidden) setShowHidden(true);
+    // A selection outside the narrowed canvas widens it again.
+    setFocusedId((focused) => (vi.focusHolds(snapshot, focused, id) ? focused : null));
   }, [showHidden, snapshot]);
 
   const toggleExpanded = useCallback((id: string, open?: boolean) => {
@@ -420,6 +446,59 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
       return next;
     });
   }, []);
+
+  const expandAll = useCallback((id: string, open: boolean) => {
+    if (snapshot) setExpanded((current) => vi.expandedRecursively(snapshot, current, id, open));
+  }, [snapshot]);
+
+  /** Narrows the canvas to a view and what is inside it, and selects it; null shows everything again. */
+  const focus = useCallback((id: string | null) => {
+    if (id) select(id);
+    setFocusedId(id);
+    setLevelRange(null);
+  }, [select]);
+
+  /** A double-click on the canvas: open a closed group, or narrow the canvas to an open view. */
+  const openOnCanvas = useCallback((id: string) => {
+    if (!snapshot) return;
+    const move = vi.openCanvasItem(snapshot, expanded, focusedId, id);
+    if (!move) return;
+    if ('expand' in move) toggleExpanded(move.expand, true);
+    else focus(move.focus);
+  }, [expanded, focus, focusedId, snapshot, toggleExpanded]);
+
+  const setHiddenFromCanvas = useCallback((id: string, hidden: boolean) => {
+    setHiddenIds((current) => {
+      const next = new Set(current);
+      if (hidden) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+
+  // The canvas draws a node closed inside a group as that group.
+  const itemOf = scene?.itemOf;
+  const canvasSelectedId = selectedId ? itemOf?.get(selectedId) ?? null : null;
+  const canvasHoveredId = hoveredId ? itemOf?.get(hoveredId) ?? null : null;
+
+  const menuNode = snapshot && menuId ? snapshot.byId.get(menuId) ?? null : null;
+  const nodeMenu = (
+    <NodeMenu
+      node={menuNode}
+      content={snapshot?.content ?? 'views'}
+      expanded={menuNode ? expanded.has(menuNode.id) : false}
+      focused={focusedId !== null && focusedId === menuNode?.id}
+      anyFocus={focusedId !== null}
+      hiddenFromCanvas={menuNode ? hiddenIds.has(menuNode.id) : false}
+      anyHidden={hiddenIds.size > 0}
+      onFocus={focus}
+      onExpand={toggleExpanded}
+      onExpandAll={expandAll}
+      onHide={setHiddenFromCanvas}
+      onShowAll={() => setHiddenIds(new Set())}
+      onFit={() => canvasApi.current?.fit(true)}
+    />
+  );
 
   const outlineKey = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
     const move = vi.outlineKey(rows, selectedId, event.key);
@@ -594,6 +673,8 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
               onShowClipped={setShowClipped}
               wireframes={wireframes}
               onWireframes={setWireframes}
+              hiddenCount={hiddenIds.size}
+              onShowAllLayers={() => setHiddenIds(new Set())}
             />
           </div>
 
@@ -630,6 +711,11 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
               selectedId={selectedId}
               onSelect={select}
               onToggle={toggleExpanded}
+              onToggleAll={expandAll}
+              hiddenIds={hiddenIds}
+              onHide={setHiddenFromCanvas}
+              onMenu={setMenuId}
+              menu={nodeMenu}
               onHover={setHoveredId}
               onKeyDown={outlineKey}
               label={snapshot.content === 'views' ? 'Views' : 'Accessibility elements'}
@@ -641,7 +727,13 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
           </aside>
 
           <section className="vi-center" aria-label="Canvas">
-            <PathBar snapshot={snapshot} selectedId={selectedId} onSelect={select} />
+            <PathBar
+              snapshot={snapshot}
+              selectedId={selectedId}
+              focusedId={focusedId}
+              onSelect={select}
+              onShowAll={() => focus(null)}
+            />
             {note && (
               <div className="vi-note">
                 <Info className="w-3.5 h-3.5 flex-none mt-px" strokeWidth={1.8} aria-hidden />
@@ -659,14 +751,17 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
               items={scene.items}
               lowestLevel={lowest}
               highestLevel={highest}
-              fitKey={`${showHidden}:${showClipped}`}
               screenshotUrl={loaded.screenshotUrl}
               images={images}
               mode={mode}
-              wireframes={wireframes}
-              selectedId={selectedId}
-              hoveredId={hoveredId}
+              wireframes={wireframes || (snapshot.content === 'views' && !imagesOffered)}
+              loadingImages={loadingImages}
+              selectedId={canvasSelectedId}
+              hoveredId={canvasHoveredId}
               onSelect={select}
+              onOpen={openOnCanvas}
+              onMenu={setMenuId}
+              menu={nodeMenu}
               onCamera={setCameraInfo}
               apiRef={canvasApi}
             />
@@ -779,6 +874,8 @@ function DisplayOptions({
   onShowClipped,
   wireframes,
   onWireframes,
+  hiddenCount,
+  onShowAllLayers,
 }: {
   mode: Mode;
   spacing: number;
@@ -794,6 +891,9 @@ function DisplayOptions({
   onShowClipped: (value: boolean) => void;
   wireframes: boolean;
   onWireframes: (value: boolean) => void;
+  /** How many views the person hid from the canvas. */
+  hiddenCount: number;
+  onShowAllLayers: () => void;
 }) {
   return (
     <Popover.Root modal={false}>
@@ -860,6 +960,11 @@ function DisplayOptions({
                 <MacSwitch ariaLabel="Wireframes" checked={wireframes} onCheckedChange={onWireframes} />
               </div>
             </div>
+            {hiddenCount > 0 && (
+              <button type="button" className="push-button w-full" onClick={onShowAllLayers}>
+                {hiddenCount === 1 ? 'Show 1 View Hidden From the Canvas' : `Show ${hiddenCount} Views Hidden From the Canvas`}
+              </button>
+            )}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
@@ -874,6 +979,11 @@ const Outline = memo(function Outline({
   selectedId,
   onSelect,
   onToggle,
+  onToggleAll,
+  hiddenIds,
+  onHide,
+  onMenu,
+  menu,
   onHover,
   onKeyDown,
   label,
@@ -882,6 +992,14 @@ const Outline = memo(function Outline({
   selectedId: string | null;
   onSelect: (id: string) => void;
   onToggle: (id: string) => void;
+  /** Option-click on a disclosure: the node and everything inside it. */
+  onToggleAll: (id: string, open: boolean) => void;
+  /** The views hidden from the canvas. */
+  hiddenIds: ReadonlySet<string>;
+  onHide: (id: string, hidden: boolean) => void;
+  /** The row a secondary click is on, for `menu`. */
+  onMenu: (id: string | null) => void;
+  menu: ReactNode;
   onHover: (id: string | null) => void;
   onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   label: string;
@@ -893,7 +1011,7 @@ const Outline = memo(function Outline({
     row?.scrollIntoView({ block: 'nearest' });
   }, [selectedId, rows]);
 
-  return (
+  const list = (
     <div
       ref={listRef}
       className="vi-outline-list thin-scroll"
@@ -903,11 +1021,15 @@ const Outline = memo(function Outline({
       aria-activedescendant={selectedId ? `vi-row-${selectedId}` : undefined}
       onKeyDown={onKeyDown}
       onPointerLeave={() => onHover(null)}
+      onContextMenu={(event) => {
+        onMenu((event.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id ?? null);
+      }}
     >
       {rows.map((row) => {
         const { node } = row;
         const KindIcon = KIND_ICONS[node.kind];
         const reason = hiddenReason(node);
+        const offCanvas = hiddenIds.has(node.id);
         return (
           <div
             key={node.id}
@@ -917,7 +1039,7 @@ const Outline = memo(function Outline({
             aria-level={row.depth + 1}
             aria-selected={node.id === selectedId}
             aria-expanded={row.hasChildren ? row.expanded : undefined}
-            className={`vi-row ${row.matches ? '' : 'vi-row-context'} ${reason ? 'vi-row-hidden' : ''}`}
+            className={`vi-row ${row.matches ? '' : 'vi-row-context'} ${reason ? 'vi-row-hidden' : ''} ${offCanvas ? 'vi-row-off-canvas' : ''}`}
             style={{ '--indent': `${vi.outlineIndent(row.depth)}px` } as CSSProperties}
             onClick={() => onSelect(node.id)}
             onPointerEnter={() => onHover(node.id)}
@@ -925,17 +1047,19 @@ const Outline = memo(function Outline({
             <button
               type="button"
               tabIndex={-1}
-              className="vi-disclosure"
+              className={`vi-disclosure ${row.hasChildren ? '' : 'vi-disclosure-none'}`}
               aria-label={row.expanded ? 'Collapse' : 'Expand'}
-              hidden={!row.hasChildren}
+              aria-hidden={!row.hasChildren || undefined}
+              disabled={!row.hasChildren}
               onClick={(event) => {
                 event.stopPropagation();
-                onToggle(node.id);
+                if (event.altKey) onToggleAll(node.id, !row.expanded);
+                else onToggle(node.id);
               }}
             >
               <ChevronRight className={`w-3 h-3 transition-transform ${row.expanded ? 'rotate-90' : ''}`} strokeWidth={2.2} aria-hidden />
             </button>
-            <KindIcon className="vi-kind" strokeWidth={1.8} aria-hidden />
+            <KindIcon className={`vi-kind vi-kind-${KIND_TINTS[node.kind]}`} strokeWidth={1.8} aria-hidden />
             <span className="vi-row-text">
               <span className="vi-row-class">{node.className}</span>
               {node.subtitle && <span className="vi-row-subtitle">{node.subtitle}</span>}
@@ -946,14 +1070,113 @@ const Outline = memo(function Outline({
                 <span className="visually-hidden">{reason}</span>
               </span>
             )}
+            <button
+              type="button"
+              tabIndex={-1}
+              className="vi-row-eye"
+              aria-label={offCanvas ? 'Show on Canvas' : 'Hide From Canvas'}
+              title={offCanvas ? 'Show on Canvas' : 'Hide From Canvas'}
+              aria-pressed={offCanvas}
+              onClick={(event) => {
+                event.stopPropagation();
+                onHide(node.id, !offCanvas);
+              }}
+            >
+              {offCanvas
+                ? <EyeOff className="w-3 h-3" strokeWidth={1.9} aria-hidden />
+                : <Eye className="w-3 h-3" strokeWidth={1.9} aria-hidden />}
+            </button>
           </div>
         );
       })}
     </div>
   );
+  return <MacContextMenu trigger={list}>{menu}</MacContextMenu>;
 });
 
-function PathBar({ snapshot, selectedId, onSelect }: { snapshot: vi.InspectorSnapshot; selectedId: string | null; onSelect: (id: string) => void }) {
+/** What a secondary click on a view offers, on the canvas and in the outline. */
+function NodeMenu({
+  node,
+  content,
+  expanded,
+  focused,
+  anyFocus,
+  hiddenFromCanvas,
+  anyHidden,
+  onFocus,
+  onExpand,
+  onExpandAll,
+  onHide,
+  onShowAll,
+  onFit,
+}: {
+  /** The view clicked, or null for the canvas's background. */
+  node: vi.InspectorNode | null;
+  content: vi.InspectorSnapshot['content'];
+  expanded: boolean;
+  focused: boolean;
+  anyFocus: boolean;
+  hiddenFromCanvas: boolean;
+  anyHidden: boolean;
+  onFocus: (id: string | null) => void;
+  onExpand: (id: string, open: boolean) => void;
+  onExpandAll: (id: string, open: boolean) => void;
+  onHide: (id: string, hidden: boolean) => void;
+  onShowAll: () => void;
+  onFit: () => void;
+}) {
+  const copy = (text: string) => {
+    // The clipboard needs a secure page; without one the item does nothing.
+    void navigator.clipboard?.writeText(text).catch(() => undefined);
+  };
+  const everything = content === 'views' ? 'Show All Views' : 'Show All Elements';
+  if (!node) {
+    return (
+      <>
+        <MacMenuItem label="Zoom to Fit" onClick={onFit} />
+        <MacMenuItem label={everything} disabled={!anyFocus} onClick={() => onFocus(null)} />
+        <MacMenuItem label="Show Everything Hidden From the Canvas" disabled={!anyHidden} onClick={onShowAll} />
+      </>
+    );
+  }
+  const hasChildren = node.childIds.length > 0;
+  return (
+    <>
+      {focused
+        ? <MacMenuItem label={everything} onClick={() => onFocus(null)} />
+        : <MacMenuItem label={content === 'views' ? 'Focus on This View' : 'Focus on This Element'} onClick={() => onFocus(node.id)} />}
+      {anyFocus && !focused && <MacMenuItem label={everything} onClick={() => onFocus(null)} />}
+      <MacMenuSeparator />
+      <MacMenuItem label={expanded ? 'Collapse' : 'Expand'} disabled={!hasChildren} onClick={() => onExpand(node.id, !expanded)} />
+      <MacMenuItem label="Expand Everything Inside" disabled={!hasChildren} onClick={() => onExpandAll(node.id, true)} />
+      <MacMenuItem label="Collapse Everything Inside" disabled={!hasChildren} onClick={() => onExpandAll(node.id, false)} />
+      <MacMenuSeparator />
+      <MacMenuItem
+        label={hiddenFromCanvas ? 'Show on Canvas' : 'Hide From Canvas'}
+        onClick={() => onHide(node.id, !hiddenFromCanvas)}
+      />
+      <MacMenuItem label="Show Everything Hidden From the Canvas" disabled={!anyHidden} onClick={onShowAll} />
+      <MacMenuSeparator />
+      <MacMenuItem label={content === 'views' ? 'Copy Class Name' : 'Copy Role'} onClick={() => copy(node.className)} />
+      <MacMenuItem label="Copy Text" disabled={!node.subtitle} onClick={() => copy(node.subtitle ?? '')} />
+    </>
+  );
+}
+
+function PathBar({
+  snapshot,
+  selectedId,
+  focusedId,
+  onSelect,
+  onShowAll,
+}: {
+  snapshot: vi.InspectorSnapshot;
+  selectedId: string | null;
+  /** The view the canvas is narrowed to. */
+  focusedId: string | null;
+  onSelect: (id: string) => void;
+  onShowAll: () => void;
+}) {
   const node = selectedId ? snapshot.byId.get(selectedId) : undefined;
   const path = node ? [...vi.ancestorsOf(snapshot, node.id).reverse(), node] : [];
   const barRef = useRef<HTMLElement>(null);
@@ -962,6 +1185,13 @@ function PathBar({ snapshot, selectedId, onSelect }: { snapshot: vi.InspectorSna
     if (bar) bar.scrollLeft = bar.scrollWidth;
   }, [selectedId]);
   return (
+    <div className="vi-path-bar">
+      {focusedId && (
+        <button type="button" className="vi-path-back" onClick={onShowAll}>
+          <ChevronLeft className="w-3 h-3" strokeWidth={2.2} aria-hidden />
+          {snapshot.content === 'views' ? 'All Views' : 'All Elements'}
+        </button>
+      )}
     <nav ref={barRef} className="vi-path no-scrollbar" aria-label="Path">
       {path.length === 0 && <span className="text-tertiary">No Selection</span>}
       {path.map((item, index) => {
@@ -982,6 +1212,7 @@ function PathBar({ snapshot, selectedId, onSelect }: { snapshot: vi.InspectorSna
         );
       })}
     </nav>
+    </div>
   );
 }
 
@@ -1055,6 +1286,35 @@ function NodeDetails({
 
 function DetailRowView({ row, onSelect }: { row: vi.DetailRow; onSelect: (id: string) => void }) {
   const color = row.color;
+  if (row.rect) {
+    const { x, y, width, height } = row.rect;
+    return (
+      <>
+        <dt>{row.title}</dt>
+        <dd className="vi-rect" aria-label={row.value}>
+          {([['X', x], ['Y', y], ['W', width], ['H', height]] as const).map(([letter, value]) => (
+            <span key={letter} className="vi-rect-field">
+              <span className="vi-rect-letter" aria-hidden>{letter}</span>
+              <span>{vi.formatNumber(value)}</span>
+            </span>
+          ))}
+        </dd>
+      </>
+    );
+  }
+  if (row.flag !== undefined) {
+    return (
+      <>
+        <dt>{row.title}</dt>
+        <dd className="vi-flag">
+          {row.flag
+            ? <Check className="w-3.5 h-3.5 text-accent-text" strokeWidth={2.4} aria-hidden />
+            : <Minus className="w-3.5 h-3.5 text-tertiary" strokeWidth={2.2} aria-hidden />}
+          <span className="visually-hidden">{row.value}</span>
+        </dd>
+      </>
+    );
+  }
   return (
     <>
       <dt>{row.title}</dt>
@@ -1091,15 +1351,20 @@ interface InspectorCanvasProps {
   items: vi.SceneItem[];
   lowestLevel: number;
   highestLevel: number;
-  /** Changes when the person changes which views are drawn. */
-  fitKey: string;
   screenshotUrl: string | null;
   images: Map<string, string>;
   mode: Mode;
   wireframes: boolean;
+  /** Views without a picture yet are outlined while theirs is on its way. */
+  loadingImages: boolean;
   selectedId: string | null;
   hoveredId: string | null;
   onSelect: (id: string | null) => void;
+  /** A double-click on an item. */
+  onOpen: (id: string) => void;
+  /** The item a secondary click is on (null: the background), for `menu`. */
+  onMenu: (id: string | null) => void;
+  menu: ReactNode;
   onCamera: (info: { zoom: number; spacing: number }) => void;
   apiRef: RefObject<CanvasApi | null>;
 }
@@ -1124,14 +1389,17 @@ function InspectorCanvas({
   items,
   lowestLevel,
   highestLevel,
-  fitKey,
   screenshotUrl,
   images,
   mode,
   wireframes,
+  loadingImages,
   selectedId,
   hoveredId,
   onSelect,
+  onOpen,
+  onMenu,
+  menu,
   onCamera,
   apiRef,
 }: InspectorCanvasProps) {
@@ -1153,8 +1421,24 @@ function InspectorCanvas({
 
   const itemsRef = useRef(items);
   itemsRef.current = items;
+  // The level each item is drawn on now: its own, or on the way there after the outline opened
+  // or closed a view.
+  const shownLevels = useRef(new Map<string, number>());
+  const levelAnimation = useRef(0);
+  const drawnItems = useRef<{ snapshot: vi.InspectorSnapshot; items: vi.SceneItem[] } | null>(null);
+  // Whether the person set the spread; until then it follows the number of levels.
+  const spacingSet = useRef(false);
+  const measureRef = useRef<SVGSVGElement>(null);
+  const measuring = useRef(false);
+  const hoverId = useRef<string | null>(null);
+  const selectedRef = useRef(selectedId);
+  selectedRef.current = selectedId;
 
   const levels = useMemo<readonly [number, number]>(() => [lowestLevel, highestLevel], [highestLevel, lowestLevel]);
+  const levelsRef = useRef(levels);
+  levelsRef.current = levels;
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
   const scene = useMemo(() => union(items.map((item) => item.frame)), [items]);
 
   const projectionFor = useCallback((cam: vi.Camera): vi.Projection => ({
@@ -1162,6 +1446,44 @@ function InspectorCanvas({
   }), [levels, scene, snapshot.screen]);
   const projectionRef = useRef(projectionFor);
   projectionRef.current = projectionFor;
+
+  // Option held: the distances from the selected item to the one under the pointer, drawn on
+  // the selected item's plane.
+  const drawMeasure = (projection: vi.Projection) => {
+    const svg = measureRef.current;
+    if (!svg) return;
+    const find = (id: string | null) => (id ? itemsRef.current.find((item) => item.id === id) ?? null : null);
+    const selected = find(selectedRef.current);
+    const other = find(hoverId.current);
+    const active = measuring.current && !drag.current?.moved && selected !== null && other !== null && selected !== other;
+    hostRef.current?.toggleAttribute('data-measuring', measuring.current && selected !== null);
+    if (!active) {
+      if (svg.childElementCount > 0) svg.replaceChildren();
+      return;
+    }
+    const plane = vi.planeTransform(projection, shownLevels.current.get(selected.id) ?? selected.level);
+    const make = (name: string, attributes: Record<string, string | number>, text?: string) => {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', name);
+      for (const [key, value] of Object.entries(attributes)) el.setAttribute(key, String(value));
+      if (text !== undefined) el.textContent = text;
+      return el;
+    };
+    const drawn: SVGElement[] = [];
+    const labels: SVGElement[] = [];
+    for (const line of vi.measureDistances(selected.frame, other.frame)) {
+      const from = vi.project(plane, line.from);
+      const to = vi.project(plane, line.to);
+      if (!from || !to) continue;
+      drawn.push(make('line', { x1: from.x, y1: from.y, x2: to.x, y2: to.y, class: 'vi-measure-line' }));
+      const text = vi.formatNumber(line.distance);
+      const width = text.length * 6.6 + 8;
+      const x = (from.x + to.x) / 2;
+      const y = (from.y + to.y) / 2;
+      labels.push(make('rect', { x: x - width / 2, y: y - 8, width, height: 16, rx: 4, class: 'vi-measure-tag' }));
+      labels.push(make('text', { x, y: y + 0.5, class: 'vi-measure-text' }, text));
+    }
+    svg.replaceChildren(...drawn, ...labels);
+  };
 
   const apply = useCallback(() => {
     frame.current = 0;
@@ -1171,7 +1493,8 @@ function InspectorCanvas({
     for (const item of itemsRef.current) {
       const el = layerEls.current.get(item.id);
       if (!el) continue;
-      el.style.transform = vi.cssMatrix(vi.planeTransform(projection, item.level, { x: item.frame.x, y: item.frame.y }));
+      const level = shownLevels.current.get(item.id) ?? item.level;
+      el.style.transform = vi.cssMatrix(vi.planeTransform(projection, level, { x: item.frame.x, y: item.frame.y }));
       el.style.visibility = item.level >= projection.levels[0] && item.level <= projection.levels[1] ? '' : 'hidden';
     }
     // Painter's order flips when the stack is seen from behind.
@@ -1186,6 +1509,7 @@ function InspectorCanvas({
     }
     // Keep outlines one pixel wide at any zoom.
     host.style.setProperty('--vi-line', `${1 / Math.max(camera.current.zoom, 0.05)}px`);
+    drawMeasure(projection);
     onCameraRef.current({ zoom: camera.current.zoom, spacing: modeRef.current === '3D' ? camera.current.spacing : spacing3D.current });
   }, []);
 
@@ -1198,6 +1522,15 @@ function InspectorCanvas({
     if (modeRef.current === '3D') spacing3D.current = camera.current.spacing;
     schedule();
   }, [schedule]);
+
+  /** Until the person sets a spread, open the stack as deep as its levels ask. */
+  const adaptSpacing = useCallback(() => {
+    if (spacingSet.current) return;
+    const [low, high] = levelsRef.current;
+    const spacing = vi.defaultSpacing(high - low + 1, snapshotRef.current.screen);
+    spacing3D.current = spacing;
+    if (modeRef.current === '3D') camera.current = { ...camera.current, spacing };
+  }, []);
 
   const stopAnimation = useCallback(() => {
     if (animation.current) cancelAnimationFrame(animation.current);
@@ -1245,11 +1578,13 @@ function InspectorCanvas({
         else setCamera(target);
       },
       reset: () => {
-        if (modeRef.current === '3D') spacing3D.current = vi.EXPLODED.spacing;
+        spacingSet.current = false;
+        adaptSpacing();
         animateTo(targetFor(modeRef.current));
       },
       setSpacing: (spacing) => {
         if (modeRef.current !== '3D') return;
+        spacingSet.current = true;
         stopAnimation();
         setCamera({ ...camera.current, spacing });
       },
@@ -1257,7 +1592,7 @@ function InspectorCanvas({
     return () => {
       apiRef.current = null;
     };
-  }, [animateTo, apiRef, setCamera, stopAnimation, targetFor]);
+  }, [adaptSpacing, animateTo, apiRef, setCamera, stopAnimation, targetFor]);
 
   // Size: fit the first time the canvas has one, and keep the stack centred as it changes.
   useLayoutEffect(() => {
@@ -1274,7 +1609,10 @@ function InspectorCanvas({
         const same = last !== null && last.content === snapshot.content && last.bundleId === snapshot.bundleId
           && last.appName === snapshot.appName && last.screen.width === snapshot.screen.width
           && last.screen.height === snapshot.screen.height;
-        if (!same) camera.current = targetFor(modeRef.current);
+        if (!same) {
+          adaptSpacing();
+          camera.current = targetFor(modeRef.current);
+        }
       }
       schedule();
     };
@@ -1282,20 +1620,63 @@ function InspectorCanvas({
     const observer = new ResizeObserver(measure);
     observer.observe(host);
     return () => observer.disconnect();
-  }, [schedule, snapshot, targetFor]);
+  }, [adaptSpacing, schedule, snapshot, targetFor]);
 
   useLayoutEffect(() => {
     orderKey.current = '';
     schedule();
-  }, [items, levels, schedule]);
+  }, [levels, schedule]);
 
-  const shownKey = useRef(fitKey);
-  useEffect(() => {
-    if (shownKey.current === fitKey) return;
-    shownKey.current = fitKey;
-    if (!isFitted.current) return;
-    animateTo(vi.fitted(projectionRef.current(camera.current), itemsRef.current, FIT_MARGIN));
-  }, [animateTo, fitKey]);
+  // What is drawn changed (the outline opened or closed a view, a display option, a reload):
+  // slide each item from the level it was on, or its group was on, to its own, and fit again
+  // when the camera is still where fitting put it.
+  useLayoutEffect(() => {
+    const last = drawnItems.current;
+    drawnItems.current = { snapshot, items };
+    if (levelAnimation.current) cancelAnimationFrame(levelAnimation.current);
+    levelAnimation.current = 0;
+    orderKey.current = '';
+    const before = shownLevels.current;
+    const target = new Map(items.map((item) => [item.id, item.level]));
+    const starts = new Map<string, number>();
+    let moving = false;
+    if (last && last.snapshot === snapshot && last.items !== items && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      for (const item of items) {
+        let from = before.get(item.id);
+        for (let parent = item.node.parentId; from === undefined && parent; parent = snapshot.byId.get(parent)?.parentId ?? null) {
+          from = before.get(parent);
+        }
+        starts.set(item.id, from ?? item.level);
+        moving ||= from !== undefined && from !== item.level;
+      }
+    }
+    if (last && last.items !== items && viewSize.current.width > 0) {
+      adaptSpacing();
+      if (isFitted.current && last.snapshot === snapshot) {
+        animateTo(vi.fitted(projectionRef.current(camera.current), items, FIT_MARGIN));
+      }
+    }
+    if (!moving) {
+      shownLevels.current = target;
+      schedule();
+      return;
+    }
+    shownLevels.current = starts;
+    const began = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - began) / 260);
+      const eased = 1 - (1 - t) ** 3;
+      const shown = new Map<string, number>();
+      for (const [id, to] of target) {
+        const from = starts.get(id) ?? to;
+        shown.set(id, from + (to - from) * eased);
+      }
+      shownLevels.current = t < 1 ? shown : target;
+      apply();
+      levelAnimation.current = t < 1 ? requestAnimationFrame(step) : 0;
+    };
+    levelAnimation.current = requestAnimationFrame(step);
+  }, [adaptSpacing, animateTo, apply, items, schedule, snapshot]);
 
   useEffect(() => {
     if (modeRef.current === mode) return;
@@ -1305,18 +1686,41 @@ function InspectorCanvas({
 
   useEffect(() => () => {
     if (frame.current) cancelAnimationFrame(frame.current);
+    if (levelAnimation.current) cancelAnimationFrame(levelAnimation.current);
     stopAnimation();
   }, [stopAnimation]);
 
   // Hover from the outline or the pointer.
   const setHover = useCallback((id: string | null) => {
     const el = id ? layerEls.current.get(id) ?? null : null;
+    hoverId.current = el ? id : null;
     if (hoverEl.current === el) return;
     hoverEl.current?.removeAttribute('data-hover');
     el?.setAttribute('data-hover', '');
     hoverEl.current = el;
-  }, []);
+    if (measuring.current) schedule();
+  }, [schedule]);
   useEffect(() => setHover(hoveredId), [hoveredId, setHover, items]);
+  useEffect(() => schedule(), [schedule, selectedId]);
+
+  // Option held anywhere in the window measures on the canvas.
+  useEffect(() => {
+    const set = (held: boolean) => {
+      if (measuring.current === held) return;
+      measuring.current = held;
+      schedule();
+    };
+    const onKey = (event: KeyboardEvent) => set(event.altKey);
+    const onBlur = () => set(false);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKey);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKey);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [schedule]);
 
   // Pointer: drag to orbit (Option-drag, or any drag in 2D, pans), click to select.
   const drag = useRef<{ x: number; y: number; camera: vi.Camera; pan: boolean; moved: boolean; id: number } | null>(null);
@@ -1351,7 +1755,13 @@ function InspectorCanvas({
       setCamera(vi.dragCamera(current.camera, dx, dy, current.pan));
       return;
     }
-    if (event.pointerType === 'mouse') setHover(hit(event)?.id ?? null);
+    if (event.pointerType === 'mouse') {
+      if (measuring.current !== event.altKey) {
+        measuring.current = event.altKey;
+        schedule();
+      }
+      setHover(hit(event)?.id ?? null);
+    }
   };
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     const current = drag.current;
@@ -1387,10 +1797,10 @@ function InspectorCanvas({
     else layerEls.current.delete(id);
   }, []);
 
-  return (
+  const host = (
     <div
       ref={hostRef}
-      className={`vi-canvas ${wireframes ? 'show-wireframes' : ''}`}
+      className={`vi-canvas ${wireframes ? 'show-wireframes' : ''} ${loadingImages ? 'is-loading' : ''}`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -1398,6 +1808,11 @@ function InspectorCanvas({
       onPointerLeave={(event) => {
         if (!drag.current && event.pointerType === 'mouse') setHover(null);
       }}
+      onDoubleClick={(event) => {
+        const item = hit(event);
+        if (item) onOpen(item.id);
+      }}
+      onContextMenu={(event) => onMenu(hit(event)?.id ?? null)}
     >
       <Layers3D
         items={items}
@@ -1407,7 +1822,22 @@ function InspectorCanvas({
         selectedId={selectedId}
         register={register}
       />
+      <svg ref={measureRef} className="vi-measure" aria-hidden />
     </div>
+  );
+  return <MacContextMenu trigger={host}>{menu}</MacContextMenu>;
+}
+
+/** A view's picture placed where the view is, inside something drawn at `within` (screen points). */
+function Picture({ url, of, within }: { url: string; of: Rect; within: Rect }) {
+  return (
+    <img
+      src={url}
+      alt=""
+      draggable={false}
+      className="vi-crop"
+      style={{ left: of.x - within.x, top: of.y - within.y, width: of.width, height: of.height }}
+    />
   );
 }
 
@@ -1430,41 +1860,39 @@ const Layers3D = memo(function Layers3D({
     <>
       {items.map((item) => {
         const { node, frame } = item;
-        const url = images.get(node.id);
-        const crop = node.crop && screenshotUrl;
+        // A closed group is one picture of everything inside it; until that comes, or when there
+        // is none, its members' own pictures in their places.
+        const whole = images.get(item.grouped ? vi.groupImageKey(node.id) : node.id);
+        const shot = !whole && screenshotUrl && (item.grouped || node.crop) ? screenshotUrl : null;
+        const pieces = item.grouped && !whole && !shot ? item.fragments : null;
+        const hasImage = Boolean(whole || shot) || (pieces?.some((piece) => images.has(piece.node.id)) ?? false);
         return (
           <div
             key={node.id}
             ref={(el) => register(node.id, el)}
             className={[
               'vi-layer',
-              url || crop ? 'has-image' : '',
+              hasImage ? 'has-image' : '',
+              item.grouped ? 'is-group' : '',
               node.id === selectedId ? 'is-selected' : '',
               node.hidden ? 'is-hidden' : '',
             ].join(' ')}
             style={{ width: frame.width, height: frame.height }}
           >
-            {url && (frame.width === node.frame.width && frame.height === node.frame.height ? (
-              <img src={url} alt="" draggable={false} />
-            ) : (
-              // Cut to the part the screen shows, as the layer is.
-              <img
-                src={url}
-                alt=""
-                draggable={false}
-                className="vi-crop"
-                style={{ left: node.frame.x - frame.x, top: node.frame.y - frame.y, width: node.frame.width, height: node.frame.height }}
-              />
-            ))}
-            {!url && crop && (
-              <img
-                src={screenshotUrl}
-                alt=""
-                draggable={false}
-                className="vi-crop"
-                style={{ left: -frame.x, top: -frame.y, width: screen.width, height: screen.height }}
-              />
-            )}
+            {whole && <Picture url={whole} of={node.frame} within={frame} />}
+            {shot && <Picture url={shot} of={{ x: 0, y: 0, width: screen.width, height: screen.height }} within={frame} />}
+            {pieces?.map((piece) => {
+              const url = images.get(piece.node.id);
+              return (
+                <div
+                  key={piece.node.id}
+                  className={`vi-fragment ${piece.dimmed ? 'is-hidden' : ''}`}
+                  style={{ left: piece.frame.x - frame.x, top: piece.frame.y - frame.y, width: piece.frame.width, height: piece.frame.height }}
+                >
+                  {url && <Picture url={url} of={piece.node.frame} within={piece.frame} />}
+                </div>
+              );
+            })}
           </div>
         );
       })}

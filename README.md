@@ -228,7 +228,10 @@ reverse proxy.
   - The browser page has it too (More Actions ▸ Inspect Views…), read-only: apps that include
     LookinServer in 3D or 2D with their outline and properties, and accessibility elements cut from
     a screenshot for any other app or device, with the same choice of levels, hidden views and
-    clipped content.
+    clipped content. Its canvas follows the outline as the Mac's does (a closed branch is one
+    picture, a double-click opens it or focuses on it), holding Option measures from the selected
+    view to the one under the pointer, and a secondary click focuses on a view, hides it from the
+    canvas or copies its class name or text.
 - **Web Inspector** (Device ▸ Inspect Web Views…): the Web Views window lists the Safari pages and
   inspectable web views of an iPhone or iPad simulator by app, and opens Safari's own Web
   Inspector on any of them in a Tether window. The inspector's element picker works on the mirror:
