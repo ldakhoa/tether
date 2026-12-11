@@ -565,6 +565,23 @@ are. Stop the capture, or the daemon, before using the device without it.
 Paired browsers are not given capture unless the host is started with
 `--browser-network-capture`: what it records includes the passwords and tokens apps send.
 
+### Settings without the app
+
+The standalone host has the two of Tether's settings that change what it does itself, kept in
+`Settings.json` in its state folder: Slim Simulators (on unless you turn it off: the simulators it
+boots start without optional background services) and Recording Format (`mp4` or `mov`). The
+settings that belong to the app's window are not there, and neither is diagnostics export.
+
+```sh
+tether settings
+tether settings set recording_format mov
+```
+
+An agent's or a command's change asks in the daemon's terminal first, as in the app; a paired
+browser reads and changes the same two settings without being asked, since pairing it was the
+consent. The settings only the person changes in the app (Safety, Automation, remote access and
+the like) cannot be changed from either.
+
 ### Host Android emulators and connected devices
 
 `tether serve` discovers both Apple and Android devices by default. Use `--android-only` for a

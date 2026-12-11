@@ -55,13 +55,22 @@ public struct AgentAppRefusal: LocalizedError, Equatable, Sendable {
 /// outside the allowed ones again, and says what happened in a sentence. Throw `AgentAppRefusal`
 /// (or any error) to refuse.
 public protocol AgentAppControl: AnyObject, Sendable {
-    /// The current value of every setting an agent may change.
+    /// The current value of every setting an agent may change that this host offers. A host
+    /// without a window leaves out the ones that mean nothing to it; those are neither listed nor
+    /// changed there.
     @MainActor func settings() async throws -> [AgentSetting]
     /// Change one, as if the person had in Settings. `value` is already checked by the core.
     @MainActor func change(_ key: String, to value: String) async throws -> String
     /// Write the scrubbed diagnostics zip into `folder` (which exists), without opening a window
     /// or showing anything in Finder.
     @MainActor func exportDiagnostics(into folder: URL) async throws -> AgentDiagnosticsExport
+    /// Whether `exportDiagnostics(into:)` writes anything. When it does not, `export_diagnostics`
+    /// is not offered. True unless an implementation says otherwise.
+    nonisolated var exportsDiagnostics: Bool { get }
+}
+
+extension AgentAppControl {
+    public nonisolated var exportsDiagnostics: Bool { true }
 }
 
 /// `AgentAppControl` as the core's app host.
@@ -86,6 +95,10 @@ final class AppAdapter: FfiAppHost {
         } catch {
             throw FfiAppError.Refused(message: error.localizedDescription)
         }
+    }
+
+    func exportsDiagnostics() -> Bool {
+        control.exportsDiagnostics
     }
 
     func exportDiagnostics(folder: String) async throws -> FfiDiagnosticsExport {

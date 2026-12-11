@@ -80,6 +80,44 @@ private let iPhone = "FAKE-IPHONE"
     #expect(used["FAKE-IPAD"] != nil)
 }
 
+@Test func aPairedBrowserReadsAndChangesSettingsWithoutAnAnswerAndNeverAProtectedOne() async throws {
+    let state = URL(filePath: "/tmp/td-state-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: state) }
+    // Detached and with no --allow: an agent's change would be refused with nobody to answer.
+    let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--pair", "--state-dir", state.path])
+    let browser = try await pairedBrowser(daemon)
+    let tools = try await browser.tools().map(\.name)
+    #expect(tools.contains("get_tether_settings"))
+    #expect(tools.contains("set_tether_setting"))
+    #expect(!tools.contains("export_diagnostics"))
+
+    let read = try await browser.callTool("get_tether_settings", on: "")
+    #expect(!read.isError, "\(read.text)")
+    #expect(read.text.contains("\"pane\":\"Simulators\""), "\(read.text)")
+    let changed = try await browser.callTool(
+        "set_tether_setting", on: "", argumentsJSON: #"{"key":"slim_simulators","value":false}"#)
+    #expect(!changed.isError, "\(changed.text)")
+
+    for arguments in [
+        #"{"key":"ask_before_risky_actions","value":false}"#, #"{"key":"remote_control","value":false}"#,
+        #"{"key":"show_touches","value":false}"#, #"{"key":"volume","value":1}"#,
+        #"{"key":"slim_simulators","value":true,"device":"FAKE-IPHONE"}"#,
+    ] {
+        let refused: Bool
+        do {
+            refused = try await browser.callTool("set_tether_setting", on: "", argumentsJSON: arguments).isError
+        } catch {
+            refused = true
+        }
+        #expect(refused, "\(arguments)")
+    }
+    browser.close()
+    try await daemon.stop()
+
+    let stored = try JSONSerialization.jsonObject(with: Data(contentsOf: state.appending(path: "Settings.json"))) as? [String: Any]
+    #expect(stored?["slim_simulators"] as? Bool == false)
+}
+
 /// Pairs with the daemon over its WebSocket as the page does.
 private func pairedBrowser(_ daemon: TestDaemon) async throws -> RemoteSession {
     let pairing = try await daemon.event("pairing")

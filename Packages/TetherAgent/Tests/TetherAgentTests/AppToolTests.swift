@@ -136,6 +136,54 @@ final class RecordingApp: AgentAppControl {
         #expect(result.text.contains("Tether cannot do that now."))
     }
 
+    @Test func aPairedBrowserChangesASettingWithoutBeingAskedButAnAgentIsStillAsked() async throws {
+        let app = RecordingApp()
+        // Every question would be declined.
+        let fixture = Fixture(approvals: [.decide(.deny)], options: { $0.app = app })
+        let hostTools = fixture.server.remoteTools().filter { !$0.takesDevice }.map(\.name)
+        #expect(hostTools == ["list_simulator_models", "create_simulator", "get_tether_settings", "set_tether_setting"])
+
+        let read = try await fixture.server.callRemoteTool(
+            clientID: "browser-1", clientName: "Test Browser", deviceID: "",
+            tool: "get_tether_settings", argumentsJSON: "{}", timeout: .seconds(10)
+        )
+        #expect(!read.isError, "\(read.text)")
+        #expect(read.text.contains(#""pane":"Simulators""#), "\(read.text)")
+        let changed = try await fixture.server.callRemoteTool(
+            clientID: "browser-1", clientName: "Test Browser", deviceID: "",
+            tool: "set_tether_setting", argumentsJSON: #"{"key":"appearance","value":"dark"}"#, timeout: .seconds(10)
+        )
+        #expect(!changed.isError, "\(changed.text)")
+        #expect(fixture.approvals.requests.isEmpty)
+        #expect(await app.changes.map(\.0) == ["appearance"])
+
+        for arguments in [
+            #"{"key":"ask_before_risky_actions","value":false}"#,
+            #"{"key":"show_touches","value":false}"#,
+            #"{"key":"appearance","value":"light","extra":1}"#,
+        ] {
+            // Refused before it runs (thrown) or failed by the tool (an error result).
+            let refused: Bool
+            do {
+                refused = try await fixture.server.callRemoteTool(
+                    clientID: "browser-1", clientName: "Test Browser", deviceID: "",
+                    tool: "set_tether_setting", argumentsJSON: arguments, timeout: .seconds(10)
+                ).isError
+            } catch {
+                refused = true
+            }
+            #expect(refused, "\(arguments)")
+        }
+        #expect(await app.changes.count == 1)
+
+        let client = try await fixture.started()
+        defer { client.close() }
+        let agent = try await client.call("set_tether_setting", ["key": "slim_simulators", "value": "off"])
+        #expect(agent.text.hasPrefix("The user declined to "), "\(agent.text)")
+        #expect(fixture.approvals.requests.map(\.tool) == ["set_tether_setting"])
+        #expect(await app.changes.count == 1)
+    }
+
     @Test func exportingDiagnosticsWritesToTheFolderAndNeedsNoApproval() async throws {
         let app = RecordingApp()
         let downloads = FileManager.default.temporaryDirectory

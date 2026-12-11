@@ -1,5 +1,5 @@
-//! `NOT_STANDALONE` names exactly what a server without the app's parts turns down: no window,
-//! none of Tether.app's settings, and no one to hand over to.
+//! `NOT_STANDALONE` names exactly what a server without the app's parts turns down: no window, no
+//! diagnostics export, and no one to hand over to. It has a few of Tether.app's settings.
 
 mod common;
 
@@ -28,6 +28,13 @@ fn standalone() -> Harness {
     Harness::with(vec![], |host| {
         host.handoff = None;
         host.headless = true;
+        // The settings that change what the daemon does itself (`DaemonAppControl`).
+        host.app = Some(Arc::new(
+            tether_core::app_host::fake::FakeAppHost::offering(&[
+                "slim_simulators",
+                "recording_format",
+            ]),
+        ));
         host.rolling_buffer = Some(Arc::new(NoBuffer));
         host.lookin = Some(Arc::new(
             tether_core::lookin::fake::FakeLookinHost::default(),

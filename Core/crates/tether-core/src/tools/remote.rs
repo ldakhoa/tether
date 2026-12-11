@@ -4,7 +4,7 @@
 //! the person as a question, so the list holds tools that read the screen, apps, logs and
 //! diagnostic reports, start and quit apps, read an app's UIKit views through LookinServer, read
 //! what an app saved, or change reversible settings on the device. It excludes tools that erase
-//! data, write or delete an app's files, run JavaScript in a web view, change Tether's own settings, build or need the person's
+//! data, write or delete an app's files, run JavaScript in a web view, build or need the person's
 //! approval, with the exceptions below. Each tool also takes only the arguments listed with it,
 //! so a listed tool cannot be stretched (`launch_app` takes no environment, which on a simulator
 //! could load code into the app). `batch` is not listed, so no call reaches another tool through
@@ -67,6 +67,16 @@
 //! taken is refused. A new name given to either passes [`check_remote_simulator_name`], memory and
 //! cores are bounded by the tool's own parsing, and a duplicate counts against the same
 //! [`MAX_REMOTE_SIMULATORS`] as the simulators and emulators the client created.
+//!
+//! Tether's own settings are listed too, as host tools: `get_tether_settings` and
+//! `set_tether_setting`, so the page can offer a Settings window of its own. They reach exactly
+//! what an agent reaches: the harmless settings of [`crate::app_host::SETTABLE`] that this host
+//! offers. The person-only ones ([`crate::app_host::PROTECTED`]: safety, automation, remote
+//! access, updates and the like) and unknown names are refused by the tool's own parsing before
+//! anything runs, and `export_diagnostics` is not listed. An agent's `set_tether_setting` asks
+//! the person; a browser's does not: pairing is its consent, as for `set_camera_feed` and
+//! `network_start`, so [`RemoteTools::call`] allows it for that one call's session. The change
+//! is still recorded in the activity list under the browser's name.
 //!
 //! `start_recording` and `stop_recording` take no arguments, so a recording goes to Tether's
 //! recordings folder under the name Tether gives it, and their answers never name a path on the
@@ -138,7 +148,7 @@ impl RemoteTool {
 /// The tools a remote client may call that act on the Mac rather than on a device. A call to
 /// one names no device and is given none. Adding one is a security decision, as for
 /// [`REMOTE_TOOLS`].
-pub const REMOTE_HOST_TOOLS: [RemoteTool; 2] = [
+pub const REMOTE_HOST_TOOLS: [RemoteTool; 4] = [
     RemoteTool {
         tool: Tool::ListSimulatorModels,
         arguments: &["format"],
@@ -146,6 +156,15 @@ pub const REMOTE_HOST_TOOLS: [RemoteTool; 2] = [
     RemoteTool {
         tool: Tool::CreateSimulator,
         arguments: &["name", "model", "os_version"],
+    },
+    // Tether's own settings, for the page's Settings window: see the module documentation.
+    RemoteTool {
+        tool: Tool::GetTetherSettings,
+        arguments: &[],
+    },
+    RemoteTool {
+        tool: Tool::SetTetherSetting,
+        arguments: &["key", "value"],
     },
 ];
 
@@ -446,9 +465,14 @@ pub const REMOTE_TOOLS: [RemoteTool; 56] = [
 
 // Camera approval depends on the source. Remote camera calls are checked below before
 // they reach ToolSession, which still applies Mac-camera approval to other callers.
-// `network_start` is answered by the host's network-capture setting (see `RemoteTools::call`).
+// `network_start` is answered by the host's network-capture setting, and `set_tether_setting`
+// by pairing (see `RemoteTools::call`).
 fn may_offer(tool: Tool) -> bool {
-    !tool.needs_approval() || matches!(tool, Tool::SetCameraFeed | Tool::NetworkStart)
+    !tool.needs_approval()
+        || matches!(
+            tool,
+            Tool::SetCameraFeed | Tool::NetworkStart | Tool::SetTetherSetting
+        )
 }
 
 /// Every listed tool: [`REMOTE_TOOLS`], then [`REMOTE_HOST_TOOLS`].
@@ -716,6 +740,12 @@ impl RemoteTools {
                 )));
             }
             session.allow_without_asking(Tool::NetworkStart);
+        }
+        if spec.tool == Tool::SetTetherSetting {
+            // Pairing is the browser's consent. Only the session made for this one call is
+            // allowed, so an agent's call still asks; which keys are reachable is decided by the
+            // tool's own parsing, as for an agent.
+            session.allow_without_asking(Tool::SetTetherSetting);
         }
         let call = with_cancellation(cancel.clone(), session.call(spec.name(), &arguments));
         let result = tokio::select! {
@@ -1133,7 +1163,7 @@ mod tests {
             "download_app_data",
             "set_user_default",
             "delete_user_default",
-            "set_tether_setting",
+            "export_diagnostics",
             "build_and_run",
             "network_export_har",
             "uninstall_app",
@@ -1324,7 +1354,15 @@ mod tests {
     #[test]
     fn host_tools_are_listed_once_and_never_ask_or_erase() {
         let names: Vec<&str> = REMOTE_HOST_TOOLS.iter().map(RemoteTool::name).collect();
-        assert_eq!(names, ["list_simulator_models", "create_simulator"]);
+        assert_eq!(
+            names,
+            [
+                "list_simulator_models",
+                "create_simulator",
+                "get_tether_settings",
+                "set_tether_setting"
+            ]
+        );
         for spec in REMOTE_HOST_TOOLS {
             assert!(may_offer(spec.tool), "{} asks first", spec.name());
             assert!(!spec.tool.erases_data(), "{} erases data", spec.name());
@@ -1342,6 +1380,8 @@ mod tests {
         }
         assert!(REMOTE_TOOLS.iter().all(RemoteTool::takes_device));
         assert!(remote_tool("delete_simulator").is_none());
+        // Of Tether's own tools, a browser reads and changes settings but exports nothing.
+        assert!(remote_tool("export_diagnostics").is_none());
     }
 
     #[test]

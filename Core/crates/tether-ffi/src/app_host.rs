@@ -53,12 +53,17 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for FfiAppError {
 #[uniffi::export(with_foreign)]
 #[async_trait]
 pub trait FfiAppHost: Send + Sync {
-    /// The current value of every setting an agent may change.
+    /// The current value of every setting an agent may change that this host offers. A setting
+    /// left out is not offered here: it is neither listed nor changed.
     async fn read_settings(&self) -> Result<Vec<FfiSettingReading>, FfiAppError>;
 
     /// Changes one of those settings; `value` is `"true"`, `"false"` or a choice's word. Answers
     /// with one sentence on what happened.
     async fn change_setting(&self, key: String, value: String) -> Result<String, FfiAppError>;
+
+    /// Whether this host writes a diagnostics zip; when it does not, `export_diagnostics` is
+    /// not offered. Asked when the server decides what to list, so it must not wait.
+    fn exports_diagnostics(&self) -> bool;
 
     /// Writes the scrubbed diagnostics zip into `folder`, which exists, and says what it holds.
     /// Opens no window and no Finder.
@@ -92,6 +97,10 @@ impl AppHost for AppHostAdapter {
             .change_setting(key.to_owned(), value.to_owned())
             .await
             .map_err(message)
+    }
+
+    fn exports_diagnostics(&self) -> bool {
+        self.0.exports_diagnostics()
     }
 
     async fn export_diagnostics(&self, folder: &str) -> Result<DiagnosticsExport, String> {
@@ -153,6 +162,10 @@ mod tests {
             Ok(format!("Changed {key}."))
         }
 
+        fn exports_diagnostics(&self) -> bool {
+            !self.refuses
+        }
+
         async fn export_diagnostics(
             &self,
             folder: String,
@@ -206,6 +219,7 @@ mod tests {
             }]
         );
         assert_eq!(*recorder.folders.lock().unwrap(), ["/scratch"]);
+        assert!(adapter.exports_diagnostics());
     }
 
     #[tokio::test]
@@ -226,5 +240,7 @@ mod tests {
             adapter.export_diagnostics("/x").await,
             Err("Still starting.".to_owned())
         );
+        // What the host says about diagnostics passes through.
+        assert!(!adapter.exports_diagnostics());
     }
 }

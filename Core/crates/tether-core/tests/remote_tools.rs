@@ -1513,3 +1513,209 @@ async fn a_browser_lists_and_saves_snapshots_within_a_limit_and_never_loads_or_d
     )));
     assert!(h.approvals.asked.lock().unwrap().is_empty());
 }
+
+// MARK: Tether's own settings
+
+/// A host with an app host offering every setting, and an approval script.
+fn with_settings(
+    script: Vec<Option<tether_core::host::ApprovalDecision>>,
+) -> (
+    Harness,
+    std::sync::Arc<tether_core::app_host::fake::FakeAppHost>,
+) {
+    let app = std::sync::Arc::new(tether_core::app_host::fake::FakeAppHost::default());
+    let host = app.clone();
+    let h = Harness::with(script, move |t| t.app = Some(host));
+    (h, app)
+}
+
+#[tokio::test]
+async fn a_browser_reads_tether_settings_with_no_device() {
+    let (h, _) = with_settings(vec![]);
+    let offered: Vec<&str> = RemoteTools::new(h.host.clone())
+        .tools()
+        .iter()
+        .map(|spec| spec.name())
+        .collect();
+    assert!(offered.contains(&"get_tether_settings"), "{offered:?}");
+    assert!(offered.contains(&"set_tether_setting"), "{offered:?}");
+    assert!(!offered.contains(&"export_diagnostics"), "{offered:?}");
+
+    let output = call_on_the_mac(&h, browser(), "get_tether_settings", "")
+        .await
+        .unwrap();
+    let json: Value = serde_json::from_str(&output.joined_text()).unwrap();
+    let format = json["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["key"] == "recording_format")
+        .unwrap();
+    assert_eq!(format["pane"], "Capture");
+    assert_eq!(format["choices"], serde_json::json!(["mp4", "mov"]));
+    // Named with a device, it is refused like any tool that acts on the Mac.
+    assert!(matches!(
+        call(&h, "get_tether_settings", "{}").await,
+        Err(ToolFailure::Invalid(m)) if m.contains("must name no device")
+    ));
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
+async fn a_browser_changes_a_setting_without_being_asked_and_it_shows_under_its_name() {
+    // Every question would be denied: a browser's change must not ask at all.
+    let (h, app) = with_settings(vec![Some(tether_core::host::ApprovalDecision::Deny)]);
+    let output = call_on_the_mac(
+        &h,
+        browser(),
+        "set_tether_setting",
+        r#"{"key":"recording_format","value":"mov"}"#,
+    )
+    .await
+    .unwrap();
+    assert!(
+        output
+            .joined_text()
+            .starts_with("Changed Recording Format from mp4 to mov."),
+        "{}",
+        output.joined_text()
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+    assert_eq!(
+        app.changes(),
+        [("recording_format".to_owned(), "mov".to_owned())]
+    );
+    let last = h.feed.finished().last().cloned().unwrap();
+    assert_eq!(last.tool, "set_tether_setting");
+    assert_eq!(last.client.name, "Test Browser");
+    assert_eq!(last.device_id, None);
+    assert_eq!(last.outcome, ActivityOutcome::Succeeded);
+}
+
+#[tokio::test]
+async fn a_browser_cannot_set_a_protected_or_unknown_setting_or_pass_more() {
+    let (h, app) = with_settings(vec![Some(tether_core::host::ApprovalDecision::AllowOnce)]);
+    for key in [
+        "ask_before_risky_actions",
+        "always_allowed_actions",
+        "automation_mode",
+        "remote_control",
+        "paired_devices",
+        "mcp_server",
+        "Allow Remote Control",
+    ] {
+        let arguments = serde_json::json!({"key": key, "value": false}).to_string();
+        let result = call_on_the_mac(&h, browser(), "set_tether_setting", &arguments).await;
+        assert!(
+            matches!(&result, Err(ToolFailure::Failed(m)) if m.contains("not a setting an agent may change")),
+            "{key}: {result:?}"
+        );
+    }
+    let unknown = call_on_the_mac(
+        &h,
+        browser(),
+        "set_tether_setting",
+        r#"{"key":"volume","value":1}"#,
+    )
+    .await;
+    assert!(
+        matches!(&unknown, Err(ToolFailure::Failed(m)) if m.contains("no setting called")),
+        "{unknown:?}"
+    );
+    for arguments in [
+        r#"{"key":"appearance","value":"dark","device":"FAKE-IPHONE"}"#,
+        r#"{"key":"appearance","value":"dark","force":true}"#,
+    ] {
+        let extra = call_on_the_mac(&h, browser(), "set_tether_setting", arguments).await;
+        assert!(
+            matches!(&extra, Err(ToolFailure::Invalid(m)) if m.contains("a browser cannot pass")),
+            "{arguments}: {extra:?}"
+        );
+    }
+    let extra = call_on_the_mac(&h, browser(), "get_tether_settings", r#"{"key":"x"}"#).await;
+    assert!(matches!(extra, Err(ToolFailure::Invalid(_))), "{extra:?}");
+    // A bad value is the tool's own refusal.
+    assert!(matches!(
+        call_on_the_mac(
+            &h,
+            browser(),
+            "set_tether_setting",
+            r#"{"key":"appearance","value":"sepia"}"#
+        )
+        .await,
+        Err(ToolFailure::Invalid(_))
+    ));
+    assert!(app.changes().is_empty());
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
+async fn a_browser_cannot_set_what_the_host_does_not_offer() {
+    let app = std::sync::Arc::new(tether_core::app_host::fake::FakeAppHost::offering(&[
+        "slim_simulators",
+        "recording_format",
+    ]));
+    let host = app.clone();
+    let h = Harness::with(vec![], move |t| t.app = Some(host));
+    let refused = call_on_the_mac(
+        &h,
+        browser(),
+        "set_tether_setting",
+        r#"{"key":"show_touches","value":false}"#,
+    )
+    .await;
+    assert!(
+        matches!(&refused, Err(ToolFailure::Failed(m)) if m.starts_with("This Tether does not have the Show Touches setting")),
+        "{refused:?}"
+    );
+    assert!(app.changes().is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_still_asks_after_a_browser_changed_a_setting() {
+    let (h, app) = with_settings(vec![Some(tether_core::host::ApprovalDecision::Deny)]);
+    call_on_the_mac(
+        &h,
+        browser(),
+        "set_tether_setting",
+        r#"{"key":"show_touches","value":false}"#,
+    )
+    .await
+    .unwrap();
+    assert!(h.approvals.asked_titles().is_empty());
+    // The agent's own session is asked, and its answer (no) holds.
+    let declined = h
+        .call(
+            "set_tether_setting",
+            serde_json::json!({"key": "appearance", "value": "dark"}),
+        )
+        .await;
+    assert!(
+        matches!(declined, Err(ToolFailure::Denied(_))),
+        "{declined:?}"
+    );
+    assert_eq!(
+        h.approvals.asked_titles(),
+        ["Change Tether's Appearance setting?"]
+    );
+    assert_eq!(
+        app.changes(),
+        [("show_touches".to_owned(), "false".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn without_an_app_host_a_browser_is_told_the_settings_are_not_here() {
+    let h = Harness::new(vec![]);
+    let offered: Vec<&str> = RemoteTools::new(h.host.clone())
+        .tools()
+        .iter()
+        .map(|spec| spec.name())
+        .collect();
+    assert!(!offered.contains(&"get_tether_settings"), "{offered:?}");
+    let result = call_on_the_mac(&h, browser(), "get_tether_settings", "").await;
+    assert!(
+        matches!(&result, Err(ToolFailure::Invalid(m)) if m.contains("not available")),
+        "{result:?}"
+    );
+}

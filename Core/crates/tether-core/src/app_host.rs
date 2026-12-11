@@ -7,6 +7,11 @@
 //! an agent's to change (safety, automation, remote access, updates and the like) and the pane
 //! where the person changes each. The app refuses anything outside the table again, so a mistake
 //! on either side cannot open a setting that must stay closed.
+//!
+//! A host offers the settings of [`SETTABLE`] that mean something to it: the ones
+//! [`AppHost::read_settings`] returns. The app offers all of them; the standalone host
+//! (`tether-daemon`), which has no window, offers only the ones that change what it does itself.
+//! A setting a host does not offer is neither listed nor changed there.
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -27,6 +32,10 @@ pub struct SettingSpec {
     pub key: &'static str,
     /// What Settings calls it; shown in the question to the person.
     pub title: &'static str,
+    /// The pane of the Mac app's Settings window that holds it: `General`, `Appearance`,
+    /// `Simulators`, `Capture` or `Agents`. A host without that window (the browser page) groups
+    /// its settings the same way.
+    pub pane: &'static str,
     /// One short line on what it does.
     pub line: &'static str,
     pub kind: SettingKind,
@@ -41,6 +50,7 @@ pub const SETTABLE: [SettingSpec; 10] = [
     SettingSpec {
         key: "appearance",
         title: "Appearance",
+        pane: "Appearance",
         line: "Match the system, or always light or dark.",
         kind: SettingKind::Choice(&["system", "light", "dark"]),
         default: "system",
@@ -48,6 +58,7 @@ pub const SETTABLE: [SettingSpec; 10] = [
     SettingSpec {
         key: "play_sound_for_requests",
         title: "Play a Sound",
+        pane: "Agents",
         line: "A short sound when an agent needs the person and Tether is in the background.",
         kind: SettingKind::Toggle,
         default: "true",
@@ -55,6 +66,7 @@ pub const SETTABLE: [SettingSpec; 10] = [
     SettingSpec {
         key: "slim_simulators",
         title: "Slim Simulators",
+        pane: "Simulators",
         line: "Start simulators without optional background services, so they start faster and use less memory.",
         kind: SettingKind::Toggle,
         default: "true",
@@ -62,6 +74,7 @@ pub const SETTABLE: [SettingSpec; 10] = [
     SettingSpec {
         key: "show_in_menu_bar",
         title: "Show Tether in the Menu Bar",
+        pane: "General",
         line: "An item in the menu bar with server status and devices; Tether keeps running when its windows close.",
         kind: SettingKind::Toggle,
         default: "false",
@@ -69,6 +82,7 @@ pub const SETTABLE: [SettingSpec; 10] = [
     SettingSpec {
         key: "show_device_frame",
         title: "Show Device Frame",
+        pane: "General",
         line: "Draw the device around its screen in the mirror.",
         kind: SettingKind::Toggle,
         default: "true",
@@ -76,6 +90,7 @@ pub const SETTABLE: [SettingSpec; 10] = [
     SettingSpec {
         key: "show_touches",
         title: "Show Touches",
+        pane: "General",
         line: "Show a dot in the mirror where touches land.",
         kind: SettingKind::Toggle,
         default: "true",
@@ -83,6 +98,7 @@ pub const SETTABLE: [SettingSpec; 10] = [
     SettingSpec {
         key: "copy_screenshots_to_clipboard",
         title: "Copy Screenshots to Clipboard",
+        pane: "Capture",
         line: "Saving a screenshot from Tether's window also puts it on the clipboard.",
         kind: SettingKind::Toggle,
         default: "true",
@@ -90,6 +106,7 @@ pub const SETTABLE: [SettingSpec; 10] = [
     SettingSpec {
         key: "screenshots_include_frame",
         title: "Draw the Device Around Screenshots",
+        pane: "Capture",
         line: "Screenshots saved from Tether's window include the phone or tablet around the screen.",
         kind: SettingKind::Toggle,
         default: "false",
@@ -97,6 +114,7 @@ pub const SETTABLE: [SettingSpec; 10] = [
     SettingSpec {
         key: "recording_format",
         title: "Recording Format",
+        pane: "Capture",
         line: "The movie format recordings are saved in.",
         kind: SettingKind::Choice(&["mp4", "mov"]),
         default: "mp4",
@@ -104,6 +122,7 @@ pub const SETTABLE: [SettingSpec; 10] = [
     SettingSpec {
         key: "recordings_include_frame",
         title: "Draw the Device Around Recordings",
+        pane: "Capture",
         line: "Recordings include the phone or tablet around the screen.",
         kind: SettingKind::Toggle,
         default: "false",
@@ -306,6 +325,22 @@ impl SettingSpec {
         }
     }
 
+    /// The words a choice accepts; empty for a toggle.
+    pub fn choices(&self) -> &'static [&'static str] {
+        match self.kind {
+            SettingKind::Toggle => &[],
+            SettingKind::Choice(words) => words,
+        }
+    }
+
+    /// The sentence for a setting in [`SETTABLE`] that this host does not offer.
+    pub fn not_offered(&self) -> String {
+        format!(
+            "This Tether does not have the {} setting ({}); get_tether_settings lists the ones it has.",
+            self.title, self.key
+        )
+    }
+
     /// The accepted values in words, for the schema: `true or false`, `system, light or dark`.
     pub fn accepts(&self) -> String {
         match self.kind {
@@ -369,12 +404,19 @@ pub struct DiagnosticsExport {
 /// The app's settings and diagnostics.
 #[async_trait]
 pub trait AppHost: Send + Sync {
-    /// The current value of every setting in [`SETTABLE`].
+    /// The current value of every setting in [`SETTABLE`] this host offers. A key it leaves out
+    /// is not offered: `get_tether_settings` does not list it and `set_tether_setting` refuses it.
     async fn read_settings(&self) -> Result<Vec<SettingReading>, String>;
 
-    /// Changes one setting in [`SETTABLE`] to a value [`SettingSpec::parse_value`] returned, on
+    /// Changes one setting this host offers to a value [`SettingSpec::parse_value`] returned, on
     /// the models Settings uses, and answers with a sentence. A refusal is a sentence too.
     async fn change_setting(&self, key: &str, value: &str) -> Result<String, String>;
+
+    /// Whether this host writes a diagnostics zip. When it does not, `export_diagnostics` is not
+    /// offered.
+    fn exports_diagnostics(&self) -> bool {
+        true
+    }
 
     /// Collects the scrubbed diagnostics and writes the zip into `folder`, which exists. Never
     /// opens a window or Finder.
@@ -402,6 +444,7 @@ pub mod fake {
         changes: Mutex<Vec<(String, String)>>,
         exports: Mutex<Vec<String>>,
         refusal: Mutex<Option<String>>,
+        diagnostics: bool,
     }
 
     impl Default for FakeAppHost {
@@ -419,11 +462,26 @@ pub mod fake {
                 changes: Mutex::default(),
                 exports: Mutex::default(),
                 refusal: Mutex::default(),
+                diagnostics: true,
             }
         }
     }
 
     impl FakeAppHost {
+        /// A host that offers only `keys`, at their defaults, and writes no diagnostics: what the
+        /// standalone host looks like.
+        pub fn offering(keys: &[&str]) -> Self {
+            let host = Self {
+                diagnostics: false,
+                ..Self::default()
+            };
+            host.values
+                .lock()
+                .unwrap()
+                .retain(|r| keys.contains(&r.key.as_str()));
+            host
+        }
+
         /// The changes it was asked for, in order: key and value.
         pub fn changes(&self) -> Vec<(String, String)> {
             self.changes.lock().unwrap().clone()
@@ -475,6 +533,10 @@ pub mod fake {
             Ok(format!("Set {key} to {value}."))
         }
 
+        fn exports_diagnostics(&self) -> bool {
+            self.diagnostics
+        }
+
         async fn export_diagnostics(&self, folder: &str) -> Result<DiagnosticsExport, String> {
             if let Some(message) = self.refusal.lock().unwrap().clone() {
                 return Err(message);
@@ -519,6 +581,28 @@ mod tests {
             assert_eq!(spec.key, normalize_key(spec.key), "{}", spec.key);
             assert!(spec.parse_value(&spec.json_value(spec.default)).is_ok());
         }
+    }
+
+    #[test]
+    fn each_setting_names_a_pane_of_the_macs_settings() {
+        for spec in SETTABLE {
+            assert!(
+                ["General", "Appearance", "Simulators", "Capture", "Agents"].contains(&spec.pane),
+                "{}: {}",
+                spec.key,
+                spec.pane
+            );
+        }
+        let format = SETTABLE
+            .iter()
+            .find(|s| s.key == "recording_format")
+            .unwrap();
+        assert_eq!(format.choices(), ["mp4", "mov"]);
+        assert_eq!(SETTABLE[2].choices(), [] as [&str; 0]);
+        assert_eq!(
+            format.not_offered(),
+            "This Tether does not have the Recording Format setting (recording_format); get_tether_settings lists the ones it has."
+        );
     }
 
     #[test]

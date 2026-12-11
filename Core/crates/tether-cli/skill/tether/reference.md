@@ -58,15 +58,18 @@ Tether may offer more tools than this file lists.
 - `select_device`: `device`. Selects it in Tether's sidebar.
 - `start_mirroring`, `stop_mirroring`, `reconnect_mirroring`: `device`. Booted devices only;
   stopping leaves the device running.
-- `get_tether_settings`: no arguments. Settings an agent may read, one JSON line each (key, value,
-  accepted values), and the keys only the person changes.
+- `get_tether_settings`: no arguments. The settings this Tether has that an agent may read, one JSON
+  line each (key, title, Settings pane, value, accepted values, and the choices for a choice setting), and
+  the keys only the person changes.
 - `set_tether_setting` (asks the person; names the old and new value): `key`*, `value`*. Only a few
   harmless settings: appearance, sound for requests, slim simulators, menu bar item, device
   frame, show touches, and screenshot and recording options. Safety, Automation, remote access, the
-  MCP switch, login item, command-line tool and updates are refused, naming the Settings pane.
+  MCP switch, login item, command-line tool and updates are refused, naming the Settings pane; a
+  setting get_tether_settings does not list is refused too. The standalone host has only
+  `slim_simulators` (simulators it boots start slim) and `recording_format`.
 - `export_diagnostics`: `folder` (an absolute path; default ~/Downloads). Writes the scrubbed
   diagnostics zip of Help ▸ Export Diagnostics… and returns its path and sections. No approval, no
-  window, nothing sent.
+  window, nothing sent. Tether.app only.
 - `start_browser_pairing` (asks the person every time, unless named in --allow): `network`
   (also serve the page over HTTPS on the local network), `allow_hosts` (names of a proxy on this
   Mac that forwards to the page, such as a tailnet name). Turns remote control and browser access
@@ -479,6 +482,12 @@ loopback HTTP MCP bridge), `--device-set <path>`, `--state-dir <path>`, `--allow
 `--demo`, `--detached`, `--json` and `--socket <path>`. The network tools work with either host;
 `--browser-network-capture` also offers them to paired browsers, which then see the credentials
 apps send.
+
+The standalone host has two of Tether's settings, kept in `Settings.json` in its state folder:
+`slim_simulators` (on by default: the simulators it boots start without optional background
+services) and `recording_format` (MP4 or MOV). `tether settings` lists them and `tether settings
+set` changes one, asking in the daemon's terminal like any change. `tether diagnostics` needs
+Tether.app.
 
 For an Android host, use `tether serve --android-only --boot-avd <avd-id>`. You can repeat
 `--boot-avd` or boot an emulator from another terminal with `tether boot <avd-id>`. Use

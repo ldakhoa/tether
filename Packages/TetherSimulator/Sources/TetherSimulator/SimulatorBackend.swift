@@ -39,6 +39,7 @@ public final class SimulatorBackend: DeviceBackend {
     private let developerDirectoryOverride: URL?
     private let deviceSetPathOverride: URL?
     private let networkRouteDirectory: URL?
+    private let bootsSlim: @Sendable () -> Bool
     private let state = Mutex(State())
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
     /// Coalesces bursts of CoreSimulator notifications into one snapshot.
@@ -52,10 +53,17 @@ public final class SimulatorBackend: DeviceBackend {
     /// - Parameter networkRouteDirectory: Where the library that routes a simulator's apps through
     ///   a capture proxy is built. Defaults to Tether's folder in Application Support; a host with
     ///   a state folder of its own passes one inside it.
-    public init(developerDirectory: URL? = nil, deviceSetPath: URL? = nil, networkRouteDirectory: URL? = nil) {
+    /// - Parameter bootsSlim: Read at each boot; when it returns true, every boot is slim, as if
+    ///   the options had asked for it. For a host whose own setting decides (the standalone host's
+    ///   Slim Simulators); the app passes the choice in each boot's options instead.
+    public init(
+        developerDirectory: URL? = nil, deviceSetPath: URL? = nil, networkRouteDirectory: URL? = nil,
+        bootsSlim: @escaping @Sendable () -> Bool = { false }
+    ) {
         self.developerDirectoryOverride = developerDirectory
         self.deviceSetPathOverride = deviceSetPath
         self.networkRouteDirectory = networkRouteDirectory
+        self.bootsSlim = bootsSlim
     }
 
     deinit {
@@ -97,7 +105,7 @@ public final class SimulatorBackend: DeviceBackend {
 
     /// Boots the simulator and waits until its UI can take input.
     ///
-    /// With `options.slim`, on a runtime listed in `SimulatorSlimBoot.measuredRuntimes`, the boot
+    /// With `options.slim` (or when the backend's `bootsSlim` says so), on a runtime listed in `SimulatorSlimBoot.measuredRuntimes`, the boot
     /// leaves the services in `SimulatorSlimBoot.disabledServices` off (see `SimulatorSlimBoot`
     /// for how). The choice lasts for this boot only: the next boot, by Tether, Xcode or
     /// Simulator.app, runs every service unless it asks for slim again. The boot is recorded as
@@ -106,7 +114,7 @@ public final class SimulatorBackend: DeviceBackend {
     public func boot(_ id: DeviceID, options: BootOptions) async throws {
         let (connection, device) = try await bridgeDevice(id)
         let info = device.info()
-        let slim = options.slim
+        let slim = (options.slim || bootsSlim())
             && SimulatorSlimBoot.supports(
                 platform: SimulatorMapping.platform(
                     runtimeIdentifier: info.runtimeIdentifier, platformIdentifier: info.runtimePlatformIdentifier,

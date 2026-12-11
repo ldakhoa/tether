@@ -2989,7 +2989,7 @@ pub static COMMANDS: &[Cmd] = &[
         usage: "[list] | set <key> <value>",
         options: &[],
         max_positionals: 3,
-        notes: "list shows each setting's key, value, accepted values and a line about it, and names the settings only the person changes. set asks the person at the Mac to approve, naming the setting, the old value and the new one; the command waits for the answer and exits 4 if they decline. Only harmless settings can be changed, and the change reaches the running app at once. Safety, Automation, remote access, the MCP switch, login item, command-line tool and updates are refused, with the pane where the person changes them.",
+        notes: "list shows each setting this Tether has (key, title, Settings pane, value, accepted values and a line about it), and names the settings only the person changes. set asks the person at the Mac to approve, naming the setting, the old value and the new one; the command waits for the answer and exits 4 if they decline. Only harmless settings can be changed, and the change reaches the running app at once. Safety, Automation, remote access, the MCP switch, login item, command-line tool and updates are refused, with the pane where the person changes them. The standalone host (tether serve) has only slim_simulators and recording_format, kept in its state folder, and asks in its terminal.",
         example: "tether settings\n  tether settings set appearance dark\n  tether settings set slim_simulators off",
         build: settings,
     },
@@ -3005,7 +3005,7 @@ pub static COMMANDS: &[Cmd] = &[
         )
         .short('o')],
         max_positionals: 0,
-        notes: "The same file as Help ▸ Export Diagnostics…: names, the user name, the home folder, serial numbers and device identifiers are removed. It needs no approval, opens no window or Finder, and sends nothing anywhere; the person attaches it to a bug report themselves.",
+        notes: "The same file as Help ▸ Export Diagnostics…: names, the user name, the home folder, serial numbers and device identifiers are removed. It needs no approval, opens no window or Finder, and sends nothing anywhere; the person attaches it to a bug report themselves. It needs Tether.app: the standalone host does not offer it.",
         example: "tether diagnostics\n  tether diagnostics --output ./reports",
         build: diagnostics,
     },

@@ -6,6 +6,10 @@
 //! setting asks the person first, with the setting, its old value and the new one, because it
 //! changes their app. What can be changed is one table ([`crate::app_host::SETTABLE`]); a name
 //! outside it is refused here, before anyone is asked, with the pane where the person changes it.
+//! A host offers the part of that table it has (the keys its `read_settings` returns): the
+//! settings are listed and changed only there, and a key it does not offer is refused before
+//! anyone is asked. A paired browser reads and changes the same settings without being asked
+//! (pairing is its consent, see `remote.rs`).
 
 use std::path::PathBuf;
 
@@ -66,10 +70,10 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::GetTetherSettings => {
-            "Read the settings of Tether itself that an agent may change (appearance, the sound for requests, slim simulators, the menu bar item, the mirror's device frame and touches, and screenshot and recording options) as JSON: each with its key, current value, accepted values and one short line on what it does. Not device settings (get_device_settings). Safety, automation, remote access, the login item, the command-line tool and updates are the person's alone; set_tether_setting refuses them."
+            "Read the settings of Tether itself that an agent may change (in the app: appearance, the sound for requests, slim simulators, the menu bar item, the mirror's device frame and touches, and screenshot and recording options; the standalone host has only the ones that change what it does itself) as JSON: each with its key, title, the Settings pane it is in, current value, accepted values (and for a choice, choices) and one short line on what it does. Not device settings (get_device_settings). Safety, automation, remote access, the login item, the command-line tool and updates are the person's alone; set_tether_setting refuses them."
         }
         Tool::SetTetherSetting => {
-            "Change one of Tether's own settings that get_tether_settings lists, after the user approves; the question names the setting, its old value and the new one. The change reaches the running app at once, as if made in Settings, and lasts until changed back. Use it only when the user asks. Anything else is refused without asking, with where the person changes it: the MCP server, Safety, Automation, remote access, the login item, the command-line tool and updates are never an agent's to change."
+            "Change one of Tether's own settings that get_tether_settings lists (a setting it does not list is refused), after the user approves; the question names the setting, its old value and the new one. The change reaches the running app at once, as if made in Settings, and lasts until changed back. Use it only when the user asks. Anything else is refused without asking, with where the person changes it: the MCP server, Safety, Automation, remote access, the login item, the command-line tool and updates are never an agent's to change."
         }
         Tool::ExportDiagnostics => {
             "Write Tether's diagnostics to a zip on this Mac and return its path and the sections it holds: the same file as Help ▸ Export Diagnostics…, with names, the user name, the home folder, serial numbers and device identifiers removed. It goes to ~/Downloads unless folder says otherwise. Nothing is sent anywhere and no window opens. Use it when the user wants to attach diagnostics to a bug report, or to look into why Tether misbehaves."
@@ -199,17 +203,18 @@ fn app_host(host: &ToolHost) -> Result<&std::sync::Arc<dyn AppHost>, ToolFailure
         .ok_or_else(|| ToolFailure::Failed("This Tether has no settings to read or change.".into()))
 }
 
-/// The current value of `spec`, from the app's readings, or its default when the app said none.
+/// The current value of `spec`, from the host's readings. A setting the host did not report is
+/// one it does not offer, and is refused.
 pub async fn current_value(host: &ToolHost, spec: &SettingSpec) -> Result<String, ToolFailure> {
     let readings = app_host(host)?
         .read_settings()
         .await
         .map_err(ToolFailure::Failed)?;
-    Ok(readings
+    readings
         .into_iter()
         .find(|r| r.key == spec.key)
         .map(|r| r.value)
-        .unwrap_or_else(|| spec.default.to_owned()))
+        .ok_or_else(|| ToolFailure::Failed(spec.not_offered()))
 }
 
 pub async fn run(host: &ToolHost, call: &TetherCall) -> Result<ToolOutput, ToolFailure> {
@@ -225,25 +230,32 @@ async fn get(host: &ToolHost) -> Result<ToolOutput, ToolFailure> {
         .read_settings()
         .await
         .map_err(ToolFailure::Failed)?;
+    // Only the settings this host offers, in the table's order.
     let entries: Vec<String> = SETTABLE
         .iter()
-        .map(|spec| {
-            let value = readings
-                .iter()
-                .find(|r| r.key == spec.key)
-                .map_or(spec.default, |r| r.value.as_str());
+        .filter_map(|spec| {
+            let value = readings.iter().find(|r| r.key == spec.key)?;
             let mut entry = Map::new();
             entry.insert("key".into(), json!(spec.key));
-            entry.insert("value".into(), spec.json_value(value));
+            entry.insert("title".into(), json!(spec.title));
+            entry.insert("pane".into(), json!(spec.pane));
+            entry.insert("value".into(), spec.json_value(&value.value));
+            if !spec.choices().is_empty() {
+                entry.insert("choices".into(), json!(spec.choices()));
+            }
             entry.insert("accepts".into(), json!(spec.accepts()));
             entry.insert("line".into(), json!(spec.line));
-            format!("    {}", Value::Object(entry))
+            Some(format!("    {}", Value::Object(entry)))
         })
         .collect();
     let person_only: Vec<&str> = PROTECTED.iter().map(|p| p.key).collect();
+    let settings = if entries.is_empty() {
+        "[]".to_owned()
+    } else {
+        format!("[\n{}\n  ]", entries.join(",\n"))
+    };
     let text = format!(
-        "{{\n  \"settings\": [\n{}\n  ],\n  \"only_the_person_changes\": {}\n}}",
-        entries.join(",\n"),
+        "{{\n  \"settings\": {settings},\n  \"only_the_person_changes\": {}\n}}",
         json!(person_only)
     );
     Ok(ToolOutput::text(text).with_summary("Read Tether's settings"))

@@ -218,8 +218,9 @@ impl ToolHost {
 
     /// Whether `tools/list` offers `tool`: the `lookin_*` tools need a Lookin host, the
     /// `network_*` tools a network host, the alert tools a prompt host, the web view tools a
-    /// web inspector host, the window tools a window host, the Tether tools an app host and
-    /// `start_browser_pairing` a browser host.
+    /// web inspector host, the window tools a window host, the Tether tools an app host
+    /// (`export_diagnostics` one that writes diagnostics) and `start_browser_pairing` a browser
+    /// host.
     pub fn offers(&self, tool: Tool) -> bool {
         (self.lookin.is_some() || !tool.is_lookin())
             && (self.prompts.is_some() || !tool.is_alert())
@@ -227,7 +228,10 @@ impl ToolHost {
             && (self.network.is_some() || !tool.is_network())
             && (self.build_history.is_some() || tool != Tool::BuildHistory)
             && (self.window.is_some() || !tool.is_window())
-            && (self.app.is_some() || !tool.is_tether_app())
+            && match &self.app {
+                Some(app) => tool != Tool::ExportDiagnostics || app.exports_diagnostics(),
+                None => !tool.is_tether_app(),
+            }
             && (self.rolling_buffer.is_some() || !tool.is_buffer())
             && (self.browser.is_some() || tool != Tool::StartBrowserPairing)
     }

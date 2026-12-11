@@ -159,6 +159,110 @@ async fn get_lists_every_settable_setting_with_its_value_and_a_short_line() {
 }
 
 #[tokio::test]
+async fn each_entry_carries_its_title_pane_and_choices_for_a_settings_window() {
+    let (h, _) = setup(vec![]);
+    let json = settings_json(&h.text("get_tether_settings", json!({})).await);
+    let settings = json["settings"].as_array().unwrap();
+    for (entry, spec) in settings.iter().zip(SETTABLE) {
+        assert_eq!(entry["title"], spec.title);
+        assert_eq!(entry["pane"], spec.pane);
+        if spec.choices().is_empty() {
+            assert!(entry.get("choices").is_none(), "{}", spec.key);
+            assert!(entry["value"].is_boolean(), "{}", spec.key);
+        } else {
+            assert_eq!(entry["choices"], json!(spec.choices()));
+            assert!(entry["value"].is_string(), "{}", spec.key);
+        }
+    }
+    let format = settings
+        .iter()
+        .find(|s| s["key"] == "recording_format")
+        .unwrap();
+    assert_eq!(format["pane"], "Capture");
+    assert_eq!(format["choices"], json!(["mp4", "mov"]));
+    assert_eq!(format["value"], "mp4");
+}
+
+/// A host like the standalone one: two settings and no diagnostics.
+fn subset(script: Vec<Option<ApprovalDecision>>) -> (Harness, Arc<FakeAppHost>) {
+    let app = Arc::new(FakeAppHost::offering(&[
+        "slim_simulators",
+        "recording_format",
+    ]));
+    let host = app.clone();
+    let h = Harness::with(script, move |t| t.app = Some(host));
+    (h, app)
+}
+
+#[tokio::test]
+async fn a_host_lists_only_the_settings_it_offers() {
+    let (h, _) = subset(vec![]);
+    let json = settings_json(&h.text("get_tether_settings", json!({})).await);
+    let keys: Vec<&str> = json["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["slim_simulators", "recording_format"]);
+    // The person-only names are the same on every host.
+    assert_eq!(
+        json["only_the_person_changes"].as_array().unwrap().len(),
+        PROTECTED.len()
+    );
+}
+
+#[tokio::test]
+async fn a_host_with_no_settings_lists_an_empty_array() {
+    let app = Arc::new(FakeAppHost::offering(&[]));
+    let h = Harness::with(vec![], move |t| t.app = Some(app));
+    let json = settings_json(&h.text("get_tether_settings", json!({})).await);
+    assert_eq!(json["settings"], json!([]));
+}
+
+#[tokio::test]
+async fn a_setting_the_host_does_not_offer_is_refused_before_anyone_is_asked() {
+    let (h, app) = subset(vec![Some(ApprovalDecision::AllowOnce)]);
+    let refused = failure(
+        h.call(
+            "set_tether_setting",
+            json!({"key": "show_touches", "value": false}),
+        )
+        .await,
+    );
+    assert_eq!(
+        refused,
+        "This Tether does not have the Show Touches setting (show_touches); get_tether_settings lists the ones it has."
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+    assert!(app.changes().is_empty());
+    // One it offers still asks and changes.
+    let text = h
+        .text(
+            "set_tether_setting",
+            json!({"key": "recording_format", "value": "mov"}),
+        )
+        .await;
+    assert!(text.starts_with("Changed Recording Format"), "{text}");
+    assert_eq!(h.approvals.asked_titles().len(), 1);
+    assert_eq!(app.value("recording_format").as_deref(), Some("mov"));
+}
+
+#[tokio::test]
+async fn a_host_that_writes_no_diagnostics_does_not_offer_the_export() {
+    let (h, _) = subset(vec![]);
+    assert!(h.host.offers(Tool::GetTetherSettings));
+    assert!(h.host.offers(Tool::SetTetherSetting));
+    assert!(!h.host.offers(Tool::ExportDiagnostics));
+    assert!(
+        !h.session
+            .offered_tools()
+            .await
+            .contains(&Tool::ExportDiagnostics)
+    );
+}
+
+#[tokio::test]
 async fn get_reports_what_the_app_holds_now() {
     let (h, app) = setup(vec![Some(ApprovalDecision::AllowOnce)]);
     h.text(

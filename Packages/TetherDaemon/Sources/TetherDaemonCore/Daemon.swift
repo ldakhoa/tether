@@ -40,7 +40,9 @@ public enum Daemon {
         try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { if scratch { try? FileManager.default.removeItem(at: state) } }
 
-        let registry = DeviceRegistry(backends: backends(for: options, state: state))
+        // The few of Tether's settings that mean something without the app (`DaemonAppControl`).
+        let settings = DaemonAppControl(file: state.appending(path: "Settings.json"))
+        let registry = DeviceRegistry(backends: backends(for: options, state: state, settings: settings))
         // The standalone host's own capture proxy. Its certificate and ports stay in the state
         // folder, so they are never the app's.
         var network: ProxyNetworkCaptureService?
@@ -55,7 +57,10 @@ public enum Daemon {
         let temporary = TemporarySimulatorRecord(fileURL: state.appending(path: "TemporarySimulators.json"))
         let lookin = LookinClient()
         let recorder = SurfaceRecorder(options: {
-            RecordingOptions(directory: state.appending(path: "Recordings"), writeIndex: IndexedRecordingService.writesIndex)
+            RecordingOptions(
+                container: settings.recordingFormat, directory: state.appending(path: "Recordings"),
+                writeIndex: IndexedRecordingService.writesIndex
+            )
         })
         let recordings = IndexedRecordingService(recorder)
         let rollingBuffer = RollingBufferStore(registry: registry)
@@ -86,7 +91,7 @@ public enum Daemon {
                 derivedDataFolder: state.appending(path: "Builds"),
                 cachesFolder: state.appending(path: "Caches"),
                 lookin: lookin, network: network, prompts: PromptRecognizer(), webInspector: WebInspectorClient(),
-                browser: browser, headless: true, temporarySimulators: temporary,
+                app: settings, browser: browser, headless: true, temporarySimulators: temporary,
                 buildHistoryStore: state.appending(path: "BuildHistory.json")
             )
         )
@@ -175,7 +180,7 @@ public enum Daemon {
         output.emit("stopped", "Tether daemon stopped.")
     }
 
-    private static func backends(for options: DaemonOptions, state: URL) -> [any DeviceBackend] {
+    private static func backends(for options: DaemonOptions, state: URL, settings: DaemonAppControl) -> [any DeviceBackend] {
         if options.demo {
             if options.androidOnly || !options.bootAVDs.isEmpty {
                 let avds = [
@@ -190,7 +195,10 @@ public enum Daemon {
         }
         let android: [any DeviceBackend] = [AndroidBackend(), AndroidPhysicalBackend()]
         if options.androidOnly { return android }
-        let simulators = SimulatorBackend(deviceSetPath: options.deviceSet, networkRouteDirectory: state.appending(path: "NetworkRouting"))
+        let simulators = SimulatorBackend(
+            deviceSetPath: options.deviceSet, networkRouteDirectory: state.appending(path: "NetworkRouting"),
+            bootsSlim: { settings.slimSimulators }
+        )
         return [simulators] + android
     }
 

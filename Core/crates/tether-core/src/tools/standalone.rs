@@ -1,6 +1,7 @@
 //! The tools that need Tether.app. Every other tool works on the standalone host too
-//! (`tether-daemon`, which `tether serve` runs). That host has no window, none of the app's
-//! settings and no one watching to hand over to.
+//! (`tether-daemon`, which `tether serve` runs). That host has no window, only the few of the
+//! app's settings that change what it does itself, no diagnostics export and no one watching to
+//! hand over to.
 //!
 //! A new tool works there, or is listed here with the reason. `tests/standalone.rs` holds this
 //! list to what a server without those parts refuses, and `Packages/TetherDaemon` to what the
@@ -18,7 +19,6 @@ pub enum Refusal {
 }
 
 const WINDOW: &str = "It changes what Tether's window shows.";
-const APP: &str = "It reads or changes Tether.app itself.";
 
 pub const NOT_STANDALONE: &[(Tool, Refusal, &str)] = &[
     (Tool::SelectDevice, Refusal::NotListed, WINDOW),
@@ -41,7 +41,9 @@ pub const NOT_STANDALONE: &[(Tool, Refusal, &str)] = &[
         Refusal::WhenCalled,
         "No one is there to hand over to unless a person watches the terminal.",
     ),
-    (Tool::GetTetherSettings, Refusal::NotListed, APP),
-    (Tool::SetTetherSetting, Refusal::NotListed, APP),
-    (Tool::ExportDiagnostics, Refusal::NotListed, APP),
+    (
+        Tool::ExportDiagnostics,
+        Refusal::NotListed,
+        "It collects Tether.app's diagnostics: its logs, settings and the Mac's state.",
+    ),
 ];
