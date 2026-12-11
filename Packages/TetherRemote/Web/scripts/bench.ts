@@ -51,9 +51,15 @@ const WEB_ROOT = join(REMOTE_PACKAGE, 'Sources/TetherRemoteHost/Web');
 export const DEMO_SCENARIOS = ['idle', 'drag', 'ui-churn', 'duo-fold', 'stall', 'jitter'] as const;
 /** The scenarios against a real simulator (`--simulator`). */
 export const SIMULATOR_SCENARIOS = ['sim-animation', 'sim-scroll', 'sim-pause', 'sim-detail', 'sim-detail-text', 'sim-duo-fold'] as const;
+/**
+ * The scenarios that switch back and forth (devices, the Tools panel's tabs, hiding the page, a
+ * second page) for a while and compare the Duo's folds before and after: against the demo host,
+ * and against two simulators. Long, so they run only when named in `--scenarios`.
+ */
+export const SWITCHING_SCENARIOS = ['switching', 'sim-switching'] as const;
 /** The scenarios against the standalone daemon (`--standalone`). */
 export const STANDALONE_SCENARIOS = ['standalone-drag'] as const;
-const SCENARIOS = [...DEMO_SCENARIOS, ...SIMULATOR_SCENARIOS, ...STANDALONE_SCENARIOS] as const;
+const SCENARIOS = [...DEMO_SCENARIOS, ...SIMULATOR_SCENARIOS, ...STANDALONE_SCENARIOS, ...SWITCHING_SCENARIOS] as const;
 type ScenarioName = (typeof SCENARIOS)[number];
 
 /** Only simulators with this name prefix are ever driven (see Scripts/with-simulator.sh). */
@@ -75,6 +81,12 @@ const USAGE = `usage: Scripts/bench-web.sh [options]
   --scenarios <list>   comma-separated subset of ${DEMO_SCENARIOS.join(', ')} against the demo
                        host (default: all), or of ${SIMULATOR_SCENARIOS.join(', ')} with
                        --simulator (default: all; sim-duo-fold needs an iPhone Duo)
+  --switches <n>       rounds of switching in ${SWITCHING_SCENARIOS.join(' and ')} (default 12)
+  --hidden-seconds <s> how long the page stays hidden and frozen behind a second page in those
+                       scenarios, every third round (default 8)
+  --other-simulator <udid>  the simulator sim-switching switches to and from (a plain iPhone, or
+                       a second Duo); the Duo is --simulator's. Also named TetherTest-... and
+                       booted in the same slot
   --simulator <udid>   measure this simulator instead of the demo host: the host serves only it,
                        and moving content is opened in its browser. It must be named TetherTest-...
                        and booted, so start the run as
@@ -110,6 +122,12 @@ export interface Options {
   buildOnly: boolean;
   /** The simulator to measure, in place of the demo host. */
   simulator?: string;
+  /** The second simulator `sim-switching` switches to and from. */
+  otherSimulator?: string;
+  /** Rounds of switching in the switching scenarios. */
+  switches: number;
+  /** How long the page stays hidden (and frozen) behind a second page each time. */
+  hiddenSeconds: number;
   /** Measure the standalone daemon, in place of the demo host. */
   standalone?: boolean;
   chrome: string;
@@ -133,6 +151,8 @@ export function parseOptions(argv: string[]): Options {
     animate: 60,
     jitter: 8,
     dragRate: 90,
+    switches: 12,
+    hiddenSeconds: 8,
     scenarios: [...DEMO_SCENARIOS],
     check30: true,
     build: true,
@@ -174,6 +194,14 @@ export function parseOptions(argv: string[]): Options {
         options.simulator = udid.toUpperCase();
         break;
       }
+      case '--other-simulator': {
+        const udid = value(argument);
+        if (!UDID_PATTERN.test(udid)) fail(`--other-simulator takes a simulator's UDID, not "${udid}"`);
+        options.otherSimulator = udid.toUpperCase();
+        break;
+      }
+      case '--switches': options.switches = Number(value(argument)); break;
+      case '--hidden-seconds': options.hiddenSeconds = Number(value(argument)); break;
       case '--standalone': options.standalone = true; break;
       case '--build-only': options.buildOnly = true; break;
       case '--no-30fps-check': options.check30 = false; break;
@@ -191,7 +219,7 @@ export function parseOptions(argv: string[]): Options {
       default: fail(`unknown argument ${argument}\n\n${USAGE}`);
     }
   }
-  const simulatorNames = SIMULATOR_SCENARIOS as readonly string[];
+  const simulatorNames: readonly string[] = [...SIMULATOR_SCENARIOS, 'sim-switching'];
   const standaloneNames = STANDALONE_SCENARIOS as readonly string[];
   if (!options.standalone) {
     const standaloneOnly = options.scenarios.filter((name) => standaloneNames.includes(name));
@@ -217,6 +245,11 @@ export function parseOptions(argv: string[]): Options {
   }
   for (const [name, number] of [['--seconds', options.seconds], ['--warmup', options.warmup], ['--animate', options.animate]] as const) {
     if (!Number.isFinite(number) || number <= 0) fail(`${name} takes a positive number`);
+  }
+  if (!Number.isInteger(options.switches) || options.switches < 1) fail('--switches takes a whole number of rounds, at least 1');
+  if (!(options.hiddenSeconds >= 8)) fail('--hidden-seconds takes a number of seconds, at least 8 (a fold on the second page takes that long)');
+  if (options.scenarios.includes('sim-switching') && !options.otherSimulator) {
+    fail('sim-switching switches between two simulators: pass --other-simulator <udid> too');
   }
   if (!Number.isFinite(options.jitter) || options.jitter < 0) fail('--jitter takes a number of milliseconds');
   if (!Number.isFinite(options.dragRate) || options.dragRate < 1 || options.dragRate > 1000) fail('--drag-rate takes a number of moves a second, from 1 to 1000');
@@ -326,6 +359,8 @@ export interface HostSecond {
   encodeMs?: { median: number; worst: number };
   /** The encoder's target bitrate at the end of that second, in megabits a second. */
   targetMbps?: number;
+  /** The encoded picture's size, `width×height`. */
+  size?: string;
 
   stream: number;
   source: number;
@@ -347,13 +382,14 @@ export function parseStatisticsLine(line: string, arrivedMs: number): HostSecond
   const match = /stream (\d+): source (\d+)\/s encoded (\d+)\/s \(paced (\d+), replaced (\d+), congested (\d+)\) encoder dropped (\d+) sent (\d+)\/s ([\d.]+) Mb\/s \(largest \d+ KB, (\d+) key\)/.exec(line);
   if (!match) return null;
   const [, stream, source, encoded, paced, replaced, congested, encoderDropped, sent, mbps, keyframes] = match;
-  const rest = /arrival→encoded ([\d.]+)\/([\d.]+) ms gaps (-|[\d.]+)\/(-|[\d.]+)\/(-|[\d.]+) ms queued ≤\d+ KB; \d+×\d+ at ([\d.]+) Mb\/s/.exec(line);
+  const rest = /arrival→encoded ([\d.]+)\/([\d.]+) ms gaps (-|[\d.]+)\/(-|[\d.]+)\/(-|[\d.]+) ms queued ≤\d+ KB; (\d+×\d+) at ([\d.]+) Mb\/s/.exec(line);
   return {
     arrivedMs,
     ...(rest ? {
       encodeMs: { median: Number(rest[1]), worst: Number(rest[2]) },
       gapMs: rest[3] === '-' ? null : { min: Number(rest[3]), median: Number(rest[4]), max: Number(rest[5]) },
-      targetMbps: Number(rest[6]),
+      size: rest[6],
+      targetMbps: Number(rest[7]),
     } : {}),
     stream: Number(stream),
     source: Number(source),
@@ -374,6 +410,8 @@ interface Host {
   model: string[];
   /** The foldable's timeline lines (`fold <stream> <host µs> start|switched|picture|done`). */
   folds: string[];
+  /** The host's `live …` lines: how many of its streaming objects exist, each time that changed. */
+  live: { arrivedMs: number; counts: Record<string, number> }[];
   output: string[];
   /** The pairing code the host opened. */
   code: string;
@@ -382,11 +420,11 @@ interface Host {
 
 /** The arguments that start the host: the demo devices, or only one simulator. Private to the runner, exported for tests. */
 export function hostArguments(
-  source: { simulator: string } | { animate: number; jitter?: number },
+  source: { simulator: string; others?: string[] } | { animate: number; jitter?: number },
   port: number, codeFile: string, stateDir: string,
 ): string[] {
   const devices = 'simulator' in source
-    ? ['--only', source.simulator]
+    ? [source.simulator, ...(source.others ?? [])].flatMap((udid) => ['--only', udid])
     : ['--demo', ...(source.animate ? ['--animate', String(source.animate)] : []), ...((source.jitter ?? 0) > 0 ? ['--jitter', String(source.jitter)] : [])];
   return [
     ...devices, '--browser', String(port), '--no-bonjour', '--pair',
@@ -395,17 +433,17 @@ export function hostArguments(
 }
 
 async function startHost(
-  binary: string, animate: number, label: string, jitter = 0, simulator?: string,
+  binary: string, animate: number, label: string, jitter = 0, simulator?: string, others: string[] = [],
 ): Promise<Host> {
   const state = makeTemporaryFolder(`host-${label}`);
   const codeFile = join(state, 'pairing-code.txt');
   const stateDir = join(state, 'state');
   mkdirSync(stateDir);
   const port = await freePort();
-  const args = hostArguments(simulator ? { simulator } : { animate, jitter }, port, codeFile, stateDir);
+  const args = hostArguments(simulator ? { simulator, others } : { animate, jitter }, port, codeFile, stateDir);
   const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
   cleanups.push(() => stopProcess(child));
-  const host: Host = { port, seconds: [], model: [], folds: [], output: [], code: '', child };
+  const host: Host = { port, seconds: [], model: [], folds: [], live: [], output: [], code: '', child };
   let pending = '';
   const take = (chunk: Buffer) => {
     pending += chunk.toString('utf8');
@@ -419,6 +457,7 @@ async function startHost(
       if (second) host.seconds.push(second);
       if (line.startsWith('model ')) host.model.push(line);
       if (line.startsWith('fold ')) host.folds.push(line);
+      if (line.startsWith('live ')) host.live.push({ arrivedMs: Date.now(), counts: parseLiveCounts(line) });
     }
   };
   child.stdout.on('data', take);
@@ -497,7 +536,7 @@ async function startDaemon(binary: string): Promise<{ host: Host; link: string }
   const port = await freePort();
   const child = spawn(binary, daemonArguments(port, stateDir, socket, WEB_ROOT), { stdio: ['ignore', 'pipe', 'pipe'] });
   cleanups.push(() => stopProcess(child));
-  const host: Host = { port, seconds: [], model: [], output: [], code: '', child };
+  const host: Host = { port, seconds: [], model: [], folds: [], live: [], output: [], code: '', child };
   let link = '';
   // Each stream is split into lines by itself, so that a message on one cannot break an event on the other.
   for (const stream of [child.stdout, child.stderr]) {
@@ -718,7 +757,12 @@ interface Chrome {
   child: ChildProcess;
 }
 
-async function startChrome(executable: string): Promise<Chrome> {
+/**
+ * Starts headless Chrome. `backgrounding` lets it treat a page behind another as a real browser
+ * treats a background tab (hidden, its timers throttled, no animation frames); without it every
+ * page runs as if in front, which the measuring scenarios need.
+ */
+async function startChrome(executable: string, backgrounding = false): Promise<Chrome> {
   if (!existsSync(executable)) {
     fail(`Google Chrome was not found at ${executable}; set TETHER_BENCH_CHROME to its executable`);
   }
@@ -733,9 +777,11 @@ async function startChrome(executable: string): Promise<Chrome> {
     '--disable-sync',
     '--disable-default-apps',
     '--disable-background-networking',
-    '--disable-renderer-backgrounding',
-    '--disable-background-timer-throttling',
-    '--disable-backgrounding-occluded-windows',
+    ...(backgrounding ? [] : [
+      '--disable-renderer-backgrounding',
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+    ]),
     '--mute-audio',
     'about:blank',
   ];
@@ -789,6 +835,7 @@ class Page {
     });
     await page.send('Page.enable');
     await page.send('Runtime.enable');
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_PROBE });
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: viewport.width, height: viewport.height, deviceScaleFactor: viewport.ratio, mobile: false,
     });
@@ -800,6 +847,10 @@ class Page {
 
   send(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     return this.#cdp.send(method, params, this.#session);
+  }
+
+  get targetId(): string {
+    return this.#targetId;
   }
 
   async close(): Promise<void> {
@@ -872,6 +923,10 @@ export interface ScenarioResult {
   content?: ReturnType<typeof summariseContent>;
   /** The simulator this ran against (simulator runs). */
   simulator?: SimulatorInfo;
+  /** The counts sampled after each round of the switching scenarios. */
+  switching?: SwitchingSample[];
+  /** The switching scenarios: what happened each time the page was behind a second one. */
+  hidden?: HiddenRecord[];
   /** How the page fared against the standalone daemon (`--standalone` runs). */
   standalone?: { live: boolean; consoleErrors: string[] };
 }
@@ -1029,6 +1084,8 @@ interface Context {
   host: Host;
   options: Options;
   animate: number;
+  /** The Chrome the page runs in, for scenarios that open a second page. */
+  chrome?: Chrome;
   /** Present in simulator runs: the content server and the simulator it feeds. */
   content?: ContentServer;
   simulator?: SimulatorInfo;
@@ -1067,7 +1124,7 @@ type Body = () => Promise<Partial<ScenarioResult> | void>;
 async function measure(context: Context, name: string, body: Body, contentMode = ''): Promise<ScenarioResult> {
   const { page, host } = context;
   console.log(`==> ${name}`);
-  const isDuoFold = name === 'duo-fold' || name === 'sim-duo-fold';
+  const isDuoFold = name === 'duo-fold' || name === 'sim-duo-fold' || /^(sim-)?switching-/.test(name);
   const cpuFrom = isDuoFold ? cpuSeconds(host) : undefined;
   const hostFrom = Date.now();
   const from = await page.now();
@@ -1235,6 +1292,350 @@ async function duoFold(context: Context, name = 'duo-fold', deviceId = 'FAKE-DUO
     }
     return { notes: [`${switches} switches, one every two seconds`] };
   }, contentMode);
+}
+
+// MARK: Switching
+
+/**
+ * Counts what the page keeps alive: video decoders, WebGL contexts and WebSockets made and still
+ * open, timers and animation frames pending. Installed before the page's own script runs; it wraps
+ * the constructors and timer functions, which costs the page nothing measurable.
+ */
+export const PAGE_PROBE = `(() => {
+  if (globalThis.__tetherProbe) return;
+  const probe = {
+    decoders: [], glContexts: [], sockets: [], intervals: new Set(), timeouts: new Set(), frames: new Set(),
+    decodersMade: 0, contextsMade: 0, contextsLost: 0, socketsMade: 0,
+  };
+  Object.defineProperty(globalThis, '__tetherProbe', { value: probe });
+  if (typeof globalThis.VideoDecoder === 'function') {
+    const Base = globalThis.VideoDecoder;
+    globalThis.VideoDecoder = class VideoDecoder extends Base {
+      constructor(init) { super(init); probe.decodersMade += 1; probe.decoders.push(new WeakRef(this)); }
+    };
+  }
+  if (typeof HTMLCanvasElement === 'function') {
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    const seen = new WeakSet();
+    HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
+      const context = getContext.call(this, type, ...rest);
+      if (context && /^webgl/.test(String(type)) && !seen.has(context)) {
+        seen.add(context);
+        probe.contextsMade += 1;
+        probe.glContexts.push(new WeakRef(context));
+        this.addEventListener('webglcontextlost', () => { probe.contextsLost += 1; });
+      }
+      return context;
+    };
+  }
+  if (typeof globalThis.WebSocket === 'function') {
+    const Base = globalThis.WebSocket;
+    globalThis.WebSocket = class WebSocket extends Base {
+      constructor(...args) { super(...args); probe.socketsMade += 1; probe.sockets.push(new WeakRef(this)); }
+    };
+  }
+  const setInterval = globalThis.setInterval, clearInterval = globalThis.clearInterval;
+  const setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout;
+  globalThis.setInterval = function (handler, ...rest) {
+    const id = setInterval.call(this, handler, ...rest);
+    probe.intervals.add(id);
+    return id;
+  };
+  globalThis.setTimeout = function (handler, ...rest) {
+    let id;
+    const run = typeof handler === 'function' ? function (...args) { probe.timeouts.delete(id); return handler.apply(this, args); } : handler;
+    id = setTimeout.call(this, run, ...rest);
+    probe.timeouts.add(id);
+    return id;
+  };
+  globalThis.clearInterval = globalThis.clearTimeout = function (id) {
+    probe.intervals.delete(id);
+    probe.timeouts.delete(id);
+    return clearTimeout.call(this, id);
+  };
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    const request = globalThis.requestAnimationFrame, cancel = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = function (callback) {
+      let id;
+      id = request.call(this, (time) => { probe.frames.delete(id); callback(time); });
+      probe.frames.add(id);
+      return id;
+    };
+    globalThis.cancelAnimationFrame = function (id) { probe.frames.delete(id); return cancel.call(this, id); };
+  }
+})();`;
+
+/** Reads the probe after a garbage collection, so that what is counted is what is still reachable. */
+const PROBE_READING = `(() => {
+  const probe = globalThis.__tetherProbe;
+  if (!probe) return null;
+  const alive = (list) => list.map((ref) => ref.deref()).filter(Boolean);
+  const decoders = alive(probe.decoders);
+  const contexts = alive(probe.glContexts);
+  const sockets = alive(probe.sockets);
+  return {
+    decodersMade: probe.decodersMade,
+    decodersOpen: decoders.filter((d) => d.state !== 'closed').length,
+    decodeQueue: decoders.reduce((sum, d) => sum + (d.state === 'configured' ? d.decodeQueueSize : 0), 0),
+    contextsMade: probe.contextsMade,
+    contextsLive: contexts.filter((c) => !c.isContextLost()).length,
+    contextsLost: probe.contextsLost,
+    socketsMade: probe.socketsMade,
+    socketsOpen: sockets.filter((s) => s.readyState === 0 || s.readyState === 1).length,
+    intervals: probe.intervals.size,
+    timeouts: probe.timeouts.size,
+    animationFrames: probe.frames.size,
+    pill: document.querySelector('#mirror-state')?.textContent?.trim() ?? '',
+    visibility: document.visibilityState,
+  };
+})()`;
+
+/** One `live sessions 1 pipelines 2 …` line of the host, as numbers by name. */
+export function parseLiveCounts(line: string): Record<string, number> {
+  const words = line.trim().split(/\s+/).slice(1);
+  const counts: Record<string, number> = {};
+  for (let index = 0; index + 1 < words.length; index += 2) {
+    const value = Number(words[index + 1]);
+    if (Number.isFinite(value)) counts[words[index]] = value;
+  }
+  return counts;
+}
+
+export interface SwitchingSample {
+  round: number;
+  /** When, in ms since the scenario started. */
+  atMs: number;
+  page: Record<string, unknown> | null;
+  heapMB: number;
+  domNodes: number;
+  listeners: number;
+  /** The host's latest live counts. */
+  host: Record<string, number>;
+  /** Streams that printed statistics in the last 1.5 s: those still encoding. */
+  hostStreams: number[];
+  /** The encoded picture's size (`width×height`) of each of those streams. */
+  hostSizes: string[];
+  /** The host's CPU while at rest before the sample, in percent of one core. */
+  hostCpuPercent: number | null;
+  /** The host's resident memory, in MB. */
+  hostMemoryMB: number;
+}
+
+/**
+ * Counts on both sides, after `settleMs` at rest: the host's once-a-second line catches up, and its
+ * CPU over that rest is what it spends on a still device.
+ */
+async function sampleSwitching(context: Context, round: number, started: number, settleMs = 2500): Promise<SwitchingSample> {
+  const { page, host } = context;
+  const cpuFrom = cpuSeconds(host);
+  const restFrom = Date.now();
+  await sleep(settleMs);
+  const cpuTo = cpuSeconds(host);
+  const now = Date.now();
+  await page.send('HeapProfiler.collectGarbage');
+  const heap = (await page.send('Runtime.getHeapUsage')) as { usedSize: number };
+  const dom = (await page.send('Memory.getDOMCounters')) as { nodes: number; jsEventListeners: number };
+  const reading = await page.evaluate<Record<string, unknown> | null>(PROBE_READING);
+  return {
+    round,
+    atMs: now - started,
+    page: reading,
+    heapMB: heap.usedSize / 1e6,
+    domNodes: dom.nodes,
+    listeners: dom.jsEventListeners,
+    host: host.live.at(-1)?.counts ?? {},
+    hostStreams: [...new Set(host.seconds.filter((line) => line.arrivedMs >= now - 1500).map((line) => line.stream))],
+    hostSizes: [...new Set(host.seconds.filter((line) => line.arrivedMs >= now - 1500).map((line) => line.size ?? '?'))],
+    hostCpuPercent: ((cpuTo - cpuFrom) / ((now - restFrom) / 1000)) * 100,
+    hostMemoryMB: Number(execFileSync('ps', ['-p', String(host.child.pid), '-o', 'rss='], { encoding: 'utf8' }).trim()) / 1024,
+  };
+}
+
+/** Waits until the page shows `deviceId` live (and, for the Duo, its 3D shell). */
+async function waitForDevice(page: Page, deviceId: string, model3D: boolean): Promise<void> {
+  await selectDevice(page, deviceId);
+  await sleep(300);
+  await page.waitFor(`document.querySelector('#stage')?.dataset.live === 'true'`, `${deviceId} to go live`, 45_000);
+  if (model3D) await page.waitFor(`document.querySelector('#stage')?.dataset.model3d === 'true'`, 'the 3D model', 20_000);
+}
+
+/** Opens the Tools panel, shows each of its tabs for a moment, and closes it again. */
+async function cycleToolsTabs(page: Page): Promise<number> {
+  const open = await page.evaluate<boolean>(`document.querySelector('#button-tools')?.getAttribute('aria-expanded') === 'true'`);
+  if (!open) await page.click('#button-tools');
+  await sleep(300);
+  const tabs = await page.evaluate<string[]>(`[...document.querySelectorAll('#tools [role="tab"][data-tab]')].map((tab) => tab.dataset.tab)`);
+  for (const tab of tabs) {
+    try {
+      await page.click(`#tools [role="tab"][data-tab="${tab}"]`);
+    } catch {
+      // A tab that is hidden at this width: the next one will do.
+    }
+    await sleep(400);
+  }
+  await page.click('#button-tools');
+  return tabs.length;
+}
+
+/** What the host and the pages did while the first page was behind a second one. */
+export interface HiddenRecord {
+  /** The first page's `document.visibilityState` while the second was in front. */
+  visibility: string;
+  /** The host's live counts after the second page had streamed for a while. */
+  host: Record<string, number>;
+  /** Streams that printed statistics in the last 1.5 s of the hold: those still encoding. */
+  hostStreams: number;
+  /** The second page's status pill at the end of the hold. */
+  pill: string;
+  /** The first page's status pill 1.5 s after it is in front again, and 3 s after that. */
+  pillBack: string;
+  pillLater: string;
+  /** The pill every half second for six seconds after the page is in front again. */
+  recovery: string[];
+  /** The host's target bitrates, a second apart, in those six seconds (every stream). */
+  targetMbpsAfter: number[];
+}
+
+/**
+ * Hides the page behind a second page on the same host (as switching browser tabs does), lets that
+ * page stream `deviceId` too and fold it, then closes it and shows the first page again.
+ */
+async function hideBehindSecondPage(context: Context, deviceId: string, model3D: boolean): Promise<HiddenRecord> {
+  const { page, host, chrome, options } = context;
+  if (!chrome) throw new Error('no Chrome to open a second page in');
+  const second = await Page.open(chrome.cdp, options.viewport);
+  const record: HiddenRecord = {
+    visibility: 'unknown', host: {}, hostStreams: 0, pill: '', pillBack: '', pillLater: '', recovery: [], targetMbpsAfter: [],
+  };
+  try {
+    await second.send('Page.navigate', { url: `http://localhost:${host.port}/` });
+    // Focus emulation keeps a page visible behind another; a background tab has none.
+    await page.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+    await chrome.cdp.send('Target.activateTarget', { targetId: second.targetId });
+    await second.waitFor(`document.querySelector('button.device[data-device-id="${deviceId}"]')`, 'the second page to list the device', 30_000);
+    await waitForDevice(second, deviceId, model3D);
+    record.visibility = await page.evaluate<string>('document.visibilityState');
+    // A browser freezes a background tab after a while (Safari soon, Chrome after minutes): its
+    // scripts stop, and what the host sends waits in the socket until the tab is back.
+    await page.send('Page.setWebLifecycleState', { state: 'frozen' });
+    const holdFrom = Date.now();
+    if (model3D) await foldOnce(second);
+    await sleep(Math.max(1500, options.hiddenSeconds * 1000 - (Date.now() - holdFrom)));
+    const now = Date.now();
+    record.host = host.live.at(-1)?.counts ?? {};
+    record.hostStreams = new Set(host.seconds.filter((line) => line.arrivedMs >= now - 1500).map((line) => line.stream)).size;
+    record.pill = await second.evaluate<string>(`document.querySelector('#mirror-state')?.textContent ?? ''`);
+  } finally {
+    await page.send('Page.setWebLifecycleState', { state: 'active' });
+    await second.close();
+    await chrome.cdp.send('Target.activateTarget', { targetId: page.targetId });
+    await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  }
+  // The pill each half second for six seconds: how long the page takes to catch up.
+  const back = Date.now();
+  for (let i = 0; i < 12; i += 1) {
+    await sleep(back + (i + 1) * 500 - Date.now());
+    record.recovery.push(await page.evaluate<string>(`document.querySelector('#mirror-state')?.textContent ?? ''`));
+  }
+  record.pillBack = record.recovery[2];
+  record.pillLater = record.recovery.at(-1)!;
+  record.targetMbpsAfter = host.seconds.filter((line) => line.arrivedMs >= back && line.targetMbps !== undefined).map((line) => line.targetMbps!);
+  return record;
+}
+
+/** Folds the Duo open and closed again, waiting for each. */
+async function foldOnce(page: Page): Promise<void> {
+  for (const target of ['open', 'closed']) {
+    try {
+      await page.click(`[data-posture="${target}"]`);
+    } catch {
+      // Disabled while a fold runs.
+    }
+    await sleep(2500);
+  }
+}
+
+/**
+ * Measures the Duo's folds in a fresh session, then switches back and forth `--switches` times
+ * (to the other device and back, through the Tools panel's tabs, hiding the page behind a second
+ * page that streams the Duo too, folding in between), then measures the folds again. Counts on
+ * both sides are sampled after each round; once the switching is over they must be back where
+ * they were in the fresh session, and the folds must be as smooth.
+ */
+async function switching(context: Context, name: string, duoId: string, otherId: string, otherIsDuo = false): Promise<ScenarioResult[]> {
+  const { page, options } = context;
+  const started = Date.now();
+  await waitForDevice(page, duoId, true);
+  await sleep(1500);
+  const foldWindow = (label: string) => measure(context, label, async () => {
+    const begun = performance.now();
+    const switches = Math.ceil(options.seconds / 2);
+    let target = 'open';
+    for (let i = 0; i < switches; i += 1) {
+      try { await page.click(`[data-posture="${target}"]`); } catch { /* disabled while folding */ }
+      target = target === 'open' ? 'closed' : 'open';
+      const wait = begun + Math.min((i + 1) * 2000, options.seconds * 1000) - performance.now();
+      if (wait > 0) await sleep(wait);
+    }
+    return { notes: [`${switches} folds, one every two seconds`] };
+  });
+  // Folded, as each round leaves it.
+  try { await page.click('[data-posture="closed"]'); } catch { /* already */ }
+  await sleep(2500);
+  const samples: SwitchingSample[] = [await sampleSwitching(context, 0, started)];
+  const fresh = await foldWindow(`${name}-fresh`);
+  try { await page.click('[data-posture="closed"]'); } catch { /* already */ }
+  samples.push(await sampleSwitching(context, 0, started));
+  const hidden: HiddenRecord[] = [];
+  let tabs = 0;
+  for (let round = 1; round <= options.switches; round += 1) {
+    console.log(`    round ${round} of ${options.switches}`);
+    await waitForDevice(page, otherId, otherIsDuo);
+    await sleep(1000);
+    tabs = await cycleToolsTabs(page);
+    await waitForDevice(page, duoId, true);
+    await foldOnce(page);
+    if (round % 3 === 0) hidden.push(await hideBehindSecondPage(context, duoId, true));
+    // A tab of the Tools panel on the Duo, then back to the other device and again to the Duo.
+    await cycleToolsTabs(page);
+    samples.push(await sampleSwitching(context, round, started));
+  }
+  await waitForDevice(page, duoId, true);
+  try { await page.click('[data-posture="closed"]'); } catch { /* already */ }
+  samples.push(await sampleSwitching(context, options.switches + 1, started));
+  const after = await foldWindow(`${name}-after`);
+  try { await page.click('[data-posture="closed"]'); } catch { /* already */ }
+  samples.push(await sampleSwitching(context, options.switches + 1, started));
+  const notes = [
+    `${options.switches} rounds: to ${otherId} and back, ${tabs} Tools tabs twice, a fold open and closed; every third round a second page streamed and folded the Duo while this one was ${[...new Set(hidden.map((h) => h.visibility))].join('/') || 'not hidden'}`,
+    ...describeSwitching(samples),
+    ...hidden.map((h, i) => `behind a second page (${i + 1}): ${h.hostStreams} streams encoding, host ${Object.entries(h.host).map(([k, v]) => `${k} ${v}`).join(' ')}; second page "${h.pill}"; this page back in front: ${h.recovery.join(' | ')}; target bitrates ${h.targetMbpsAfter.join(', ')} Mb/s`),
+  ];
+  return [
+    { ...fresh, name: `${name}-fresh` },
+    { ...after, name: `${name}-after`, notes: [...(after.notes ?? []), ...notes], switching: samples, hidden },
+  ];
+}
+
+/** Lines comparing the counts at the start (a fresh session on the Duo) with the end. */
+export function describeSwitching(samples: SwitchingSample[]): string[] {
+  if (samples.length < 2) return [];
+  const first = samples[1] ?? samples[0];
+  const last = samples.at(-1)!;
+  const page = (sample: SwitchingSample, key: string) => Number((sample.page as Record<string, unknown> | null)?.[key] ?? NaN);
+  const keys = ['decodersOpen', 'contextsLive', 'socketsOpen', 'intervals', 'timeouts', 'animationFrames'];
+  const hostKeys = [...new Set([...Object.keys(first.host), ...Object.keys(last.host)])];
+  return [
+    `page, fresh → after: ${keys.map((key) => `${key} ${page(first, key)} → ${page(last, key)}`).join(', ')}; `
+      + `heap ${first.heapMB.toFixed(1)} → ${last.heapMB.toFixed(1)} MB; DOM nodes ${first.domNodes} → ${last.domNodes}; `
+      + `listeners ${first.listeners} → ${last.listeners}; decoders made ${page(last, 'decodersMade')}, `
+      + `WebGL contexts made ${page(last, 'contextsMade')} (lost ${page(last, 'contextsLost')})`,
+    `host, fresh → after: ${hostKeys.map((key) => `${key} ${first.host[key] ?? '–'} → ${last.host[key] ?? '–'}`).join(', ')}; `
+      + `streams encoding ${first.hostStreams.length} → ${last.hostStreams.length} (${first.hostSizes.join(', ')} → ${last.hostSizes.join(', ')}); `
+      + `CPU at rest ${first.hostCpuPercent?.toFixed(0) ?? '–'} → ${last.hostCpuPercent?.toFixed(0) ?? '–'} %; `
+      + `memory ${first.hostMemoryMB.toFixed(0)} → ${last.hostMemoryMB.toFixed(0)} MB`,
+    `status pill: ${String(first.page?.pill ?? '')} → ${String(last.page?.pill ?? '')}`,
+  ];
 }
 
 // MARK: Simulator scenarios
@@ -1759,14 +2160,25 @@ async function main(): Promise<void> {
       if (refusal) fail(refusal);
       simulator = info as SimulatorInfo;
     }
-    const chrome = await startChrome(options.chrome);
+    // The switching scenarios hide a page behind another, as switching browser tabs does: Chrome
+    // must then treat it as a background tab. The other scenarios have one page, always in front.
+    const chrome = await startChrome(options.chrome, options.scenarios.some((s) => (SWITCHING_SCENARIOS as readonly string[]).includes(s)));
     const results: ScenarioResult[] = [];
     let environment: Record<string, any> = {};
 
     // A real simulator: the host serves only it, and its browser shows moving content.
     if (simulator) {
       const content = await startContentServer();
-      const host = await startHost(binary, 0, 'simulator', 0, simulator.udid);
+      const others = options.otherSimulator ? [options.otherSimulator] : [];
+      let otherIsDuo = false;
+      if (options.otherSimulator) {
+        const other = simulatorInfo(options.otherSimulator);
+        const refusal = simulatorRefusal(other, options.otherSimulator, process.env);
+        if (refusal) fail(refusal);
+        // A second Duo: switching between two foldables, each with its 3D shell.
+        otherIsDuo = Boolean(other?.isDuo);
+      }
+      const host = await startHost(binary, 0, 'simulator', 0, simulator.udid, others);
       const page = await Page.open(chrome.cdp, options.viewport);
       await page.send('Page.navigate', { url: `http://localhost:${host.port}/?bench#pair=${encodeURIComponent(host.code)}` });
       await page.waitFor(`typeof tetherBench === 'object'`, 'the page to load', 30_000);
@@ -1774,8 +2186,18 @@ async function main(): Promise<void> {
       // The simulator shows its home screen, which does not change: the first picture is enough here.
       await page.waitFor(`document.querySelector('#stage')?.dataset.live === 'true'`, 'the stream to go live', 45_000);
       environment = { ...(await describeEnvironment(chrome, page, options)), simulator };
-      const context: Context = { page, host, options, animate: 0, content, simulator };
-      for (const name of options.scenarios as Array<(typeof SIMULATOR_SCENARIOS)[number]>) {
+      const context: Context = { page, host, options, animate: 0, content, simulator, chrome };
+      for (const name of options.scenarios as Array<(typeof SIMULATOR_SCENARIOS)[number] | 'sim-switching'>) {
+        if (name === 'sim-switching') {
+          try {
+            if (!simulator.isDuo) throw new Error(`${simulator.name} is not an iPhone Duo`);
+            await openContent(content, simulator.udid, 'animation');
+            results.push(...await switching(context, name, simulator.udid, options.otherSimulator!, otherIsDuo));
+          } catch (error) {
+            results.push({ name, skipped: `failed: ${error instanceof Error ? error.message : error}` });
+          }
+          continue;
+        }
         try {
           results.push(await simulatorScenario(context, name));
         } catch (error) {
@@ -1828,7 +2250,7 @@ async function main(): Promise<void> {
       environment = await describeEnvironment(chrome, page, options);
       console.log(`==> warming up for ${options.warmup} s`);
       await sleep(options.warmup * 1000);
-      const context: Context = { page, host, options, animate: options.animate };
+      const context: Context = { page, host, options, animate: options.animate, chrome };
       const phoneScenarios: Record<string, () => Promise<ScenarioResult>> = {
         idle: () => idle(context),
         drag: () => drag(context),
@@ -1836,7 +2258,7 @@ async function main(): Promise<void> {
         stall: () => stall(context),
       };
       for (const name of options.scenarios) {
-        if (name === 'duo-fold' || name === 'jitter') continue;
+        if (name === 'duo-fold' || name === 'jitter' || name === 'switching') continue;
         await settle(page);
         try {
           results.push(await phoneScenarios[name]());
@@ -1850,6 +2272,14 @@ async function main(): Promise<void> {
           results.push(await duoFold(context));
         } catch (error) {
           results.push({ name: 'duo-fold', skipped: `failed: ${error instanceof Error ? error.message : error}` });
+        }
+      }
+      if (options.scenarios.includes('switching')) {
+        await settle(page);
+        try {
+          results.push(...await switching(context, 'switching', 'FAKE-DUO', 'FAKE-IPHONE'));
+        } catch (error) {
+          results.push({ name: 'switching', skipped: `failed: ${error instanceof Error ? error.message : error}` });
         }
       }
       if (page.consoleErrors.length > 0) {

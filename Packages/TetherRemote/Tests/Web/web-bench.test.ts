@@ -10,9 +10,10 @@
 import assert from 'node:assert/strict';
 import * as benchModule from '../../Web/src/lib/bench.ts';
 import {
-  UsageError, findSimulator, hostArguments, parseOptions, parseStatisticsLine, simulatorRefusal, summariseContent,
-  summariseHost, SIMULATOR_SCENARIOS,
+  UsageError, describeSwitching, findSimulator, hostArguments, parseLiveCounts, parseOptions, parseStatisticsLine,
+  simulatorRefusal, summariseContent, summariseHost, SIMULATOR_SCENARIOS,
 } from '../../Web/scripts/bench.ts';
+import type { SwitchingSample } from '../../Web/scripts/bench.ts';
 
 const { Bench, buildReport, quantile, stddev } = benchModule;
 
@@ -494,6 +495,56 @@ check('the host starts with --only for a simulator, never with --demo, and as be
   assert.ok(!hostArguments({ animate: 0 }, 1, 'c', 's').includes('--animate'));
 });
 
+check('the switching scenarios are asked for by name, and sim-switching needs a second simulator', () => {
+  // Neither runs by default: they take minutes.
+  assert.ok(!parseOptions([]).scenarios.includes('switching'));
+  assert.ok(!parseOptions(['--simulator', UDID]).scenarios.includes('sim-switching'));
+  const demo = parseOptions(['--scenarios', 'switching', '--switches', '4']);
+  assert.deepEqual(demo.scenarios, ['switching']);
+  assert.equal(demo.switches, 4);
+  assert.equal(parseOptions([]).switches, 12);
+  assert.throws(() => parseOptions(['--switches', '0']), /--switches/);
+  assert.throws(() => parseOptions(['--switches', '2.5']), /--switches/);
+  assert.throws(() => parseOptions(['--simulator', UDID, '--scenarios', 'sim-switching']), /--other-simulator/);
+  const OTHER = '00000000-0000-0000-0000-00000000A002';
+  const simulator = parseOptions(['--simulator', UDID, '--other-simulator', OTHER.toLowerCase(), '--scenarios', 'sim-switching']);
+  assert.equal(simulator.otherSimulator, OTHER);
+  // The host then serves both simulators, and nothing else.
+  const args = hostArguments({ simulator: UDID, others: [OTHER] }, 8123, 'code.txt', 'state');
+  assert.deepEqual(args.slice(0, 4), ['--only', UDID, '--only', OTHER]);
+  assert.ok(!args.includes('--demo'));
+});
+
+check('the host\'s live counts are read by name, and a word without a number is left out', () => {
+  assert.deepEqual(
+    parseLiveCounts('live sessions 1 pipelines 2 running 2 encoders 2 animators 1 animating 1 renderers 1 renders 0 loops 0'),
+    { sessions: 1, pipelines: 2, running: 2, encoders: 2, animators: 1, animating: 1, renderers: 1, renders: 0, loops: 0 },
+  );
+  assert.deepEqual(parseLiveCounts('live sessions x pipelines 3'), { pipelines: 3 });
+  assert.deepEqual(parseLiveCounts('live'), {});
+});
+
+check('the switching summary compares the fresh session (the second sample) with the last', () => {
+  const sample = (round: number, page: Record<string, unknown>, host: Record<string, number>, heapMB: number): SwitchingSample => ({
+    round, atMs: round * 1000, page, heapMB, domNodes: 1000 + round, listeners: 400 + round, host,
+    hostStreams: [1], hostSizes: ['402×874'], hostCpuPercent: 20, hostMemoryMB: 300,
+  });
+  const lines = describeSwitching([
+    sample(0, { decodersOpen: 9 }, { pipelines: 9 }, 1),
+    sample(0, { decodersOpen: 1, decodersMade: 1, pill: '60 fps · 20 ms' }, { pipelines: 1 }, 9),
+    sample(5, { decodersOpen: 3, decodersMade: 12, pill: '19 fps · 199 ms' }, { pipelines: 4, animators: 2 }, 14),
+  ]);
+  assert.equal(lines.length, 3);
+  assert.match(lines[0], /decodersOpen 1 → 3/);
+  assert.match(lines[0], /heap 9\.0 → 14\.0 MB/);
+  assert.match(lines[0], /decoders made 12/);
+  // A count the fresh sample lacks shows as a dash rather than vanishing.
+  assert.match(lines[1], /pipelines 1 → 4/);
+  assert.match(lines[1], /animators – → 2/);
+  assert.equal(lines[2], 'status pill: 60 fps · 20 ms → 19 fps · 199 ms');
+  assert.deepEqual(describeSwitching([]), []);
+});
+
 check('only a booted TetherTest- simulator, with the simulator slot held, may be driven', () => {
   const listing = {
     devices: {
@@ -525,7 +576,7 @@ check('only a booted TetherTest- simulator, with the simulator slot held, may be
   assert.match(simulatorRefusal(null, UDID, held)!, /no simulator/);
 });
 
-check('the host\'s statistics line gives the display gaps, encode time and target bitrate, and shorter lines still parse', () => {
+check('the host\'s statistics line gives the display gaps, encode time, picture size and target bitrate, and shorter lines still parse', () => {
   const line = 'stream 3: source 59/s encoded 58/s (paced 2, replaced 1, congested 0) encoder dropped 0 sent 58/s 4.20 Mb/s '
     + '(largest 41 KB, 1 key) arrival→encoded 4.0/9.5 ms gaps 14.2/16.7/48.0 ms queued ≤12 KB; 1206×2622 at 12.0 Mb/s; client received 58 dropped 0 backlog 0 KB latency 20 ms';
   const second = parseStatisticsLine(line, 5000)!;
@@ -533,6 +584,7 @@ check('the host\'s statistics line gives the display gaps, encode time and targe
   assert.deepEqual(second.gapMs, { min: 14.2, median: 16.7, max: 48 });
   assert.deepEqual(second.encodeMs, { median: 4, worst: 9.5 });
   assert.equal(second.targetMbps, 12);
+  assert.equal(second.size, '1206×2622');
   const empty = parseStatisticsLine(line.replace('14.2/16.7/48.0', '-/-/-'), 6000)!;
   assert.equal(empty.gapMs, null);
   const short = parseStatisticsLine('stream 1: source 60/s encoded 60/s (paced 0, replaced 0, congested 0) encoder dropped 0 sent 60/s 1.20 Mb/s (largest 41 KB, 1 key)', 1)!;

@@ -491,6 +491,7 @@ second for the same window:
 | `duo-fold` | the demo iPhone Duo, Open and Closed every two seconds | the 3D model's frames (skipped when the host has no Xcode foldable model) |
 | `stall` | a timer blocks the main thread for 100 ms once a second | a check of the instrument itself |
 | `jitter` | the stream alone, from a host of its own that delivers each frame up to `--jitter` ms late (8 by default; `tether-remote-host --jitter`) | how the page copes with a device's uneven delivery |
+| `switching` | asked for by name only: the Duo's folds in a fresh session, then `--switches` rounds (12 by default) of switching to the demo iPhone and back, every Tools tab, a fold, and every third round a second page that streams and folds the Duo while this one is hidden and frozen for `--hidden-seconds` (8 by default); then the folds again | whether anything is left behind: after every round the page's live decoders, WebGL contexts, sockets, timers, heap and DOM, and the host's live sessions, pipelines, encoders, 3D animators and renders, its CPU at rest and memory, must be back where they were, and the folds as smooth as in the fresh session |
 
 Input is sent inside Chrome by the DevTools Protocol; nothing is shown on screen, no window is
 focused and the pointer of the Mac is not moved. A second host at 30 frames a second runs `idle`
@@ -508,6 +509,13 @@ page's animation frames are not a real display's refresh. Chrome, the host and t
 folders are removed when the run ends, also after a failure or an interrupt. `--help` lists the
 options. Use `--duo-screenshots <dir>` to capture the mirror in both settled poses and while
 folding in a separate headless session with still demo video. The benchmark never touches the Tether app on the Mac, its settings or its pairing.
+
+The switching scenarios start Chrome so that it treats a page behind another as a browser treats a
+background tab (hidden, its timers throttled, no animation frames); the others keep every page
+running as if in front. They read the page's live objects with a probe added before the page's own
+scripts (it wraps `VideoDecoder`, `getContext`, `WebSocket` and the timer functions), and the host's
+from its `live sessions … loops …` line, which `tether-remote-host --verbose` prints with the
+stream statistics whenever a count changes.
 
 ### The standalone daemon
 
@@ -549,6 +557,7 @@ temporary state folder, no Bonjour, headless Chrome.
 | `sim-detail` | fine noise, new on every frame | what the encoder, the bitrate control and the link do under load |
 | `sim-detail-text` | dense small text scrolling a few pixels on every frame | the same for a realistic picture that changes everywhere |
 | `sim-duo-fold` | an iPhone Duo folds and unfolds with the animation behind it | the 3D model and the display switches on a real device (skipped on other simulators) |
+| `sim-switching` | asked for by name only: `switching` between the Duo and `--other-simulator <udid>` (a plain iPhone, or a second Duo), both booted in the same slot | the same on real devices |
 
 The report adds, for every scenario, the display's own gaps between pictures (the host's per-second
 shortest, median and longest, and the gaps between the capture times of the frames received), the
