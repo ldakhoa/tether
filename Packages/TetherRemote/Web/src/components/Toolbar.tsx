@@ -59,6 +59,23 @@ const POSTURE_BUTTONS: { preset: Posture; label: string; bookIcon: string; flipI
   { preset: 'open', label: 'Open', bookIcon: 'fold-open', flipIcon: 'flip-open' },
 ];
 
+/**
+ * The statistics with each number in a box wide enough for its usual digits (two for the frame
+ * rate, three for the latency), so the centred toolbar stays where it is as the numbers change.
+ */
+function StatisticsText({ text }: { text: string }) {
+  let numbers = 0;
+  return text.split(/(\d+)/).map((part, index) => {
+    if (!/^\d+$/.test(part)) return part;
+    numbers += 1;
+    return (
+      <span key={index} className={`inline-block text-right ${numbers === 1 ? 'min-w-[2ch]' : 'min-w-[3ch]'}`}>
+        {part}
+      </span>
+    );
+  });
+}
+
 /** The statistics change every second, so only this renders when they do. */
 function StatusPill({ statistics, state, label, onClick }: {
   statistics: StatisticsStore;
@@ -82,7 +99,7 @@ function StatusPill({ statistics, state, label, onClick }: {
         >
           <span className="status-pill-dot" aria-hidden="true" />
           <span id="mirror-state-text">
-            {state === 'live' && stats ? stats.text : label}
+            {state === 'live' && stats ? <StatisticsText text={stats.text} /> : label}
           </span>
         </button>
       </MacTooltip>
@@ -326,7 +343,7 @@ export function Toolbar({
                 id="hinge-value"
                 htmlFor="hinge-angle"
                 aria-hidden="true"
-                className="min-w-[3.5ch] text-[11px] font-medium text-secondary tabular-nums text-right"
+                className="w-[4ch] flex-none text-[11px] font-medium text-secondary tabular-nums text-right"
               >
                 {angleLabel}
               </output>
