@@ -140,6 +140,35 @@ import TetherInspectorTesting
         #expect(widths.fits, "Reports, \(section.title): \(widths)")
     }
 
+    /// Four section segments need more than the column, so there the picker is the pop-up button
+    /// (no segmented control drawn); a wider inspector shows the segments.
+    @Test func reportsSectionPickerBecomesPopUpInColumn() async {
+        let model = ReportsModel(session: longSession())
+        await model.refresh()
+        #expect(await segmentedControls(in: ReportsTab(model: model), width: Self.column) == 0)
+        #expect(await segmentedControls(in: ReportsTab(model: model), width: 480) == 1)
+    }
+
+    /// How many visible segmented controls `view` draws when laid out `width` points wide.
+    func segmentedControls(in view: some View, width: CGFloat) async -> Int {
+        let hosting = NSHostingView(rootView: view.frame(width: width, height: 700))
+        hosting.frame = CGRect(x: 0, y: 0, width: width, height: 700)
+        let window = NSWindow(
+            contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: true
+        )
+        window.contentView = hosting
+        for _ in 0..<4 {
+            hosting.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+        func count(_ view: NSView) -> Int {
+            view.subviews.filter { !$0.isHiddenOrHasHiddenAncestor }.reduce(0) { total, subview in
+                total + (subview is NSSegmentedControl ? 1 : 0) + count(subview)
+            }
+        }
+        return count(hosting)
+    }
+
     @Test func reportDetail() async {
         let model = ReportsModel(session: longSession())
         await model.refresh()

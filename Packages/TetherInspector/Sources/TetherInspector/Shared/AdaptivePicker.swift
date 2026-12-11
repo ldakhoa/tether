@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// A segmented control while its segments fit the width offered, otherwise a pop-up button, as
-/// Apple's inspectors switch in a narrow column.
+/// A segmented control while its segments fit the width offered, otherwise the inspector's
+/// pop-up button at the leading edge, in a heavier text style so it reads as the title of the
+/// list below it, as Apple's inspectors switch in a narrow column.
 ///
 /// A segmented `Picker` makes every segment as wide as the widest title and draws at that width
 /// even when offered less, so four titles such as "Crashes", "Spins", "Logs" and "Diagnostics"
@@ -21,19 +22,17 @@ struct AdaptivePicker<Value: Hashable>: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            picker
-                .pickerStyle(.segmented)
-                .fixedSize()
-            picker
-                .pickerStyle(.menu)
-                .frame(maxWidth: .infinity)
-        }
-        .labelsHidden()
-    }
-
-    private var picker: some View {
-        Picker(label, selection: $selection) {
-            ForEach(values, id: \.self) { Text(title($0)).tag($0) }
+            Picker(label, selection: $selection) {
+                ForEach(values, id: \.self) { Text(title($0)).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            PopUpMenu(label, selection: $selection, valueTitle: title(selection), font: .headline) {
+                ForEach(values, id: \.self) { Text(title($0)).tag($0) }
+            }
+            .fixedSize()
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

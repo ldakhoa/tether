@@ -158,28 +158,26 @@ private struct AppsContent: View {
         }
     }
 
-    /// The filter field with a pop-up button beside it for which apps to show: four segments
+    /// The filter field, with a pop-up button inside it for which apps to show: four segments
     /// would run past the column.
     private var controls: some View {
-        HStack(spacing: 6) {
-            SearchField("Filter", text: $model.searchText)
-            Picker("Show", selection: $model.filter) {
-                ForEach(AppsModel.Filter.allCases) { Text($0.title(for: model.session.device.platform)).tag($0) }
+        let platform = model.session.device.platform
+        return InspectorFilterField(text: $model.searchText) {
+            PopUpMenu("Show", selection: $model.filter, valueTitle: model.filter.title(for: platform)) {
+                ForEach(AppsModel.Filter.allCases) { Text($0.title(for: platform)).tag($0) }
             }
-            .pickerStyle(.menu)
-            .labelsHidden()
             .fixedSize()
             .help("Which apps to show")
         }
-        .controlSize(.small)
         .padding(.horizontal, 10)
         .padding(.top, 10)
-        .padding(.bottom, 6)
+        .padding(.bottom, 4)
     }
 
     private var bottomBar: some View {
         HStack(spacing: 2) {
             Button("Add Apps…", systemImage: "plus") { isChoosingInstallFile = true }
+                .labelStyle(.titleAndIcon)
                 .help(model.isAndroid ? "Install an .apk" : "Install an .app or .ipa")
                 .disabled(model.isInstalling)
             Spacer()
@@ -189,11 +187,10 @@ private struct AppsContent: View {
             Button("Refresh", systemImage: "arrow.clockwise") {
                 Task { await model.refresh() }
             }
-            .labelStyle(.iconOnly)
             .help("Reload the list of apps")
             .disabled(model.isLoading)
         }
-        .buttonStyle(.borderless)
+        .inspectorIconButtons()
         .padding(.horizontal, 10)
         .frame(height: 28)
     }

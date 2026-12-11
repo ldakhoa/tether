@@ -87,12 +87,9 @@ private struct BuildHistoryContent: View {
                 .padding(.leading, 4)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
-            Picker("Period", selection: $model.period) {
+            PopUpMenu("Period", selection: $model.period, valueTitle: model.period.title, font: .subheadline) {
                 ForEach(BuildHistoryModel.Period.allCases) { Text($0.title).tag($0) }
             }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .controlSize(.small)
             .fixedSize()
         }
     }

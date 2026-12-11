@@ -12,6 +12,7 @@ let package = Package(
     dependencies: [
         .package(path: "../TetherCore"),
         .package(path: "../TetherNetworkMetrics"),
+        .package(path: "../TetherTheme"),
     ],
     targets: [
         .target(
@@ -19,6 +20,7 @@ let package = Package(
             dependencies: [
                 .product(name: "TetherCore", package: "TetherCore"),
                 .product(name: "TetherNetworkMetrics", package: "TetherNetworkMetrics"),
+                .product(name: "TetherTheme", package: "TetherTheme"),
             ]
         ),
         .target(
@@ -42,6 +44,7 @@ let package = Package(
             name: "TetherInspectorTests",
             dependencies: [
                 "TetherInspector",
+                .product(name: "TetherTheme", package: "TetherTheme"),
                 "TetherInspectorTesting",
                 .product(name: "TetherCore", package: "TetherCore"),
                 .product(name: "TetherCoreTesting", package: "TetherCore"),

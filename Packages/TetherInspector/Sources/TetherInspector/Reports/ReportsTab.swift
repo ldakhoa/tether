@@ -40,7 +40,6 @@ private struct ReportsContent: View {
                 sectionPicker(sections)
                     .padding(.horizontal, 10)
                     .padding(.top, 10)
-                    .padding(.bottom, 8)
             }
             if model.section == .logs {
                 if model.supportsLogs {
@@ -61,7 +60,7 @@ private struct ReportsContent: View {
             } else if let report = model.selectedReport {
                 ReportDetail(model: model, report: report)
             } else {
-                ReportList(model: model)
+                ReportList(model: model, isBelowPicker: sections.count > 1)
             }
         }
         .task {
@@ -72,7 +71,8 @@ private struct ReportsContent: View {
         }
     }
 
-    /// Four equal segments ask for more than the column, so this becomes a pop-up button there.
+    /// Four equal segments ask for more than the column, so this becomes a pop-up button there,
+    /// at the leading edge above the filter field like a title for the list.
     private func sectionPicker(_ sections: [ReportsModel.Section]) -> some View {
         AdaptivePicker("Section", values: sections, selection: $model.section) {
             model.title(for: $0)
@@ -84,23 +84,24 @@ private struct ReportsContent: View {
 
 private struct ReportList: View {
     @Bindable var model: ReportsModel
+    /// The section picker sits above, so the filter row needs less room above it.
+    var isBelowPicker = false
     @State private var reportToDelete: DiagnosticReport?
     @State private var highlighted: DiagnosticReport.ID?
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                SearchField("Filter", text: $model.filterText)
+            InspectorFilterField(text: $model.filterText) {
                 Button("Refresh", systemImage: "arrow.clockwise") {
                     Task { await model.refresh() }
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
+                .inspectorIconButtons()
                 .help("Reload the reports")
                 .disabled(model.isLoading)
             }
-            .controlSize(.small)
             .padding(.horizontal, 10)
+            .padding(.top, isBelowPicker ? 8 : 10)
+            .padding(.bottom, 4)
             if let message = model.errorMessage {
                 ErrorBanner(message: message) { model.errorMessage = nil }
             }
@@ -152,7 +153,7 @@ private struct ReportList: View {
                     }
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+                .padding(.vertical, 6)
             }
         }
     }

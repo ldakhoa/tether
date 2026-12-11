@@ -236,10 +236,11 @@ private struct NetworkToolbar: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            SearchField("Filter", text: $model.filterText)
+            InspectorFilterField(text: $model.filterText)
             Group {
                 Toggle("Errors Only", systemImage: "exclamationmark.triangle", isOn: $model.showsErrorsOnly)
                     .toggleStyle(.button)
+                    .inspectorToggleTint(isOn: model.showsErrorsOnly)
                     .help("Show only failed requests and error responses")
                 if model.isPaused {
                     Button("Resume", systemImage: "play.fill") { model.resume() }
@@ -265,12 +266,10 @@ private struct NetworkToolbar: View {
                 }
                 CaptureButton(model: model)
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
+            .inspectorIconButtons()
         }
-        .controlSize(.small)
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.vertical, 10)
     }
 
     private func exportHAR() {

@@ -60,7 +60,7 @@ struct UserDefaultsSheet: View {
                 .labelsHidden()
                 .help(model.selectedDomain.map { "\($0.domain.name) (\($0.domain.kind == .app ? "the app’s own preferences" : "an app group the app belongs to"))" } ?? "")
             }
-            SearchField("Filter by key, type or value", text: $model.searchText)
+            InspectorFilterField("Filter by key, type or value", text: $model.searchText)
         }
         .controlSize(.small)
         .padding(.horizontal, 16)

@@ -104,6 +104,35 @@ struct InspectorPopUp<Value: Hashable, Content: View>: View {
     }
 
     var body: some View {
+        PopUpMenu(title, selection: $selection, valueTitle: valueTitle) { content }
+            .frame(maxWidth: 150, alignment: .trailing)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The inspector's pop-up button, wherever it sits: the chosen value as text, then the up-down
+/// chevrons in a small rounded box, with no bezel and no accent tint. The menu lists `content`
+/// with a checkmark on the chosen item. `font` sets the value's text style (a section pop-up
+/// that heads a list uses a heavier one).
+struct PopUpMenu<Value: Hashable, Content: View>: View {
+    let title: String
+    @Binding var selection: Value
+    let valueTitle: String
+    var font: Font?
+    @ViewBuilder var content: Content
+
+    init(
+        _ title: String, selection: Binding<Value>, valueTitle: String, font: Font? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.title = title
+        _selection = selection
+        self.valueTitle = valueTitle
+        self.font = font
+        self.content = content()
+    }
+
+    var body: some View {
         Menu {
             Picker(title, selection: $selection) { content }
                 .pickerStyle(.inline)
@@ -111,6 +140,7 @@ struct InspectorPopUp<Value: Hashable, Content: View>: View {
         } label: {
             HStack(spacing: 8) {
                 Text(valueTitle)
+                    .font(font)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -125,8 +155,6 @@ struct InspectorPopUp<Value: Hashable, Content: View>: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .frame(maxWidth: 150, alignment: .trailing)
-        .fixedSize(horizontal: false, vertical: true)
         .accessibilityLabel(title)
         .accessibilityValue(valueTitle)
     }

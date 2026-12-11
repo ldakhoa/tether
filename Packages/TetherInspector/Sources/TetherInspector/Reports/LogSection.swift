@@ -33,25 +33,17 @@ struct LogSection: View {
     private var controls: some View {
         let platform = model.session.device.platform
         return VStack(spacing: 6) {
-            HStack(spacing: 6) {
-                TextField(
-                    model.isAndroid ? "Package or Tag" : "Process",
-                    text: $model.process,
-                    prompt: Text(model.isAndroid ? "Package or Tag" : "Process")
-                )
-                    .textFieldStyle(.roundedBorder)
-                    .frame(minWidth: 60)
-                Picker("Level", selection: $model.minimumLevel) {
+            InspectorFilterField(model.isAndroid ? "Package or Tag" : "Process", text: $model.process) {
+                PopUpMenu("Level", selection: $model.minimumLevel, valueTitle: model.minimumLevel.title(for: platform)) {
                     ForEach(LogLevel.allCases, id: \.self) { level in
                         Text(level.title(for: platform)).tag(level)
                     }
                 }
-                .labelsHidden()
                 .fixedSize()
                 .help("Lowest level shown")
             }
             HStack(spacing: 6) {
-                SearchField("Message Contains", text: $model.text)
+                InspectorFilterField("Message Contains", text: $model.text)
                 Group {
                     if model.isPaused {
                         Button("Resume", systemImage: "play.fill") { model.resume() }
@@ -67,15 +59,15 @@ struct LogSection: View {
                     .help("Clear the lines shown")
                     Toggle("Follow", systemImage: "arrow.down.to.line", isOn: $model.followsNewLines)
                         .toggleStyle(.button)
+                        .inspectorToggleTint(isOn: model.followsNewLines)
                         .help("Keep the newest line in sight")
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
+                .inspectorIconButtons()
             }
         }
-        .controlSize(.small)
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
     }
 
     @ViewBuilder
