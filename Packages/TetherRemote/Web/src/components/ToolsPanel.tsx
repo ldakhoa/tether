@@ -34,7 +34,7 @@ import {
   replyText,
   shortTime,
 } from '../lib/tools.ts';
-import { MacSearchField, MacSegmentedControl } from '../ui/MacControls.tsx';
+import { MacFilterField, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
@@ -538,19 +538,20 @@ export function ToolsPanel({
           )}
           <div className="flex flex-1 flex-col gap-2 min-h-0" hidden={Boolean(appData)}>
             <div className="inspector-bar flex flex-none items-center gap-1.5">
-              <MacSearchField
+              <MacFilterField
                 value={appsFilter}
                 placeholder="Filter"
                 ariaLabel="Filter apps"
                 onChange={setAppsFilter}
-              />
-              <MacSelect
-                variant="boxed"
-                ariaLabel="Show"
-                value={appScope}
-                options={appScopeOptions(isAndroidDevice)}
-                className="w-[104px] flex-none"
-                onValueChange={(next) => setAppScope(next as AppScope)}
+                accessory={(
+                  <MacSelect
+                    variant="popup"
+                    ariaLabel="Show"
+                    value={appScope}
+                    options={appScopeOptions(isAndroidDevice)}
+                    onValueChange={(next) => setAppScope(next as AppScope)}
+                  />
+                )}
               />
             </div>
 
@@ -598,7 +599,7 @@ export function ToolsPanel({
                 <button
                   id="apps-refresh"
                   type="button"
-                  className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-accent hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
+                  className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-secondary hover:text-primary hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
                   aria-label="Refresh Apps"
                   disabled={appsBusy}
                   onClick={() => refreshApps()}
@@ -634,12 +635,24 @@ export function ToolsPanel({
 
           <div className="flex flex-1 flex-col gap-2 min-h-0" hidden={!logsActive}>
             <div className="inspector-bar flex flex-none items-center gap-1.5">
-              <MacSearchField
+              <MacFilterField
                 id="logs-filter"
                 value={logsFilter}
                 placeholder="Filter logs"
                 ariaLabel="Filter log lines"
                 onChange={setLogsFilter}
+                accessory={(
+                  <MacSelect
+                    variant="popup"
+                    ariaLabel="Minimum log level"
+                    value={logsLevel}
+                    options={LOG_LEVEL_OPTIONS}
+                    onValueChange={(next) => {
+                      setLogsLevel(next);
+                      void refreshLogs(next, Number(logsWindow));
+                    }}
+                  />
+                )}
               />
               <MacTooltip label={copiedLogs ? 'Copied' : 'Copy Visible Logs'}>
                 <button
@@ -647,39 +660,27 @@ export function ToolsPanel({
                   aria-label="Copy visible logs"
                   disabled={!filteredLogs.length}
                   onClick={copyVisibleLogs}
-                  className="push-button small w-[26px] h-[26px] px-0 flex-none"
+                  className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-secondary hover:text-primary hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
                 >
                   {copiedLogs
-                    ? <Check className="w-3 h-3 text-success" strokeWidth={2.2} aria-hidden />
-                    : <Copy className="w-3 h-3" strokeWidth={1.85} aria-hidden />}
+                    ? <Check className="w-3.5 h-3.5 text-success" strokeWidth={2.2} aria-hidden />
+                    : <Copy className="w-3.5 h-3.5" strokeWidth={1.85} aria-hidden />}
                 </button>
               </MacTooltip>
             </div>
 
-            <div className="flex flex-none items-center gap-1.5">
+            <div className="flex flex-none items-center gap-1.5 pl-1">
               <MacSelect
-                variant="boxed"
-                ariaLabel="Minimum log level"
-                value={logsLevel}
-                options={LOG_LEVEL_OPTIONS}
-                className="flex-1"
-                onValueChange={(next) => {
-                  setLogsLevel(next);
-                  void refreshLogs(next, Number(logsWindow));
-                }}
-              />
-              <MacSelect
-                variant="boxed"
+                variant="popup"
                 ariaLabel="Log time window"
                 value={logsWindow}
                 options={LOG_WINDOW_OPTIONS}
-                className="w-[82px] flex-none"
                 onValueChange={(next) => {
                   setLogsWindow(next);
                   void refreshLogs(logsLevel, Number(next));
                 }}
               />
-              <div className="flex flex-none items-center gap-1.5 pl-1 text-[11px] text-secondary">
+              <div className="flex flex-none items-center gap-1.5 ml-auto text-[11px] text-secondary">
                 <span>Follow</span>
                 <MacSwitch
                   id="logs-follow"
@@ -753,7 +754,7 @@ export function ToolsPanel({
                 <button
                   id="logs-refresh"
                   type="button"
-                  className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-accent hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
+                  className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-secondary hover:text-primary hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
                   aria-label="Refresh Logs"
                   disabled={logsBusy}
                   onClick={() => refreshLogs()}

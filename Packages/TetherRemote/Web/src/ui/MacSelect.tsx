@@ -1,5 +1,7 @@
 // macOS-style pop-up menu select built on Base UI Select.
-// Supports `inline` (borderless label + dual chevron like macOS Settings) and `boxed` (for forms),
+// Supports `inline` (borderless label + dual chevron like macOS Settings), `boxed` (for forms) and
+// `popup` (the Mac inspector's pop-up button: the choice in primary text and a small grey chevron
+// chip, no accent, for a filter field's trailing end or a header),
 // and options under headings (`groups`) like a pop-up button's menu sections.
 
 import { Select } from '@base-ui/react/select';
@@ -27,7 +29,7 @@ interface MacSelectProps {
   placeholder?: string;
   disabled?: boolean;
   ariaLabel?: string;
-  variant?: 'inline' | 'boxed';
+  variant?: 'inline' | 'boxed' | 'popup';
   align?: 'start' | 'end';
   className?: string;
   /** Where the menu goes instead of the page body: a modal dialog, so the menu is not inert. */
@@ -59,9 +61,14 @@ export function MacSelect({
   );
   const current = value !== null && options.some((opt) => opt.value === value) ? value : null;
 
-  const triggerClasses = variant === 'inline'
-    ? 'inline-flex items-center justify-end gap-1.5 min-w-0 max-w-full h-[24px] px-1.5 -mr-1.5 rounded-[6px] text-[12px] text-secondary hover:text-primary hover:bg-hover data-[popup-open]:bg-hover data-[popup-open]:text-primary disabled:opacity-40 transition-colors'
-    : 'inline-flex items-center justify-between gap-1.5 min-w-0 h-[26px] px-2 rounded-[7px] border border-input-border bg-input-bg text-[12px] text-primary hover:border-strong-separator data-[popup-open]:border-accent disabled:opacity-40 transition-colors';
+  const triggerClasses = {
+    inline: 'inline-flex items-center justify-end gap-1.5 min-w-0 max-w-full h-[24px] px-1.5 -mr-1.5 rounded-[6px] text-[12px] text-secondary hover:text-primary hover:bg-hover data-[popup-open]:bg-hover data-[popup-open]:text-primary disabled:opacity-40 transition-colors',
+    boxed: 'inline-flex items-center justify-between gap-1.5 min-w-0 h-[26px] px-2 rounded-[7px] border border-input-border bg-input-bg text-[12px] text-primary hover:border-strong-separator data-[popup-open]:border-accent disabled:opacity-40 transition-colors',
+    popup: 'mac-popup-button inline-flex flex-none items-center gap-1.5 min-w-0 max-w-full h-[22px] pl-1.5 pr-[3px] rounded-[6px] border-0 bg-transparent text-[12px] text-primary hover:bg-hover data-[popup-open]:bg-hover disabled:opacity-40 transition-colors',
+  }[variant];
+  const iconClasses = variant === 'popup'
+    ? 'grid place-items-center flex-none w-[16px] h-[17px] rounded-[5px] bg-pressed text-secondary'
+    : 'flex-none text-secondary opacity-80';
 
   return (
     <Select.Root
@@ -82,8 +89,8 @@ export function MacSelect({
           placeholder={placeholder}
           className="truncate text-left data-[placeholder]:text-tertiary"
         />
-        <Select.Icon className="flex-none text-secondary opacity-80">
-          <ChevronsUpDown className="w-3.5 h-3.5" strokeWidth={1.85} aria-hidden />
+        <Select.Icon className={iconClasses}>
+          <ChevronsUpDown className={variant === 'popup' ? 'w-3 h-3' : 'w-3.5 h-3.5'} strokeWidth={variant === 'popup' ? 2.1 : 1.85} aria-hidden />
         </Select.Icon>
       </Select.Trigger>
       <Select.Portal container={container}>

@@ -58,7 +58,7 @@ import { replyText } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool, Device } from '../types.ts';
 import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
-import { MacSearchField, MacSegmentedControl } from '../ui/MacControls.tsx';
+import { MacFilterField, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
@@ -441,7 +441,7 @@ export function NetworkTab({ callTool, device, active, canRelaunch }: NetworkTab
   return (
     <div className="flex flex-1 flex-col gap-2 min-h-0" data-network-capturing={capturing}>
       <div className="inspector-bar flex flex-none items-center gap-1.5">
-        <MacSearchField
+        <MacFilterField
           id="network-filter"
           value={filter}
           placeholder="Filter"
@@ -451,12 +451,14 @@ export function NetworkTab({ callTool, device, active, canRelaunch }: NetworkTab
         <MacTooltip label="Errors Only">
           <button
             type="button"
-            className="push-button small w-[26px] h-[26px] px-0 flex-none"
+            className={`grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent hover:bg-hover active:bg-pressed transition-colors ${
+              errorsOnly ? 'text-accent' : 'text-secondary hover:text-primary'
+            }`}
             aria-label="Errors Only"
             aria-pressed={errorsOnly}
             onClick={() => setErrorsOnly((value) => !value)}
           >
-            <AlertTriangle className={`w-3 h-3 ${errorsOnly ? 'text-warning' : ''}`} strokeWidth={1.9} aria-hidden />
+            <AlertTriangle className="w-3.5 h-3.5" strokeWidth={1.9} aria-hidden />
           </button>
         </MacTooltip>
       </div>
@@ -569,7 +571,7 @@ function FooterButton({ label, disabled, onClick, children }: {
     <MacTooltip label={label} side="top">
       <button
         type="button"
-        className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-accent hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
+        className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-secondary hover:text-primary hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
         aria-label={label}
         disabled={disabled}
         onClick={onClick}

@@ -14,7 +14,7 @@ import {
 import type { Preference, Preferences } from '../lib/userDefaults.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool } from '../types.ts';
-import { MacSearchField, MacSegmentedControl } from '../ui/MacControls.tsx';
+import { MacFilterField, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacContextMenu, MacMenuItem } from '../ui/MacMenu.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { Icon } from './Icon.tsx';
@@ -94,7 +94,7 @@ export function UserDefaultsView({ appName, bundleId, callTool, onDone }: {
       )}
 
       <div className="flex flex-none">
-        <MacSearchField
+        <MacFilterField
           value={filter}
           placeholder="Filter by key, type or value"
           ariaLabel="Filter by key, type or value"
@@ -138,7 +138,7 @@ export function UserDefaultsView({ appName, bundleId, callTool, onDone }: {
         <MacTooltip label="Read the preferences again" side="top">
           <button
             type="button"
-            className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-accent hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
+            className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-secondary hover:text-primary hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
             aria-label="Refresh"
             disabled={loading}
             onClick={() => setRevision((value) => value + 1)}

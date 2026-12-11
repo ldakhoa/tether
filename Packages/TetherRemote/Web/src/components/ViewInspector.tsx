@@ -56,7 +56,7 @@ import { callToolMessage, parseTree } from '../lib/tools.ts';
 import * as vi from '../lib/viewInspector.ts';
 import type { Device, Rect, RemoteResult, Size } from '../types.ts';
 import { errorMessage } from '../types.ts';
-import { MacSearchField, MacSegmentedControl } from '../ui/MacControls.tsx';
+import { MacFilterField, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
 import { MacContextMenu, MacMenu, MacMenuItem, MacMenuSeparator } from '../ui/MacMenu.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
@@ -699,7 +699,7 @@ export function ViewInspector({ device, connection, tools, onClose }: ViewInspec
         <div className={`vi-body ${inspectorShown ? '' : 'vi-no-inspector'}`}>
           <aside className="vi-outline" aria-label="Views">
             <div className="flex items-center gap-2 p-2 border-b border-separator">
-              <MacSearchField
+              <MacFilterField
                 value={outlineFilter}
                 placeholder="Filter by class, text or address"
                 ariaLabel="Filter the views"
@@ -1254,7 +1254,7 @@ function NodeDetails({
         </div>
       </div>
       <div className="px-3 pb-2">
-        <MacSearchField value={filter} placeholder="Filter Properties" ariaLabel="Filter Properties" onChange={setFilter} />
+        <MacFilterField value={filter} placeholder="Filter Properties" ariaLabel="Filter Properties" onChange={setFilter} />
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto thin-scroll px-3 pb-3 flex flex-col gap-2">
         {sections.map((section) => (

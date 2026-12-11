@@ -154,7 +154,7 @@ export function AppFilesView({ appName, bundleId, callTool, onDone }: {
             <MacTooltip label="Read the folder again" side="top">
               <button
                 type="button"
-                className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-accent hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
+                className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-secondary hover:text-primary hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
                 aria-label="Refresh"
                 disabled={loading}
                 onClick={() => setRevision((value) => value + 1)}

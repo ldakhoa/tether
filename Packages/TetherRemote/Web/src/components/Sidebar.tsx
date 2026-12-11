@@ -5,7 +5,7 @@
 // menu: New Simulator… when Tether lets this browser make one, then Start a Simulator and Start an
 // Emulator for the ones that are shut down.
 
-import { ArrowUpDown, ChevronDown, ListFilter, Plus, X } from 'lucide-react';
+import { ArrowUpDown, ChevronDown, Plus } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, Ref } from 'react';
 import type { ConnectionState, Device } from '../types.ts';
@@ -19,6 +19,7 @@ import {
   inDisplayOrder,
 } from '../lib/devices.ts';
 import type { DeviceGroupFilter, DeviceSortOrder } from '../lib/devices.ts';
+import { MacFilterField } from '../ui/MacControls.tsx';
 import { MacContextMenu, MacMenu, MacMenuGroup, MacMenuItem, MacMenuRadioGroup, MacMenuSeparator } from '../ui/MacMenu.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { DeviceGlyph } from './DeviceGlyph.tsx';
@@ -119,7 +120,7 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
       <DeviceTile device={device} status={status} />
       <span className="flex flex-col gap-0.5 min-w-0">
         <span
-          className="text-[12.5px] font-medium truncate leading-tight text-primary"
+          className="text-[13px] font-medium truncate leading-tight text-primary"
         >
           {device.name}
         </span>
@@ -156,10 +157,10 @@ function EmptyPhysicalRow() {
       <span className="device grid grid-cols-[var(--tile-size)_minmax(0,1fr)] gap-2.5 items-center w-full min-h-[50px] my-0.5 px-2 py-1 rounded-[10px]">
         <DeviceTile device={null} status={null} />
         <span className="flex flex-col gap-0.5 min-w-0">
-          <span className="text-[12.5px] font-medium text-secondary truncate leading-tight">
+          <span className="text-[13px] font-medium text-primary truncate leading-tight">
             No devices
           </span>
-          <span className="text-[11px] text-tertiary truncate leading-tight">
+          <span className="text-[11px] text-secondary leading-tight line-clamp-2">
             Connect an iPhone, iPad or Android
           </span>
         </span>
@@ -412,7 +413,7 @@ export function Sidebar({
                   type="button"
                   aria-expanded={!collapsed}
                   onClick={() => toggleSection(section.id)}
-                  className="group/sec flex items-center justify-between w-full px-1.5 pt-0.5 pb-1 border-0 bg-transparent text-left rounded-[6px] hover:text-primary transition-colors"
+                  className="group/sec flex items-center justify-between w-full px-1.5 pt-0.5 pb-1 pointer-coarse:items-end pointer-coarse:min-h-11 pointer-coarse:pb-1.5 border-0 bg-transparent text-left rounded-[6px] hover:text-primary transition-colors"
                 >
                   <h2
                     className="text-[11px] font-semibold text-secondary tracking-[0.01em]"
@@ -451,7 +452,7 @@ export function Sidebar({
                         <button
                           type="button"
                           onClick={() => setShowsAllSimulators(true)}
-                          className="w-full px-2.5 py-1.5 border-0 bg-transparent text-left text-[11px] font-medium text-secondary hover:text-primary transition-colors"
+                          className="w-full pointer-coarse:min-h-11 px-2 py-1.5 border-0 bg-transparent text-left text-[11px] font-medium text-secondary hover:text-primary transition-colors"
                         >
                           Show {hiddenCount} More
                         </button>
@@ -480,67 +481,46 @@ export function Sidebar({
 
         {/* Bottom Filter (⌘F) pill + Sort & Show menu, matching macOS DeviceSidebar */}
         <footer className="flex-none px-2.5 py-2.5 border-t border-separator">
-          <div className="flex items-center gap-1.5 h-[28px] px-2.5 rounded-full bg-control border border-card-border focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/30 transition-colors">
-            <ListFilter className="w-3.5 h-3.5 flex-none text-secondary" strokeWidth={1.9} aria-hidden />
-            <input
-              ref={filterInputRef}
-              id="sidebar-filter"
-              type="search"
-              value={filter}
-              placeholder="Filter (⌘F)"
-              aria-label="Filter devices"
-              spellCheck={false}
-              autoComplete="off"
-              onChange={(event) => setFilter(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape') {
-                  setFilter('');
-                  event.currentTarget.blur();
-                }
-              }}
-              className="flex-1 min-w-0 bg-transparent border-0 outline-none text-[12px] text-primary placeholder:text-secondary [&::-webkit-search-cancel-button]:hidden"
-            />
-            {filter && (
-              <button
-                type="button"
-                aria-label="Clear Filter"
-                onClick={() => setFilter('')}
-                className="flex items-center justify-center w-4 h-4 rounded-full bg-pressed text-secondary hover:text-primary transition-colors"
+          <MacFilterField
+            inputRef={filterInputRef}
+            id="sidebar-filter"
+            value={filter}
+            placeholder="Filter (⌘F)"
+            ariaLabel="Filter devices"
+            onChange={setFilter}
+            accessory={(
+              <MacMenu
+                align="end"
+                side="top"
+                trigger={(
+                  <button
+                    type="button"
+                    aria-label="Sort and Show"
+                    title="Sort and Show"
+                    className={`sidebar-sort grid place-items-center flex-none w-5 h-5 pointer-coarse:w-7 pointer-coarse:h-7 rounded-full border-0 bg-transparent transition-colors hover:bg-hover ${
+                      groupFilter !== 'all' ? 'text-accent' : 'text-secondary hover:text-primary'
+                    }`}
+                  >
+                    <ArrowUpDown className="w-3.5 h-3.5" strokeWidth={1.9} aria-hidden />
+                  </button>
+                )}
               >
-                <X className="w-2.5 h-2.5" strokeWidth={2.4} aria-hidden />
-              </button>
+                <MacMenuRadioGroup
+                  label="Sort By"
+                  value={sortOrder}
+                  options={SORT_OPTIONS}
+                  onValueChange={updateSortOrder}
+                />
+                <MacMenuSeparator />
+                <MacMenuRadioGroup
+                  label="Show"
+                  value={groupFilter}
+                  options={GROUP_OPTIONS}
+                  onValueChange={updateGroupFilter}
+                />
+              </MacMenu>
             )}
-            <MacMenu
-              align="end"
-              side="top"
-              trigger={(
-                <button
-                  type="button"
-                  aria-label="Sort and Show"
-                  title="Sort and Show"
-                  className={`grid place-items-center flex-none w-5 h-5 rounded-full border-0 bg-transparent transition-colors hover:bg-hover ${
-                    groupFilter !== 'all' ? 'text-accent' : 'text-secondary hover:text-primary'
-                  }`}
-                >
-                  <ArrowUpDown className="w-3.5 h-3.5" strokeWidth={1.9} aria-hidden />
-                </button>
-              )}
-            >
-              <MacMenuRadioGroup
-                label="Sort By"
-                value={sortOrder}
-                options={SORT_OPTIONS}
-                onValueChange={updateSortOrder}
-              />
-              <MacMenuSeparator />
-              <MacMenuRadioGroup
-                label="Show"
-                value={groupFilter}
-                options={GROUP_OPTIONS}
-                onValueChange={updateGroupFilter}
-              />
-            </MacMenu>
-          </div>
+          />
         </footer>
 
         {!compact && onResizeStart && (

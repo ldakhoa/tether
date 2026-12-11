@@ -1,7 +1,7 @@
 // The title bar above the mirror canvas, matching the Mac app's CanvasToolbar: sidebar toggle,
 // device name/system, Capture Keyboard, Zoom (Out / Fit / 1:1 / In), Design Tools, Device Frame,
 // More Actions (Type Text, Hide Keyboard, Copy Screen, Inspect Views, Show Touches, the System items,
-// Lock, Volume, Mute, Siri or Assistant, Import Media, Reconnect, Start/Shut Down, Appearance), and
+// Lock, Volume, Mute, Siri or Assistant, Import Media, Reconnect, Start/Shut Down, Settings), and
 // the Right Inspector toggle.
 
 import {
@@ -16,14 +16,12 @@ import {
   LayoutGrid,
   Lock,
   Mic,
-  Monitor,
-  Moon,
   Play,
   Power,
   RefreshCw,
   Search,
+  Settings,
   SlidersHorizontal,
-  Sun,
   Vibrate,
   Volume1,
   Volume2,
@@ -33,7 +31,6 @@ import type { Ref } from 'react';
 import { assistantButton, muteMenuItem } from '../lib/deviceActions.ts';
 import type { SystemActionName, SystemMenuItem } from '../lib/deviceActions.ts';
 import { describeSystem } from '../lib/devices.ts';
-import type { StreamCodecPreference } from '../lib/streamCodec.ts';
 import type {
   DesignToolsState,
   Device,
@@ -45,7 +42,6 @@ import {
   MacMenu,
   MacMenuCheckboxItem,
   MacMenuItem,
-  MacMenuRadioGroup,
   MacMenuSeparator,
 } from '../ui/MacMenu.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
@@ -57,8 +53,6 @@ const SYSTEM_ICONS: Record<SystemActionName, typeof Bell> = {
   notification_center: Bell,
   spotlight: Search,
 };
-
-export type ThemeMode = 'system' | 'light' | 'dark';
 
 export interface ZoomControlsState {
   mode: 'fit' | number;
@@ -122,23 +116,8 @@ interface TitlebarProps {
   inspectorAvailable: boolean;
   inspectorShown: boolean;
   onToggleInspector: () => void;
-  themeMode: ThemeMode;
-  onThemeChange: (mode: ThemeMode) => void;
-  streamCodec: StreamCodecPreference;
-  onStreamCodecChange: (preference: StreamCodecPreference) => void;
+  onOpenSettings: () => void;
 }
-
-const CODEC_OPTIONS: readonly { value: StreamCodecPreference; label: string }[] = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'h264', label: 'H.264' },
-  { value: 'mjpeg', label: 'MJPEG' },
-];
-
-const THEME_OPTIONS: readonly { value: ThemeMode; label: string; icon: React.ReactNode }[] = [
-  { value: 'system', label: 'System', icon: <Monitor className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden /> },
-  { value: 'light', label: 'Light', icon: <Sun className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden /> },
-  { value: 'dark', label: 'Dark', icon: <Moon className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden /> },
-];
 
 export function Titlebar({
   gridActive,
@@ -193,10 +172,7 @@ export function Titlebar({
   inspectorAvailable,
   inspectorShown,
   onToggleInspector,
-  themeMode,
-  onThemeChange,
-  streamCodec,
-  onStreamCodecChange,
+  onOpenSettings,
 }: TitlebarProps) {
   const isAndroid = device?.platform === 'android';
   const hasPicture = mirrorStatus === 'live';
@@ -513,18 +489,11 @@ export function Titlebar({
                 <MacMenuSeparator />
               </>
             )}
-            <MacMenuRadioGroup
-              label="Stream Codec"
-              value={streamCodec}
-              options={CODEC_OPTIONS}
-              onValueChange={onStreamCodecChange}
-            />
-            <MacMenuSeparator />
-            <MacMenuRadioGroup
-              label="Appearance"
-              value={themeMode}
-              options={THEME_OPTIONS}
-              onValueChange={onThemeChange}
+            <MacMenuItem
+              icon={<Settings className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+              label="Settings…"
+              shortcut="⌘,"
+              onClick={onOpenSettings}
             />
           </MacMenu>
         </div>

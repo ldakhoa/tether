@@ -1,36 +1,25 @@
 // Modal sheet displaying a captured screenshot PNG with Copy, Download and Done buttons, and the
-// Mac's Include Device Frame choice: the framed picture is drawn by the page (lib/framedScreenshot).
+// Mac's Include Device Frame choice (kept by the page, also in Settings ▸ Capture): the framed
+// picture is drawn by the page (lib/framedScreenshot).
 
 import { Check, Copy, Download } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { Screenshot } from '../types.ts';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 
-const FRAME_CHOICE_KEY = 'tether.remote.screenshotFrame';
-
-function readFrameChoice(): boolean {
-  try {
-    return localStorage.getItem(FRAME_CHOICE_KEY) === 'true';
-  } catch {
-    return false;
-  }
+interface ScreenshotDialogProps {
+  screenshot: Screenshot | null;
+  /** Settings ▸ Capture's choice, which the sheet's own switch changes too. */
+  withFrame: boolean;
+  onWithFrameChange: (included: boolean) => void;
+  onClose: () => void;
 }
 
-export function ScreenshotDialog({ screenshot, onClose }: { screenshot: Screenshot | null; onClose: () => void }) {
+export function ScreenshotDialog({ screenshot, withFrame, onWithFrameChange, onClose }: ScreenshotDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [copied, setCopied] = useState(false);
-  const [withFrame, setWithFrame] = useState(readFrameChoice);
   const framed = withFrame ? screenshot?.framed ?? null : null;
   const shown = framed ?? (screenshot ? { url: screenshot.url, blob: screenshot.blob } : null);
-
-  function chooseFrame(next: boolean) {
-    setWithFrame(next);
-    try {
-      localStorage.setItem(FRAME_CHOICE_KEY, String(next));
-    } catch {
-      // The choice lasts for this page only.
-    }
-  }
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -79,7 +68,7 @@ export function ScreenshotDialog({ screenshot, onClose }: { screenshot: Screensh
                 id="screenshot-frame"
                 checked={withFrame}
                 ariaLabel="Include Device Frame"
-                onCheckedChange={chooseFrame}
+                onCheckedChange={onWithFrameChange}
               />
             </div>
           )}

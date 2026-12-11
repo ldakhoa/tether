@@ -53,11 +53,13 @@ import { RenameDeviceDialog } from './components/DeviceRowDialogs.tsx';
 import type { DeviceAction } from './components/Sidebar.tsx';
 import { PairDialog } from './components/PairDialog.tsx';
 import { ScreenshotDialog } from './components/ScreenshotDialog.tsx';
+import { SettingsDialog } from './components/SettingsDialog.tsx';
+import { canChangeHostSettings } from './lib/tetherSettings.ts';
+import type { ThemeMode } from './components/SettingsDialog.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { Stage } from './components/Stage.tsx';
 import type { StageMode } from './components/Stage.tsx';
 import { Titlebar } from './components/Titlebar.tsx';
-import type { ThemeMode } from './components/Titlebar.tsx';
 import { Toolbar } from './components/Toolbar.tsx';
 import { ToolsPanel } from './components/ToolsPanel.tsx';
 import { ShutdownDialog } from './components/ShutdownDialog.tsx';
@@ -110,6 +112,7 @@ const DESIGN_TOOLS_KEY = 'tether.remote.designTools';
 const SIDEBAR_WIDTH_KEY = 'tether.remote.sidebarWidth';
 const INSPECTOR_WIDTH_KEY = 'tether.remote.inspectorWidth';
 const THEME_MODE_KEY = 'tether.remote.themeMode';
+const SCREENSHOT_FRAME_KEY = 'tether.remote.screenshotFrame';
 const SIDEBAR_MIN = 200;
 const SIDEBAR_MAX = 380;
 const SIDEBAR_DEFAULT = 248;
@@ -151,6 +154,14 @@ function readShowFrame() {
 function readShowTouches(): boolean {
   try {
     return localStorage.getItem(SHOW_TOUCHES_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function readScreenshotFrame(): boolean {
+  try {
+    return localStorage.getItem(SCREENSHOT_FRAME_KEY) === 'true';
   } catch {
     return false;
   }
@@ -291,6 +302,8 @@ export function App() {
   const [extraHighlights, setExtraHighlights] = useState<Array<{ rect: Rect; severity?: AccessibilitySeverity }>>([]);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => readThemeMode());
   const [streamCodec, setStreamCodec] = useState(readStreamCodec);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [screenshotFrame, setScreenshotFrame] = useState(readScreenshotFrame);
   const streamCodecRef = useRef(streamCodec);
   const [sidebarWidth, setSidebarWidth] = useState(
     () => readClampedWidth(SIDEBAR_WIDTH_KEY, SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX),
@@ -756,6 +769,15 @@ export function App() {
       localStorage.setItem(THEME_MODE_KEY, mode);
     } catch {
       // Storage unavailable.
+    }
+  }, []);
+
+  const handleScreenshotFrameChange = useCallback((included: boolean) => {
+    setScreenshotFrame(included);
+    try {
+      localStorage.setItem(SCREENSHOT_FRAME_KEY, String(included));
+    } catch {
+      // The choice lasts for this page only.
     }
   }, []);
 
@@ -1540,6 +1562,19 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [gridActive, viewInspectorOpen, inspectorAvailable, capturesKeyboard, toggleTools]);
 
+  // ⌘, opens Settings, as in the Mac app. While the keyboard is captured the keys are the device's.
+  useEffect(() => {
+    if (capturesKeyboard) return undefined;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.code !== 'Comma' || !event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
+      if (document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      setSettingsOpen(true);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [capturesKeyboard]);
+
   // ⌃⌘Z shakes, as in the Mac app. It is taken before the screen's own key handling would send it
   // to the device; while the keyboard is captured, it is the device's like every other key.
   useEffect(() => {
@@ -1656,10 +1691,7 @@ export function App() {
             inspectorAvailable={inspectorAvailable}
             inspectorShown={inspectorShown}
             onToggleInspector={toggleTools}
-            themeMode={themeMode}
-            onThemeChange={handleThemeChange}
-            streamCodec={streamCodec}
-            onStreamCodecChange={handleStreamCodecChange}
+            onOpenSettings={() => setSettingsOpen(true)}
           />
 
           <Stage
@@ -1772,7 +1804,29 @@ export function App() {
         onSubmit={(code) => connectionRef.current?.pair(code)}
       />
 
-      <ScreenshotDialog screenshot={screenshot} onClose={closeScreenshot} />
+      <ScreenshotDialog
+        screenshot={screenshot}
+        withFrame={screenshotFrame}
+        onWithFrameChange={handleScreenshotFrameChange}
+        onClose={closeScreenshot}
+      />
+
+      <SettingsDialog
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        showsFrame={showsFrame}
+        onShowsFrameChange={(shows) => { if (shows !== showsFrame) toggleFrame(); }}
+        showTouches={showTouches}
+        onShowTouchesChange={toggleShowTouches}
+        streamCodec={streamCodec}
+        onStreamCodecChange={handleStreamCodecChange}
+        themeMode={themeMode}
+        onThemeChange={handleThemeChange}
+        screenshotFrame={screenshotFrame}
+        onScreenshotFrameChange={handleScreenshotFrameChange}
+        hostName={hostName}
+        callHostTool={canChangeHostSettings(toolNameSet) ? callHostTool : null}
+      />
 
       <NewSimulatorDialog
         open={newSimulatorOpen}

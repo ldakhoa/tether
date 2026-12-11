@@ -354,7 +354,7 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
         <MacTooltip label="Refresh Settings" side="top">
           <button
             type="button"
-            className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-accent hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
+            className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-secondary hover:text-primary hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
             aria-label="Refresh Settings"
             disabled={busy}
             onClick={() => void sync()}

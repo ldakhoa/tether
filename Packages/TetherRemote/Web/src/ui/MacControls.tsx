@@ -1,7 +1,7 @@
-// Shared macOS-style inspector building blocks: segmented control, grouped section, search field.
+// Shared macOS-style inspector building blocks: segmented control, grouped section, filter field.
 
-import { Search, X } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { ListFilter, X } from 'lucide-react';
+import type { ReactNode, Ref } from 'react';
 
 export function MacSegmentedControl<T extends string>({
   value,
@@ -62,12 +62,20 @@ export function MacSection({
   );
 }
 
-export function MacSearchField({
+/**
+ * The field that filters a list, drawn like the Mac's sidebar and inspector filter field: a 28 px
+ * capsule in the control fill with a filter glyph, a plain text field, a clear button while there
+ * is text, and an optional `accessory` (a `MacSelect` with `variant="popup"`, or a small icon
+ * button) inside its trailing end. Escape clears the text and leaves the field.
+ */
+export function MacFilterField({
   id,
   value,
   placeholder = 'Filter',
   ariaLabel,
   onChange,
+  inputRef,
+  accessory,
   className = '',
 }: {
   id?: string;
@@ -75,14 +83,17 @@ export function MacSearchField({
   placeholder?: string;
   ariaLabel: string;
   onChange: (value: string) => void;
+  inputRef?: Ref<HTMLInputElement>;
+  accessory?: ReactNode;
   className?: string;
 }) {
   return (
-    <label
-      className={`flex flex-1 items-center gap-1.5 min-w-0 h-[26px] px-2 rounded-[7px] border border-card-border bg-control text-secondary focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/30 transition-colors ${className}`.trim()}
+    <div
+      className={`mac-filter-field flex flex-1 items-center gap-1.5 min-w-0 h-[28px] pointer-coarse:h-[36px] pl-2.5 ${accessory ? 'pr-1' : 'pr-2'} rounded-full border border-card-border bg-control focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/30 transition-colors ${className}`.trim()}
     >
-      <Search className="w-3.5 h-3.5 flex-none opacity-75" strokeWidth={1.85} aria-hidden />
+      <ListFilter className="w-3.5 h-3.5 flex-none text-secondary" strokeWidth={1.9} aria-hidden />
       <input
+        ref={inputRef}
         id={id}
         type="search"
         value={value}
@@ -91,18 +102,26 @@ export function MacSearchField({
         spellCheck={false}
         autoComplete="off"
         onChange={(event) => onChange(event.target.value)}
-        className="flex-1 min-w-0 bg-transparent border-0 outline-none text-[12px] text-primary placeholder:text-tertiary [&::-webkit-search-cancel-button]:hidden"
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            onChange('');
+            event.currentTarget.blur();
+          }
+        }}
+        className="flex-1 min-w-0 bg-transparent border-0 outline-none text-[12px] text-primary placeholder:text-secondary [&::-webkit-search-cancel-button]:hidden"
       />
       {value && (
         <button
           type="button"
-          aria-label="Clear filter"
+          aria-label="Clear Filter"
+          title="Clear the filter"
           onClick={() => onChange('')}
-          className="flex items-center justify-center w-4 h-4 rounded-full bg-pressed text-secondary hover:text-primary transition-colors"
+          className="flex items-center justify-center flex-none w-4 h-4 rounded-full bg-pressed text-secondary hover:text-primary transition-colors"
         >
           <X className="w-2.5 h-2.5" strokeWidth={2.4} aria-hidden />
         </button>
       )}
-    </label>
+      {accessory}
+    </div>
   );
 }

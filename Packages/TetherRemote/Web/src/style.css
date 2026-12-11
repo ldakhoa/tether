@@ -834,8 +834,8 @@
     width: var(--tile-size);
     height: var(--tile-size);
     border-radius: 50%;
-    background: var(--control-fill);
-    box-shadow: inset 0 0 0 0.5px var(--card-border);
+    /* The Mac's DeviceTile: the pressed fill, with no outline. */
+    background: var(--pressed-fill);
   }
 
   .device-glyph {
@@ -898,6 +898,20 @@
   button.device[aria-current="true"],
   button.device[aria-current="true"]:hover {
     background: var(--pressed-fill);
+  }
+
+  /* Touch: the header's buttons get a 44 px hit area and keep the Mac's size. (Rows are already
+     taller than 44 px; the section headers, "Show N More" and the filter field grow in Sidebar.tsx.) */
+  @media (pointer: coarse) {
+    .sidebar header .glass-button {
+      position: relative;
+    }
+
+    .sidebar header .glass-button::after {
+      position: absolute;
+      inset: -5px;
+      content: "";
+    }
   }
 
   .status-dot {
@@ -1377,6 +1391,82 @@
     margin: 0 auto;
     border: 0.5px solid var(--card-border);
     border-radius: 10px;
+  }
+
+  /* MARK: Settings Window */
+
+  .settings-dialog {
+    width: min(640px, calc(100vw - 32px));
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .settings-layout {
+    display: flex;
+    min-height: 340px;
+    max-height: calc(100vh - 64px);
+  }
+
+  .settings-layout > :last-child {
+    padding: 20px 20px 16px;
+  }
+
+  .settings-sidebar {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 2px;
+    width: 168px;
+    padding: 16px 10px;
+    border-right: 0.5px solid var(--separator);
+    background: var(--sidebar-background);
+  }
+
+  .settings-tab {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    font-size: 12.5px;
+    color: var(--primary-text);
+    text-align: left;
+  }
+
+  .settings-tab:hover:not([aria-selected="true"]) {
+    background: var(--hover-fill);
+  }
+
+  .settings-tab[aria-selected="true"] {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+
+  .settings-pane {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  @media (max-width: 559px) {
+    .settings-layout {
+      flex-direction: column;
+    }
+
+    .settings-sidebar {
+      flex-direction: row;
+      width: auto;
+      padding: 10px;
+      border-right: 0;
+      border-bottom: 0.5px solid var(--separator);
+      overflow-x: auto;
+    }
   }
 
   /* MARK: Compact Sidebar Drawer */

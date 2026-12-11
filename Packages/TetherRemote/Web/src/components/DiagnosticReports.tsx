@@ -7,7 +7,7 @@ import { safeFileName, saveBlob } from '../lib/saving.ts';
 import { filterReports, parseReport, parseReports } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool } from '../types.ts';
-import { MacSearchField } from '../ui/MacControls.tsx';
+import { MacFilterField } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { Icon } from './Icon.tsx';
@@ -78,20 +78,21 @@ export function DiagnosticReports({ callTool }: { callTool: CallTool }) {
   return (
     <>
       <div className="flex flex-1 flex-col gap-2 min-h-0" hidden={Boolean(selected)}>
-        <div className="flex flex-none items-center gap-1.5">
-          <MacSearchField
+        <div className="inspector-bar flex flex-none items-center gap-1.5">
+          <MacFilterField
             value={filter}
             placeholder="Filter"
             ariaLabel="Filter reports"
             onChange={setFilter}
-          />
-          <MacSelect
-            variant="boxed"
-            ariaLabel="Report kind"
-            value={kind}
-            options={KIND_OPTIONS}
-            className="w-[108px] flex-none"
-            onValueChange={setKind}
+            accessory={(
+              <MacSelect
+                variant="popup"
+                ariaLabel="Report kind"
+                value={kind}
+                options={KIND_OPTIONS}
+                onValueChange={setKind}
+              />
+            )}
           />
         </div>
 
@@ -139,7 +140,7 @@ export function DiagnosticReports({ callTool }: { callTool: CallTool }) {
           </span>
           <MacTooltip label="Refresh Reports" side="top">
             <button
-              className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-accent hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
+              className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-secondary hover:text-primary hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
               type="button"
               aria-label="Refresh Reports"
               disabled={result.loading}
