@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// Walks through the app's screens and keeps a picture of each, for reviewing the UI. Skipped
@@ -161,6 +162,57 @@ final class ScreenTourTests: XCTestCase {
         XCTAssertTrue(app.buttons["boot"].waitForExistence(timeout: 10))
         sleep(1)
         attach(app, "13b-ipad-split-boot")
+    }
+
+    /// The device list on its own, for reviewing its rows: pairs with the code and address given
+    /// and opens no device. On iPad (turned to landscape, so the list sits beside the mirror) it
+    /// then selects Fake iPhone to show the selection. Also reads:
+    ///
+    ///   TETHER_APPEARANCE=dark    name the pictures for Dark Mode (set the simulator's appearance first:
+    ///                             `xcrun simctl ui <udid> appearance dark`)
+    ///   TETHER_LARGE_TEXT=1       at the largest accessibility text size
+    @MainActor
+    func testTourDeviceList() throws {
+        guard let code = environment["TETHER_CODE"], let host = environment["TETHER_HOST"] else {
+            throw XCTSkip("TETHER_CODE and TETHER_HOST are not set")
+        }
+        let dark = environment["TETHER_APPEARANCE"] == "dark"
+        let large = environment["TETHER_LARGE_TEXT"] != nil
+        let iPad = UIDevice.current.userInterfaceIdiom == .pad
+        if iPad { XCUIDevice.shared.orientation = .landscapeLeft }
+        let suffix = (dark ? "-dark" : "-light") + (large ? "-large" : "")
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-TetherResetPairings", "-TetherPairCode", code, "-TetherHost", host]
+        if large {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        }
+        app.launch()
+        // Any row: at the largest text size the list's later rows are not made until scrolled to.
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'device-'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "no devices")
+        sleep(2)
+        attach(app, "14-device-list\(suffix)")
+
+        // The filter, where the list has one.
+        let filter = app.searchFields.firstMatch
+        if filter.waitForExistence(timeout: 2) {
+            filter.tap()
+            filter.typeText("iP")
+            sleep(1)
+            attach(app, "14c-device-list-filter\(suffix)")
+            // iPhone puts Cancel beside the field; on iPad the field only has its clear button.
+            let cancel = app.buttons["Cancel"].firstMatch
+            if cancel.exists { cancel.tap() } else { filter.buttons.firstMatch.tap() }
+            sleep(1)
+        }
+
+        if iPad {
+            app.descendants(matching: .any)["device-Fake iPhone"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["mirror"].waitForExistence(timeout: 20))
+            sleep(3)
+            attach(app, "14b-device-list-selected\(suffix)")
+        }
     }
 
     @MainActor

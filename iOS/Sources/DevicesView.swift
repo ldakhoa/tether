@@ -45,15 +45,27 @@ struct DevicesView: View {
     }
 }
 
-/// Grouped like the Mac's sidebar: Devices, then Simulators and Emulators; booted first.
+/// Grouped like the Mac's sidebar: Devices, Simulators, Android Emulators, then whatever is
+/// unavailable; booted first in each. Beside the mirror it is a sidebar with collapsible sections
+/// and a quiet grey selection; in one column its rows lead to the mirror.
 struct DeviceList: View {
+    /// Simulators listed before "Show More", as on the Mac.
+    static let simulatorLimit = 5
+
     @Environment(AppModel.self) private var model
-    /// The selected row stays filled with the accent colour while its mirror shows beside it.
+    /// A sidebar beside the selected device's mirror, rather than one column.
     var besideMirror = false
-    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var filterText = ""
+    @State private var showsAllSimulators = false
+    /// The sections folded away in the sidebar, remembered between launches (keys joined by commas).
+    @AppStorage("collapsedDeviceSections") private var collapsedSections = ""
+
+    private var filter: String { filterText.trimmingCharacters(in: .whitespaces) }
 
     var body: some View {
         @Bindable var model = model
+        let filtering = !filter.isEmpty
+        let sections = DeviceGroup.sections(for: model.devices.filter { $0.matches(filter) })
         List(selection: $model.selectedDeviceID) {
             // First in the list, under the title, like the notices on the Macs screen.
             if case .lost = model.connection {
@@ -63,39 +75,104 @@ struct DeviceList: View {
                         .listRowBackground(Color.clear)
                 }
             }
-            ForEach(DeviceGroup.sections(for: model.devices)) { section in
-                Section(section.group.title) {
-                    ForEach(section.devices, id: \.id) { device in
-                        DeviceRow(
-                            device: device,
-                            busy: model.busyDevices.contains(device.id),
-                            failure: model.deviceFailures[device.id],
-                            // The sidebar fills the selected row with the accent colour.
-                            highlighted: besideMirror && model.selectedDeviceID == device.id
-                        )
-                        .tag(device.id)
-                        .contextMenu { DeviceActions(device: device) }
-                        // Shutting down ends whatever runs on the device: no full swipe.
-                        .swipeActions(allowsFullSwipe: device.state != .booted) { DeviceActions(device: device) }
+            ForEach(sections) { section in
+                if besideMirror && !filtering {
+                    Section(section.group.title, isExpanded: expansion(section.group)) {
+                        rows(of: section, filtering: filtering)
+                    }
+                } else {
+                    Section(section.group.title) {
+                        rows(of: section, filtering: filtering)
                     }
                 }
             }
         }
-        .modifier(CompactListStyle(compact: sizeClass == .compact))
+        .modifier(DeviceListStyle(sidebar: besideMirror))
+        .searchable(text: $filterText, prompt: "Filter")
         .overlay {
             if model.devices.isEmpty {
                 ContentUnavailableView("No Devices", systemImage: "iphone.slash", description: Text("The Mac has no simulators to show."))
+            } else if filtering && sections.isEmpty {
+                ContentUnavailableView.search(text: filter)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func rows(of section: DeviceGroup.Section, filtering: Bool) -> some View {
+        let shown = shownDevices(of: section, filtering: filtering)
+        ForEach(shown, id: \.id) { device in
+            let selected = besideMirror && model.selectedDeviceID == device.id
+            DeviceRow(
+                device: device,
+                busy: model.busyDevices.contains(device.id),
+                failure: model.deviceFailures[device.id]
+            )
+            .tag(device.id)
+            // The Mac's selection: a quiet grey fill, with the row's colours unchanged. In one
+            // column the row leads to the mirror and keeps no selection.
+            .listRowBackground(besideMirror ? SidebarRowBackground(selected: selected) : nil)
+            .contextMenu { DeviceActions(device: device) }
+            // Shutting down ends whatever runs on the device: no full swipe.
+            .swipeActions(allowsFullSwipe: device.state != .booted) { DeviceActions(device: device) }
+        }
+        let hidden = section.devices.count - shown.count
+        if hidden > 0 {
+            Button("Show \(hidden) More") {
+                withAnimation { showsAllSimulators = true }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .selectionDisabled()
+            .listRowBackground(besideMirror ? SidebarRowBackground(selected: false) : nil)
+            .accessibilityIdentifier("showMoreSimulators")
+        }
+    }
+
+    /// Every device of a section, except that Simulators stops at `simulatorLimit` until "Show
+    /// More" is tapped. A booted simulator and the selected device are always listed.
+    private func shownDevices(of section: DeviceGroup.Section, filtering: Bool) -> [RemoteDevice] {
+        guard section.group == .simulators, !filtering, !showsAllSimulators,
+              section.devices.count > Self.simulatorLimit else { return section.devices }
+        return section.devices.enumerated().filter { index, device in
+            index < Self.simulatorLimit || device.state == .booted || device.id == model.selectedDeviceID
+        }.map(\.element)
+    }
+
+    /// A sidebar section's disclosure, remembered between launches.
+    private func expansion(_ group: DeviceGroup) -> Binding<Bool> {
+        Binding(
+            get: { !collapsedSections.split(separator: ",").contains(Substring(group.key)) },
+            set: { expanded in
+                var keys = Set(collapsedSections.split(separator: ",").map(String.init))
+                if expanded { keys.remove(group.key) } else { keys.insert(group.key) }
+                collapsedSections = keys.sorted().joined(separator: ",")
+            }
+        )
+    }
+}
+
+/// The background of a sidebar row: clear, or the Mac's rounded grey fill when selected. Giving
+/// every sidebar row its own background also keeps the system's accent-coloured selection away.
+private struct SidebarRowBackground: View {
+    let selected: Bool
+
+    var body: some View {
+        if selected {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color(uiColor: .systemFill))
+        } else {
+            Color.clear
         }
     }
 }
 
-/// Inset grouped in one column; the system's sidebar style when the list is a sidebar.
-private struct CompactListStyle: ViewModifier {
-    let compact: Bool
+/// The system's sidebar style beside the mirror, inset grouped in one column.
+private struct DeviceListStyle: ViewModifier {
+    let sidebar: Bool
 
     func body(content: Content) -> some View {
-        if compact { content.listStyle(.insetGrouped) } else { content }
+        if sidebar { content.listStyle(.sidebar) } else { content.listStyle(.insetGrouped) }
     }
 }
 
@@ -114,81 +191,104 @@ struct DeviceActions: View {
     }
 }
 
+/// A device as the Mac's sidebar shows it: a tile whose glyph is lit while the device runs, the
+/// name, what kind of device it is (or why it is unavailable) and its OS version.
 struct DeviceRow: View {
     let device: RemoteDevice
     let busy: Bool
     var failure: DeviceFailure?
-    /// On the accent-filled selection: white, as the accent and grey would not read on it.
-    var highlighted = false
-    @ScaledMetric(relativeTo: .title2) private var iconSize = 32
-    @ScaledMetric(relativeTo: .title2) private var dotSize = 9
     @Environment(\.dynamicTypeSize) private var typeSize
-    /// Increased on a selected sidebar row, where the accent colour would vanish into the selection.
 
-    private var secondaryStyle: AnyShapeStyle {
-        highlighted ? AnyShapeStyle(Color.white.opacity(0.85)) : AnyShapeStyle(.secondary)
+    /// Starting or stopping: the dot turns yellow and a spinner shows at the end of the row.
+    private var isChanging: Bool { busy || device.state == .booting || device.state == .shuttingDown }
+
+    /// Only for what the glyph cannot say; a lit or dim glyph already says running or stopped.
+    private var dotColor: Color? {
+        switch device.state {
+        case .booting, .shuttingDown: .yellow
+        case .unavailable: .orange
+        case .booted, .shutdown: busy ? .yellow : nil
+        }
     }
 
-    private var iconStyle: AnyShapeStyle {
-        if highlighted { return AnyShapeStyle(Color.white) }
-        return device.state == .booted ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary)
+    /// What the device is, as on the Mac, or why it cannot be used.
+    private var subtitle: String {
+        if device.state == .unavailable { return device.unavailabilityReason ?? "Unavailable" }
+        switch device.kind {
+        case .physical: return device.modelName
+        case .simulator: return "Simulator"
+        case .emulator: return "Android Emulator"
+        }
     }
+
+    // Named colours rather than .primary and .secondary, so a selected row keeps them.
+    private var primary: Color { Color(uiColor: .label) }
+    private var secondary: Color { Color(uiColor: .secondaryLabel) }
 
     var body: some View {
-        HStack(spacing: 12) {
-            ZStack(alignment: .bottomTrailing) {
-                Image(systemName: device.platform.symbolName)
-                    .font(.title2)
-                    .foregroundStyle(iconStyle)
-                    .frame(width: iconSize, height: iconSize)
-                if device.state != .shutdown {
-                    Circle()
-                        .fill(device.state.color)
-                        .frame(width: dotSize, height: dotSize)
-                        .overlay(Circle().stroke(.background, lineWidth: 1.5))
-                }
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(device.name).lineLimit(2)
-                Text(device.kind == .physical ? device.modelName : device.state.title)
-                    .font(.subheadline)
-                    .foregroundStyle(secondaryStyle)
-                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                // At accessibility sizes the version goes under the name, so neither is cut short.
-                if typeSize.isAccessibilitySize, !busy {
+        // At accessibility sizes the tile goes above the text, which then has the row's width.
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            DeviceTile(platform: device.platform, isActive: device.state == .booted, dotColor: dotColor)
+            HStack(spacing: 4) {
+                details
+                Spacer(minLength: 4)
+                if isChanging {
+                    ProgressView()
+                } else if !typeSize.isAccessibilitySize {
                     Text(device.osVersion)
                         .font(.subheadline)
-                        .foregroundStyle(secondaryStyle)
+                        .foregroundStyle(secondary)
+                        .monospacedDigit()
                 }
-                if let failure {
-                    ProblemLine(text: failure.title)
-                        .font(.subheadline)
-                }
-            }
-            Spacer(minLength: 4)
-            if busy {
-                ProgressView()
-            } else if !typeSize.isAccessibilitySize {
-                Text(device.osVersion)
-                    .font(.subheadline)
-                    .foregroundStyle(secondaryStyle)
-                    .monospacedDigit()
             }
         }
+        .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
-        // The dot's colour is also said in words, for physical devices whose line shows the model.
-        .accessibilityValue(device.kind == .physical ? device.state.title : "")
+        // The glyph and the dot say the state without words: VoiceOver says it.
+        .accessibilityValue(device.state.title)
         .accessibilityIdentifier("device-\(device.name)")
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(device.name)
+                .fontWeight(.medium)
+                .foregroundStyle(primary)
+                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            Text(subtitle)
+                .font(.subheadline)
+                .foregroundStyle(secondary)
+                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            // At accessibility sizes the version goes under the name, so neither is cut short.
+            if typeSize.isAccessibilitySize, !isChanging {
+                Text(device.osVersion)
+                    .font(.subheadline)
+                    .foregroundStyle(secondary)
+                    .monospacedDigit()
+            }
+            if let failure {
+                ProblemLine(text: failure.title)
+                    .font(.subheadline)
+            }
+        }
     }
 }
 
+/// The list's sections, in order. Unavailable devices of every kind go to the last one.
 enum DeviceGroup: Int, CaseIterable, Identifiable {
-    case devices, simulators, emulators
+    case devices, simulators, emulators, unavailable
 
     var id: Int { rawValue }
 
-    init(kind: RemoteDeviceKind) {
-        switch kind {
+    init(_ device: RemoteDevice) {
+        if device.state == .unavailable {
+            self = .unavailable
+            return
+        }
+        switch device.kind {
         case .physical: self = .devices
         case .simulator: self = .simulators
         case .emulator: self = .emulators
@@ -199,7 +299,18 @@ enum DeviceGroup: Int, CaseIterable, Identifiable {
         switch self {
         case .devices: "Devices"
         case .simulators: "Simulators"
-        case .emulators: "Emulators"
+        case .emulators: "Android Emulators"
+        case .unavailable: "Unavailable"
+        }
+    }
+
+    /// The name a collapsed section is remembered by.
+    var key: String {
+        switch self {
+        case .devices: "devices"
+        case .simulators: "simulators"
+        case .emulators: "emulators"
+        case .unavailable: "unavailable"
         }
     }
 
@@ -210,7 +321,7 @@ enum DeviceGroup: Int, CaseIterable, Identifiable {
     }
 
     static func sections(for devices: [RemoteDevice]) -> [Section] {
-        let grouped = Dictionary(grouping: devices) { DeviceGroup(kind: $0.kind) }
+        let grouped = Dictionary(grouping: devices, by: DeviceGroup.init)
         return allCases.compactMap { group in
             guard let members = grouped[group], !members.isEmpty else { return nil }
             return Section(group: group, devices: members.sorted { lhs, rhs in
@@ -222,6 +333,14 @@ enum DeviceGroup: Int, CaseIterable, Identifiable {
                 }
             })
         }
+    }
+}
+
+extension RemoteDevice {
+    /// Whether the filter's text appears in the name, the model or the OS version. An empty
+    /// filter matches every device.
+    func matches(_ filter: String) -> Bool {
+        filter.isEmpty || [name, modelName, osVersion].contains { $0.localizedStandardContains(filter) }
     }
 }
 
@@ -246,15 +365,6 @@ extension RemoteDeviceState {
         case .booted: "Booted"
         case .shuttingDown: "Shutting Down"
         case .unavailable: "Unavailable"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .booted: .green
-        case .booting, .shuttingDown: .yellow
-        case .unavailable: .red
-        case .shutdown: .gray
         }
     }
 }
