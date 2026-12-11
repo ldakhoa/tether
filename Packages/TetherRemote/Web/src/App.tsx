@@ -71,6 +71,8 @@ import { MacTooltipProvider } from './ui/MacTooltip.tsx';
 import { errorMessage } from './types.ts';
 import { forPeople } from './lib/wording.ts';
 import { CONNECT_DEVICE, remembersSelection, showsConnectDevice } from './lib/selection.ts';
+import { AgentStore } from './lib/agents.ts';
+import { AgentSetupDialog } from './components/AgentSetupDialog.tsx';
 import type {
   AccessibilitySeverity,
   ConnectionState,
@@ -259,6 +261,9 @@ export function App() {
   const [shuttingDownIds, setShuttingDownIds] = useState(() => new Set<string>());
   const [offeredTools, setOfferedTools] = useState<RemoteTool[]>([]);
   const [toolsOpen, setToolsOpen] = useState(() => readToolsOpen());
+  // The host's agent activity (Agent tab, MCP pill), and a tab the pill asked the inspector for.
+  const [agentStore, setAgentStore] = useState<AgentStore | null>(null);
+  const [toolsTabRequest, setToolsTabRequest] = useState<{ id: string } | null>(null);
   const [showsFrame, setShowsFrame] = useState(() => readShowFrame());
   const [showTouches, setShowTouches] = useState(() => readShowTouches());
   // Both change too often to be state of this component: see `lib/liveStore.ts`.
@@ -529,6 +534,8 @@ export function App() {
       const credentials = new Credentials(protocol.generateIdentity);
       const connection = new Connection(protocol, credentials);
       connectionRef.current = connection;
+      const agents = new AgentStore(connection);
+      setAgentStore(agents);
 
       const publishMirror = () => {
         inputRef.current?.syncDisplay();
@@ -720,6 +727,7 @@ export function App() {
         input.destroy();
         mirror.destroy();
         connection.leave();
+        agents.dispose();
       };
     }).catch((error: unknown) => {
       if (cancelled) return;
@@ -1149,6 +1157,12 @@ export function App() {
       try { localStorage.setItem(TOOLS_OPEN_KEY, String(next)); } catch { /* ignore */ }
       return next;
     });
+  }, []);
+
+  const showAgentActivity = useCallback(() => {
+    setToolsOpen(true);
+    try { localStorage.setItem(TOOLS_OPEN_KEY, 'true'); } catch { /* ignore */ }
+    setToolsTabRequest({ id: 'agent' });
   }, []);
 
   const toggleFrame = useCallback(() => {
@@ -1756,6 +1770,8 @@ export function App() {
               onSetOrientation={(orientation) => void setOrientation(orientation)}
               onFoldPosture={(posture) => fold({ type: 'posture', posture })}
               onFoldAngle={(degrees) => fold({ type: 'hingeAngle', degrees })}
+              agents={agentStore}
+              onShowAgentActivity={showAgentActivity}
             />
           )}
 
@@ -1782,8 +1798,12 @@ export function App() {
           onHighlightChange={handleHighlightChange}
           onTapScreen={tapScreen}
           onResizeStart={(event) => startPanelResize('inspector', event)}
+          agents={agentStore}
+          tabRequest={toolsTabRequest}
         />
       </div>
+
+      {agentStore && <AgentSetupDialog store={agentStore} />}
 
       <PairDialog
         open={pairDialogRequested}

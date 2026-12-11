@@ -14,7 +14,9 @@ import type {
 import { MacContextMenu, MacMenuItem, MacMenuRadioGroup, MacMenuSeparator } from '../ui/MacMenu.tsx';
 import { MacSlider } from '../ui/MacSlider.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
+import type { AgentStore } from '../lib/agents.ts';
 import { Icon } from './Icon.tsx';
+import { McpPill } from './McpPill.tsx';
 
 interface ToolbarProps {
   device: Device | null;
@@ -44,6 +46,10 @@ interface ToolbarProps {
   onSetOrientation: (orientation: Orientation) => void;
   onFoldPosture: (posture: Posture) => void;
   onFoldAngle: (angle: number) => void;
+  /** The host's agent activity, for the MCP pill. */
+  agents?: AgentStore | null;
+  /** Opens the inspector's Agent tab. */
+  onShowAgentActivity?: () => void;
 }
 
 const MIRROR_STATES = {
@@ -150,6 +156,8 @@ export function Toolbar({
   onSetOrientation,
   onFoldPosture,
   onFoldAngle,
+  agents = null,
+  onShowAgentActivity = () => {},
 }: ToolbarProps) {
   const isAndroid = device?.platform === 'android';
   const flipFoldable = isAndroidFlip(device);
@@ -365,6 +373,9 @@ export function Toolbar({
           if (device && mirrorStatus === 'ended') onRetryMirror(device.id);
         }}
       />
+
+      {/* Capsule 4: the MCP pill, while the host's MCP server is on. */}
+      {device && <McpPill store={agents} deviceId={device.id} onShowAllActivity={onShowAgentActivity} />}
 
       <p
         id="posture-reason"

@@ -52,6 +52,8 @@ import type { AppScope } from '../lib/apps.ts';
 import { AppRow } from './AppRow.tsx';
 import { UserDefaultsView } from './UserDefaultsView.tsx';
 import { AppFilesView } from './AppFilesView.tsx';
+import { AgentPanel, useAgents } from './AgentTab.tsx';
+import type { AgentStore } from '../lib/agents.ts';
 
 const TAB_KEY = 'tether.remote.toolsTab';
 
@@ -136,6 +138,10 @@ interface ToolsPanelProps {
   /** Taps a point of the element tree's screen; false when the screen takes no touch now. */
   onTapScreen: (point: Point, treeScreen: Size) => boolean;
   onResizeStart?: (event: React.PointerEvent<HTMLDivElement>) => void;
+  /** The host's agent activity: the Agent tab, while the host sends it. */
+  agents?: AgentStore | null;
+  /** A tab to show now (the MCP pill's Show All Activity); a new object each time. */
+  tabRequest?: { id: string } | null;
 }
 
 interface InstalledApp {
@@ -169,7 +175,10 @@ export function ToolsPanel({
   onHighlightChange,
   onTapScreen,
   onResizeStart,
+  agents = null,
+  tabRequest = null,
 }: ToolsPanelProps) {
+  const agentsAvailable = useAgents(agents).available;
   const toolTabIds = useMemo(() => availableTabs(offeredTools), [offeredTools]);
   const toolNames = useMemo(() => new Set(offeredTools.map((tool) => tool.name)), [offeredTools]);
   const hasLogs = toolNames.has('read_logs');
@@ -197,11 +206,21 @@ export function ToolsPanel({
     pushTool('accessibility');
     pushTool('webviews');
     pushTool('network');
+    // Last, as on the Mac.
+    if (agentsAvailable) list.push({ id: 'agent', title: 'Agent', icon: 'sparkle' });
     return list;
-  }, [toolTabIds, hasReports, selectedDevice]);
+  }, [toolTabIds, hasReports, selectedDevice, agentsAvailable]);
 
   const tabIds = useMemo(() => visibleTabs.map((t) => t.id), [visibleTabs]);
   const [preferredTab, setPreferredTab] = useState(() => readStorage(TAB_KEY) ?? 'settings');
+  const [handledRequest, setHandledRequest] = useState(tabRequest);
+  if (tabRequest !== handledRequest) {
+    setHandledRequest(tabRequest);
+    if (tabRequest) {
+      setPreferredTab(tabRequest.id);
+      writeStorage(TAB_KEY, tabRequest.id);
+    }
+  }
   const activeTab = tabIds.includes(preferredTab) ? preferredTab : tabIds[0] ?? 'info';
   const shown = visibleTabs.length > 0 && open;
   const [reportsSection, setReportsSection] = useState<'logs' | 'diagnostics'>('logs');
@@ -424,7 +443,7 @@ export function ToolsPanel({
   }
 
   const noRunningDevice = !device;
-  const needsRunningDevice = activeTab !== 'info';
+  const needsRunningDevice = activeTab !== 'info' && activeTab !== 'agent';
   const selectedIndex = visibleTabs.findIndex((tab) => tab.id === activeTab);
 
   return (
@@ -493,6 +512,18 @@ export function ToolsPanel({
             onBoot={onBoot}
             onShutdown={onShutdown}
           />
+        </section>
+      )}
+
+      {/* The Agent tab is about the host, so it needs no device. */}
+      {shown && activeTab === 'agent' && agents && (
+        <section
+          id="panel-agent"
+          className="inspector-panel flex flex-1 flex-col min-h-0 px-3"
+          role="tabpanel"
+          aria-labelledby="tab-agent"
+        >
+          <AgentPanel store={agents} />
         </section>
       )}
 

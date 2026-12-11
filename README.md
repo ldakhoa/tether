@@ -275,7 +275,12 @@ reverse proxy.
   played at the route editor's walking, cycling, driving or typed speed),
   with controls for the options that device supports. The panel uses the browser's paired access, and each call shows in
   the activity list under the browser's name. Settings ▸ Remote ▸ Allow Debugging Tools in the
-  Browser controls access to the panel. Its Network tab starts and stops capture on a simulator or
+  Browser controls access to the panel. Its Agent tab, there on the Mac app's page and
+  `tether serve`'s alike, shows whether the MCP server is on, how many agents are connected, how
+  to connect one to that host, and the last 100 calls agents made, as they happen (the tool, a
+  summary, the device, times and outcome, never the arguments); an MCP pill in the bottom bar
+  pulses while an agent drives the device on screen. Only the person at the Mac turns the server
+  on or off, and Clear empties the list in that browser only. Its Network tab starts and stops capture on a simulator or
   emulator and follows the requests live, with headers, bodies, timing, network conditions, Copy
   URL, Copy as cURL, header copies, Save Body… and Export HAR…, which the page builds and the
   browser saves; Settings ▸ Remote ▸ Allow Network Capture in the Browser turns it off,
