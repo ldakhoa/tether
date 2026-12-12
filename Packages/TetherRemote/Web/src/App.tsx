@@ -8,6 +8,7 @@ import { Credentials } from './lib/credentials.ts';
 import {
   canShake, canTouchFingerprint, describeState, isShakeShortcut, unavailabilityAdvice,
 } from './lib/devices.ts';
+import { FoldSender } from './lib/foldSender.ts';
 import { foldableDisplayLabel } from './lib/frame.ts';
 import { InputController } from './lib/input.ts';
 import { TouchStore, createStatisticsStore } from './lib/liveStore.ts';
@@ -901,45 +902,30 @@ export function App() {
     if (id) selectDevice(id);
   }, [selectDevice]);
 
-  // Foldable requests (coalescing rapid slider moves).
-  const activeFoldRef = useRef<FoldRequest | null>(null);
-  const queuedFoldRef = useRef<FoldRequest | null>(null);
+  // Foldable requests: sent on as the slider moves, the newest angle each interval.
+  const foldSenderRef = useRef<FoldSender<FoldRequest> | null>(null);
 
-  const fold = useCallback(async (target: FoldTarget) => {
+  const fold = useCallback((target: FoldTarget) => {
     const mirror = mirrorRef.current;
-    const connection = connectionRef.current;
-    const input = inputRef.current;
-    if (!mirror?.deviceId || !mirror.posture || !connection) return;
-    queuedFoldRef.current = { deviceId: mirror.deviceId, target };
-    bench?.foldRequested();
-    setPendingFoldAngle(target.type === 'hingeAngle' ? target.degrees : null);
-    if (activeFoldRef.current) return;
-    function takeQueuedFold() {
-      const next = queuedFoldRef.current;
-      queuedFoldRef.current = null;
-      return next;
-    }
-    while (queuedFoldRef.current) {
-      const next = takeQueuedFold();
-      if (!next || next.deviceId !== mirror.deviceId || !mirror.posture) break;
-      activeFoldRef.current = next;
-      input?.cancelAll();
-      try {
-        await connection.request((requestId) => ({ type: 'setPosture', requestId, ...next }));
-      } catch (error) {
-        if (next.deviceId === mirror.deviceId) {
+    if (!mirror?.deviceId || !mirror.posture || !connectionRef.current) return;
+    foldSenderRef.current ??= new FoldSender<FoldRequest>({
+      send: async (request) => {
+        const connection = connectionRef.current;
+        const shown = mirrorRef.current;
+        if (!connection || shown?.deviceId !== request.deviceId || !shown.posture) return;
+        inputRef.current?.cancelAll();
+        await connection.request((requestId) => ({ type: 'setPosture', requestId, ...request }));
+      },
+      failed: (request, error) => {
+        if (request.deviceId === mirrorRef.current?.deviceId) {
           showToast(`The device did not fold. ${errorMessage(error)}`);
         }
-      } finally {
-        activeFoldRef.current = null;
-        const pending = queuedFoldRef.current;
-        setPendingFoldAngle(
-          pending && pending.deviceId === mirror.deviceId && pending.target.type === 'hingeAngle'
-            ? pending.target.degrees
-            : null,
-        );
-      }
-    }
+      },
+      idle: () => setPendingFoldAngle(null),
+    });
+    bench?.foldRequested();
+    setPendingFoldAngle(target.type === 'hingeAngle' ? target.degrees : null);
+    foldSenderRef.current.request({ deviceId: mirror.deviceId, target });
   }, [showToast]);
 
   const pressButton = useCallback((button: HardwareButton) => {

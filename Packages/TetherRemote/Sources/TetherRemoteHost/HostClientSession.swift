@@ -34,6 +34,11 @@ actor HostClientSession {
     private var sessions: [String: any DeviceSession] = [:]
     private let input = HostInputQueue()
     private var inputTask: Task<Void, Never>?
+    /// The newest fold each device was asked for, by its request, from when the request arrives
+    /// until it is applied. An earlier one still waiting or under way gives way to it.
+    private var newestFold: [String: UInt32] = [:]
+    /// The fold being applied now.
+    private var runningFold: (deviceID: String, task: Task<ReplyResult, any Error>)?
     private var closed = false
     /// Set when the last message is on its way and the connection closes once it is sent.
     private var flushing = false
@@ -122,6 +127,8 @@ actor HostClientSession {
         toolCalls.removeAll()
         input.finish()
         inputTask?.cancel()
+        runningFold?.task.cancel()
+        newestFold.removeAll()
         for stream in streams.values { await stream.stop() }
         streams.removeAll()
         sessions.removeAll()
@@ -196,7 +203,14 @@ actor HostClientSession {
             link.send(.pong(nonce: nonce, clientTimeUs: clientTime, hostTimeUs: RemoteClock.nowMicros()))
         case .goodbye:
             link.channel.close()
-        case .touches, .button, .text, .key, .setOrientation, .screenshot, .setPosture, .foldableTouches:
+        case .setPosture(let requestID, let deviceID, _):
+            // The hinge follows the newest angle asked for, as it does under the Mac app's
+            // slider: a fold still easing toward an earlier one stops where it is, and the next
+            // starts from there at the speed it had.
+            newestFold[deviceID] = requestID
+            if let runningFold, runningFold.deviceID == deviceID { runningFold.task.cancel() }
+            input.send(message)
+        case .touches, .button, .text, .key, .setOrientation, .screenshot, .foldableTouches:
             input.send(message)
         case .listTools(let requestID):
             listTools(requestID: requestID)
@@ -521,12 +535,7 @@ actor HostClientSession {
                 link.send(.reply(requestId: requestID, result: .failed(RemoteError(error))))
             }
         case .setPosture(let requestID, let deviceID, let target):
-            do {
-                let result = try await foldDevice(deviceID, to: target)
-                link.send(.reply(requestId: requestID, result: result))
-            } catch {
-                link.send(.reply(requestId: requestID, result: .failed(RemoteError(error))))
-            }
+            link.send(.reply(requestId: requestID, result: await fold(deviceID, to: target, requestID: requestID)))
         case .screenshot(let requestID, let deviceID):
             do {
                 let session = try await deviceSession(deviceID)
@@ -538,6 +547,24 @@ actor HostClientSession {
             }
         default:
             break
+        }
+    }
+
+    /// Applies one fold in its turn and answers when the device is there, or at once when a
+    /// newer request for the same device has taken its place: that one carries the hinge on, so
+    /// the request it replaced is done as far as its sender is concerned.
+    private func fold(_ deviceID: String, to target: RemoteFoldTarget, requestID: UInt32) async -> ReplyResult {
+        guard newestFold[deviceID] == requestID else { return .done }
+        let task = Task { try await foldDevice(deviceID, to: target) }
+        runningFold = (deviceID, task)
+        defer {
+            runningFold = nil
+            if newestFold[deviceID] == requestID { newestFold[deviceID] = nil }
+        }
+        do {
+            return try await task.value
+        } catch {
+            return task.isCancelled ? .done : .failed(RemoteError(error))
         }
     }
 
@@ -572,6 +599,8 @@ actor HostClientSession {
         do {
             try await session.fold(request)
         } catch {
+            // Stopped for a newer fold: the shell and the posture are that fold's to settle.
+            if Task.isCancelled { throw error }
             for stream in streams.values where stream.deviceID == deviceID {
                 await stream.didFailFold()
                 await stream.refreshFoldable()

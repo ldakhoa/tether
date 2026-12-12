@@ -151,7 +151,11 @@ tether-remote-host --demo --browser --only "Demo iPhone Duo"
 The fold controls need a version 3 connection and the 3D model needs version 4. A foldable stream
 advertises itself through `PostureChanged`, which carries the current posture, available presets,
 hinge angle when known and a display revision. `SetPosture` requests a preset or an angle and
-receives a regular reply. On a display switch `StreamFormat` carries the new size and orientation.
+receives a regular reply. A request that arrives while the device still folds for an earlier one
+takes over from it: the hinge carries on from where it is toward the new angle, and the earlier
+request is answered as done. The page relies on that to follow the hinge slider as it is dragged,
+sending the newest angle about thirty times a second without waiting for replies
+(`src/lib/foldSender.ts`). On a display switch `StreamFormat` carries the new size and orientation.
 The host accepts `FoldableTouches` addressed to the current revision of that stream. On version 4,
 the browser sends `ConfigureFoldableModel` with its stage viewport and light/dark appearance,
 acknowledges each `FoldableModelFrame` with `FoldableModelAck` for flow-controlled motion at display cadence

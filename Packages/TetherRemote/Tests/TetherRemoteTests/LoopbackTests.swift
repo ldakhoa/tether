@@ -489,6 +489,47 @@ struct LoopbackTests {
         #expect(touches() == [.touch(.ended, CGPoint(x: 201, y: 437))])
     }
 
+    @Test func aNewerFoldTakesOverFromOneStillUnderWay() async throws {
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let deviceID = "FAKE-IPHONE"
+        let fake = try #require(try await loop.registry.session(for: DeviceID(deviceID)) as? FakeSession)
+        let inner = FakeDisplay(pixelSize: CGSize(width: 320, height: 400), scale: 1)
+        fake.makeTwoScreenFoldable(inner: inner, foldDuration: .seconds(2))
+        let client = try await loop.pairCore()
+        defer { client.close(.closedByClient) }
+
+        // A hinge slider being dragged: each angle is asked for before the last one is reached.
+        let started = ContinuousClock.now
+        let first = Task {
+            try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(15)) }
+        }
+        try await eventually("the first fold to reach the device") { fake.events.contains(.fold(.hingeAngle(15))) }
+        let second = Task {
+            try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(20)) }
+        }
+        let third = Task {
+            try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(25)) }
+        }
+        defer { [first, second, third].forEach { $0.cancel() } }
+
+        // The first stops for the newest and the one between never starts; both are answered
+        // without waiting out their folds.
+        #expect(try await first.value == .done)
+        #expect(try await second.value == .done)
+        #expect(ContinuousClock.now - started < .seconds(1.5))
+        #expect(try await third.value == .done)
+        #expect(ContinuousClock.now - started >= .seconds(2))
+        let folds = fake.events.filter { if case .fold = $0 { true } else { false } }
+        #expect(folds == [.fold(.hingeAngle(15)), .fold(.hingeAngle(25))])
+        #expect(try await fake.postureState().hingeAngle == 25)
+
+        // With nothing after it, a fold runs to its end as before.
+        let alone = try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(40)) }
+        #expect(alone == .done)
+        #expect(try await fake.postureState().hingeAngle == 40)
+    }
+
     @Test func aPacedPictureKeepsItsArrivalTimeUnlessItsSurfaceWasRedrawn() async throws {
         let loop = try await Loopback()
         defer { loop.server.stop() }
