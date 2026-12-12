@@ -110,8 +110,14 @@ struct ServiceTests {
         let build = Task {
             try await service.buildAndRun(BuildRequest(projectURL: stub.project), on: session) { _ in }
         }
-        #expect(await eventually(.seconds(10)) { FileManager.default.fileExists(atPath: stub.pidFile.path(percentEncoded: false)) })
-        let pid = try #require(Int32(String(decoding: try Data(contentsOf: stub.pidFile), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
+        // The shell creates the file before it writes the number, so wait for the number.
+        let pidFile = stub.pidFile
+        @Sendable func writtenPID() -> Int32? {
+            guard let data = try? Data(contentsOf: pidFile) else { return nil }
+            return Int32(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        _ = await eventually(.seconds(10)) { writtenPID() != nil }
+        let pid = try #require(writtenPID())
         let cancelled = ContinuousClock.now
         build.cancel()
         await #expect(throws: CancellationError.self) { try await build.value }
