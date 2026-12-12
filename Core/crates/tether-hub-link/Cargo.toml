@@ -24,6 +24,9 @@ tokio-rustls = { version = "=0.26.6", default-features = false, features = ["rin
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 tokio-util.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["signal"] }
 

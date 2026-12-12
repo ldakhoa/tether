@@ -82,6 +82,8 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
         protocol: PROTOCOL_VERSION,
         host_id: record.id.clone(),
         host_name: record.name.clone(),
+        // Nothing yet: a Mac sends its load only to a hub that lists "load" here.
+        features: Vec::new(),
     };
     let (mut sink, mut stream) = socket.split();
     let mut ended = "closed the link";
@@ -171,6 +173,8 @@ fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
             truncate(&mut reason);
             shared.answer_pairing(id, connection, request, Err(reason));
         }
-        HostMessage::Hello { .. } => {}
+        // A repeated hello, or a message this hub does not take or does not know: none needs an
+        // answer, and the link stays up.
+        HostMessage::Hello { .. } | HostMessage::Load(_) | HostMessage::Unknown => {}
     }
 }

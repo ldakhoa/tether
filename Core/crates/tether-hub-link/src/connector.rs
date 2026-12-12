@@ -18,10 +18,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::byte_stream::WsByteStream;
 use crate::dial::{AddressError, DialError, Dialer, HubAddress, HubStream};
+use crate::load::{LoadMeter, LoadSource, SystemLoad};
 use crate::protocol::{
     CIRCUIT_PATH_PREFIX, CLOSE_PROTOCOL_ERROR, CLOSE_REPLACED, CLOSE_TOKEN_REVOKED,
-    CLOSE_UNSUPPORTED_PROTOCOL, CONTROL_PATH, DeviceSummary, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT,
-    HostMessage, HubMessage, MAX_CIRCUIT_CHUNK, MAX_DEVICES, PROTOCOL_VERSION,
+    CLOSE_UNSUPPORTED_PROTOCOL, CONTROL_PATH, DeviceSummary, FEATURE_LOAD, HEARTBEAT_INTERVAL,
+    HEARTBEAT_TIMEOUT, HostMessage, HubMessage, LOAD_INTERVAL, MAX_CIRCUIT_CHUNK, MAX_DEVICES,
+    PROTOCOL_VERSION,
 };
 
 /// What the program embedding the connector does for the hub. Both methods may be called from
@@ -53,6 +55,11 @@ pub struct ConnectorConfig {
     /// How often to ask [`HostActions::devices`] for changes; `None` only when the embedding
     /// program calls [`Connector::devices_changed`] itself.
     pub device_poll_interval: Option<Duration>,
+    /// Where to read this Mac's processor and memory use, reported to a hub that takes them
+    /// every `load_interval`; `None` reports no load.
+    pub load_source: Option<Arc<dyn LoadSource>>,
+    /// How often to report the load ([`LOAD_INTERVAL`] unless a test wants it sooner).
+    pub load_interval: Duration,
 }
 
 impl ConnectorConfig {
@@ -63,6 +70,8 @@ impl ConnectorConfig {
             page,
             tether_version: env!("CARGO_PKG_VERSION").into(),
             device_poll_interval: Some(Duration::from_secs(5)),
+            load_source: Some(SystemLoad::shared()),
+            load_interval: LOAD_INTERVAL,
         }
     }
 }
@@ -75,6 +84,8 @@ impl std::fmt::Debug for ConnectorConfig {
             .field("page", &self.page)
             .field("tether_version", &self.tether_version)
             .field("device_poll_interval", &self.device_poll_interval)
+            .field("reports_load", &self.load_source.is_some())
+            .field("load_interval", &self.load_interval)
             .finish()
     }
 }
@@ -152,6 +163,8 @@ impl Connector {
             page: config.page,
             tether_version: config.tether_version,
             poll: config.device_poll_interval,
+            load_source: config.load_source,
+            load_interval: config.load_interval.max(Duration::from_millis(10)),
             actions,
             status: status_tx,
             devices_changed: devices_changed.clone(),
@@ -203,6 +216,8 @@ struct Link {
     page: SocketAddr,
     tether_version: String,
     poll: Option<Duration>,
+    load_source: Option<Arc<dyn LoadSource>>,
+    load_interval: Duration,
     actions: Arc<dyn HostActions>,
     status: watch::Sender<LinkStatus>,
     devices_changed: Arc<Notify>,
@@ -293,11 +308,12 @@ impl Link {
         if let Err(error) = send(&mut socket, &hello).await {
             return dropped(format!("The hub closed the link: {error}"), false);
         }
-        let (host_id, host_name) = match timeout(WELCOME_TIMEOUT, welcome(&mut socket)).await {
-            Err(_) => return dropped("The hub did not answer.".into(), false),
-            Ok(Err(ended)) => return ended,
-            Ok(Ok(welcome)) => welcome,
-        };
+        let (host_id, host_name, features) =
+            match timeout(WELCOME_TIMEOUT, welcome(&mut socket)).await {
+                Err(_) => return dropped("The hub did not answer.".into(), false),
+                Ok(Err(ended)) => return ended,
+                Ok(Ok(welcome)) => welcome,
+            };
         self.status
             .send_replace(LinkStatus::Connected { host_id, host_name });
 
@@ -305,14 +321,30 @@ impl Link {
         let (outgoing, mut queue) = mpsc::channel::<HostMessage>(16);
         let session = self.cancel.child_token();
         let _session_guard = session.clone().drop_guard();
+        let (starting_tx, starting) = watch::channel(false);
         let reporter = tokio::spawn(report_devices(
             self.actions.clone(),
             outgoing.clone(),
             self.devices_changed.clone(),
             self.poll,
+            starting_tx,
             session.clone(),
         ));
         let _reporter = AbortOnDrop(reporter);
+        // A hub from before load reports closes the link on a message it does not know, so load
+        // goes only to a hub that says it takes it.
+        let _load = match &self.load_source {
+            Some(source) if features.iter().any(|feature| feature == FEATURE_LOAD) => {
+                Some(AbortOnDrop(tokio::spawn(report_load(
+                    source.clone(),
+                    self.load_interval,
+                    starting,
+                    outgoing.clone(),
+                    session.clone(),
+                ))))
+            }
+            _ => None,
+        };
         let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
         heartbeat.reset();
         let mut heard = Instant::now();
@@ -425,18 +457,24 @@ async fn splice(dialer: Dialer, token: String, page: SocketAddr, id: String) {
     circuit.close().await;
 }
 
-/// Sends the devices after the welcome and whenever they change.
+/// Sends the devices after the welcome and whenever they change, and says in `starting` whether
+/// one of them is starting up.
 async fn report_devices(
     actions: Arc<dyn HostActions>,
     outgoing: mpsc::Sender<HostMessage>,
     changed: Arc<Notify>,
     poll: Option<Duration>,
+    starting: watch::Sender<bool>,
     cancel: CancellationToken,
 ) {
     let mut last: Option<Vec<DeviceSummary>> = None;
     loop {
         if let Ok(mut devices) = timeout(ACTION_TIMEOUT, actions.devices()).await {
             devices.truncate(MAX_DEVICES);
+            starting.send_if_modified(|current| {
+                let now = devices.iter().any(|device| device.state == "booting");
+                std::mem::replace(current, now) != now
+            });
             if last.as_ref() != Some(&devices) {
                 last = Some(devices.clone());
                 if outgoing
@@ -463,6 +501,43 @@ async fn report_devices(
     }
 }
 
+/// Sends the Mac's load every `interval`, the first one interval after the welcome. A device
+/// counts as starting in a report when it was starting at any time since the last one.
+async fn report_load(
+    source: Arc<dyn LoadSource>,
+    interval: Duration,
+    mut starting: watch::Receiver<bool>,
+    outgoing: mpsc::Sender<HostMessage>,
+    cancel: CancellationToken,
+) {
+    let mut meter = LoadMeter::new(source);
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker.reset();
+    let mut started_since_report = *starting.borrow_and_update();
+    let mut watching = true;
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            changed = starting.changed(), if watching => {
+                match changed {
+                    Ok(()) => started_since_report |= *starting.borrow_and_update(),
+                    Err(_) => watching = false,
+                }
+                continue;
+            }
+            _ = ticker.tick() => {}
+        }
+        let starting_device = started_since_report || *starting.borrow();
+        started_since_report = false;
+        if let Some(report) = meter.read(starting_device)
+            && outgoing.send(HostMessage::Load(report)).await.is_err()
+        {
+            return;
+        }
+    }
+}
+
 async fn send(
     socket: &mut WebSocketStream<HubStream>,
     message: &HostMessage,
@@ -471,7 +546,10 @@ async fn send(
     socket.send(Message::text(text)).await
 }
 
-async fn welcome(socket: &mut WebSocketStream<HubStream>) -> Result<(String, String), Ended> {
+/// Waits for the hub's welcome: the id and name it gives this Mac, and the features it takes.
+async fn welcome(
+    socket: &mut WebSocketStream<HubStream>,
+) -> Result<(String, String, Vec<String>), Ended> {
     loop {
         match socket.next().await {
             None => return Err(dropped("The hub closed the link.".into(), false)),
@@ -484,8 +562,11 @@ async fn welcome(socket: &mut WebSocketStream<HubStream>) -> Result<(String, Str
             Some(Ok(Message::Close(frame))) => return Err(closed(frame)),
             Some(Ok(Message::Text(text))) => match serde_json::from_str::<HubMessage>(&text) {
                 Ok(HubMessage::Welcome {
-                    host_id, host_name, ..
-                }) => return Ok((host_id, host_name)),
+                    host_id,
+                    host_name,
+                    features,
+                    ..
+                }) => return Ok((host_id, host_name, features)),
                 _ => {
                     return Err(dropped(
                         "The hub sent something other than a welcome.".into(),
@@ -656,6 +737,194 @@ mod tests {
                 Connector::start(config, Arc::new(Nothing)).err(),
                 Some(ConfigError::Address(AddressError::Insecure))
             );
+        });
+    }
+
+    // MARK: Load reports, with hubs from before and after them
+
+    /// A processor a quarter busy and memory 60% used.
+    #[derive(Default)]
+    struct Steady(std::sync::Mutex<u64>);
+
+    impl LoadSource for Steady {
+        fn counters(&self) -> Option<crate::load::Counters> {
+            let mut readings = self.0.lock().unwrap();
+            *readings += 1;
+            Some(crate::load::Counters {
+                busy_ticks: *readings * 25,
+                total_ticks: *readings * 100,
+                memory_used_bytes: 600,
+                memory_total_bytes: 1000,
+            })
+        }
+    }
+
+    /// A Mac starting its one simulator.
+    struct Booting;
+
+    #[async_trait::async_trait]
+    impl HostActions for Booting {
+        async fn start_pairing(&self, _: &str) -> Result<String, String> {
+            Err("no".into())
+        }
+        async fn devices(&self) -> Vec<DeviceSummary> {
+            vec![DeviceSummary {
+                id: "00000000-0000-0000-0000-00000000A001".into(),
+                name: "Test iPhone".into(),
+                kind: "simulator".into(),
+                platform: "iOS".into(),
+                os_version: None,
+                state: "booting".into(),
+            }]
+        }
+    }
+
+    /// A hub on a loopback port that welcomes one Mac and passes on the type of every message
+    /// it sends. With `features` empty it behaves as hubs from before load reports did: it
+    /// lists no features, and closes the link on a message it does not know.
+    async fn hub(features: &'static [&'static str]) -> (String, mpsc::UnboundedReceiver<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (seen, types) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut welcome = serde_json::json!({
+                "type": "welcome",
+                "protocol": PROTOCOL_VERSION,
+                "host_id": "studio",
+                "host_name": "Studio",
+            });
+            if !features.is_empty() {
+                welcome["features"] = serde_json::json!(features);
+            }
+            while let Some(Ok(message)) = socket.next().await {
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                let kind = value["type"].as_str().unwrap_or_default().to_owned();
+                if kind == "hello" {
+                    socket
+                        .send(Message::text(welcome.to_string()))
+                        .await
+                        .unwrap();
+                }
+                let known = ["hello", "devices", "pairing_code", "pairing_failed"];
+                let old = features.is_empty();
+                let _ = seen.send(kind.clone());
+                if old && !known.contains(&kind.as_str()) {
+                    let _ = socket
+                        .send(Message::Close(Some(CloseFrame {
+                            code: CloseCode::from(CLOSE_PROTOCOL_ERROR),
+                            reason: "Unreadable message.".into(),
+                        })))
+                        .await;
+                    return;
+                }
+            }
+        });
+        (format!("http://{address}"), types)
+    }
+
+    fn reporting(hub: String) -> ConnectorConfig {
+        let mut config = ConnectorConfig::new(hub, "token", "127.0.0.1:48632".parse().unwrap());
+        config.load_source = Some(Arc::new(Steady::default()));
+        config.load_interval = Duration::from_millis(20);
+        config
+    }
+
+    async fn connected(connector: &Connector) {
+        let mut updates = connector.subscribe();
+        timeout(
+            Duration::from_secs(10),
+            updates.wait_for(|status| matches!(status, LinkStatus::Connected { .. })),
+        )
+        .await
+        .expect("connected in time")
+        .unwrap();
+    }
+
+    #[test]
+    fn sends_no_load_to_a_hub_from_before_load_reports() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (hub, mut types) = hub(&[]).await;
+            let connector = Connector::start(reporting(hub), Arc::new(Booting)).unwrap();
+            connected(&connector).await;
+            // Twenty load intervals: a load report would have come, and the hub closed.
+            sleep(Duration::from_millis(400)).await;
+            assert!(
+                matches!(connector.status(), LinkStatus::Connected { .. }),
+                "{:?}",
+                connector.status()
+            );
+            let mut sent = Vec::new();
+            while let Ok(kind) = types.try_recv() {
+                sent.push(kind);
+            }
+            assert_eq!(sent, ["hello", "devices"]);
+            connector.stop().await;
+        });
+    }
+
+    #[test]
+    fn reports_load_to_a_hub_that_takes_it() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (hub, mut types) = hub(&[FEATURE_LOAD]).await;
+            let connector = Connector::start(reporting(hub), Arc::new(Booting)).unwrap();
+            connected(&connector).await;
+            let mut loads = 0;
+            while loads < 3 {
+                let kind = timeout(Duration::from_secs(5), types.recv())
+                    .await
+                    .expect("load in time")
+                    .unwrap();
+                loads += usize::from(kind == "load");
+            }
+            connector.stop().await;
+        });
+    }
+
+    #[test]
+    fn a_load_report_says_a_device_was_starting() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (outgoing, mut queue) = mpsc::channel(4);
+            let (starting_tx, starting) = watch::channel(false);
+            let cancel = CancellationToken::new();
+            let task = tokio::spawn(report_load(
+                Arc::new(Steady::default()),
+                Duration::from_millis(20),
+                starting,
+                outgoing,
+                cancel.clone(),
+            ));
+            let next = async |queue: &mut mpsc::Receiver<HostMessage>| match queue.recv().await {
+                Some(HostMessage::Load(report)) => report,
+                other => panic!("{other:?}"),
+            };
+            let first = next(&mut queue).await;
+            assert_eq!((first.cpu_percent, first.memory_percent), (25.0, 60.0));
+            assert!(!first.starting_device);
+            // A device that starts and is up again before the next report still counts.
+            starting_tx.send_replace(true);
+            tokio::task::yield_now().await;
+            starting_tx.send_replace(false);
+            assert!(next(&mut queue).await.starting_device);
+            assert!(!next(&mut queue).await.starting_device);
+            cancel.cancel();
+            task.await.unwrap();
         });
     }
 }

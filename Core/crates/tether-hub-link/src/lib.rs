@@ -14,6 +14,7 @@
 pub mod byte_stream;
 pub mod connector;
 pub mod dial;
+pub mod load;
 pub mod protocol;
 
 pub use byte_stream::WsByteStream;
@@ -22,4 +23,5 @@ pub use connector::{
     REJECTED_RETRY_DELAY,
 };
 pub use dial::{AddressError, HubAddress};
-pub use protocol::{DeviceSummary, HostMessage, HubMessage, PROTOCOL_VERSION};
+pub use load::{Counters, LoadMeter, LoadSource, SystemLoad};
+pub use protocol::{DeviceSummary, HostMessage, HubMessage, LoadReport, PROTOCOL_VERSION};
