@@ -144,6 +144,37 @@ private struct HubLinkTestFailure: Error, CustomStringConvertible {
         #expect(open == second)
     }
 
+    @Test func membersWhoAskTogetherAreEachAnsweredWithinTheirOwnPatience() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        let patience = Duration.seconds(2)
+        let desk = PairingDesk(server: server, fresh: .seconds(30), patience: patience, poll: .milliseconds(20))
+        let first = try await desk.open()
+
+        // Two more ask while the first code is fresh. Each waits its own two seconds from when it
+        // asked; the one behind does not start waiting only when the one ahead has given up.
+        @Sendable func ask() async -> Result<String, any Error> {
+            do { return .success(try await desk.open()) } catch { return .failure(error) }
+        }
+        let started = ContinuousClock.now
+        async let second = ask()
+        async let third = ask()
+        let answers = await [second, third]
+        let waited = ContinuousClock.now - started
+
+        for answer in answers {
+            #expect(throws: HubLinkError(message: PairingDesk.busy)) { try answer.get() }
+        }
+        #expect(waited >= patience)
+        #expect(waited < patience * 2 - .milliseconds(500), "the second request in line waited \(waited)")
+        // Neither replaced the code the first member holds.
+        guard case .open(let stillOpen, _, _, _) = server.pairingState else {
+            Issue.record("the first code was closed: \(server.pairingState)")
+            return
+        }
+        #expect(stillOpen == first)
+    }
+
     @Test func aCodeNobodyUsedIsReplacedOnceItIsNoLongerFresh() async throws {
         let server = try await makeServer()
         defer { server.stop() }

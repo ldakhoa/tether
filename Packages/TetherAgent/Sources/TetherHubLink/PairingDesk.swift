@@ -49,19 +49,22 @@ actor PairingDesk {
         await server.devices()
     }
 
-    /// Opens a code for one member's browser, after the requests before it.
+    /// Opens a code for one member's browser, after the requests before it. The member's
+    /// patience runs from when they asked, not from when their turn came: however many asked
+    /// before them, they have an answer within `patience`, and a request whose member has
+    /// already been told to try again never opens a code nobody will receive.
     func open() async throws -> String {
+        let deadline = ContinuousClock.now + patience
         let previous = turn
         let attempt = Task { () async throws -> String in
             await previous?.value
-            return try await self.openWhenFree()
+            return try await self.openWhenFree(by: deadline)
         }
         turn = Task { _ = try? await attempt.value }
         return try await attempt.value
     }
 
-    private func openWhenFree() async throws -> String {
-        let deadline = ContinuousClock.now + patience
+    private func openWhenFree(by deadline: ContinuousClock.Instant) async throws -> String {
         while true {
             note(server.pairingState)
             guard let open = openCode, ContinuousClock.now - open.since < fresh else { break }
