@@ -125,6 +125,7 @@ public final class DeviceSettingsModel {
         case showBorders, reduceTransparency, voiceOver, slowAnimations, volume, audioOutput, audioInput
         case batteryLevel, charger, batteryStatus, batteryHealth, networkSpeed, networkLatency
         case cellularData, cellularVoice, signalStrength
+        case airplaneMode
 
         public init(_ setting: DeviceSetting) {
             switch setting {
@@ -150,6 +151,7 @@ public final class DeviceSettingsModel {
             case .cellularData: self = .cellularData
             case .cellularVoice: self = .cellularVoice
             case .signalStrength: self = .signalStrength
+            case .airplaneMode: self = .airplaneMode
             }
         }
 
@@ -178,6 +180,7 @@ public final class DeviceSettingsModel {
             case .cellularData: state.cellularData != nil
             case .cellularVoice: state.cellularVoice != nil
             case .signalStrength: state.signalStrength != nil
+            case .airplaneMode: state.airplaneMode != nil
             }
         }
     }
@@ -266,6 +269,12 @@ public final class DeviceSettingsModel {
         return [SettingField.cellularData, .cellularVoice, .signalStrength].filter { canChange($0) }
     }
 
+    /// Airplane mode, on an Android device Tether would still reach with it on.
+    public var availableConnectionFields: [SettingField] {
+        guard supportsSettings else { return [] }
+        return [SettingField.airplaneMode].filter { canChange($0) }
+    }
+
     /// Whether the Location card is shown: omitted whenever the device cannot simulate location.
     public var showsLocationCard: Bool { supportsLocation }
 
@@ -276,6 +285,7 @@ public final class DeviceSettingsModel {
     public var hasAvailableControls: Bool {
         !availableDisplayFields.isEmpty || showsLocationCard || !availableSoundFields.isEmpty
             || !availableBatteryFields.isEmpty || !availableNetworkLinkFields.isEmpty || !availableCellularFields.isEmpty
+            || !availableConnectionFields.isEmpty
             || emulatorEvents != nil || emulatorSnapshots != nil
     }
 
@@ -305,6 +315,7 @@ public final class DeviceSettingsModel {
             case .cellularData: "Data"
             case .cellularVoice: "Voice"
             case .signalStrength: "Signal"
+            case .airplaneMode: "Airplane Mode"
             }
         }
         return switch field {
@@ -330,6 +341,7 @@ public final class DeviceSettingsModel {
         case .cellularData: "Data"
         case .cellularVoice: "Voice"
         case .signalStrength: "Signal"
+        case .airplaneMode: "Airplane Mode"
         }
     }
 

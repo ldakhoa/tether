@@ -44,6 +44,12 @@ public final class AndroidSession: DeviceSession {
     /// True when connected to a real physical Android device rather than an emulator.
     public var isPhysicalDevice: Bool { device.kind == .physical }
 
+    /// A real device reached over Wi-Fi: cutting its network would cut Tether off from it, with
+    /// no way back from here.
+    private var isReachedOverWiFi: Bool { isPhysicalDevice && device.connection == .wifi }
+    static let airplaneModeOverWiFiReason =
+        "This device is connected over Wi-Fi, so airplane mode would cut Tether off from it. Connect it with USB, or change airplane mode on the device."
+
     private struct State {
         var orientation: DeviceOrientation = .portrait
         var pixelSize: CGSize
@@ -1459,6 +1465,10 @@ public final class AndroidSession: DeviceSession {
             "echo dalt_on=$(settings get secure accessibility_display_daltonizer_enabled 2>/dev/null)",
             "echo dalt_mode=$(settings get secure accessibility_display_daltonizer 2>/dev/null)",
             "echo vol=$(cmd media_session volume --stream 3 --get 2>/dev/null | grep -m1 'volume is' || true)",
+            "echo air=$(settings get global airplane_mode_on 2>/dev/null)",
+            // Android 11 and later say it in words; the setting is what earlier ones have.
+            "echo wifi=$(cmd wifi status 2>/dev/null | head -n 1)",
+            "echo wifi_on=$(settings get global wifi_on 2>/dev/null)",
         ].joined(separator: "; ")
         let output = try await adb.shell(script, timeout: .seconds(15)).output
         func value(_ key: String) -> String? {
@@ -1486,6 +1496,10 @@ public final class AndroidSession: DeviceSession {
             colorFilter: AndroidParsing.colorFilter(daltonizerEnabled: daltOn, mode: daltMode),
             volume: volume
         )
+        settings.airplaneMode = AndroidParsing.settingInt(value("air")).map { $0 != 0 }
+        if settings.airplaneMode == true {
+            settings.wifiOnInAirplaneMode = AndroidParsing.wifiIsOn(status: value("wifi"), setting: value("wifi_on"))
+        }
         if let battery = try? await emulatedBattery() {
             settings.batteryLevel = battery.level
             settings.charger = battery.charger
@@ -1567,6 +1581,8 @@ public final class AndroidSession: DeviceSession {
         support[.increaseContrast] = .supported
         support[.colorFilter] = .supported
         support[.volume] = .supported
+        support[.airplaneMode] =
+            isReachedOverWiFi ? .unsupported(reason: Self.airplaneModeOverWiFiReason) : .supported
         let battery: SettingSupport =
             if isPhysicalDevice {
                 .unsupported(reason: "A real Android device reports its own battery; only an emulator's can be set.")
@@ -1683,6 +1699,9 @@ public final class AndroidSession: DeviceSession {
             if case .signalStrength(let level) = setting {
                 state.withLock { $0.requestedSignal = (level, .now) }
             }
+        case .airplaneMode(let on):
+            if isReachedOverWiFi { throw DeviceError.unsupported(Self.airplaneModeOverWiFiReason) }
+            try await adb.check("cmd connectivity airplane-mode \(on ? "enable" : "disable")", operation: "changing airplane mode")
         default:
             throw DeviceError.unsupported("this setting on Android")
         }

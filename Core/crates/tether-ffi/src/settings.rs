@@ -320,6 +320,7 @@ pub enum FfiDeviceSetting {
     CellularData { value: FfiCellularState },
     CellularVoice { value: FfiCellularState },
     SignalStrength { level: u8 },
+    AirplaneMode { on: bool },
 }
 
 impl From<DeviceSetting> for FfiDeviceSetting {
@@ -365,6 +366,7 @@ impl From<DeviceSetting> for FfiDeviceSetting {
                 value: value.into(),
             },
             DeviceSetting::SignalStrength(level) => Self::SignalStrength { level },
+            DeviceSetting::AirplaneMode(on) => Self::AirplaneMode { on },
         }
     }
 }
@@ -393,6 +395,8 @@ pub struct FfiSettingsState {
     pub cellular_data: Option<FfiCellularState>,
     pub cellular_voice: Option<FfiCellularState>,
     pub signal_strength: Option<u8>,
+    pub airplane_mode: Option<bool>,
+    pub wifi_on_in_airplane_mode: bool,
     pub simulated_location: Option<FfiGeoLocation>,
 }
 
@@ -420,6 +424,8 @@ impl From<FfiSettingsState> for DeviceSettingsState {
             cellular_data: state.cellular_data.map(Into::into),
             cellular_voice: state.cellular_voice.map(Into::into),
             signal_strength: state.signal_strength,
+            airplane_mode: state.airplane_mode,
+            wifi_on_in_airplane_mode: state.wifi_on_in_airplane_mode,
             simulated_location: state.simulated_location.map(Into::into),
         }
     }
@@ -448,6 +454,7 @@ pub enum FfiSettingKey {
     CellularData,
     CellularVoice,
     SignalStrength,
+    AirplaneMode,
     SimulatedLocation,
 }
 
@@ -474,6 +481,7 @@ impl From<FfiSettingKey> for SettingKey {
             FfiSettingKey::CellularData => Self::CellularData,
             FfiSettingKey::CellularVoice => Self::CellularVoice,
             FfiSettingKey::SignalStrength => Self::SignalStrength,
+            FfiSettingKey::AirplaneMode => Self::AirplaneMode,
             FfiSettingKey::SimulatedLocation => Self::SimulatedLocation,
         }
     }

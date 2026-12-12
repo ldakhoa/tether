@@ -750,6 +750,16 @@ public final class PhysicalDeviceSession: DeviceSession {
 
     // MARK: Settings
 
+    /// Why a real iPhone or iPad has no airplane mode here: nothing Apple offers switches it.
+    static let noAirplaneModeReason =
+        "Tether cannot switch a real iPhone’s or iPad’s network. Use Airplane Mode in Control Center on the device."
+
+    public func settingsSupport() async -> DeviceSettingsSupport {
+        var support = await inferredSettingsSupport()
+        support[.airplaneMode] = .unsupported(reason: Self.noAirplaneModeReason)
+        return support
+    }
+
     public func settings() async throws -> DeviceSettingsState {
         let appearance = try await deviceCtl.run(
             ["device", "info", "appearance"] + deviceArguments, as: AppearanceResult.self,

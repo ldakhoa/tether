@@ -100,6 +100,18 @@ that takes longer than the host waits is still followed when it arrives. Tether 
 restart or erase itself, so closing the page does not leave the device off. A real device has no
 such items: Tether can neither restart nor erase one.
 
+**Take Offline**, the airplane button in the toolbar, turns on an Android device's airplane mode,
+and **Bring Online** turns it off. The button shows what the device itself reports, asked when the
+device is selected, when it has started and when you come back to the page; a change made elsewhere
+in the meantime shows then. Airplane mode is the device's own setting: it stays on after the page is
+closed and through a restart, so the button stays lit until someone turns it off. A change that the
+device has not answered within 8 seconds is reported as unchanged as far as Tether can tell, and
+the answer is shown when it comes. A real Android device connected over Wi-Fi is left alone, since
+airplane mode would cut Tether off from it. On an iPhone or iPad, simulated or real, the button does
+nothing and says why: a simulator uses the Mac's network connection, and Apple offers nothing that
+switches a real one's. The Network tab's "offline" condition is something else: it fails only the
+requests Tether's proxy is capturing.
+
 ### Debugging tools beside the mirror
 
 Beside the mirror, the page has a panel of debugging tools. The panel uses the browser's paired

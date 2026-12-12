@@ -364,6 +364,23 @@ The page owns what it says meanwhile:
   page says the host has not answered and keeps following the device. It reports a failure only
   with the host's reason, and offers **Start** when the device was left shut down.
 
+## Taking a device offline
+
+The toolbar's airplane button is **Take Offline** or **Bring Online**, for a host that offers
+`get_device_settings` and `set_device_setting`. It sets the `airplane_mode` setting.
+
+- The state shown is the device's own. It is read when an Android device is selected, when it is
+  running again after a start, restart or erase, when the page comes back to the front and after
+  each change. It is not read on a timer, since every read is listed in the host's activity, and no
+  other device is asked.
+- A change is followed to its end: after `OFFLINE_LATE_MS` (8 seconds) without an answer the page
+  says the network state is unchanged as far as Tether can tell, and it still shows the answer. The
+  message after a change is taken from what the device reports, not from what was asked.
+- On an iPhone, iPad or Apple Watch the button is there with `aria-disabled`, its tooltip and
+  description saying why. A click says the same, for a touch screen that shows no tooltip.
+- While a device is in airplane mode the button stays filled in the warning colour. The device list
+  does not carry the state, so the sidebar does not show it.
+
 ## Editing and duplicating an emulator
 
 When the host offers `edit_emulator` and `duplicate_emulator`, a shut-down Android emulator's

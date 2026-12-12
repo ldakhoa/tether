@@ -519,6 +519,9 @@ public final class FakeSession: DeviceSession {
             state.settings.cellularVoice = .home
             state.settings.signalStrength = CellularState.signalStrengths.upperBound
         }
+        if device.platform == .android {
+            state.settings.airplaneMode = false
+        }
         self.state = Mutex(state)
     }
 
@@ -718,6 +721,9 @@ public final class FakeSession: DeviceSession {
         }
     }
 
+    /// Why a fake that is not an Android device has no airplane mode.
+    public static let noAirplaneModeReason = "Only an Android device has airplane mode to set."
+
     public func settingsSupport() async -> DeviceSettingsSupport {
         let reasons = state.withLock { $0.unsupportedSettings }
         var support = DeviceSettingsSupport()
@@ -728,6 +734,9 @@ public final class FakeSession: DeviceSession {
         for key in DeviceSettingsSupport.emulatorOnlyKeys where reasons[key] == nil && !reported.reports(key) {
             support[key] = .unsupported(reason: DeviceSettingsSupport.noEmulatedBatteryReason)
         }
+        if reasons[.airplaneMode] == nil, !reported.reports(.airplaneMode) {
+            support[.airplaneMode] = .unsupported(reason: Self.noAirplaneModeReason)
+        }
         return support
     }
 
@@ -737,6 +746,9 @@ public final class FakeSession: DeviceSession {
         }
         if DeviceSettingsSupport.emulatorOnlyKeys.contains(setting.key), !state.withLock({ $0.settings.reports(setting.key) }) {
             throw DeviceError.unsupported(DeviceSettingsSupport.noEmulatedBatteryReason)
+        }
+        if setting.key == .airplaneMode, !state.withLock({ $0.settings.reports(.airplaneMode) }) {
+            throw DeviceError.unsupported(Self.noAirplaneModeReason)
         }
         state.withLock { state in
             state.events.append(.setting(setting))
@@ -1330,6 +1342,7 @@ extension DeviceSettingsState {
         case .cellularData: copy.cellularData = nil
         case .cellularVoice: copy.cellularVoice = nil
         case .signalStrength: copy.signalStrength = nil
+        case .airplaneMode: copy.airplaneMode = nil
         case .simulatedLocation: copy.simulatedLocation = nil
         }
         return copy

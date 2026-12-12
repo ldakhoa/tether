@@ -115,6 +115,8 @@ enum SimulatorSettings {
         case .batteryLevel, .charger, .batteryStatus, .batteryHealth, .networkSpeed, .networkLatency,
             .cellularData, .cellularVoice, .signalStrength:
             throw DeviceError.unsupported("an emulated battery, network link or cellular radio (only Android emulators have them)")
+        case .airplaneMode:
+            throw DeviceError.unsupported(SimulatorSettings.noAirplaneModeReason)
         }
     }
 
@@ -139,6 +141,10 @@ enum SimulatorSettings {
     /// cannot change at all say why, and the rest are supported when they could be read.
     /// Why a simulator without volume buttons (Apple Watch, Apple TV) cannot change its volume.
     static let noVolumeReason = "the volume (only iPhone and iPad simulators have volume buttons, which set it)"
+
+    /// Why a simulator has no airplane mode: it has no network connection of its own to cut.
+    static let noAirplaneModeReason =
+        "A simulator uses the Mac’s network connection. Cutting it off needs a system network extension, which Tether does not have."
 
     static func support(state: DeviceSettingsState, audioAvailable: Bool, volumeAvailable: Bool, locationReason: String?) -> DeviceSettingsSupport {
         var support = DeviceSettingsSupport([:], fallbackReason: "The simulator did not report this setting.")
@@ -171,6 +177,7 @@ enum SimulatorSettings {
         for key in DeviceSettingsSupport.emulatorOnlyKeys {
             support[key] = .unsupported(reason: DeviceSettingsSupport.noEmulatedBatteryReason)
         }
+        support[.airplaneMode] = .unsupported(reason: noAirplaneModeReason)
         support[.simulatedLocation] = locationReason.map { .unsupported(reason: $0) } ?? .supported
         return support
     }

@@ -106,6 +106,7 @@ import TetherInspectorTesting
         .cellularData(.roaming),
         .cellularVoice(.searching),
         .signalStrength(1),
+        .airplaneMode(true),
     ])
     func emulatorBatteryAndNetworkLink(_ setting: DeviceSetting) async throws {
         let session = emulator()
@@ -114,6 +115,7 @@ import TetherInspectorTesting
         #expect(model.availableBatteryFields == [.batteryLevel, .charger, .batteryStatus, .batteryHealth])
         #expect(model.availableNetworkLinkFields == [.networkSpeed, .networkLatency])
         #expect(model.availableCellularFields == [.cellularData, .cellularVoice, .signalStrength])
+        #expect(model.availableConnectionFields == [.airplaneMode])
         await model.apply(setting)
         #expect(session.events == [.setting(setting)])
         #expect(model.state == (try await session.settings()))
@@ -126,6 +128,7 @@ import TetherInspectorTesting
         #expect(model.availableBatteryFields.isEmpty)
         #expect(model.availableNetworkLinkFields.isEmpty)
         #expect(model.availableCellularFields.isEmpty)
+        #expect(!model.canChange(.airplaneMode))
         let support = await base.settingsSupport()
         #expect(support.reason(for: .networkSpeed) == DeviceSettingsSupport.noEmulatedBatteryReason)
     }

@@ -1207,6 +1207,7 @@ public final class SimulatorSession: DeviceSession {
             return support
         } catch {
             var support = DeviceSettingsSupport.none(reason: "The simulator's settings could not be read: \(error.localizedDescription)")
+            support[.airplaneMode] = .unsupported(reason: SimulatorSettings.noAirplaneModeReason)
             support[.simulatedLocation] = locationReason.map { .unsupported(reason: $0) } ?? .supported
             return support
         }

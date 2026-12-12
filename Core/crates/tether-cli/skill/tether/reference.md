@@ -303,7 +303,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
   `reduce_motion`, `reduce_transparency`, `show_borders`, `voice_over`, `slow_animations`,
   `color_filter`, `liquid_glass`, `volume`, `battery_level`, `charger`, `battery_status`,
   `battery_health`, `network_speed`, `network_latency`, `cellular_data`, `cellular_voice`,
-  `signal_strength`; on a foldable `posture`: "closed", "half_open" or "open"
+  `signal_strength`, `airplane_mode`; on a foldable `posture`: "closed", "half_open" or "open"
   (180°), and `hinge_angle`: degrees from 0 to 180), `value`* (its description lists what each
   takes). Folding waits for the display to change and answers with the posture, the angle and
   the display now in use. Works on foldable Android emulators and iPhone Duo simulators (Xcode 27+).
@@ -320,7 +320,10 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
   slowed. `cellular_data` and `cellular_voice` ("home", "roaming", "searching", "denied" or
   "off") set how the emulated radio is registered, and any of the last three takes the device
   out of service for both. `signal_strength` (0 to 4) can take half a minute to show; newer
-  system images then drift back to 4, and may show 0 or 1 only briefly.
+  system images then drift back to 4, and may show 0 or 1 only briefly. `airplane_mode` (true or
+  false, any Android device, not one connected over Wi-Fi) takes the whole device off the network;
+  it is the device's own setting and stays on through a restart, so set it to false when you are
+  done. An iPhone or iPad, simulated or real, has no such switch.
 - `set_location`: `latitude`*, `longitude`*.
 - `clear_location`.
 - `play_route`: `points`* (each `latitude`, `longitude`), `speed` (metres per second).

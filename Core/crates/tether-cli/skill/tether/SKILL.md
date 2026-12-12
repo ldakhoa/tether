@@ -199,9 +199,9 @@ to code: use it to try a value, then make the change in the source.
 ## 12. Settings, language and location
 
 `get_device_settings` first (devices differ), then `set_device_setting` with `setting` and `value`
-for Dark Mode, large text, accessibility, a fold (`posture`, `hinge_angle`) or an Android emulator's
-`battery_level`, `network_speed` or `signal_strength`; `volume` 0 mutes a simulator's apps, not the
-Mac. `set_location`, `clear_location` and `play_route` fake where the device is; `incoming_call` and
+for Dark Mode, large text, accessibility, a fold (`posture`, `hinge_angle`), Android's
+`airplane_mode` (offline) or an emulator's `battery_level`, `network_speed` or `signal_strength`;
+`volume` 0 mutes a simulator's apps, not the Mac. `set_location`, `clear_location` and `play_route` fake where the device is; `incoming_call` and
 `incoming_sms` reach an Android emulator from outside. Settings stay: restore them when done.
 
 To see an app in another language or region, use `set_device_language` with `language`,

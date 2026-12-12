@@ -1,5 +1,6 @@
 // The title bar above the mirror canvas, matching the Mac app's CanvasToolbar: sidebar toggle,
-// device name/system, Capture Keyboard, Zoom (Out / Fit / 1:1 / In), Design Tools, Device Frame,
+// device name/system, Capture Keyboard, Zoom (Out / Fit / 1:1 / In), Take Offline, Design Tools,
+// Device Frame,
 // More Actions (Type Text, Hide Keyboard, Copy Screen, Inspect Views, Show Touches, the System items,
 // Lock, Volume, Mute, Siri or Assistant, Import Media, Reconnect, Start/Shut Down, Settings), and
 // the Right Inspector toggle.
@@ -36,6 +37,7 @@ import type { Ref } from 'react';
 import { SHORTCUTS } from '../lib/shortcuts.ts';
 import { assistantButton, muteMenuItem } from '../lib/deviceActions.ts';
 import type { SystemActionName, SystemMenuItem } from '../lib/deviceActions.ts';
+import type { OfflineControl } from '../lib/offline.ts';
 import { describeSystem } from '../lib/devices.ts';
 import type {
   DesignToolsState,
@@ -53,6 +55,7 @@ import {
 } from '../ui/MacMenu.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { DesignToolsPopover } from './DesignToolsPopover.tsx';
+import { OfflineButton } from './OfflineToggle.tsx';
 import { Icon } from './Icon.tsx';
 
 const SYSTEM_ICONS: Record<SystemActionName, typeof Bell> = {
@@ -137,6 +140,9 @@ interface TitlebarProps {
   onRestart?: () => void;
   /** Ask to erase the selected device; absent where it cannot be. */
   onErase?: () => void;
+  /** Take Offline or Bring Online for the selected device; null when there is no such button. */
+  offline: OfflineControl | null;
+  onToggleOffline: () => void;
   onShutdown: (device: Device) => void;
   inspectorAvailable: boolean;
   inspectorShown: boolean;
@@ -201,6 +207,8 @@ export function Titlebar({
   onBoot,
   onRestart,
   onErase,
+  offline,
+  onToggleOffline,
   onShutdown,
   inspectorAvailable,
   inspectorShown,
@@ -355,6 +363,10 @@ export function Titlebar({
         </div>
 
         <div className="capsule titlebar-capsule">
+          {offline && !gridActive && !canvasActive && (
+            <OfflineButton control={offline} onClick={onToggleOffline} />
+          )}
+
           {!gridActive && (
             <DesignToolsPopover
               disabled={!hasPicture || canvasActive}

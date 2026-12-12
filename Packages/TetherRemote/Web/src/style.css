@@ -460,6 +460,33 @@
     color: var(--primary-text);
   }
 
+  /* The device is offline: it stays so until someone brings it back, so it must show. */
+  #button-offline[data-offline] {
+    background: var(--warning);
+    color: #fff;
+  }
+
+  #button-offline[data-offline]:hover {
+    color: #fff;
+  }
+
+  #button-offline[aria-disabled="true"] {
+    background: transparent;
+    color: var(--secondary-text);
+    opacity: 0.34;
+    transform: none;
+  }
+
+  #button-offline[aria-disabled="true"][data-offline] {
+    background: var(--warning);
+    color: #fff;
+    opacity: 0.6;
+  }
+
+  #button-offline[aria-busy="true"] .icon {
+    opacity: 0.5;
+  }
+
   #button-frame-toggle[aria-pressed="true"] {
     background: var(--accent);
     color: var(--on-accent);

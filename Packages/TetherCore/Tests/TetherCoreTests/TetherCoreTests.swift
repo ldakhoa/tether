@@ -922,9 +922,11 @@ private final class MultiTouchSession: DeviceSession, @unchecked Sendable {
 
     @Test func fakeReportsAndEnforcesUnsupportedSettings() async throws {
         let session = FakeSession(device: FakeBackend.sampleDevices()[0])
-        // A sample iPhone simulator changes everything but an emulator's battery and network link.
+        // A sample iPhone simulator changes everything but an emulator's battery and network link,
+        // and Android's airplane mode.
         #expect(await session.settingsSupport().supportedKeys
-            == DeviceSettingKey.allCases.filter { !DeviceSettingsSupport.emulatorOnlyKeys.contains($0) })
+            == DeviceSettingKey.allCases.filter { !DeviceSettingsSupport.emulatorOnlyKeys.contains($0) && $0 != .airplaneMode })
+        await #expect(throws: DeviceError.unsupported(FakeSession.noAirplaneModeReason)) { try await session.apply(.airplaneMode(true)) }
         session.setUnsupportedSettings([.volume: "No volume here."])
         #expect(try await session.settings().volume == nil)
         #expect(await session.settingsSupport().reason(for: .volume) == "No volume here.")

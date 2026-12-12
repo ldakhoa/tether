@@ -3544,7 +3544,7 @@ Mac does not sleep when idle, and neither does its display unless --allow-displa
         usage: "[get] | set <setting> <value>",
         options: &[],
         max_positionals: 3,
-        notes: "get lists every setting the device has, with the value to give set. set takes appearance, text-size, increase-contrast, reduce-motion, reduce-transparency, show-borders, voice-over, slow-animations, color-filter, liquid-glass, volume, posture, hinge-angle, and on an Android emulator battery-level, charger, battery-status, battery-health, network-speed, network-latency, cellular-data, cellular-voice and signal-strength. `tether tools set_device_setting` lists the values each accepts; a device without a setting refuses it.",
+        notes: "get lists every setting the device has, with the value to give set. set takes appearance, text-size, increase-contrast, reduce-motion, reduce-transparency, show-borders, voice-over, slow-animations, color-filter, liquid-glass, volume, posture, hinge-angle, on an Android device airplane-mode (on takes it off the network, and stays on through a restart), and on an Android emulator battery-level, charger, battery-status, battery-health, network-speed, network-latency, cellular-data, cellular-voice and signal-strength. `tether tools set_device_setting` lists the values each accepts; a device without a setting refuses it.",
         example: "tether device-settings\n  tether device-settings set appearance dark\n  tether device-settings set text-size accessibility-large",
         build: device_settings,
     },
@@ -4492,7 +4492,8 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
   clear       Forget the recorded requests; capture keeps running.
   har         Write the requests to a .har file and print its path (--path).
   conditions  Simulate a network: a preset (wifi, lte, 3g, edge, very-bad, offline; off lifts
-              them) or --latency, --down, --up, --failure, --offline, --hosts. Capture must be on.
+              them) or --latency, --down, --up, --failure, --offline, --hosts. Capture must be on,
+              and only captured requests are affected: the device itself stays online.
 
 Recorded traffic is shown as the app sent it, credentials included. Each action takes only the
 options marked with its name.",
@@ -5912,6 +5913,11 @@ mod tests {
             &["device-settings", "set", "posture", "Half-Open"],
             "set_device_setting",
             json!({"setting": "posture", "value": "half_open"}),
+        );
+        maps(
+            &["device-settings", "set", "airplane-mode", "on"],
+            "set_device_setting",
+            json!({"setting": "airplane_mode", "value": "on"}),
         );
         // Values with a hyphen of their own keep it.
         maps(

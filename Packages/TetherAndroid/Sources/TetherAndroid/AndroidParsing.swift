@@ -384,6 +384,17 @@ public enum AndroidParsing {
         return Int(trimmed)
     }
 
+    /// Whether Wi-Fi is on, from the first line of `cmd wifi status` ("Wifi is enabled") or, on a
+    /// version without that command, the `wifi_on` setting, where 2 is Wi-Fi turned on again
+    /// while airplane mode is on.
+    public static func wifiIsOn(status: String?, setting: String?) -> Bool {
+        switch status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "wifi is enabled": true
+        case "wifi is disabled": false
+        default: settingInt(setting) == 2
+        }
+    }
+
     /// Extracts `-AppleLanguages (fr)` or `-AppleLocale fr_FR` from `LaunchOverrides`-style
     /// `AppLaunchOptions.arguments` into a BCP-47 tag suitable for Android 13+'s
     /// `cmd locale set-app-locales`.

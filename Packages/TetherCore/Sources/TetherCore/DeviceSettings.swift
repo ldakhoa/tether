@@ -233,6 +233,9 @@ public enum DeviceSetting: Hashable, Sendable, Codable {
     case cellularVoice(CellularState)
     /// An emulated signal strength, one of `CellularState.signalStrengths`.
     case signalStrength(Int)
+    /// An Android device's airplane mode. The device keeps it through a restart, so it stays off
+    /// the network until this is turned off again.
+    case airplaneMode(Bool)
 }
 
 /// What the device's settings are now. A nil field means the device cannot report or change it.
@@ -264,6 +267,9 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
     public var cellularVoice: CellularState?
     /// The signal level the device shows, one of `CellularState.signalStrengths`.
     public var signalStrength: Int?
+    public var airplaneMode: Bool?
+    /// Airplane mode is on but the device's Wi-Fi is on too, so it is still on the network.
+    public var wifiOnInAirplaneMode: Bool
 
     public init(
         appearance: Appearance? = nil,
@@ -289,7 +295,9 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         networkLatency: NetworkLatency? = nil,
         cellularData: CellularState? = nil,
         cellularVoice: CellularState? = nil,
-        signalStrength: Int? = nil
+        signalStrength: Int? = nil,
+        airplaneMode: Bool? = nil,
+        wifiOnInAirplaneMode: Bool = false
     ) {
         self.appearance = appearance
         self.contentSize = contentSize
@@ -315,6 +323,8 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         self.cellularData = cellularData
         self.cellularVoice = cellularVoice
         self.signalStrength = signalStrength
+        self.airplaneMode = airplaneMode
+        self.wifiOnInAirplaneMode = wifiOnInAirplaneMode
     }
 
     /// The state after `setting` is applied.
@@ -345,6 +355,10 @@ public struct DeviceSettingsState: Hashable, Sendable, Codable {
         case .cellularVoice(let value): copy.cellularVoice = value
         case .signalStrength(let value):
             copy.signalStrength = min(max(value, CellularState.signalStrengths.lowerBound), CellularState.signalStrengths.upperBound)
+        case .airplaneMode(let value):
+            copy.airplaneMode = value
+            // Turning airplane mode on turns Wi-Fi off; only a later read can say otherwise.
+            copy.wifiOnInAirplaneMode = false
         }
         return copy
     }
@@ -395,6 +409,7 @@ public enum DeviceSettingKey: String, Sendable, Codable, CodingKeyRepresentable,
     case cellularData
     case cellularVoice
     case signalStrength
+    case airplaneMode
     /// `setSimulatedLocation(_:)` and `playRoute(_:speed:)`.
     case simulatedLocation
 }
@@ -425,6 +440,7 @@ extension DeviceSetting {
         case .cellularData: .cellularData
         case .cellularVoice: .cellularVoice
         case .signalStrength: .signalStrength
+        case .airplaneMode: .airplaneMode
         }
     }
 }
@@ -456,6 +472,7 @@ extension DeviceSettingsState {
         case .cellularData: cellularData != nil
         case .cellularVoice: cellularVoice != nil
         case .signalStrength: signalStrength != nil
+        case .airplaneMode: airplaneMode != nil
         case .simulatedLocation: simulatedLocation != nil
         }
     }

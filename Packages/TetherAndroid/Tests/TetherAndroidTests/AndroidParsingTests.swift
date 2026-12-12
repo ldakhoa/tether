@@ -380,6 +380,16 @@ struct SettingsAndInputTests {
         }
     }
 
+    @Test func wifiInAirplaneMode() {
+        #expect(AndroidParsing.wifiIsOn(status: "Wifi is enabled", setting: "0"))
+        #expect(!AndroidParsing.wifiIsOn(status: "Wifi is disabled", setting: "2"))
+        // A version without `cmd wifi status` has only the setting: 2 is "on in airplane mode",
+        // 1 is what it was before airplane mode turned it off.
+        #expect(AndroidParsing.wifiIsOn(status: "", setting: "2"))
+        #expect(!AndroidParsing.wifiIsOn(status: nil, setting: "1"))
+        #expect(!AndroidParsing.wifiIsOn(status: "cmd: Can't find service: wifi", setting: "null"))
+    }
+
     @Test func keys() {
         #expect(AndroidKey(.home) == .home)
         #expect(AndroidKey(.lock) == .power)

@@ -23,6 +23,7 @@ tether add-media photo.png                    # import photos/videos into Photos
 tether fold half-open                         # an iPhone Duo simulator
 tether toggle-keyboard                        # show or hide a simulator's on-screen keyboard
 tether device-settings set appearance dark    # appearance, text size, accessibility options
+tether device-settings set airplane-mode on   # an Android device off the network, until set off
 tether location set 51.5007 -0.1246           # or play a route, then clear
 tether status-bar clean                       # 9:41 and full bars, for screenshots
 tether push com.example.app --title Hello     # a push notification on a simulator

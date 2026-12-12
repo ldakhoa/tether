@@ -497,6 +497,13 @@ extension DeviceSession {
     }
 
     public func settingsSupport() async -> DeviceSettingsSupport {
+        await inferredSettingsSupport()
+    }
+
+    /// What `settingsSupport()` answers for a session that does not say more itself: the settings
+    /// it can read, and the location if it has that capability. A session with its own reason for
+    /// one setting starts from this.
+    public func inferredSettingsSupport() async -> DeviceSettingsSupport {
         let supportsLocation = capabilities.contains(.location)
         guard capabilities.contains(.settings) else {
             var support = DeviceSettingsSupport.none(reason: "This device cannot change settings.")

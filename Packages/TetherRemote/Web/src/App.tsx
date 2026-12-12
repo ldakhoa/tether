@@ -74,6 +74,7 @@ import { Toolbar } from './components/Toolbar.tsx';
 import { ToolsPanel } from './components/ToolsPanel.tsx';
 import { ShutdownDialog } from './components/ShutdownDialog.tsx';
 import { PowerCycleDialog } from './components/PowerCycleDialog.tsx';
+import { useOffline } from './components/OfflineToggle.tsx';
 import {
   CYCLE_LATE_MS, ERASE_TOOL, RESTART_TOOL, canErase, canRestart, cycleFailed, cycleLate, cycleObserved,
   cycleStage, cycleSucceeded, startCycle,
@@ -1091,6 +1092,16 @@ export function App() {
     if (!connection) throw new Error('Not connected to Tether.');
     return connection.request((requestId) => callToolMessage(requestId, deviceId, tool, args));
   }, []);
+
+  // In the canvas and the grid the toolbar acts on no single device, so none is asked.
+  const offline = useOffline({
+    device: gridActive || canvasActive ? null : selectedDevice,
+    connected,
+    busy: Boolean(selectedDevice && cycles.has(selectedDevice.id)),
+    tools: toolNameSet,
+    callTool: callDeviceTool,
+    say: showToast,
+  });
 
   const putCycle = useCallback((id: string, cycle: PowerCycle | null) => {
     const next = new Map(cyclesRef.current);
@@ -2132,6 +2143,8 @@ export function App() {
             onShutdown={askToShutDown}
             onRestart={askCycle('restart')}
             onErase={askCycle('erase')}
+            offline={offline.control}
+            onToggleOffline={offline.toggle}
             inspectorAvailable={inspectorAvailable}
             inspectorShown={inspectorShown}
             onToggleInspector={toggleTools}

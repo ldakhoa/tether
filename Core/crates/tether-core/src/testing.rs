@@ -240,8 +240,12 @@ fn apply_to(state: &mut DeviceSettingsState, setting: DeviceSetting) {
         DeviceSetting::SignalStrength(v) => {
             state.signal_strength = Some(v.min(MAX_SIGNAL_STRENGTH))
         }
+        DeviceSetting::AirplaneMode(v) => state.airplane_mode = Some(v),
     }
 }
+
+/// Why the fake cannot set airplane mode until a test gives it one.
+pub const FAKE_NO_AIRPLANE_REASON: &str = "Only an Android device has airplane mode to set.";
 
 /// Why the fake cannot change the battery, the network link or the cellular radio.
 pub const FAKE_NO_EMULATOR_REASON: &str =
@@ -269,6 +273,7 @@ fn clear_setting(state: &mut DeviceSettingsState, key: SettingKey) {
         SettingKey::CellularData => state.cellular_data = None,
         SettingKey::CellularVoice => state.cellular_voice = None,
         SettingKey::SignalStrength => state.signal_strength = None,
+        SettingKey::AirplaneMode => state.airplane_mode = None,
         SettingKey::SimulatedLocation => state.simulated_location = None,
     }
 }
@@ -1219,6 +1224,12 @@ impl DeviceSession for FakeSession {
                     SettingSupport::Unsupported(FAKE_NO_EMULATOR_REASON.into()),
                 );
             }
+        }
+        if !state.settings.reports(SettingKey::AirplaneMode) {
+            support.set(
+                SettingKey::AirplaneMode,
+                SettingSupport::Unsupported(FAKE_NO_AIRPLANE_REASON.into()),
+            );
         }
         drop(state);
         for (key, reason) in reasons {

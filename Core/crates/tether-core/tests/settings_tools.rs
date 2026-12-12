@@ -108,6 +108,7 @@ fn the_new_tools_are_described_for_an_agent_and_need_no_approval() {
             "cellular_data",
             "cellular_voice",
             "signal_strength",
+            "airplane_mode",
             "posture",
             "hinge_angle"
         ]
@@ -163,6 +164,7 @@ async fn reads_every_setting_and_what_is_supported() {
             // language and region.
             "This device cannot change:",
             "- battery_level, charger, battery_status, battery_health, network_speed, network_latency, cellular_data, cellular_voice, signal_strength: Only an Android emulator has an emulated battery, network link and cellular radio.",
+            "- airplane_mode: Only an Android device has airplane mode to set.",
             "- language and region: this device does not support it.",
             "Change one with set_device_setting; use set_location, clear_location and play_route for the location.",
         ],
@@ -1343,4 +1345,84 @@ async fn a_simulator_cannot_change_the_emulator_s_battery() {
     );
     assert_eq!(value["settings"]["network_speed"]["value"], Value::Null);
     assert!(changes(&h).is_empty());
+}
+
+// MARK: Airplane mode
+
+/// The fake as an Android device whose airplane mode is off.
+fn online(h: &Harness, wifi_on_in_airplane_mode: bool) {
+    h.phone().set_settings(DeviceSettingsState {
+        airplane_mode: Some(false),
+        wifi_on_in_airplane_mode,
+        ..h.phone().settings_now()
+    });
+}
+
+#[tokio::test]
+async fn airplane_mode_is_set_read_back_and_said_to_stay_on() {
+    let h = Harness::new(vec![]);
+    online(&h, false);
+    let text = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "airplane_mode", "value": true}),
+        )
+        .await;
+    assert!(
+        text.contains("The device reports airplane_mode: on."),
+        "{text}"
+    );
+    assert!(text.contains("stays on through a restart"), "{text}");
+    let text = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "airplane_mode", "value": "off"}),
+        )
+        .await;
+    assert!(
+        text.ends_with("The device reports airplane_mode: off."),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn wi_fi_left_on_in_airplane_mode_is_not_called_offline() {
+    let h = Harness::new(vec![]);
+    online(&h, true);
+    let text = h
+        .text(
+            "set_device_setting",
+            json!({"setting": "airplane_mode", "value": true}),
+        )
+        .await;
+    assert!(text.contains("it is still on the network"), "{text}");
+    assert!(!text.contains("stays on through a restart"), "{text}");
+    let text = h.text("get_device_settings", json!({})).await;
+    assert!(
+        text.contains("airplane_mode: on (but Wi-Fi is on, so the device is still on the network)"),
+        "{text}"
+    );
+    let json_text = h
+        .text("get_device_settings", json!({"format": "json"}))
+        .await;
+    let value: Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(value["wifiOnInAirplaneMode"], json!(true));
+    assert_eq!(value["settings"]["airplane_mode"]["value"], json!(true));
+}
+
+#[tokio::test]
+async fn a_device_without_airplane_mode_says_why_and_is_not_asked() {
+    let h = Harness::new(vec![]);
+    let message = failure(
+        h.call(
+            "set_device_setting",
+            json!({"setting": "airplane_mode", "value": true}),
+        )
+        .await,
+    );
+    assert!(
+        message.contains("Only an Android device has airplane mode to set."),
+        "{message}"
+    );
+    assert!(changes(&h).is_empty(), "the device was not asked");
 }
