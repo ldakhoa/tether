@@ -1,0 +1,174 @@
+import Foundation
+import Network
+import Testing
+import TetherCore
+import TetherCoreTesting
+@testable import TetherHubLink
+import TetherRemoteHost
+
+/// A remote control server with browser endpoints on a free loopback port and no built page, as
+/// a Mac joined to a fleet hub runs it.
+private func makeServer(
+    registry: DeviceRegistry = DeviceRegistry(backends: [FakeBackend()])
+) async throws -> RemoteControlServer {
+    await registry.start()
+    _ = await registry.refresh()
+    let server = try RemoteControlServer(
+        registry: registry, store: MemorySecureStore(), hostName: "Studio Mac", advertises: false,
+        browserPort: NWEndpoint.Port(rawValue: 0), webAPIOnly: true
+    )
+    try await server.start()
+    return server
+}
+
+/// Waits for `updates` to yield a value `matches` accepts, and returns it.
+private func next<T: Sendable>(
+    _ updates: AsyncStream<T>, within limit: Duration = .seconds(10), where matches: @escaping @Sendable (T) -> Bool
+) async throws -> T {
+    try await withThrowingTaskGroup(of: T?.self) { group in
+        group.addTask {
+            for await value in updates where matches(value) { return value }
+            return nil
+        }
+        group.addTask {
+            try await Task.sleep(for: limit)
+            return nil
+        }
+        defer { group.cancelAll() }
+        guard let value = try await group.next() ?? nil else { throw HubLinkTestFailure("nothing matched in time") }
+        return value
+    }
+}
+
+/// A loopback port that was free a moment ago and that nothing listens on now.
+private func closedLoopbackPort() -> UInt16? {
+    let socket = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+    guard socket >= 0 else { return nil }
+    defer { close(socket) }
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let bound = withUnsafeMutablePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
+            bind(socket, address, length) == 0 && getsockname(socket, address, &length) == 0
+        }
+    }
+    return bound ? UInt16(bigEndian: address.sin_port) : nil
+}
+
+private struct HubLinkTestFailure: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
+}
+
+@Suite(.serialized) struct HubLinkTests {
+    @Test func readsTheHubAddressAsTheLinkDoes() throws {
+        #expect(try HubLink.origin(of: "https://fleet.example.com/") == "https://fleet.example.com")
+        #expect(try HubLink.origin(of: "http://127.0.0.1:48640") == "http://127.0.0.1:48640")
+        #expect(throws: HubLinkError.self) { try HubLink.origin(of: "http://fleet.example.com") }
+        #expect(throws: HubLinkError.self) { try HubLink.origin(of: "fleet.example.com") }
+    }
+
+    @Test func followsTheBrowserEndpointsAndStopsCleanly() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        // A hub address nothing listens on: the link dials, fails, says why and waits.
+        let port = try #require(closedLoopbackPort())
+
+        let link = try HubLink(server: server, hub: "http://127.0.0.1:\(port)", token: "thub_host_test")
+        let statuses = link.statusUpdates()
+        link.start()
+        let dropped = try await next(statuses) { if case .disconnected = $0 { true } else { false } }
+        guard case .disconnected(let reason, let retryIn) = dropped else { return }
+        #expect(!reason.isEmpty)
+        #expect(retryIn > .zero)
+
+        await link.stop()
+        #expect(link.status == .stopped)
+        // Stopping the server afterwards changes nothing: a stopped link stays stopped.
+        server.stop()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(link.status == .stopped)
+    }
+
+    @Test func aTokenTheLinkCannotSendFailsWithoutRetrying() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "two words")
+        let statuses = link.statusUpdates()
+        link.start()
+        let failed = try await next(statuses) { if case .failed = $0 { true } else { false } }
+        #expect(failed == .failed("The host token is empty or not a single line of text."))
+        await link.stop()
+    }
+
+    @Test func givesOneMemberACodeAndTellsASecondToTryAgainWhileItIsFresh() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        let desk = PairingDesk(server: server, fresh: .seconds(30), patience: .milliseconds(300), poll: .milliseconds(20))
+
+        let first = try await desk.open()
+        #expect(first.count == 6)
+        // The first member has not used it yet: the second is not given a code that replaces it.
+        await #expect(throws: HubLinkError(message: PairingDesk.busy)) { try await desk.open() }
+        guard case .open(let stillOpen, _, _, _) = server.pairingState else {
+            Issue.record("the first code was closed: \(server.pairingState)")
+            return
+        }
+        #expect(stillOpen == first)
+
+        // Once the first code is used (pairing closes), the next member gets a new one.
+        server.cancelPairing()
+        let second = try await desk.open()
+        #expect(second != first)
+    }
+
+    @Test func aSecondMemberWaitsForTheFirstCodeToBeUsed() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        let desk = PairingDesk(server: server, fresh: .seconds(30), patience: .seconds(5), poll: .milliseconds(20))
+        let first = try await desk.open()
+        let using = Task {
+            try await Task.sleep(for: .milliseconds(200))
+            server.cancelPairing()
+        }
+        let second = try await desk.open()
+        try await using.value
+        #expect(second != first)
+        guard case .open(let open, _, _, _) = server.pairingState else {
+            Issue.record("no code is open: \(server.pairingState)")
+            return
+        }
+        #expect(open == second)
+    }
+
+    @Test func aCodeNobodyUsedIsReplacedOnceItIsNoLongerFresh() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        let desk = PairingDesk(server: server, fresh: .milliseconds(200), patience: .seconds(5), poll: .milliseconds(20))
+        // A code the person at the Mac opened counts as well.
+        let local = try server.beginPairing()
+        await desk.note(local)
+        guard case .open(let localCode, _, _, _) = local else {
+            Issue.record("no code opened: \(local)")
+            return
+        }
+        let started = ContinuousClock.now
+        let code = try await desk.open()
+        #expect(code != localCode)
+        #expect(ContinuousClock.now - started >= .milliseconds(150))
+    }
+
+    @Test func reportsTheServersDevicesInItsOrder() async throws {
+        let registry = DeviceRegistry(backends: [FakeBackend()])
+        let server = try await makeServer(registry: registry)
+        defer { server.stop() }
+        server.setDeviceOrder { $0.reversed() }
+        let desk = PairingDesk(server: server)
+        let devices = await desk.devices()
+        #expect(devices.count > 1)
+        #expect(devices.map(\.id) == (await registry.devices()).map(\.id).reversed())
+    }
+}

@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .library(name: "TetherAgent", targets: ["TetherAgent"]),
         .library(name: "TetherAgentTesting", targets: ["TetherAgentTesting"]),
+        .library(name: "TetherHubLink", targets: ["TetherHubLink"]),
         .executable(name: "tether-agent-demo", targets: ["tether-agent-demo"]),
     ],
     dependencies: [
@@ -16,6 +17,8 @@ let package = Package(
         .package(path: "../TetherLookin"),
         .package(path: "../TetherPrompts"),
         .package(path: "../TetherWebInspector"),
+        // TetherHubLink joins its remote control server to a fleet hub.
+        .package(path: "../TetherRemote"),
         // Only the opt-in live tests use it: a real simulator's session.
         .package(path: "../TetherSimulator"),
         // Only the opt-in live tests use it too: a real Android emulator's session.
@@ -24,7 +27,8 @@ let package = Package(
     targets: [
         // libtether_ffi.a (Core/crates/tether-ffi) and its C header.
         .binaryTarget(name: "TetherCoreRust", path: "Frameworks/TetherCoreRust.xcframework"),
-        // The generated UniFFI bindings. Only TetherAgent imports them, and only internally.
+        // The generated UniFFI bindings. Only TetherAgent and TetherHubLink import them, and only
+        // internally.
         .target(
             name: "TetherCoreFFI",
             dependencies: ["TetherCoreRust"],
@@ -43,6 +47,16 @@ let package = Package(
                 .product(name: "TetherLookin", package: "TetherLookin"),
                 .product(name: "TetherPrompts", package: "TetherPrompts"),
                 .product(name: "TetherWebInspector", package: "TetherWebInspector"),
+            ]
+        ),
+        // A Mac's link to a fleet hub (Core/crates/tether-hub-link), over a RemoteControlServer.
+        // Apart from TetherAgent so that only what joins a hub links TetherRemote with it.
+        .target(
+            name: "TetherHubLink",
+            dependencies: [
+                "TetherCoreFFI",
+                .product(name: "TetherCore", package: "TetherCore"),
+                .product(name: "TetherRemoteHost", package: "TetherRemote"),
             ]
         ),
         // Scripted approvals, handoff and recording, for tests and the demo.
@@ -66,8 +80,10 @@ let package = Package(
             dependencies: [
                 "TetherAgent",
                 "TetherAgentTesting",
+                "TetherHubLink",
                 .product(name: "TetherCore", package: "TetherCore"),
                 .product(name: "TetherCoreTesting", package: "TetherCore"),
+                .product(name: "TetherRemoteHost", package: "TetherRemote"),
                 .product(name: "TetherLookin", package: "TetherLookin"),
                 .product(name: "TetherLookinTesting", package: "TetherLookin"),
                 .product(name: "TetherPrompts", package: "TetherPrompts"),

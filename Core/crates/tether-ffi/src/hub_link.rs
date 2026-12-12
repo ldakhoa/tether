@@ -26,8 +26,17 @@ pub struct FfiHubLinkConfig {
     pub token: String,
     /// The port of the browser page server on this Mac's loopback interface (`127.0.0.1`).
     pub page_port: u16,
-    /// The Tether version to report to the hub.
-    pub tether_version: String,
+}
+
+/// Checks a hub address as the link will read it and returns the hub's origin, such as
+/// `https://fleet.example.com`, or a sentence saying what is wrong with it.
+#[uniffi::export]
+pub fn hub_origin(address: String) -> Result<String, FfiHubLinkError> {
+    tether_hub_link::HubAddress::parse(&address)
+        .map(|address| address.origin())
+        .map_err(|error| FfiHubLinkError::Refused {
+            message: error.to_string(),
+        })
 }
 
 /// One device as the hub lists it; see `tether_hub_link::DeviceSummary` for the values.
@@ -93,7 +102,7 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for FfiHubLinkError {
 #[async_trait]
 pub trait FfiHubLinkHost: Send + Sync {
     /// Opens a pairing for one browser and returns its code. `requester` names the member and
-    /// their browser as the hub reports them, such as "Test team (Chrome on macOS)".
+    /// their browser as the hub reports them, such as "Test team (Chrome on Mac)".
     async fn start_pairing(&self, requester: String) -> Result<String, FfiHubLinkError>;
 
     /// The devices now.
@@ -152,7 +161,8 @@ impl FfiHubLink {
     ) -> Result<Arc<Self>, FfiHubLinkError> {
         let page = SocketAddr::from((Ipv4Addr::LOCALHOST, config.page_port));
         let mut connector_config = ConnectorConfig::new(config.hub, config.token, page);
-        connector_config.tether_version = config.tether_version;
+        // The core and the programs around it share one version.
+        connector_config.tether_version = env!("CARGO_PKG_VERSION").into();
         // Swift reports device changes as they happen (`devices_changed`).
         connector_config.device_poll_interval = None;
         let _entered = runtime().enter();
@@ -269,8 +279,21 @@ mod tests {
             hub: hub.into(),
             token: "thub_host_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
             page_port: 48632,
-            tether_version: "0.3.1".into(),
         }
+    }
+
+    #[test]
+    fn reads_a_hub_address_as_the_link_does() {
+        assert_eq!(
+            hub_origin("https://fleet.example.com/".into()),
+            Ok("https://fleet.example.com".into())
+        );
+        assert_eq!(
+            hub_origin("http://127.0.0.1:8080".into()),
+            Ok("http://127.0.0.1:8080".into())
+        );
+        assert!(hub_origin("http://fleet.example.com".into()).is_err());
+        assert!(hub_origin("fleet.example.com".into()).is_err());
     }
 
     #[test]
@@ -339,7 +362,7 @@ mod tests {
         }));
         runtime().block_on(async {
             assert_eq!(
-                actions.start_pairing("Test team (Chrome on macOS)").await,
+                actions.start_pairing("Test team (Chrome on Mac)").await,
                 Ok("123456".to_owned())
             );
             assert_eq!(

@@ -526,6 +526,16 @@ public final class RemoteControlServer: Sendable {
         state.withLock { $0.deviceOrder = order }
     }
 
+    /// The devices served now, in the order clients are sent them, for reporting them elsewhere
+    /// (a fleet hub's list of this Mac's devices).
+    public func devices() async -> [DeviceDescriptor] {
+        await ordered(registry.devices())
+    }
+
+    /// The registry's device list now, then whenever it changes; read `devices()` for the order
+    /// clients are sent them in.
+    public func deviceUpdates() -> AsyncStream<[DeviceDescriptor]> { registry.deviceUpdates() }
+
     func ordered(_ devices: [DeviceDescriptor]) async -> [DeviceDescriptor] {
         guard let order = state.withLock({ $0.deviceOrder }) else { return devices }
         return await order(devices)
