@@ -17,6 +17,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | Network capture | [App Metrics](../Packages/TetherNetworkMetrics/README.md) or automatically routed Proxy | You set the proxy and trust the certificate on the device; Tether lists the steps (a browser cannot start it) | Routed automatically | Routed automatically via `adb reverse` (a browser cannot start it) |
 | Rotate | Yes | No | Yes | Yes (via `user_rotation`) |
 | Rename, delete | Yes (Mac app, browser page and agents) | No | Yes, and wipe its data while shut down (Mac app, browser page and agents; agents must ask you before deleting or wiping) | No |
+| Restart (browser page, CLI and agents) | Yes | No | Yes, from cold | No |
 | Edit hardware settings, duplicate | No | No | While shut down (Mac app, browser page and agents) | No |
 | Snapshots | No | No | While running: list, save, load and delete (the browser page lists and saves only; agents must ask you before loading or deleting) | No |
 | Foldables | iPhone Duo, with Xcode 27 or later | No | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend | Live posture & Cover/Inner display tracking + 3D bend |
@@ -62,6 +63,9 @@ streams H.264 video decoded with VideoToolbox alongside binary multi-touch and k
 Create, rename, boot, shut down and delete simulators and Android emulators without opening Xcode
 or Android Studio, in the Mac app, from a row's context menu in the browser page, and for agents
 (who must ask you before deleting).
+
+`tether restart`, the browser page and agents turn a running one off and on again; an emulator
+starts from cold, so nothing that was open comes back.
 
 An emulator can also start with a cold boot, without the state it saved when it last stopped, have
 its apps and data wiped once it is shut down (agents must ask you first; the browser page asks in

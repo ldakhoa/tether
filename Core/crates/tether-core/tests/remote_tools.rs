@@ -985,6 +985,7 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "accessibility_audit",
             "shutdown_device",
             "boot_device",
+            "restart_device",
             "edit_emulator",
             "duplicate_emulator",
             "rename_simulator",

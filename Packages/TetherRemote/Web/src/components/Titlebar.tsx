@@ -29,6 +29,7 @@ import {
   Volume1,
   Volume2,
   VolumeX,
+  RotateCcw,
 } from 'lucide-react';
 import type { Ref } from 'react';
 import { SHORTCUTS } from '../lib/shortcuts.ts';
@@ -131,6 +132,8 @@ interface TitlebarProps {
   onReconnect: () => void;
   canShutdown: boolean;
   onBoot: (device: Device) => void;
+  /** Ask to restart the selected device; absent where it cannot be. */
+  onRestart?: () => void;
   onShutdown: (device: Device) => void;
   inspectorAvailable: boolean;
   inspectorShown: boolean;
@@ -193,6 +196,7 @@ export function Titlebar({
   onReconnect,
   canShutdown,
   onBoot,
+  onRestart,
   onShutdown,
   inspectorAvailable,
   inspectorShown,
@@ -541,6 +545,13 @@ export function Titlebar({
                     icon={<Play className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label="Start"
                     onClick={() => onBoot(device)}
+                  />
+                )}
+                {onRestart && (
+                  <MacMenuItem
+                    icon={<RotateCcw className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                    label="Restart…"
+                    onClick={onRestart}
                   />
                 )}
                 {device.kind !== 'physical' && device.state === 'booted' && canShutdown && (

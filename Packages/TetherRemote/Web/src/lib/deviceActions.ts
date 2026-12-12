@@ -11,6 +11,7 @@
 import type { Device, HardwareButton, Orientation, RemoteResult } from '../types.ts';
 import { DUPLICATE_TOOL, EDIT_TOOL } from './emulatorEdit.ts';
 import { nameProblem } from './newSimulator.ts';
+import { canRestart } from './powerCycle.ts';
 import { parseJSON } from './tools.ts';
 
 export const BOOT_TOOL = 'boot_device';
@@ -144,7 +145,7 @@ export function deviceRowMenu(device: Device, context: RowMenuContext): RowMenuE
   const lifecycle: RowMenuItem[] = [];
   if (device.kind !== 'physical' && device.canBoot) {
     if (booted) {
-      lifecycle.push(item('restart', 'Restart', !busy));
+      lifecycle.push(item('restart', canRestart(device, context.tools) ? 'Restart…' : 'Restart', !busy));
       lifecycle.push(item('shutDown', 'Shut Down…', !busy));
     } else {
       lifecycle.push(item('start', 'Start', device.state === 'shutdown' && !busy));

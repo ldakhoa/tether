@@ -22,6 +22,9 @@ const MESSAGES = {
   stopped: 'Remote control was turned off in Tether.',
 } as const;
 
+/** Whether a request failed because the connection dropped, so its answer can never come. */
+export const isLost = (error: unknown): boolean => error instanceof Error && error.message === MESSAGES.lost;
+
 /**
  * What to say when the page and Tether share no protocol version. `pageVersion` is the newest
  * the page speaks, `host` the range Tether on the Mac speaks. Tether serves the page itself, so

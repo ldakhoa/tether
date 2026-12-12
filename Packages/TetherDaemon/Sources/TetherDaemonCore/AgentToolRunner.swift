@@ -11,8 +11,9 @@ final class AgentToolRunner: RemoteToolRunner {
     private weak var server: TetherAgentServer?
 
     /// A little under the host's own limit, so the core stops a slow call and says which.
-    static let timeout: Duration = RemoteToolLimits.timeout - .seconds(5)
-    static let askingTimeout: Duration = RemoteToolLimits.askingTimeout - .seconds(5)
+    static func coreLimit(for tool: String, asks: Bool) -> Duration {
+        RemoteToolLimits.limit(for: tool, asks: asks) - .seconds(5)
+    }
 
     init(server: TetherAgentServer) {
         self.server = server
@@ -37,7 +38,7 @@ final class AgentToolRunner: RemoteToolRunner {
             let output = try await server.callRemoteTool(
                 clientID: call.clientID, clientName: call.clientName, deviceID: call.deviceID, tool: call.tool,
                 argumentsJSON: call.argumentsJSON,
-                timeout: await askingTools().contains(call.tool) ? Self.askingTimeout : Self.timeout,
+                timeout: Self.coreLimit(for: call.tool, asks: await askingTools().contains(call.tool)),
                 networkCapture: call.allowsNetworkCapture
             )
             return RemoteToolOutput(

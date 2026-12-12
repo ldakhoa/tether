@@ -86,10 +86,18 @@ starts a simulator or emulator that is shut down.
 
 A device's context menu follows the Mac's: Open in New Window (a second window of the page showing
 that device), Reconnect, Stop Mirroring, Copy Identifier, Rename…, Edit…, Duplicate…, Wipe Data…,
-Delete…, Shut Down…, Start and Cold Boot, plus Restart, with what does not apply to the device
+Delete…, Shut Down…, Start and Cold Boot, plus Restart…, with what does not apply to the device
 right now greyed out. Delete… and Wipe Data… ask in the page, in the Mac's words, and not again on
 the Mac: a paired browser can erase any simulator or Android emulator on the Mac, never a real
 device.
+
+**Restart…** is also in the toolbar's **More Actions** for the device in front. It asks first,
+then closes everything running on the device and keeps its apps and their data; an Android emulator
+starts from cold, not from its saved state. The page says what is happening in place of the picture
+and comes back to the same device by itself. A device that does not come back is reported with the
+reason, and one that takes longer than the host waits is still followed when it arrives. Tether
+does the whole restart itself, so closing the page does not leave the device off. A real device has
+no such item: Tether cannot restart one.
 
 ### Debugging tools beside the mirror
 

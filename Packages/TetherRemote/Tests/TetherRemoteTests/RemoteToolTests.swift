@@ -87,7 +87,7 @@ struct RemoteToolTests {
         defer { loop.cleanUp() }
         let session = try await loop.pairedSession()
         defer { session.close() }
-        let error = await failure { _ = try await session.callTool("erase_device", on: "FAKE-IPHONE") }
+        let error = await failure { _ = try await session.callTool("reset_keychain", on: "FAKE-IPHONE") }
         #expect(error?.message.contains("not one of the tools") == true)
         #expect(runner.calls.isEmpty)
         // The session goes on.
@@ -141,6 +141,15 @@ struct RemoteToolTests {
         let long = String(repeating: "t", count: RemoteToolLimits.maxToolName + 1)
         #expect(await failure { _ = try await session.callTool(long, on: "FAKE-IPHONE") } != nil)
         #expect(runner.calls.isEmpty)
+    }
+
+    @Test func aCallThatStartsADeviceMayTakeAsLongAsTheStart() {
+        for tool in ["boot_device", "restart_device"] {
+            #expect(RemoteToolLimits.limit(for: tool, asks: false) == RemoteToolLimits.bootTimeout)
+            #expect(RemoteToolLimits.limit(for: tool, asks: true) == RemoteToolLimits.bootTimeout)
+        }
+        #expect(RemoteToolLimits.limit(for: "install_app", asks: true) == RemoteToolLimits.askingTimeout)
+        #expect(RemoteToolLimits.limit(for: "list_apps", asks: false) == RemoteToolLimits.timeout)
     }
 
     @Test func aRunningToolDoesNotHoldUpVideoOrInput() async throws {

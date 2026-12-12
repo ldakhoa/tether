@@ -66,6 +66,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("export_diagnostics", "diagnostics"),
     ("boot_device", "boot"),
     ("shutdown_device", "shutdown"),
+    ("restart_device", "restart"),
     ("create_simulator", "sim-create"),
     ("rename_simulator", "sim-rename"),
     ("delete_simulator", "sim-delete"),
@@ -1045,6 +1046,10 @@ fn boot(p: &Parsed) -> Built {
 
 fn shutdown(p: &Parsed) -> Built {
     plan("shutdown_device", device_argument(p)?)
+}
+
+fn restart(p: &Parsed) -> Built {
+    plan("restart_device", device_argument(p)?)
 }
 
 fn create_simulator(p: &Parsed) -> Built {
@@ -3391,6 +3396,17 @@ Mac does not sleep when idle, and neither does its display unless --allow-displa
         notes: "",
         example: "tether shutdown \"iPhone 17\"",
         build: shutdown,
+    },
+    Cmd {
+        name: "restart",
+        group: Group::Devices,
+        summary: "Restart a running simulator or emulator and wait until it is ready.",
+        usage: "<device>",
+        options: &[],
+        max_positionals: 1,
+        notes: "Everything running on the device closes; installed apps and their data stay. An Android emulator starts without its saved state. Real devices cannot be restarted.",
+        example: "tether restart \"iPhone 17\"",
+        build: restart,
     },
     Cmd {
         name: "sim-create",

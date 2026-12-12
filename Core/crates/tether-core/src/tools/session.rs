@@ -369,6 +369,19 @@ impl ToolSession {
             owner: self.owner,
             returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
         };
+        // A restart keeps the turn in a task of its own, which finishes what it started even
+        // when this call is cancelled.
+        if matches!(call, ToolCall::RestartDevice)
+            && let Some(device) = device
+        {
+            let turn = if holds_turn {
+                None
+            } else {
+                Some(unless_cancelled(self.host.locks.lock(&device.id)).await?)
+            };
+            let (host, id) = (self.host.clone(), device.id.clone());
+            return super::lifecycle::restart(host, id, turn).await;
+        }
         match device {
             Some(device)
                 if !holds_turn

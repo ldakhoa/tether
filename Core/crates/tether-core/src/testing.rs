@@ -1758,6 +1758,12 @@ pub struct FakeBackend {
     cold_booted: Mutex<Vec<String>>,
     /// The ids of every device whose data was wiped.
     wiped: Mutex<Vec<String>>,
+    /// Every start, stop and wipe asked for, in order: "shutdown A", "cold_boot A".
+    power: Mutex<Vec<String>>,
+    /// What `shutdown`, `boot` or `wipe` fails with, by that word.
+    failing: Mutex<HashMap<&'static str, String>>,
+    /// While set, a boot waits for a permit before the device counts as started.
+    held_boots: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// The settings `configure_emulator` saved, by device id.
     configurations: Mutex<HashMap<String, EmulatorConfiguration>>,
     /// What the catalog says of Android: nothing (no SDK), or the SDK with or without images.
@@ -1875,6 +1881,9 @@ impl FakeBackend {
             deleted: Mutex::new(Vec::new()),
             cold_booted: Mutex::new(Vec::new()),
             wiped: Mutex::new(Vec::new()),
+            power: Mutex::new(Vec::new()),
+            failing: Mutex::new(HashMap::new()),
+            held_boots: Mutex::new(None),
             configurations: Mutex::new(HashMap::new()),
             android: Mutex::new(FakeAndroid::NoSdk),
         }
@@ -1913,6 +1922,50 @@ impl FakeBackend {
     /// The ids of the devices started with a cold boot through this backend.
     pub fn cold_booted(&self) -> Vec<String> {
         self.cold_booted.lock().unwrap().clone()
+    }
+
+    /// Every start, stop and wipe asked for, in order.
+    pub fn power(&self) -> Vec<String> {
+        self.power.lock().unwrap().clone()
+    }
+
+    /// Makes `operation` ("shutdown", "boot" or "wipe") fail with `message` from now on; a
+    /// cold boot counts as a boot.
+    pub fn fail_power(&self, operation: &'static str, message: &str) {
+        self.failing
+            .lock()
+            .unwrap()
+            .insert(operation, message.into());
+    }
+
+    /// Keeps every boot from now on waiting until a permit is added to the returned semaphore.
+    pub fn hold_boots(&self) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *self.held_boots.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    async fn start(&self, id: &str) -> DeviceResult<()> {
+        self.refuse_if_failing("boot")?;
+        let gate = self.held_boots.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            let permit = gate
+                .acquire()
+                .await
+                .map_err(|_| DeviceError::OperationFailed("The held boot was abandoned.".into()))?;
+            permit.forget();
+        }
+        self.update(id, |d| {
+            d.state = DeviceState::Booted;
+            d.unavailability_reason = None;
+        })
+    }
+
+    fn refuse_if_failing(&self, operation: &str) -> DeviceResult<()> {
+        match self.failing.lock().unwrap().get(operation) {
+            Some(message) => Err(DeviceError::OperationFailed(message.clone())),
+            None => Ok(()),
+        }
     }
 
     pub fn id(&self) -> &str {
@@ -1980,19 +2033,20 @@ impl DeviceBackend for FakeBackend {
     }
 
     async fn boot(&self, id: &str) -> DeviceResult<()> {
-        self.update(id, |d| {
-            d.state = DeviceState::Booted;
-            d.unavailability_reason = None;
-        })
+        self.power.lock().unwrap().push(format!("boot {id}"));
+        self.start(id).await
     }
 
     async fn cold_boot(&self, id: &str) -> DeviceResult<()> {
-        self.boot(id).await?;
+        self.power.lock().unwrap().push(format!("cold_boot {id}"));
+        self.start(id).await?;
         self.cold_booted.lock().unwrap().push(id.into());
         Ok(())
     }
 
     async fn shutdown(&self, id: &str) -> DeviceResult<()> {
+        self.power.lock().unwrap().push(format!("shutdown {id}"));
+        self.refuse_if_failing("shutdown")?;
         self.update(id, |d| {
             d.state = DeviceState::Shutdown;
             d.unavailability_reason = None;
@@ -2084,6 +2138,8 @@ impl DeviceBackend for FakeBackend {
                 "{id} is running; shut it down first."
             )));
         }
+        self.power.lock().unwrap().push(format!("wipe {id}"));
+        self.refuse_if_failing("wipe")?;
         self.wiped.lock().unwrap().push(id.into());
         Ok(())
     }

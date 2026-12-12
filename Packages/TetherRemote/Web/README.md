@@ -323,10 +323,10 @@ on the Mac itself and are never offered.
 - For a simulator or an Android emulator: **Rename…**, running or not; **Edit…**, **Duplicate…**
   and **Wipe Data…** for a shut-down Android emulator; and **Delete…**. Wipe Data… and Delete… are
   shown in red.
-- **Restart** and **Shut Down…** for a running simulator or emulator, which asks first as the Mac
-  does, or **Start** for a stopped one and, for an Android emulator, **Cold Boot**, which starts it
-  without its saved state through `boot_device` with `cold_boot`. The saved state stays, and is
-  replaced as usual when the emulator next shuts down.
+- **Restart…** and **Shut Down…** for a running simulator or emulator, which ask first, or
+  **Start** for a stopped one and, for an Android emulator, **Cold Boot**, which starts it without
+  its saved state through `boot_device` with `cold_boot`. The saved state stays, and is replaced as
+  usual when the emulator next shuts down.
 
 Rename… sends `rename_simulator` only a `name`, checked as for a new simulator; the device keeps
 its id. Delete… (`delete_simulator`) and Wipe Data… (`wipe_emulator_data`) send no arguments at
@@ -342,6 +342,23 @@ Open in New Window opens the page's own address with `?device=<id>`. The new win
 parameter once, removes it from the address, and selects and mirrors that device; it uses the
 pairing this browser already has, so the link carries no secret and a window that is not paired
 pairs as usual. The `#pair=` link is not touched.
+
+## Restarting
+
+When the host offers `restart_device`, **Restart…** is in the row menu and, for the device in
+front, in the toolbar's **More Actions**. It is not offered for a real device. It is one call, so
+the host finishes it whether or not the page is still there. An older host without `restart_device` gets **Restart** as a shut down and a
+start from the page.
+
+The page owns what it says meanwhile:
+
+- Restart asks, naming what is lost (everything running on the device closes) and what stays
+  (installed apps and their data).
+- While the call runs, the picture's place says what is happening. The device list, not the reply,
+  says when the device is back, and the page selects and mirrors the same device again.
+- A call the host gives up on, or a connection lost meanwhile, is not reported as a failure: the
+  page says the host has not answered and keeps following the device. It reports a failure only
+  with the host's reason, and offers **Start** when the device was left shut down.
 
 ## Editing and duplicating an emulator
 

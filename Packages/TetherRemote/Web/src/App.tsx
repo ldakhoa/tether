@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
-import { Connection } from './lib/connection.ts';
+import { Connection, isLost } from './lib/connection.ts';
 import { Credentials } from './lib/credentials.ts';
 import {
   canShake, canTouchFingerprint, describeState, isShakeShortcut, unavailabilityAdvice,
@@ -73,6 +73,12 @@ import type { DevicesLayout } from './components/Titlebar.tsx';
 import { Toolbar } from './components/Toolbar.tsx';
 import { ToolsPanel } from './components/ToolsPanel.tsx';
 import { ShutdownDialog } from './components/ShutdownDialog.tsx';
+import { PowerCycleDialog } from './components/PowerCycleDialog.tsx';
+import {
+  CYCLE_LATE_MS, RESTART_TOOL, canRestart, cycleFailed, cycleLate, cycleObserved,
+  cycleStage, cycleSucceeded, startCycle,
+} from './lib/powerCycle.ts';
+import type { CycleKind, CycleStep, PowerCycle } from './lib/powerCycle.ts';
 import { OpenURLDialog } from './components/OpenURLDialog.tsx';
 import { TypeTextDialog } from './components/TypeTextDialog.tsx';
 import { ViewInspector } from './components/ViewInspector.tsx';
@@ -338,6 +344,10 @@ export function App() {
   const [openURLDevice, setOpenURLDevice] = useState<Device | null>(null);
   // The device whose Shut Down is waiting to be confirmed.
   const [shutdownAsked, setShutdownAsked] = useState<string | null>(null);
+  const [cycleAsked, setCycleAsked] = useState<{ id: string; kind: CycleKind } | null>(null);
+  // Restarts under way, by device. The ref is read where events arrive.
+  const [cycles, setCycles] = useState<ReadonlyMap<string, PowerCycle>>(() => new Map());
+  const cyclesRef = useRef(cycles);
   const [newSimulatorOpen, setNewSimulatorOpen] = useState(false);
   // The stopped Android emulator whose Edit… or Duplicate… sheet is open.
   const [editingEmulator, setEditingEmulator] = useState<Device | null>(null);
@@ -846,6 +856,9 @@ export function App() {
           setDevices(list);
           setDevicesReady(true);
           devicesRef.current = list;
+          for (const id of cyclesRef.current.keys()) {
+            stepCycle(id, (cycle) => cycleObserved(cycle, list.find((d) => d.id === id)));
+          }
           let chosen = selectedIdRef.current;
           if (!devicesArrived) {
             devicesArrived = true;
@@ -1079,11 +1092,52 @@ export function App() {
     return connection.request((requestId) => callToolMessage(requestId, deviceId, tool, args));
   }, []);
 
+  const putCycle = useCallback((id: string, cycle: PowerCycle | null) => {
+    const next = new Map(cyclesRef.current);
+    if (cycle) next.set(id, cycle);
+    else next.delete(id);
+    cyclesRef.current = next;
+    setCycles(next);
+  }, []);
+
+  /** Moves the device's restart on, if one is under way. */
+  const stepCycle = useCallback((id: string, step: (cycle: PowerCycle) => CycleStep) => {
+    const current = cyclesRef.current.get(id);
+    if (!current) return;
+    const { cycle, toast } = step(current);
+    if (cycle !== current) putCycle(id, cycle);
+    if (toast) showToast(toast);
+  }, [putCycle, showToast]);
+
+  // The request that is each device's cycle now: an answer to an earlier one changes nothing.
+  const cycleRequestRef = useRef(new Map<string, symbol>());
+  const runCycle = useCallback(async (kind: CycleKind, device: Device) => {
+    const request = Symbol();
+    cycleRequestRef.current.set(device.id, request);
+    const current = () => cycleRequestRef.current.get(device.id) === request;
+    putCycle(device.id, startCycle(kind, device));
+    const late = setTimeout(() => {
+      if (current()) stepCycle(device.id, (cycle) => ({ cycle: cycleLate(cycle) }));
+    }, CYCLE_LATE_MS);
+    try {
+      replyText(await callDeviceTool(device.id, RESTART_TOOL, {}), 'answer');
+      if (current()) stepCycle(device.id, cycleSucceeded);
+    } catch (error) {
+      if (current()) {
+        stepCycle(device.id, (cycle) => cycleFailed(
+          cycle, errorMessage(error), devicesRef.current.find((entry) => entry.id === device.id), isLost(error),
+        ));
+      }
+    } finally {
+      clearTimeout(late);
+    }
+  }, [callDeviceTool, putCycle, stepCycle]);
+
   const deviceActions = useCallback((device: Device): DeviceAction[] => {
     const mirroring = mirrorView.deviceId === device.id && mirrorView.status !== 'idle';
     const mirrorStopped = stoppedMirrorId === device.id && selectedId === device.id;
     const canCopy = globalThis.isSecureContext && typeof navigator.clipboard?.writeText === 'function';
-    const busy = bootingIds.has(device.id) || shuttingDownIds.has(device.id);
+    const busy = bootingIds.has(device.id) || shuttingDownIds.has(device.id) || cycles.has(device.id);
     const entries = deviceRowMenu(device, {
       tools: toolNameSet, mirroring, mirrorStopped, canCopy, canOpenWindow: typeof window.open === 'function', busy,
     });
@@ -1107,7 +1161,7 @@ export function App() {
           onClick: () => addToCanvasRef.current(device, false),
         },
     ];
-  }, [toolNameSet, mirrorView.deviceId, mirrorView.status, stoppedMirrorId, selectedId, bootingIds, shuttingDownIds, canvas]);
+  }, [toolNameSet, mirrorView.deviceId, mirrorView.status, stoppedMirrorId, selectedId, bootingIds, shuttingDownIds, cycles, canvas]);
 
   const emulatorSaved = useCallback((message: string) => {
     setEditingEmulator(null);
@@ -1318,6 +1372,19 @@ export function App() {
     } else if (!selectedDevice) {
       title = 'No Devices';
       text = 'Devices appear here when Tether finds simulators, emulators or connected devices.';
+    } else if (cycles.has(selectedDevice.id)) {
+      const cycle = cycles.get(selectedDevice.id)!;
+      device = selectedDevice;
+      ({ title, text, style } = cycleStage(cycle));
+      if (cycle.failure !== null && selectedDevice.state === 'shutdown' && selectedDevice.canBoot) {
+        button = {
+          label: 'Start', help: `Start ${selectedDevice.name}`,
+          action: () => {
+            putCycle(selectedDevice.id, null);
+            void bootDevice(selectedDevice);
+          },
+        };
+      }
     } else if (selectedDevice.state !== 'booted') {
       device = selectedDevice;
       if (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting'
@@ -1356,7 +1423,7 @@ export function App() {
     return { visible: Boolean(title || text || button), title, text, button, device, style };
   }, [
     fatalError, connected, selectedDevice, mirrorView.status, mirrorView.reason,
-    connectionState, devices.length, bootingIds, bootDevice, selectDevice, stoppedMirrorId,
+    connectionState, devices.length, bootingIds, bootDevice, selectDevice, stoppedMirrorId, cycles, putCycle,
   ]);
 
   const toggleTools = useCallback(() => {
@@ -1588,6 +1655,12 @@ export function App() {
   const eraseDevice = eraseCandidate(devices, eraseAsked);
   // Gone when the device stops or leaves the list while the question is up.
   const shutdownCandidate = devices.find((device) => device.id === shutdownAsked && device.state === 'booted') ?? null;
+  const cycleCandidate = devices.find((device) => device.id === cycleAsked?.id
+    && canRestart(device, toolNameSet)) ?? null;
+  // Restart… for the selected device, while it is not already under way.
+  const askRestart = selectedDevice && !cycles.has(selectedDevice.id) && canRestart(selectedDevice, toolNameSet)
+    ? () => setCycleAsked({ id: selectedDevice.id, kind: 'restart' })
+    : undefined;
 
   const activeDisplayLabel = useMemo<'Cover' | 'Inner' | null>(() => {
     const info = mirrorView.info;
@@ -1677,9 +1750,14 @@ export function App() {
       case 'start': void bootDevice(device); break;
       case 'coldBoot': void coldBootDevice(device); break;
       case 'restart':
-        void shutdownDevice(device).then((done) => {
-          if (done) void bootDevice(device);
-        });
+        if (canRestart(device, toolNameSet)) {
+          setCycleAsked({ id: device.id, kind: 'restart' });
+        } else {
+          // A host without `restart_device` is asked for the two steps.
+          void shutdownDevice(device).then((done) => {
+            if (done) void bootDevice(device);
+          });
+        }
         break;
       case 'shutDown': askToShutDown(device); break;
     }
@@ -2049,6 +2127,7 @@ export function App() {
             canShutdown={canShutdown}
             onBoot={(dev) => void bootDevice(dev)}
             onShutdown={askToShutDown}
+            onRestart={askRestart}
             inspectorAvailable={inspectorAvailable}
             inspectorShown={inspectorShown}
             onToggleInspector={toggleTools}
@@ -2156,7 +2235,8 @@ export function App() {
           appInstall={appInstall}
           mirrorView={mirrorView}
           statistics={statisticsStore}
-          booting={Boolean(selectedDevice && (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting'))}
+          booting={Boolean(selectedDevice && (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting'
+            || cycles.has(selectedDevice.id)))}
           shuttingDown={Boolean(selectedDevice && shuttingDownIds.has(selectedDevice.id))}
           onReconnect={reconnectMirror}
           onBoot={(dev) => void bootDevice(dev)}
@@ -2252,6 +2332,13 @@ export function App() {
           setEraseAsked(null);
           showToast(message);
         }}
+      />
+
+      <PowerCycleDialog
+        device={cycleCandidate}
+        kind={cycleAsked?.kind ?? 'restart'}
+        onClose={() => setCycleAsked(null)}
+        onConfirm={(kind, device) => void runCycle(kind, device)}
       />
 
       <ShutdownDialog

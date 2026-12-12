@@ -28,6 +28,7 @@ tether status-bar clean                       # 9:41 and full bars, for screensh
 tether push com.example.app --title Hello     # a push notification on a simulator
 tether defaults com.example.app               # what the app saved in UserDefaults
 tether emulator duplicate "Pixel 9" "Clean"   # copy, edit or wipe a stopped emulator
+tether restart "Test iPhone"                  # a simulator or emulator, off and on again
 tether snapshots save "Signed in"             # a running emulator's state, to load back later
 tether audit --largest-text                   # accessibility problems on this screen
 tether views tree --depth 4                   # live UIKit views of apps with LookinServer

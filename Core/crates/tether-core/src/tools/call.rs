@@ -119,6 +119,7 @@ pub enum ToolCall {
         cold: bool,
     },
     ShutdownDevice,
+    RestartDevice,
     Screenshot {
         resolution: ImageResolution,
         jpeg: bool,
@@ -570,6 +571,10 @@ impl ToolCall {
             Tool::ShutdownDevice => {
                 args.required_string("device")?;
                 Self::ShutdownDevice
+            }
+            Tool::RestartDevice => {
+                args.required_string("device")?;
+                Self::RestartDevice
             }
             Tool::Screenshot => Self::Screenshot {
                 resolution: if args.choice("resolution", &["points", "native"])? == Some("native") {
@@ -1130,6 +1135,7 @@ impl ToolCall {
             Self::BootDevice { cold: false } => "Boot device".into(),
             Self::BootDevice { cold: true } => "Cold boot device".into(),
             Self::ShutdownDevice => "Shut down device".into(),
+            Self::RestartDevice => "Restart device".into(),
             Self::Screenshot { .. } => "Take screenshot".into(),
             Self::SaveScreenshot { .. } => "Save screenshot".into(),
             Self::WatchFrame(_) => super::watch::RUNNING_SUMMARY.into(),

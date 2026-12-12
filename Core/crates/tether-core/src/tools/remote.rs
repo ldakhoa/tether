@@ -107,6 +107,11 @@
 //! ids [`RemoteSimulators`] recorded for that client (kept in memory while Tether runs, so a
 //! restart would leave the browser able to erase none of them).
 //!
+//! `restart_device` turns a running simulator or emulator off and on again, which closes what is
+//! running on it and erases nothing, so like `shutdown_device` it is not put to the person at the
+//! Mac. It finishes what it started even when the page goes away, so a closed tab does not leave
+//! a device turned off.
+//!
 //! Tether's own settings are listed too, as host tools: `get_tether_settings` and
 //! `set_tether_setting`, so the page can offer a Settings window of its own. They reach exactly
 //! what an agent reaches: the harmless settings of [`crate::app_host::SETTABLE`] that this host
@@ -220,7 +225,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 62] = [
+pub const REMOTE_TOOLS: [RemoteTool; 63] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "reading_order", "format"],
@@ -236,6 +241,11 @@ pub const REMOTE_TOOLS: [RemoteTool; 62] = [
     RemoteTool {
         tool: Tool::BootDevice,
         arguments: &["cold_boot"],
+    },
+    // Off and on again, as one call the host finishes even when the page goes away.
+    RemoteTool {
+        tool: Tool::RestartDevice,
+        arguments: &[],
     },
     RemoteTool {
         tool: Tool::EditEmulator,
@@ -868,10 +878,17 @@ impl RemoteTools {
             result = call => result,
             _ = tokio::time::sleep(timeout) => {
                 cancel.cancel();
-                Err(ToolFailure::Failed(format!(
-                    "{name} took longer than {} and was stopped.",
-                    super::session::describe_duration(timeout)
-                )))
+                let after = super::session::describe_duration(timeout);
+                // A restart runs as a task of its own (`lifecycle`), which nothing stops.
+                Err(ToolFailure::Failed(
+                    if matches!(spec.tool, Tool::RestartDevice) {
+                        format!(
+                            "{name} took longer than {after}. Tether is still at it; the device list shows when the device is back."
+                        )
+                    } else {
+                        format!("{name} took longer than {after} and was stopped.")
+                    },
+                ))
             }
         };
         if let (Some(reservation), Ok(output)) = (creating, &result)
@@ -1274,6 +1291,7 @@ mod tests {
                 "accessibility_audit",
                 "shutdown_device",
                 "boot_device",
+                "restart_device",
                 "edit_emulator",
                 "duplicate_emulator",
                 "rename_simulator",

@@ -116,6 +116,17 @@ public enum RemoteToolLimits {
     /// The same for a call that is put to the person at the host: the two minutes the question
     /// stays up, and the time to run it.
     public static let askingTimeout: Duration = .seconds(3 * 60)
+    /// The same for a call that starts a device: an emulator that starts cold takes minutes on a
+    /// busy Mac.
+    public static let bootTimeout: Duration = .seconds(6 * 60)
+    /// The tools that start a device and answer once it is ready.
+    public static let bootingTools: Set<String> = ["boot_device", "restart_device"]
+
+    /// How long the call to `tool` may run, `asks` being whether the person is asked about it.
+    public static func limit(for tool: String, asks: Bool) -> Duration {
+        if bootingTools.contains(tool) { return bootTimeout }
+        return asks ? askingTimeout : timeout
+    }
 
     /// The reply for `output`, within the limits: text cut on a character boundary and images
     /// past the budget left out, with `truncated` set and a line saying what was cut.

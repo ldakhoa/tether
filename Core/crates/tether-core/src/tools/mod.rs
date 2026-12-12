@@ -16,6 +16,7 @@ pub mod device_control;
 pub mod emulator_events;
 pub mod exec;
 pub mod language;
+mod lifecycle;
 pub mod locks;
 pub mod lookin;
 pub mod navigation;

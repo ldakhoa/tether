@@ -10,6 +10,7 @@ pub enum Tool {
     ListDevices,
     BootDevice,
     ShutdownDevice,
+    RestartDevice,
     Screenshot,
     SaveScreenshot,
     WatchFrame,
@@ -145,10 +146,11 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 124] = [
+    pub const ALL: [Self; 125] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
+        Self::RestartDevice,
         Self::Screenshot,
         Self::SaveScreenshot,
         Self::WatchFrame,
@@ -322,6 +324,7 @@ impl Tool {
             Self::ListDevices => "list_devices",
             Self::BootDevice => "boot_device",
             Self::ShutdownDevice => "shutdown_device",
+            Self::RestartDevice => "restart_device",
             Self::Screenshot => "screenshot",
             Self::SaveScreenshot => "save_screenshot",
             Self::WatchFrame => "watch_frame",
@@ -612,6 +615,7 @@ impl Tool {
             Self::ListDevices => "List devices",
             Self::BootDevice => "Boot device",
             Self::ShutdownDevice => "Shut down device",
+            Self::RestartDevice => "Restart device",
             Self::Screenshot => "Screenshot",
             Self::SaveScreenshot => "Save screenshot",
             Self::WatchFrame => "Watch frame",
@@ -743,6 +747,9 @@ impl Tool {
                 "Boot a simulator or device and return once it is ready to use. An Android emulator resumes from the state it saved when it shut down; with cold_boot it starts without it, which helps when that state is stuck."
             }
             Self::ShutdownDevice => "Shut down a simulator or device.",
+            Self::RestartDevice => {
+                "Restart a running simulator or Android emulator: shut it down, start it again and return once it is ready to use. Everything running on it closes; installed apps and their data stay. An Android emulator starts without its saved state. Real devices cannot be restarted."
+            }
             Self::Screenshot => {
                 "Take a screenshot of the device; by default one image pixel is one point, so coordinates read from the image can be passed straight to tap."
             }
@@ -1009,6 +1016,7 @@ impl Tool {
                 self,
                 Self::UninstallApp
                     | Self::ShutdownDevice
+                    | Self::RestartDevice
                     | Self::NetworkClear
                     | Self::ResetKeychain
                     | Self::DeleteUserDefault
@@ -1165,7 +1173,9 @@ impl Tool {
                 ]),
                 &["device"],
             ),
-            Self::ShutdownDevice => object(props(&[("device", required_device)]), &["device"]),
+            Self::ShutdownDevice | Self::RestartDevice => {
+                object(props(&[("device", required_device)]), &["device"])
+            }
             Self::Screenshot => object(
                 with_device(props(&[
                     (
@@ -2081,7 +2091,7 @@ pub fn instructions() -> &'static str {
      To see an app in another language and region for good, use set_device_language (the whole device changes and get_device_settings shows it; set the old language back afterwards); launch_app with language or locale changes one launch of one app only. \
      To see or change the files an app keeps (a saved document, a cached response, a database), use list_app_files, read_app_file and write_app_file on a simulator or an Android emulator; write_app_file asks the user first and keeps a file it replaces on this Mac. \
      To test an app's camera on a simulator, use set_camera_feed with an image, a video or this Mac's camera and the app's bundle_id; only apps launched that way see it. \
-     To turn a simulator or an Android emulator, use rotate; to fold or unfold a foldable (an iPhone Duo simulator, a foldable Android device), use set_device_setting with posture (closed, half_open or open) or hinge_angle, and look again afterwards, since the screen in use changes; go_back goes back one screen (Android's Back key, the navigation bar's back button or a swipe from the left edge on an iPhone or iPad), hide_keyboard closes the on-screen keyboard and toggle_keyboard shows or hides it on an iPhone or iPad simulator; each says what it did, so check the screen afterwards. launch_app takes an app's name instead of its bundle_id and, on simulators, environment variables for the app; list_apps with running_only shows what is running. create_simulator makes a new simulator (boot_device starts it; list_simulator_models lists the device types and OS versions there are), rename_simulator changes the name a simulator or an emulator is listed under, and delete_simulator removes one with everything in it; wipe_emulator_data erases a shut-down Android emulator's apps and data, edit_emulator reads or changes its memory, cores, name and boot option, duplicate_emulator copies it, and boot_device with cold_boot starts one without its saved state. To come back to a running Android emulator's state later, save_emulator_snapshot saves it under a name, list_emulator_snapshots lists the saved ones, and load_emulator_snapshot and delete_emulator_snapshot (which ask the person) restore or remove one. \
+     To turn a simulator or an Android emulator, use rotate; to fold or unfold a foldable (an iPhone Duo simulator, a foldable Android device), use set_device_setting with posture (closed, half_open or open) or hinge_angle, and look again afterwards, since the screen in use changes; go_back goes back one screen (Android's Back key, the navigation bar's back button or a swipe from the left edge on an iPhone or iPad), hide_keyboard closes the on-screen keyboard and toggle_keyboard shows or hides it on an iPhone or iPad simulator; each says what it did, so check the screen afterwards. launch_app takes an app's name instead of its bundle_id and, on simulators, environment variables for the app; list_apps with running_only shows what is running. create_simulator makes a new simulator (boot_device starts it; list_simulator_models lists the device types and OS versions there are), rename_simulator changes the name a simulator or an emulator is listed under, and delete_simulator removes one with everything in it; restart_device turns a running simulator or emulator off and on again; wipe_emulator_data erases a shut-down Android emulator's apps and data, edit_emulator reads or changes its memory, cores, name and boot option, duplicate_emulator copies it, and boot_device with cold_boot starts one without its saved state. To come back to a running Android emulator's state later, save_emulator_snapshot saves it under a name, list_emulator_snapshots lists the saved ones, and load_emulator_snapshot and delete_emulator_snapshot (which ask the person) restore or remove one. \
      Tether's window is for the person watching; no tool needs it. When the user asks, select_device shows a device there, start_mirroring and stop_mirroring start and stop its mirror, reconnect_mirroring fixes a frozen one and remove_device_from_list tidies the list; unpair_device makes this Mac stop trusting a real iPhone or iPad, only when the user asks. \
      A real iPhone or iPad mirrors as it is; touching, typing and reading its screen need Tether's test runner on it, which set_up_device_control installs (only when the user asks; remove_device_control takes it off). \
      get_tether_settings lists the settings of Tether itself an agent may change and set_tether_setting changes one after the user approves; export_diagnostics writes Tether's scrubbed diagnostics to a zip on this Mac for a bug report, and sends nothing anywhere. \
