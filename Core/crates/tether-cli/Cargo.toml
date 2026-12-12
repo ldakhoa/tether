@@ -27,6 +27,7 @@ rustls-platform-verifier = "=0.7.1"
 serde.workspace = true
 serde_json.workspace = true
 tether-core = { workspace = true }
+tether-hub = { path = "../tether-hub" }
 tether-mcp = { path = "../tether-mcp" }
 tokio = { workspace = true, features = ["signal"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "logging", "tls12"] }

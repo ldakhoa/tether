@@ -1,7 +1,10 @@
 //! Adding and removing Macs and invites: what `tether-hub host …` and `tether-hub invite …` do.
 //! A running hub notices the change within a second, and at once for a member's next request.
 
-use std::io;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use crate::fleet::now;
 use crate::secrets;
@@ -84,6 +87,87 @@ pub fn remove_invite(state: &StateDir, name: &str) -> Result<InviteRecord, Admin
             })?;
         Ok(fleet.invites.remove(index))
     })
+}
+
+/// The file in the state folder that holds the token of the Mac the hub runs on, when it runs
+/// with `tether hub serve --join`. Only its owner may read it.
+pub const LOCAL_HOST_TOKEN_FILE: &str = "this-mac.token";
+
+/// The Mac the hub runs on, as a host of the hub.
+#[derive(Debug)]
+pub struct LocalHost {
+    pub record: HostRecord,
+    /// The file holding its token.
+    pub token_file: PathBuf,
+    /// Whether it was added now, rather than found from an earlier run.
+    pub added: bool,
+}
+
+/// The Mac the hub runs on as a host: the one whose token [`LOCAL_HOST_TOKEN_FILE`] holds, or,
+/// when there is none yet or the hub no longer has it, a new host named `name` (or `name 2`,
+/// `name 3`… when that is taken), whose token is written there for its owner only. The token
+/// is never returned: whoever joins reads the file.
+pub fn local_host(state: &StateDir, name: &str) -> Result<LocalHost, AdminError> {
+    let token_file = state.path().join(LOCAL_HOST_TOKEN_FILE);
+    if let Some(token) = read_token(&token_file)? {
+        let hash = secrets::hash(&token);
+        if let Some(record) = state
+            .load()?
+            .hosts
+            .into_iter()
+            .find(|host| host.token_hash == hash)
+        {
+            fs::set_permissions(&token_file, fs::Permissions::from_mode(0o600))?;
+            return Ok(LocalHost {
+                record,
+                token_file,
+                added: false,
+            });
+        }
+    }
+    let name = name.trim();
+    let mut attempt = name.to_owned();
+    let mut number = 1;
+    let (record, token) = loop {
+        match add_host(state, &attempt) {
+            Err(AdminError::Taken(_)) if number < 100 => {
+                number += 1;
+                attempt = format!("{name} {number}");
+            }
+            result => break result?,
+        }
+    };
+    if let Err(error) = write_token(&token_file, &token) {
+        let _ = remove_host(state, &record.id);
+        return Err(error.into());
+    }
+    Ok(LocalHost {
+        record,
+        token_file,
+        added: true,
+    })
+}
+
+fn read_token(path: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text.trim().to_owned()).filter(|token| !token.is_empty())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Writes the token to a new file only its owner can read, then moves it into place.
+fn write_token(path: &Path, token: &str) -> io::Result<()> {
+    let temporary = path.with_extension("token.new");
+    let _ = fs::remove_file(&temporary);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    file.write_all(format!("{token}\n").as_bytes())?;
+    file.sync_all()?;
+    fs::rename(&temporary, path)
 }
 
 /// The fleet as stored.

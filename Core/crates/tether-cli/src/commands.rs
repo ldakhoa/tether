@@ -764,6 +764,78 @@ fn serve(p: &Parsed) -> Built {
     .without_launch())
 }
 
+fn hub(p: &Parsed) -> Built {
+    use tether_hub::command::{Command, Settings};
+    let command = Command::parse(&p.positionals).ok_or(
+        "say what to do: serve, health, host add|list|remove or invite add|list|remove (see `tether hub --help`)",
+    )?;
+    let join = p.has("join");
+    if join && command != Command::Serve {
+        return Err("--join goes with serve: tether hub serve --join".into());
+    }
+    // The Mac's side of --join takes tether serve's options of the same names.
+    let mac_option = HUB_MAC_OPTIONS
+        .iter()
+        .find(|name| p.has(name) || p.value(name).is_some());
+    if !join && let Some(name) = mac_option {
+        return Err(format!(
+            "--{name} is for this Mac's side of --join: tether hub serve --join --{name} …"
+        ));
+    }
+    if p.has("android-only") && p.value("device-set").is_some() {
+        return Err(
+            "--device-set applies to iOS simulators and cannot be used with --android-only".into(),
+        );
+    }
+    let port = p
+        .value("port")
+        .map(|raw| {
+            raw.parse::<u16>()
+                .map_err(|_| "--port must be an integer from 0 through 65535")
+        })
+        .transpose()?;
+    let mac = join.then(|| crate::serve::Request {
+        web: true,
+        web_port: port,
+        allow: p.value("allow").map(str::to_owned),
+        device_set: p.value("device-set").map(absolute),
+        state_dir: p.value("mac-state-dir").map(absolute),
+        android_only: p.has("android-only"),
+        boot_avds: p.values("boot-avd").to_vec(),
+        demo: p.has("demo"),
+        detached: p.has("detached"),
+        browser_network_capture: p.has("browser-network-capture"),
+        ..Default::default()
+    });
+    let path = |name: &str| p.value(name).map(absolute).map(std::path::PathBuf::from);
+    Ok(Plan::of(Action::Hub(crate::hub::Request {
+        command,
+        settings: Settings {
+            state_dir: path("state-dir"),
+            listen: p.value("listen").map(str::to_owned),
+            public_origin: p.value("public-origin").map(str::to_owned),
+            web_root: path("web-root"),
+        },
+        mac,
+        name: p.value("name").map(str::to_owned),
+    }))
+    .without_launch())
+}
+
+/// The options of `tether hub serve --join` that go to this Mac's side, as `tether serve`'s.
+const HUB_MAC_OPTIONS: [&str; 10] = [
+    "name",
+    "port",
+    "allow",
+    "device-set",
+    "mac-state-dir",
+    "android-only",
+    "boot-avd",
+    "demo",
+    "detached",
+    "browser-network-capture",
+];
+
 fn tools(p: &Parsed) -> Built {
     Ok(Plan::of(Action::Tools(p.positionals.first().cloned())))
 }
@@ -3033,6 +3105,105 @@ pub static COMMANDS: &[Cmd] = &[
         build: serve,
     },
     Cmd {
+        name: "hub",
+        group: Group::Control,
+        summary: "Run a fleet hub, alone or with this Mac joined, and manage its Macs and invites.",
+        usage: "serve [--join [--name <name>] [--port <port>] [--mac-state-dir <path>] [<tether serve options>]] [--listen <address>] [--public-origin <url>] [--web-root <path>] | health | host add|list|remove [<name>] | invite add|list|remove [<name>] [--state-dir <path>] [--json]",
+        options: &[
+            Opt::flag(
+                "join",
+                "With serve: also join this Mac to the hub, as tether serve --hub does, until Control-C. Every member of the hub can pair a browser with this Mac without anyone at the Mac approving.",
+            ),
+            Opt::value(
+                "name",
+                "name",
+                "With --join: the name this Mac gets in the hub when it is added (default: its computer name).",
+            ),
+            Opt::value(
+                "port",
+                "port",
+                "With --join: this Mac's port for the browser endpoints the hub reaches (default 48632; 0 picks a free port).",
+            ),
+            Opt::value(
+                "mac-state-dir",
+                "path",
+                "With --join: this Mac's daemon state, as tether serve --state-dir (the hub's own is --state-dir).",
+            ),
+            Opt::value(
+                "allow",
+                "all|tools",
+                "With --join: as tether serve --allow, for this run only.",
+            ),
+            Opt::value(
+                "device-set",
+                "path",
+                "With --join: use this CoreSimulator device set for the run.",
+            ),
+            Opt::flag(
+                "android-only",
+                "With --join: serve Android emulators and connected Android devices.",
+            ),
+            Opt::value(
+                "boot-avd",
+                "name",
+                "With --join: boot an installed Android emulator on startup (repeat for several).",
+            ),
+            Opt::flag(
+                "browser-network-capture",
+                "With --join: let paired browsers capture network traffic; it shows the credentials apps send.",
+            ),
+            Opt::flag("demo", "With --join: serve fake demo devices instead of real devices."),
+            Opt::flag(
+                "detached",
+                "With --join: read no answers from stdin, as tether serve --detached.",
+            ),
+            Opt::value(
+                "listen",
+                "address",
+                "The address the hub listens on (default 127.0.0.1:48640; a port alone means 127.0.0.1). Or TETHER_HUB_LISTEN.",
+            ),
+            Opt::value(
+                "public-origin",
+                "url",
+                "The https:// address people open, through a proxy that serves HTTPS; required to listen beyond loopback. Or TETHER_HUB_PUBLIC_ORIGIN.",
+            ),
+            Opt::value(
+                "web-root",
+                "path",
+                "The built browser page the hub serves (default: web/ beside the bin/ folder tether is in). Or TETHER_HUB_WEB_ROOT.",
+            ),
+            Opt::value(
+                "state-dir",
+                "path",
+                "The hub's state folder (default $XDG_STATE_HOME/tether-hub, else ~/.local/state/tether-hub). Or TETHER_HUB_STATE_DIR.",
+            ),
+        ],
+        max_positionals: 32,
+        notes: "\
+The same commands as the tether-hub server program, with the same options and environment
+variables (docs/fleet.md lists them):
+
+  serve           Run the hub until Control-C.
+  health          Exit 0 if the hub on --listen answers, 1 if not.
+  host add <name>     Add a Mac and print its token, once. host list, host remove <name>.
+  invite add <name>   Add an invite and print its join link, once. invite list, invite remove.
+
+serve --join runs the hub and joins this Mac to it in one command. The first time, it adds this
+Mac to the hub and keeps its token in the state folder, in a file only you can read; the next
+run uses the same one. It prints the hub's address and, while the hub has no invites, makes one
+and prints its join link once. Other Macs join with tether serve --hub. Control-C stops this
+Mac's link first and the hub last, so members see the Mac leave first. --json prints the same as
+JSON lines (hub_serving, hub_this_mac, hub_invite, then tether serve's events, and hub_closed).
+With --join, --port, --allow, --device-set, --android-only, --boot-avd, --browser-network-capture,
+--demo and --detached mean what they mean for tether serve, and --mac-state-dir is tether serve's
+--state-dir: --state-dir is the hub's.",
+        example: "tether hub serve --join
+  tether hub invite add \"Design team\"
+  tether hub host add \"Studio Mac\"
+  tether hub serve --listen 127.0.0.1:48640 --public-origin https://fleet.example.com",
+        build: hub,
+    },
+    Cmd {
         name: "remote",
         group: Group::Control,
         summary: "Open browser pairing and print the links for a person elsewhere.",
@@ -4434,6 +4605,142 @@ mod tests {
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
         let options: Vec<&Opt> = cmd.options.iter().chain(COMMON.iter()).collect();
         (cmd.build)(&parse(&args, &options)?)
+    }
+
+    #[test]
+    fn hub_takes_the_same_words_and_settings_as_tether_hub() {
+        use tether_hub::command::{Command, Settings};
+        let Action::Hub(request) = built("hub", &["host", "add", "Studio", "Mac"])
+            .unwrap()
+            .action
+        else {
+            panic!("hub plans a Hub action");
+        };
+        assert_eq!(request.command, Command::HostAdd("Studio Mac".into()));
+        assert_eq!(request.settings, Settings::default());
+        assert_eq!(request.mac, None);
+
+        let plan = built(
+            "hub",
+            &[
+                "serve",
+                "--join",
+                "--name",
+                "Test Mac",
+                "--listen",
+                "0.0.0.0:48640",
+                "--public-origin",
+                "https://fleet.example.com",
+                "--state-dir",
+                "/Users/someone/hub",
+                "--web-root",
+                "/Users/someone/web",
+            ],
+        )
+        .unwrap();
+        assert!(plan.never_launches);
+        let Action::Hub(request) = plan.action else {
+            panic!("hub plans a Hub action");
+        };
+        assert_eq!(request.command, Command::Serve);
+        assert_eq!(
+            request.mac,
+            Some(crate::serve::Request {
+                web: true,
+                ..Default::default()
+            })
+        );
+        assert_eq!(request.name.as_deref(), Some("Test Mac"));
+        assert_eq!(
+            request.settings,
+            Settings {
+                state_dir: Some("/Users/someone/hub".into()),
+                listen: Some("0.0.0.0:48640".into()),
+                public_origin: Some("https://fleet.example.com".into()),
+                web_root: Some("/Users/someone/web".into()),
+            }
+        );
+
+        assert!(built("hub", &[]).unwrap_err().starts_with("say what to do"));
+        assert!(built("hub", &["host", "add"]).is_err());
+        assert_eq!(
+            built("hub", &["invite", "add", "Team", "--join"]).unwrap_err(),
+            "--join goes with serve: tether hub serve --join"
+        );
+        assert_eq!(
+            built("hub", &["serve", "--name", "Test Mac"]).unwrap_err(),
+            "--name is for this Mac's side of --join: tether hub serve --join --name …"
+        );
+        assert_eq!(
+            built("hub", &["serve", "--demo"]).unwrap_err(),
+            "--demo is for this Mac's side of --join: tether hub serve --join --demo …"
+        );
+    }
+
+    #[test]
+    fn hub_serve_join_passes_tether_serve_options_to_this_mac() {
+        let Action::Hub(request) = built(
+            "hub",
+            &[
+                "serve",
+                "--join",
+                "--port",
+                "0",
+                "--mac-state-dir",
+                "/Users/someone/mac",
+                "--state-dir",
+                "/Users/someone/hub",
+                "--allow",
+                "all",
+                "--demo",
+                "--detached",
+                "--android-only",
+                "--boot-avd",
+                "Test_AVD",
+                "--browser-network-capture",
+            ],
+        )
+        .unwrap()
+        .action
+        else {
+            panic!("hub plans a Hub action");
+        };
+        assert_eq!(
+            request.mac,
+            Some(crate::serve::Request {
+                web: true,
+                web_port: Some(0),
+                allow: Some("all".into()),
+                state_dir: Some("/Users/someone/mac".into()),
+                android_only: true,
+                boot_avds: vec!["Test_AVD".into()],
+                demo: true,
+                detached: true,
+                browser_network_capture: true,
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            request.settings.state_dir,
+            Some("/Users/someone/hub".into())
+        );
+        assert_eq!(
+            built("hub", &["serve", "--join", "--port", "x"]).unwrap_err(),
+            "--port must be an integer from 0 through 65535"
+        );
+        assert!(
+            built(
+                "hub",
+                &[
+                    "serve",
+                    "--join",
+                    "--android-only",
+                    "--device-set",
+                    "/Users/someone/set"
+                ]
+            )
+            .is_err()
+        );
     }
 
     #[test]

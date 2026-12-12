@@ -543,7 +543,7 @@ fn run_supervised(
 
 /// Asks the daemon to stop and waits for it, so it can take devices off its capture proxy and
 /// delete its temporary simulators. Kills it only if it does not exit in time.
-async fn stop_daemon(child: &mut tokio::process::Child) {
+pub(crate) async fn stop_daemon(child: &mut tokio::process::Child) {
     if let Some(pid) = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok()) {
         // SAFETY: the child has not been waited for, so the process id is still its own.
         unsafe { libc::kill(pid, libc::SIGTERM) };
@@ -556,7 +556,7 @@ async fn stop_daemon(child: &mut tokio::process::Child) {
     }
 }
 
-fn daemon_exited(status: io::Result<std::process::ExitStatus>) -> Result<(), Failure> {
+pub(crate) fn daemon_exited(status: io::Result<std::process::ExitStatus>) -> Result<(), Failure> {
     let status = status.map_err(|error| Failure::new(exit::FAILED, error.to_string()))?;
     if status.success() {
         Ok(())

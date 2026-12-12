@@ -10,12 +10,14 @@ Core/
   crates/tether-core            the library; no Apple or FFI code
   crates/tether-ffi             UniFFI bindings (staticlib) used by Packages/TetherAgent
   crates/tether-mcp             `tether-mcp`, the stdio helper agents launch
-  crates/tether-cli             `tether`, the command-line tool, and the agent skill it installs
+  crates/tether-cli             `tether`, the command-line tool (with `tether hub`, over tether-hub),
+                                and the agent skill it installs
   crates/tether-remote          the protocol the iPhone and iPad app speaks to the Mac
   crates/tether-remote-ffi      UniFFI bindings for it, used by Packages/TetherRemote
   crates/tether-remote-wasm     the client side of it in WebAssembly, for the browser client
   crates/tether-net             the HTTP and HTTPS capture proxy behind the Network tab and tools
-  crates/tether-hub             `tether-hub`, the self-hosted fleet hub (docs/fleet.md)
+  crates/tether-hub             the self-hosted fleet hub: `tether-hub`, its server program, and
+                                the commands `tether hub` shares (docs/fleet.md); builds for Linux
   crates/tether-hub-link        the link between a Mac and a fleet hub: protocol and connector
   crates/uniffi-bindgen-swift   build-time tool that writes the Swift bindings
 ```

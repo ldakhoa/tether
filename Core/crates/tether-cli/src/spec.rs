@@ -131,6 +131,8 @@ pub enum Action {
     Headless(crate::headless::Request),
     /// `tether serve`: runs the standalone daemon without Tether.app.
     Serve(crate::serve::Request),
+    /// `tether hub`: the fleet hub's commands, and the hub with this Mac joined.
+    Hub(crate::hub::Request),
     /// `tether remote browser`: opens browser pairing and prints the links for people.
     RemoteBrowser(crate::remote_browser::Request),
     /// `tether simulator run`: a temporary simulator for one command.

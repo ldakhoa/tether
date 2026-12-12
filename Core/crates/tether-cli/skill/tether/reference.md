@@ -417,7 +417,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether ca-debug <option> on\|off`, `tether memory-warning`, `tether add-media <path>...`, `tether paste [<text>] [--stdin \| --file <path>] [--no-insert]` | `set_ca_debug`, `simulate_memory_warning`, `add_media`, `paste_text` |
 | `tether tools [<tool>]` | none: the list, or one tool's full description and arguments |
 | `tether call <tool> key=value …` | any tool, by name |
-| `tether app open [--hidden \| --headless]`, `tether app quit`, `tether headless`, `tether serve`, `tether mcp [status]`, `tether mcp on\|off`, `tether mcp setup claude\|codex [--print] [--headless]`, `tether mcp config` | no tool: they act on Tether itself, without its MCP server |
+| `tether app open [--hidden \| --headless]`, `tether app quit`, `tether headless`, `tether serve`, `tether hub …`, `tether mcp [status]`, `tether mcp on\|off`, `tether mcp setup claude\|codex [--print] [--headless]`, `tether mcp config` | no tool: they act on Tether itself, without its MCP server |
 
 ## Running the CLI from another machine
 
@@ -508,6 +508,17 @@ loopback HTTP MCP bridge), `--device-set <path>`, `--state-dir <path>`, `--allow
 with the Mac without anyone at the Mac approving). The network tools work with either host;
 `--browser-network-capture` also offers them to paired browsers, which then see the credentials
 apps send.
+
+`tether hub` runs a team's fleet hub with the same commands as the `tether-hub` server program:
+`tether hub serve`, `tether hub health`, `tether hub host add|list|remove <name>` and `tether hub
+invite add|list|remove <name>`, each with `--state-dir <path>`, and `tether hub serve` with
+`--listen`, `--public-origin` and `--web-root` (or `TETHER_HUB_STATE_DIR`, `TETHER_HUB_LISTEN`,
+`TETHER_HUB_PUBLIC_ORIGIN`, `TETHER_HUB_WEB_ROOT`). `tether hub serve --join [--name <name>]`
+runs the hub with this Mac joined, until Control-C, and takes `tether serve`'s options for this
+Mac, with `--mac-state-dir <path>` for its state folder. Every member can then pair a browser with
+this Mac without anyone at the Mac approving, so run it only when the person asked for that. It
+prints the hub's address and, the first time, a join link; `host add` and `invite add` print a
+token or a link once, which goes to the person, never into a file you commit or a message.
 
 The standalone host has two of Tether's settings, kept in `Settings.json` in its state folder:
 `slim_simulators` (on by default: the simulators it boots start without optional background

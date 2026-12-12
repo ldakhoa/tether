@@ -94,6 +94,12 @@ Every member of the hub can then pair a browser with this Mac without anyone at 
 approving; tool approvals still come to this terminal or from `--allow`. The hub serves the page,
 so this needs no built page here. [A fleet](fleet.md) says how the hub works.
 
+The hub itself can run on this Mac too, from the same command: `tether hub serve --join` starts a
+hub and joins this Mac to it, makes the Mac's token the first time and keeps it in the hub's
+state folder, and prints the hub's address and a first join link. `tether hub invite add` and
+`tether hub host add` add people and other Macs, the same commands as the hub's server program,
+`tether-hub`. [One Mac, one command](fleet.md#one-mac-one-command) has the details.
+
 To serve the static files from a separate web server, run `tether serve --web-api-only` and proxy
 `/config.json` and the `/ws` WebSocket upgrade from the web server to Tether. Pass
 `--public-origin https://sim.example.com` to print a pairing link for that deployment.

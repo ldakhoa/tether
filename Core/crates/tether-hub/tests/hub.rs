@@ -1259,3 +1259,45 @@ async fn runs_the_same_commands_under_either_program_name() {
     assert!(error.contains("is taken"), "{error}");
     let _ = std::fs::remove_dir_all(folder);
 }
+
+#[test]
+fn keeps_one_host_and_one_token_for_the_mac_the_hub_runs_on() {
+    use std::os::unix::fs::PermissionsExt;
+    use tether_hub::admin::{self, LOCAL_HOST_TOKEN_FILE};
+    use tether_hub::store::StateDir;
+
+    let folder = scratch("local-host");
+    let state = StateDir::open(&folder).unwrap();
+    // Another Mac already has the name.
+    admin::add_host(&state, "Test Mac").unwrap();
+
+    let first = admin::local_host(&state, "Test Mac").unwrap();
+    assert!(first.added);
+    assert_eq!(first.record.name, "Test Mac 2");
+    assert_eq!(first.token_file, folder.join(LOCAL_HOST_TOKEN_FILE));
+    let metadata = std::fs::metadata(&first.token_file).unwrap();
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    let token = std::fs::read_to_string(&first.token_file).unwrap();
+    assert!(tether_hub::secrets::matches(
+        &first.record.token_hash,
+        token.trim()
+    ));
+
+    // The next run finds the same host and keeps the token, even if someone opened the file up.
+    std::fs::set_permissions(&first.token_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let again = admin::local_host(&state, "Test Mac").unwrap();
+    assert!(!again.added);
+    assert_eq!(again.record.id, first.record.id);
+    assert_eq!(std::fs::read_to_string(&again.token_file).unwrap(), token);
+    let metadata = std::fs::metadata(&again.token_file).unwrap();
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    assert_eq!(admin::fleet(&state).unwrap().hosts.len(), 2);
+
+    // Removed from the hub, it is added again with a new token.
+    admin::remove_host(&state, &first.record.id).unwrap();
+    let readded = admin::local_host(&state, "Test Mac").unwrap();
+    assert!(readded.added);
+    assert_ne!(std::fs::read_to_string(&readded.token_file).unwrap(), token);
+    assert_eq!(admin::fleet(&state).unwrap().hosts.len(), 2);
+    let _ = std::fs::remove_dir_all(folder);
+}

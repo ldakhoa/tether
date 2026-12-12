@@ -40,6 +40,8 @@ tether serve --demo                           # standalone daemon without Tether
 tether control on "Test iPhone" --team ABCDE12345  # let the standalone host control a real iPhone
 tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-hub-token
                                               # join a team's fleet hub (docs/fleet.md)
+tether hub serve --join                       # run a fleet hub with this Mac joined
+tether hub invite add "Design team"           # a join link for people (the same as tether-hub)
 tether remote browser                         # a link and a code for remote control in a browser
 ```
 

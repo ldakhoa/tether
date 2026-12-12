@@ -6,10 +6,13 @@ in Tether's browser page, which the hub serves. Nobody needs to reach a Mac dire
 dial the hub, so they can sit behind a home router or an office firewall.
 
 The hub is `tether-hub`, built from `Core/crates/tether-hub`. It runs on macOS or Linux and has no
-dependencies besides itself. The Mac's side is `Core/crates/tether-hub-link`.
+dependencies besides itself. The `tether` command runs the same hub as `tether hub`, with the same
+commands, options and environment variables, so wherever this guide says `tether-hub`, `tether
+hub` works too. The Mac's side is `Core/crates/tether-hub-link`.
 
-A Mac joins with `tether serve --hub` (see [Adding Macs](#adding-macs)). The Mac app cannot join
-a fleet yet.
+A Mac joins with `tether serve --hub` (see [Adding Macs](#adding-macs)), and `tether hub serve
+--join` runs a hub with the Mac it runs on already joined (see [One Mac, one
+command](#one-mac-one-command)). The Mac app cannot join a fleet yet.
 
 ## How it works
 
@@ -87,6 +90,46 @@ when it starts: restart it after building a new one.
 It listens on `127.0.0.1:48640` and keeps its state in a folder only its user can read. Open
 `http://localhost:48640/` on the same machine. To run it on Linux, build it there the same way,
 or run the [container image](#in-a-container).
+
+### One Mac, one command
+
+On a Mac with Tether's standalone `tether` command, one command runs a hub and joins that Mac to
+it:
+
+```sh
+tether hub serve --join
+```
+
+- It starts the hub on `127.0.0.1:48640`, with the [settings](#settings) `tether-hub serve`
+  takes and the same rules: to listen anywhere but loopback, give the `https://` address people
+  open with `--public-origin`.
+- The first time, it adds this Mac to the hub under its computer name (`--name` gives another),
+  and keeps its token in `this-mac.token` in the hub's state folder, a file only you can read.
+  The token is never printed or passed on the command line or in the environment: the Mac's
+  side reads that file. Later runs find the same Mac and token there.
+- It joins this Mac as `tether serve --hub` does, and says so in one sentence: **every member of
+  the fleet can then pair a browser with this Mac without anyone at the Mac approving.**
+- It prints the hub's address and, while the hub has no invite, makes one and prints its join
+  link once. `tether hub invite add <name>` makes more.
+- Other Macs join it with `tether serve --hub`, once the hub is reachable from them (behind an
+  HTTPS proxy, with `--listen` and `--public-origin`): the output says how.
+- Control-C stops this Mac's link first and the hub last, so members see the Mac leave before the
+  hub goes away.
+- `--json` prints the same as JSON lines: `hub_serving` (the address), `hub_this_mac` (its name,
+  whether it was added now, the token file and what joining grants), `hub_invite` (the first
+  invite's link), then the events of `tether serve --hub`, and `hub_closed` at the end.
+
+The Mac's side takes the options of `tether serve` that make sense with a hub: `--port`,
+`--allow`, `--device-set`, `--android-only`, `--boot-avd`, `--browser-network-capture`, `--demo`
+and `--detached`, and `--socket` like every command. `--state-dir` is the hub's state folder, so
+the Mac's is `--mac-state-dir`:
+
+```sh
+tether hub serve --join --name "Test Mac" --port 48650 --mac-state-dir ~/fleet-mac --demo
+```
+
+For anything else, such as a tunnel, run the hub with `tether hub serve` and join with
+`tether serve --hub` in two terminals.
 
 ### Settings
 

@@ -12,6 +12,7 @@ pub mod headless;
 pub mod help;
 pub mod http_bridge;
 mod http_client;
+pub mod hub;
 mod recording_inspect;
 pub mod remote_browser;
 pub mod remote_connect;
@@ -350,6 +351,9 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
     if let Action::Serve(request) = &plan.action {
         return serve::run(request, &globals.options, globals.json);
     }
+    if let Action::Hub(request) = &plan.action {
+        return hub::run(request, &globals.options, globals.json);
+    }
     if let Action::Mcp(verb) = plan.action {
         return app::mcp(
             verb,
@@ -414,6 +418,7 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
         | Action::Mcp(_)
         | Action::Headless(_)
         | Action::Serve(_)
+        | Action::Hub(_)
         | Action::RemoteBrowser(_)
         | Action::SimulatorRun(_)
         | Action::Watch(_) => {

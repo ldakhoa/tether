@@ -3543,3 +3543,154 @@ fn serve_launches_standalone_daemon_without_mac_app() {
     fake_tunnel_stopped(dir);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Waits for a line of JSON output with this event, skipping others.
+fn next_event(lines: &std::sync::mpsc::Receiver<String>, event: &str) -> Value {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let line = lines
+            .recv_timeout(left)
+            .unwrap_or_else(|_| panic!("no {event} event"));
+        if let Ok(value) = serde_json::from_str::<Value>(&line)
+            && value["event"] == event
+        {
+            return value;
+        }
+    }
+}
+
+#[test]
+fn hub_serve_join_runs_a_hub_with_this_mac_and_stops_the_mac_first() {
+    let socket = scratch_socket_path("hub");
+    let dir = socket.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("hub state");
+    // A daemon that records how it was started, says whether the hub still answered when it
+    // was asked to stop, and otherwise waits.
+    let daemon = dir.join("tether-daemon");
+    std::fs::write(
+        &daemon,
+        format!(
+            r#"#!/bin/bash
+out="{dir}"
+printf '%s\n' "$@" > "$out/daemon-args"
+if [[ -n "${{TETHER_HUB_TOKEN+set}}" ]]; then echo set > "$out/daemon-env"; else echo unset > "$out/daemon-env"; fi
+previous=
+for argument in "$@"; do
+    [[ "$previous" == --hub ]] && hub="$argument"
+    previous="$argument"
+done
+port="${{hub##*:}}"
+stop() {{
+    if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then echo up > "$out/hub-at-stop"; else echo down > "$out/hub-at-stop"; fi
+    exit 0
+}}
+trap stop TERM
+echo '{{"event":"hub_connecting"}}'
+while :; do /bin/sleep 0.05; done
+"#,
+            dir = dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&daemon, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let start = || {
+        let mut command = cli(
+            &socket,
+            &[
+                "hub",
+                "serve",
+                "--join",
+                "--name",
+                "Test Mac",
+                "--listen",
+                "127.0.0.1:0",
+                "--state-dir",
+                state.to_str().unwrap(),
+                "--json",
+            ],
+        );
+        command
+            .env("TETHER_DAEMON", &daemon)
+            .env("TETHER_HUB_TOKEN", "thub_host_from_the_environment")
+            .env_remove("TETHER_HUB_LISTEN")
+            .env_remove("TETHER_HUB_PUBLIC_ORIGIN")
+            .env_remove("TETHER_HUB_WEB_ROOT")
+            .stderr(Stdio::null());
+        Foreground::start(command)
+    };
+
+    let (mut child, lines) = start();
+    let serving = next_event(&lines, "hub_serving");
+    let listen = serving["listen"].as_str().unwrap().to_owned();
+    let port = listen.rsplit(':').next().unwrap();
+    assert_eq!(serving["address"], format!("http://localhost:{port}"));
+    let this_mac = next_event(&lines, "hub_this_mac");
+    assert_eq!(this_mac["name"], "Test Mac");
+    assert_eq!(this_mac["added"], true);
+    assert_eq!(
+        this_mac["grants"],
+        "Every member of the fleet can then pair a browser with this Mac without anyone at the Mac approving."
+    );
+    let token_file = state.join("this-mac.token");
+    assert_eq!(this_mac["token_file"], token_file.to_str().unwrap());
+    let invite = next_event(&lines, "hub_invite");
+    assert_eq!(invite["name"], "First invite");
+    let link = invite["link"].as_str().unwrap();
+    assert!(
+        link.starts_with(&format!("http://localhost:{port}/join#")),
+        "{link}"
+    );
+    next_event(&lines, "hub_connecting");
+
+    // The daemon joins over loopback with the token file, never the token, and without the
+    // variable that could carry one.
+    let arguments = std::fs::read_to_string(dir.join("daemon-args")).unwrap();
+    assert!(
+        arguments.contains(&format!(
+            "--hub\nhttp://{listen}\n--hub-token-file\n{}\n",
+            token_file.display()
+        )),
+        "{arguments}"
+    );
+    assert!(arguments.ends_with("--json\n"), "{arguments}");
+    let token = std::fs::read_to_string(&token_file).unwrap();
+    assert!(token.starts_with("thub_host_"));
+    assert!(!arguments.contains(token.trim()));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("daemon-env")).unwrap(),
+        "unset\n"
+    );
+    let mode = std::fs::metadata(&token_file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    child.interrupt();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("hub-at-stop")).unwrap(),
+        "up\n",
+        "the hub stopped before the Mac left it"
+    );
+    next_event(&lines, "hub_closed");
+    assert!(
+        TcpStream::connect(&listen).is_err(),
+        "the hub still listens"
+    );
+
+    // The next run is the same Mac with the same token, and makes no second invite.
+    let (mut child, lines) = start();
+    let this_mac = next_event(&lines, "hub_this_mac");
+    assert_eq!(this_mac["added"], false);
+    assert_eq!(this_mac["name"], "Test Mac");
+    loop {
+        let line = lines.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(!line.contains("hub_invite"), "a second invite: {line}");
+        if line.contains("hub_connecting") {
+            break;
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&token_file).unwrap(), token);
+    child.interrupt();
+    let _ = std::fs::remove_dir_all(&dir);
+}

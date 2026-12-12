@@ -223,16 +223,29 @@ pub async fn start(settings: &Settings, executable: Option<&Path>) -> Result<Hub
     Hub::start(config).await.map_err(|error| error.to_string())
 }
 
-/// Waits for Control-C or SIGTERM.
-pub async fn stop_requested() -> io::Result<()> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    tokio::select! {
-        _ = interrupt.recv() => {}
-        _ = terminate.recv() => {}
+/// Control-C and SIGTERM, taken from their default action (ending the process) as soon as this
+/// is made, so that a program can stop in order whenever one arrives.
+pub struct StopSignals {
+    interrupt: tokio::signal::unix::Signal,
+    terminate: tokio::signal::unix::Signal,
+}
+
+impl StopSignals {
+    pub fn new() -> io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
     }
-    Ok(())
+
+    /// Waits for either.
+    pub async fn recv(&mut self) {
+        tokio::select! {
+            _ = self.interrupt.recv() => {}
+            _ = self.terminate.recv() => {}
+        }
+    }
 }
 
 /// Runs a command as `program`, writing what it prints to `out`. `serve` runs until Control-C
@@ -245,8 +258,9 @@ pub async fn run(
 ) -> Result<(), String> {
     match command {
         Command::Serve => {
+            let mut stop = StopSignals::new().map_err(|error| error.to_string())?;
             let hub = start(settings, std::env::current_exe().ok().as_deref()).await?;
-            stop_requested().await.map_err(|error| error.to_string())?;
+            stop.recv().await;
             log("stopping");
             hub.shutdown().await;
             Ok(())
