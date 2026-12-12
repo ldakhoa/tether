@@ -40,6 +40,7 @@ Usage:
   {program} serve [--listen <address>] [--public-origin https://fleet.example.com]
              [--web-root <folder>]
   {program} health                  Exit 0 if the hub on --listen answers, 1 if not
+  {program} status [--json]         The Macs: connected or not, load, last seen, devices
   {program} host add <name>         Add a Mac and print its token (shown once)
   {program} host list
   {program} host remove <name>      Remove a Mac; a connected one is disconnected
@@ -47,7 +48,9 @@ Usage:
   {program} invite list
   {program} invite remove <name>    Remove an invite; its members are signed out
 
-Every command takes --state-dir <folder>. Changes apply to a running hub at once.
+Every command takes --state-dir <folder>. Changes apply to a running hub at once. status
+asks the hub running with that folder, on this machine only; with none running, it says so and
+prints what the folder knows.
 
 Each setting can come from the environment instead; a flag wins over its variable:
 
@@ -72,6 +75,10 @@ build/standalone/web; without it the hub lists the Macs but cannot open them.
 pub enum Command {
     Serve,
     Health,
+    /// `status`, as a table or (`json`) as JSON.
+    Status {
+        json: bool,
+    },
     HostAdd(String),
     HostList,
     HostRemove(String),
@@ -88,6 +95,7 @@ impl Command {
         Some(match words.as_slice() {
             ["serve"] => Self::Serve,
             ["health"] => Self::Health,
+            ["status"] => Self::Status { json: false },
             ["host", "add", name @ ..] => Self::HostAdd(joined(name)?),
             ["host", "list"] => Self::HostList,
             ["host", "remove", name @ ..] => Self::HostRemove(joined(name)?),
@@ -266,6 +274,21 @@ pub async fn run(
             Ok(())
         }
         Command::Health => health(settings).await,
+        Command::Status { json } => {
+            let Some(folder) = &settings.state_dir else {
+                return Err(format!(
+                    "Give the hub's state folder with --state-dir or {STATE_DIR_VARIABLE}."
+                ));
+            };
+            if !folder.is_dir() {
+                return Err(format!(
+                    "There is no hub state in {}: no hub has run with that folder.",
+                    folder.display()
+                ));
+            }
+            let state = settings.open_state()?;
+            crate::status::run(&state, *json, out).await
+        }
         command => {
             let state = settings.open_state()?;
             admin_command(command, &state, program, out).map_err(|error| error.to_string())
@@ -288,7 +311,9 @@ fn admin_command(
     out: &mut impl Write,
 ) -> Result<(), Failure> {
     match command {
-        Command::Serve | Command::Health => unreachable!("run handles serve and health"),
+        Command::Serve | Command::Health | Command::Status { .. } => {
+            unreachable!("run handles serve, health and status")
+        }
         Command::HostAdd(name) => {
             let (record, token) = admin::add_host(state, name)?;
             let origin = opened_origin(state);
@@ -409,6 +434,10 @@ mod tests {
     fn reads_the_words() {
         assert_eq!(Command::parse(&["serve"]), Some(Command::Serve));
         assert_eq!(Command::parse(&["health"]), Some(Command::Health));
+        assert_eq!(
+            Command::parse(&["status"]),
+            Some(Command::Status { json: false })
+        );
         assert_eq!(
             Command::parse(&["host", "add", "Build", "Mac"]),
             Some(Command::HostAdd("Build Mac".into()))

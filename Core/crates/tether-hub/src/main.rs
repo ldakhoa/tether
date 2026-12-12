@@ -16,6 +16,7 @@ enum Invocation {
 fn parse(arguments: impl Iterator<Item = String>) -> Result<Invocation, String> {
     let mut settings = Settings::default();
     let mut words = Vec::new();
+    let mut json = false;
     let mut arguments = arguments.peekable();
     while let Some(argument) = arguments.next() {
         let (flag, inline) = match argument.split_once('=') {
@@ -35,6 +36,7 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Invocation, String> 
             "--listen" => settings.listen = Some(value("--listen")?),
             "--public-origin" => settings.public_origin = Some(value("--public-origin")?),
             "--web-root" => settings.web_root = Some(PathBuf::from(value("--web-root")?)),
+            "--json" => json = true,
             "-h" | "--help" => return Ok(Invocation::Help),
             "help" if words.is_empty() => return Ok(Invocation::Help),
             flag if flag.starts_with("--") => return Err(format!("Unknown option {flag}.")),
@@ -44,8 +46,12 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Invocation, String> 
     if words.is_empty() {
         return Ok(Invocation::Help);
     }
-    let command = Command::parse(&words)
-        .ok_or_else(|| format!("Unknown command.\n\n{}", command::usage(PROGRAM)))?;
+    let command = match Command::parse(&words) {
+        Some(Command::Status { .. }) => Command::Status { json },
+        Some(_) if json => return Err("--json goes with status.".into()),
+        Some(command) => command,
+        None => return Err(format!("Unknown command.\n\n{}", command::usage(PROGRAM))),
+    };
     Ok(Invocation::Run(command, settings))
 }
 

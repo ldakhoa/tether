@@ -29,10 +29,12 @@ pub mod admin;
 pub mod command;
 mod control;
 mod fleet;
+pub mod history;
 mod http;
 pub mod origin;
 mod page;
 pub mod secrets;
+pub mod status;
 pub mod store;
 pub mod webpage;
 
@@ -75,7 +77,7 @@ pub fn set_quiet(quiet: bool) {
 pub struct HubConfig {
     /// The address to listen on.
     pub listen: SocketAddr,
-    /// The folder holding the hub's state (`hub.json`, `sessions.json`).
+    /// The folder holding the hub's state (`hub.json`, `sessions.json`, `hub.sqlite3`).
     pub state_dir: PathBuf,
     /// The address people open, such as `https://fleet.example.com`, when the hub is reached
     /// through a proxy that serves HTTPS. Without one, the hub answers only on loopback names.
@@ -140,6 +142,20 @@ pub struct Hub {
     local: SocketAddr,
     accept: JoinHandle<()>,
     maintenance: JoinHandle<()>,
+    status: Option<JoinHandle<()>>,
+    socket: SocketFile,
+}
+
+/// The status socket's file, removed when dropped: when the hub stops, or fails to start after
+/// binding it.
+struct SocketFile(Option<PathBuf>);
+
+impl Drop for SocketFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 impl Hub {
@@ -160,6 +176,12 @@ impl Hub {
             None => None,
         };
         let state = StateDir::open(&config.state_dir)?;
+        let status_listener = status::bind(state.path())?;
+        let socket = SocketFile(
+            status_listener
+                .as_ref()
+                .map(|_| status::socket_path(state.path())),
+        );
         let listener = TcpListener::bind(config.listen).await?;
         let local = listener.local_addr()?;
         // Remembered for the links `host add` and `invite add` print.
@@ -182,18 +204,63 @@ impl Hub {
                 "started without the browser page, so members cannot open a Mac: build it with `make standalone-web` in a Tether checkout and start the hub with --web-root build/standalone/web",
             ),
         }
-        let shared = Arc::new(fleet::Shared::new(state, OriginPolicy::new(public), page)?);
+        let history = history::History::open(state.path(), fleet::now()).map_err(|error| {
+            StartError::Config(format!(
+                "Could not open the hub's database, {}: {error}",
+                state.path().join(history::DATABASE_FILE).display()
+            ))
+        })?;
+        let shared = Arc::new(fleet::Shared::new(
+            state,
+            history,
+            OriginPolicy::new(public),
+            page,
+        )?);
         let accept = tokio::spawn(accept_loop(shared.clone(), listener, limit));
+        let status = status_listener.map(|listener| {
+            tokio::spawn(status::serve(
+                shared.clone(),
+                listener,
+                status::HubInfo {
+                    listen: local,
+                    public_origin: config.public_origin.clone(),
+                    started_at: fleet::now(),
+                },
+            ))
+        });
         let maintenance = tokio::spawn({
             let shared = shared.clone();
             async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(1));
+                let mut ticks = 0u64;
+                let mut failing = false;
                 loop {
                     tokio::select! {
                         () = shared.shutdown.cancelled() => return,
                         _ = tick.tick() => {
                             shared.refresh();
                             shared.sweep();
+                            ticks += 1;
+                            if ticks.is_multiple_of(60) {
+                                shared.mark_connected_seen();
+                            }
+                            let writer = shared.clone();
+                            let written = tokio::task::spawn_blocking(move || {
+                                writer.history.flush(fleet::now())
+                            })
+                            .await;
+                            // Said once when writing starts failing and once when it works again.
+                            match written {
+                                Ok(Err(error)) if !failing => {
+                                    failing = true;
+                                    log(&format!("could not write the load history: {error}"));
+                                }
+                                Ok(Ok(())) if failing => {
+                                    failing = false;
+                                    log("writing the load history works again");
+                                }
+                                _ => {}
+                            }
                         }
                     }
                 }
@@ -205,6 +272,8 @@ impl Hub {
             local,
             accept,
             maintenance,
+            status,
+            socket,
         })
     }
 
@@ -223,6 +292,16 @@ impl Hub {
         self.shared.shutdown.cancel();
         let _ = self.accept.await;
         let _ = self.maintenance.await;
+        if let Some(status) = self.status {
+            let _ = status.await;
+        }
+        drop(self.socket);
+        let shared = self.shared.clone();
+        if let Ok(Err(error)) =
+            tokio::task::spawn_blocking(move || shared.history.flush_all()).await
+        {
+            log(&format!("could not write the load history: {error}"));
+        }
         log("the hub stopped");
     }
 }

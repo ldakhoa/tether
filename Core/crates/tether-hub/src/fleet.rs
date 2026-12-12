@@ -15,11 +15,14 @@ use std::time::{Duration, Instant};
 
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
-use tether_hub_link::protocol::{CIRCUIT_CLAIM_TIMEOUT, DeviceSummary, HubMessage};
+use tether_hub_link::protocol::{
+    CIRCUIT_CLAIM_TIMEOUT, DeviceSummary, HubMessage, LOAD_INTERVAL, LoadReport,
+};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_util::sync::CancellationToken;
 
+use crate::history::{History, Reading};
 use crate::origin::OriginPolicy;
 use crate::secrets;
 use crate::store::{Fingerprint, Fleet, HostRecord, SessionRecord, StateDir};
@@ -42,6 +45,22 @@ pub const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const MAX_PENDING_CIRCUITS: usize = 32;
 /// How long a Mac has to answer a pairing request.
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(20);
+/// How old a Mac's latest load report may be and still be shown as its load: four reports'
+/// time, so one late report does not blank the card.
+pub const LOAD_STALE_AFTER: Duration = LOAD_INTERVAL.saturating_mul(4);
+/// Above this share of processor or memory use a Mac is busy, and above [`OVERLOADED_ABOVE`]
+/// overloaded.
+pub const BUSY_FROM: f64 = 70.0;
+pub const OVERLOADED_ABOVE: f64 = 80.0;
+
+/// A Mac's latest load report.
+#[derive(Debug, Clone, Copy)]
+pub struct LiveLoad {
+    pub report: LoadReport,
+    /// When it came, for its age, and in seconds since 1970, for the page.
+    pub received: Instant,
+    pub at: i64,
+}
 
 /// A connected Mac.
 pub struct LiveHost {
@@ -51,6 +70,8 @@ pub struct LiveHost {
     pub sender: mpsc::Sender<HubMessage>,
     pub devices: Vec<DeviceSummary>,
     pub tether_version: String,
+    /// The latest load report, if the Mac sends them (a Mac from before load reports does not).
+    pub load: Option<LiveLoad>,
     /// Cancelled when the Mac goes: ends its control channel and everything proxied to it.
     pub cancel: CancellationToken,
     /// The close code and sentence the control channel ends with when cancelled.
@@ -99,6 +120,8 @@ pub enum CircuitError {
 
 pub struct Shared {
     pub state: StateDir,
+    /// The database: load history and when each Mac was last seen.
+    pub history: History,
     pub policy: OriginPolicy,
     pub shutdown: CancellationToken,
     /// The browser page served under `/h/<id>/`, if the hub was given one.
@@ -108,6 +131,55 @@ pub struct Shared {
     circuits: Mutex<HashMap<String, PendingCircuit>>,
     sessions: Mutex<HashMap<String, Session>>,
     counter: AtomicU64,
+}
+
+/// How many of a Mac's devices are free: simulators and emulators that are not running, and
+/// real devices that are connected. A running simulator counts as in use; a real device is
+/// always running, so it counts as free while connected. A device that is unavailable is never
+/// free.
+pub fn free_devices(devices: &[DeviceSummary]) -> u32 {
+    let free = devices
+        .iter()
+        .filter(|device| match device.kind.as_str() {
+            "physical" => device.state == "booted",
+            _ => device.state == "shutdown",
+        })
+        .count();
+    u32::try_from(free).unwrap_or(u32::MAX)
+}
+
+/// How loaded a Mac is: `calm` when both processor and memory use are under [`BUSY_FROM`],
+/// `overloaded` when either is above [`OVERLOADED_ABOVE`], `busy` in between, and `unknown`
+/// without a recent report.
+pub fn level(report: Option<LoadReport>) -> &'static str {
+    let Some(report) = report else {
+        return "unknown";
+    };
+    let highest = report.cpu_percent.max(report.memory_percent);
+    if highest > OVERLOADED_ABOVE {
+        "overloaded"
+    } else if highest >= BUSY_FROM {
+        "busy"
+    } else {
+        "calm"
+    }
+}
+
+/// A load report as the fleet page reads it.
+pub fn load_json(load: &LiveLoad, stale: bool) -> serde_json::Value {
+    serde_json::json!({
+        "cpu": round1(load.report.cpu_percent),
+        "memory": round1(load.report.memory_percent),
+        "memory_total_bytes": load.report.memory_total_bytes,
+        "starting_device": load.report.starting_device,
+        "reported_at": load.at,
+        "stale": stale,
+    })
+}
+
+/// `value` to one decimal place.
+pub fn round1(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -123,6 +195,7 @@ pub fn now() -> i64 {
 impl Shared {
     pub fn new(
         state: StateDir,
+        history: History,
         policy: OriginPolicy,
         page: Option<WebPage>,
     ) -> std::io::Result<Self> {
@@ -149,6 +222,7 @@ impl Shared {
             .collect();
         Ok(Self {
             state,
+            history,
             policy,
             shutdown: CancellationToken::new(),
             page,
@@ -273,6 +347,7 @@ impl Shared {
             sender,
             devices: Vec::new(),
             tether_version,
+            load: None,
             cancel,
             close,
             pairing: Arc::new(tokio::sync::Mutex::new(())),
@@ -286,6 +361,7 @@ impl Shared {
             ));
             previous.cancel.cancel();
         }
+        self.history.seen(&record.id, now());
         connection
     }
 
@@ -298,6 +374,7 @@ impl Shared {
             && let Some(host) = hosts.remove(id)
         {
             host.cancel.cancel();
+            self.history.seen(id, now());
         }
     }
 
@@ -306,6 +383,39 @@ impl Shared {
             && host.connection == connection
         {
             host.devices = devices;
+        }
+    }
+
+    /// Keeps a Mac's load report as its latest and adds it to the history.
+    pub fn set_load(&self, id: &str, connection: u64, report: LoadReport) {
+        let report = report.sanitized();
+        let reading = {
+            let mut hosts = lock(&self.hosts);
+            let Some(host) = hosts
+                .get_mut(id)
+                .filter(|host| host.connection == connection)
+            else {
+                return;
+            };
+            host.load = Some(LiveLoad {
+                report,
+                received: Instant::now(),
+                at: now(),
+            });
+            Reading {
+                load: report,
+                devices: u32::try_from(host.devices.len()).unwrap_or(u32::MAX),
+                free: free_devices(&host.devices),
+            }
+        };
+        self.history.record(id, reading, now());
+    }
+
+    /// Notes every connected Mac as seen now. The hub calls it once a minute.
+    pub fn mark_connected_seen(&self) {
+        let time = now();
+        for id in lock(&self.hosts).keys() {
+            self.history.seen(id, time);
         }
     }
 
@@ -324,9 +434,10 @@ impl Shared {
         lock(&self.hosts).get(id).map(|host| host.cancel.clone())
     }
 
-    /// Each Mac of the fleet with its connection state and devices, in the fleet's order.
+    /// Each Mac of the fleet with its connection state, load and devices, in the fleet's order.
     pub fn listing(&self) -> Vec<serde_json::Value> {
         self.refresh();
+        let last_seen = self.history.last_seen();
         let fleet = self.fleet();
         let hosts = lock(&self.hosts);
         fleet
@@ -334,12 +445,20 @@ impl Shared {
             .iter()
             .map(|record| {
                 let live = hosts.get(&record.id);
+                let devices = live.map(|host| host.devices.clone()).unwrap_or_default();
+                let load = live.and_then(|host| host.load);
+                let stale = load.is_none_or(|load| load.received.elapsed() > LOAD_STALE_AFTER);
                 serde_json::json!({
                     "id": record.id,
                     "name": record.name,
                     "connected": live.is_some(),
                     "tether_version": live.map(|host| host.tether_version.clone()),
-                    "devices": live.map(|host| host.devices.clone()).unwrap_or_default(),
+                    "last_seen": if live.is_some() { Some(now()) } else { last_seen.get(&record.id).copied() },
+                    "load": load.map(|load| load_json(&load, stale)),
+                    "level": level(load.filter(|_| !stale).map(|load| load.report)),
+                    "free": free_devices(&devices),
+                    "total": devices.len(),
+                    "devices": devices,
                 })
             })
             .collect()

@@ -1109,6 +1109,307 @@ async fn reconnects_after_the_hub_restarts() {
     fleet.stop().await;
 }
 
+// MARK: Load
+
+fn device(name: &str, kind: &str, state: &str) -> tether_hub_link::DeviceSummary {
+    tether_hub_link::DeviceSummary {
+        id: format!("00000000-0000-0000-0000-{:0>12}", name.len()),
+        name: name.into(),
+        kind: kind.into(),
+        platform: "iOS".into(),
+        os_version: Some("26.0".into()),
+        state: state.into(),
+    }
+}
+
+/// A Mac with a simulator running, one shut down, a real iPhone and an emulator starting.
+fn busy_mac() -> std::sync::Arc<StandIn> {
+    std::sync::Arc::new(StandIn {
+        devices: vec![
+            device("Test iPhone", "simulator", "booted"),
+            device("Test iPad", "simulator", "shutdown"),
+            device("Real iPhone", "physical", "booted"),
+            device("Test Pixel", "emulator", "booting"),
+        ],
+        code: "123456".into(),
+        requesters: std::sync::Mutex::new(Vec::new()),
+    })
+}
+
+#[tokio::test]
+async fn shows_each_macs_load_and_keeps_it_across_a_restart() {
+    let mut fleet = Fleet::start("load").await;
+    let page = PageServer::start("host-a").await;
+    let token = fleet.add_mac("Studio Mac");
+    fleet.add_mac("Spare Mac");
+    let connector = fleet
+        .connect_reporting(&token, &page, busy_mac(), Some(SteadyLoad::new(72, 61)))
+        .await;
+    let cookie = fleet.join().await;
+
+    let mut hosts = serde_json::Value::Null;
+    eventually("the load is reported", async || {
+        hosts = fleet.get("/api/fleet", &cookie).await.json()["hosts"].clone();
+        hosts[0]["load"].is_object() && hosts[0]["total"] == 4
+    })
+    .await;
+    let studio = &hosts[0];
+    assert_eq!(studio["load"]["cpu"], 72.0);
+    assert_eq!(studio["load"]["memory"], 61.0);
+    assert_eq!(studio["load"]["memory_total_bytes"], 32u64 << 30);
+    assert_eq!(studio["load"]["starting_device"], true);
+    assert_eq!(studio["load"]["stale"], false);
+    assert!(studio["load"]["reported_at"].as_i64().unwrap() > 0);
+    assert_eq!(studio["level"], "busy");
+    // The shut-down simulator and the real iPhone.
+    assert_eq!(studio["free"], 2);
+    assert!(studio["last_seen"].is_i64());
+    let spare = &hosts[1];
+    assert_eq!(spare["connected"], false);
+    assert_eq!(spare["load"], serde_json::Value::Null);
+    assert_eq!(spare["level"], "unknown");
+    assert_eq!((&spare["free"], &spare["total"]), (&0.into(), &0.into()));
+    assert_eq!(spare["last_seen"], serde_json::Value::Null);
+
+    // Only members see the history, over the ranges the page offers.
+    let anonymous = fleet.get("/api/resources", "").await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+    let wrong = fleet.get("/api/resources?range=2d", &cookie).await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    let day = fleet.get("/api/resources", &cookie).await.json();
+    assert_eq!((&day["range"], &day["step"]), (&"24h".into(), &600.into()));
+    assert_eq!(
+        day["to"].as_i64().unwrap() - day["from"].as_i64().unwrap(),
+        86_400
+    );
+    // A Mac that is connected is listed before its first minute is over; one that never
+    // reported is not.
+    assert_eq!(day["hosts"].as_array().unwrap().len(), 1);
+    assert_eq!(day["hosts"][0]["id"], "studio-mac");
+
+    // Stopping writes the minute in progress; the restarted hub has it.
+    fleet.restart().await;
+    wait_for(&connector, |status| {
+        matches!(status, LinkStatus::Connected { .. })
+    })
+    .await;
+    let hour = fleet.get("/api/resources?range=1h", &cookie).await.json();
+    assert_eq!(hour["step"], 60);
+    let samples = hour["hosts"][0]["samples"].as_array().unwrap().clone();
+    assert!(!samples.is_empty(), "{hour}");
+    let last = samples.last().unwrap();
+    assert_eq!(
+        (&last["cpu"], &last["memory"]),
+        (&72.0.into(), &61.0.into())
+    );
+    assert_eq!(
+        (&last["free"], &last["devices"], &last["starting"]),
+        (&2.into(), &4.into(), &true.into())
+    );
+    let t = last["t"].as_i64().unwrap();
+    assert!(t >= hour["from"].as_i64().unwrap() && t < hour["to"].as_i64().unwrap());
+    assert!(std::fs::metadata(fleet.state_dir.join("hub.sqlite3")).is_ok());
+
+    // When the Mac goes, its card has no load, and says when it was last seen.
+    connector.stop().await;
+    eventually("the Mac is shown as gone", async || {
+        let hosts = fleet.get("/api/fleet", &cookie).await.json()["hosts"].clone();
+        hosts[0]["connected"] == false
+            && hosts[0]["load"].is_null()
+            && hosts[0]["level"] == "unknown"
+            && hosts[0]["last_seen"].is_i64()
+    })
+    .await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn lists_a_mac_from_before_load_reports_and_tolerates_newer_messages() {
+    let fleet = Fleet::start("old-mac").await;
+    let token = fleet.add_mac("Studio Mac");
+    let cookie = fleet.join().await;
+
+    // A Mac from before load reports: hello, then its devices, and never a load report. It
+    // ignores the features the welcome lists.
+    let mut control = dial(&fleet, CONTROL_PATH, &token).await.unwrap();
+    let send = async |control: &mut WebSocketStream<TcpStream>, value: serde_json::Value| {
+        control
+            .send(Message::Text(value.to_string().into()))
+            .await
+            .unwrap();
+    };
+    send(
+        &mut control,
+        serde_json::json!({"type": "hello", "protocol": PROTOCOL_VERSION, "tether_version": "0.3.0"}),
+    )
+    .await;
+    let welcome = loop {
+        match tokio::time::timeout(WAIT, control.next()).await.unwrap() {
+            Some(Ok(Message::Text(text))) => {
+                break serde_json::from_str::<serde_json::Value>(&text).unwrap();
+            }
+            Some(Ok(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(welcome["type"], "welcome");
+    assert_eq!(welcome["features"], serde_json::json!(["load"]));
+    let devices = |state: &str| {
+        serde_json::json!({"type": "devices", "devices": [
+            {"id": "00000000-0000-0000-0000-00000000A001", "name": "Test iPhone", "kind": "simulator",
+             "platform": "iOS", "state": state}
+        ]})
+    };
+    send(&mut control, devices("booted")).await;
+    let listed = async |state: &str| {
+        let hosts = fleet.get("/api/fleet", &cookie).await.json()["hosts"].clone();
+        hosts[0]["connected"] == true && hosts[0]["devices"][0]["state"] == state
+    };
+    eventually("the devices are listed", async || listed("booted").await).await;
+    let host = fleet.get("/api/fleet", &cookie).await.json()["hosts"][0].clone();
+    assert_eq!(host["load"], serde_json::Value::Null);
+    assert_eq!(host["level"], "unknown");
+    assert_eq!((&host["free"], &host["total"]), (&0.into(), &1.into()));
+
+    // A message from a later version, which this hub does not know, leaves the link up.
+    send(
+        &mut control,
+        serde_json::json!({"type": "sessions", "sessions": [{"device": "x"}]}),
+    )
+    .await;
+    send(&mut control, devices("shutdown")).await;
+    eventually("the link stayed up", async || listed("shutdown").await).await;
+
+    // A load report out of range is read as the most it can be.
+    send(
+        &mut control,
+        serde_json::json!({"type": "load", "cpu_percent": 250.0, "memory_percent": -3.0,
+                           "memory_total_bytes": 17_179_869_184u64, "starting_device": false}),
+    )
+    .await;
+    eventually("the load is listed", async || {
+        let host = fleet.get("/api/fleet", &cookie).await.json()["hosts"][0].clone();
+        host["load"]["cpu"] == 100.0
+            && host["load"]["memory"] == 0.0
+            && host["level"] == "overloaded"
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn answers_status_over_its_socket_and_the_folder_when_stopped() {
+    use tether_hub::command::{Command, Settings, run};
+    let mut fleet = Fleet::start("status").await;
+    let page = PageServer::start("host-a").await;
+    let token = fleet.add_mac("Studio Mac");
+    fleet.add_mac("Spare Mac");
+    let connector = fleet
+        .connect_reporting(&token, &page, busy_mac(), Some(SteadyLoad::new(20, 30)))
+        .await;
+    let settings = Settings {
+        state_dir: Some(fleet.state_dir.clone()),
+        ..Default::default()
+    };
+    let socket = fleet.state_dir.join("hub.sock");
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let metadata = std::fs::metadata(&socket).unwrap();
+    assert!(metadata.file_type().is_socket());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+
+    let status = async |json: bool| {
+        let mut out = Vec::new();
+        run(&Command::Status { json }, &settings, "tether-hub", &mut out)
+            .await
+            .unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let mut live = serde_json::Value::Null;
+    eventually("status shows the load", async || {
+        live = serde_json::from_str(&status(true).await).unwrap();
+        live["hosts"][0]["load"].is_object()
+    })
+    .await;
+    assert_eq!(live["hub"]["running"], true);
+    assert_eq!(live["hub"]["listen"], fleet.host());
+    assert_eq!(live["hosts"][0]["level"], "calm");
+    assert_eq!(live["hosts"][0]["devices"].as_array().unwrap().len(), 4);
+    assert_eq!(live["hosts"][1]["connected"], false);
+    let table = status(false).await;
+    assert!(
+        table.starts_with(&format!("The hub is running on {}", fleet.host())),
+        "{table}"
+    );
+    assert!(
+        table.contains("studio-mac  Studio Mac  yes        calm"),
+        "{table}"
+    );
+    assert!(
+        table.contains("  Test iPad    iOS 26.0  simulator  shutdown"),
+        "{table}"
+    );
+
+    // The hub's HTTP address has no status, whatever a page sends.
+    let over_http = fleet.get("/v1/status", "").await;
+    assert_eq!(over_http.status, StatusCode::NOT_FOUND);
+    let over_http = fleet.get("/api/status", "").await;
+    assert_eq!(over_http.status, StatusCode::NOT_FOUND);
+
+    // A second hub with the same folder is refused while the first runs.
+    let second = tether_hub::Hub::start(tether_hub::HubConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        state_dir: fleet.state_dir.clone(),
+        public_origin: None,
+        web_root: None,
+    })
+    .await;
+    let error = second.err().expect("a second hub is refused").to_string();
+    assert!(error.contains("Another hub is running"), "{error}");
+
+    connector.stop().await;
+    fleet.stop().await;
+    assert!(!socket.exists());
+    let offline: serde_json::Value = serde_json::from_str(&status(true).await).unwrap();
+    assert_eq!(offline["hub"]["running"], false);
+    assert_eq!(offline["hosts"][0]["id"], "studio-mac");
+    assert!(offline["hosts"][0]["last_seen"].is_i64());
+    assert_eq!(offline["hosts"][0]["last_sample"]["cpu"], 20.0);
+    assert!(offline["hosts"][1]["last_sample"].is_null());
+    let table = status(false).await;
+    assert!(
+        table.starts_with("No hub is running with the state folder"),
+        "{table}"
+    );
+    assert!(
+        table.contains("studio-mac  Studio Mac  unknown    last at"),
+        "{table}"
+    );
+
+    // A socket left behind by a hub that ended without cleaning up is no hub.
+    std::os::unix::net::UnixListener::bind(&socket)
+        .map(drop)
+        .unwrap();
+    assert!(status(false).await.starts_with("No hub is running"));
+    fleet.restart().await;
+    assert!(status(false).await.starts_with("The hub is running"));
+    fleet.stop().await;
+
+    let missing = run(
+        &Command::Status { json: false },
+        &Settings {
+            state_dir: Some(scratch("status-none")),
+            ..Default::default()
+        },
+        "tether-hub",
+        &mut Vec::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        missing.contains("no hub has run with that folder"),
+        "{missing}"
+    );
+}
+
 // MARK: Measurements, reported rather than checked
 
 fn median(values: &mut [Duration]) -> Duration {

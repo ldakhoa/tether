@@ -63,9 +63,14 @@ pub fn run(request: &Request, options: &Options, json_output: bool) -> i32 {
             json_output,
         ))
     } else {
+        // `status` follows the global --json.
+        let mut command = request.command.clone();
+        if let Command::Status { json } = &mut command {
+            *json = json_output;
+        }
         runtime
             .block_on(command::run(
-                &request.command,
+                &command,
                 &settings,
                 PROGRAM,
                 &mut io::stdout(),

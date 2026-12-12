@@ -7,7 +7,8 @@
 //! | `GET /fleet.js`, `GET /fleet.css` | anyone | the fleet page's script and style |
 //! | `POST /api/join` | anyone with an invite | `{"secret"}` → a session cookie |
 //! | `POST /api/leave` | a member | ends the session |
-//! | `GET /api/fleet` | a member | the Macs and their devices |
+//! | `GET /api/fleet` | a member | the Macs, their load and their devices |
+//! | `GET /api/resources?range=1h\|6h\|24h\|7d` | a member | each Mac's load over that time |
 //! | `POST /api/hosts/<id>/pairing` | a member | `{"browser"}` → `{"code"}` from that Mac |
 //! | `GET /h/<id>/`, its files | a member | the hub's copy of the browser page |
 //! | `GET /h/<id>/config.json` | a member | Mac `<id>`'s settings for the page, as JSON |
@@ -18,7 +19,8 @@
 //!
 //! Everything but `/healthz` and the two Mac endpoints (which browsers cannot authenticate to)
 //! checks `Host`; WebSocket upgrades and every `POST` check `Origin` (see [`crate::origin`]).
-//! Nothing else under `/h/<id>/` reaches a Mac.
+//! Nothing else under `/h/<id>/` reaches a Mac. `status` does not come here: it asks over a Unix
+//! socket in the state folder (see [`crate::status`]).
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -231,6 +233,7 @@ pub async fn handle(
         (Method::POST, "/api/join") => join(&shared, request).await,
         (Method::POST, "/api/leave") => leave(&shared, request.headers()),
         (Method::GET, "/api/fleet") => fleet(&shared, request.headers()),
+        (Method::GET, "/api/resources") => resources(shared.clone(), &request).await,
         (Method::POST, path) if path.starts_with("/api/hosts/") => {
             match path
                 .strip_prefix("/api/hosts/")
@@ -414,6 +417,103 @@ fn fleet(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
             "hosts": shared.listing(),
             // Without the browser page the fleet page says so instead of offering to open Macs.
             "page": shared.page.is_some(),
+            // The hub's clock, for how long ago a Mac was last seen.
+            "now": crate::fleet::now(),
+        }),
+    )
+}
+
+/// The ranges of the Resources view: how far back, and how long each point is.
+pub const RANGES: [(&str, i64, i64); 4] = [
+    ("1h", 3600, 60),
+    ("6h", 6 * 3600, 5 * 60),
+    ("24h", 24 * 3600, 10 * 60),
+    ("7d", 7 * 24 * 3600, 3600),
+];
+
+async fn resources(shared: Arc<Shared>, request: &Request<Incoming>) -> Response<Body> {
+    if member(&shared, request.headers()).is_none() {
+        return not_member(&shared);
+    }
+    let asked = request
+        .uri()
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("range="))
+        .unwrap_or("24h");
+    let Some(&(range, span, step)) = RANGES.iter().find(|(name, ..)| *name == asked) else {
+        return error(
+            &shared,
+            StatusCode::BAD_REQUEST,
+            "Ask for a range of 1h, 6h, 24h or 7d.",
+        );
+    };
+    let now = crate::fleet::now();
+    // Points start at multiples of `step`; the last one holds the time now.
+    let to = (now.div_euclid(step) + 1) * step;
+    let from = to - span;
+    let reader = shared.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        let samples = reader.history.range(from, to, step)?;
+        let recent = reader
+            .history
+            .hosts_since(now - crate::history::KEEP.as_secs() as i64)?;
+        Ok::<_, rusqlite::Error>((samples, recent))
+    })
+    .await;
+    let Ok(Ok((mut samples, recent))) = read else {
+        return error(
+            &shared,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The hub could not read its load history.",
+        );
+    };
+    let hosts: Vec<serde_json::Value> = shared
+        .listing()
+        .into_iter()
+        .filter_map(|host| {
+            let id = host["id"].as_str()?.to_owned();
+            let connected = host["connected"].as_bool() == Some(true);
+            if !connected && !recent.contains(&id) {
+                return None;
+            }
+            let points: Vec<serde_json::Value> = samples
+                .remove(&id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|bucket| {
+                    json!({
+                        "t": bucket.start,
+                        "cpu": crate::fleet::round1(bucket.cpu),
+                        "cpu_max": crate::fleet::round1(bucket.cpu_max),
+                        "memory": crate::fleet::round1(bucket.memory),
+                        "memory_max": crate::fleet::round1(bucket.memory_max),
+                        "memory_total_bytes": bucket.memory_total_bytes,
+                        "starting": bucket.starting,
+                        "free": bucket.free,
+                        "devices": bucket.devices,
+                    })
+                })
+                .collect();
+            Some(json!({
+                "id": id,
+                "name": host["name"],
+                "connected": connected,
+                "samples": points,
+            }))
+        })
+        .collect();
+    json_response(
+        &shared,
+        StatusCode::OK,
+        json!({
+            "range": range,
+            "from": from,
+            "to": to,
+            "step": step,
+            "now": now,
+            "hosts": hosts,
         }),
     )
 }

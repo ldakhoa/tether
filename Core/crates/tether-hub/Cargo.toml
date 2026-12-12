@@ -20,6 +20,8 @@ hyper = { version = "=1.13.0", features = ["client", "server", "http1"] }
 hyper-util = { version = "=0.1.21", features = ["tokio"] }
 libc.workspace = true
 ring = "=0.17.14"
+# SQLite compiled in (the amalgamation, public domain), so the hub needs no system library.
+rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled", "cache"] }
 serde.workspace = true
 serde_json.workspace = true
 subtle = "=2.6.1"

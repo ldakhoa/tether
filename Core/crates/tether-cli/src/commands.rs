@@ -767,7 +767,7 @@ fn serve(p: &Parsed) -> Built {
 fn hub(p: &Parsed) -> Built {
     use tether_hub::command::{Command, Settings};
     let command = Command::parse(&p.positionals).ok_or(
-        "say what to do: serve, health, host add|list|remove or invite add|list|remove (see `tether hub --help`)",
+        "say what to do: serve, health, status, host add|list|remove or invite add|list|remove (see `tether hub --help`)",
     )?;
     let join = p.has("join");
     if join && command != Command::Serve {
@@ -3108,7 +3108,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "hub",
         group: Group::Control,
         summary: "Run a fleet hub, alone or with this Mac joined, and manage its Macs and invites.",
-        usage: "serve [--join [--name <name>] [--port <port>] [--mac-state-dir <path>] [<tether serve options>]] [--listen <address>] [--public-origin <url>] [--web-root <path>] | health | host add|list|remove [<name>] | invite add|list|remove [<name>] [--state-dir <path>] [--json]",
+        usage: "serve [--join [--name <name>] [--port <port>] [--mac-state-dir <path>] [<tether serve options>]] [--listen <address>] [--public-origin <url>] [--web-root <path>] | health | status | host add|list|remove [<name>] | invite add|list|remove [<name>] [--state-dir <path>] [--json]",
         options: &[
             Opt::flag(
                 "join",
@@ -3185,6 +3185,10 @@ variables (docs/fleet.md lists them):
 
   serve           Run the hub until Control-C.
   health          Exit 0 if the hub on --listen answers, 1 if not.
+  status          The Macs: connected or not, processor and memory use, free devices, when
+                  last seen, and each connected Mac's devices. Asks the hub running with
+                  --state-dir, on this machine only; with none running, says so and prints
+                  what the folder knows. --json prints the same as one JSON object.
   host add <name>     Add a Mac and print its token, once. host list, host remove <name>.
   invite add <name>   Add an invite and print its join link, once. invite list, invite remove.
 
@@ -3200,6 +3204,7 @@ With --join, --port, --allow, --device-set, --android-only, --boot-avd, --browse
         example: "tether hub serve --join
   tether hub invite add \"Design team\"
   tether hub host add \"Studio Mac\"
+  tether hub status
   tether hub serve --listen 127.0.0.1:48640 --public-origin https://fleet.example.com",
         build: hub,
     },

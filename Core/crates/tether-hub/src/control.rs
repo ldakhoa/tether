@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tether_hub_link::protocol::{
-    CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_PROTOCOL, DeviceSummary, HEARTBEAT_INTERVAL,
-    HEARTBEAT_TIMEOUT, HostMessage, HubMessage, MAX_DEVICES, PROTOCOL_VERSION, truncate,
+    CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_PROTOCOL, DeviceSummary, FEATURE_LOAD,
+    HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage, HubMessage, MAX_DEVICES, PROTOCOL_VERSION,
+    truncate,
 };
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout};
@@ -82,8 +83,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
         protocol: PROTOCOL_VERSION,
         host_id: record.id.clone(),
         host_name: record.name.clone(),
-        // Nothing yet: a Mac sends its load only to a hub that lists "load" here.
-        features: Vec::new(),
+        features: vec![FEATURE_LOAD.to_owned()],
     };
     let (mut sink, mut stream) = socket.split();
     let mut ended = "closed the link";
@@ -173,8 +173,9 @@ fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
             truncate(&mut reason);
             shared.answer_pairing(id, connection, request, Err(reason));
         }
-        // A repeated hello, or a message this hub does not take or does not know: none needs an
+        HostMessage::Load(report) => shared.set_load(id, connection, report),
+        // A repeated hello, or a newer Mac's message this hub does not know: neither needs an
         // answer, and the link stays up.
-        HostMessage::Hello { .. } | HostMessage::Load(_) | HostMessage::Unknown => {}
+        HostMessage::Hello { .. } | HostMessage::Unknown => {}
     }
 }

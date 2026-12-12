@@ -18,7 +18,9 @@ use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
 use tether_hub::store::StateDir;
 use tether_hub::{Hub, HubConfig, admin};
-use tether_hub_link::{Connector, ConnectorConfig, DeviceSummary, HostActions, LinkStatus};
+use tether_hub_link::{
+    Connector, ConnectorConfig, Counters, DeviceSummary, HostActions, LinkStatus, LoadSource,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -384,6 +386,37 @@ impl HostActions for StandIn {
     }
 }
 
+/// A Mac whose processor is busy `cpu` percent of the time and whose memory is `memory`
+/// percent used, of 32 GB.
+pub struct SteadyLoad {
+    pub cpu: u64,
+    pub memory: u64,
+    readings: AtomicU64,
+}
+
+impl SteadyLoad {
+    pub fn new(cpu: u64, memory: u64) -> Arc<Self> {
+        Arc::new(Self {
+            cpu,
+            memory,
+            readings: AtomicU64::new(0),
+        })
+    }
+}
+
+impl LoadSource for SteadyLoad {
+    fn counters(&self) -> Option<Counters> {
+        let readings = self.readings.fetch_add(1, Ordering::Relaxed) + 1;
+        let total = 32u64 << 30;
+        Some(Counters {
+            busy_ticks: readings * self.cpu,
+            total_ticks: readings * 100,
+            memory_used_bytes: total / 100 * self.memory,
+            memory_total_bytes: total,
+        })
+    }
+}
+
 // MARK: The hub
 
 pub struct Fleet {
@@ -475,11 +508,22 @@ impl Fleet {
         page: &PageServer,
         actions: Arc<StandIn>,
     ) -> Connector {
-        let connector = Connector::start(
-            ConnectorConfig::new(self.origin(), token, page.address),
-            actions,
-        )
-        .unwrap();
+        self.connect_reporting(token, page, actions, None).await
+    }
+
+    /// [`Fleet::connect`] for a Mac that reports the load `source` reads, every 50 ms (or no
+    /// load, with None).
+    pub async fn connect_reporting(
+        &self,
+        token: &str,
+        page: &PageServer,
+        actions: Arc<StandIn>,
+        source: Option<Arc<dyn LoadSource>>,
+    ) -> Connector {
+        let mut config = ConnectorConfig::new(self.origin(), token, page.address);
+        config.load_source = source;
+        config.load_interval = Duration::from_millis(50);
+        let connector = Connector::start(config, actions).unwrap();
         wait_for(&connector, |status| {
             matches!(status, LinkStatus::Connected { .. })
         })
