@@ -21,6 +21,7 @@ tether camera placeholder                     # animated test pattern, mirror mo
 tether ca-debug color-blended on              # Core Animation debug overlays & memory warnings
 tether add-media photo.png                    # import photos/videos into Photos or Android's gallery
 tether fold half-open                         # an iPhone Duo simulator
+tether toggle-keyboard                        # show or hide a simulator's on-screen keyboard
 tether device-settings set appearance dark    # appearance, text size, accessibility options
 tether location set 51.5007 -0.1246           # or play a route, then clear
 tether status-bar clean                       # 9:41 and full bars, for screenshots

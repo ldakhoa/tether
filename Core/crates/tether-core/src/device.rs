@@ -347,6 +347,13 @@ pub trait DeviceSession: Send + Sync {
         Err(DeviceError::Unsupported("hiding the keyboard".into()))
     }
 
+    /// Shows the on-screen keyboard of a simulator if it is hidden, and hides it if it shows.
+    async fn toggle_keyboard(&self) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported(
+            "showing and hiding the keyboard".into(),
+        ))
+    }
+
     /// Presses `button`, holds it for `duration`, then releases it. A watch's side button held
     /// for about 2 s shows the power-off sheet.
     async fn hold_button(&self, button: HardwareButton, _duration: Duration) -> DeviceResult<()> {

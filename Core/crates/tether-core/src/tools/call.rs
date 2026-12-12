@@ -302,7 +302,7 @@ pub enum ToolCall {
     Accessibility(super::accessibility::AccessibilityCall),
     /// `get_alert` and `handle_alert`.
     Alert(AlertCall),
-    /// `rotate`, `go_back` and `hide_keyboard`.
+    /// `rotate`, `go_back`, `hide_keyboard` and `toggle_keyboard`.
     Navigation(NavigationCall),
     /// `create_simulator`, `rename_simulator`, `delete_simulator`, `list_simulator_models`,
     /// `wipe_emulator_data`, `edit_emulator` and `duplicate_emulator`.
@@ -925,7 +925,7 @@ impl ToolCall {
             }
             Tool::AccessibilityAudit => Self::Accessibility(super::accessibility::parse(args)?),
             Tool::GetAlert | Tool::HandleAlert => Self::Alert(super::alert::parse(tool, args)?),
-            Tool::Rotate | Tool::GoBack | Tool::HideKeyboard => {
+            Tool::Rotate | Tool::GoBack | Tool::HideKeyboard | Tool::ToggleKeyboard => {
                 Self::Navigation(NavigationCall::parse(tool, args)?)
             }
             Tool::CreateSimulator

@@ -400,6 +400,7 @@ public final class FakeSession: DeviceSession {
         /// The system Back (Android's Back key).
         case systemBack
         case hideKeyboard
+        case toggleKeyboard
         case setting(DeviceSetting)
         /// Nil clears the simulated location.
         case location(GeoLocation?)
@@ -812,6 +813,13 @@ public final class FakeSession: DeviceSession {
             state.events.append(.hideKeyboard)
             defer { state.keyboardShown = false }
             return state.keyboardShown ? .hidden : .notShown
+        }
+    }
+
+    public func toggleKeyboard() async throws {
+        state.withLock { state in
+            state.events.append(.toggleKeyboard)
+            state.keyboardShown.toggle()
         }
     }
 

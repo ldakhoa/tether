@@ -191,6 +191,12 @@ final class SessionAdapter: FfiSessionHost {
         try await bridging { try await session.hideKeyboard() == .hidden }
     }
 
+    func toggleKeyboard() async throws {
+        let start = Date()
+        try await bridging { try await session.toggleKeyboard() }
+        await observe(.button, action: "Toggle keyboard", at: start)
+    }
+
     func pressButton(button: FfiHardwareButton) async throws {
         let start = Date()
         try await bridging { try await session.pressButton(HardwareButton(button)) }

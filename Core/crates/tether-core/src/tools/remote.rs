@@ -216,7 +216,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 60] = [
+pub const REMOTE_TOOLS: [RemoteTool; 61] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "reading_order", "format"],
@@ -261,6 +261,10 @@ pub const REMOTE_TOOLS: [RemoteTool; 60] = [
     },
     RemoteTool {
         tool: Tool::HideKeyboard,
+        arguments: &[],
+    },
+    RemoteTool {
+        tool: Tool::ToggleKeyboard,
         arguments: &[],
     },
     RemoteTool {
@@ -1254,6 +1258,7 @@ mod tests {
                 "wipe_emulator_data",
                 "go_back",
                 "hide_keyboard",
+                "toggle_keyboard",
                 "system_action",
                 "rotate_crown",
                 "list_apps",

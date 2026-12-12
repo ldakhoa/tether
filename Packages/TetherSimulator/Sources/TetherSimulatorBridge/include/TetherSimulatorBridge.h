@@ -145,6 +145,8 @@ typedef NS_ENUM(NSInteger, TSBButton) {
     TSBButtonSide,
     /// Apple Watch Ultra Action button.
     TSBButtonAction,
+    /// The key that shows and hides the on-screen keyboard while a hardware one is attached.
+    TSBButtonKeyboard,
 };
 
 typedef NS_ENUM(NSInteger, TSBTouchPhase) {

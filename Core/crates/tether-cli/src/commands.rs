@@ -95,6 +95,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("press_button", "press"),
     ("go_back", "back"),
     ("hide_keyboard", "hide-keyboard"),
+    ("toggle_keyboard", "toggle-keyboard"),
     ("rotate_crown", "crown"),
     ("system_action", "system"),
     ("press_key", "key"),
@@ -1482,6 +1483,10 @@ fn back(_: &Parsed) -> Built {
 
 fn hide_keyboard(_: &Parsed) -> Built {
     plan("hide_keyboard", Map::new())
+}
+
+fn toggle_keyboard(_: &Parsed) -> Built {
+    plan("toggle_keyboard", Map::new())
 }
 
 fn crown(p: &Parsed) -> Built {
@@ -3855,6 +3860,17 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         build: hide_keyboard,
     },
     Cmd {
+        name: "toggle-keyboard",
+        group: Group::Touch,
+        summary: "Show or hide a simulator's on-screen keyboard.",
+        usage: "",
+        options: &[],
+        max_positionals: 0,
+        notes: "For iPhone and iPad simulators, which may treat the Mac's keyboard as attached and keep the on-screen one away. A keyboard appears only while a text field has the focus, and the result says whether one is showing.",
+        example: "tether toggle-keyboard",
+        build: toggle_keyboard,
+    },
+    Cmd {
         name: "crown",
         group: Group::Touch,
         summary: "Turn an Apple Watch's Digital Crown.",
@@ -5971,6 +5987,7 @@ mod tests {
             ("elements", vec![], "describe_ui"),
             ("wait-for", vec!["Home"], "wait_for"),
             ("hide-keyboard", vec![], "hide_keyboard"),
+            ("toggle-keyboard", vec![], "toggle_keyboard"),
             (
                 "app-file-read",
                 vec!["com.example.A", "a.txt"],
@@ -6133,6 +6150,10 @@ mod tests {
         assert_eq!(
             tool_and_args("hide-keyboard", &[]),
             ("hide_keyboard".into(), json!({}))
+        );
+        assert_eq!(
+            tool_and_args("toggle-keyboard", &[]),
+            ("toggle_keyboard".into(), json!({}))
         );
     }
 

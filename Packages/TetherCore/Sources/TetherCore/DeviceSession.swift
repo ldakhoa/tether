@@ -141,6 +141,9 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// Hides the on-screen keyboard when the device can do that without the app's help
     /// (Android), and says whether one was showing.
     func hideKeyboard() async throws -> KeyboardDismissal
+    /// Shows the on-screen keyboard of an iPhone or iPad simulator if it is hidden, and hides it
+    /// if it shows.
+    func toggleKeyboard() async throws
     /// Presses a hardware button, holds it for `duration`, then releases it. A watch's side
     /// button held for about 2 s shows the power-off sheet.
     func holdButton(_ button: HardwareButton, duration: Duration) async throws
@@ -377,6 +380,10 @@ extension DeviceSession {
 
     public func hideKeyboard() async throws -> KeyboardDismissal {
         throw DeviceError.unsupported("hiding the keyboard")
+    }
+
+    public func toggleKeyboard() async throws {
+        throw DeviceError.unsupported("showing and hiding the keyboard")
     }
 
     public func holdButton(_ button: HardwareButton, duration: Duration) async throws {

@@ -351,6 +351,7 @@ pub enum FakeEvent {
     SystemBack,
     /// The device hid its keyboard by itself.
     HideKeyboard,
+    ToggleKeyboard,
     /// A preference saved: app, domain, key and the JSON value.
     UserDefaultSet(String, String, String, serde_json::Value),
     /// A preference deleted: app, domain and key.
@@ -415,6 +416,7 @@ struct SessionState {
     rotation_supported: bool,
     /// What the UI tree becomes after the next tap, once.
     tree_after_tap: Option<UiElement>,
+    tree_after_toggle: Option<UiElement>,
     /// Bundle ids running now; `None` for a device that cannot tell.
     running: Option<Vec<String>>,
     /// Whether the device's own keyboard is up (Android, which hides it by itself).
@@ -536,6 +538,7 @@ impl FakeSession {
                 screenshot_failure: None,
                 rotation_supported: true,
                 tree_after_tap: None,
+                tree_after_toggle: None,
                 running: Some(Vec::new()),
                 keyboard_up: false,
                 locale: None,
@@ -613,6 +616,11 @@ impl FakeSession {
     /// The tree the next tap leaves behind, once: a screen that changes when touched.
     pub fn set_tree_after_tap(&self, tree: UiElement) {
         self.state().tree_after_tap = Some(tree);
+    }
+
+    /// The tree `toggle_keyboard` leaves on the screen.
+    pub fn set_tree_after_toggle(&self, tree: UiElement) {
+        self.state().tree_after_toggle = Some(tree);
     }
 
     /// The apps running now, or `None` for a device that cannot tell.
@@ -964,6 +972,27 @@ impl DeviceSession for FakeSession {
         state.keyboard_up = false;
         state.events.push(FakeEvent::HideKeyboard);
         Ok(KeyboardDismissal::Hidden)
+    }
+
+    /// A phone or tablet simulator has the toggle. What the screen shows afterwards is the
+    /// test's to say, with `set_tree_after_toggle`.
+    async fn toggle_keyboard(&self) -> DeviceResult<()> {
+        if self.device.kind != DeviceKind::Simulator
+            || !matches!(
+                self.device.platform,
+                DevicePlatform::Ios | DevicePlatform::IpadOs
+            )
+        {
+            return Err(DeviceError::Unsupported(
+                "showing and hiding the keyboard".into(),
+            ));
+        }
+        let mut state = self.state();
+        state.events.push(FakeEvent::ToggleKeyboard);
+        if let Some(tree) = state.tree_after_toggle.take() {
+            state.tree = tree;
+        }
+        Ok(())
     }
 
     async fn running_apps(&self) -> DeviceResult<Vec<String>> {

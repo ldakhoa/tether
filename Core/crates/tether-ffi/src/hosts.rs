@@ -262,6 +262,8 @@ pub trait FfiSessionHost: Send + Sync {
     /// Hides the on-screen keyboard without the app's help (Android). True when one was showing
     /// and is gone, false when none was showing; unsupported where the device cannot do it.
     async fn hide_keyboard(&self) -> Result<bool, FfiDeviceError>;
+    /// Shows or hides the on-screen keyboard of a simulator; unsupported elsewhere.
+    async fn toggle_keyboard(&self) -> Result<(), FfiDeviceError>;
     /// Presses `button`, holds it for `duration`, then releases it.
     async fn hold_button(
         &self,
@@ -629,6 +631,10 @@ impl DeviceSession for SessionAdapter {
         } else {
             KeyboardDismissal::NotShown
         })
+    }
+
+    async fn toggle_keyboard(&self) -> DeviceResult<()> {
+        Ok(self.0.toggle_keyboard().await?)
     }
 
     async fn hold_button(&self, button: HardwareButton, duration: Duration) -> DeviceResult<()> {

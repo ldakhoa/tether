@@ -928,6 +928,7 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "wipe_emulator_data",
             "go_back",
             "hide_keyboard",
+            "toggle_keyboard",
             "system_action",
             "rotate_crown",
             "list_apps",

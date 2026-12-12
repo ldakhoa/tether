@@ -1,5 +1,5 @@
 //! The tools that move around a device the way a person does with one hand: `rotate`,
-//! `go_back` and `hide_keyboard`.
+//! `go_back`, `hide_keyboard` and `toggle_keyboard`.
 //!
 //! None of them has one answer on every device, so each says what it did (or why it could not):
 //!
@@ -10,8 +10,10 @@
 //!   tree, and without one a swipe in from the left edge.
 //! - `hide_keyboard` asks Android to hide its keyboard. An iPhone or iPad has no such request,
 //!   so it looks for the keyboard in the tree and taps a key that closes it.
+//! - `toggle_keyboard` presses the key that shows or hides the on-screen keyboard of an iPhone
+//!   or iPad simulator, and reads the tree to say which way it went.
 //!
-//! `rotate` works on the device's own session. The other two run on the upright picture an agent
+//! `rotate` works on the device's own session. The others run on the upright picture an agent
 //! sees, so the points they tap and swipe are the ones `describe_ui` shows.
 
 use std::time::Duration;
@@ -42,13 +44,17 @@ pub enum NavigationCall {
     Rotate(RotateTarget),
     GoBack,
     HideKeyboard,
+    ToggleKeyboard,
 }
 
 // MARK: Catalog entries
 
 impl Tool {
     pub fn is_navigation(self) -> bool {
-        matches!(self, Self::Rotate | Self::GoBack | Self::HideKeyboard)
+        matches!(
+            self,
+            Self::Rotate | Self::GoBack | Self::HideKeyboard | Self::ToggleKeyboard
+        )
     }
 }
 
@@ -57,6 +63,7 @@ pub fn name(tool: Tool) -> &'static str {
         Tool::Rotate => "rotate",
         Tool::GoBack => "go_back",
         Tool::HideKeyboard => "hide_keyboard",
+        Tool::ToggleKeyboard => "toggle_keyboard",
         other => unreachable!("{other:?} is not a navigation tool"),
     }
 }
@@ -66,6 +73,7 @@ pub fn title(tool: Tool) -> &'static str {
         Tool::Rotate => "Rotate device",
         Tool::GoBack => "Go back",
         Tool::HideKeyboard => "Hide keyboard",
+        Tool::ToggleKeyboard => "Show or hide keyboard",
         other => unreachable!("{other:?} is not a navigation tool"),
     }
 }
@@ -80,6 +88,9 @@ pub fn description(tool: Tool) -> &'static str {
         }
         Tool::HideKeyboard => {
             "Dismiss the on-screen keyboard and say whether one was showing. Android is asked to hide it. An iPhone or iPad has no such request, so the keyboard is found in the UI tree and its Hide keyboard, Done or return key is tapped; a keyboard whose only key for it is Go, Search, Send or Next is left up, because tapping those submits the field, and the result says so (tap the key yourself if you want that). The result says whether the keyboard is gone."
+        }
+        Tool::ToggleKeyboard => {
+            "Show or hide the on-screen keyboard of an iPhone or iPad simulator, as Toggle Software Keyboard does for a person. A simulator treats the Mac's keyboard as attached, so a focused text field may come up without the on-screen keyboard: this shows it. It is a toggle, so calling it twice leaves the keyboard as it was, and a keyboard only appears while a text field has the focus. The result says whether the keyboard is showing afterwards. Use hide_keyboard to close a keyboard on any device."
         }
         other => unreachable!("{other:?} is not a navigation tool"),
     }
@@ -154,6 +165,7 @@ impl NavigationCall {
             }
             Tool::GoBack => Self::GoBack,
             Tool::HideKeyboard => Self::HideKeyboard,
+            Tool::ToggleKeyboard => Self::ToggleKeyboard,
             other => unreachable!("{other:?} is not a navigation tool"),
         })
     }
@@ -171,6 +183,7 @@ impl NavigationCall {
             Self::Rotate(RotateTarget::Right) => "Rotate a quarter turn right".into(),
             Self::GoBack => "Go back".into(),
             Self::HideKeyboard => "Hide keyboard".into(),
+            Self::ToggleKeyboard => "Show or hide keyboard".into(),
         }
     }
 }
@@ -636,7 +649,70 @@ pub async fn run(
         )),
         NavigationCall::GoBack => go_back(session, device).await,
         NavigationCall::HideKeyboard => hide_keyboard(session, device).await,
+        NavigationCall::ToggleKeyboard => toggle_keyboard(session, device).await,
     }
+}
+
+// MARK: Toggle keyboard
+
+/// Shows the on-screen keyboard of a simulator if it is hidden, and hides it if it shows.
+pub async fn toggle_keyboard(
+    session: &dyn DeviceSession,
+    device: &DeviceDescriptor,
+) -> Result<ToolOutput, ToolFailure> {
+    let name = &device.name;
+    let unsupported = || {
+        ToolFailure::Failed(format!(
+            "toggle_keyboard works on iPhone and iPad simulators only, and {name} is not one. Use hide_keyboard to close a keyboard."
+        ))
+    };
+    if !matches!(
+        device.platform,
+        DevicePlatform::Ios | DevicePlatform::IpadOs
+    ) {
+        return Err(unsupported());
+    }
+    // A screen that cannot be read does not stop the toggle: it only leaves the result unsaid.
+    let showing = async || {
+        let tree = session.ui_tree().await.ok()?;
+        Some(inspect_keyboard(&tree).showing)
+    };
+    let before = showing().await;
+    session
+        .toggle_keyboard()
+        .await
+        .map_err(|error| match error {
+            DeviceError::Unsupported(_) => unsupported(),
+            other => ToolFailure::from(other),
+        })?;
+    pause(KEYBOARD_SETTLE).await?;
+    let (text, summary) = match (before, showing().await) {
+        (Some(false), Some(true)) => (
+            format!("Showed the on-screen keyboard of {name}."),
+            "Show keyboard",
+        ),
+        (Some(true), Some(false)) => (
+            format!("Hid the on-screen keyboard of {name}."),
+            "Hide keyboard",
+        ),
+        (_, Some(true)) => (
+            format!("The on-screen keyboard of {name} is showing."),
+            "The keyboard is showing",
+        ),
+        (_, Some(false)) => (
+            format!(
+                "No on-screen keyboard is showing on {name}. One appears only while a text field has the focus."
+            ),
+            "No keyboard is showing",
+        ),
+        (_, None) => (
+            format!(
+                "Pressed the keyboard toggle of {name}. Its screen could not be read, so look at it to see the keyboard."
+            ),
+            "Toggle keyboard",
+        ),
+    };
+    Ok(ToolOutput::text(text).with_summary(summary))
 }
 
 #[cfg(test)]

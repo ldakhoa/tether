@@ -108,6 +108,9 @@ interface TitlebarProps {
   canGoBack: boolean;
   onGoBack: () => void;
   canHideKeyboard: boolean;
+  /** The selected device is an iPhone or iPad simulator whose keyboard the host can toggle. */
+  canToggleKeyboard: boolean;
+  onToggleKeyboard: () => void;
   onHideKeyboard: () => void;
   canShake: boolean;
   onShake: () => void;
@@ -170,6 +173,8 @@ export function Titlebar({
   canGoBack,
   onGoBack,
   canHideKeyboard,
+  canToggleKeyboard,
+  onToggleKeyboard,
   onHideKeyboard,
   canShake,
   onShake,
@@ -389,6 +394,15 @@ export function Titlebar({
                   disabled={!capabilities?.keyboard || !hasPicture}
                   onClick={onOpenTypeText}
                 />
+                {canToggleKeyboard && (
+                  <MacMenuItem
+                    icon={<Keyboard className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                    label="Toggle Software Keyboard"
+                    shortcut={SHORTCUTS.keyboard.symbols}
+                    disabled={device.state !== 'booted'}
+                    onClick={onToggleKeyboard}
+                  />
+                )}
                 {canHideKeyboard && (
                   <MacMenuItem
                     icon={<KeyboardOff className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}

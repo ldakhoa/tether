@@ -27,6 +27,7 @@ test('the shortcuts are the Mac app’s where its menus have the action', () => 
     rotateLeft: key('ArrowLeft', {}, 'ArrowLeft'),
     rotateRight: key('ArrowRight', {}, 'ArrowRight'),
     openURL: key('KeyU', { ctrlKey: true }),
+    keyboard: key('KeyK', {}),
     sidebar: key('KeyS', { ctrlKey: true }),
   };
   for (const [action, event] of Object.entries(pressed)) assert.equal(shortcutFor(event), action, action);
@@ -82,6 +83,7 @@ const state = (overrides: Partial<ToolbarState> = {}): ToolbarState => ({
   capabilities: { buttons: true, rotation: true },
   canRecord: true,
   canOpenURL: true,
+  canToggleKeyboard: true,
   capturingScreenshot: false,
   recordingBusy: false,
   ...overrides,
@@ -93,13 +95,15 @@ test('a shortcut does what its button can, and no more', () => {
     actions.filter((action) => shortcutAvailable(action, state(overrides)));
   assert.deepEqual(available({}), actions);
   assert.deepEqual(available({ capabilities: { buttons: true, rotation: false } }),
-    ['home', 'screenshot', 'record', 'openURL', 'sidebar']);
+    ['home', 'screenshot', 'record', 'openURL', 'keyboard', 'sidebar']);
   assert.deepEqual(available({ capabilities: undefined, canRecord: false, canOpenURL: false }),
-    ['screenshot', 'sidebar']);
+    ['screenshot', 'keyboard', 'sidebar']);
+  assert.deepEqual(available({ canToggleKeyboard: false }),
+    ['home', 'screenshot', 'record', 'rotateLeft', 'rotateRight', 'openURL', 'sidebar']);
   // A device that is not running: Open URL still says to start one.
   assert.deepEqual(available({ booted: false, capabilities: undefined }), ['openURL', 'sidebar']);
   assert.deepEqual(available({ capturingScreenshot: true, recordingBusy: true }),
-    ['home', 'rotateLeft', 'rotateRight', 'openURL', 'sidebar']);
+    ['home', 'rotateLeft', 'rotateRight', 'openURL', 'keyboard', 'sidebar']);
   assert.deepEqual(available({ shown: false }), ['sidebar']);
   assert.deepEqual(available({ connected: false }), ['sidebar']);
 });

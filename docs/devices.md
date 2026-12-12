@@ -7,7 +7,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | | iOS simulator | Real iPhone or iPad | Android emulator | Real Android device |
 | --- | --- | --- | --- | --- |
 | Mirror, screenshots | Yes | Yes | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
-| Touch, keys, buttons, the screen as text | Yes | After Set Up Control…, or `tether control on` without the Mac app (below) | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
+| Touch, keys, buttons, the screen as text | Yes; the on-screen keyboard can also be shown and hidden | After Set Up Control…, or `tether control on` without the Mac app (below) | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
 | CLI from another machine | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` |
 | Apps and crash reports | Yes | Yes | Yes | Yes |
 | Install an app file (Mac app, CLI and agents; browser page) | `.app` or `.ipa` built for the simulator; the page takes `.ipa` | Signed `.app` or `.ipa`; the page takes `.ipa` | `.apk` | `.apk` |

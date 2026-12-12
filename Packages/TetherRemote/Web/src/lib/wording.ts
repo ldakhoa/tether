@@ -12,6 +12,8 @@ const REWORDINGS: ReadonlyArray<[RegExp, string]> = [
     'Tether cannot tell whether $1 shows a keyboard, or close one.'],
   [/hide_keyboard needs the UI tree to find the keyboard, and (.+?) cannot give one\./g,
     'Tether cannot find the keyboard: $1 does not describe what is on its screen.'],
+  [/toggle_keyboard works on iPhone and iPad simulators only, and (.+?) is not one\. Use hide_keyboard to close a keyboard\./g,
+    'Only an iPhone or iPad simulator has this toggle, and $1 is not one.'],
   // Apps, logs, the camera, push notifications and emulators
   [/: call wait_for with an element you expect to wait for it\./g, '.'],
   [/(?:Narrow with|Raise limit \(up to 1000\) or narrow with) process, subsystem, text, level or a smaller last_seconds(?: to see them)?\./g,

@@ -83,6 +83,7 @@ import { forPeople, inputRefusedNotice } from './lib/wording.ts';
 import { CONNECT_DEVICE, remembersSelection, showsConnectDevice } from './lib/selection.ts';
 import { AgentStore } from './lib/agents.ts';
 import { openURL, openURLRefusal, openedMessage } from './lib/openURL.ts';
+import { canToggleKeyboard, toggleKeyboard } from './lib/keyboardToggle.ts';
 import { keyboardPlace, shortcutAvailable, shortcutFor, shortcutVerdict } from './lib/shortcuts.ts';
 import type { ShortcutAction } from './lib/shortcuts.ts';
 import { AgentSetupDialog } from './components/AgentSetupDialog.tsx';
@@ -1521,6 +1522,12 @@ export function App() {
     }
   }, [showToast]);
 
+  const keyboardTogglable = canToggleKeyboard(selectedDevice, toolNameSet);
+  const toggleSoftwareKeyboard = useCallback(() => {
+    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    if (device) void toggleKeyboard(callDeviceTool, device, showToast);
+  }, [callDeviceTool, showToast]);
+
   const shake = useCallback(async () => {
     const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
     const connection = connectionRef.current;
@@ -1868,6 +1875,7 @@ export function App() {
       capabilities: activeCapabilities,
       canRecord,
       canOpenURL,
+      canToggleKeyboard: keyboardTogglable,
       capturingScreenshot,
       recordingBusy,
     });
@@ -1879,6 +1887,7 @@ export function App() {
       case 'rotateLeft': void rotateDevice('left'); break;
       case 'rotateRight': void rotateDevice('right'); break;
       case 'openURL': showOpenURL(); break;
+      case 'keyboard': toggleSoftwareKeyboard(); break;
       // The keyboard stays where it was, unless it was in the sidebar that goes, or the sidebar
       // opens over the page and is to be used.
       case 'sidebar':
@@ -2019,6 +2028,8 @@ export function App() {
             onGoBack={() => void goBack()}
             canHideKeyboard={canHideKeyboard}
             onHideKeyboard={() => void hideKeyboard()}
+            canToggleKeyboard={keyboardTogglable}
+            onToggleKeyboard={toggleSoftwareKeyboard}
             canShake={canShakeSelected}
             onShake={() => void shake()}
             canTouchFingerprint={canTouchFingerprintSelected}

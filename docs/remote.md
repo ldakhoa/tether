@@ -34,8 +34,11 @@ A [fleet hub](fleet.md) serves the page for many Macs from one address for a tea
 - **Open URL** (the link button below the mirror, or ⌃⌘U): a custom scheme, a universal link or an
   Android intent URL, opened in whatever app the device chooses. It opens without a question on the
   Mac, since the person in the browser typed it, and shows in the activity list.
+- **Toggle Software Keyboard** (More Actions, or ⌘K) on an iPhone or iPad simulator: a simulator
+  takes the Mac's keyboard as attached, so a focused field may come up without the on-screen one.
 - Keyboard shortcuts for the toolbar, the Mac app's where its menus have the action: ⇧⌘H Home,
-  ⌘S Screenshot, ⌥⌘R start and stop recording, ⌘← and ⌘→ rotate, ⌃⌘U Open URL and ⌃⌘S the sidebar.
+  ⌘S Screenshot, ⌥⌘R start and stop recording, ⌘← and ⌘→ rotate, ⌃⌘U Open URL, ⌘K the software
+  keyboard and ⌃⌘S the sidebar.
   [The rules](../Packages/TetherRemote/Web/README.md#keyboard-shortcuts) say when they act.
 - Media import into a simulator's Photos or an Android emulator's gallery, by drag and drop or
   More Actions ▸ Import Media….

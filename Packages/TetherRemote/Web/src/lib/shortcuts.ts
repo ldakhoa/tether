@@ -6,7 +6,8 @@
 import type { DeviceCapabilities } from '../types.ts';
 
 export type ShortcutAction =
-  | 'home' | 'screenshot' | 'record' | 'rotateLeft' | 'rotateRight' | 'openURL' | 'sidebar';
+  | 'home' | 'screenshot' | 'record' | 'rotateLeft' | 'rotateRight' | 'openURL' | 'keyboard'
+  | 'sidebar';
 
 export interface Shortcut {
   code: string;
@@ -25,6 +26,8 @@ export const SHORTCUTS: Record<ShortcutAction, Shortcut> = {
   rotateRight: { code: 'ArrowRight', symbols: '⌘→' },
   // The Mac app has no menu item for this. No browser takes Control-Command-U for itself.
   openURL: { code: 'KeyU', control: true, symbols: '⌃⌘U' },
+  // Toggle Software Keyboard, the key Apple's simulators have long used for it.
+  keyboard: { code: 'KeyK', symbols: '⌘K' },
   // Show Sidebar and Hide Sidebar, as in the Mac app and other Mac apps.
   sidebar: { code: 'KeyS', control: true, symbols: '⌃⌘S' },
 };
@@ -92,6 +95,7 @@ export interface ToolbarState {
   capabilities: Pick<DeviceCapabilities, 'buttons' | 'rotation'> | undefined;
   canRecord: boolean;
   canOpenURL: boolean;
+  canToggleKeyboard: boolean;
   capturingScreenshot: boolean;
   recordingBusy: boolean;
 }
@@ -108,5 +112,6 @@ export function shortcutAvailable(action: ShortcutAction, state: ToolbarState): 
     case 'rotateRight': return Boolean(state.capabilities?.rotation);
     // With no running device the box says to start one.
     case 'openURL': return state.canOpenURL;
+    case 'keyboard': return state.canToggleKeyboard && state.booted;
   }
 }

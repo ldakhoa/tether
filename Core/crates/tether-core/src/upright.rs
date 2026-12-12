@@ -310,6 +310,10 @@ impl DeviceSession for UprightSession {
         self.inner.hide_keyboard().await
     }
 
+    async fn toggle_keyboard(&self) -> DeviceResult<()> {
+        self.inner.toggle_keyboard().await
+    }
+
     async fn running_apps(&self) -> DeviceResult<Vec<String>> {
         self.inner.running_apps().await
     }

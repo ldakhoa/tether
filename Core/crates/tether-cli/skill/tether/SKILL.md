@@ -67,9 +67,9 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 - `go_back` goes back one screen: Android's Back key, Apple TV's Menu button, and on iPhone and
   iPad the navigation bar's back button when the tree shows one, otherwise a swipe in from the
   left edge. The result says which it did; read the screen to see whether it worked.
-- `hide_keyboard` dismisses the on-screen keyboard (it taps the hide or Done key, never Go, Search,
-  Send or Next, which submit). With the keyboard up, iOS leaves what it covers out of the tree:
-  a tap or fill aimed at such an element is refused with that advice, so hide it first.
+- `hide_keyboard` dismisses the on-screen keyboard (by its hide or Done key, never one that
+  submits). With it up, iOS leaves what it covers out of the tree and refuses a tap or fill there:
+  hide it first. `toggle_keyboard` shows or hides it on an iPhone or iPad simulator.
 - `rotate` turns a simulator or an Android emulator (`orientation` is `portrait`,
   `landscape_left`, `landscape_right`, `portrait_upside_down`, or `left` or `right` for a quarter
   turn from where it is) and returns the orientation it ended in. Real devices give an error.

@@ -26,6 +26,7 @@ let usage = """
       type <device> <text> [--at <x> <y>]       optionally tap a text field first
       key <device> <name>                      return, escape, delete, tab, up, a…
       button <device> <name> [hold-ms]         home, lock, siri, volumeUp, volumeDown, appSwitcher, side, action
+      toggle-keyboard <device>                 show or hide the on-screen keyboard
       crown <device> <amount> [ms]             turn the Digital Crown; positive scrolls down a list
       action <device> <name>                   controlCenter, notificationCenter, spotlight, shake, toggleMute
       ui <device> [--json]                     accessibility tree of the screen
@@ -342,6 +343,9 @@ func run(_ arguments: [String]) async throws {
                 try await session.pressButton(button)
             }
         }
+
+    case "toggle-keyboard":
+        try await withSession(try argument(1, arguments)) { try await $0.toggleKeyboard() }
 
     case "crown":
         guard let amount = Double(try argument(2, arguments)) else { fail("The amount must be a number.") }

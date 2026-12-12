@@ -367,6 +367,57 @@ async fn a_watch_has_no_keyboard_to_hide() {
     );
 }
 
+// MARK: toggle_keyboard
+
+#[tokio::test]
+async fn toggle_keyboard_shows_and_hides_a_simulators_keyboard() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(screen(vec![]));
+    h.phone()
+        .set_tree_after_toggle(screen(keyboard_keys(Some("return"))));
+    assert_eq!(
+        h.text("toggle_keyboard", json!({})).await,
+        "Showed the on-screen keyboard of Fake iPhone."
+    );
+    h.phone().set_tree_after_toggle(screen(vec![]));
+    assert_eq!(
+        h.text("toggle_keyboard", json!({})).await,
+        "Hid the on-screen keyboard of Fake iPhone."
+    );
+    assert_eq!(
+        h.phone().events(),
+        vec![FakeEvent::ToggleKeyboard, FakeEvent::ToggleKeyboard]
+    );
+    assert_eq!(summaries(&h), ["Show keyboard", "Hide keyboard"]);
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
+async fn toggle_keyboard_says_when_no_text_field_brings_a_keyboard() {
+    let h = Harness::new(vec![]);
+    h.phone().set_ui_tree(screen(vec![]));
+    assert_eq!(
+        h.text("toggle_keyboard", json!({})).await,
+        "No on-screen keyboard is showing on Fake iPhone. One appears only while a text field has the focus."
+    );
+}
+
+#[tokio::test]
+async fn toggle_keyboard_is_for_phone_and_tablet_simulators() {
+    let h = Harness::new(vec![]);
+    with_android_and_tv(&h);
+    for (udid, name) in [("FAKE-ANDROID", "Fake Pixel"), ("FAKE-WATCH", "Fake Watch")] {
+        let message = failure(h.call("toggle_keyboard", json!({"device": udid})).await);
+        assert_eq!(
+            message,
+            format!(
+                "toggle_keyboard works on iPhone and iPad simulators only, and {name} is not one. Use hide_keyboard to close a keyboard."
+            )
+        );
+        assert!(session(&h, udid).events().is_empty());
+    }
+}
+
 // MARK: launch_app
 
 #[tokio::test]
@@ -1079,6 +1130,10 @@ fn the_new_tools_are_annotated_for_what_they_do() {
     assert_eq!(flags(Tool::GoBack), (false, Some(false), Some(false)));
     assert_eq!(flags(Tool::HideKeyboard), (false, Some(false), Some(true)));
     assert_eq!(
+        flags(Tool::ToggleKeyboard),
+        (false, Some(false), Some(false))
+    );
+    assert_eq!(
         flags(Tool::CreateSimulator),
         (false, Some(false), Some(false))
     );
@@ -1091,6 +1146,7 @@ fn the_new_tools_are_annotated_for_what_they_do() {
         Tool::Rotate,
         Tool::GoBack,
         Tool::HideKeyboard,
+        Tool::ToggleKeyboard,
         Tool::DeleteSimulator,
     ] {
         assert!(tool.is_serialized(), "{tool:?}");
@@ -1127,6 +1183,7 @@ fn the_instructions_mention_the_new_tools() {
         "rotate",
         "go_back",
         "hide_keyboard",
+        "toggle_keyboard",
         "running_only",
         "create_simulator",
         "delete_simulator",
@@ -1142,6 +1199,7 @@ fn the_descriptions_say_what_a_device_cannot_do() {
         (Tool::Rotate, &["landscape_left", "real device"][..]),
         (Tool::GoBack, &["Back key", "Menu button", "left edge"][..]),
         (Tool::HideKeyboard, &["Android", "Done", "submits"][..]),
+        (Tool::ToggleKeyboard, &["simulator", "text field"][..]),
         (
             Tool::LaunchApp,
             &["name", "environment", "simulators only"][..],

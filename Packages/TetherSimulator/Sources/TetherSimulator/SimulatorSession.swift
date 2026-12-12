@@ -695,6 +695,14 @@ public final class SimulatorSession: DeviceSession {
         }
     }
 
+    public func toggleKeyboard() async throws {
+        guard let hid, device.platform == .iOS || device.platform == .iPadOS, capabilities.contains(.keyboard) else {
+            throw DeviceError.unsupported("showing and hiding the keyboard")
+        }
+        try checkOpen()
+        try await click(.keyboard, on: hid)
+    }
+
     public func holdButton(_ button: HardwareButton, duration: Duration) async throws {
         let hid = try buttonClient(for: button)
         guard button != .appSwitcher else { throw DeviceError.unsupported("holding the app switcher") }

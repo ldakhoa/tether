@@ -217,6 +217,12 @@ refused, since on a simulator one can name a file of the Mac's. An Android inten
 (`intent://…#Intent;…;end`) reaches only activities that accept links from a browser, and one that
 names a component or a selector is refused.
 
+On an iPhone or iPad simulator, **More Actions ▸ Toggle Software Keyboard** (⌘K) shows or hides
+the on-screen keyboard with the `toggle_keyboard` tool: a simulator takes the Mac's keyboard as
+attached, so a focused field may come up without one. A keyboard appears only while a field has
+the focus, and the page says which way it went. A device that has not answered within 8 seconds is
+reported as such.
+
 The Info tab's **Screen** row gives the display's size in points and in its own pixels, as the Mac's
 does. The video may be scaled, so the pixels come from one screenshot of the display.
 
@@ -258,9 +264,11 @@ Hovering a button shows its name and its shortcut.
 | ⌥⌘R | Start or stop recording |
 | ⌘← / ⌘→ | Rotate left / right |
 | ⌃⌘U | Open URL… |
+| ⌘K | Toggle Software Keyboard (iPhone and iPad simulators) |
 | ⌃⌘S | Show or hide the sidebar |
 
-These are the Mac app's menu keys; Open URL has no menu item there. The page takes each of them
+These are the Mac app's menu keys; Open URL and Toggle Software Keyboard have no menu item there,
+and ⌘K is the key Apple's simulators have long used for the latter. The page takes each of them
 before the browser can, so ⌘S does not save the page and ⌘← does not go back. A held combination
 acts once. While the caret is in one of the page's text fields, or a dialog is open, only ⌃⌘S acts
 and the other keys are the field's or the browser's. With **Capture Keyboard** on, they still work
