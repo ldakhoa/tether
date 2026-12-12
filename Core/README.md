@@ -15,6 +15,7 @@ Core/
   crates/tether-remote-ffi      UniFFI bindings for it, used by Packages/TetherRemote
   crates/tether-remote-wasm     the client side of it in WebAssembly, for the browser client
   crates/tether-net             the HTTP and HTTPS capture proxy behind the Network tab and tools
+  crates/tether-hub             `tether-hub`, the self-hosted fleet hub (docs/fleet.md)
   crates/tether-hub-link        the link between a Mac and a fleet hub: protocol and connector
   crates/uniffi-bindgen-swift   build-time tool that writes the Swift bindings
 ```

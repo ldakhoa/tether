@@ -45,8 +45,8 @@ or styles and no `data:` URLs, so the host's Content-Security-Policy (`script-sr
 Every address in the page is relative to the page itself (Vite's `base` is `./`): the files, the
 workers, the WebAssembly module and the icon sprite resolve against the script's own address,
 and `config.json`, the `ws` WebSocket and `downloads/` against the page's. The same build works
-at the root, where Tether serves it, and under a prefix, such as `/.tether/` where
-`Tools/tether-middleware` mounts it. Pairings are kept per Mac (by `hostId` from `config.json`),
+at the root, where Tether serves it, and under a prefix: `/.tether/` where
+`Tools/tether-middleware` mounts it, or `/h/<id>/` on a fleet hub (`docs/fleet.md`). Pairings are kept per Mac (by `hostId` from `config.json`),
 so two Macs under one origin keep apart.
 
 ## Running standalone without Tether.app

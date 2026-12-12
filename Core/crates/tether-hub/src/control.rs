@@ -1,0 +1,176 @@
+//! The hub's side of a Mac's control channel.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use tether_hub_link::protocol::{
+    CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_PROTOCOL, DeviceSummary, HEARTBEAT_INTERVAL,
+    HEARTBEAT_TIMEOUT, HostMessage, HubMessage, MAX_DEVICES, PROTOCOL_VERSION, truncate,
+};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, timeout};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+use crate::fleet::{CircuitSocket, Shared};
+use crate::log;
+use crate::store::HostRecord;
+
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn close_frame(code: u16, reason: &str) -> Message {
+    Message::Close(Some(CloseFrame {
+        code: CloseCode::from(code),
+        reason: reason.to_owned().into(),
+    }))
+}
+
+/// Runs the control channel of Mac `record` until it ends.
+pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSocket) {
+    let hello = timeout(HELLO_TIMEOUT, async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    return serde_json::from_str::<HostMessage>(&text).ok();
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                _ => return None,
+            }
+        }
+    })
+    .await;
+    let tether_version = match hello {
+        Ok(Some(HostMessage::Hello {
+            protocol,
+            tether_version,
+        })) => {
+            if protocol != PROTOCOL_VERSION {
+                let reason = format!(
+                    "This hub speaks version {PROTOCOL_VERSION} of the link and the Mac version {protocol}; update the older one."
+                );
+                let _ = socket
+                    .send(close_frame(CLOSE_UNSUPPORTED_PROTOCOL, &reason))
+                    .await;
+                return;
+            }
+            let mut version = tether_version;
+            truncate(&mut version);
+            version
+        }
+        _ => {
+            let _ = socket
+                .send(close_frame(CLOSE_PROTOCOL_ERROR, "Expected hello."))
+                .await;
+            return;
+        }
+    };
+
+    let (sender, mut outgoing) = mpsc::channel::<HubMessage>(64);
+    let cancel = shared.shutdown.child_token();
+    let close = Arc::new(Mutex::new(None));
+    let connection = shared.connect_host(
+        &record,
+        sender,
+        tether_version,
+        cancel.clone(),
+        close.clone(),
+    );
+    log(&format!("Mac {} connected", record.id));
+    let welcome = HubMessage::Welcome {
+        protocol: PROTOCOL_VERSION,
+        host_id: record.id.clone(),
+        host_name: record.name.clone(),
+    };
+    let (mut sink, mut stream) = socket.split();
+    let mut ended = "closed the link";
+    if sink.send(text(&welcome)).await.is_err() {
+        ended = "went away";
+    } else {
+        let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
+        heartbeat.reset();
+        let mut heard = Instant::now();
+        loop {
+            tokio::select! {
+                () = cancel.cancelled() => {
+                    let (code, reason) = close
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clone()
+                        .unwrap_or((1001, String::new()));
+                    let _ = timeout(Duration::from_secs(2), sink.send(close_frame(code, &reason))).await;
+                    ended = "was disconnected";
+                    break;
+                }
+                Some(message) = outgoing.recv() => {
+                    if sink.send(text(&message)).await.is_err() {
+                        ended = "went away";
+                        break;
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    if heard.elapsed() > HEARTBEAT_TIMEOUT {
+                        ended = "stopped answering";
+                        break;
+                    }
+                    if sink.send(Message::Ping(Default::default())).await.is_err() {
+                        ended = "went away";
+                        break;
+                    }
+                }
+                incoming = stream.next() => {
+                    heard = Instant::now();
+                    match incoming {
+                        Some(Ok(Message::Text(body))) => match serde_json::from_str::<HostMessage>(&body) {
+                            Ok(message) => handle(&shared, &record.id, connection, message),
+                            Err(_) => {
+                                let _ = sink.send(close_frame(CLOSE_PROTOCOL_ERROR, "Unreadable message.")).await;
+                                ended = "sent an unreadable message";
+                                break;
+                            }
+                        },
+                        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                        Some(Ok(_)) => {}
+                    }
+                }
+            }
+        }
+    }
+    shared.disconnect_host(&record.id, connection);
+    log(&format!("Mac {} {ended}", record.id));
+}
+
+fn text(message: &HubMessage) -> Message {
+    Message::text(serde_json::to_string(message).expect("messages serialize"))
+}
+
+fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
+    match message {
+        HostMessage::Devices { devices } => {
+            let devices: Vec<DeviceSummary> = devices
+                .into_iter()
+                .take(MAX_DEVICES)
+                .map(DeviceSummary::truncated)
+                .collect();
+            shared.set_devices(id, connection, devices);
+        }
+        HostMessage::PairingCode { request, code } => {
+            let digits: String = code.chars().filter(char::is_ascii_digit).collect();
+            let result = if (6..=9).contains(&digits.len()) && digits.len() == code.trim().len() {
+                Ok(digits)
+            } else {
+                Err("The Mac sent a pairing code the page cannot use.".to_owned())
+            };
+            shared.answer_pairing(id, connection, request, result);
+        }
+        HostMessage::PairingFailed {
+            request,
+            mut reason,
+        } => {
+            truncate(&mut reason);
+            shared.answer_pairing(id, connection, request, Err(reason));
+        }
+        HostMessage::Hello { .. } => {}
+    }
+}

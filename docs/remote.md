@@ -20,6 +20,7 @@ Mac answered at, and tries them again whenever that Mac is not nearby.
 
 Settings ▸ Remote ▸ Open in Browser opens a page that mirrors and controls the devices, with
 nothing to install. [`tether serve`](standalone.md) serves the same page on a Mac without the app.
+A [fleet hub](fleet.md) puts the pages of many Macs behind one address for a team.
 
 ### Mirror and control
 

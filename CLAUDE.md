@@ -26,11 +26,13 @@ the current state, open work and the rules for this machine.
 - `Core/`: the Rust workspace. `tether-core` (tools, approvals, MCP logic), `tether-mcp`,
   `tether-cli` (the `tether` command and its agent skill), `tether-ffi` (UniFFI bindings for
   `TetherAgent`), `tether-remote` and `tether-remote-ffi` (the protocol shared with the iOS app),
-  `tether-net` (the HTTP and HTTPS capture proxy), `uniffi-bindgen-swift` (writes the bindings at
-  build time). `Core/README.md` says how the pieces fit.
+  `tether-net` (the HTTP and HTTPS capture proxy), `tether-hub` (the self-hosted fleet hub, which
+  builds for Linux too and must not depend on `tether-core`) and `tether-hub-link` (its protocol
+  and the Mac's connector), `uniffi-bindgen-swift` (writes the bindings at build time).
+  `Core/README.md` says how the pieces fit.
 - `iOS/`: the iOS companion app (`TetherMobile`), with its own Tuist project and UI tests.
 - `docs/`: the guides `README.md` links to, one per area (`cli.md`, `devices.md`,
-  `inspecting.md`, `remote.md`, `standalone.md`).
+  `inspecting.md`, `remote.md`, `standalone.md`), and `fleet.md` for the fleet hub.
 - `Tools/`: `make-icon.swift` draws the app icon (the iOS variant goes to `Design/AppIcon/`);
   `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update;
   `tether-distribution` packages the standalone CLI and browser page for Homebrew and npm;

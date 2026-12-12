@@ -1,0 +1,563 @@
+//! What a running hub knows: the fleet from the state folder, the Macs connected now, the
+//! circuits waiting to be claimed, and members' sessions.
+//!
+//! Wrong tokens and invite secrets are not counted against the address they come from: the hub
+//! sits behind a reverse proxy, so every member and Mac shares that proxy's address, and a limit
+//! there would let anyone lock the whole fleet out. The secrets are 256 random bits, which is
+//! what keeps guessing out.
+//!
+//! Locks here are plain mutexes held for a few lines and never across an `await`.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use hyper::upgrade::Upgraded;
+use hyper_util::rt::TokioIo;
+use tether_hub_link::protocol::{CIRCUIT_CLAIM_TIMEOUT, DeviceSummary, HubMessage};
+use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::WebSocketStream;
+use tokio_util::sync::CancellationToken;
+
+use crate::log;
+use crate::origin::OriginPolicy;
+use crate::secrets;
+use crate::store::{Fingerprint, Fleet, HostRecord, SessionRecord, StateDir};
+
+/// The hub's side of a circuit's WebSocket.
+pub type CircuitSocket = WebSocketStream<TokioIo<Upgraded>>;
+
+/// How long a member's session lasts.
+pub const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Circuits one Mac may have waiting to be claimed at once.
+const MAX_PENDING_CIRCUITS: usize = 32;
+/// How long a Mac has to answer a pairing request.
+const PAIRING_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// A connected Mac.
+pub struct LiveHost {
+    /// Tells this connection from a later one of the same Mac.
+    pub connection: u64,
+    pub token_hash: String,
+    pub sender: mpsc::Sender<HubMessage>,
+    pub devices: Vec<DeviceSummary>,
+    pub tether_version: String,
+    /// Cancelled when the Mac goes: ends its control channel and everything proxied to it.
+    pub cancel: CancellationToken,
+    /// The close code and sentence the control channel ends with when cancelled.
+    pub close: Arc<Mutex<Option<(u16, String)>>>,
+    pairing: Arc<tokio::sync::Mutex<()>>,
+    pairings: HashMap<u64, oneshot::Sender<Result<String, String>>>,
+    pending_circuits: usize,
+}
+
+struct PendingCircuit {
+    host: String,
+    connection: u64,
+    created: Instant,
+    deliver: oneshot::Sender<CircuitSocket>,
+}
+
+struct Session {
+    /// The invite's secret hash; the invite's id can be reused after a removal, its hash not.
+    invite: String,
+    expires_at: i64,
+    cancel: CancellationToken,
+}
+
+/// A member, as a request's session cookie shows them.
+#[derive(Clone)]
+pub struct Member {
+    pub name: String,
+    /// Cancelled when the session ends (its invite removed, or the member left).
+    pub cancel: CancellationToken,
+}
+
+struct Registry {
+    fleet: Fleet,
+    fingerprint: Option<Fingerprint>,
+}
+
+/// Why a circuit could not be opened or claimed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CircuitError {
+    NotConnected,
+    Busy,
+    TimedOut,
+    Unknown,
+    WrongHost,
+}
+
+pub struct Shared {
+    pub state: StateDir,
+    pub policy: OriginPolicy,
+    pub shutdown: CancellationToken,
+    registry: Mutex<Registry>,
+    hosts: Mutex<HashMap<String, LiveHost>>,
+    circuits: Mutex<HashMap<String, PendingCircuit>>,
+    sessions: Mutex<HashMap<String, Session>>,
+    counter: AtomicU64,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+impl Shared {
+    pub fn new(state: StateDir, policy: OriginPolicy) -> std::io::Result<Self> {
+        let (fleet, fingerprint) = state.load_with_fingerprint()?;
+        let invites: Vec<String> = fleet
+            .invites
+            .iter()
+            .map(|i| i.secret_hash.clone())
+            .collect();
+        let sessions = state
+            .load_sessions()?
+            .into_iter()
+            .filter(|session| session.expires_at > now() && invites.contains(&session.invite))
+            .map(|session| {
+                (
+                    session.hash,
+                    Session {
+                        invite: session.invite,
+                        expires_at: session.expires_at,
+                        cancel: CancellationToken::new(),
+                    },
+                )
+            })
+            .collect();
+        Ok(Self {
+            state,
+            policy,
+            shutdown: CancellationToken::new(),
+            registry: Mutex::new(Registry { fleet, fingerprint }),
+            hosts: Mutex::new(HashMap::new()),
+            circuits: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(sessions),
+            counter: AtomicU64::new(1),
+        })
+    }
+
+    pub fn next_number(&self) -> u64 {
+        self.counter.fetch_add(1, Ordering::Relaxed)
+    }
+
+    // MARK: The fleet file
+
+    /// Reads `hub.json` again if it changed, then ends what it no longer allows: Macs removed or
+    /// given a new token, and sessions whose invite was removed.
+    pub fn refresh(&self) {
+        let changed = {
+            let mut registry = lock(&self.registry);
+            let fingerprint = self.state.fingerprint();
+            if fingerprint == registry.fingerprint {
+                false
+            } else {
+                match self.state.load_with_fingerprint() {
+                    Ok((fleet, fingerprint)) => {
+                        registry.fleet = fleet;
+                        registry.fingerprint = fingerprint;
+                        true
+                    }
+                    Err(error) => {
+                        log(&format!("could not read the fleet: {error}"));
+                        false
+                    }
+                }
+            }
+        };
+        if changed {
+            log("the fleet changed; applying it");
+            self.enforce();
+        }
+    }
+
+    fn enforce(&self) {
+        let fleet = self.fleet();
+        for (id, host) in lock(&self.hosts).iter() {
+            let allowed = fleet
+                .hosts
+                .iter()
+                .any(|record| record.id == *id && record.token_hash == host.token_hash);
+            if !allowed {
+                log(&format!("Mac {id} was removed; disconnecting it"));
+                *lock(&host.close) = Some((
+                    tether_hub_link::protocol::CLOSE_TOKEN_REVOKED,
+                    "This Mac was removed from the fleet.".into(),
+                ));
+                host.cancel.cancel();
+            }
+        }
+        let invites: Vec<&str> = fleet
+            .invites
+            .iter()
+            .map(|i| i.secret_hash.as_str())
+            .collect();
+        let ended = {
+            let mut sessions = lock(&self.sessions);
+            let before = sessions.len();
+            sessions.retain(|_, session| {
+                let keep = invites.contains(&session.invite.as_str());
+                if !keep {
+                    session.cancel.cancel();
+                }
+                keep
+            });
+            before != sessions.len()
+        };
+        if ended {
+            log("ended the sessions of removed invites");
+            self.save_sessions();
+        }
+    }
+
+    pub fn fleet(&self) -> Fleet {
+        lock(&self.registry).fleet.clone()
+    }
+
+    // MARK: Macs
+
+    /// The Mac a host token belongs to.
+    pub fn authenticate_host(&self, token: &str) -> Option<HostRecord> {
+        if !secrets::well_formed(token) {
+            return None;
+        }
+        self.refresh();
+        let registry = lock(&self.registry);
+        // Every record is compared, so the time taken does not depend on which one matches.
+        let mut found = None;
+        for record in &registry.fleet.hosts {
+            if secrets::matches(&record.token_hash, token) {
+                found = Some(record.clone());
+            }
+        }
+        found
+    }
+
+    /// Records a newly connected Mac, replacing (and disconnecting) an earlier connection of the
+    /// same Mac. Returns the new connection's number.
+    pub fn connect_host(
+        &self,
+        record: &HostRecord,
+        sender: mpsc::Sender<HubMessage>,
+        tether_version: String,
+        cancel: CancellationToken,
+        close: Arc<Mutex<Option<(u16, String)>>>,
+    ) -> u64 {
+        let connection = self.next_number();
+        let live = LiveHost {
+            connection,
+            token_hash: record.token_hash.clone(),
+            sender,
+            devices: Vec::new(),
+            tether_version,
+            cancel,
+            close,
+            pairing: Arc::new(tokio::sync::Mutex::new(())),
+            pairings: HashMap::new(),
+            pending_circuits: 0,
+        };
+        if let Some(previous) = lock(&self.hosts).insert(record.id.clone(), live) {
+            *lock(&previous.close) = Some((
+                tether_hub_link::protocol::CLOSE_REPLACED,
+                "Another connection with this Mac's token took its place.".into(),
+            ));
+            previous.cancel.cancel();
+        }
+        connection
+    }
+
+    /// Forgets a Mac's connection, if it is still the current one.
+    pub fn disconnect_host(&self, id: &str, connection: u64) {
+        let mut hosts = lock(&self.hosts);
+        if hosts
+            .get(id)
+            .is_some_and(|host| host.connection == connection)
+            && let Some(host) = hosts.remove(id)
+        {
+            host.cancel.cancel();
+        }
+    }
+
+    pub fn set_devices(&self, id: &str, connection: u64, devices: Vec<DeviceSummary>) {
+        if let Some(host) = lock(&self.hosts).get_mut(id)
+            && host.connection == connection
+        {
+            host.devices = devices;
+        }
+    }
+
+    /// The Mac's cancellation token if it is connected.
+    pub fn host_cancel(&self, id: &str) -> Option<CancellationToken> {
+        lock(&self.hosts).get(id).map(|host| host.cancel.clone())
+    }
+
+    /// Each Mac of the fleet with its connection state and devices, in the fleet's order.
+    pub fn listing(&self) -> Vec<serde_json::Value> {
+        self.refresh();
+        let fleet = self.fleet();
+        let hosts = lock(&self.hosts);
+        fleet
+            .hosts
+            .iter()
+            .map(|record| {
+                let live = hosts.get(&record.id);
+                serde_json::json!({
+                    "id": record.id,
+                    "name": record.name,
+                    "connected": live.is_some(),
+                    "tether_version": live.map(|host| host.tether_version.clone()),
+                    "devices": live.map(|host| host.devices.clone()).unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    // MARK: Pairing
+
+    /// Asks Mac `id` to open a pairing for `requester` and waits for its code. One request per
+    /// Mac at a time.
+    pub async fn request_pairing(&self, id: &str, requester: String) -> Result<String, String> {
+        let gate = lock(&self.hosts)
+            .get(id)
+            .map(|host| host.pairing.clone())
+            .ok_or_else(|| "This Mac is not connected to the hub.".to_owned())?;
+        let _turn = gate.lock().await;
+        let request = self.next_number();
+        let (reply, answer) = oneshot::channel();
+        let sender = {
+            let mut hosts = lock(&self.hosts);
+            let host = hosts
+                .get_mut(id)
+                .ok_or_else(|| "This Mac is not connected to the hub.".to_owned())?;
+            host.pairings.insert(request, reply);
+            host.sender.clone()
+        };
+        let asked = sender
+            .send(HubMessage::StartPairing { request, requester })
+            .await;
+        let result = if asked.is_err() {
+            Err("This Mac is not connected to the hub.".to_owned())
+        } else {
+            match tokio::time::timeout(PAIRING_TIMEOUT, answer).await {
+                Ok(Ok(result)) => result,
+                Ok(Err(_)) => Err("The Mac disconnected before it answered.".to_owned()),
+                Err(_) => Err("The Mac did not answer in time.".to_owned()),
+            }
+        };
+        if let Some(host) = lock(&self.hosts).get_mut(id) {
+            host.pairings.remove(&request);
+        }
+        result
+    }
+
+    /// Delivers a Mac's answer to pairing request `request`.
+    pub fn answer_pairing(
+        &self,
+        id: &str,
+        connection: u64,
+        request: u64,
+        result: Result<String, String>,
+    ) {
+        if let Some(host) = lock(&self.hosts).get_mut(id)
+            && host.connection == connection
+            && let Some(reply) = host.pairings.remove(&request)
+        {
+            let _ = reply.send(result);
+        }
+    }
+
+    // MARK: Circuits
+
+    /// Asks Mac `id` for a circuit and waits until it is claimed.
+    pub async fn open_circuit(&self, id: &str) -> Result<CircuitSocket, CircuitError> {
+        let circuit = secrets::random_secret();
+        let (deliver, delivered) = oneshot::channel();
+        let sender = {
+            let mut hosts = lock(&self.hosts);
+            let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
+            if host.pending_circuits >= MAX_PENDING_CIRCUITS {
+                return Err(CircuitError::Busy);
+            }
+            host.pending_circuits += 1;
+            lock(&self.circuits).insert(
+                circuit.clone(),
+                PendingCircuit {
+                    host: id.to_owned(),
+                    connection: host.connection,
+                    created: Instant::now(),
+                    deliver,
+                },
+            );
+            host.sender.clone()
+        };
+        let asked = sender
+            .try_send(HubMessage::OpenCircuit {
+                circuit: circuit.clone(),
+            })
+            .is_ok();
+        let result = if asked {
+            match tokio::time::timeout(CIRCUIT_CLAIM_TIMEOUT, delivered).await {
+                Ok(Ok(socket)) => Ok(socket),
+                Ok(Err(_)) => Err(CircuitError::NotConnected),
+                Err(_) => Err(CircuitError::TimedOut),
+            }
+        } else {
+            Err(CircuitError::Busy)
+        };
+        // Whether claimed or not, it no longer waits.
+        lock(&self.circuits).remove(&circuit);
+        if let Some(host) = lock(&self.hosts).get_mut(id) {
+            host.pending_circuits = host.pending_circuits.saturating_sub(1);
+        }
+        result
+    }
+
+    /// Takes circuit `circuit` for Mac `id`: only that Mac's current connection may, only once,
+    /// and only within [`CIRCUIT_CLAIM_TIMEOUT`] of the request. A claim by another Mac leaves
+    /// the circuit for its own.
+    pub fn claim_circuit(
+        &self,
+        circuit: &str,
+        id: &str,
+    ) -> Result<oneshot::Sender<CircuitSocket>, CircuitError> {
+        // Never hold the circuits' lock while taking the hosts' one: open_circuit takes them
+        // the other way round.
+        let connection = lock(&self.hosts).get(id).map(|host| host.connection);
+        let mut circuits = lock(&self.circuits);
+        let pending = circuits.get(circuit).ok_or(CircuitError::Unknown)?;
+        if pending.host != id {
+            return Err(CircuitError::WrongHost);
+        }
+        let current = connection == Some(pending.connection);
+        let expired = pending.created.elapsed() > CIRCUIT_CLAIM_TIMEOUT;
+        let pending = circuits.remove(circuit).ok_or(CircuitError::Unknown)?;
+        if !current || expired {
+            return Err(CircuitError::Unknown);
+        }
+        Ok(pending.deliver)
+    }
+
+    /// Forgets circuits nobody claimed in time.
+    pub fn sweep(&self) {
+        lock(&self.circuits)
+            .retain(|_, pending| pending.created.elapsed() <= CIRCUIT_CLAIM_TIMEOUT * 2);
+        let expired = {
+            let mut sessions = lock(&self.sessions);
+            let before = sessions.len();
+            let time = now();
+            sessions.retain(|_, session| {
+                let keep = session.expires_at > time;
+                if !keep {
+                    session.cancel.cancel();
+                }
+                keep
+            });
+            before != sessions.len()
+        };
+        if expired {
+            self.save_sessions();
+        }
+    }
+
+    // MARK: Members
+
+    /// Opens a session for an invite secret: the new session's cookie value and the invite's
+    /// name.
+    pub fn join(&self, secret: &str) -> Option<(String, String)> {
+        if !secrets::well_formed(secret) {
+            return None;
+        }
+        self.refresh();
+        let invite = {
+            let registry = lock(&self.registry);
+            let mut found = None;
+            for record in &registry.fleet.invites {
+                if secrets::matches(&record.secret_hash, secret) {
+                    found = Some(record.clone());
+                }
+            }
+            found?
+        };
+        let cookie = secrets::random_secret();
+        lock(&self.sessions).insert(
+            secrets::hash(&cookie),
+            Session {
+                invite: invite.secret_hash,
+                expires_at: now() + SESSION_LIFETIME.as_secs() as i64,
+                cancel: CancellationToken::new(),
+            },
+        );
+        self.save_sessions();
+        Some((cookie, invite.name))
+    }
+
+    /// The member a session cookie value belongs to.
+    pub fn member(&self, cookie: &str) -> Option<Member> {
+        if !secrets::well_formed(cookie) {
+            return None;
+        }
+        self.refresh();
+        let (invite, cancel) = {
+            let sessions = lock(&self.sessions);
+            // Looked up by the SHA-256 of the cookie: the time taken says nothing about values
+            // an attacker does not already know.
+            let session = sessions.get(&secrets::hash(cookie))?;
+            if session.expires_at <= now() {
+                return None;
+            }
+            (session.invite.clone(), session.cancel.clone())
+        };
+        let name = lock(&self.registry)
+            .fleet
+            .invites
+            .iter()
+            .find(|record| record.secret_hash == invite)?
+            .name
+            .clone();
+        Some(Member { name, cancel })
+    }
+
+    /// Ends a session.
+    pub fn leave(&self, cookie: &str) {
+        let removed = lock(&self.sessions).remove(&secrets::hash(cookie));
+        if let Some(session) = removed {
+            session.cancel.cancel();
+            self.save_sessions();
+        }
+    }
+
+    fn save_sessions(&self) {
+        let records: Vec<SessionRecord> = lock(&self.sessions)
+            .iter()
+            .map(|(hash, session)| SessionRecord {
+                hash: hash.clone(),
+                invite: session.invite.clone(),
+                expires_at: session.expires_at,
+            })
+            .collect();
+        if let Err(error) = self.state.save_sessions(records) {
+            log(&format!("could not save sessions: {error}"));
+        }
+    }
+
+    /// Whether any Mac is connected.
+    pub fn has_connections(&self) -> bool {
+        !lock(&self.hosts).is_empty()
+    }
+
+    /// Ends every Mac's connection, for a shutdown.
+    pub fn disconnect_all(&self) {
+        for host in lock(&self.hosts).values() {
+            *lock(&host.close) = Some((1001, "The hub is shutting down.".into()));
+            host.cancel.cancel();
+        }
+    }
+}

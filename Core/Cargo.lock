@@ -2342,6 +2342,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "tether-hub"
+version = "0.3.1"
+dependencies = [
+ "async-trait",
+ "base64",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "ring",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tether-hub-link",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+]
+
+[[package]]
 name = "tether-hub-link"
 version = "0.3.1"
 dependencies = [
