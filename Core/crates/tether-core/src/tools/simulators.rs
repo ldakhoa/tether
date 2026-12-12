@@ -1,5 +1,6 @@
-//! `create_simulator` and `delete_simulator`: make a simulator, and remove one with everything
-//! on it; and `list_simulator_models`, which reads what `create_simulator` can make.
+//! `create_simulator`, `rename_simulator` and `delete_simulator`: make a simulator, change the
+//! name it is listed under, and remove one with everything on it; and `list_simulator_models`,
+//! which reads what `create_simulator` can make.
 //!
 //! Creating costs nothing and is undone by deleting, so it asks no one; the new simulator is
 //! left shut down, because booting it is `boot_device`'s job and takes minutes of a Mac's memory.
@@ -12,6 +13,11 @@
 //! as `model` makes an AVD the way Tether's New Android Emulator sheet does. Only simulators can
 //! be deleted: a real device or an emulator is refused with a sentence saying so, before anyone is
 //! asked.
+//!
+//! `rename_simulator` changes the name a simulator or an Android emulator is listed under, as the
+//! Mac app's Rename… does. Its identifier stays (a simulator's UDID, an emulator's AVD ID), so
+//! whatever starts it by id keeps working; it works whether the device is running or not, and
+//! erases nothing, so it asks no one. A real device is refused: its name is set on the device.
 //!
 //! `wipe_emulator_data` erases a stopped Android emulator's apps and data so it starts as new,
 //! keeping the emulator and its settings. It erases data for good, so it asks the person the same
@@ -88,6 +94,10 @@ pub enum SimulatorsCall {
         /// Made for this connection's session: deleted with the connection.
         temporary: bool,
     },
+    /// Change the name a simulator or an Android emulator is listed under.
+    Rename {
+        name: String,
+    },
     Delete,
     /// Erase an Android emulator's apps and data.
     WipeData,
@@ -113,6 +123,7 @@ impl Tool {
         matches!(
             self,
             Self::CreateSimulator
+                | Self::RenameSimulator
                 | Self::DeleteSimulator
                 | Self::ListSimulatorModels
                 | Self::WipeEmulatorData
@@ -125,6 +136,7 @@ impl Tool {
 pub fn name(tool: Tool) -> &'static str {
     match tool {
         Tool::CreateSimulator => "create_simulator",
+        Tool::RenameSimulator => "rename_simulator",
         Tool::DeleteSimulator => "delete_simulator",
         Tool::ListSimulatorModels => "list_simulator_models",
         Tool::WipeEmulatorData => "wipe_emulator_data",
@@ -137,6 +149,7 @@ pub fn name(tool: Tool) -> &'static str {
 pub fn title(tool: Tool) -> &'static str {
     match tool {
         Tool::CreateSimulator => "Create simulator",
+        Tool::RenameSimulator => "Rename simulator",
         Tool::DeleteSimulator => "Delete simulator",
         Tool::ListSimulatorModels => "List simulator models",
         Tool::WipeEmulatorData => "Wipe emulator data",
@@ -150,6 +163,9 @@ pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::CreateSimulator => {
             "Create a new simulator, or an Android emulator, without starting it; boot_device starts it. model is a device type name such as \"iPhone 17 Pro\" or \"iPad (A16)\", an Android device profile such as \"Pixel 9\", or its identifier; os_version picks the runtime, for example \"26.3\" or an Android system image's id, and defaults to the newest runtime that supports the model. list_simulator_models lists the device types and the runtimes that run each; a name or version that matches nothing fails with the choices there are. An Android emulator's AVD ID is made from its name (letters, digits, . - _, other characters become _), so the name needs a letter or digit, and a name whose AVD ID is taken is refused. Returns the new device's id and name; pass either as device to the other tools. It stays on this Mac until delete_simulator removes it, unless temporary is true: then Tether deletes it, without asking, when this connection closes or Tether quits, and this connection may delete it early without being asked."
+        }
+        Tool::RenameSimulator => {
+            "Change the name a simulator or an Android emulator is listed under, as Rename… in Tether does. Its id stays (a simulator's UDID, an emulator's AVD ID), so boot_device and every other tool still find it by id, and nothing on it changes. It may be running or shut down. name is trimmed, must not be empty and is at most 128 characters on one line; two devices may share a name. A real device is refused: its name is set on the device itself."
         }
         Tool::DeleteSimulator => {
             "Delete a simulator and everything in it, apps and data, after the user approves; this cannot be undone. A booted simulator is shut down first, and the result says so. Only simulators can be deleted: a real device or an Android emulator is refused. device is required, so a call can never delete whichever simulator happens to be booted."
@@ -191,6 +207,17 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             properties.insert(
                 "temporary".into(),
                 json!({"type": "boolean", "description": "Make the simulator for this session only: Tether deletes it, without asking, when this connection closes or Tether quits. Default: false."}),
+            );
+        }
+        Tool::RenameSimulator => {
+            required.extend(["device", "name"]);
+            properties.insert(
+                "device".into(),
+                json!({"type": "string", "description": "Id or name of the simulator or Android emulator to rename, from list_devices. Required."}),
+            );
+            properties.insert(
+                "name".into(),
+                json!({"type": "string", "description": "The new name, as list_devices will show it. Required."}),
             );
         }
         Tool::DeleteSimulator => {
@@ -288,6 +315,12 @@ impl SimulatorsCall {
                     temporary: args.bool("temporary")?.unwrap_or(false),
                 }
             }
+            Tool::RenameSimulator => {
+                args.required_string("device")?;
+                Self::Rename {
+                    name: emulator_name(args, "name", &text("name")?)?,
+                }
+            }
             Tool::DeleteSimulator => {
                 // `device` is read by the caller; here it only has to be there.
                 args.required_string("device")?;
@@ -345,6 +378,7 @@ impl SimulatorsCall {
     pub fn summary(&self) -> String {
         match self {
             Self::Create { name, .. } => format!("Create simulator {name}"),
+            Self::Rename { name } => format!("Rename as {name}"),
             Self::Delete => "Delete simulator".into(),
             Self::WipeData => "Wipe emulator data".into(),
             Self::ListModels { .. } => "List simulator models".into(),
@@ -395,7 +429,7 @@ impl SimulatorsCall {
     }
 }
 
-/// A name for an emulator: trimmed, not empty, on one line and not too long.
+/// A name for a simulator or an emulator: trimmed, not empty, on one line and not too long.
 fn emulator_name(args: &Args, key: &str, name: &str) -> Result<String, ToolFailure> {
     let name = name.trim();
     if name.is_empty() {
@@ -410,8 +444,29 @@ fn emulator_name(args: &Args, key: &str, name: &str) -> Result<String, ToolFailu
     Ok(name.to_owned())
 }
 
+/// "simulator" or "Android emulator", for a sentence.
+fn what_kind(device: &DeviceDescriptor) -> &'static str {
+    if device.kind == DeviceKind::Emulator || device.platform == DevicePlatform::Android {
+        "Android emulator"
+    } else {
+        "simulator"
+    }
+}
+
 fn is_running(device: &DeviceDescriptor) -> bool {
     matches!(device.state, DeviceState::Booted | DeviceState::Booting)
+}
+
+/// Only a simulator or an Android emulator, the devices Tether makes, can be renamed. Checked
+/// before the call runs; the backend checks the name again.
+fn refuse_unless_made_by_tether(device: &DeviceDescriptor) -> Result<(), ToolFailure> {
+    if device.kind == DeviceKind::Physical {
+        return Err(ToolFailure::Failed(format!(
+            "rename_simulator renames simulators and Android emulators only, and {} is a real device: its name is set on the device itself. Nothing was changed.",
+            device.name
+        )));
+    }
+    Ok(())
 }
 
 fn refuse_unless_simulator(device: &DeviceDescriptor) -> Result<(), ToolFailure> {
@@ -564,6 +619,26 @@ pub async fn run(
                 catalog_text(&catalog)
             };
             Ok(ToolOutput::text(text).with_summary("List simulator models".to_owned()))
+        }
+        SimulatorsCall::Rename { name } => {
+            let device = device.ok_or_else(|| {
+                ToolFailure::Invalid("rename_simulator: \"device\" is required.".into())
+            })?;
+            refuse_unless_made_by_tether(device)?;
+            let what = what_kind(device);
+            if &device.name == name {
+                return Ok(ToolOutput::text(format!(
+                    "The {what} {} ({}) is already called \"{name}\". Nothing was changed.",
+                    device.name, device.id
+                ))
+                .with_summary(format!("Rename {what} {}", device.name)));
+            }
+            host.registry.rename_device(&device.id, name).await?;
+            Ok(ToolOutput::text(format!(
+                "Renamed the {what} \"{}\" ({}) to \"{name}\". Its id stays the same.",
+                device.name, device.id
+            ))
+            .with_summary(format!("Rename {what} {} as {name}", device.name)))
         }
         SimulatorsCall::Delete => {
             let device = device.ok_or_else(|| {

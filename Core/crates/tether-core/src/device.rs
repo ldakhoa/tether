@@ -910,6 +910,12 @@ pub trait DeviceBackend: Send + Sync {
         Err(DeviceError::Unsupported("creating simulators".into()))
     }
 
+    /// Changes the name a simulator or an emulator is listed under; its id stays. Works whether
+    /// it is running or not.
+    async fn rename_device(&self, _id: &str, _name: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("renaming devices".into()))
+    }
+
     /// Deletes the device and everything on it. The caller shuts it down first.
     async fn delete_device(&self, _id: &str) -> DeviceResult<()> {
         Err(DeviceError::Unsupported("deleting devices".into()))
@@ -1028,6 +1034,10 @@ impl DeviceRegistry {
         Err(DeviceError::BackendUnavailable(
             "This Mac has no simulators to create devices in.".into(),
         ))
+    }
+
+    pub async fn rename_device(&self, id: &str, name: &str) -> DeviceResult<()> {
+        self.backend_owning(id).await?.rename_device(id, name).await
     }
 
     pub async fn delete_device(&self, id: &str) -> DeviceResult<()> {

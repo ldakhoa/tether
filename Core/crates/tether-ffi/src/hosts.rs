@@ -67,6 +67,8 @@ pub trait FfiDeviceHost: Send + Sync {
         os_version: Option<String>,
         temporary: bool,
     ) -> Result<FfiDevice, FfiDeviceError>;
+    /// Changes the name a simulator or an Android emulator is listed under; its id stays.
+    async fn rename_device(&self, device_id: String, name: String) -> Result<(), FfiDeviceError>;
     /// Deletes the device and everything on it, shutting it down first if it is running.
     async fn delete_device(&self, device_id: String) -> Result<(), FfiDeviceError>;
     /// Erases a stopped Android emulator's apps and data, keeping the emulator and its settings.
@@ -495,6 +497,10 @@ impl DeviceBackend for DeviceHostBackend {
             )
             .await?
             .into())
+    }
+
+    async fn rename_device(&self, id: &str, name: &str) -> DeviceResult<()> {
+        Ok(self.0.rename_device(id.to_owned(), name.to_owned()).await?)
     }
 
     async fn delete_device(&self, id: &str) -> DeviceResult<()> {

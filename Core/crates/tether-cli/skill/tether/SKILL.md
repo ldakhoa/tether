@@ -29,7 +29,7 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
    profile "Pixel 9" for an emulator, and optionally `os_version`; `list_simulator_models` lists them); `boot_device`
    starts it. Add `temporary=true` for one only this task needs: Tether deletes it, unasked, when your connection
    closes or Tether quits, and you may `delete_simulator` it sooner unasked. Any other deletion asks the person
-   (section 8); delete only your own. `edit_emulator` reads or changes a shut-down Android emulator's memory, cores, name and boot option, and `duplicate_emulator` copies it. A CI job runs `tether simulator run -- <cmd>`; `TETHER_DEVICE` is `device`.
+   (section 8); delete only your own. `rename_simulator` changes the name a simulator or an emulator is listed under (its id stays). `edit_emulator` reads or changes a shut-down Android emulator's memory, cores, name and boot option, and `duplicate_emulator` copies it. A CI job runs `tether simulator run -- <cmd>`; `TETHER_DEVICE` is `device`.
 
 ## 2. Look before you act
 

@@ -302,8 +302,8 @@ pub enum ToolCall {
     Alert(AlertCall),
     /// `rotate`, `go_back` and `hide_keyboard`.
     Navigation(NavigationCall),
-    /// `create_simulator`, `delete_simulator`, `list_simulator_models`, `wipe_emulator_data`,
-    /// `edit_emulator` and `duplicate_emulator`.
+    /// `create_simulator`, `rename_simulator`, `delete_simulator`, `list_simulator_models`,
+    /// `wipe_emulator_data`, `edit_emulator` and `duplicate_emulator`.
     Simulators(SimulatorsCall),
     /// The emulator snapshot tools.
     Snapshots(super::snapshots::SnapshotsCall),
@@ -924,6 +924,7 @@ impl ToolCall {
                 Self::Navigation(NavigationCall::parse(tool, args)?)
             }
             Tool::CreateSimulator
+            | Tool::RenameSimulator
             | Tool::DeleteSimulator
             | Tool::ListSimulatorModels
             | Tool::WipeEmulatorData
@@ -1047,6 +1048,7 @@ impl ToolCall {
                         Tool::Batch
                             | Tool::RequestUser
                             | Tool::CreateSimulator
+                            | Tool::RenameSimulator
                             | Tool::DeleteSimulator
                             | Tool::ListSimulatorModels
                             | Tool::WipeEmulatorData

@@ -69,6 +69,10 @@ final class RegistryDeviceHost: FfiDeviceHost {
         return FfiDevice(device)
     }
 
+    func renameDevice(deviceId: String, name: String) async throws {
+        try await bridging { try await registry.renameDevice(DeviceID(deviceId), to: name) }
+    }
+
     func deleteDevice(deviceId: String) async throws {
         try await bridging { try await registry.deleteDevice(DeviceID(deviceId)) }
         temporary.remove(deviceId)

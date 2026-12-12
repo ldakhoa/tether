@@ -25,6 +25,8 @@ Tether may offer more tools than this file lists.
   installed system images. The JSON gives each type's id and each runtime's id, which `model` and
   `os_version` also take, and "unavailable" says why a platform cannot be made now (Android when
   no system image is installed).
+- `rename_simulator`: `device`*, `name`*. Changes the name a simulator or an Android emulator is
+  listed under; its id stays, and it may be running. Asks no one. A real device is refused.
 - `delete_simulator`: `device`*. Asks the person first; simulators only. A temporary simulator
   that this same connection made is deleted without asking.
 - `wipe_emulator_data`: `device`*. Erases a shut-down Android emulator's apps and data so it starts
@@ -353,7 +355,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 
 | Command | Tool |
 | --- | --- |
-| `tether devices [--booted]`, `tether boot <device> [--cold]`, `tether shutdown <device>`, `tether sim-create <name> --model <type> [--os v]`, `tether sim-delete <device>`, `tether sim-models` | `list_devices`, `boot_device`, `shutdown_device`, `create_simulator`, `delete_simulator`, `list_simulator_models` |
+| `tether devices [--booted]`, `tether boot <device> [--cold]`, `tether shutdown <device>`, `tether sim-create <name> --model <type> [--os v]`, `tether sim-rename <device> <name>`, `tether sim-delete <device>`, `tether sim-models` | `list_devices`, `boot_device`, `shutdown_device`, `create_simulator`, `rename_simulator`, `delete_simulator`, `list_simulator_models` |
 | `tether simulator run [--model <type>] [--os v] [--name n] [--keep] -- <command…>` | `create_simulator` (temporary), `boot_device`, then the command with `TETHER_DEVICE=<id>`, then `delete_simulator` |
 | `tether devices select [<device>]`, `tether devices remove <device>`, `tether devices unpair <device>`, `tether mirror start\|stop\|reconnect [<device>]` | `select_device`, `remove_device_from_list`, `unpair_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` |
 | `tether screenshot [-o file]`, `tether elements [--interactive] [--refs [--all]] [--reading-order]` | `screenshot`, `describe_ui` |

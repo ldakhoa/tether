@@ -1996,6 +1996,16 @@ impl DeviceBackend for FakeBackend {
         Ok(device)
     }
 
+    async fn rename_device(&self, id: &str, name: &str) -> DeviceResult<()> {
+        let mut devices = self.devices.lock().unwrap();
+        let device = devices
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(|| DeviceError::DeviceNotFound(id.into()))?;
+        device.name = name.into();
+        Ok(())
+    }
+
     async fn delete_device(&self, id: &str) -> DeviceResult<()> {
         let mut devices = self.devices.lock().unwrap();
         let before = devices.len();

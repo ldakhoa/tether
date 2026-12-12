@@ -65,6 +65,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("boot_device", "boot"),
     ("shutdown_device", "shutdown"),
     ("create_simulator", "sim-create"),
+    ("rename_simulator", "sim-rename"),
     ("delete_simulator", "sim-delete"),
     ("list_simulator_models", "sim-models"),
     ("start_mirroring", "mirror start"),
@@ -926,6 +927,18 @@ fn create_simulator(p: &Parsed) -> Built {
     args.insert("model".into(), json!(model));
     set_text(&mut args, "os_version", p.value("os"));
     plan("create_simulator", args)
+}
+
+/// `sim-rename <device> <name>`, or the name alone with `--device` or `TETHER_DEVICE`.
+fn rename_simulator(p: &Parsed) -> Built {
+    let (device, name) = if p.positionals.len() > 1 {
+        (p.positionals.first(), positional(p, 1, "new name")?)
+    } else {
+        (None, positional(p, 0, "new name")?)
+    };
+    let mut args = named_device(p, device)?;
+    args.insert("name".into(), json!(name));
+    plan("rename_simulator", args)
 }
 
 fn delete_simulator(p: &Parsed) -> Built {
@@ -3082,6 +3095,17 @@ pub static COMMANDS: &[Cmd] = &[
         notes: "`tether boot` starts the new simulator; `tether sim-models` lists the device types and OS versions there are.",
         example: "tether sim-create \"Checkout flow\" --model \"iPhone 17 Pro\" --os 26.3",
         build: create_simulator,
+    },
+    Cmd {
+        name: "sim-rename",
+        group: Group::Devices,
+        summary: "Change the name a simulator or an Android emulator is listed under.",
+        usage: "<device> <new name>",
+        options: &[],
+        max_positionals: 2,
+        notes: "Its id stays, so commands that name it by id keep working; it may be running or shut down. With --device or TETHER_DEVICE, give only the new name. A real device is refused: its name is set on the device.",
+        example: "tether sim-rename \"iPhone 17\" \"Checkout flow\"",
+        build: rename_simulator,
     },
     Cmd {
         name: "sim-delete",
@@ -5987,6 +6011,25 @@ mod tests {
             ("delete_simulator".into(), json!({"device": "ABC"}))
         );
         assert!(refused("sim-delete", &[]).starts_with("missing device"));
+    }
+
+    #[test]
+    fn renaming_a_simulator() {
+        assert_eq!(
+            tool_and_args("sim-rename", &["iPhone 17", "Checkout flow"]),
+            (
+                "rename_simulator".into(),
+                json!({"device": "iPhone 17", "name": "Checkout flow"})
+            )
+        );
+        assert_eq!(
+            tool_and_args("sim-rename", &["--device", "ABC", "Checkout flow"]),
+            (
+                "rename_simulator".into(),
+                json!({"device": "ABC", "name": "Checkout flow"})
+            )
+        );
+        assert!(refused("sim-rename", &[]).starts_with("missing new name"));
     }
 
     #[test]
