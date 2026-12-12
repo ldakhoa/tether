@@ -328,7 +328,7 @@ pub fn write_table(
         writeln!(out, "No Macs. Add one with: host add <name>")?;
         return Ok(());
     }
-    let running = hub["running"] == true;
+    let mut from_history = false;
     let mut rows = vec![[
         "MAC".to_owned(),
         "NAME".to_owned(),
@@ -354,8 +354,9 @@ pub fn write_table(
                 ),
             )
         } else if let Some(sample) = host["last_sample"].as_object() {
+            from_history = true;
             (
-                format!("last at {}", clock(sample["at"].as_i64())),
+                "-".to_owned(),
                 percent(&sample["cpu"]),
                 percent(&sample["memory"]),
             )
@@ -377,11 +378,7 @@ pub fn write_table(
         rows.push([
             host["id"].as_str().unwrap_or_default().to_owned(),
             host["name"].as_str().unwrap_or_default().to_owned(),
-            match (running, connected) {
-                (false, _) => "unknown".to_owned(),
-                (true, true) => "yes".to_owned(),
-                (true, false) => "no".to_owned(),
-            },
+            if connected { "yes" } else { "no" }.to_owned(),
             level,
             cpu,
             memory,
@@ -394,6 +391,12 @@ pub fn write_table(
         ]);
     }
     write_rows(&rows, "", out)?;
+    if from_history {
+        writeln!(
+            out,
+            "\nCPU and MEMORY without a load: each Mac's last minute in the load history."
+        )?;
+    }
     for host in hosts.iter().filter(|host| host["connected"] == true) {
         let devices = host["devices"].as_array().cloned().unwrap_or_default();
         writeln!(out)?;
@@ -582,7 +585,14 @@ Lab Mac (lab-mac):
             ),
             "{text}"
         );
-        assert!(text.contains("studio-mac  Studio Mac  unknown    last at 2026-12-13 09:49 UTC  12%  40%     -     10 min ago"), "{text}");
+        assert!(
+            text.contains("studio-mac  Studio Mac  no         -     12%  40%     -     10 min ago"),
+            "{text}"
+        );
+        assert!(
+            text.contains("each Mac's last minute in the load history"),
+            "{text}"
+        );
     }
 
     #[test]

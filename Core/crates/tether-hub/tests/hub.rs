@@ -1380,7 +1380,7 @@ async fn answers_status_over_its_socket_and_the_folder_when_stopped() {
         "{table}"
     );
     assert!(
-        table.contains("studio-mac  Studio Mac  unknown    last at"),
+        table.contains("studio-mac  Studio Mac  no         -     20%"),
         "{table}"
     );
 
