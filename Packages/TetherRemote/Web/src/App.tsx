@@ -83,7 +83,7 @@ import { forPeople, inputRefusedNotice } from './lib/wording.ts';
 import { CONNECT_DEVICE, remembersSelection, showsConnectDevice } from './lib/selection.ts';
 import { AgentStore } from './lib/agents.ts';
 import { openURL, openURLRefusal, openedMessage } from './lib/openURL.ts';
-import { keyboardPlace, shortcutFor, shortcutVerdict } from './lib/shortcuts.ts';
+import { keyboardPlace, shortcutAvailable, shortcutFor, shortcutVerdict } from './lib/shortcuts.ts';
 import type { ShortcutAction } from './lib/shortcuts.ts';
 import { AgentSetupDialog } from './components/AgentSetupDialog.tsx';
 import type {
@@ -1002,8 +1002,9 @@ export function App() {
   }, [gridActive, canvasActive, selectedDevice, connectionState.name, hostName]);
 
   // Sidebar controls.
-  const showSidebar = useCallback((visible: boolean) => {
+  const showSidebar = useCallback((visible: boolean, moveFocus = true) => {
     setSidebarState(compact ? (visible ? 'popover' : '') : (visible ? '' : 'hidden'));
+    if (!moveFocus) return;
     requestAnimationFrame(() => {
       if (visible) {
         (sidebarRef.current?.querySelector<HTMLButtonElement>('button.device[aria-current="true"]')
@@ -1860,14 +1861,36 @@ export function App() {
   // the page while the keyboard is captured, as the Mac app's menu keys do.
   const runShortcutRef = useRef<(action: ShortcutAction) => void>(() => {});
   runShortcutRef.current = (action) => {
-    const toolbarShown = !gridActive && !viewInspectorOpen;
-    if (action === 'openURL' && toolbarShown && canOpenURL) showOpenURL();
+    const available = shortcutAvailable(action, {
+      shown: !gridActive && !viewInspectorOpen,
+      connected,
+      booted: selectedDevice?.state === 'booted',
+      capabilities: activeCapabilities,
+      canRecord,
+      canOpenURL,
+      capturingScreenshot,
+      recordingBusy,
+    });
+    if (!available) return;
+    switch (action) {
+      case 'home': pressButton('home'); break;
+      case 'screenshot': void takeScreenshot(); break;
+      case 'record': void toggleRecording(); break;
+      case 'rotateLeft': void rotateDevice('left'); break;
+      case 'rotateRight': void rotateDevice('right'); break;
+      case 'openURL': showOpenURL(); break;
+      // The keyboard stays where it was, unless it was in the sidebar that goes, or the sidebar
+      // opens over the page and is to be used.
+      case 'sidebar':
+        showSidebar(!sidebarShown, compact || Boolean(sidebarRef.current?.contains(document.activeElement)));
+        break;
+    }
   };
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       const action = shortcutFor(event);
       if (!action) return;
-      const verdict = shortcutVerdict(event, keyboardPlace(event.target, document));
+      const verdict = shortcutVerdict(action, event, keyboardPlace(event.target, document));
       if (verdict === 'pass') return;
       event.preventDefault();
       event.stopPropagation();

@@ -207,7 +207,7 @@ export function Toolbar({
                 </button>
               </MacTooltip>
             )}
-            <MacTooltip label="Home" side="top">
+            <MacTooltip label="Home" shortcut={SHORTCUTS.home.symbols} side="top">
               <button
                 id="button-home"
                 type="button"
@@ -234,7 +234,7 @@ export function Toolbar({
             <span className="w-px h-4 mx-0.5 bg-separator flex-none" aria-hidden="true" />
           </>
         ) : (
-          <MacTooltip label="Home" side="top">
+          <MacTooltip label="Home" shortcut={SHORTCUTS.home.symbols} side="top">
             <button
               id="button-home"
               type="button"
@@ -248,7 +248,7 @@ export function Toolbar({
           </MacTooltip>
         )}
 
-        <MacTooltip label="Screenshot" side="top">
+        <MacTooltip label="Screenshot" shortcut={SHORTCUTS.screenshot.symbols} side="top">
           <button
             id="button-screenshot"
             type="button"
@@ -278,7 +278,11 @@ export function Toolbar({
         )}
 
         {canRecord && (
-          <MacTooltip label={recording ? 'Stop Recording' : 'Record Screen'} side="top">
+          <MacTooltip
+            label={recording ? 'Stop Recording' : 'Record Screen'}
+            shortcut={SHORTCUTS.record.symbols}
+            side="top"
+          >
             <button
               id="button-record"
               type="button"
@@ -301,7 +305,7 @@ export function Toolbar({
       <div className="capsule">
         {(() => {
           const rotateButton = (
-            <MacTooltip label="Rotate Left (⌥-click Right)" side="top">
+            <MacTooltip label="Rotate Left (⌥-click Right)" shortcut={SHORTCUTS.rotateLeft.symbols} side="top">
               <button
                 id="button-rotate"
                 type="button"
@@ -320,8 +324,8 @@ export function Toolbar({
           if (!capabilities?.rotation) return rotateButton;
           return (
             <MacContextMenu trigger={<span id="rotate-menu-trigger" className="contents">{rotateButton}</span>}>
-              <MacMenuItem label="Rotate Left" onClick={onRotateLeft} />
-              <MacMenuItem label="Rotate Right" onClick={onRotateRight} />
+              <MacMenuItem label="Rotate Left" shortcut={SHORTCUTS.rotateLeft.symbols} onClick={onRotateLeft} />
+              <MacMenuItem label="Rotate Right" shortcut={SHORTCUTS.rotateRight.symbols} onClick={onRotateRight} />
               <MacMenuSeparator />
               <MacMenuRadioGroup
                 label="Orientation"

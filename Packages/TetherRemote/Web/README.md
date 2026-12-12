@@ -247,6 +247,29 @@ devices.
 
 **Shut Down**, wherever the page offers it, asks first, as the Mac's sidebar does.
 
+## Keyboard shortcuts
+
+Hovering a button shows its name and its shortcut.
+
+| Shortcut | Does |
+| --- | --- |
+| ⇧⌘H | Home |
+| ⌘S | Screenshot |
+| ⌥⌘R | Start or stop recording |
+| ⌘← / ⌘→ | Rotate left / right |
+| ⌃⌘U | Open URL… |
+| ⌃⌘S | Show or hide the sidebar |
+
+These are the Mac app's menu keys; Open URL has no menu item there. The page takes each of them
+before the browser can, so ⌘S does not save the page and ⌘← does not go back. A held combination
+acts once. While the caret is in one of the page's text fields, or a dialog is open, only ⌃⌘S acts
+and the other keys are the field's or the browser's. With **Capture Keyboard** on, they still work
+the toolbar and are not typed on the device. A shortcut whose button is missing or disabled does
+nothing. With text selected on the page, ⌘C copies that text instead of going to the device.
+
+The page's other keys: ⌘F filter the devices, ⌘+ ⌘− ⌘0 ⌘1 zoom (while the keyboard is not
+captured), ⌥⌘I the inspector, ⌘, Settings, ⌃⌘Z shake, and on a watch ⌘↑ ⌘↓ the Digital Crown.
+
 ## New simulators
 
 When the host offers `list_simulator_models` and `create_simulator`, the sidebar's **+** menu (Add

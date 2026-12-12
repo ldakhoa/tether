@@ -1,8 +1,12 @@
 // The page's keyboard shortcuts for the toolbar's actions. An action the Mac app has in its menus
-// keeps the Mac app's key equivalent. Every shortcut holds Command and is matched by the key's
-// place on the keyboard, so it works on any layout.
+// keeps the Mac app's key equivalent. Every shortcut holds Command. A letter is matched as the
+// layout types it, as the Mac app's menus do, and by the key's place where it types no Latin
+// letter (with Option held, or on a layout such as Cyrillic).
 
-export type ShortcutAction = 'openURL';
+import type { DeviceCapabilities } from '../types.ts';
+
+export type ShortcutAction =
+  | 'home' | 'screenshot' | 'record' | 'rotateLeft' | 'rotateRight' | 'openURL' | 'sidebar';
 
 export interface Shortcut {
   code: string;
@@ -14,8 +18,15 @@ export interface Shortcut {
 }
 
 export const SHORTCUTS: Record<ShortcutAction, Shortcut> = {
+  home: { code: 'KeyH', shift: true, symbols: '⇧⌘H' },
+  screenshot: { code: 'KeyS', symbols: '⌘S' },
+  record: { code: 'KeyR', option: true, symbols: '⌥⌘R' },
+  rotateLeft: { code: 'ArrowLeft', symbols: '⌘←' },
+  rotateRight: { code: 'ArrowRight', symbols: '⌘→' },
   // The Mac app has no menu item for this. No browser takes Control-Command-U for itself.
   openURL: { code: 'KeyU', control: true, symbols: '⌃⌘U' },
+  // Show Sidebar and Hide Sidebar, as in the Mac app and other Mac apps.
+  sidebar: { code: 'KeyS', control: true, symbols: '⌃⌘S' },
 };
 
 /** The page's text fields: while the caret is in one, a key is the field's. */
@@ -27,12 +38,13 @@ const TEXT_FIELDS = 'textarea, select, [contenteditable]:not([contenteditable="f
 const DIALOGS = 'dialog[open], [aria-modal="true"]';
 
 export function shortcutFor(
-  event: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
+  event: Pick<KeyboardEvent, 'code' | 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
 ): ShortcutAction | null {
   if (!event.metaKey) return null;
+  const code = /^[a-z]$/i.test(event.key) ? `Key${event.key.toUpperCase()}` : event.code;
   const match = (Object.keys(SHORTCUTS) as ShortcutAction[]).find((action) => {
     const shortcut = SHORTCUTS[action];
-    return shortcut.code === event.code
+    return shortcut.code === code
       && Boolean(shortcut.control) === event.ctrlKey
       && Boolean(shortcut.option) === event.altKey
       && Boolean(shortcut.shift) === event.shiftKey;
@@ -58,9 +70,43 @@ export function keyboardPlace(target: EventTarget | null, page: Pick<Document, '
 
 /**
  * What a shortcut does: `run` acts, `swallow` keeps the key from the browser and the device and
- * does nothing (a held key acts once), and `pass` leaves the key to whatever has it.
+ * does nothing (a held key acts once), and `pass` leaves the key to whatever has it. Showing and
+ * hiding the sidebar works from a text field or a dialog too.
  */
-export function shortcutVerdict(event: { repeat: boolean }, place: KeyboardPlace): 'run' | 'swallow' | 'pass' {
-  if (place.typing || place.dialog) return 'pass';
+export function shortcutVerdict(
+  action: ShortcutAction,
+  event: { repeat: boolean },
+  place: KeyboardPlace,
+): 'run' | 'swallow' | 'pass' {
+  if (action !== 'sidebar' && (place.typing || place.dialog)) return 'pass';
   return event.repeat ? 'swallow' : 'run';
+}
+
+/** What the toolbar can do at the moment, as its buttons are enabled. */
+export interface ToolbarState {
+  /** The toolbar is on the page: not over the grid or under the View Inspector. */
+  shown: boolean;
+  connected: boolean;
+  /** The selected device is running. */
+  booted: boolean;
+  capabilities: Pick<DeviceCapabilities, 'buttons' | 'rotation'> | undefined;
+  canRecord: boolean;
+  canOpenURL: boolean;
+  capturingScreenshot: boolean;
+  recordingBusy: boolean;
+}
+
+/** Whether the action's shortcut does anything: not where its button is missing or disabled. */
+export function shortcutAvailable(action: ShortcutAction, state: ToolbarState): boolean {
+  if (action === 'sidebar') return true;
+  if (!state.shown || !state.connected) return false;
+  switch (action) {
+    case 'home': return Boolean(state.capabilities?.buttons);
+    case 'screenshot': return state.booted && !state.capturingScreenshot;
+    case 'record': return state.canRecord && state.booted && !state.recordingBusy;
+    case 'rotateLeft':
+    case 'rotateRight': return Boolean(state.capabilities?.rotation);
+    // With no running device the box says to start one.
+    case 'openURL': return state.canOpenURL;
+  }
 }

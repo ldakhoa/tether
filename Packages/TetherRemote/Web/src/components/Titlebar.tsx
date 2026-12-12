@@ -31,6 +31,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { Ref } from 'react';
+import { SHORTCUTS } from '../lib/shortcuts.ts';
 import { assistantButton, muteMenuItem } from '../lib/deviceActions.ts';
 import type { SystemActionName, SystemMenuItem } from '../lib/deviceActions.ts';
 import { describeSystem } from '../lib/devices.ts';
@@ -218,7 +219,7 @@ export function Titlebar({
 
   return (
     <header className="relative z-10 flex flex-none items-center gap-3 h-[52px] px-4">
-      <MacTooltip label="Show Sidebar">
+      <MacTooltip label="Show Sidebar" shortcut={SHORTCUTS.sidebar.symbols}>
         <button
           ref={showSidebarButtonRef}
           id="sidebar-show"

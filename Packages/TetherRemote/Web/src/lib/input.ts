@@ -741,6 +741,8 @@ export class InputController {
         return;
       }
     }
+    // ⌘C with text selected on the page copies that text, whatever has the keyboard.
+    if (event.metaKey && event.code === 'KeyC' && globalThis.getSelection?.()?.toString()) return;
     if (!this.#mirror.capabilities?.keyboard) return;
     if (event.isComposing || event.key === 'Process') return;
     if (!captured && event.code === 'Tab') return;

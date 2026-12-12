@@ -18,6 +18,7 @@ import {
   deviceStatus,
   inDisplayOrder,
 } from '../lib/devices.ts';
+import { SHORTCUTS } from '../lib/shortcuts.ts';
 import type { DeviceGroupFilter, DeviceSortOrder } from '../lib/devices.ts';
 import { DEVICE_DRAG_TYPE } from '../lib/canvas.ts';
 import { NO_DEVICES_ROW } from '../lib/selection.ts';
@@ -409,7 +410,7 @@ export function Sidebar({
             onSelect(device.id);
             onBoot(device);
           }} />
-          <MacTooltip label="Hide Sidebar">
+          <MacTooltip label="Hide Sidebar" shortcut={SHORTCUTS.sidebar.symbols}>
             <button
               ref={hideButtonRef}
               id="sidebar-hide"

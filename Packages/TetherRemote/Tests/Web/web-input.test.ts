@@ -556,6 +556,20 @@ test('pasted text is prepared before it is typed, and dropped when the device ca
   assert.deepEqual(sent, [{ type: 'text', deviceId: 'test-phone', text: 'YES' }]);
 });
 
+test('⌘C copies the page’s selected text, and goes to the device without one', (t) => {
+  const f = fixture(t);
+  f.mirror.capabilities = { keyboard: true };
+  let selected = 'a log line';
+  Object.assign(globalThis, { getSelection: () => ({ toString: () => selected }) });
+  t.after(() => Reflect.deleteProperty(globalThis, 'getSelection'));
+  const copy = { code: 'KeyC', key: 'c', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false };
+  assert.equal(f.dispatch('keydown', copy), false);
+  assert.equal(f.sent.length, 0);
+  selected = '';
+  assert.equal(f.dispatch('keydown', copy), true);
+  assert.equal(f.sent.length, 1);
+});
+
 test('Show Touches is told where the fingers are, and while it is off nothing is worked out', (t) => {
   const f = fixture(t);
   // The rings are the only extra reader of the picture's frame, so its reads show what they cost.
