@@ -6,13 +6,14 @@ use std::process::ExitCode;
 
 use tether_hub::admin::{self, AdminError};
 use tether_hub::store::StateDir;
-use tether_hub::{DEFAULT_PORT, Hub, HubConfig, log};
+use tether_hub::{DEFAULT_PORT, Hub, HubConfig, default_web_root, log};
 
 const USAGE: &str = "\
 tether-hub: one address for a team, many Macs behind it.
 
 Usage:
   tether-hub serve [--listen <address>] [--public-origin https://fleet.example.com]
+                   [--web-root <folder>]
   tether-hub host add <name>        Add a Mac and print its token (shown once)
   tether-hub host list
   tether-hub host remove <name>     Remove a Mac; a connected one is disconnected
@@ -26,6 +27,10 @@ at once.
 
 serve listens on 127.0.0.1:48640 unless told otherwise. To let other computers reach it, put a
 proxy that serves HTTPS in front of it and give the address people open with --public-origin.
+
+serve takes Tether's browser page from --web-root, else $TETHER_HUB_WEB_ROOT, else web/ beside
+the bin/ folder tether-hub is in. `make standalone-web` builds it into build/standalone/web.
+Without the page the hub lists the Macs but cannot open them.
 ";
 
 struct Options {
@@ -33,6 +38,7 @@ struct Options {
     state_dir: Option<PathBuf>,
     listen: Option<String>,
     public_origin: Option<String>,
+    web_root: Option<PathBuf>,
 }
 
 fn parse(arguments: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -41,6 +47,7 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Options, String> {
         state_dir: None,
         listen: None,
         public_origin: None,
+        web_root: None,
     };
     let mut arguments = arguments.peekable();
     while let Some(argument) = arguments.next() {
@@ -60,6 +67,7 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Options, String> {
             "--state-dir" => options.state_dir = Some(PathBuf::from(value("--state-dir")?)),
             "--listen" => options.listen = Some(value("--listen")?),
             "--public-origin" => options.public_origin = Some(value("--public-origin")?),
+            "--web-root" => options.web_root = Some(PathBuf::from(value("--web-root")?)),
             "-h" | "--help" => options.words = vec!["help".into()],
             flag if flag.starts_with("--") => return Err(format!("Unknown option {flag}.")),
             _ => options.words.push(argument),
@@ -119,6 +127,10 @@ async fn serve(options: &Options, state_dir: PathBuf) -> Result<(), String> {
         listen: listen_address(options.listen.as_deref())?,
         state_dir,
         public_origin: options.public_origin.clone(),
+        web_root: options
+            .web_root
+            .clone()
+            .or_else(|| default_web_root(std::env::current_exe().ok().as_deref())),
     };
     let hub = Hub::start(config)
         .await

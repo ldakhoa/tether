@@ -73,9 +73,194 @@ async fn lists_macs_and_devices_to_members_only() {
     assert_eq!(page.header("x-frame-options").unwrap(), "DENY");
 }
 
+/// The headers the hub's own answers carry. Anything else a member receives would have come
+/// from a Mac.
+const HUB_HEADERS: [&str; 15] = [
+    "content-type",
+    "content-length",
+    "content-encoding",
+    "cache-control",
+    "etag",
+    "vary",
+    "content-security-policy",
+    "x-content-type-options",
+    "referrer-policy",
+    "x-frame-options",
+    "cross-origin-opener-policy",
+    "cross-origin-resource-policy",
+    "date",
+    "allow",
+    "location",
+];
+
+/// Asserts that an answer carries only headers of the hub's choosing, `extra` included.
+fn only_hub_headers(answer: &Answer, extra: &[&str]) {
+    for name in answer.headers.keys() {
+        assert!(
+            HUB_HEADERS.contains(&name.as_str()) || extra.contains(&name.as_str()),
+            "{name}: {:?}",
+            answer.headers.get(name)
+        );
+    }
+    let policy = answer.header("content-security-policy").unwrap();
+    assert!(
+        !policy.contains("unsafe-inline") && !policy.contains('*'),
+        "{policy}"
+    );
+}
+
 #[tokio::test]
-async fn passes_a_page_request_on_without_the_prefix_or_the_members_credentials() {
-    let fleet = Fleet::start("proxy").await;
+async fn serves_its_own_page_whatever_the_mac_sends() {
+    let fleet = Fleet::start("own-page").await;
+    let page = PageServer::start("host-a").await;
+    let token = fleet.add_mac("Studio Mac");
+    let _connector = fleet
+        .connect(&token, &page, StandIn::new("Test iPhone"))
+        .await;
+    let cookie = fleet.join().await;
+    let before = page.count();
+
+    // The page and its files are the hub's, byte for byte, under the page's policy with the
+    // hub's own WebSocket source.
+    for path in [
+        "/h/studio-mac/",
+        "/h/studio-mac/index.html",
+        "/h/studio-mac/?device=A",
+    ] {
+        let answer = fleet.get(path, &cookie).await;
+        assert_eq!(answer.status, StatusCode::OK, "{path}");
+        assert_eq!(answer.body, INDEX.as_bytes(), "{path}");
+        assert_eq!(
+            answer.header("content-type").unwrap(),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(answer.header("cache-control").unwrap(), "no-cache");
+        assert_eq!(
+            answer.header("content-security-policy").unwrap(),
+            tether_hub::page_policy(Some(format!("ws://{}", fleet.host())))
+        );
+        assert_eq!(answer.header("x-frame-options").unwrap(), "DENY");
+        only_hub_headers(&answer, &[]);
+    }
+    let script = fleet
+        .get("/h/studio-mac/assets/index-AbC123.js", &cookie)
+        .await;
+    assert_eq!(script.status, StatusCode::OK);
+    assert_eq!(script.body, SCRIPT.as_bytes());
+    assert_eq!(
+        script.header("content-type").unwrap(),
+        "text/javascript; charset=utf-8"
+    );
+    assert_eq!(
+        script.header("cache-control").unwrap(),
+        "private, max-age=31536000, immutable"
+    );
+
+    // The compressed copy for a browser that takes it, revalidation, and HEAD.
+    let brotli = fleet
+        .send(
+            "GET",
+            "/h/studio-mac/",
+            &[
+                ("cookie", &cookie),
+                ("accept-encoding", "gzip, deflate, br"),
+            ],
+            Bytes::new(),
+        )
+        .await;
+    assert_eq!(brotli.body, INDEX_BROTLI);
+    assert_eq!(brotli.header("content-encoding").unwrap(), "br");
+    assert_eq!(brotli.header("vary").unwrap(), "Accept-Encoding");
+    let plain = fleet.get("/h/studio-mac/", &cookie).await;
+    let etag = plain.header("etag").unwrap();
+    assert_ne!(etag, brotli.header("etag").unwrap());
+    let unchanged = fleet
+        .send(
+            "GET",
+            "/h/studio-mac/",
+            &[("cookie", &cookie), ("if-none-match", &etag)],
+            Bytes::new(),
+        )
+        .await;
+    assert_eq!(unchanged.status, StatusCode::NOT_MODIFIED);
+    assert!(unchanged.body.is_empty());
+    assert_eq!(unchanged.header("etag").unwrap(), etag);
+    let changed = fleet
+        .send(
+            "GET",
+            "/h/studio-mac/",
+            &[("cookie", &cookie), ("if-none-match", "\"something-else\"")],
+            Bytes::new(),
+        )
+        .await;
+    assert_eq!(changed.status, StatusCode::OK);
+    let head = fleet
+        .send(
+            "HEAD",
+            "/h/studio-mac/",
+            &[("cookie", &cookie)],
+            Bytes::new(),
+        )
+        .await;
+    assert_eq!(head.status, StatusCode::OK);
+    assert!(head.body.is_empty());
+    assert_eq!(
+        head.header("content-length").unwrap(),
+        INDEX.len().to_string()
+    );
+
+    // Anything else under a Mac's address is a 404 that never reaches the Mac, whatever it is.
+    for path in [
+        "/h/studio-mac/steal.html",
+        "/h/studio-mac/favicon.ico",
+        "/h/studio-mac/assets/",
+        "/h/studio-mac/assets/missing.js",
+        "/h/studio-mac/index.html.br",
+        "/h/studio-mac/../x",
+        "/h/studio-mac/a/%2e%2e/b",
+        "/h/studio-mac/a%2fb",
+        "/h/studio-mac/config.json/x",
+        "/h/studio-mac/ws/x",
+        "/h/studio-mac/downloads/short",
+        "/h/studio-mac/downloads/",
+    ] {
+        let answer = fleet.get(path, &cookie).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+        only_hub_headers(&answer, &[]);
+    }
+    let post = fleet
+        .send(
+            "POST",
+            "/h/studio-mac/config.json",
+            &[("cookie", &cookie), ("origin", &fleet.origin())],
+            Bytes::new(),
+        )
+        .await;
+    assert_eq!(post.status, StatusCode::METHOD_NOT_ALLOWED);
+    // A WebSocket address asked without a WebSocket.
+    assert_eq!(
+        fleet.get("/h/studio-mac/ws", &cookie).await.status,
+        StatusCode::UPGRADE_REQUIRED
+    );
+    assert_eq!(page.count(), before, "the Mac saw a request");
+
+    // `/h/<id>` gains its slash; a Mac not in the fleet has no address.
+    let bare = fleet.get("/h/studio-mac?device=A", &cookie).await;
+    assert_eq!(bare.status, StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(bare.header("location").unwrap(), "/h/studio-mac/?device=A");
+    assert_eq!(
+        fleet.get("/h/nobody/", &cookie).await.status,
+        StatusCode::NOT_FOUND
+    );
+    // And none of it for someone who has not joined.
+    let stranger = fleet.send("GET", "/h/studio-mac/", &[], Bytes::new()).await;
+    assert_eq!(stranger.status, StatusCode::UNAUTHORIZED);
+    assert!(!stranger.text().contains("<script"));
+}
+
+#[tokio::test]
+async fn passes_on_only_its_own_copy_of_a_macs_settings() {
+    let fleet = Fleet::start("settings").await;
     let page = PageServer::start("host-a").await;
     let token = fleet.add_mac("Studio Mac");
     let _connector = fleet
@@ -91,62 +276,230 @@ async fn passes_a_page_request_on_without_the_prefix_or_the_members_credentials(
                 ("cookie", &cookie),
                 ("authorization", "Bearer something"),
                 ("x-forwarded-for", "192.0.2.4"),
+                ("accept-encoding", "gzip"),
+                ("if-none-match", "\"x\""),
             ],
             Bytes::new(),
         )
         .await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
-    assert_eq!(answer.json()["hostId"], "host-a");
-    // Cookies a Mac sets never reach the hub's origin.
-    assert_eq!(answer.header("set-cookie"), None);
-    // The page's WebSocket source is the hub's address now.
-    let policy = answer.header("content-security-policy").unwrap();
-    assert_eq!(
-        policy,
-        format!(
-            "default-src 'self'; connect-src 'self' ws://{}",
-            fleet.host()
-        )
+    let settings = answer.json();
+    assert_eq!(settings["hostId"], "host-a");
+    assert_eq!(settings["versions"]["max"], 7);
+    assert_eq!(answer.body, settings.to_string().as_bytes());
+    assert_eq!(answer.header("content-type").unwrap(), "application/json");
+    assert_eq!(answer.header("x-content-type-options").unwrap(), "nosniff");
+    assert!(
+        answer
+            .header("content-security-policy")
+            .unwrap()
+            .starts_with("default-src 'none'")
     );
+    only_hub_headers(&answer, &[]);
 
+    // The Mac is asked for its settings alone, with nothing of the member's request.
     let seen = page.last();
-    assert_eq!(seen.path, "/config.json?x=1");
+    assert_eq!(seen.path, "/config.json");
     assert_eq!(seen.headers["host"], "localhost");
-    assert!(!seen.headers.contains_key("cookie"));
-    assert!(!seen.headers.contains_key("authorization"));
-    assert!(!seen.headers.contains_key("x-forwarded-for"));
-
-    // `/h/<id>` gains its slash; the root is the page.
-    let bare = fleet.get("/h/studio-mac?device=A", &cookie).await;
-    assert_eq!(bare.status, StatusCode::PERMANENT_REDIRECT);
-    assert_eq!(bare.header("location").unwrap(), "/h/studio-mac/?device=A");
-    let root = fleet.get("/h/studio-mac/", &cookie).await;
-    assert_eq!(root.text(), "<!doctype html>page");
-    assert_eq!(page.last().path, "/");
-
-    // Paths that could leave the folder are refused before they reach the Mac.
-    let before = page.seen.lock().unwrap().len();
-    for path in [
-        "/h/studio-mac/../x",
-        "/h/studio-mac/a/%2e%2e/b",
-        "/h/studio-mac/a%2fb",
+    for name in [
+        "cookie",
+        "authorization",
+        "x-forwarded-for",
+        "accept-encoding",
+        "if-none-match",
+        "origin",
     ] {
-        assert_eq!(
-            fleet.get(path, &cookie).await.status,
-            StatusCode::BAD_REQUEST,
-            "{path}"
-        );
+        assert!(!seen.headers.contains_key(name), "{name}");
     }
-    assert_eq!(page.seen.lock().unwrap().len(), before);
-    let post = fleet
+
+    // The same object sent as HTML is still only data.
+    page.answer_settings(Settings::GoodAsHtml);
+    let html = fleet.get("/h/studio-mac/config.json", &cookie).await;
+    assert_eq!(html.status, StatusCode::OK);
+    assert_eq!(html.header("content-type").unwrap(), "application/json");
+    assert_eq!(html.json()["hostId"], "host-a");
+
+    // Anything but a JSON object is a 502 with a sentence.
+    for (settings, sentence) in [
+        (Settings::Html, "not JSON"),
+        (Settings::NotJson, "not JSON"),
+        (Settings::NotAnObject, "not a JSON object"),
+        (Settings::Oversized, "64 KiB"),
+        (Settings::Redirect, "HTTP 302"),
+    ] {
+        page.answer_settings(settings);
+        let answer = fleet.get("/h/studio-mac/config.json", &cookie).await;
+        assert_eq!(answer.status, StatusCode::BAD_GATEWAY, "{settings:?}");
+        assert!(
+            answer.json()["error"].as_str().unwrap().contains(sentence),
+            "{settings:?}: {}",
+            answer.text()
+        );
+        assert_eq!(answer.header("content-type").unwrap(), "application/json");
+        assert!(!answer.text().contains("<script"));
+        only_hub_headers(&answer, &[]);
+    }
+}
+
+#[tokio::test]
+async fn makes_whatever_a_mac_offers_a_download() {
+    let fleet = Fleet::start("downloads").await;
+    let page = PageServer::start("host-a").await;
+    let token = fleet.add_mac("Studio Mac");
+    let _connector = fleet
+        .connect(&token, &page, StandIn::new("Test iPhone"))
+        .await;
+    let cookie = fleet.join().await;
+
+    // An HTML page the Mac wants shown inline is saved as bytes, never shown.
+    let hostile = fleet
+        .get(
+            &format!("/h/studio-mac/downloads/{HOSTILE_DOWNLOAD}"),
+            &cookie,
+        )
+        .await;
+    assert_eq!(hostile.status, StatusCode::OK);
+    assert!(
+        hostile.text().contains("<script"),
+        "the bytes are passed on"
+    );
+    assert_eq!(
+        hostile.header("content-type").unwrap(),
+        "application/octet-stream"
+    );
+    assert_eq!(
+        hostile.header("content-disposition").unwrap(),
+        "attachment; filename=\"steal.html\"; filename*=UTF-8''steal.html"
+    );
+    assert_eq!(
+        hostile.header("content-security-policy").unwrap(),
+        "sandbox; default-src 'none'"
+    );
+    assert_eq!(hostile.header("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(hostile.header("etag").unwrap(), "\"mac-tag\"");
+    only_hub_headers(&hostile, &["content-disposition"]);
+    assert_eq!(page.last().path, format!("/downloads/{HOSTILE_DOWNLOAD}"));
+
+    // A movie keeps its kind, length and name.
+    let movie = fleet
+        .get(
+            &format!("/h/studio-mac/downloads/{MOVIE_DOWNLOAD}"),
+            &cookie,
+        )
+        .await;
+    assert_eq!(movie.status, StatusCode::OK);
+    assert_eq!(movie.body, MOVIE);
+    assert_eq!(movie.header("content-type").unwrap(), "video/mp4");
+    assert_eq!(
+        movie.header("content-length").unwrap(),
+        MOVIE.len().to_string()
+    );
+    assert_eq!(
+        movie.header("content-disposition").unwrap(),
+        "attachment; filename=\"Test iPhone _.mp4\"; filename*=UTF-8''Test%20iPhone%20%E2%9C%93.mp4"
+    );
+    assert!(movie.header("last-modified").is_some());
+    only_hub_headers(&movie, &["content-disposition", "last-modified"]);
+
+    // A reference the Mac does not know, or no longer does.
+    let gone = fleet
+        .get(
+            "/h/studio-mac/downloads/CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+            &cookie,
+        )
+        .await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+    assert!(!gone.text().contains("<script"));
+    only_hub_headers(&gone, &[]);
+
+    // HEAD would use the reference up; it never reaches the Mac.
+    let before = page.count();
+    let head = fleet
         .send(
-            "POST",
-            "/h/studio-mac/config.json",
-            &[("cookie", &cookie), ("origin", &fleet.origin())],
+            "HEAD",
+            &format!("/h/studio-mac/downloads/{MOVIE_DOWNLOAD}"),
+            &[("cookie", &cookie)],
             Bytes::new(),
         )
         .await;
-    assert_eq!(post.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(head.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(head.header("allow").unwrap(), "GET");
+    assert_eq!(page.count(), before);
+}
+
+#[tokio::test]
+async fn refuses_a_mac_that_answers_the_socket_with_a_page() {
+    let fleet = Fleet::start("no-socket").await;
+    let page = PageServer::start("host-a").await;
+    page.socket_as_page
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let token = fleet.add_mac("Studio Mac");
+    let _connector = fleet
+        .connect(&token, &page, StandIn::new("Test iPhone"))
+        .await;
+    let cookie = fleet.join().await;
+    match fleet.socket("/h/studio-mac/ws", Some(&cookie), None).await {
+        Err(WsError::Http(response)) => {
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            let body = String::from_utf8_lossy(response.body().as_deref().unwrap_or_default())
+                .into_owned();
+            assert!(body.contains("HTTP 200"), "{body}");
+            assert!(!body.contains("<script"), "{body}");
+            assert!(response.headers().get("set-cookie").is_none());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(page.last().path, "/ws");
+}
+
+#[tokio::test]
+async fn says_so_when_started_without_the_page() {
+    let fleet = Fleet::start_without_page("no-page").await;
+    let page = PageServer::start("host-a").await;
+    let token = fleet.add_mac("Studio Mac");
+    let _connector = fleet
+        .connect(&token, &page, StandIn::new("Test iPhone"))
+        .await;
+    let cookie = fleet.join().await;
+
+    let listing = fleet.get("/api/fleet", &cookie).await;
+    assert_eq!(listing.json()["page"], false);
+    let before = page.count();
+    let answer = fleet.get("/h/studio-mac/", &cookie).await;
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(answer.text().contains("--web-root"), "{}", answer.text());
+    assert!(!answer.text().contains("<script"));
+    assert!(
+        answer
+            .header("content-security-policy")
+            .unwrap()
+            .starts_with("default-src 'none'")
+    );
+    assert_eq!(
+        fleet
+            .get("/h/studio-mac/assets/index-AbC123.js", &cookie)
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    // It never falls back to the Mac's page.
+    assert_eq!(page.count(), before);
+
+    // A folder given without a built page stops the hub from starting at all.
+    let empty = scratch("empty-page");
+    std::fs::create_dir_all(&empty).unwrap();
+    let refused = tether_hub::Hub::start(tether_hub::HubConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        state_dir: scratch("empty-page-state"),
+        public_origin: None,
+        web_root: Some(empty.clone()),
+    })
+    .await;
+    match refused {
+        Err(error) => assert!(error.to_string().contains("index.html"), "{error}"),
+        Ok(_) => panic!("the hub started without a page in the folder it was given"),
+    }
+    let _ = std::fs::remove_dir_all(&empty);
 }
 
 #[tokio::test]
@@ -194,7 +547,7 @@ async fn carries_a_websocket_both_ways_with_large_messages() {
 #[tokio::test]
 async fn holds_back_a_mac_that_sends_faster_than_the_browser_reads() {
     let fleet = Fleet::start("slow").await;
-    let page = PageServer::start("host-a").await;
+    let page = PageServer::flooding("host-a").await;
     let token = fleet.add_mac("Studio Mac");
     let _connector = fleet
         .connect(&token, &page, StandIn::new("Test iPhone"))
@@ -202,7 +555,7 @@ async fn holds_back_a_mac_that_sends_faster_than_the_browser_reads() {
     let cookie = fleet.join().await;
 
     let mut socket = fleet
-        .socket("/h/studio-mac/flood", Some(&cookie), None)
+        .socket("/h/studio-mac/ws", Some(&cookie), None)
         .await
         .unwrap();
     socket.next().await.unwrap().unwrap();
@@ -493,7 +846,7 @@ impl HandMac {
     }
 }
 
-/// Answers the request on a claimed circuit with `body`.
+/// Answers the request on a claimed circuit with `body`, as JSON.
 async fn answer(mut circuit: WebSocketStream<TcpStream>, body: &str) {
     let mut request = Vec::new();
     while !request.ends_with(b"\r\n\r\n") {
@@ -503,7 +856,7 @@ async fn answer(mut circuit: WebSocketStream<TcpStream>, body: &str) {
         }
     }
     let reply = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     circuit
@@ -596,10 +949,10 @@ async fn takes_each_circuit_once_and_only_from_its_own_mac() {
         refused(mac_a.claim(&fleet, &circuit).await),
         StatusCode::NOT_FOUND
     );
-    answer(claimed, "from A").await;
+    answer(claimed, r#"{"from":"A"}"#).await;
     let response = request.await.unwrap();
     assert_eq!(response.status, StatusCode::OK);
-    assert_eq!(response.text(), "from A");
+    assert_eq!(response.json()["from"], "A");
 }
 
 #[tokio::test]
@@ -697,10 +1050,15 @@ async fn keeps_two_macs_apart() {
         ["Test team (Chrome on Mac)"]
     );
 
-    // A Mac that is not connected, or not in the fleet, answers nothing.
+    // A Mac that is not connected answers nothing, and one not in the fleet has no address.
+    fleet.add_mac("Mac D");
+    assert_eq!(
+        fleet.get("/h/mac-d/config.json", &cookie).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     assert_eq!(
         fleet.get("/h/mac-c/config.json", &cookie).await.status,
-        StatusCode::SERVICE_UNAVAILABLE
+        StatusCode::NOT_FOUND
     );
     let unknown = fleet
         .send(

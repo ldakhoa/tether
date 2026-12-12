@@ -2,9 +2,11 @@
 //!
 //! Each Mac keeps serving its own browser page on its loopback port and connects out to the hub
 //! with [`tether_hub_link::Connector`]. The hub shows the team a list of the Macs and their
-//! devices, and passes a member's requests for `/h/<id>/…` to Mac `<id>`'s page over circuits
-//! the Mac opens on request. The hub never reads the remote protocol: the encrypted session runs
-//! between the browser and the Mac, and the hub forwards its ciphertext.
+//! devices, and serves its own copy of the browser page under `/h/<id>/`. Of Mac `<id>` it asks,
+//! over circuits the Mac opens on request, only the page's settings (`config.json`), its
+//! WebSocket and the files it offers for download, and it passes those on as data, never as
+//! anything a browser would run (see `http`). The hub never reads the remote protocol: the
+//! encrypted session runs between the browser and the Mac, and the hub forwards its ciphertext.
 //!
 //! The hub decides who is a member (invite links that give a session cookie) and which Macs may
 //! connect (host tokens), and it delivers the page, so it is trusted with those; it never needs
@@ -20,7 +22,7 @@ use std::time::Duration;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 
 pub mod admin;
@@ -31,9 +33,10 @@ pub mod origin;
 mod page;
 pub mod secrets;
 pub mod store;
+pub mod webpage;
 
 pub use fleet::SESSION_LIFETIME;
-pub use http::page_policy;
+pub use http::{MAX_CONFIG_BYTES, attachment, download_name, page_policy};
 use origin::{Origin, OriginPolicy};
 use store::StateDir;
 
@@ -43,6 +46,10 @@ pub const DEFAULT_PORT: u16 = 48640;
 const MAX_CONNECTIONS: usize = 4096;
 /// How long a client has to send a request's head.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// One of the [`MAX_CONNECTIONS`]: each request carries its connection's, and an upgraded
+/// connection (a WebSocket, a circuit) keeps holding it until it closes.
+pub(crate) type ConnectionPermit = Arc<OwnedSemaphorePermit>;
 
 static QUIET: AtomicBool = AtomicBool::new(false);
 
@@ -72,6 +79,26 @@ pub struct HubConfig {
     /// The address people open, such as `https://fleet.example.com`, when the hub is reached
     /// through a proxy that serves HTTPS. Without one, the hub answers only on loopback names.
     pub public_origin: Option<String>,
+    /// The folder of the built browser page, served under `/h/<id>/`. Without one, the hub lists
+    /// the Macs but cannot open them: it never falls back to a Mac's own page.
+    pub web_root: Option<PathBuf>,
+}
+
+/// Where the hub finds the browser page when not given a folder: `$TETHER_HUB_WEB_ROOT`, else
+/// `web/` beside the `bin/` folder `executable` is in (the standalone distribution's layout),
+/// if it holds a built `index.html`. An explicit folder is checked when the hub starts.
+pub fn default_web_root(executable: Option<&std::path::Path>) -> Option<PathBuf> {
+    if let Some(folder) = std::env::var_os("TETHER_HUB_WEB_ROOT").filter(|value| !value.is_empty())
+    {
+        return Some(folder.into());
+    }
+    let executable = std::fs::canonicalize(executable?).ok()?;
+    let bin = executable.parent()?;
+    if bin.file_name()? != "bin" {
+        return None;
+    }
+    let root = bin.parent()?.join("web");
+    root.join("index.html").is_file().then_some(root)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -121,6 +148,10 @@ impl Hub {
     /// Checks the configuration, binds the address and starts serving.
     pub async fn start(config: HubConfig) -> Result<Self, StartError> {
         let public = check_config(&config)?;
+        let page = match &config.web_root {
+            Some(folder) => Some(webpage::WebPage::load(folder).map_err(StartError::Config)?),
+            None => None,
+        };
         let state = StateDir::open(&config.state_dir)?;
         let listener = TcpListener::bind(config.listen).await?;
         let local = listener.local_addr()?;
@@ -133,7 +164,18 @@ impl Hub {
             fleet.public_origin = Some(opened);
             Ok::<_, io::Error>(())
         })?;
-        let shared = Arc::new(fleet::Shared::new(state, OriginPolicy::new(public))?);
+        match &page {
+            Some(page) => log(&format!(
+                "serving the browser page from {} ({} files, {} KiB)",
+                page.root().display(),
+                page.file_count(),
+                page.total_bytes() / 1024
+            )),
+            None => log(
+                "started without the browser page, so members cannot open a Mac: build it with `make standalone-web` in a Tether checkout and start the hub with --web-root build/standalone/web",
+            ),
+        }
+        let shared = Arc::new(fleet::Shared::new(state, OriginPolicy::new(public), page)?);
         let accept = tokio::spawn(accept_loop(shared.clone(), listener));
         let maintenance = tokio::spawn({
             let shared = shared.clone();
@@ -195,12 +237,17 @@ async fn accept_loop(shared: Arc<fleet::Shared>, listener: TcpListener) {
         let Ok(permit) = connections.clone().try_acquire_owned() else {
             continue;
         };
+        let permit: ConnectionPermit = Arc::new(permit);
         let _ = stream.set_nodelay(true);
         let shared = shared.clone();
         tokio::spawn(async move {
             let service = service_fn({
                 let shared = shared.clone();
-                move |request| http::handle(shared.clone(), request)
+                let permit = permit.clone();
+                move |mut request: hyper::Request<hyper::body::Incoming>| {
+                    request.extensions_mut().insert(permit.clone());
+                    http::handle(shared.clone(), request)
+                }
             });
             let connection = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
@@ -227,6 +274,7 @@ mod tests {
             listen: listen.parse().unwrap(),
             state_dir: PathBuf::from("/nonexistent"),
             public_origin: public.map(str::to_owned),
+            web_root: None,
         }
     }
 

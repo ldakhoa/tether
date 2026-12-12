@@ -46,8 +46,10 @@ Every address in the page is relative to the page itself (Vite's `base` is `./`)
 workers, the WebAssembly module and the icon sprite resolve against the script's own address,
 and `config.json`, the `ws` WebSocket and `downloads/` against the page's. The same build works
 at the root, where Tether serves it, and under a prefix: `/.tether/` where
-`Tools/tether-middleware` mounts it, or `/h/<id>/` on a fleet hub (`docs/fleet.md`). Pairings are kept per Mac (by `hostId` from `config.json`),
-so two Macs under one origin keep apart.
+`Tools/tether-middleware` mounts it, or `/h/<id>/` on a fleet hub (`docs/fleet.md`), which
+serves its own copy of the page for every Mac and takes only `config.json`, `ws` and
+`downloads/` from the Mac. Pairings are kept per Mac (by `hostId` from `config.json`), so two
+Macs under one origin keep apart.
 
 ## Running standalone without Tether.app
 

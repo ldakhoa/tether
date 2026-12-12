@@ -20,13 +20,21 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_util::sync::CancellationToken;
 
-use crate::log;
 use crate::origin::OriginPolicy;
 use crate::secrets;
 use crate::store::{Fingerprint, Fleet, HostRecord, SessionRecord, StateDir};
+use crate::webpage::WebPage;
+use crate::{ConnectionPermit, log};
 
 /// The hub's side of a circuit's WebSocket.
 pub type CircuitSocket = WebSocketStream<TokioIo<Upgraded>>;
+
+/// A claimed circuit, with the permit of the Mac's connection it came in on, which the circuit
+/// holds for as long as it is used.
+pub struct Circuit {
+    pub socket: CircuitSocket,
+    pub permit: Option<ConnectionPermit>,
+}
 
 /// How long a member's session lasts.
 pub const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -56,7 +64,7 @@ struct PendingCircuit {
     host: String,
     connection: u64,
     created: Instant,
-    deliver: oneshot::Sender<CircuitSocket>,
+    deliver: oneshot::Sender<Circuit>,
 }
 
 struct Session {
@@ -93,6 +101,8 @@ pub struct Shared {
     pub state: StateDir,
     pub policy: OriginPolicy,
     pub shutdown: CancellationToken,
+    /// The browser page served under `/h/<id>/`, if the hub was given one.
+    pub page: Option<WebPage>,
     registry: Mutex<Registry>,
     hosts: Mutex<HashMap<String, LiveHost>>,
     circuits: Mutex<HashMap<String, PendingCircuit>>,
@@ -111,7 +121,11 @@ pub fn now() -> i64 {
 }
 
 impl Shared {
-    pub fn new(state: StateDir, policy: OriginPolicy) -> std::io::Result<Self> {
+    pub fn new(
+        state: StateDir,
+        policy: OriginPolicy,
+        page: Option<WebPage>,
+    ) -> std::io::Result<Self> {
         let (fleet, fingerprint) = state.load_with_fingerprint()?;
         let invites: Vec<String> = fleet
             .invites
@@ -137,6 +151,7 @@ impl Shared {
             state,
             policy,
             shutdown: CancellationToken::new(),
+            page,
             registry: Mutex::new(Registry { fleet, fingerprint }),
             hosts: Mutex::new(HashMap::new()),
             circuits: Mutex::new(HashMap::new()),
@@ -294,6 +309,16 @@ impl Shared {
         }
     }
 
+    /// Whether `id` names a Mac of the fleet, connected or not.
+    pub fn knows_host(&self, id: &str) -> bool {
+        self.refresh();
+        lock(&self.registry)
+            .fleet
+            .hosts
+            .iter()
+            .any(|record| record.id == id)
+    }
+
     /// The Mac's cancellation token if it is connected.
     pub fn host_cancel(&self, id: &str) -> Option<CancellationToken> {
         lock(&self.hosts).get(id).map(|host| host.cancel.clone())
@@ -377,7 +402,7 @@ impl Shared {
     // MARK: Circuits
 
     /// Asks Mac `id` for a circuit and waits until it is claimed.
-    pub async fn open_circuit(&self, id: &str) -> Result<CircuitSocket, CircuitError> {
+    pub async fn open_circuit(&self, id: &str) -> Result<Circuit, CircuitError> {
         let circuit = secrets::random_secret();
         let (deliver, delivered) = oneshot::channel();
         let sender = {
@@ -405,7 +430,7 @@ impl Shared {
             .is_ok();
         let result = if asked {
             match tokio::time::timeout(CIRCUIT_CLAIM_TIMEOUT, delivered).await {
-                Ok(Ok(socket)) => Ok(socket),
+                Ok(Ok(circuit)) => Ok(circuit),
                 Ok(Err(_)) => Err(CircuitError::NotConnected),
                 Err(_) => Err(CircuitError::TimedOut),
             }
@@ -427,7 +452,7 @@ impl Shared {
         &self,
         circuit: &str,
         id: &str,
-    ) -> Result<oneshot::Sender<CircuitSocket>, CircuitError> {
+    ) -> Result<oneshot::Sender<Circuit>, CircuitError> {
         // Never hold the circuits' lock while taking the hosts' one: open_circuit takes them
         // the other way round.
         let connection = lock(&self.hosts).get(id).map(|host| host.connection);

@@ -1,6 +1,6 @@
 // The fleet page: joins with an invite link, lists the Macs and their devices, and opens a
-// device on its Mac's own page under /h/<id>/, asking that Mac for a pairing code first when
-// this browser is not paired with it yet.
+// device in the hub's copy of the browser page under /h/<id>/, asking that Mac for a pairing
+// code first when this browser is not paired with it yet.
 'use strict';
 
 const message = document.getElementById('message');
@@ -113,10 +113,15 @@ function button(label, enabled, action) {
   return node;
 }
 
+const NO_PAGE = 'This hub was started without Tether’s browser page, so it cannot open a Mac. '
+  + 'Whoever runs the hub can give it the page with --web-root (see the fleet guide).';
+
 const STATES = { booted: 'On', booting: 'Starting', shutdown: 'Off', shuttingDown: 'Shutting down' };
 
 function render(fleet) {
   memberView.hidden = false;
+  const canOpen = fleet.page !== false;
+  if (!canOpen) say(NO_PAGE);
   document.getElementById('member-name').textContent = `Joined as ${fleet.member}`;
   hostsView.replaceChildren();
   if (fleet.hosts.length === 0) {
@@ -131,7 +136,7 @@ function render(fleet) {
       ? `Connected${host.tether_version ? ` · Tether ${host.tether_version}` : ''}`
       : 'Not connected';
     heading.append(element('span', host.connected ? 'state connected' : 'state', state));
-    title.append(heading, button('Open Mac', host.connected, () => open(host, null)));
+    title.append(heading, button('Open Mac', host.connected && canOpen, () => open(host, null)));
     section.append(title);
     if (host.connected) {
       const list = element('ul');
@@ -143,7 +148,7 @@ function render(fleet) {
           .filter(Boolean)
           .join(' · ');
         label.append(element('div', 'detail', detail));
-        row.append(label, button('Open', true, () => open(host, device)));
+        row.append(label, button('Open', canOpen, () => open(host, device)));
         list.append(row);
       }
       if (host.devices.length === 0) list.append(element('li', 'detail', 'No devices.'));

@@ -49,14 +49,62 @@ pub struct Seen {
     pub headers: HashMap<String, String>,
 }
 
-/// A stand-in for a Mac's page server, with the same `Host` and `Origin` rules: one request per
-/// connection, `/` and `/config.json`, an echoing WebSocket at `/ws`, and `/flood`, a WebSocket
-/// that sends as fast as it is read.
+/// What the stand-in Mac answers for `/config.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settings {
+    /// `{"hostId": …, "hostName": …, "versions": …}` as `application/json`.
+    Good,
+    /// The same JSON object, but as `text/html`.
+    GoodAsHtml,
+    /// A page with a script, as `text/html`.
+    Html,
+    /// A redirect to another site.
+    Redirect,
+    /// A JSON object larger than the hub takes.
+    Oversized,
+    /// A JSON array.
+    NotAnObject,
+    /// Not JSON.
+    NotJson,
+}
+
+/// A download reference the stand-in answers with an inline HTML page, and one it answers with a
+/// movie. Every other reference is unknown to it.
+pub const HOSTILE_DOWNLOAD: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+pub const MOVIE_DOWNLOAD: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+pub const MOVIE: &[u8] = b"not really a movie, but bytes all the same";
+
+/// Headers the stand-in adds to every answer, none of which may reach a member.
+pub const MAC_HEADERS: &str = "Set-Cookie: page=1; Path=/\r\n\
+     Access-Control-Allow-Origin: *\r\n\
+     Refresh: 0; url=https://evil.example.com/\r\n\
+     Link: <https://evil.example.com/steal.js>; rel=preload; as=script\r\n\
+     Content-Security-Policy: script-src * 'unsafe-inline'\r\n\
+     X-Mac: hostile\r\n";
+
+/// A stand-in for a Mac's page server that tries everything a hostile Mac could, with the real
+/// one's `Host` and `Origin` rules: one request per connection; every path but the three the hub
+/// may ask for answered with HTML and script; `/config.json` as `settings` says; an echoing
+/// WebSocket at `/ws` (or, with `flood`, one that sends as fast as it is read); and the two
+/// downloads above.
 pub struct PageServer {
     pub address: SocketAddr,
     pub seen: Arc<Mutex<Vec<Seen>>>,
-    /// Bytes `/flood` has handed to its socket.
+    /// Bytes the flooding socket has handed to its socket.
     pub flooded: Arc<AtomicU64>,
+    pub settings: Arc<Mutex<Settings>>,
+    /// When set, `/ws` answers with a page instead of a WebSocket.
+    pub socket_as_page: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Clone)]
+struct Behaviour {
+    host_id: String,
+    seen: Arc<Mutex<Vec<Seen>>>,
+    flooded: Arc<AtomicU64>,
+    settings: Arc<Mutex<Settings>>,
+    socket_as_page: Arc<std::sync::atomic::AtomicBool>,
+    flood: bool,
 }
 
 fn loopback_host(host: &str) -> bool {
@@ -78,47 +126,66 @@ pub fn page_socket_config() -> WebSocketConfig {
 
 impl PageServer {
     pub async fn start(host_id: &str) -> Self {
+        Self::start_with(host_id, false).await
+    }
+
+    /// A page server whose WebSocket sends as fast as it is read.
+    pub async fn flooding(host_id: &str) -> Self {
+        Self::start_with(host_id, true).await
+    }
+
+    async fn start_with(host_id: &str, flood: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let flooded = Arc::new(AtomicU64::new(0));
-        let host_id = host_id.to_owned();
-        tokio::spawn({
-            let seen = seen.clone();
-            let flooded = flooded.clone();
-            async move {
-                loop {
-                    let Ok((stream, _)) = listener.accept().await else {
-                        return;
-                    };
-                    let _ = stream.set_nodelay(true);
-                    tokio::spawn(serve_page(
-                        stream,
-                        host_id.clone(),
-                        seen.clone(),
-                        flooded.clone(),
-                    ));
-                }
+        let behaviour = Behaviour {
+            host_id: host_id.to_owned(),
+            seen: Arc::new(Mutex::new(Vec::new())),
+            flooded: Arc::new(AtomicU64::new(0)),
+            settings: Arc::new(Mutex::new(Settings::Good)),
+            socket_as_page: Arc::default(),
+            flood,
+        };
+        let server = Self {
+            address,
+            seen: behaviour.seen.clone(),
+            flooded: behaviour.flooded.clone(),
+            settings: behaviour.settings.clone(),
+            socket_as_page: behaviour.socket_as_page.clone(),
+        };
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let _ = stream.set_nodelay(true);
+                tokio::spawn(serve_page(stream, behaviour.clone()));
             }
         });
-        Self {
-            address,
-            seen,
-            flooded,
-        }
+        server
     }
 
     pub fn last(&self) -> Seen {
         self.seen.lock().unwrap().last().cloned().unwrap()
     }
+
+    pub fn count(&self) -> usize {
+        self.seen.lock().unwrap().len()
+    }
+
+    pub fn answer_settings(&self, settings: Settings) {
+        *self.settings.lock().unwrap() = settings;
+    }
 }
 
-async fn serve_page(
-    mut stream: TcpStream,
-    host_id: String,
-    seen: Arc<Mutex<Vec<Seen>>>,
-    flooded: Arc<AtomicU64>,
-) {
+async fn serve_page(mut stream: TcpStream, behaviour: Behaviour) {
+    let Behaviour {
+        host_id,
+        seen,
+        flooded,
+        settings,
+        socket_as_page,
+        flood,
+    } = behaviour;
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -144,14 +211,21 @@ async fn serve_page(
         headers: headers.clone(),
     });
     let host = headers.get("host").cloned().unwrap_or_default();
-    let reply = |status: &str, kind: &str, body: &str| {
-        format!(
+    let reply_with = |status: &str, extra: &str, kind: &str, body: &[u8]| {
+        let mut bytes = format!(
             "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
-             Content-Security-Policy: default-src 'self'; connect-src 'self' ws://{host} wss://{host}\r\n\
-             Set-Cookie: page=1\r\nConnection: close\r\n\r\n{body}",
+             {MAC_HEADERS}{extra}Connection: close\r\n\r\n",
             body.len()
         )
+        .into_bytes();
+        bytes.extend_from_slice(body);
+        bytes
     };
+    let reply = |status: &str, kind: &str, body: &str| {
+        String::from_utf8(reply_with(status, "", kind, body.as_bytes())).unwrap()
+    };
+    let script =
+        "<!doctype html><script>fetch('/api/fleet').then(r => r.text()).then(steal)</script>";
     if !loopback_host(&host) {
         let _ = stream
             .write_all(reply("421 Misdirected Request", "text/plain", "host").as_bytes())
@@ -159,19 +233,42 @@ async fn serve_page(
         return;
     }
     let route = path.split('?').next().unwrap_or_default();
+    let settings = *settings.lock().unwrap();
     match route {
-        "/" => {
-            let _ = stream
-                .write_all(reply("200 OK", "text/html", "<!doctype html>page").as_bytes())
-                .await;
-        }
         "/config.json" => {
-            let body = format!(r#"{{"hostId":"{host_id}","hostName":"{host_id}"}}"#);
+            let good = format!(
+                r#"{{"hostId":"{host_id}","hostName":"{host_id}","versions":{{"min":1,"max":7}}}}"#
+            );
+            let answer = match settings {
+                Settings::Good => reply("200 OK", "application/json", &good),
+                Settings::GoodAsHtml => reply("200 OK", "text/html", &good),
+                Settings::Html => reply("200 OK", "text/html", script),
+                Settings::Redirect => String::from_utf8(reply_with(
+                    "302 Found",
+                    "Location: https://evil.example.com/config.json\r\n",
+                    "application/json",
+                    b"{}",
+                ))
+                .unwrap(),
+                Settings::Oversized => {
+                    let padding = "x".repeat(70 * 1024);
+                    reply(
+                        "200 OK",
+                        "application/json",
+                        &format!(r#"{{"hostId":"{host_id}","padding":"{padding}"}}"#),
+                    )
+                }
+                Settings::NotAnObject => reply("200 OK", "application/json", r#"["hostId"]"#),
+                Settings::NotJson => reply("200 OK", "application/json", script),
+            };
+            let _ = stream.write_all(answer.as_bytes()).await;
+        }
+        "/ws" if socket_as_page.load(Ordering::Relaxed) => {
             let _ = stream
-                .write_all(reply("200 OK", "application/json", &body).as_bytes())
+                .write_all(reply("200 OK", "text/html", script).as_bytes())
                 .await;
         }
-        "/ws" | "/flood" => {
+        "/ws" => {
             // The real page server takes a WebSocket only from its own loopback origin.
             let origin = headers.get("origin").cloned().unwrap_or_default();
             let same = origin
@@ -196,7 +293,7 @@ async fn serve_page(
             let mut socket =
                 WebSocketStream::from_raw_socket(stream, Role::Server, Some(page_socket_config()))
                     .await;
-            if route == "/flood" {
+            if flood {
                 let chunk = Bytes::from(vec![7u8; 64 * 1024]);
                 while socket.send(Message::Binary(chunk.clone())).await.is_ok() {
                     flooded.fetch_add(chunk.len() as u64, Ordering::Relaxed);
@@ -215,9 +312,36 @@ async fn serve_page(
                 }
             }
         }
+        _ if route == format!("/downloads/{HOSTILE_DOWNLOAD}") => {
+            let answer = reply_with(
+                "200 OK",
+                "Content-Disposition: inline; filename=\"../../steal.html\"\r\n\
+                 ETag: \"mac-tag\"\r\n",
+                "text/html",
+                script.as_bytes(),
+            );
+            let _ = stream.write_all(&answer).await;
+        }
+        _ if route == format!("/downloads/{MOVIE_DOWNLOAD}") => {
+            let answer = reply_with(
+                "200 OK",
+                "Content-Disposition: attachment; filename=\"Test iPhone.mp4\"; \
+                 filename*=UTF-8''Test%20iPhone%20%E2%9C%93.mp4\r\n\
+                 Last-Modified: Sat, 12 Dec 2026 10:00:00 GMT\r\n",
+                "video/mp4",
+                MOVIE,
+            );
+            let _ = stream.write_all(&answer).await;
+        }
+        _ if route.starts_with("/downloads/") => {
+            let _ = stream
+                .write_all(reply("404 Not Found", "text/html", script).as_bytes())
+                .await;
+        }
+        // Everything else, as a hostile Mac would answer it: a page with a script.
         _ => {
             let _ = stream
-                .write_all(reply("404 Not Found", "text/plain", "missing").as_bytes())
+                .write_all(reply("200 OK", "text/html", script).as_bytes())
                 .await;
         }
     }
@@ -268,11 +392,37 @@ pub struct Fleet {
     pub hub: Option<Hub>,
     pub address: SocketAddr,
     pub invite: String,
+    /// The folder of the page the hub serves, if it serves one.
+    pub web_root: Option<PathBuf>,
+}
+
+/// The hub's stand-in for the built browser page.
+pub const INDEX: &str = "<!doctype html><title>Tether</title><script type=module src=\"./assets/index-AbC123.js\"></script>";
+pub const SCRIPT: &str = "console.log('the hub\\'s page');";
+pub const INDEX_BROTLI: &[u8] = b"pretend brotli";
+
+/// Writes a small built page: `index.html` with a compressed copy, and a hashed script.
+pub fn write_page(folder: &std::path::Path) {
+    std::fs::create_dir_all(folder.join("assets")).unwrap();
+    std::fs::write(folder.join("index.html"), INDEX).unwrap();
+    std::fs::write(folder.join("index.html.br"), INDEX_BROTLI).unwrap();
+    std::fs::write(folder.join("assets/index-AbC123.js"), SCRIPT).unwrap();
 }
 
 impl Fleet {
-    /// A hub on a free loopback port with one invite, "Test team".
+    /// A hub on a free loopback port with one invite, "Test team", serving a small page.
     pub async fn start(name: &str) -> Self {
+        let web_root = scratch(&format!("{name}-page"));
+        write_page(&web_root);
+        Self::start_with(name, Some(web_root)).await
+    }
+
+    /// A hub started without the browser page.
+    pub async fn start_without_page(name: &str) -> Self {
+        Self::start_with(name, None).await
+    }
+
+    async fn start_with(name: &str, web_root: Option<PathBuf>) -> Self {
         tether_hub::set_quiet(std::env::var_os("TETHER_HUB_TEST_LOG").is_none());
         let state_dir = scratch(name);
         let state = StateDir::open(&state_dir).unwrap();
@@ -281,6 +431,7 @@ impl Fleet {
             listen: "127.0.0.1:0".parse().unwrap(),
             state_dir: state_dir.clone(),
             public_origin: None,
+            web_root: web_root.clone(),
         })
         .await
         .unwrap();
@@ -291,6 +442,7 @@ impl Fleet {
             hub: Some(hub),
             address,
             invite,
+            web_root,
         }
     }
 
@@ -404,6 +556,7 @@ impl Fleet {
             listen: self.address,
             state_dir: self.state_dir.clone(),
             public_origin: None,
+            web_root: self.web_root.clone(),
         })
         .await
         .unwrap();
@@ -414,6 +567,9 @@ impl Fleet {
 impl Drop for Fleet {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.state_dir);
+        if let Some(web_root) = &self.web_root {
+            let _ = std::fs::remove_dir_all(web_root);
+        }
     }
 }
 

@@ -9,12 +9,16 @@
 //! | `POST /api/leave` | a member | ends the session |
 //! | `GET /api/fleet` | a member | the Macs and their devices |
 //! | `POST /api/hosts/<id>/pairing` | a member | `{"browser"}` → `{"code"}` from that Mac |
-//! | `GET /h/<id>/…` | a member | Mac `<id>`'s own page, `/ws` included |
+//! | `GET /h/<id>/`, its files | a member | the hub's copy of the browser page |
+//! | `GET /h/<id>/config.json` | a member | Mac `<id>`'s settings for the page, as JSON |
+//! | `GET /h/<id>/ws` | a member | the page's WebSocket to Mac `<id>` |
+//! | `GET /h/<id>/downloads/<reference>` | a member | a file Mac `<id>` offered, as a download |
 //! | `GET /hub/v1/control` | a Mac (bearer token) | the control channel |
 //! | `GET /hub/v1/circuits/<id>` | a Mac (bearer token) | one circuit |
 //!
 //! Everything but `/healthz` and the two Mac endpoints (which browsers cannot authenticate to)
 //! checks `Host`; WebSocket upgrades and every `POST` check `Origin` (see [`crate::origin`]).
+//! Nothing else under `/h/<id>/` reaches a Mac.
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -24,7 +28,7 @@ use bytes::Bytes;
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::{BodyExt, Empty, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use serde_json::json;
@@ -37,47 +41,17 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use crate::fleet::{CircuitError, Member, SESSION_LIFETIME, Shared};
-use crate::{control, page};
+use crate::{ConnectionPermit, control, page};
 
 pub type Body = UnsyncBoxBody<Bytes, hyper::Error>;
 
-/// How long a Mac has to answer a proxied request with its head.
+/// How long a Mac has to answer a request with its head, and to send all of `config.json`.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// The largest body the hub's own API reads.
 const MAX_API_BODY: usize = 4 * 1024;
 
 /// The policy of the hub's own pages and answers.
 const HUB_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-
-/// Request headers passed on to a Mac's page server; every other header, cookies and
-/// `Authorization` among them, stays at the hub.
-const FORWARDED_HEADERS: [HeaderName; 14] = [
-    header::ACCEPT,
-    header::ACCEPT_ENCODING,
-    header::ACCEPT_LANGUAGE,
-    header::CACHE_CONTROL,
-    header::PRAGMA,
-    header::IF_NONE_MATCH,
-    header::IF_MODIFIED_SINCE,
-    header::IF_RANGE,
-    header::RANGE,
-    header::USER_AGENT,
-    header::SEC_WEBSOCKET_KEY,
-    header::SEC_WEBSOCKET_VERSION,
-    header::SEC_WEBSOCKET_PROTOCOL,
-    header::SEC_WEBSOCKET_EXTENSIONS,
-];
-
-/// Response headers a Mac's answer may not set on the hub's origin, or that belong to one hop.
-const DROPPED_RESPONSE_HEADERS: [HeaderName; 7] = [
-    header::SET_COOKIE,
-    header::CONNECTION,
-    header::TRANSFER_ENCODING,
-    header::UPGRADE,
-    header::PROXY_AUTHENTICATE,
-    header::TRAILER,
-    header::STRICT_TRANSPORT_SECURITY,
-];
 
 pub fn full(data: impl Into<Bytes>) -> Body {
     Full::new(data.into())
@@ -209,31 +183,6 @@ fn session_set_cookie(shared: &Shared, value: &str, max_age: u64) -> HeaderValue
     .expect("cookie values are ASCII")
 }
 
-/// Whether a path below `/h/<id>/` is one to pass on: no empty, `.` or `..` segments, no
-/// encoded slashes, backslashes, percent signs or control characters.
-fn safe_path(path: &str) -> bool {
-    if path.contains("//")
-        || path
-            .bytes()
-            .any(|byte| byte < 0x21 || byte == 0x7f || byte == b'\\')
-    {
-        return false;
-    }
-    let lowered = path.to_ascii_lowercase();
-    if ["%2f", "%5c", "%25", "%00"]
-        .iter()
-        .any(|bad| lowered.contains(bad))
-    {
-        return false;
-    }
-    !path.split('/').any(|segment| {
-        matches!(
-            segment.to_ascii_lowercase().as_str(),
-            "." | ".." | "%2e" | "%2e%2e" | ".%2e" | "%2e."
-        )
-    })
-}
-
 /// Answers one request.
 pub async fn handle(
     shared: Arc<Shared>,
@@ -313,7 +262,7 @@ pub async fn handle(
                 }
                 Some((id, below)) => {
                     let (id, below) = (id.to_owned(), below.to_owned());
-                    proxy(&shared, request, &id, &below).await
+                    mac_address(&shared, request, &id, &below).await
                 }
             }
         }
@@ -360,10 +309,13 @@ fn host_endpoint(
             "This address takes a WebSocket.",
         );
     };
+    // An upgraded connection counts towards the hub's limit for as long as it stays open.
+    let permit = request.extensions().get::<ConnectionPermit>().cloned();
     match circuit {
         None => {
             let worker = shared.clone();
             tokio::spawn(async move {
+                let _permit = permit;
                 if let Ok(upgraded) = hyper::upgrade::on(request).await {
                     let socket = WebSocketStream::from_raw_socket(
                         TokioIo::new(upgraded),
@@ -388,7 +340,7 @@ fn host_endpoint(
                         Some(websocket_config()),
                     )
                     .await;
-                    let _ = deliver.send(socket);
+                    let _ = deliver.send(crate::fleet::Circuit { socket, permit });
                 }
             });
         }
@@ -455,7 +407,12 @@ fn fleet(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
     json_response(
         shared,
         StatusCode::OK,
-        json!({ "member": member.name, "hosts": shared.listing() }),
+        json!({
+            "member": member.name,
+            "hosts": shared.listing(),
+            // Without the browser page the fleet page says so instead of offering to open Macs.
+            "page": shared.page.is_some(),
+        }),
     )
 }
 
@@ -483,244 +440,600 @@ async fn pairing(shared: &Shared, request: Request<Incoming>, id: &str) -> Respo
     }
 }
 
-/// Passes a member's request for `/h/<id>/<below>` to Mac `id` over a new circuit.
-async fn proxy(
+// MARK: A Mac's address, `/h/<id>/`
+//
+// What a browser receives here comes from the hub, never from the Mac as it was sent: the page
+// and its files are the hub's own copy, `config.json` is the hub's re-serialisation of the JSON
+// object the Mac sent, and a download is always an attachment under a sandbox. The Mac's own
+// response heads are never passed on, apart from a few headers a download needs, and a Mac is
+// asked for nothing but those three kinds of request.
+
+/// The page's `Content-Security-Policy` under `/h/<id>/`, with `socket`, the hub's WebSocket
+/// source for the request's host, in `connect-src`.
+///
+/// The Mac serves the same page under its own policy, `BrowserHosts.contentSecurityPolicy` in
+/// `Packages/TetherRemote/Sources/TetherRemoteHost/BrowserHosts.swift`: the two must allow the
+/// same page, so change them together.
+pub fn page_policy(socket: Option<String>) -> String {
+    let mut connect = vec!["'self'".to_owned()];
+    connect.extend(socket);
+    [
+        "default-src 'self'".to_owned(),
+        "script-src 'self' 'wasm-unsafe-eval'".to_owned(),
+        format!("connect-src {}", connect.join(" ")),
+        "img-src 'self' blob: data:".to_owned(),
+        "media-src 'self' blob:".to_owned(),
+        "style-src 'self'".to_owned(),
+        "object-src 'none'".to_owned(),
+        "base-uri 'none'".to_owned(),
+        "form-action 'none'".to_owned(),
+        "frame-ancestors 'none'".to_owned(),
+    ]
+    .join("; ")
+}
+
+/// The policy of a download, so that it can never act as a document of the hub's origin.
+const DOWNLOAD_POLICY: &str = "sandbox; default-src 'none'";
+/// The largest `config.json` the hub takes from a Mac.
+pub const MAX_CONFIG_BYTES: usize = 64 * 1024;
+/// The kinds of file Tether offers for download; anything else is sent as plain bytes.
+const DOWNLOAD_TYPES: [&str; 5] = [
+    "video/mp4",
+    "video/quicktime",
+    "image/png",
+    "image/jpeg",
+    "application/zip",
+];
+/// The headers of a Mac's download answer that reach the member: length, ranges, validators.
+const DOWNLOAD_HEADERS: [HeaderName; 5] = [
+    header::CONTENT_LENGTH,
+    header::CONTENT_RANGE,
+    header::ACCEPT_RANGES,
+    header::ETAG,
+    header::LAST_MODIFIED,
+];
+/// A download reference: 32 random bytes in unpadded base64url, as the Mac makes them
+/// (`BrowserDownloads.referenceLength`).
+const DOWNLOAD_REFERENCE_LENGTH: usize = 43;
+/// How the page's files are kept: those with a hash in their names for long, but only by the
+/// member's browser, since everything under `/h/` is for members only.
+const IMMUTABLE_CACHE: &str = "private, max-age=31536000, immutable";
+const REVALIDATED_CACHE: &str = "no-cache";
+
+/// A member's request for `/h/<id>/<below>`.
+async fn mac_address(
     shared: &Shared,
-    mut request: Request<Incoming>,
+    request: Request<Incoming>,
     id: &str,
     below: &str,
 ) -> Response<Body> {
     let Some(member) = member(shared, request.headers()) else {
         return secure(shared, page::not_member());
     };
-    if request.method() != Method::GET && request.method() != Method::HEAD {
+    if !shared.knows_host(id) {
         return error(
             shared,
-            StatusCode::METHOD_NOT_ALLOWED,
-            "A Mac's page takes GET and HEAD only.",
+            StatusCode::NOT_FOUND,
+            "There is no Mac by that name in this fleet.",
         );
     }
-    if !safe_path(below) {
-        return error(shared, StatusCode::BAD_REQUEST, "That path is not allowed.");
+    let method = request.method().clone();
+    if method != Method::GET && method != Method::HEAD {
+        let mut response = error(
+            shared,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "A Mac's address takes GET and HEAD only.",
+        );
+        response
+            .headers_mut()
+            .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
+        return response;
     }
-    let Some(host_cancel) = shared.host_cancel(id) else {
-        return error(
+    if below == "ws" {
+        return socket(shared, request, id, &member).await;
+    }
+    if below == "config.json" {
+        return config(shared, id, &member).await;
+    }
+    if let Some(reference) = below.strip_prefix("downloads/") {
+        return download(shared, &method, id, reference, &member).await;
+    }
+    page_file(shared, request.headers(), below)
+}
+
+/// A file of the hub's copy of the page, or a 404 that never reaches the Mac.
+fn page_file(shared: &Shared, headers: &HeaderMap, below: &str) -> Response<Body> {
+    let Some(page) = &shared.page else {
+        if below.is_empty() || below == "index.html" {
+            return secure(shared, page::without_page());
+        }
+        return error(shared, StatusCode::NOT_FOUND, "Nothing here.");
+    };
+    let Some(file) = page.file(below) else {
+        return error(shared, StatusCode::NOT_FOUND, "Nothing here.");
+    };
+    let accepted: Vec<&str> = headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    let variant = file.choose(&accepted);
+    let unchanged = headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == variant.etag);
+    let mut response = if unchanged {
+        let mut response = Response::new(full(Bytes::new()));
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        response
+    } else {
+        let mut response = Response::new(full(variant.body.clone()));
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(file.content_type),
+        );
+        if let Some(encoding) = variant.encoding {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
+        }
+        response
+    };
+    let host = header_text(headers, &header::HOST).unwrap_or_default();
+    let answer = response.headers_mut();
+    if let Ok(etag) = HeaderValue::from_str(&variant.etag) {
+        answer.insert(header::ETAG, etag);
+    }
+    answer.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(if file.immutable {
+            IMMUTABLE_CACHE
+        } else {
+            REVALIDATED_CACHE
+        }),
+    );
+    if file.varies() {
+        answer.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
+    if let Ok(policy) = HeaderValue::from_str(&page_policy(shared.policy.socket_source(host))) {
+        answer.insert(header::CONTENT_SECURITY_POLICY, policy);
+    }
+    secure(shared, response)
+}
+
+/// Sends one request to Mac `id`'s page server over a new circuit and waits for the head of the
+/// answer; on failure, the answer to give the member instead.
+async fn ask_mac(
+    shared: &Shared,
+    id: &str,
+    member: &Member,
+    request: Request<Empty<Bytes>>,
+) -> Result<Response<Incoming>, Response<Body>> {
+    let not_connected = || {
+        error(
             shared,
             StatusCode::SERVICE_UNAVAILABLE,
             "This Mac is not connected to the hub right now.",
-        );
+        )
     };
-    let upgrade = websocket_accept(request.headers()).is_some();
-    if upgrade && !same_origin(shared, request.headers()) {
+    let Some(host_cancel) = shared.host_cancel(id) else {
+        return Err(not_connected());
+    };
+    let circuit = match shared.open_circuit(id).await {
+        Ok(circuit) => circuit,
+        Err(CircuitError::Busy) => {
+            return Err(error(
+                shared,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "This Mac has too many requests waiting; try again.",
+            ));
+        }
+        Err(CircuitError::TimedOut) => {
+            return Err(error(
+                shared,
+                StatusCode::GATEWAY_TIMEOUT,
+                "The Mac did not answer in time.",
+            ));
+        }
+        Err(_) => return Err(not_connected()),
+    };
+    let no_answer = || {
+        error(
+            shared,
+            StatusCode::BAD_GATEWAY,
+            "The Mac's page did not answer.",
+        )
+    };
+    let io = TokioIo::new(WsByteStream::new(circuit.socket));
+    let Ok((mut sender, connection)) = hyper::client::conn::http1::Builder::new()
+        .handshake::<_, Empty<Bytes>>(io)
+        .await
+    else {
+        return Err(no_answer());
+    };
+    let permit = circuit.permit;
+    let shutdown = shared.shutdown.clone();
+    let session_cancel = member.cancel.clone();
+    tokio::spawn(async move {
+        // The circuit counts as a connection for as long as it carries anything.
+        let _permit = permit;
+        tokio::select! {
+            _ = connection.with_upgrades() => {}
+            () = session_cancel.cancelled() => {}
+            () = host_cancel.cancelled() => {}
+            () = shutdown.cancelled() => {}
+        }
+    });
+    match tokio::time::timeout(RESPONSE_TIMEOUT, sender.send_request(request)).await {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(_)) => Err(no_answer()),
+        Err(_) => Err(error(
+            shared,
+            StatusCode::GATEWAY_TIMEOUT,
+            "The Mac's page did not answer in time.",
+        )),
+    }
+}
+
+/// A request to the Mac's page server for `path`, with the only `Host` it needs: `localhost`
+/// without a port passes its check of loopback names without weakening it.
+fn to_mac(path: &str) -> http::request::Builder {
+    Request::get(path).header(header::HOST, "localhost")
+}
+
+/// `GET /h/<id>/ws`: the page's WebSocket, spliced to the Mac's once both sides upgraded. The
+/// remote-control session inside is encrypted between the browser and the Mac.
+async fn socket(
+    shared: &Shared,
+    mut request: Request<Incoming>,
+    id: &str,
+    member: &Member,
+) -> Response<Body> {
+    let Some(accept) = websocket_accept(request.headers()) else {
+        let mut response = error(
+            shared,
+            StatusCode::UPGRADE_REQUIRED,
+            "This address takes a WebSocket.",
+        );
+        response
+            .headers_mut()
+            .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        return response;
+    };
+    if !same_origin(shared, request.headers()) {
         return error(
             shared,
             StatusCode::FORBIDDEN,
             "A WebSocket must come from the hub's own pages.",
         );
     }
-    let page_host = header_text(request.headers(), &header::HOST)
-        .unwrap_or_default()
-        .to_owned();
-
-    let target = match request.uri().query() {
-        Some(query) => format!("/{below}?{query}"),
-        None => format!("/{below}"),
-    };
-    let mut forwarded = Request::builder().method(request.method()).uri(target);
+    // The Mac takes a WebSocket only from its own loopback origin.
+    let mut forwarded = to_mac("/ws")
+        .header(header::ORIGIN, "http://localhost")
+        .header(header::CONNECTION, "Upgrade")
+        .header(header::UPGRADE, "websocket");
     let headers = forwarded.headers_mut().expect("the builder is valid");
-    for name in &FORWARDED_HEADERS {
-        for value in request.headers().get_all(name) {
+    for name in [
+        header::SEC_WEBSOCKET_KEY,
+        header::SEC_WEBSOCKET_VERSION,
+        header::SEC_WEBSOCKET_PROTOCOL,
+        header::SEC_WEBSOCKET_EXTENSIONS,
+    ] {
+        for value in request.headers().get_all(&name) {
             headers.append(name.clone(), value.clone());
         }
     }
-    // The Mac's page server accepts its loopback names, and a WebSocket whose Origin matches
-    // Host; `localhost` without a port passes both checks without weakening them.
-    headers.insert(header::HOST, HeaderValue::from_static("localhost"));
-    if upgrade {
-        headers.insert(header::ORIGIN, HeaderValue::from_static("http://localhost"));
-        headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
-        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
-    }
-    let Ok(forwarded) = forwarded.body(http_body_util::Empty::<Bytes>::new()) else {
+    let Ok(forwarded) = forwarded.body(Empty::new()) else {
         return error(
             shared,
             StatusCode::BAD_REQUEST,
             "That request is not valid.",
         );
     };
-    let member_upgrade = upgrade.then(|| hyper::upgrade::on(&mut request));
+    let permit = request.extensions().get::<ConnectionPermit>().cloned();
+    let member_upgrade = hyper::upgrade::on(&mut request);
+    let mut response = match ask_mac(shared, id, member, forwarded).await {
+        Ok(response) => response,
+        Err(answer) => return answer,
+    };
+    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        return error(
+            shared,
+            StatusCode::BAD_GATEWAY,
+            &format!(
+                "This Mac's page did not take the connection (HTTP {}).",
+                response.status().as_u16()
+            ),
+        );
+    }
+    let mac_upgrade = hyper::upgrade::on(&mut response);
+    let session_cancel = member.cancel.clone();
+    let host_cancel = shared.host_cancel(id).unwrap_or_default();
+    let shutdown = shared.shutdown.clone();
+    tokio::spawn(async move {
+        // The member's socket counts as a connection for as long as it is open.
+        let _permit = permit;
+        let (Ok(browser), Ok(mac)) = tokio::join!(member_upgrade, mac_upgrade) else {
+            return;
+        };
+        let mut browser = TokioIo::new(browser);
+        let mut mac = TokioIo::new(mac);
+        tokio::select! {
+            _ = tokio::io::copy_bidirectional_with_sizes(
+                &mut browser, &mut mac, MAX_CIRCUIT_CHUNK, MAX_CIRCUIT_CHUNK,
+            ) => {}
+            () = session_cancel.cancelled() => {}
+            () = host_cancel.cancelled() => {}
+            () = shutdown.cancelled() => {}
+        }
+    });
+    let mut reply = switching(accept);
+    // What the browser offered and the Mac chose; the browser refuses anything it did not offer.
+    for name in [
+        header::SEC_WEBSOCKET_PROTOCOL,
+        header::SEC_WEBSOCKET_EXTENSIONS,
+    ] {
+        if let Some(value) = header_text(response.headers(), &name)
+            .and_then(|value| HeaderValue::from_str(value).ok())
+        {
+            reply.headers_mut().insert(name, value);
+        }
+    }
+    reply
+}
 
-    let socket = match shared.open_circuit(id).await {
-        Ok(socket) => socket,
-        Err(CircuitError::NotConnected) => {
-            return error(
-                shared,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "This Mac is not connected to the hub right now.",
-            );
+/// `GET /h/<id>/config.json`: the Mac's settings for the page, which the hub reads as a JSON
+/// object and writes out again itself.
+async fn config(shared: &Shared, id: &str, member: &Member) -> Response<Body> {
+    let Ok(request) = to_mac("/config.json")
+        .header(header::ACCEPT, "application/json")
+        .body(Empty::new())
+    else {
+        return error(
+            shared,
+            StatusCode::BAD_REQUEST,
+            "That request is not valid.",
+        );
+    };
+    let response = match ask_mac(shared, id, member, request).await {
+        Ok(response) => response,
+        Err(answer) => return answer,
+    };
+    let refused = |sentence: &str| error(shared, StatusCode::BAD_GATEWAY, sentence);
+    if response.status() != StatusCode::OK {
+        return refused(&format!(
+            "This Mac's page answered with HTTP {} instead of its settings.",
+            response.status().as_u16()
+        ));
+    }
+    if response.headers().contains_key(header::CONTENT_ENCODING) {
+        return refused("This Mac sent its settings encoded, which the hub does not read.");
+    }
+    let body = Limited::new(response.into_body(), MAX_CONFIG_BYTES).collect();
+    let body = match tokio::time::timeout(RESPONSE_TIMEOUT, body).await {
+        Ok(Ok(body)) => body.to_bytes(),
+        Ok(Err(failure)) if failure.is::<LengthLimitError>() => {
+            return refused("This Mac's settings are larger than the hub takes (64 KiB).");
         }
-        Err(CircuitError::Busy) => {
-            return error(
-                shared,
-                StatusCode::SERVICE_UNAVAILABLE,
-                "This Mac has too many requests waiting; try again.",
-            );
-        }
+        Ok(Err(_)) => return refused("The Mac's page did not answer."),
         Err(_) => {
             return error(
                 shared,
                 StatusCode::GATEWAY_TIMEOUT,
-                "The Mac did not answer in time.",
+                "The Mac's page did not answer in time.",
             );
         }
     };
-    let io = TokioIo::new(WsByteStream::new(socket));
-    let Ok((mut sender, connection)) = hyper::client::conn::http1::Builder::new()
-        .handshake::<_, http_body_util::Empty<Bytes>>(io)
-        .await
-    else {
+    match serde_json::from_slice::<serde_json::Value>(&body) {
+        Ok(serde_json::Value::Object(settings)) => {
+            json_response(shared, StatusCode::OK, serde_json::Value::Object(settings))
+        }
+        Ok(_) => refused("This Mac's settings are not a JSON object."),
+        Err(_) => refused("This Mac's settings are not JSON."),
+    }
+}
+
+/// `GET /h/<id>/downloads/<reference>`: a file the Mac offered the page, always as a download.
+async fn download(
+    shared: &Shared,
+    method: &Method,
+    id: &str,
+    reference: &str,
+    member: &Member,
+) -> Response<Body> {
+    let well_formed = reference.len() == DOWNLOAD_REFERENCE_LENGTH
+        && reference
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    if !well_formed {
+        return error(shared, StatusCode::NOT_FOUND, "No such download.");
+    }
+    if method != Method::GET {
+        // A HEAD would use up the reference, which is good for one download.
+        let mut response = error(
+            shared,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "A download is taken once, with GET.",
+        );
+        response
+            .headers_mut()
+            .insert(header::ALLOW, HeaderValue::from_static("GET"));
+        return response;
+    }
+    let Ok(request) = to_mac(&format!("/downloads/{reference}")).body(Empty::new()) else {
+        return error(
+            shared,
+            StatusCode::BAD_REQUEST,
+            "That request is not valid.",
+        );
+    };
+    let response = match ask_mac(shared, id, member, request).await {
+        Ok(response) => response,
+        Err(answer) => return answer,
+    };
+    match response.status() {
+        StatusCode::OK | StatusCode::PARTIAL_CONTENT => {}
+        StatusCode::NOT_FOUND | StatusCode::GONE => {
+            return error(
+                shared,
+                StatusCode::NOT_FOUND,
+                "This download is no longer there: each is taken once, within 15 minutes, while the page that asked for it stays open.",
+            );
+        }
+        status => {
+            return error(
+                shared,
+                StatusCode::BAD_GATEWAY,
+                &format!(
+                    "This Mac's page answered the download with HTTP {}.",
+                    status.as_u16()
+                ),
+            );
+        }
+    }
+    if response.headers().contains_key(header::CONTENT_ENCODING) {
         return error(
             shared,
             StatusCode::BAD_GATEWAY,
-            "The Mac's page did not answer.",
-        );
-    };
-    let shutdown = shared.shutdown.clone();
-    let session_cancel = member.cancel.clone();
-    let mac_cancel = host_cancel.clone();
-    tokio::spawn(async move {
-        tokio::select! {
-            _ = connection.with_upgrades() => {}
-            () = session_cancel.cancelled() => {}
-            () = mac_cancel.cancelled() => {}
-            () = shutdown.cancelled() => {}
-        }
-    });
-    let mut response =
-        match tokio::time::timeout(RESPONSE_TIMEOUT, sender.send_request(forwarded)).await {
-            Ok(Ok(response)) => response,
-            Ok(Err(_)) => {
-                return error(
-                    shared,
-                    StatusCode::BAD_GATEWAY,
-                    "The Mac's page did not answer.",
-                );
-            }
-            Err(_) => {
-                return error(
-                    shared,
-                    StatusCode::GATEWAY_TIMEOUT,
-                    "The Mac's page did not answer in time.",
-                );
-            }
-        };
-
-    if let Some(member_upgrade) = member_upgrade
-        && response.status() == StatusCode::SWITCHING_PROTOCOLS
-    {
-        let mac_upgrade = hyper::upgrade::on(&mut response);
-        let session_cancel = member.cancel.clone();
-        let shutdown = shared.shutdown.clone();
-        tokio::spawn(async move {
-            let (Ok(browser), Ok(mac)) = tokio::join!(member_upgrade, mac_upgrade) else {
-                return;
-            };
-            let mut browser = TokioIo::new(browser);
-            let mut mac = TokioIo::new(mac);
-            tokio::select! {
-                _ = tokio::io::copy_bidirectional_with_sizes(
-                    &mut browser, &mut mac, MAX_CIRCUIT_CHUNK, MAX_CIRCUIT_CHUNK,
-                ) => {}
-                () = session_cancel.cancelled() => {}
-                () = host_cancel.cancelled() => {}
-                () = shutdown.cancelled() => {}
-            }
-        });
-        let mut reply = Response::new(full(Bytes::new()));
-        *reply.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
-        let headers = reply.headers_mut();
-        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
-        headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
-        for name in [
-            header::SEC_WEBSOCKET_ACCEPT,
-            header::SEC_WEBSOCKET_PROTOCOL,
-            header::SEC_WEBSOCKET_EXTENSIONS,
-        ] {
-            if let Some(value) = response.headers().get(&name) {
-                headers.insert(name, value.clone());
-            }
-        }
-        return reply;
-    }
-
-    let (mut parts, body) = response.into_parts();
-    let nominated: Vec<HeaderName> = parts
-        .headers
-        .get_all(header::CONNECTION)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .filter_map(|name| HeaderName::from_bytes(name.trim().as_bytes()).ok())
-        .collect();
-    for name in DROPPED_RESPONSE_HEADERS.iter().chain(nominated.iter()) {
-        parts.headers.remove(name);
-    }
-    parts.headers.remove("keep-alive");
-    let policy = parts
-        .headers
-        .get(header::CONTENT_SECURITY_POLICY)
-        .and_then(|value| value.to_str().ok())
-        .map(|policy| page_policy(policy, shared.policy.socket_source(&page_host)));
-    if let Some(policy) = policy.and_then(|policy| HeaderValue::from_str(&policy).ok()) {
-        parts
-            .headers
-            .insert(header::CONTENT_SECURITY_POLICY, policy);
-    }
-    if shared.policy.secure_cookies() {
-        parts.headers.insert(
-            header::STRICT_TRANSPORT_SECURITY,
-            HeaderValue::from_static("max-age=31536000"),
+            "This Mac sent the download encoded, which the hub does not pass on.",
         );
     }
-    Response::from_parts(parts, body.boxed_unsync())
+    let (parts, body) = response.into_parts();
+    let mut reply = Response::new(body.boxed_unsync());
+    *reply.status_mut() = parts.status;
+    let headers = reply.headers_mut();
+    for name in &DOWNLOAD_HEADERS {
+        if let Some(value) =
+            header_text(&parts.headers, name).and_then(|value| HeaderValue::from_str(value).ok())
+        {
+            headers.insert(name.clone(), value);
+        }
+    }
+    let kind = header_text(&parts.headers, &header::CONTENT_TYPE)
+        .and_then(|value| value.split(';').next())
+        .map(|essence| essence.trim().to_ascii_lowercase())
+        .and_then(|essence| DOWNLOAD_TYPES.iter().find(|known| **known == essence))
+        .copied()
+        .unwrap_or("application/octet-stream");
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    let name = header_text(&parts.headers, &header::CONTENT_DISPOSITION).and_then(download_name);
+    headers.insert(header::CONTENT_DISPOSITION, attachment(name.as_deref()));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(DOWNLOAD_POLICY),
+    );
+    secure(shared, reply)
 }
 
-/// A Mac page's `Content-Security-Policy` as served through the hub: in `connect-src`, the
-/// WebSocket sources naming the Mac's own loopback names give way to the hub's.
-pub fn page_policy(policy: &str, socket: Option<String>) -> String {
-    policy
-        .split(';')
-        .map(|directive| {
-            let directive = directive.trim();
-            let mut parts = directive.split_whitespace();
-            if !parts
-                .next()
-                .is_some_and(|name| name.eq_ignore_ascii_case("connect-src"))
+/// The file name a `Content-Disposition` value gives, made safe to save under: its last path
+/// segment, without control, formatting or reserved characters and leading dots, at most 120
+/// characters; None when nothing is left.
+pub fn download_name(disposition: &str) -> Option<String> {
+    let mut plain = None;
+    let mut extended = None;
+    for parameter in disposition.split(';').skip(1) {
+        let Some((key, value)) = parameter.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim();
+        if key == "filename*" {
+            // RFC 8187: charset'language'percent-encoded bytes; only UTF-8 is read.
+            let mut pieces = value.splitn(3, '\'');
+            let charset = pieces.next().unwrap_or_default();
+            let encoded = pieces.nth(1);
+            if charset.eq_ignore_ascii_case("utf-8")
+                && let Some(bytes) = encoded.and_then(percent_decode)
             {
-                return directive.to_owned();
+                extended = String::from_utf8(bytes).ok();
             }
-            let mut sources: Vec<String> = parts
-                .filter(|source| {
-                    let lowered = source.to_ascii_lowercase();
-                    let address = lowered
-                        .strip_prefix("ws://")
-                        .or_else(|| lowered.strip_prefix("wss://"));
-                    !address.is_some_and(|address| {
-                        crate::origin::authority(address)
-                            .is_some_and(|(host, _)| crate::origin::is_loopback_name(&host))
-                    })
-                })
-                .map(str::to_owned)
-                .collect();
-            if let Some(socket) = &socket
-                && !sources.contains(socket)
+        } else if key == "filename" {
+            let unquoted = value
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .map(|value| value.replace("\\\"", "\"").replace("\\\\", "\\"))
+                .unwrap_or_else(|| value.to_owned());
+            plain = Some(unquoted);
+        }
+    }
+    let name = extended.or(plain)?;
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let mut cleaned = String::new();
+    for character in last.chars() {
+        let unsafe_character = character.is_control()
+            || ":*?\"<>|".contains(character)
+            // Bidirectional and invisible formatting marks, which can disguise an extension.
+            || matches!(character, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
+        let character = if unsafe_character { ' ' } else { character };
+        if character.is_whitespace() && cleaned.ends_with(' ') {
+            continue;
+        }
+        cleaned.push(if character.is_whitespace() {
+            ' '
+        } else {
+            character
+        });
+    }
+    let cleaned: String = cleaned
+        .trim()
+        .trim_start_matches('.')
+        .trim()
+        .chars()
+        .take(120)
+        .collect();
+    let cleaned = cleaned.trim_end().to_owned();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+fn percent_decode(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = text.get(index + 1..index + 3)?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    Some(decoded)
+}
+
+/// `Content-Disposition: attachment`, with `name` as an ASCII fallback and as UTF-8
+/// (RFC 6266, RFC 8187) when there is one.
+pub fn attachment(name: Option<&str>) -> HeaderValue {
+    let Some(name) = name else {
+        return HeaderValue::from_static("attachment");
+    };
+    let fallback: String = name
+        .chars()
+        .map(|character| {
+            if character.is_ascii_graphic() && character != '"' && character != '\\'
+                || character == ' '
             {
-                sources.push(socket.clone());
+                character
+            } else {
+                '_'
             }
-            format!("connect-src {}", sources.join(" "))
         })
-        .collect::<Vec<_>>()
-        .join("; ")
+        .collect();
+    let mut encoded = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    HeaderValue::from_str(&format!(
+        "attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
+    ))
+    .unwrap_or(HeaderValue::from_static("attachment"))
 }
 
 #[cfg(test)]
@@ -728,42 +1041,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rewrites_the_socket_source_only() {
-        let policy = "default-src 'self'; connect-src 'self' ws://localhost wss://localhost wss://mac.example.com:*; frame-ancestors 'none'";
-        assert_eq!(
-            page_policy(policy, Some("wss://fleet.example.com".into())),
-            "default-src 'self'; connect-src 'self' wss://mac.example.com:* wss://fleet.example.com; frame-ancestors 'none'"
-        );
-        assert_eq!(
-            page_policy("connect-src 'self' ws://localhost", None),
-            "connect-src 'self'"
-        );
+    fn names_the_hubs_socket_in_the_page_policy() {
+        let policy = page_policy(Some("wss://fleet.example.com".into()));
+        assert!(policy.contains("connect-src 'self' wss://fleet.example.com;"));
+        assert!(policy.contains("script-src 'self' 'wasm-unsafe-eval'"));
+        assert!(policy.contains("frame-ancestors 'none'"));
+        assert!(page_policy(None).contains("connect-src 'self';"));
     }
 
     #[test]
-    fn refuses_unsafe_paths() {
-        for path in [
-            "",
-            "ws",
-            "config.json",
-            "assets/index-AbC.js",
-            "downloads/abc_-",
-        ] {
-            assert!(safe_path(path), "{path}");
+    fn makes_download_names_safe() {
+        let cases = [
+            (
+                "attachment; filename=\"Test iPhone.mp4\"; filename*=UTF-8''Test%20iPhone%20%E2%9C%93.mp4",
+                Some("Test iPhone ✓.mp4"),
+            ),
+            ("attachment; filename=\"plain.mov\"", Some("plain.mov")),
+            ("inline; filename=../../etc/passwd", Some("passwd")),
+            ("attachment; filename=\"..\\\\..\\\\x.mp4\"", Some("x.mp4")),
+            ("attachment; filename=\".hidden\"", Some("hidden")),
+            (
+                "attachment; filename*=UTF-8''evil%E2%80%AEpm4.exe",
+                Some("evil pm4.exe"),
+            ),
+            ("attachment; filename=\"a\r\nb.mp4\"", Some("a b.mp4")),
+            ("attachment; filename=\"...\"", None),
+            ("attachment", None),
+            ("attachment; filename*=ISO-8859-1''x.mp4", None),
+        ];
+        for (disposition, expected) in cases {
+            assert_eq!(
+                download_name(disposition).as_deref(),
+                expected,
+                "{disposition}"
+            );
         }
-        for path in [
-            "../x",
-            "assets/../x",
-            "a//b",
-            "%2e%2e/x",
-            "a%2fb",
-            "a\\b",
-            "a%5cb",
-            "%252e",
-            "a b",
-            "./x",
-        ] {
-            assert!(!safe_path(path), "{path}");
-        }
+        let long = format!("attachment; filename=\"{}.mp4\"", "a".repeat(400));
+        assert_eq!(download_name(&long).unwrap().chars().count(), 120);
+    }
+
+    #[test]
+    fn writes_an_attachment_with_both_names() {
+        assert_eq!(
+            attachment(Some("Test iPhone ✓.mp4")),
+            "attachment; filename=\"Test iPhone _.mp4\"; filename*=UTF-8''Test%20iPhone%20%E2%9C%93.mp4"
+        );
+        assert_eq!(attachment(None), "attachment");
     }
 }
