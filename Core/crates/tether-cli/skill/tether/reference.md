@@ -505,13 +505,17 @@ Options for `tether serve` include `--no-web` (MCP socket only), `--http-port <p
 loopback HTTP MCP bridge), `--device-set <path>`, `--state-dir <path>`, `--allow all|<tools>`,
 `--demo`, `--detached`, `--json`, `--socket <path>` and `--hub <address>` with
 `--hub-token-file <path>` (join a team's fleet hub; every member of the hub can then pair a browser
-with the Mac without anyone at the Mac approving). The network tools work with either host;
+with the Mac without anyone at the Mac approving, and the Mac and its display stay awake while it is
+joined, or only the Mac with `--allow-display-sleep`). The network tools work with either host;
 `--browser-network-capture` also offers them to paired browsers, which then see the credentials
 apps send.
 
 `tether hub` runs a team's fleet hub with the same commands as the `tether-hub` server program:
-`tether hub serve`, `tether hub health`, `tether hub host add|list|remove <name>` and `tether hub
-invite add|list|remove <name>`, each with `--state-dir <path>`, and `tether hub serve` with
+`tether hub serve`, `tether hub health`, `tether hub status [--json]` (the Macs: connected or
+not, processor and memory use, free devices, when last seen, and the devices of each connected
+one; with no hub running it says so and prints what the state folder knows), `tether hub host
+add|list|remove <name>` and `tether hub invite add|list|remove <name>`, each with `--state-dir
+<path>`, and `tether hub serve` with
 `--listen`, `--public-origin` and `--web-root` (or `TETHER_HUB_STATE_DIR`, `TETHER_HUB_LISTEN`,
 `TETHER_HUB_PUBLIC_ORIGIN`, `TETHER_HUB_WEB_ROOT`). `tether hub serve --join [--name <name>]`
 runs the hub with this Mac joined, until Control-C, and takes `tether serve`'s options for this

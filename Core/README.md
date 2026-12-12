@@ -17,8 +17,10 @@ Core/
   crates/tether-remote-wasm     the client side of it in WebAssembly, for the browser client
   crates/tether-net             the HTTP and HTTPS capture proxy behind the Network tab and tools
   crates/tether-hub             the self-hosted fleet hub: `tether-hub`, its server program, and
-                                the commands `tether hub` shares (docs/fleet.md); builds for Linux
-  crates/tether-hub-link        the link between a Mac and a fleet hub: protocol and connector
+                                the commands `tether hub` shares (docs/fleet.md), with each Mac's
+                                load history in SQLite; builds for Linux
+  crates/tether-hub-link        the link between a Mac and a fleet hub: protocol, connector and
+                                the Mac's load sampler
   crates/uniffi-bindgen-swift   build-time tool that writes the Swift bindings
 ```
 

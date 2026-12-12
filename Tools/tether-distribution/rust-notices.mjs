@@ -38,6 +38,11 @@ for (const [target, products] of distributions) {
   }
 }
 
+// Code a crate carries from elsewhere under terms its own license files do not state.
+const bundled = {
+  'libsqlite3-sys': 'It contains SQLite (https://sqlite.org), whose authors have dedicated it to the public domain: https://sqlite.org/copyright.html',
+};
+
 const sorted = [...dependencies.values()].sort((a, b) =>
   a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
 for (const pkg of sorted) {
@@ -48,6 +53,7 @@ for (const pkg of sorted) {
   if (pkg.license_file) files.add(pkg.license_file);
   console.log(`${pkg.name} ${pkg.version}${pkg.license ? ` (${pkg.license})` : ''}`);
   if (pkg.repository) console.log(pkg.repository);
+  if (bundled[pkg.name]) console.log(bundled[pkg.name]);
   for (const file of files) {
     console.log(`\n${readFileSync(resolve(directory, file), 'utf8').trim()}`);
   }

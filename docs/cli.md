@@ -42,6 +42,7 @@ tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-h
                                               # join a team's fleet hub (docs/fleet.md)
 tether hub serve --join                       # run a fleet hub with this Mac joined
 tether hub invite add "Design team"           # a join link for people (the same as tether-hub)
+tether hub status                             # the hub's Macs, their load and devices
 tether remote browser                         # a link and a code for remote control in a browser
 ```
 

@@ -18,7 +18,8 @@ command](#one-mac-one-command)). The Mac app cannot join a fleet yet.
 
 - Each Mac keeps serving its own browser page on its own loopback port, as it does without a hub.
 - The Mac opens a control channel to the hub, a WebSocket authenticated with the Mac's host token.
-  Over it the Mac reports its devices and answers requests for pairing codes.
+  Over it the Mac reports its devices and its [load](#watching-the-macs-load), and answers
+  requests for pairing codes.
 - The hub serves its own copy of Tether's browser page under `/h/<id>/` for Mac `<id>`: the built
   page it was given when it started (see [Running the hub](#running-the-hub)), never the Mac's.
 - Of the Mac, the page needs three things, and they are all the hub ever asks it for. For each, the
@@ -66,8 +67,8 @@ pictures on its own address, but cannot run script on the hub's origin, read, re
 the pairings the browser keeps with other Macs, or act as the member on the hub.
 
 The hub never needs a device's picture, input, files or debugging data in the clear, and it keeps
-none of it: it stores the fleet (Macs and invites, with their secrets hashed) and members'
-sessions (hashed), and nothing else. Downloads pass through without being stored. Its log names
+none of it: it stores the fleet (Macs and invites, with their secrets hashed), members' sessions
+(hashed) and each Mac's [load history](#history), and nothing else. Downloads pass through without being stored. Its log names
 Macs and invites, never secrets.
 
 ## Running the hub
@@ -120,8 +121,9 @@ tether hub serve --join
   invite's link), then the events of `tether serve --hub`, and `hub_closed` at the end.
 
 The Mac's side takes the options of `tether serve` that make sense with a hub: `--port`,
-`--allow`, `--device-set`, `--android-only`, `--boot-avd`, `--browser-network-capture`, `--demo`
-and `--detached`, and `--socket` like every command. `--state-dir` is the hub's state folder, so
+`--allow`, `--device-set`, `--android-only`, `--boot-avd`, `--browser-network-capture`,
+`--allow-display-sleep` (see [Staying awake](#staying-awake)), `--demo` and `--detached`, and
+`--socket` like every command. `--state-dir` is the hub's state folder, so
 the Mac's is `--mac-state-dir`:
 
 ```sh
@@ -144,7 +146,8 @@ Every setting has one option and one environment variable; an option wins over i
 | Browser page | `--web-root` | `TETHER_HUB_WEB_ROOT` | `web/` beside the `bin/` folder the program is in, when it holds the page |
 
 `tether-hub health` asks the hub on the address to listen on whether it is up (over loopback when
-it listens on every address) and exits 0 when it answers, 1 when it does not.
+it listens on every address) and exits 0 when it answers, 1 when it does not. `tether-hub status`
+says what it is doing (see [Status](#status)).
 
 ### Over HTTPS
 
@@ -212,6 +215,8 @@ docker compose exec hub tether-hub host add "Studio Mac"
 
 (`docker exec <container> tether-hub …` without Compose.) Each prints its link or token once,
 with the hub's public address in it. The Mac then joins as [Adding Macs](#adding-macs) says.
+`docker compose exec hub tether-hub status` shows the Macs and their load: it runs as the hub's
+user, the only one the hub answers.
 
 ## Adding Macs
 
@@ -237,6 +242,8 @@ link drops and comes back, and when the hub refuses the Mac. A token the hub doe
 example after `host remove`, is reported once with what to do, and the Mac asks the hub again
 only every few minutes.
 
+While it is joined the Mac stays awake (see [Staying awake](#staying-awake)).
+
 The hub serves the page, so the Mac serves only the three addresses the hub asks it for, on its
 loopback port. It needs no built browser page for that, and opens no pairing code of its own at
 startup.
@@ -257,6 +264,22 @@ goes away shows there without a reload.
 
 `tether-hub host list` lists the Macs; `tether-hub host remove "Studio Mac"` removes one,
 disconnects it at once and stops its token from working.
+
+### Staying awake
+
+A Mac that goes to sleep leaves the fleet until someone wakes it. So while it is joined, the Mac
+does not go to sleep when it is idle, and by default neither does its display, so a screen that
+someone is watching through the hub stays on. With `--allow-display-sleep` (on `tether serve
+--hub` or `tether hub serve --join`) only the Mac stays awake and its display sleeps as usual. The
+line that says the Mac is joining says which.
+
+`tether serve` does this with a power assertion that its daemon holds, as a video player does;
+`pmset -g assertions` lists it under `tether-daemon`, named after the hub. It holds it while the
+link is connecting, joined, or lost and being tried again, so the Mac is there when the hub comes
+back. It lets go when the hub refuses the Mac (for example after `host remove`), when the link
+fails for good, when `tether serve` stops, and with the process whatever way it ends. The
+assertion stops idle sleep only: closing a laptop's lid, or choosing Sleep, still puts the Mac to
+sleep.
 
 For working on the hub without a Mac set up, `cargo run -p tether-hub-link --example connect`
 (in `Core/`) joins with fixed devices and a given pairing code; its source says how.
@@ -281,6 +304,88 @@ The fleet page lists each Mac, whether it is connected, and its devices. Open go
 first asks the Mac for a pairing code through the hub and adds it to the address
 (`#pair=<code>`), and the page pairs as it does when Tether opens it. A browser keeps a separate
 pairing for each Mac.
+
+## Watching the Macs' load
+
+Each joined Mac reports its load to the hub every five seconds:
+
+- **Processor**: how busy the whole Mac's processor was over those five seconds, with all its
+  cores together as 100%.
+- **Memory**: how much of the Mac's memory is in use, out of its total, counted as Activity
+  Monitor's Memory Used counts it: memory apps hold (less what the system may purge), memory the
+  system has wired down, and compressed memory. Files the system keeps cached and can drop at
+  once do not count. So a high number means the Mac is short of memory, not only that it has
+  been busy reading files.
+- Whether it is **starting a device**: a simulator or emulator is booting.
+
+The hub counts a Mac's **free devices** from the devices the Mac already lists: simulators and
+emulators that are shut down, and real devices that are connected and ready. A device that is
+running, starting or unavailable is not free.
+
+### The fleet page
+
+Each Mac's card shows whether it is connected, its processor and memory use, its free devices
+out of all of them, and one mark for its load, from the higher of processor and memory use:
+
+| Mark | Means |
+| --- | --- |
+| Calm | below 70% |
+| Busy | 70% to 80% |
+| Overloaded | above 80% |
+| No recent report | not connected, no report for 20 seconds, or a Mac from before load reports |
+
+A Mac whose reports stopped shows no numbers rather than its last ones, with how long ago it last
+reported; a Mac that is not connected says when it was last seen. The page refreshes every five
+seconds without moving: every card keeps its shape whatever it shows.
+
+**Resources**, at the top of the page (or `#resources` at the end of its address), charts the
+processor and memory use of every Mac that is connected or was seen in the last 30 days, over the
+last hour, 6 hours, 24 hours (the default) or 7 days, so a slow afternoon can be looked at the next
+day. The dashed lines mark 70% and 80%, and a gap means the Mac sent nothing then. Each point is
+the average of one minute (1 hour), 5 minutes (6 hours), 10 minutes (24 hours) or an hour (7
+days); its reading also gives the highest processor use within it. A chart takes keyboard focus:
+Left and Right move to the previous and next reading, Home and End to the oldest and latest, and
+Escape hides the reading. The page draws the charts itself and loads nothing from elsewhere.
+
+### History
+
+The hub keeps one sample per Mac per minute (the average and highest processor and memory use,
+the total memory, free and all devices, and whether one was starting) in `hub.sqlite3` in its
+state folder, an SQLite database only its user can read, beside `hub.json`. It removes samples
+older than 30 days every hour. A month of one Mac takes about 4.4 MB, so a fleet of 20 Macs keeps
+under 100 MB. The hub writes each minute once it is over, and the minute it is in when it stops;
+a hub stopped without warning loses at most that minute. Removing the file clears the history and
+nothing else.
+
+`GET /api/resources?range=1h|6h|24h|7d` gives members the same samples as JSON, and
+`GET /api/fleet` each Mac's latest report.
+
+### Status
+
+```sh
+tether-hub status
+tether hub status --json
+```
+
+prints the Macs, whether each is connected, its load mark, processor and memory use, free devices
+and when it was last seen, then the devices of each connected Mac with their state. `--json`
+prints the same as one JSON object.
+
+It asks the hub running with the same state folder (`--state-dir`, or `TETHER_HUB_STATE_DIR`),
+over `hub.sock` in that folder: a Unix socket only the hub's user can open, which the hub answers
+only for that user. A web page in a browser on the same machine cannot reach it, and the hub's own
+address has no status. With no hub running, it says so and prints what the state folder knows:
+the Macs, when each was last seen and its last sample.
+
+The same socket also stops a second hub from starting with a folder that a running hub uses.
+
+### Macs and hubs of different versions
+
+A hub tells each Mac it takes load reports when the Mac joins, and a Mac sends them only to a
+hub that does. So a Mac from before load reports joins a newer hub as before and shows no load
+(its mark says it does not report one), and a newer Mac joins a hub from before load reports and
+sends it nothing it would not know. A hub ignores message kinds it does not know rather than
+closing the link, so later Macs can add more.
 
 ## Keeping the page and the Macs in step
 
