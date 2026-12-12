@@ -623,7 +623,7 @@ async fn tools_outside_the_list_never_reach_the_device() {
             "batch",
             r#"{"steps":[{"tool":"uninstall_app","arguments":{"bundle_id":"com.example.Notes"}}]}"#,
         ),
-        ("erase_device", "{}"),
+        ("reset_keychain", "{}"),
         ("tap", r#"{"x":1,"y":1}"#),
     ] {
         let result = call(&h, tool, arguments).await;
@@ -986,6 +986,7 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "shutdown_device",
             "boot_device",
             "restart_device",
+            "erase_device",
             "edit_emulator",
             "duplicate_emulator",
             "rename_simulator",

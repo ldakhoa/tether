@@ -1,6 +1,6 @@
-//! `restart_device`: turning a device off and on again as one operation.
+//! `restart_device` and `erase_device`: turning a device off and on again as one operation.
 //!
-//! It runs as a task of its own once it has the device's turn. A caller who stops waiting (a
+//! Each runs as a task of its own once it has the device's turn. A caller who stops waiting (a
 //! closed browser tab, a client that gave up, a time limit) then cannot leave the device turned
 //! off halfway: what was started is finished.
 
@@ -9,7 +9,7 @@ use std::sync::Arc;
 use tokio::sync::OwnedMutexGuard;
 
 use crate::ax_refs;
-use crate::model::{DeviceDescriptor, DeviceError, DeviceKind, DeviceState};
+use crate::model::{DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, DeviceState};
 
 use super::session::unless_cancelled;
 use super::{ToolFailure, ToolHost, ToolOutput};
@@ -35,6 +35,53 @@ pub(super) fn check_restart(device: &DeviceDescriptor) -> Result<(), ToolFailure
         ))),
         DeviceState::Unavailable => Err(ToolFailure::Failed(format!("{name} is unavailable."))),
     }
+}
+
+/// Why this device cannot be erased, before anything is touched.
+pub(super) fn check_erase(device: &DeviceDescriptor) -> Result<(), ToolFailure> {
+    let name = &device.name;
+    let refused = |why: &str| {
+        Err(ToolFailure::Failed(format!(
+            "{name} {why} Nothing was erased."
+        )))
+    };
+    match device.kind {
+        DeviceKind::Physical => {
+            return refused("is a real device, and Tether never erases one.");
+        }
+        DeviceKind::Emulator if device.platform != DevicePlatform::Android => {
+            return refused("is not a simulator or an Android emulator.");
+        }
+        DeviceKind::Emulator | DeviceKind::Simulator => {}
+    }
+    match device.state {
+        DeviceState::Booted | DeviceState::Shutdown => Ok(()),
+        DeviceState::Booting => refused("is still starting; erase it once it is running."),
+        DeviceState::ShuttingDown => refused("is shutting down; erase it once it has stopped."),
+        DeviceState::Unavailable => refused("is unavailable."),
+    }
+}
+
+/// What erasing `device` removes, for the question that is asked first.
+pub(super) fn erase_approval(
+    client: &str,
+    device: &DeviceDescriptor,
+) -> Result<(String, String, String), ToolFailure> {
+    check_erase(device)?;
+    let name = &device.name;
+    let id = &device.id;
+    let then = if device.state == DeviceState::Booted {
+        " It is running, so it is shut down, erased and started again."
+    } else {
+        ""
+    };
+    Ok((
+        format!("Erase all content and settings of {name}?"),
+        format!(
+            "{client} wants to erase {name} ({id}). Every app and all the data on it are removed, and it cannot be undone.{then}"
+        ),
+        format!("erase {name}"),
+    ))
 }
 
 /// Shuts the running device `id` down and starts it again. An Android emulator starts cold:
@@ -72,6 +119,65 @@ pub(super) async fn restart(
             ToolOutput::text(format!("Restarted {name}. It is running again."))
                 .with_summary(format!("Restart {name}")),
         )
+    })
+    .await
+}
+
+/// Erases the simulator or Android emulator `id`. A running one is shut down first and started
+/// again afterwards; a shut-down one stays shut down.
+pub(super) async fn erase(
+    host: Arc<ToolHost>,
+    id: String,
+    turn: Option<OwnedMutexGuard<()>>,
+) -> Result<ToolOutput, ToolFailure> {
+    finish(async move {
+        let _turn = turn;
+        let device = host.registry.resolve(Some(&id)).await?;
+        check_erase(&device)?;
+        let name = &device.name;
+        let running = device.state == DeviceState::Booted;
+        if running {
+            host.registry.shutdown(&id).await.map_err(|error| {
+                failed(
+                    format!("{name} was not erased: it did not shut down. Nothing was removed."),
+                    error,
+                )
+            })?;
+            retire_refs(&host, &id);
+        }
+        if let Err(error) = host.registry.wipe_device_data(&id).await {
+            // Do not leave a device that was running turned off because erasing it failed.
+            let after = match running {
+                true if host.registry.boot(&id).await.is_ok() => " It was started again.",
+                true => " It is shut down.",
+                false => "",
+            };
+            return Err(ToolFailure::Failed(format!(
+                "{name} was not erased: {error}{after}"
+            )));
+        }
+        if running {
+            let started = if device.kind == DeviceKind::Emulator {
+                host.registry.cold_boot(&id).await
+            } else {
+                host.registry.boot(&id).await
+            };
+            started.map_err(|error| {
+                failed(
+                    format!("{name} was erased, but did not start again."),
+                    error,
+                )
+            })?;
+        }
+        let now = if running {
+            "It is running again."
+        } else {
+            "It is shut down; boot_device starts it."
+        };
+        Ok(ToolOutput::text(format!(
+            "Erased {name} ({id}): every app and all the data on it are gone. {now}"
+        ))
+        .with_summary(format!("Erase {name}")))
     })
     .await
 }

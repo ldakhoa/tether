@@ -95,7 +95,10 @@ impl Executor<'_> {
                 return Ok(ToolOutput::text(format!("Shut down {}.", device.name))
                     .with_summary(format!("Shut down {}", device.name)));
             }
-            ToolCall::RequestUser { .. } | ToolCall::Batch { .. } | ToolCall::RestartDevice => {
+            ToolCall::RequestUser { .. }
+            | ToolCall::Batch { .. }
+            | ToolCall::RestartDevice
+            | ToolCall::EraseDevice => {
                 return Err(ToolFailure::Failed("This tool runs in the session.".into()));
             }
             ToolCall::Simulators(call) => {
@@ -690,6 +693,7 @@ impl Executor<'_> {
             | ToolCall::BootDevice { .. }
             | ToolCall::ShutdownDevice
             | ToolCall::RestartDevice
+            | ToolCall::EraseDevice
             | ToolCall::RequestUser { .. }
             | ToolCall::Batch { .. }
             | ToolCall::Lookin(_)

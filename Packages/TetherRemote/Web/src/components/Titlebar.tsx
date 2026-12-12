@@ -29,6 +29,7 @@ import {
   Volume1,
   Volume2,
   VolumeX,
+  Eraser,
   RotateCcw,
 } from 'lucide-react';
 import type { Ref } from 'react';
@@ -134,6 +135,8 @@ interface TitlebarProps {
   onBoot: (device: Device) => void;
   /** Ask to restart the selected device; absent where it cannot be. */
   onRestart?: () => void;
+  /** Ask to erase the selected device; absent where it cannot be. */
+  onErase?: () => void;
   onShutdown: (device: Device) => void;
   inspectorAvailable: boolean;
   inspectorShown: boolean;
@@ -197,6 +200,7 @@ export function Titlebar({
   canShutdown,
   onBoot,
   onRestart,
+  onErase,
   onShutdown,
   inspectorAvailable,
   inspectorShown,
@@ -559,6 +563,13 @@ export function Titlebar({
                     icon={<Power className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label="Shut Down"
                     onClick={() => onShutdown(device)}
+                  />
+                )}
+                {onErase && (
+                  <MacMenuItem
+                    icon={<Eraser className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                    label="Erase All Content and Settings…"
+                    onClick={onErase}
                   />
                 )}
                 <MacMenuSeparator />

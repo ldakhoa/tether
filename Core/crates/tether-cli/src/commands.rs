@@ -67,6 +67,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("boot_device", "boot"),
     ("shutdown_device", "shutdown"),
     ("restart_device", "restart"),
+    ("erase_device", "erase"),
     ("create_simulator", "sim-create"),
     ("rename_simulator", "sim-rename"),
     ("delete_simulator", "sim-delete"),
@@ -1050,6 +1051,10 @@ fn shutdown(p: &Parsed) -> Built {
 
 fn restart(p: &Parsed) -> Built {
     plan("restart_device", device_argument(p)?)
+}
+
+fn erase(p: &Parsed) -> Built {
+    plan("erase_device", device_argument(p)?)
 }
 
 fn create_simulator(p: &Parsed) -> Built {
@@ -3407,6 +3412,17 @@ Mac does not sleep when idle, and neither does its display unless --allow-displa
         notes: "Everything running on the device closes; installed apps and their data stay. An Android emulator starts without its saved state. Real devices cannot be restarted.",
         example: "tether restart \"iPhone 17\"",
         build: restart,
+    },
+    Cmd {
+        name: "erase",
+        group: Group::Devices,
+        summary: "Erase all content and settings of a simulator or emulator.",
+        usage: "<device>",
+        options: &[],
+        max_positionals: 1,
+        notes: "Every app and all the data on the device are removed, which cannot be undone, so Tether asks its person every time, even with --allow all. A running device is shut down, erased and started again; a shut-down one stays shut down. Real devices are refused.",
+        example: "tether erase \"Scratch iPhone\"",
+        build: erase,
     },
     Cmd {
         name: "sim-create",

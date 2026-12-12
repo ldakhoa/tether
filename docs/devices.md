@@ -18,6 +18,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | Rotate | Yes | No | Yes | Yes (via `user_rotation`) |
 | Rename, delete | Yes (Mac app, browser page and agents) | No | Yes, and wipe its data while shut down (Mac app, browser page and agents; agents must ask you before deleting or wiping) | No |
 | Restart (browser page, CLI and agents) | Yes | No | Yes, from cold | No |
+| Erase All Content and Settings (browser page, CLI and agents; agents must ask you) | Yes | No | Yes | No |
 | Edit hardware settings, duplicate | No | No | While shut down (Mac app, browser page and agents) | No |
 | Snapshots | No | No | While running: list, save, load and delete (the browser page lists and saves only; agents must ask you before loading or deleting) | No |
 | Foldables | iPhone Duo, with Xcode 27 or later | No | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend | Live posture & Cover/Inner display tracking + 3D bend |
@@ -64,7 +65,9 @@ Create, rename, boot, shut down and delete simulators and Android emulators with
 or Android Studio, in the Mac app, from a row's context menu in the browser page, and for agents
 (who must ask you before deleting).
 
-`tether restart`, the browser page and agents turn a running one off and on again; an emulator
+A running or stopped simulator or emulator can be erased in one step, from the browser page, with
+`tether erase` or by an agent: Tether shuts it down if it runs, erases it and starts it again, and
+a stopped one stays stopped. `tether restart` turns a running one off and on again; an emulator
 starts from cold, so nothing that was open comes back.
 
 An emulator can also start with a cold boot, without the state it saved when it last stopped, have

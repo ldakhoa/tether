@@ -1,11 +1,12 @@
-// Restart from the page: who it is offered for, what is asked, and what the page says while the
-// device is off.
+// Restart and erase from the page: who they are offered for, what is asked, and what the page
+// says while the device is off.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deviceRowMenu } from '../../Web/src/lib/deviceActions.ts';
 import type { RowMenuContext } from '../../Web/src/lib/deviceActions.ts';
 import {
+  canErase,
   canRestart,
   cycleFailed,
   cycleLate,
@@ -18,7 +19,7 @@ import {
 import type { PowerCycle } from '../../Web/src/lib/powerCycle.ts';
 import type { Device } from '../../Web/src/types.ts';
 
-const tools = new Set(['restart_device']);
+const tools = new Set(['restart_device', 'erase_device']);
 
 const device = (overrides: Partial<Device> = {}): Device => ({
   id: '00000000-0000-0000-0000-00000000A001',
@@ -44,11 +45,28 @@ test('restart is offered for a running simulator, watch or emulator, and never f
   assert.equal(canRestart(device(), new Set()), false);
 });
 
-test('the question says what is lost and what stays', () => {
-  const restart = cyclePrompt(device());
+test('erase is offered running or shut down, and never for a real device', () => {
+  assert.equal(canErase(device(), tools), true);
+  assert.equal(canErase(off, tools), true);
+  assert.equal(canErase(emulator, tools), true);
+  assert.equal(canErase(phone, tools), false);
+  assert.equal(canErase(device({ state: 'shuttingDown' }), tools), false);
+  assert.equal(canErase(device(), new Set(['restart_device'])), false);
+});
+
+test('each question says what is lost', () => {
+  const restart = cyclePrompt('restart', device());
   assert.equal(restart.title, 'Restart “Test iPhone”?');
   assert.equal(restart.message, 'Everything running on it closes. Installed apps and their data stay.');
-  assert.match(cyclePrompt(emulator).message, /without its saved state/);
+  assert.equal(restart.destructive, false);
+  assert.match(cyclePrompt('restart', emulator).message, /without its saved state/);
+
+  const erase = cyclePrompt('erase', device());
+  assert.equal(erase.title, 'Erase all content and settings of “Test iPhone”?');
+  assert.match(erase.message, /Every app and all the data on Test iPhone are removed/);
+  assert.match(erase.message, /started again/);
+  assert.equal(erase.destructive, true);
+  assert.match(cyclePrompt('erase', off).message, /It stays shut down\./);
 });
 
 const rowMenu = (entry: Device, offered = tools) => {
@@ -56,12 +74,17 @@ const rowMenu = (entry: Device, offered = tools) => {
   return deviceRowMenu(entry, context).flatMap((item) => (item === 'separator' ? [] : [item.label]));
 };
 
-test('a row offers Restart… for a simulator or an emulator', () => {
+test('a row offers Restart… and Erase, and a stopped emulator keeps Wipe Data… alone', () => {
   assert.ok(rowMenu(device()).includes('Restart…'));
-  assert.ok(rowMenu(emulator).includes('Restart…'));
-  assert.ok(!rowMenu(phone).some((label) => label.startsWith('Restart')));
-  // A host without the tool restarts from the row as before.
+  assert.ok(rowMenu(device()).includes('Erase All Content and Settings…'));
+  assert.ok(rowMenu(off).includes('Erase All Content and Settings…'));
+  const stopped = rowMenu({ ...emulator, state: 'shutdown' }, new Set([...tools, 'wipe_emulator_data']));
+  assert.ok(stopped.includes('Wipe Data…'));
+  assert.ok(!stopped.includes('Erase All Content and Settings…'));
+  assert.ok(!rowMenu(phone).some((label) => label.startsWith('Restart') || label.startsWith('Erase')));
+  // A host without the tools restarts from the row as before, and erases nothing.
   assert.ok(rowMenu(device(), new Set()).includes('Restart'));
+  assert.ok(!rowMenu(device(), new Set()).includes('Erase All Content and Settings…'));
 });
 
 const after = (cycle: PowerCycle | null): PowerCycle => {
@@ -77,6 +100,7 @@ test('a restart stands in place of the picture until the answer says it worked',
   // The device list can say booted before the device is ready: the answer decides.
   cycle = after(cycleObserved(cycle, device()).cycle);
   assert.deepEqual(cycleSucceeded(cycle), { cycle: null, toast: undefined });
+  assert.equal(cycleSucceeded(startCycle('erase', device())).toast, 'Erased Test iPhone.');
 });
 
 test('without an answer in time it says so, and follows the device when it comes back late', () => {
@@ -117,9 +141,9 @@ test('a device that does not come back says it was not restarted, and why', () =
 });
 
 test('a refusal leaves a running device its picture and says why once', () => {
-  const step = cycleFailed(startCycle('restart', device()), 'The call was cancelled.', device(), false);
+  const step = cycleFailed(startCycle('erase', device()), 'The call was cancelled.', device(), false);
   assert.equal(step.cycle, null);
-  assert.equal(step.toast, 'Test iPhone was not restarted. The call was cancelled.');
+  assert.equal(step.toast, 'Test iPhone was not erased. The call was cancelled.');
 });
 
 test('a dropped connection is not a failure: the device is still followed', () => {

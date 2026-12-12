@@ -1,7 +1,7 @@
-// Restart…, without the DOM: who it is offered for, what it asks first, and how the page follows a
-// device that goes off and comes back.
+// Restart… and Erase All Content and Settings…, without the DOM: who they are offered for, what
+// they ask first, and how the page follows a device that goes off and comes back.
 //
-// It is one call that the host finishes by itself (`restart_device`), so a page
+// Each is one call that the host finishes by itself (`restart_device`, `erase_device`), so a page
 // that closes or loses its connection does not leave a device turned off. Meanwhile the page says
 // what is happening in place of the picture. It never claims more than it knows: a reply that does
 // not come is "not heard yet", not a failure, and the device is still followed.
@@ -9,17 +9,20 @@
 import type { Device } from '../types.ts';
 
 export const RESTART_TOOL = 'restart_device';
+export const ERASE_TOOL = 'erase_device';
 
-export type CycleKind = 'restart';
+export type CycleKind = 'restart' | 'erase';
 
 /** How long the page waits for the answer before it says it has not heard yet. An emulator that
  *  starts cold takes a minute or two on a busy Mac. */
 export const CYCLE_LATE_MS = 90_000;
 
-/** A restart this page asked for and has not seen the end of. */
+/** A restart or an erase this page asked for and has not seen the end of. */
 export interface PowerCycle {
   kind: CycleKind;
   name: string;
+  /** Whether the device was running when asked: an erase starts only such a device again. */
+  wasRunning: boolean;
   /** Whether the device list has shown the device off, or on its way, since. */
   wentDown: boolean;
   /** No answer in time: the page says so and keeps following the device. */
@@ -45,20 +48,40 @@ export function canRestart(device: Device, tools: ReadonlySet<string>): boolean 
   return isVirtual(device) && device.state === 'booted' && tools.has(RESTART_TOOL);
 }
 
-/** The question before a restart. */
+/** Erase All Content and Settings…: a simulator or an Android emulator, running or shut down. */
+export function canErase(device: Device, tools: ReadonlySet<string>): boolean {
+  return isVirtual(device) && (device.state === 'booted' || device.state === 'shutdown')
+    && tools.has(ERASE_TOOL);
+}
+
+/** The question before a restart or an erase. */
 export interface CyclePrompt {
   title: string;
   message: string;
   /** The button that goes ahead. */
   button: string;
+  /** Drawn in the destructive colour, with Cancel focused first. */
+  destructive: boolean;
 }
 
-export function cyclePrompt(device: Pick<Device, 'name' | 'kind'>): CyclePrompt {
-  const cold = device.kind === 'emulator' ? ' It starts without its saved state.' : '';
+export function cyclePrompt(kind: CycleKind, device: Pick<Device, 'name' | 'kind' | 'state'>): CyclePrompt {
+  if (kind === 'restart') {
+    const cold = device.kind === 'emulator' ? ' It starts without its saved state.' : '';
+    return {
+      title: `Restart “${device.name}”?`,
+      message: `Everything running on it closes. Installed apps and their data stay.${cold}`,
+      button: 'Restart',
+      destructive: false,
+    };
+  }
+  const then = device.state === 'booted'
+    ? ' It is shut down, erased and started again.'
+    : ' It stays shut down.';
   return {
-    title: `Restart “${device.name}”?`,
-    message: `Everything running on it closes. Installed apps and their data stay.${cold}`,
-    button: 'Restart',
+    title: `Erase all content and settings of “${device.name}”?`,
+    message: `Every app and all the data on ${device.name} are removed. This can’t be undone.${then}`,
+    button: 'Erase',
+    destructive: true,
   };
 }
 
@@ -66,6 +89,7 @@ export function startCycle(kind: CycleKind, device: Pick<Device, 'name' | 'state
   return {
     kind,
     name: device.name,
+    wasRunning: device.state === 'booted',
     wentDown: false,
     late: false,
     lost: false,
@@ -74,7 +98,7 @@ export function startCycle(kind: CycleKind, device: Pick<Device, 'name' | 'state
 }
 
 const notDone = (cycle: Pick<PowerCycle, 'kind' | 'name'>): string =>
-  `${cycle.name} was not restarted`;
+  `${cycle.name} was not ${cycle.kind === 'restart' ? 'restarted' : 'erased'}`;
 
 /** A new device list. A cycle whose answer is still on its way only notes that the device went
  *  down; one that was given up on ends when the device is running again. */
@@ -86,7 +110,7 @@ export function cycleObserved(cycle: PowerCycle, device: Pick<Device, 'state'> |
     // Nothing says whether the host got the call, unless the device was seen to go down.
     return cycle.wentDown
       ? { cycle: null }
-      : { cycle: null, toast: `The connection dropped before Tether answered. Check that ${cycle.name} was restarted.` };
+      : { cycle: null, toast: `The connection dropped before Tether answered. Check that ${cycle.name} was ${cycle.kind === 'restart' ? 'restarted' : 'erased'}.` };
   }
   if (running && cycle.late && cycle.wentDown) return { cycle: null };
   if (!running && !cycle.wentDown) return { cycle: { ...cycle, wentDown: true } };
@@ -100,8 +124,9 @@ export function cycleLate(cycle: PowerCycle): PowerCycle {
 
 /** The host answered that it worked. */
 export function cycleSucceeded(cycle: PowerCycle): CycleStep {
-  // A restart shows itself, unless the page had said it was still waiting.
-  const toast = cycle.late ? `Restarted ${cycle.name}.` : undefined;
+  // A restart shows itself; an erase looks like one, so it is said.
+  const toast = cycle.kind === 'erase' ? `Erased ${cycle.name}.`
+    : cycle.late ? `Restarted ${cycle.name}.` : undefined;
   return { cycle: null, toast };
 }
 
@@ -128,7 +153,7 @@ export function cycleStage(cycle: PowerCycle): { title: string; text: string; st
     const rest = cycle.failure.slice(title.length).replace(/^[:.]\s*/, '');
     return { title, text: rest.charAt(0).toUpperCase() + rest.slice(1), style: 'warning' };
   }
-  const doing = 'Restarting…';
+  const doing = cycle.kind === 'restart' ? 'Restarting…' : 'Erasing…';
   if (cycle.lost) {
     return { title: doing, text: `The connection to Tether dropped. ${cycle.name} shows here when it is back.`, style: 'busy' };
   }

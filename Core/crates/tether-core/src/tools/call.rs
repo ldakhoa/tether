@@ -120,6 +120,7 @@ pub enum ToolCall {
     },
     ShutdownDevice,
     RestartDevice,
+    EraseDevice,
     Screenshot {
         resolution: ImageResolution,
         jpeg: bool,
@@ -575,6 +576,10 @@ impl ToolCall {
             Tool::RestartDevice => {
                 args.required_string("device")?;
                 Self::RestartDevice
+            }
+            Tool::EraseDevice => {
+                args.required_string("device")?;
+                Self::EraseDevice
             }
             Tool::Screenshot => Self::Screenshot {
                 resolution: if args.choice("resolution", &["points", "native"])? == Some("native") {
@@ -1066,6 +1071,7 @@ impl ToolCall {
                             | Tool::DeleteSimulator
                             | Tool::ListSimulatorModels
                             | Tool::WipeEmulatorData
+                            | Tool::EraseDevice
                             | Tool::EditEmulator
                             | Tool::DuplicateEmulator
                             | Tool::LoadEmulatorSnapshot
@@ -1136,6 +1142,7 @@ impl ToolCall {
             Self::BootDevice { cold: true } => "Cold boot device".into(),
             Self::ShutdownDevice => "Shut down device".into(),
             Self::RestartDevice => "Restart device".into(),
+            Self::EraseDevice => "Erase device".into(),
             Self::Screenshot { .. } => "Take screenshot".into(),
             Self::SaveScreenshot { .. } => "Save screenshot".into(),
             Self::WatchFrame(_) => super::watch::RUNNING_SUMMARY.into(),

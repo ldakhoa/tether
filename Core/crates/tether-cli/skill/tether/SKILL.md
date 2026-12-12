@@ -22,7 +22,7 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
    than one is booted, pass `device` (an id or a name; an id is never ambiguous) on every call.
 3. If the device you need is shut down, `boot_device` it; it returns when the device is ready (`cold_boot` starts an
    Android emulator without its saved state, if that is stuck). Boot only what the task needs and leave a device the
-   person already had running as it was. `shutdown_device` is for a device you booted and are done with, if the task is over. `restart_device` turns one off and on.
+   person already had running as it was. `shutdown_device` is for a device you booted and are done with, if the task is over. `restart_device` turns one off and on; `erase_device` (which asks) empties it.
    `save_emulator_snapshot` keeps a running emulator's state to come back to with `load_emulator_snapshot` (which asks).
 4. A real iPhone must be paired and unlocked. If it is locked, use `request_user` (section 9).
 5. `create_simulator` makes a shut-down simulator from a device type (`model`, such as "iPhone 17 Pro", or the Android
@@ -149,7 +149,7 @@ as a result. Use refs on added elements for the next gesture.
 
 ## 8. When a tool needs the person's approval
 
-`install_app`, `uninstall_app`, `delete_simulator`, `wipe_emulator_data`, `load_emulator_snapshot`, `delete_emulator_snapshot`, `open_url`, `download_app_data`,
+`install_app`, `uninstall_app`, `delete_simulator`, `wipe_emulator_data`, `erase_device`, `load_emulator_snapshot`, `delete_emulator_snapshot`, `open_url`, `download_app_data`,
 `write_app_file`, `build_and_run`, `lookin_modify_view`, `set_tether_setting`, `unpair_device`, `start_browser_pairing` and `network_start` make Tether ask the person (in its window, the daemon's terminal, a notification, or the
 terminal a person typed the `tether` command in) and wait for their answer. That wait is normal.
 

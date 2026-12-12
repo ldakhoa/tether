@@ -1,5 +1,5 @@
-//! `restart_device`: what it does in which order, what it refuses, and that it finishes what it
-//! started.
+//! `restart_device` and `erase_device`: what they do in which order, what they refuse, who is
+//! asked, and that they finish what they started.
 
 mod common;
 
@@ -11,6 +11,7 @@ use tether_core::device::with_cancellation;
 use tether_core::host::{AgentClient, ApprovalDecision};
 use tether_core::model::*;
 use tether_core::testing::FakeBackend;
+use tether_core::tools::catalog::{Tool, parse_allow};
 use tether_core::tools::remote::{RemoteTools, remote_tool};
 use tether_core::tools::{ToolFailure, ToolSession};
 use tokio_util::sync::CancellationToken;
@@ -159,21 +160,107 @@ async fn a_restart_finishes_when_its_caller_stops_waiting() {
 }
 
 #[tokio::test]
-async fn a_paired_browser_restarts_a_device() {
-    let spec = remote_tool("restart_device").unwrap();
-    assert!(spec.arguments.is_empty() && spec.takes_device());
+async fn erasing_a_running_simulator_shuts_it_down_wipes_it_and_starts_it_again() {
+    let h = setup(vec![Some(ApprovalDecision::AllowOnce)]);
+    let text = h.text("erase_device", json!({"device": "SIM"})).await;
+    assert_eq!(
+        text,
+        "Erased Test SIM (SIM): every app and all the data on it are gone. It is running again."
+    );
+    assert_eq!(h.backend.power(), ["shutdown SIM", "wipe SIM", "boot SIM"]);
+    let asked = h.approvals.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].erases_data);
+    assert_eq!(
+        asked[0].title,
+        "Erase all content and settings of Test SIM?"
+    );
+    let detail = asked[0].detail.clone().unwrap_or_default();
+    assert!(
+        detail.contains("Every app and all the data on it are removed"),
+        "{detail}"
+    );
+}
+
+#[tokio::test]
+async fn erasing_a_stopped_simulator_leaves_it_stopped() {
+    let h = setup(vec![Some(ApprovalDecision::AllowOnce)]);
+    let text = h.text("erase_device", json!({"device": "OFF"})).await;
+    assert!(
+        text.ends_with("It is shut down; boot_device starts it."),
+        "{text}"
+    );
+    assert_eq!(h.backend.power(), ["wipe OFF"]);
+    assert_eq!(state_of(&h, "OFF").await, DeviceState::Shutdown);
+}
+
+#[tokio::test]
+async fn erasing_is_asked_every_time_and_never_covered_by_allow_all() {
+    let h = setup(vec![
+        Some(ApprovalDecision::AllowAlways),
+        Some(ApprovalDecision::AllowOnce),
+    ]);
+    h.text("erase_device", json!({"device": "OFF"})).await;
+    h.text("erase_device", json!({"device": "OFF"})).await;
+    assert_eq!(h.approvals.asked.lock().unwrap().len(), 2);
+    assert!(
+        !parse_allow("all")
+            .unwrap()
+            .tools
+            .contains(&Tool::EraseDevice)
+    );
+}
+
+#[tokio::test]
+async fn a_declined_erase_touches_nothing() {
+    let h = setup(vec![Some(ApprovalDecision::Deny)]);
+    let result = h.call("erase_device", json!({"device": "SIM"})).await;
+    assert!(matches!(result, Err(ToolFailure::Denied(_))), "{result:?}");
+    assert!(h.backend.power().is_empty());
+}
+
+#[tokio::test]
+async fn a_real_device_is_never_erased_and_nobody_is_asked_about_it() {
     let h = setup(vec![]);
-    RemoteTools::new(h.host.clone())
-        .call(
-            AgentClient::new("Test Browser"),
-            "SIM",
-            "restart_device",
-            "{}",
-            std::time::Duration::from_secs(60),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+    let message = failure(h.call("erase_device", json!({"device": "PHONE"})).await);
+    assert!(message.contains("never erases one"), "{message}");
+    assert!(message.ends_with("Nothing was erased."), "{message}");
     assert!(h.approvals.asked.lock().unwrap().is_empty());
-    assert_eq!(h.backend.power(), ["shutdown SIM", "boot SIM"]);
+    assert!(h.backend.power().is_empty());
+}
+
+#[tokio::test]
+async fn a_wipe_that_fails_does_not_leave_the_device_off() {
+    let h = setup(vec![Some(ApprovalDecision::AllowOnce)]);
+    h.backend.fail_power("wipe", "The disk refused.");
+    let message = failure(h.call("erase_device", json!({"device": "SIM"})).await);
+    assert!(message.contains("was not erased"), "{message}");
+    assert!(message.contains("The disk refused."), "{message}");
+    assert!(message.ends_with("It was started again."), "{message}");
+    assert_eq!(state_of(&h, "SIM").await, DeviceState::Booted);
+}
+
+#[tokio::test]
+async fn a_paired_browser_restarts_and_erases_without_the_macs_question() {
+    for name in ["restart_device", "erase_device"] {
+        let spec = remote_tool(name).unwrap();
+        assert!(spec.arguments.is_empty() && spec.takes_device(), "{name}");
+    }
+    let h = setup(vec![]);
+    let remote = RemoteTools::new(h.host.clone());
+    for name in ["restart_device", "erase_device"] {
+        remote
+            .call(
+                AgentClient::new("Test Browser"),
+                "SIM",
+                name,
+                "{}",
+                std::time::Duration::from_secs(60),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+    assert!(h.approvals.asked.lock().unwrap().is_empty());
+    assert_eq!(h.backend.wiped(), ["SIM"]);
 }

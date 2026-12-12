@@ -6,8 +6,8 @@
 //! LookinServer, read what an app saved, or change reversible settings on the device. It excludes
 //! tools that erase data, write or delete an app's files, run JavaScript in a web view, build or
 //! need the person's approval, with the exceptions below. The largest exception: a paired browser
-//! can delete simulators and Android emulators on the Mac, and wipe an emulator's data (see
-//! "Deleting and wiping" below). Each tool also takes only the arguments listed with it, so a
+//! can delete and erase simulators and Android emulators on the Mac, and wipe an emulator's data
+//! (see "Deleting, wiping and erasing" below). Each tool also takes only the arguments listed with it, so a
 //! listed tool cannot be stretched (`launch_app` takes no environment, which on a simulator could
 //! load code into the app). `batch` is not listed, so no call reaches another tool through it.
 //!
@@ -88,29 +88,32 @@
 //! cores are bounded by the tool's own parsing, and a duplicate counts against the same
 //! [`MAX_REMOTE_SIMULATORS`] as the simulators and emulators the client created.
 //!
-//! Deleting and wiping. A paired browser can erase simulators and Android emulators on the Mac:
-//! `delete_simulator` deletes any simulator or Android emulator, with every app and all the data
-//! on it, and `wipe_emulator_data` erases a shut-down Android emulator's apps and data. These are
-//! the devices Tether's own menu on the Mac can delete or wipe, whoever made them; a browser is
-//! not limited to the ones it created. For an agent both tools ask the person at the Mac every
-//! time. For a browser they do not: the page shows its own confirmation, with the words of the
-//! Mac's dialog, and that confirmation in the browser is the only question asked. Anyone holding a
-//! paired browser can therefore erase every simulator and emulator on the Mac, and pairing a
-//! browser should be treated that way. What still holds: the tools' own refusals run first (a real
-//! device is never deleted or wiped, an emulator is wiped only while shut down), neither takes
-//! any argument besides the device the call names, and each call is in the activity list under
-//! the browser's name with a note that nobody was asked on the Mac. A deleted simulator or
-//! emulator that the browser made stops counting against [`MAX_REMOTE_SIMULATORS`] at once.
+//! Deleting, wiping and erasing. A paired browser can erase simulators and Android emulators on
+//! the Mac: `delete_simulator` deletes any simulator or Android emulator, with every app and all
+//! the data on it, `wipe_emulator_data` erases a shut-down Android emulator's apps and data, and
+//! `erase_device` does the same to a simulator or an emulator whether or not it is running (Erase
+//! All Content and Settings): a running one is shut down, erased and started again. These are the
+//! devices Tether's own menu on the Mac can delete or wipe, whoever made them; a browser is not
+//! limited to the ones it created. For an agent all three ask the person at the Mac every time.
+//! For a browser they do not: the page shows its own confirmation, which names the device and says
+//! that every app and all its data are removed, and that confirmation in the browser is the only
+//! question asked. Anyone holding a paired browser can therefore erase every simulator and
+//! emulator on the Mac, and pairing a browser should be treated that way. What still holds: the
+//! tools' own refusals run first (a real device is never deleted, wiped or erased, and
+//! `wipe_emulator_data` takes a shut-down emulator only), none takes any argument besides the
+//! device the call names, and each call is in the activity list under the browser's name with a
+//! note that nobody was asked on the Mac. A deleted simulator or emulator that the browser made
+//! stops counting against [`MAX_REMOTE_SIMULATORS`] at once.
 //!
 //! To limit a browser to the simulators and emulators it made itself, [`RemoteTools::call`]
-//! would refuse `delete_simulator` and `wipe_emulator_data` for a device that is not among the
-//! ids [`RemoteSimulators`] recorded for that client (kept in memory while Tether runs, so a
-//! restart would leave the browser able to erase none of them).
+//! would refuse these tools for a device that is not among the ids [`RemoteSimulators`] recorded
+//! for that client (kept in memory while Tether runs, so a restart would leave the browser able to
+//! erase none of them).
 //!
 //! `restart_device` turns a running simulator or emulator off and on again, which closes what is
 //! running on it and erases nothing, so like `shutdown_device` it is not put to the person at the
-//! Mac. It finishes what it started even when the page goes away, so a closed tab does not leave
-//! a device turned off.
+//! Mac. It and `erase_device` finish what they started even when the page goes away, so a closed
+//! tab does not leave a device turned off.
 //!
 //! Tether's own settings are listed too, as host tools: `get_tether_settings` and
 //! `set_tether_setting`, so the page can offer a Settings window of its own. They reach exactly
@@ -225,7 +228,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 63] = [
+pub const REMOTE_TOOLS: [RemoteTool; 64] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "reading_order", "format"],
@@ -245,6 +248,12 @@ pub const REMOTE_TOOLS: [RemoteTool; 63] = [
     // Off and on again, as one call the host finishes even when the page goes away.
     RemoteTool {
         tool: Tool::RestartDevice,
+        arguments: &[],
+    },
+    // Erase All Content and Settings, after the page's own confirmation (see "Deleting, wiping
+    // and erasing" in the module documentation).
+    RemoteTool {
+        tool: Tool::EraseDevice,
         arguments: &[],
     },
     RemoteTool {
@@ -544,8 +553,8 @@ pub const REMOTE_TOOLS: [RemoteTool; 63] = [
 // Camera approval depends on the source. Remote camera calls are checked below before
 // they reach ToolSession, which still applies Mac-camera approval to other callers.
 // `network_start` is answered by the host's network-capture setting, `open_url` and
-// `set_tether_setting` by pairing, and `delete_simulator` and `wipe_emulator_data` by the page's
-// own confirmation (see `RemoteTools::call`). `uninstall_app` is offered and still asks.
+// `set_tether_setting` by pairing, and `delete_simulator`, `wipe_emulator_data` and
+// `erase_device` by the page's own confirmation (see `RemoteTools::call`). `uninstall_app` is offered and still asks.
 fn may_offer(tool: Tool) -> bool {
     !tool.needs_approval()
         || asks_the_person(tool.name())
@@ -557,6 +566,7 @@ fn may_offer(tool: Tool) -> bool {
                 | Tool::SetTetherSetting
                 | Tool::DeleteSimulator
                 | Tool::WipeEmulatorData
+                | Tool::EraseDevice
         )
 }
 
@@ -858,7 +868,10 @@ impl RemoteTools {
         // The page asked its person with the Mac's own words, so the person at the Mac is not
         // asked again. Only this call's session is allowed, so an agent's call still asks; the
         // tool still refuses a real device and a running emulator before anything is erased.
-        let erasing = matches!(spec.tool, Tool::DeleteSimulator | Tool::WipeEmulatorData);
+        let erasing = matches!(
+            spec.tool,
+            Tool::DeleteSimulator | Tool::WipeEmulatorData | Tool::EraseDevice
+        );
         if erasing {
             session.confirmed_by_caller(spec.tool);
         }
@@ -879,9 +892,9 @@ impl RemoteTools {
             _ = tokio::time::sleep(timeout) => {
                 cancel.cancel();
                 let after = super::session::describe_duration(timeout);
-                // A restart runs as a task of its own (`lifecycle`), which nothing stops.
+                // These run as a task of their own (`lifecycle`), which nothing stops.
                 Err(ToolFailure::Failed(
-                    if matches!(spec.tool, Tool::RestartDevice) {
+                    if matches!(spec.tool, Tool::RestartDevice | Tool::EraseDevice) {
                         format!(
                             "{name} took longer than {after}. Tether is still at it; the device list shows when the device is back."
                         )
@@ -1262,7 +1275,10 @@ mod tests {
                 !spec.tool.erases_data()
                     || matches!(
                         spec.tool,
-                        Tool::DeleteSimulator | Tool::WipeEmulatorData | Tool::UninstallApp
+                        Tool::DeleteSimulator
+                            | Tool::WipeEmulatorData
+                            | Tool::EraseDevice
+                            | Tool::UninstallApp
                     ),
                 "{} erases data",
                 spec.name()
@@ -1292,6 +1308,7 @@ mod tests {
                 "shutdown_device",
                 "boot_device",
                 "restart_device",
+                "erase_device",
                 "edit_emulator",
                 "duplicate_emulator",
                 "rename_simulator",
@@ -1409,7 +1426,7 @@ mod tests {
     fn unlisted_tools_and_batch_are_refused() {
         for name in [
             "batch",
-            "erase_device",
+            "erase_keychain",
             "evaluate_webview_js",
             "paste_text",
             "add_media",

@@ -11,7 +11,7 @@
 import type { Device, HardwareButton, Orientation, RemoteResult } from '../types.ts';
 import { DUPLICATE_TOOL, EDIT_TOOL } from './emulatorEdit.ts';
 import { nameProblem } from './newSimulator.ts';
-import { canRestart } from './powerCycle.ts';
+import { canErase, canRestart } from './powerCycle.ts';
 import { parseJSON } from './tools.ts';
 
 export const BOOT_TOOL = 'boot_device';
@@ -49,6 +49,7 @@ export type RowAction =
   | 'start'
   | 'coldBoot'
   | 'restart'
+  | 'erase'
   | 'shutDown';
 
 export interface RowMenuItem {
@@ -137,6 +138,10 @@ export function deviceRowMenu(device: Device, context: RowMenuContext): RowMenuE
       if (context.tools.has(EDIT_TOOL)) changes.push(item('edit', 'Edit…', stopped));
       if (context.tools.has(DUPLICATE_TOOL)) changes.push(item('duplicate', 'Duplicate…', stopped));
       if (context.tools.has(WIPE_TOOL)) changes.push(item('wipeData', 'Wipe Data…', stopped, true));
+    }
+    // A shut-down emulator's is Wipe Data… above, the same thing under Android's name for it.
+    if (canErase(device, context.tools) && !(isAndroidEmulator(device) && device.state === 'shutdown')) {
+      changes.push(item('erase', 'Erase All Content and Settings…', !busy, true));
     }
     if (context.tools.has(DELETE_TOOL)) changes.push(item('delete', 'Delete…', !busy, true));
   }

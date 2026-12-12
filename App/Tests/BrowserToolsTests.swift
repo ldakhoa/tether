@@ -17,7 +17,7 @@ import TetherRemoteKit
 struct BrowserToolsTests {
     /// The tools the browser panel uses. Each must stay a tool of the core's catalog.
     static let listed = [
-        "describe_ui", "accessibility_audit", "shutdown_device", "boot_device", "restart_device", "edit_emulator", "duplicate_emulator",
+        "describe_ui", "accessibility_audit", "shutdown_device", "boot_device", "restart_device", "erase_device", "edit_emulator", "duplicate_emulator",
         "rename_simulator", "delete_simulator", "wipe_emulator_data", "go_back", "hide_keyboard", "toggle_keyboard", "system_action", "rotate_crown",
         "list_apps", "launch_app", "terminate_app", "open_url", "uninstall_app", "read_logs", "list_crash_reports", "read_crash_report",
         "get_device_settings", "set_device_setting", "set_location", "clear_location", "play_route",

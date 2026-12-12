@@ -120,7 +120,7 @@ public enum RemoteToolLimits {
     /// busy Mac.
     public static let bootTimeout: Duration = .seconds(6 * 60)
     /// The tools that start a device and answer once it is ready.
-    public static let bootingTools: Set<String> = ["boot_device", "restart_device"]
+    public static let bootingTools: Set<String> = ["boot_device", "restart_device", "erase_device"]
 
     /// How long the call to `tool` may run, `asks` being whether the person is asked about it.
     public static func limit(for tool: String, asks: Bool) -> Duration {

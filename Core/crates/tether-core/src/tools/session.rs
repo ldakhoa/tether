@@ -369,9 +369,9 @@ impl ToolSession {
             owner: self.owner,
             returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
         };
-        // A restart keeps the turn in a task of its own, which finishes what it started even
-        // when this call is cancelled.
-        if matches!(call, ToolCall::RestartDevice)
+        // A restart and an erase keep the turn in a task of their own, which finishes what it
+        // started even when this call is cancelled.
+        if matches!(call, ToolCall::RestartDevice | ToolCall::EraseDevice)
             && let Some(device) = device
         {
             let turn = if holds_turn {
@@ -380,7 +380,11 @@ impl ToolSession {
                 Some(unless_cancelled(self.host.locks.lock(&device.id)).await?)
             };
             let (host, id) = (self.host.clone(), device.id.clone());
-            return super::lifecycle::restart(host, id, turn).await;
+            return if matches!(call, ToolCall::RestartDevice) {
+                super::lifecycle::restart(host, id, turn).await
+            } else {
+                super::lifecycle::erase(host, id, turn).await
+            };
         }
         match device {
             Some(device)
@@ -469,6 +473,15 @@ impl ToolSession {
                 let Some((title, detail, what)) = call.approval(&client, device) else {
                     return Ok(None);
                 };
+                Approval {
+                    title,
+                    detail,
+                    what,
+                }
+            }
+            ToolCall::EraseDevice => {
+                let (title, detail, what) =
+                    super::lifecycle::erase_approval(&client, device_descriptor)?;
                 Approval {
                     title,
                     detail,

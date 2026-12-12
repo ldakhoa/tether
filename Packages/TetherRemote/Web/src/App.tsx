@@ -75,7 +75,7 @@ import { ToolsPanel } from './components/ToolsPanel.tsx';
 import { ShutdownDialog } from './components/ShutdownDialog.tsx';
 import { PowerCycleDialog } from './components/PowerCycleDialog.tsx';
 import {
-  CYCLE_LATE_MS, RESTART_TOOL, canRestart, cycleFailed, cycleLate, cycleObserved,
+  CYCLE_LATE_MS, ERASE_TOOL, RESTART_TOOL, canErase, canRestart, cycleFailed, cycleLate, cycleObserved,
   cycleStage, cycleSucceeded, startCycle,
 } from './lib/powerCycle.ts';
 import type { CycleKind, CycleStep, PowerCycle } from './lib/powerCycle.ts';
@@ -345,7 +345,7 @@ export function App() {
   // The device whose Shut Down is waiting to be confirmed.
   const [shutdownAsked, setShutdownAsked] = useState<string | null>(null);
   const [cycleAsked, setCycleAsked] = useState<{ id: string; kind: CycleKind } | null>(null);
-  // Restarts under way, by device. The ref is read where events arrive.
+  // Restarts and erases under way, by device. The ref is read where events arrive.
   const [cycles, setCycles] = useState<ReadonlyMap<string, PowerCycle>>(() => new Map());
   const cyclesRef = useRef(cycles);
   const [newSimulatorOpen, setNewSimulatorOpen] = useState(false);
@@ -1100,7 +1100,7 @@ export function App() {
     setCycles(next);
   }, []);
 
-  /** Moves the device's restart on, if one is under way. */
+  /** Moves the device's restart or erase on, if one is under way. */
   const stepCycle = useCallback((id: string, step: (cycle: PowerCycle) => CycleStep) => {
     const current = cyclesRef.current.get(id);
     if (!current) return;
@@ -1120,7 +1120,8 @@ export function App() {
       if (current()) stepCycle(device.id, (cycle) => ({ cycle: cycleLate(cycle) }));
     }, CYCLE_LATE_MS);
     try {
-      replyText(await callDeviceTool(device.id, RESTART_TOOL, {}), 'answer');
+      const tool = kind === 'restart' ? RESTART_TOOL : ERASE_TOOL;
+      replyText(await callDeviceTool(device.id, tool, {}), 'answer');
       if (current()) stepCycle(device.id, cycleSucceeded);
     } catch (error) {
       if (current()) {
@@ -1656,11 +1657,12 @@ export function App() {
   // Gone when the device stops or leaves the list while the question is up.
   const shutdownCandidate = devices.find((device) => device.id === shutdownAsked && device.state === 'booted') ?? null;
   const cycleCandidate = devices.find((device) => device.id === cycleAsked?.id
-    && canRestart(device, toolNameSet)) ?? null;
-  // Restart… for the selected device, while it is not already under way.
-  const askRestart = selectedDevice && !cycles.has(selectedDevice.id) && canRestart(selectedDevice, toolNameSet)
-    ? () => setCycleAsked({ id: selectedDevice.id, kind: 'restart' })
-    : undefined;
+    && (cycleAsked.kind === 'restart' ? canRestart(device, toolNameSet) : canErase(device, toolNameSet))) ?? null;
+  // Restart… and Erase… for the selected device, while neither is under way for it.
+  const askCycle = (kind: CycleKind) => (selectedDevice && !cycles.has(selectedDevice.id)
+    && (kind === 'restart' ? canRestart(selectedDevice, toolNameSet) : canErase(selectedDevice, toolNameSet))
+    ? () => setCycleAsked({ id: selectedDevice.id, kind })
+    : undefined);
 
   const activeDisplayLabel = useMemo<'Cover' | 'Inner' | null>(() => {
     const info = mirrorView.info;
@@ -1759,6 +1761,7 @@ export function App() {
           });
         }
         break;
+      case 'erase': setCycleAsked({ id: device.id, kind: 'erase' }); break;
       case 'shutDown': askToShutDown(device); break;
     }
   };
@@ -2127,7 +2130,8 @@ export function App() {
             canShutdown={canShutdown}
             onBoot={(dev) => void bootDevice(dev)}
             onShutdown={askToShutDown}
-            onRestart={askRestart}
+            onRestart={askCycle('restart')}
+            onErase={askCycle('erase')}
             inspectorAvailable={inspectorAvailable}
             inspectorShown={inspectorShown}
             onToggleInspector={toggleTools}

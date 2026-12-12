@@ -144,7 +144,7 @@ struct RemoteToolTests {
     }
 
     @Test func aCallThatStartsADeviceMayTakeAsLongAsTheStart() {
-        for tool in ["boot_device", "restart_device"] {
+        for tool in ["boot_device", "restart_device", "erase_device"] {
             #expect(RemoteToolLimits.limit(for: tool, asks: false) == RemoteToolLimits.bootTimeout)
             #expect(RemoteToolLimits.limit(for: tool, asks: true) == RemoteToolLimits.bootTimeout)
         }

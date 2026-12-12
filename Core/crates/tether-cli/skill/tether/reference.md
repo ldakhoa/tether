@@ -2,8 +2,8 @@
 
 Most tools take an optional `device` (an id or name from `list_devices`; leave it out when
 exactly one device is booted). `list_devices`, `list_schemes`, `list_simulator_models` and
-`create_simulator` take none, and `boot_device`, `shutdown_device` and `restart_device`
-require it. Arguments marked * are required. Ask `tools/list` (or
+`create_simulator` take none, and `boot_device`, `shutdown_device`, `restart_device` and
+`erase_device` require it. Arguments marked * are required. Ask `tools/list` (or
 `tether tools --json`) for the exact schema of the Tether you are talking to: a newer
 Tether may offer more tools than this file lists.
 
@@ -15,6 +15,9 @@ Tether may offer more tools than this file lists.
 - `shutdown_device`: `device`*.
 - `restart_device`: `device`*. A running simulator or Android emulator, off and on again; an
   emulator starts from cold. Apps and data stay. Returns when it is running again.
+- `erase_device`: `device`*. Erases every app and all the data on a simulator or Android emulator,
+  never a real device, and asks the person. A running one is running again afterwards, a stopped
+  one stays stopped.
 - `create_simulator`: `name`*, `model`* (a device type name or identifier, or an Android profile
   such as `Pixel 9`), `os_version` (such as `26.3`, or an Android system image id), `temporary`
   (default false). Creates it shut down. An Android emulator's AVD ID is made from the name (other

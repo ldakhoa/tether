@@ -175,7 +175,10 @@ fn a_paired_browser_wipes_only_through_the_tool_itself() {
             !remote.tool.erases_data()
                 || matches!(
                     remote.tool,
-                    Tool::WipeEmulatorData | Tool::DeleteSimulator | Tool::UninstallApp
+                    Tool::WipeEmulatorData
+                        | Tool::DeleteSimulator
+                        | Tool::EraseDevice
+                        | Tool::UninstallApp
                 ),
             "{}",
             remote.name()
