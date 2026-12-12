@@ -93,7 +93,8 @@ extension TetherAgentServer {
 
     /// Runs one remote call on a device (`deviceID` empty for a tool that takes none), recorded in
     /// the activity list under `clientName`. Runs whether or not the agent socket is listening.
-    /// Cancelling the task cancels the call.
+    /// Cancelling the task does not stop the call: the Swift bindings pass no cancellation on to
+    /// the core, so it runs until it finishes or `timeout` passes, and this returns as it did.
     public func callRemoteTool(
         clientID: String,
         clientName: String,

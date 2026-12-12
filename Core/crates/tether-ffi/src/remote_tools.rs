@@ -161,8 +161,9 @@ impl FfiAgentServer {
 
     /// Runs one remote call on `device_id` (empty for a tool that takes no device), recorded in the
     /// activity list as `client_name`'s. Never asks the person: a tool that would is not on the
-    /// list. `network_capture` as for `remote_tools`. Dropping the call (cancelling the Swift task)
-    /// cancels it.
+    /// list. `network_capture` as for `remote_tools`. Dropping the future cancels the call, but
+    /// cancelling the Swift task does not drop it: the generated bindings pass no cancellation on,
+    /// so from Swift it runs until it finishes or `timeout` passes.
     #[allow(clippy::too_many_arguments)]
     pub async fn call_remote_tool(
         &self,
