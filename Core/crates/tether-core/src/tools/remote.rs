@@ -130,6 +130,7 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
+use super::session::without_folder;
 use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput, ToolSession};
 use crate::device::with_cancellation;
 use crate::host::AgentClient;
@@ -883,6 +884,7 @@ impl RemoteTools {
             ("path".to_owned(), Value::String(staged_path.to_owned())),
         ]);
         let session = ToolSession::new(Arc::clone(&self.host), client);
+        session.installs_sent_file(staged_path);
         let call = with_cancellation(
             cancel.clone(),
             session.call(Tool::InstallApp.name(), &arguments),
@@ -1137,20 +1139,7 @@ fn install_answer(
     result: Result<ToolOutput, ToolFailure>,
     staged_path: &str,
 ) -> Result<ToolOutput, ToolFailure> {
-    let path = std::path::Path::new(staged_path);
-    let folder = path
-        .parent()
-        .map(|folder| format!("{}/", folder.display()))
-        .unwrap_or_default();
-    // Some programs name the folder by the path its symlink leads to.
-    let scrub = |message: String| {
-        if folder.is_empty() {
-            return message;
-        }
-        message
-            .replace(&format!("/private{folder}"), "")
-            .replace(&folder, "")
-    };
+    let scrub = |message: String| without_folder(message, staged_path);
     match result {
         Ok(mut output) => {
             for content in &mut output.content {

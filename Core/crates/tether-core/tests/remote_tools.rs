@@ -1938,6 +1938,53 @@ async fn an_uploaded_app_is_installed_only_after_the_person_at_the_host_allows_i
         h.approvals.asked_titles(),
         vec!["Install Sample.ipa on Fake iPhone?"; 2]
     );
+    // The question names the file and says it came from the browser, not where the host keeps it.
+    let details: Vec<Option<String>> = h
+        .approvals
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| request.detail.clone())
+        .collect();
+    assert_eq!(
+        details,
+        vec![
+            Some(
+                "Test Browser wants to install Sample.ipa, a file it sent from the browser.".into()
+            );
+            2
+        ]
+    );
+    let listed: Vec<(String, ActivityOutcome)> = h
+        .feed
+        .finished()
+        .into_iter()
+        .map(|activity| (activity.summary, activity.outcome))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("Install Sample.ipa".into(), ActivityOutcome::Denied),
+            ("Install Sample.ipa".into(), ActivityOutcome::Succeeded),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_upload_is_reported_without_the_folder_the_host_kept_it_in() {
+    let h = Harness::new(vec![]);
+    let path = uploaded("Sample.ipa");
+    std::fs::remove_file(&path).unwrap();
+    let message = "There is no file or folder at Sample.ipa.";
+    assert_eq!(
+        install(&h, &path, CancellationToken::new()).await,
+        Err(ToolFailure::Failed(message.into()))
+    );
+    assert_eq!(
+        h.feed.finished().last().unwrap().outcome,
+        ActivityOutcome::Failed(message.into())
+    );
 }
 
 #[tokio::test]

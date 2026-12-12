@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value};
@@ -43,6 +43,8 @@ pub struct ToolSession {
     terminal: Mutex<Option<Arc<dyn CallerTerminal>>>,
     /// This connection's runs of `watch_frame` calls, each one activity entry.
     watching: WatchRuns,
+    /// Set by [`ToolSession::installs_sent_file`].
+    sent_file: OnceLock<String>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -73,6 +75,30 @@ pub fn describe_duration(duration: Duration) -> String {
         s if s >= 60 && s % 60 == 0 => format!("{} minutes", s / 60),
         1 => "1 second".into(),
         s => format!("{s} seconds"),
+    }
+}
+
+/// `message` with the folder of the file at `path` taken out of it, so the file is named alone.
+pub(super) fn without_folder(message: String, path: &str) -> String {
+    let Some(folder) = Path::new(path).parent() else {
+        return message;
+    };
+    let folder = format!("{}/", folder.display());
+    if folder == "/" {
+        return message;
+    }
+    // Some programs name the folder by the path its symlink leads to.
+    message
+        .replace(&format!("/private{folder}"), "")
+        .replace(&folder, "")
+}
+
+fn failure_without_folder(failure: ToolFailure, path: &str) -> ToolFailure {
+    match failure {
+        ToolFailure::Invalid(message) => ToolFailure::Invalid(without_folder(message, path)),
+        ToolFailure::Failed(message) => ToolFailure::Failed(without_folder(message, path)),
+        ToolFailure::Denied(message) => ToolFailure::Denied(without_folder(message, path)),
+        ToolFailure::Cancelled => ToolFailure::Cancelled,
     }
 }
 
@@ -119,6 +145,7 @@ impl ToolSession {
             returns_app_files: AtomicBool::new(false),
             terminal: Mutex::new(None),
             watching,
+            sent_file: OnceLock::new(),
         }
     }
 
@@ -154,6 +181,13 @@ impl ToolSession {
     /// caller that cannot see this Mac (a paired browser).
     pub fn return_app_files(&self) {
         self.returns_app_files.store(true, Ordering::Relaxed);
+    }
+
+    /// Says that `path` is the copy the host keeps of a file the caller sent. Its folder says
+    /// nothing about the file, so the question and the activity list name the file alone, and the
+    /// question says where it came from. For a session made for one `install_app` of that file.
+    pub(super) fn installs_sent_file(&self, path: &str) {
+        let _ = self.sent_file.set(path.to_owned());
     }
 
     /// Lets `tool` run in this session without asking, as if the person had allowed it for the
@@ -259,11 +293,17 @@ impl ToolSession {
                 recorder.finish(outcome, output.summary.clone());
                 Ok(output)
             }
-            Err(failure) => Err(Self::finish_failure(
-                &mut recorder,
-                failure,
-                parsed.call.carries_typed_text(),
-            )),
+            Err(failure) => {
+                let failure = match self.sent_file.get() {
+                    Some(path) => failure_without_folder(failure, path),
+                    None => failure,
+                };
+                Err(Self::finish_failure(
+                    &mut recorder,
+                    failure,
+                    parsed.call.carries_typed_text(),
+                ))
+            }
         }
     }
 
@@ -361,9 +401,14 @@ impl ToolSession {
                 }
                 let name = last_component(path);
                 check_install_file(&name, device_descriptor)?;
+                let detail = if self.sent_file.get().is_some() {
+                    format!("{client} wants to install {name}, a file it sent from the browser.")
+                } else {
+                    format!("{client} wants to install {path}.")
+                };
                 Approval {
                     title: format!("Install {name} on {device}?"),
-                    detail: format!("{client} wants to install {path}."),
+                    detail,
                     what: format!("install {name}"),
                 }
             }

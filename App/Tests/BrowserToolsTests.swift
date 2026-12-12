@@ -201,6 +201,8 @@ struct BrowserToolsTests {
         let request = try #require(fixture.approvals.current)
         #expect(request.tool == "install_app")
         #expect(request.title.contains("Sample.ipa") && request.title.contains("Fake iPhone"), "\(request.title)")
+        // The file is named without the folder the host keeps it in, and said to be the browser's.
+        #expect(request.detail == "Test Browser wants to install Sample.ipa, a file it sent from the browser.")
         fixture.approvals.resolve(request.id, with: decision)
 
         if decision == .deny {
