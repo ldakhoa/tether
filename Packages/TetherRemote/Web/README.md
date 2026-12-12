@@ -42,6 +42,13 @@ browsers keep those for a year and checks `index.html` on every load. There are 
 or styles and no `data:` URLs, so the host's Content-Security-Policy (`script-src 'self'
 'wasm-unsafe-eval'; style-src 'self'`) holds. No source maps are shipped.
 
+Every address in the page is relative to the page itself (Vite's `base` is `./`): the files, the
+workers, the WebAssembly module and the icon sprite resolve against the script's own address,
+and `config.json`, the `ws` WebSocket and `downloads/` against the page's. The same build works
+at the root, where Tether serves it, and under a prefix, such as `/.tether/` where
+`Tools/tether-middleware` mounts it. Pairings are kept per Mac (by `hostId` from `config.json`),
+so two Macs under one origin keep apart.
+
 ## Running standalone without Tether.app
 
 You can serve the paired browser page together with the `tether` CLI and MCP server without
@@ -74,10 +81,10 @@ for `tether serve` to find the site automatically. If you move the assets elsewh
 For a user-local CLI installation, copy the assets into `~/.local/share/tether/web/`. The installed
 `tether serve` picks them up at the next start.
 
-To serve the site from your own web server, serve the contents of `web/` at its root. Proxy
-`/config.json` and the WebSocket upgrade at `/ws` to the loopback Tether port, preserving the
-browser's `Host` and `Origin` headers. Both endpoints are on the site's origin, and they use
-the same pairing protocol as the bundled page. For an HTTPS site, have Tether print the pairing
+To serve the site from your own web server, serve the contents of `web/` at its root, or in any
+folder. Proxy `config.json` and the WebSocket upgrade at `ws` in that folder to the loopback
+Tether port, preserving the browser's `Host` and `Origin` headers. Both endpoints are on the
+site's origin, and they use the same pairing protocol as the bundled page. For an HTTPS site, have Tether print the pairing
 link for that origin:
 
 ```sh

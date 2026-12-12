@@ -8,13 +8,14 @@ import { runInNewContext } from 'node:vm';
 import { gzipSync } from 'node:zlib';
 import { tetherMiddleware } from 'tether-middleware';
 
-const html = '<script type="module" src="/assets/page.js"></script><link href="/assets/style.css" rel="stylesheet">';
+// The built page's addresses are relative to the page (Vite's base `./`), as in the real build.
+const html = '<script type="module" src="./assets/page.js"></script><link href="./assets/style.css" rel="stylesheet">';
 const js = [
-  'globalThis.loadConfig = () => fetch("/config.json");',
-  'globalThis.webSocketURL = ({host, protocol}) => `${protocol === "https:" ? "wss:" : "ws:"}//${host}/ws`;',
-  'globalThis.wasm = "/assets/client.wasm";',
+  'globalThis.loadConfig = (page) => fetch(new URL("config.json", page).href);',
+  'globalThis.webSocketURL = (page) => { const url = new URL("ws", page); url.protocol = url.protocol === "https:" ? "wss:" : "ws:"; return url.href; };',
+  'globalThis.wasm = (script) => new URL("client.wasm", script).href;',
 ].join('');
-const css = '.icon { background-image: url(/assets/icon.svg) }';
+const css = '.icon { background-image: url(icon.svg) }';
 const wasm = gzipSync(Buffer.from([0, 97, 115, 109]));
 const key = 'dGhlIHNhbXBsZSBub25jZQ==';
 const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
@@ -166,15 +167,15 @@ test('mounts the real browser URL patterns, including hashed assets, config, and
     headers: { 'X-Forwarded-Proto': 'https', 'Accept-Encoding': 'gzip, br', 'If-None-Match': '"original"' },
   });
   assert.equal(page.status, 200);
-  assert.equal(page.body, html.replaceAll('/assets/', `${base}/assets/`));
-  assert.equal(page.headers['content-length'], String(Buffer.byteLength(page.body)));
-  assert.equal(page.headers.etag, undefined);
+  // Passed on as served: only the policy's WebSocket source changes.
+  assert.equal(page.body, html);
+  assert.equal(page.headers.etag, '"original"');
   assert.equal(page.headers['x-content-type-options'], 'nosniff');
   assert.equal(page.headers['content-security-policy'], `script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss://127.0.0.1:${dev.port}; frame-ancestors 'none'`);
   assert.equal(requests[0].path, '/?bench=1');
   assert.equal(requests[0].headers.host, new URL(upstream.url).host);
-  assert.equal(requests[0].headers['accept-encoding'], 'identity');
-  assert.equal(requests[0].headers['if-none-match'], undefined);
+  assert.equal(requests[0].headers['accept-encoding'], 'gzip, br');
+  assert.equal(requests[0].headers['if-none-match'], '"original"');
   assert.equal(requests[0].headers['x-forwarded-proto'], undefined);
 
   const config = await http(dev.port, `${base}/config.json?label=../`);
@@ -182,14 +183,16 @@ test('mounts the real browser URL patterns, including hashed assets, config, and
   assert.equal(config.headers['cache-control'], 'no-cache');
   assert.equal(requests.at(-1).path, '/config.json?label=../');
 
+  // The page's own relative addresses land under the mount path.
   const script = await http(dev.port, `${base}/assets/page.js`);
-  const context = { fetch: path => path };
+  const context = { fetch: path => path, URL };
   runInNewContext(script.body, context);
-  assert.equal(context.loadConfig(), `${base}/config.json`);
-  assert.equal(context.webSocketURL({ protocol: 'https:', host: 'dev.example' }), `wss://dev.example${base}/ws`);
-  assert.equal(context.wasm, `${base}/assets/client.wasm`);
+  const pageAddress = `https://dev.example${base}/?bench=1`;
+  assert.equal(context.loadConfig(pageAddress), `https://dev.example${base}/config.json`);
+  assert.equal(context.webSocketURL(pageAddress), `wss://dev.example${base}/ws`);
+  assert.equal(context.wasm(`https://dev.example${base}/assets/page.js`), `https://dev.example${base}/assets/client.wasm`);
   assert.equal(script.headers['cache-control'], 'public, max-age=31536000, immutable');
-  assert.equal((await http(dev.port, `${base}/assets/style.css`)).body, css.replace('/assets/', `${base}/assets/`));
+  assert.equal((await http(dev.port, `${base}/assets/style.css`)).body, css);
   const binary = await http(dev.port, `${base}/assets/client.wasm`, { headers: { 'Accept-Encoding': 'gzip' } });
   assert.deepEqual(binary.bytes, wasm);
   assert.equal(binary.headers['content-encoding'], 'gzip');
@@ -200,11 +203,10 @@ test('mounts the real browser URL patterns, including hashed assets, config, and
   assert.equal(head.status, 200);
   assert.equal(head.body, '');
   assert.equal(head.headers['content-type'], 'text/html');
-  assert.equal(head.headers['content-length'], undefined);
   assert.equal(requests.at(-1).method, 'HEAD');
 });
 
-test('supports mounting at the root without rewriting asset contents', async t => {
+test('supports mounting at the root', async t => {
   const upstream = await serveBrowser(t, []);
   const dev = await serveMiddleware(t, { basePath: '/', target: upstream.url });
   const response = await http(dev.port, '/');

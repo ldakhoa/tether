@@ -31,8 +31,10 @@ export default defineConfig(({ command }) => {
   const target = `http://localhost:${command === 'serve' ? hostPort() : 0}`;
   return {
     plugins: [tailwindcss(), react()],
-    // The host's page server, WebClientServer, serves the built folder at its root.
-    base: '/',
+    // Every address in the built page is relative to the page, so the same files work where
+    // WebClientServer serves them, at the root, and under a prefix such as a fleet hub's
+    // `/h/<id>/`.
+    base: './',
     // Nothing is copied unprocessed: every file the page uses is imported and gets a hashed name.
     publicDir: false,
     build: {

@@ -604,14 +604,17 @@ check('renames credentials stored with the old "on this Mac" wording, keeping th
 
 check('connects to its own address at /ws, wss beside https', () => {
   const { webSocketURL, INSECURE_CONTEXT_MESSAGE } = transport;
-  assert.equal(webSocketURL({ protocol: 'http:', host: 'localhost:52800' }), 'ws://localhost:52800/ws');
-  // Through an SSH forward on another port of another machine.
-  assert.equal(webSocketURL({ protocol: 'http:', host: 'localhost:9000' }), 'ws://localhost:9000/ws');
+  assert.equal(webSocketURL('http://localhost:52800/'), 'ws://localhost:52800/ws');
+  // Through an SSH forward on another port of another machine, with a device in the address.
+  assert.equal(webSocketURL('http://localhost:9000/?device=A#pair=123456'), 'ws://localhost:9000/ws');
   // Behind an HTTPS proxy under its own name, on the default port or another.
-  assert.equal(webSocketURL({ protocol: 'https:', host: 'mac.example.ts.net' }), 'wss://mac.example.ts.net/ws');
-  assert.equal(webSocketURL({ protocol: 'https:', host: 'proxy.example.com:8443' }),
-    'wss://proxy.example.com:8443/ws');
-  assert.equal(webSocketURL({ protocol: 'http:', host: '[::1]:52800' }), 'ws://[::1]:52800/ws');
+  assert.equal(webSocketURL('https://mac.example.ts.net/'), 'wss://mac.example.ts.net/ws');
+  assert.equal(webSocketURL('https://proxy.example.com:8443/'), 'wss://proxy.example.com:8443/ws');
+  assert.equal(webSocketURL('http://[::1]:52800/'), 'ws://[::1]:52800/ws');
+  // Under a fleet hub, beside the page's own folder.
+  assert.equal(webSocketURL('https://fleet.example.com/h/studio-mac/?device=A'),
+    'wss://fleet.example.com/h/studio-mac/ws');
+  assert.equal(webSocketURL('http://localhost:48640/h/studio-mac/'), 'ws://localhost:48640/h/studio-mac/ws');
   assert.match(INSECURE_CONTEXT_MESSAGE, /localhost or https/);
 });
 

@@ -20,9 +20,22 @@ export const INSECURE_CONTEXT_MESSAGE = 'Open this page through localhost or htt
   + 'Remote and open the https address it shows; from farther away use an SSH forward (then '
   + 'http://localhost:<port>/) or an HTTPS proxy whose name is listed there.';
 
-/** Reads /config.json. */
-export async function loadConfig(): Promise<HostConfig> {
-  const response = await fetch('/config.json', { cache: 'no-store' });
+/**
+ * The address the page's own relative addresses resolve against: its base URI, or its host's
+ * root where there is no document (as in the tests under Node).
+ */
+function pageAddress(): string {
+  const base = (globalThis as { document?: { baseURI?: unknown } }).document?.baseURI;
+  if (typeof base === 'string' && base !== '') return base;
+  return typeof location.href === 'string' ? location.href : `${location.protocol}//${location.host}/`;
+}
+
+/**
+ * Reads `config.json` beside the page: `/config.json` when the page is served at the root, and
+ * `/h/<id>/config.json` when a fleet hub serves it under `/h/<id>/`.
+ */
+export async function loadConfig(page: string = pageAddress()): Promise<HostConfig> {
+  const response = await fetch(new URL('config.json', page), { cache: 'no-store' });
   if (!response.ok) {
     throw new Error(`The page could not read its settings (HTTP ${response.status}).`);
   }
@@ -38,13 +51,16 @@ export async function loadConfig(): Promise<HostConfig> {
 }
 
 /**
- * The protocol's WebSocket address: the page's own host and port at /ws, `wss:` when the page
- * came over https (Tether's own on the local network, or a proxy in front of it) and `ws:`
- * otherwise.
+ * The protocol's WebSocket address: `ws` beside the page (`/ws` at the root, `/h/<id>/ws` under
+ * a fleet hub) on the page's own host and port, `wss:` when the page came over https (Tether's
+ * own on the local network, or a proxy in front of it) and `ws:` otherwise.
  */
-export function webSocketURL(pageLocation: Pick<Location, 'protocol' | 'host'> = location): string {
-  const scheme = pageLocation.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${scheme}//${pageLocation.host}/ws`;
+export function webSocketURL(page: string = pageAddress()): string {
+  const address = new URL('ws', page);
+  address.protocol = address.protocol === 'https:' ? 'wss:' : 'ws:';
+  address.search = '';
+  address.hash = '';
+  return address.href;
 }
 
 /** Opens the protocol's WebSocket. */
