@@ -4,6 +4,7 @@ members = [
     "crates/tether-cli",
     "crates/tether-core",
     "crates/tether-ffi",
+    "crates/tether-hub-link",
     "crates/tether-mcp",
     "crates/tether-net",
     "crates/tether-remote",

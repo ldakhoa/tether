@@ -1,0 +1,381 @@
+//! Reaching the hub: its address, and opening an authenticated WebSocket to it over TCP, with TLS
+//! unless the hub is on this machine.
+
+use std::io;
+use std::net::IpAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use rustls::ClientConfig;
+use rustls_pki_types::ServerName;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Error as WsError;
+use tokio_tungstenite::tungstenite::handshake::client::generate_key;
+
+use crate::protocol::websocket_config;
+
+/// Where the hub is: `https://name[:port]`, or `http://` with a loopback host for a hub on the same
+/// machine (development and tests). Nothing after the authority is allowed but a lone `/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubAddress {
+    secure: bool,
+    /// The name or address to connect to, without brackets.
+    host: String,
+    port: u16,
+    /// `host[:port]` as `Host` carries it.
+    authority: String,
+}
+
+/// Why a hub address is not usable.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AddressError {
+    #[error("The hub address must start with https:// (or http:// for a hub on this Mac).")]
+    Scheme,
+    #[error("The hub address has no valid host name.")]
+    Host,
+    #[error("The hub address has a port that is not a number from 1 to 65535.")]
+    Port,
+    #[error("The hub address must be just the hub's origin, like https://fleet.example.com.")]
+    Path,
+    #[error(
+        "A hub at an http:// address must be on this Mac (localhost, 127.0.0.1 or [::1]); use https:// for any other hub."
+    )]
+    Insecure,
+}
+
+impl HubAddress {
+    /// Reads `https://fleet.example.com`, `https://fleet.example.com:8443/` or
+    /// `http://127.0.0.1:48640`.
+    pub fn parse(text: &str) -> Result<Self, AddressError> {
+        let text = text.trim();
+        let (secure, rest) = if let Some(rest) = strip_prefix_ignoring_case(text, "https://") {
+            (true, rest)
+        } else if let Some(rest) = strip_prefix_ignoring_case(text, "http://") {
+            (false, rest)
+        } else {
+            return Err(AddressError::Scheme);
+        };
+        let rest = rest.strip_suffix('/').unwrap_or(rest);
+        if rest.contains(['/', '?', '#', '@', '\\']) || rest.chars().any(char::is_whitespace) {
+            return Err(AddressError::Path);
+        }
+        let (host, port) = split_authority(rest)?;
+        let port = port.unwrap_or(if secure { 443 } else { 80 });
+        if !secure && !is_loopback_name(&host) {
+            return Err(AddressError::Insecure);
+        }
+        let shown = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host.clone()
+        };
+        let default_port = if secure { 443 } else { 80 };
+        let authority = if port == default_port {
+            shown
+        } else {
+            format!("{shown}:{port}")
+        };
+        Ok(Self {
+            secure,
+            host,
+            port,
+            authority,
+        })
+    }
+
+    /// `https://name[:port]`.
+    pub fn origin(&self) -> String {
+        format!(
+            "{}://{}",
+            if self.secure { "https" } else { "http" },
+            self.authority
+        )
+    }
+
+    pub fn is_secure(&self) -> bool {
+        self.secure
+    }
+}
+
+fn strip_prefix_ignoring_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &text[prefix.len()..])
+}
+
+fn split_authority(text: &str) -> Result<(String, Option<u16>), AddressError> {
+    let (host, port) = if let Some(rest) = text.strip_prefix('[') {
+        let (address, after) = rest.split_once(']').ok_or(AddressError::Host)?;
+        address
+            .parse::<std::net::Ipv6Addr>()
+            .map_err(|_| AddressError::Host)?;
+        let port = match after {
+            "" => None,
+            _ => Some(after.strip_prefix(':').ok_or(AddressError::Port)?),
+        };
+        (address.to_string(), port)
+    } else {
+        match text.split_once(':') {
+            Some((host, port)) => (host.to_ascii_lowercase(), Some(port)),
+            None => (text.to_ascii_lowercase(), None),
+        }
+    };
+    let valid_name = !host.is_empty()
+        && host.len() <= 253
+        && (host.parse::<IpAddr>().is_ok()
+            || host.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+            }));
+    if !valid_name {
+        return Err(AddressError::Host);
+    }
+    let port = match port {
+        None => None,
+        Some(port) => Some(
+            port.parse::<u16>()
+                .ok()
+                .filter(|port| *port != 0)
+                .ok_or(AddressError::Port)?,
+        ),
+    };
+    Ok((host, port))
+}
+
+fn is_loopback_name(host: &str) -> bool {
+    host == "localhost"
+        || host
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+/// The connection to the hub: plain TCP to a hub on this machine, TLS otherwise.
+pub enum HubStream {
+    Plain(TcpStream),
+    Tls(Box<TlsStream<TcpStream>>),
+}
+
+impl AsyncRead for HubStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_read(cx, buf),
+            Self::Tls(stream) => Pin::new(stream.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for HubStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_write(cx, buf),
+            Self::Tls(stream) => Pin::new(stream.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_flush(cx),
+            Self::Tls(stream) => Pin::new(stream.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => Pin::new(stream).poll_shutdown(cx),
+            Self::Tls(stream) => Pin::new(stream.as_mut()).poll_shutdown(cx),
+        }
+    }
+}
+
+/// Why opening a WebSocket to the hub failed.
+#[derive(Debug, thiserror::Error)]
+pub enum DialError {
+    /// The hub refused the token (HTTP 401 or 403), with the hub's sentence when it gave one.
+    #[error("{0}")]
+    Rejected(String),
+    /// Anything else: the network, TLS, or an unexpected answer.
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// Opens connections to one hub, reusing one TLS configuration.
+#[derive(Clone)]
+pub struct Dialer {
+    address: HubAddress,
+    tls: Option<TlsConnector>,
+}
+
+impl Dialer {
+    pub fn new(address: HubAddress) -> Result<Self, DialError> {
+        let tls = if address.secure {
+            Some(tls_connector().map_err(|error| {
+                DialError::Failed(format!("Could not set up TLS for the hub: {error}"))
+            })?)
+        } else {
+            None
+        };
+        Ok(Self { address, tls })
+    }
+
+    pub fn address(&self) -> &HubAddress {
+        &self.address
+    }
+
+    /// Opens the WebSocket at `path` on the hub, authenticated with `token`.
+    pub async fn open(
+        &self,
+        path: &str,
+        token: &str,
+    ) -> Result<WebSocketStream<HubStream>, DialError> {
+        let failed = |error: io::Error| {
+            DialError::Failed(format!(
+                "Could not reach the hub at {}: {error}",
+                self.address.origin()
+            ))
+        };
+        let addresses = tokio::net::lookup_host((self.address.host.as_str(), self.address.port))
+            .await
+            .map_err(failed)?
+            .collect::<Vec<_>>();
+        if self.tls.is_none() && addresses.iter().any(|address| !address.ip().is_loopback()) {
+            return Err(DialError::Failed(AddressError::Insecure.to_string()));
+        }
+        let mut last_error = io::Error::new(io::ErrorKind::NotFound, "no address for the name");
+        let mut tcp = None;
+        for address in addresses {
+            match TcpStream::connect(address).await {
+                Ok(stream) => {
+                    tcp = Some(stream);
+                    break;
+                }
+                Err(error) => last_error = error,
+            }
+        }
+        let tcp = tcp.ok_or_else(|| failed(last_error))?;
+        tcp.set_nodelay(true).map_err(failed)?;
+        let stream = match &self.tls {
+            None => HubStream::Plain(tcp),
+            Some(connector) => {
+                let name = ServerName::try_from(self.address.host.clone())
+                    .map_err(|_| DialError::Failed(AddressError::Host.to_string()))?;
+                HubStream::Tls(Box::new(
+                    connector.connect(name, tcp).await.map_err(failed)?,
+                ))
+            }
+        };
+        let uri = format!(
+            "{}://{}{path}",
+            if self.address.secure { "wss" } else { "ws" },
+            self.address.authority
+        );
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(uri)
+            .header(http::header::HOST, &self.address.authority)
+            .header(http::header::CONNECTION, "Upgrade")
+            .header(http::header::UPGRADE, "websocket")
+            .header(http::header::SEC_WEBSOCKET_VERSION, "13")
+            .header(http::header::SEC_WEBSOCKET_KEY, generate_key())
+            .header(http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(
+                http::header::USER_AGENT,
+                concat!("tether-hub-link/", env!("CARGO_PKG_VERSION")),
+            )
+            .body(())
+            .map_err(|error| DialError::Failed(error.to_string()))?;
+        match tokio_tungstenite::client_async_with_config(request, stream, Some(websocket_config()))
+            .await
+        {
+            Ok((socket, _)) => Ok(socket),
+            Err(WsError::Http(response)) => {
+                let status = response.status();
+                let sentence = response
+                    .body()
+                    .as_deref()
+                    .and_then(|body| serde_json::from_slice::<serde_json::Value>(body).ok())
+                    .and_then(|value| value.get("error")?.as_str().map(str::to_owned));
+                if status == http::StatusCode::UNAUTHORIZED || status == http::StatusCode::FORBIDDEN
+                {
+                    Err(DialError::Rejected(sentence.unwrap_or_else(|| {
+                        "The hub does not accept this Mac's token.".into()
+                    })))
+                } else {
+                    Err(DialError::Failed(sentence.unwrap_or_else(|| {
+                        format!("The hub answered HTTP {}.", status.as_u16())
+                    })))
+                }
+            }
+            Err(error) => Err(DialError::Failed(format!(
+                "Could not open a WebSocket to the hub: {error}"
+            ))),
+        }
+    }
+}
+
+fn tls_connector() -> Result<TlsConnector, rustls::Error> {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let verifier = rustls_platform_verifier::Verifier::new(provider.clone())?;
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    Ok(TlsConnector::from(Arc::new(config)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_hub_addresses() {
+        let hub = HubAddress::parse("https://Fleet.Example.com/").unwrap();
+        assert_eq!(hub.origin(), "https://fleet.example.com");
+        assert_eq!(hub.port, 443);
+        let hub = HubAddress::parse("https://fleet.example.com:8443").unwrap();
+        assert_eq!(hub.origin(), "https://fleet.example.com:8443");
+        let hub = HubAddress::parse("http://127.0.0.1:48640").unwrap();
+        assert!(!hub.is_secure());
+        assert_eq!(hub.authority, "127.0.0.1:48640");
+        let hub = HubAddress::parse("http://[::1]:48640").unwrap();
+        assert_eq!(hub.host, "::1");
+        assert_eq!(hub.authority, "[::1]:48640");
+        assert!(HubAddress::parse("http://localhost").is_ok());
+    }
+
+    #[test]
+    fn refuses_other_addresses() {
+        for (text, error) in [
+            ("fleet.example.com", AddressError::Scheme),
+            ("ftp://fleet.example.com", AddressError::Scheme),
+            ("http://fleet.example.com", AddressError::Insecure),
+            ("http://192.0.2.4:48640", AddressError::Insecure),
+            ("https://fleet.example.com/hub", AddressError::Path),
+            ("https://user@fleet.example.com", AddressError::Path),
+            ("https://fleet.example.com:0", AddressError::Port),
+            ("https://fleet.example.com:99999", AddressError::Port),
+            ("https://-bad.example.com", AddressError::Host),
+            ("https://", AddressError::Host),
+        ] {
+            assert_eq!(HubAddress::parse(text), Err(error), "{text}");
+        }
+    }
+}
