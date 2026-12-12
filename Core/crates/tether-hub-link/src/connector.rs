@@ -39,8 +39,8 @@ pub trait HostActions: Send + Sync + 'static {
     async fn devices(&self) -> Vec<DeviceSummary>;
 }
 
-/// How to reach the hub and what to connect circuits to.
-#[derive(Debug, Clone)]
+/// How to reach the hub and what to connect circuits to. Its `Debug` leaves the token out.
+#[derive(Clone)]
 pub struct ConnectorConfig {
     /// The hub's origin, `https://fleet.example.com` (or `http://` on this Mac).
     pub hub: String,
@@ -64,6 +64,18 @@ impl ConnectorConfig {
             tether_version: env!("CARGO_PKG_VERSION").into(),
             device_poll_interval: Some(Duration::from_secs(5)),
         }
+    }
+}
+
+impl std::fmt::Debug for ConnectorConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectorConfig")
+            .field("hub", &self.hub)
+            .field("token", &"<redacted>")
+            .field("page", &self.page)
+            .field("tether_version", &self.tether_version)
+            .field("device_poll_interval", &self.device_poll_interval)
+            .finish()
     }
 }
 

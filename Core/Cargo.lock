@@ -2334,6 +2334,7 @@ dependencies = [
  "async-trait",
  "serde_json",
  "tether-core",
+ "tether-hub-link",
  "tether-net",
  "thiserror",
  "tokio",
