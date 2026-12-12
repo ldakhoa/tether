@@ -201,7 +201,10 @@ test('the hub’s fleet page asks a Mac for a code only when the page holds no p
   // The fleet page's own script, with just enough of a browser around it.
   const asked: string[] = [];
   const went: string[] = [];
-  const node = () => ({ textContent: '', hidden: false, replaceChildren() {}, append() {}, addEventListener() {} });
+  const node = () => ({
+    textContent: '', hidden: false, replaceChildren() {}, append() {}, addEventListener() {},
+    setAttribute() {}, getAttribute() { return null; }, removeAttribute() {},
+  });
   const answer = (status: number, body: unknown) => ({ ok: status === 200, status, json: async () => body });
   const context = vm.createContext({
     document: { getElementById: node, createElement: node },
@@ -241,10 +244,19 @@ type FakeNode = {
   disabled: boolean;
   type: string;
   children: FakeNode[];
+  attributes: Map<string, string>;
+  listeners: Map<string, (event: unknown) => void>;
   append(...nodes: FakeNode[]): void;
   replaceChildren(...nodes: FakeNode[]): void;
-  addEventListener(): void;
+  addEventListener(type: string, listener: (event: unknown) => void): void;
+  setAttribute(name: string, value: string): void;
+  getAttribute(name: string): string | null;
+  removeAttribute(name: string): void;
+  focus(): void;
 };
+
+/** The node that has focus in the fake document. */
+const focus: { active: FakeNode | null } = { active: null };
 
 function fakeNode(tag: string): FakeNode {
   return {
@@ -255,37 +267,73 @@ function fakeNode(tag: string): FakeNode {
     disabled: false,
     type: '',
     children: [],
+    attributes: new Map(),
+    listeners: new Map(),
     append(...nodes) {
       this.children.push(...nodes);
     },
     replaceChildren(...nodes) {
       this.children = nodes;
     },
-    addEventListener() {},
+    addEventListener(type, listener) {
+      this.listeners.set(type, listener);
+    },
+    setAttribute(name, value) {
+      this.attributes.set(name, value);
+    },
+    getAttribute(name) {
+      return this.attributes.get(name) ?? null;
+    },
+    removeAttribute(name) {
+      this.attributes.delete(name);
+    },
+    focus() {
+      focus.active = this;
+      this.listeners.get('focus')?.({});
+    },
   };
 }
 
 /** The fleet page's script with its own `render`, and the parts of the page it writes. */
-function fleetPage() {
+function fleetPage(answer: (address: string) => { status: number; body: unknown } = () => ({ status: 401, body: {} })) {
   const byId = new Map<string, FakeNode>();
+  const asked: string[] = [];
+  const location = { pathname: '/', hash: '', assign() {} };
   const context = vm.createContext({
     document: {
       getElementById: (id: string) => byId.get(id) ?? byId.set(id, fakeNode(`#${id}`)).get(id),
       createElement: fakeNode,
+      createElementNS: (_namespace: string, tag: string) => fakeNode(tag),
+      get activeElement() {
+        return focus.active;
+      },
     },
     localStorage: { getItem: () => null },
-    location: { pathname: '/', hash: '', assign() {} },
+    location,
     navigator: { userAgent: 'Chrome/140 Mac OS X' },
     setInterval: () => 0,
-    // The first refresh: not a member yet. The tests then render fleets themselves.
-    fetch: async () => ({ ok: false, status: 401, json: async () => ({}) }),
+    Intl,
+    // The first refresh: not a member yet, unless the test answers otherwise.
+    fetch: async (address: string) => {
+      asked.push(address);
+      const { status, body } = answer(address);
+      return { ok: status === 200, status, json: async () => body };
+    },
   });
   const script = new URL('../../../../Core/crates/tether-hub/web/fleet.js', import.meta.url);
   vm.runInContext(readFileSync(script, 'utf8'), context);
   const element = (id: string) => context.document.getElementById(id) as FakeNode;
   return {
+    context,
+    asked,
+    location,
+    element,
     render: context.render as (fleet: unknown) => void,
+    renderResources: context.renderResources as (resources: unknown) => void,
+    showView: context.showView as () => void,
     hosts: () => element('hosts').children,
+    charts: () => element('charts').children,
+    ranges: () => element('ranges').children,
     message: () => element('message').textContent,
     member: () => element('member'),
     memberName: () => element('member-name').textContent,
@@ -335,6 +383,9 @@ test('the fleet page shows a connected Mac with each device state, and one not c
   const [studio, other] = page.hosts();
   assert.deepEqual(texts(studio), [
     'Studio Mac', 'Connected · Tether 0.3.1', 'Open Mac',
+    // A Mac from before load reports.
+    'Load', 'No recent report', 'Processor', '—', 'Memory', '—', 'Free devices', '—',
+    'This Mac does not report its load',
     'Test iPhone A', 'iOS · 26.0 · On', 'Open',
     'Test iPhone B', 'iOS · 26.0 · Starting', 'Open',
     'Test iPhone C', 'iOS · 26.0 · Off', 'Open',
@@ -345,7 +396,10 @@ test('the fleet page shows a connected Mac with each device state, and one not c
   ]);
   assert.ok(buttons(studio).every((node) => !node.disabled && node.type === 'button'));
   // Not connected: no devices, as the Mac's list may be stale, and nothing to open.
-  assert.deepEqual(texts(other), ['Test Mac', 'Not connected', 'Open Mac']);
+  assert.deepEqual(texts(other), [
+    'Test Mac', 'Not connected', 'Open Mac',
+    'Load', 'No recent report', 'Processor', '—', 'Memory', '—', 'Free devices', '—',
+  ]);
   assert.deepEqual(buttons(other).map((node) => node.disabled), [true]);
 });
 
@@ -356,7 +410,11 @@ test('the fleet page says when a Mac has no devices and when the fleet has no Ma
     member: 'Design team',
     hosts: [{ id: 'studio-mac', name: 'Studio Mac', connected: true, devices: [] }],
   });
-  assert.deepEqual(texts(page.hosts()[0]), ['Studio Mac', 'Connected', 'Open Mac', 'No devices.']);
+  assert.deepEqual(texts(page.hosts()[0]), [
+    'Studio Mac', 'Connected', 'Open Mac',
+    'Load', 'No recent report', 'Processor', '—', 'Memory', '—', 'Free devices', '—',
+    'This Mac does not report its load', 'No devices.',
+  ]);
   page.render({ member: 'Design team', page: true, hosts: [] });
   assert.deepEqual(page.hosts().flatMap(texts), ['No Macs have been added to this fleet yet.']);
 });
@@ -374,7 +432,259 @@ test('a hub without the browser page lists its Macs but opens none, and says who
   assert.match(page.message(), /started without Tether’s browser page/);
   assert.match(page.message(), /Whoever runs the hub .* --web-root/);
   assert.deepEqual(texts(page.hosts()[0]), [
-    'Studio Mac', 'Connected', 'Open Mac', 'Test iPhone A', 'iOS · 26.0 · On', 'Open',
+    'Studio Mac', 'Connected', 'Open Mac',
+    'Load', 'No recent report', 'Processor', '—', 'Memory', '—', 'Free devices', '—',
+    'This Mac does not report its load',
+    'Test iPhone A', 'iOS · 26.0 · On', 'Open',
   ]);
   assert.deepEqual(buttons(page.hosts()[0]).map((node) => node.disabled), [true, true]);
+});
+
+// MARK: Load
+
+const NOW = 1_797_156_000;
+const GB32 = 32 * 2 ** 30;
+
+const loaded = (cpu: number, memory: number, extra: Record<string, unknown> = {}) => ({
+  cpu, memory, memory_total_bytes: GB32, starting_device: false, reported_at: NOW - 3, stale: false, ...extra,
+});
+
+function mac(id: string, fields: Record<string, unknown>) {
+  return {
+    id, name: id, connected: true, tether_version: '0.3.1', free: 2, total: 4, last_seen: NOW,
+    devices: [], level: 'unknown', load: null, ...fields,
+  };
+}
+
+/** Where every node of a card sits, without what it says: the same for every state of a Mac. */
+function shape(node: FakeNode): string {
+  const marks = /\b(calm|busy|overloaded|unknown|connected)\b/g;
+  return `${node.tag}.${node.className.replace(marks, '').trim()}(${node.children.map(shape).join(',')})`;
+}
+
+function mark(card: FakeNode): FakeNode {
+  const found = (node: FakeNode): FakeNode | undefined =>
+    node.className.startsWith('mark') ? node : node.children.map(found).find(Boolean);
+  return found(card)!;
+}
+
+test('a Mac’s card shows its load as numbers and one mark, in four states', async () => {
+  const page = fleetPage();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  page.render({
+    member: 'Design team',
+    page: true,
+    now: NOW,
+    hosts: [
+      mac('calm-mac', { level: 'calm', load: loaded(23.4, 61) }),
+      mac('busy-mac', { level: 'busy', load: loaded(72, 40, { starting_device: true }), free: 0 }),
+      mac('overloaded-mac', { level: 'overloaded', load: loaded(35, 93.6, { memory_total_bytes: 18.5 * 2 ** 30 }) }),
+      // Its reports stopped: its last numbers are not shown as if they were current.
+      mac('quiet-mac', { level: 'unknown', load: loaded(90, 90, { stale: true, reported_at: NOW - 300 }) }),
+      { id: 'gone-mac', name: 'gone-mac', connected: false, last_seen: NOW - 3 * 3600, level: 'unknown', load: null, free: 0, total: 0, devices: [] },
+    ],
+  });
+  const [calm, busy, overloaded, quiet, gone] = page.hosts();
+  assert.deepEqual(texts(calm), [
+    'calm-mac', 'Connected · Tether 0.3.1', 'Open Mac',
+    'Load', 'Calm', 'Processor', '23%', 'Memory', '61% of 32 GB', 'Free devices', '2 of 4', 'No devices.',
+  ]);
+  assert.deepEqual(texts(busy).slice(1, 11), [
+    'Connected · Tether 0.3.1 · Starting a device', 'Open Mac',
+    'Load', 'Busy', 'Processor', '72%', 'Memory', '40% of 32 GB', 'Free devices', '0 of 4',
+  ]);
+  assert.deepEqual(texts(overloaded).slice(3, 11), [
+    'Load', 'Overloaded', 'Processor', '35%', 'Memory', '94% of 18.5 GB', 'Free devices', '2 of 4',
+  ]);
+  assert.deepEqual(texts(quiet).slice(3, 12), [
+    'Load', 'No recent report', 'Processor', '—', 'Memory', '—', 'Free devices', '2 of 4', 'Last report 5 min ago',
+  ]);
+  assert.deepEqual(texts(gone), [
+    'gone-mac', 'Not connected · last seen 3 h ago', 'Open Mac',
+    'Load', 'No recent report', 'Processor', '—', 'Memory', '—', 'Free devices', '—',
+  ]);
+  assert.deepEqual([calm, busy, overloaded, quiet, gone].map((card) => mark(card).className), [
+    'mark calm', 'mark busy', 'mark overloaded', 'mark unknown', 'mark unknown',
+  ]);
+  // Whatever the state, the card is built of the same boxes: numbers changing never move the page.
+  const shapes = new Set([calm, busy, overloaded, quiet].map(shape));
+  assert.equal(shapes.size, 1, [...shapes].join('\n'));
+});
+
+test('a refresh puts keyboard focus back on the button that had it', async () => {
+  const page = fleetPage();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const fleet = { member: 'Design team', page: true, now: NOW, hosts: [mac('studio-mac', { devices: [device('A', 'booted')] })] };
+  page.render(fleet);
+  const openDevice = buttons(page.hosts()[0])[1];
+  openDevice.focus();
+  page.render(fleet);
+  const again = buttons(page.hosts()[0])[1];
+  assert.notEqual(again, openDevice);
+  assert.equal(focus.active, again);
+  assert.equal(again.getAttribute('data-key'), 'open:studio-mac:A');
+});
+
+// MARK: Resources
+
+const sample = (t: number, cpu: number, memory: number, extra: Record<string, unknown> = {}) => ({
+  t, cpu, cpu_max: cpu, memory, memory_max: memory, memory_total_bytes: GB32, starting: false, free: 2, devices: 4, ...extra,
+});
+
+function resources(range = '1h', step = 60) {
+  const to = NOW + 60;
+  return {
+    range, step, from: to - 3600, to, now: NOW,
+    hosts: [
+      {
+        id: 'studio-mac', name: 'Studio Mac', connected: true,
+        samples: [
+          sample(to - 3600, 10, 50),
+          sample(to - 3540, 20, 52),
+          // A gap: the Mac was away for two minutes.
+          sample(to - 3360, 40, 55, { cpu_max: 70, starting: true, free: 1 }),
+          sample(to - 600, 30, 60),
+          sample(to - 540, 35, 61),
+          sample(to - 60, 25, 58),
+        ],
+      },
+      { id: 'spare-mac', name: 'Spare Mac', connected: false, samples: [] },
+    ],
+  };
+}
+
+function svgOf(chart: FakeNode): FakeNode {
+  const found = (node: FakeNode): FakeNode | undefined =>
+    node.tag === 'svg' ? node : node.children.map(found).find(Boolean);
+  return found(chart)!;
+}
+
+function byClass(node: FakeNode, className: string): FakeNode[] {
+  return [
+    ...(node.getAttribute('class') === className || node.className === className ? [node] : []),
+    ...node.children.flatMap((child) => byClass(child, className)),
+  ];
+}
+
+test('a chart breaks its lines where readings are missing and draws a lone reading as a dot', async () => {
+  const page = fleetPage();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const chartModel = page.context.chartModel as (samples: unknown[], from: number, to: number, step: number, width: number) => {
+    points: { x: number; cpu: number }[]; cpu: string; memory: string;
+  };
+  const data = resources();
+  const model = chartModel(data.hosts[0].samples, data.from, data.to, 60, 760);
+  assert.equal(model.points.length, 6);
+  const moves = model.cpu.split(' ').filter((part) => /^[ML]/.test(part)).map((part) => part[0]);
+  assert.deepEqual(moves, ['M', 'L', 'M', 'M', 'L', 'M']);
+  // The reading alone between two gaps, and the last one, are drawn as dots.
+  assert.equal(model.cpu.match(/l0\.01 0/g)?.length, 2);
+  // Time runs left to right across the width; 100% is at the top.
+  assert.ok(model.points.every((point, index) => index === 0 || point.x > model.points[index - 1].x));
+  assert.ok(model.points[0].x > 40 && model.points.at(-1)!.x < 760 - 8);
+  assert.ok(model.points[2].cpu < model.points[0].cpu);
+});
+
+test('the Resources view lists the Macs with a chart each, and a range to choose', async () => {
+  const page = fleetPage((address) => address.startsWith('/api/resources')
+    ? { status: 200, body: resources('7d', 3600) }
+    : { status: 401, body: {} });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  page.renderResources(resources());
+  const [studio, spare] = page.charts();
+  assert.deepEqual(texts(studio).slice(0, 4), ['Studio Mac', 'Connected', 'Processor', 'Memory']);
+  assert.deepEqual(texts(spare).filter((text) => !/%|:/.test(text)), ['Spare Mac', 'Not connected', 'Processor', 'Memory', 'No readings in this range.']);
+  const drawing = svgOf(studio);
+  assert.equal(drawing.getAttribute('tabindex'), '0');
+  assert.match(drawing.getAttribute('aria-label')!, /Studio Mac: processor and memory use over the last 1 hour\. Left and Right/);
+  assert.match(svgOf(spare).getAttribute('aria-label')!, /no readings in this range/);
+  assert.deepEqual(byClass(drawing, 'axis').slice(0, 3).map((node) => node.textContent), ['0%', '50%', '100%']);
+  assert.equal(byClass(drawing, 'threshold t70').length + byClass(drawing, 'threshold t80').length, 2);
+
+  // The four ranges, 24 hours chosen unless another was.
+  assert.deepEqual(page.ranges().map((node) => node.textContent), ['1 hour', '6 hours', '24 hours', '7 days']);
+  assert.deepEqual(page.ranges().map((node) => node.getAttribute('aria-pressed')), ['false', 'false', 'true', 'false']);
+  page.element('resources').hidden = false;
+  page.ranges()[3].listeners.get('click')!({});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(page.asked.at(-1), '/api/resources?range=7d');
+  assert.deepEqual(page.ranges().map((node) => node.getAttribute('aria-pressed')), ['false', 'false', 'false', 'true']);
+  assert.match(svgOf(page.charts()[0]).getAttribute('aria-label')!, /over the last 7 days/);
+});
+
+test('a focused chart steps through its readings with the keyboard', async () => {
+  const page = fleetPage();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  page.renderResources(resources());
+  const studio = page.charts()[0];
+  const drawing = svgOf(studio);
+  const reading = byClass(studio, 'reading')[0];
+  const marker = byClass(drawing, 'marker')[0];
+  let prevented = 0;
+  const press = (key: string) => drawing.listeners.get('keydown')!({ key, preventDefault: () => { prevented += 1; } });
+
+  // Focus shows the latest reading.
+  drawing.focus();
+  assert.equal(marker.getAttribute('visibility'), 'visible');
+  assert.match(reading.textContent, /: Processor 25%, memory 58%, 2 of 4 devices free\.$/);
+  press('ArrowRight');
+  assert.match(reading.textContent, /Processor 25%/, 'the latest is as far right as it goes');
+  press('ArrowLeft');
+  assert.match(reading.textContent, /Processor 35%, memory 61%/);
+  press('Home');
+  assert.match(reading.textContent, /Processor 10%, memory 50%/);
+  press('ArrowRight');
+  press('ArrowRight');
+  assert.match(reading.textContent, /Processor 40%, at most 70%, memory 55%, 1 of 4 devices free, a device was starting\.$/);
+  press('End');
+  assert.match(reading.textContent, /Processor 25%/);
+  press('Escape');
+  assert.equal(reading.textContent, '');
+  assert.equal(marker.getAttribute('visibility'), 'hidden');
+  assert.equal(reading.getAttribute('aria-live'), 'polite');
+  press('Tab');
+  assert.equal(prevented, 7, 'only the chart’s own keys are taken');
+  // An arrow brings the reading back, at the latest.
+  press('ArrowLeft');
+  assert.match(reading.textContent, /Processor 25%/);
+
+  // A refresh keeps the reading shown and the focus on the chart.
+  page.renderResources(resources());
+  const again = svgOf(page.charts()[0]);
+  assert.equal(focus.active, again);
+  assert.match(byClass(page.charts()[0], 'reading')[0].textContent, /Processor 25%/);
+});
+
+test('a reading over several minutes names its span', async () => {
+  const page = fleetPage();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const readingText = page.context.readingText as (sample: unknown, step: number) => string;
+  assert.match(readingText(sample(NOW, 12, 40), 600), /^.+–.+: Processor 12%, memory 40%, 2 of 4 devices free\.$/);
+  assert.doesNotMatch(readingText(sample(NOW, 12, 40), 60), /–/);
+  const stepReading = page.context.stepReading as (index: number | undefined, key: string, count: number) => number | undefined;
+  assert.equal(stepReading(undefined, 'ArrowLeft', 5), 4);
+  assert.equal(stepReading(0, 'ArrowLeft', 5), 0);
+  assert.equal(stepReading(2, 'Home', 5), 0);
+  assert.equal(stepReading(2, 'Escape', 5), undefined);
+  assert.equal(stepReading(undefined, 'End', 0), undefined);
+});
+
+test('the page shows the Macs or the Resources view by its address', async () => {
+  const page = fleetPage((address) => address.startsWith('/api/resources')
+    ? { status: 200, body: resources() }
+    : { status: 401, body: {} });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  page.location.hash = '#resources';
+  page.showView();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(page.element('hosts').hidden, true);
+  assert.equal(page.element('resources').hidden, false);
+  assert.equal(page.element('tab-resources').getAttribute('aria-current'), 'page');
+  assert.equal(page.element('tab-macs').getAttribute('aria-current'), null);
+  assert.equal(page.asked.at(-1), '/api/resources?range=24h');
+  assert.equal(page.charts().length, 2);
+  page.location.hash = '#macs';
+  page.showView();
+  assert.equal(page.element('hosts').hidden, false);
+  assert.equal(page.element('resources').hidden, true);
 });
