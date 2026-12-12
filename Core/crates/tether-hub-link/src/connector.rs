@@ -227,7 +227,7 @@ impl Link {
         let mut failures = 0u32;
         let mut circuits = JoinSet::new();
         loop {
-            self.status.send_replace(LinkStatus::Connecting);
+            self.publish(LinkStatus::Connecting);
             let ended = tokio::select! {
                 () = self.cancel.cancelled() => Ended::Stopped,
                 ended = self.session(&mut circuits) => ended,
@@ -237,7 +237,7 @@ impl Link {
                 Ended::Rejected(reason) => {
                     failures = 0;
                     let delay = jittered(REJECTED_RETRY_DELAY);
-                    self.status.send_replace(LinkStatus::Rejected {
+                    self.publish(LinkStatus::Rejected {
                         reason,
                         retry_in: delay,
                     });
@@ -246,7 +246,7 @@ impl Link {
                 Ended::Dropped { reason, welcomed } => {
                     failures = if welcomed { 1 } else { failures + 1 };
                     let delay = backoff(failures);
-                    self.status.send_replace(LinkStatus::Disconnected {
+                    self.publish(LinkStatus::Disconnected {
                         reason,
                         retry_in: delay,
                     });
@@ -259,7 +259,20 @@ impl Link {
             }
         }
         circuits.shutdown().await;
-        self.status.send_replace(LinkStatus::Stopped);
+        self.publish(LinkStatus::Stopped);
+    }
+
+    /// Makes `status` the link's state. Subscribers are woken only when it differs from the state
+    /// they hold: the link starts out connecting, and says so again before every attempt.
+    fn publish(&self, status: LinkStatus) {
+        self.status.send_if_modified(|current| {
+            if *current == status {
+                false
+            } else {
+                *current = status;
+                true
+            }
+        });
     }
 
     async fn session(&self, circuits: &mut JoinSet<()>) -> Ended {
@@ -577,6 +590,47 @@ mod tests {
         assert!(matches!(closed(None), Ended::Dropped { .. }));
     }
 
+    struct Nothing;
+
+    #[async_trait::async_trait]
+    impl HostActions for Nothing {
+        async fn start_pairing(&self, _: &str) -> Result<String, String> {
+            Err("no".into())
+        }
+        async fn devices(&self) -> Vec<DeviceSummary> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn wakes_subscribers_only_when_the_state_changes() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // A port nothing listens on: the first attempt fails at once.
+            let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = closed.local_addr().unwrap().port();
+            drop(closed);
+            let config = ConnectorConfig::new(
+                format!("http://127.0.0.1:{port}"),
+                "token",
+                "127.0.0.1:48632".parse().unwrap(),
+            );
+            let connector = Connector::start(config, Arc::new(Nothing)).unwrap();
+            let mut updates = connector.subscribe();
+            // The link starts out connecting. Saying so before the first attempt is no change,
+            // so the next thing a subscriber hears is how that attempt ended.
+            assert_eq!(*updates.borrow_and_update(), LinkStatus::Connecting);
+            updates.changed().await.unwrap();
+            let next = updates.borrow_and_update().clone();
+            assert!(matches!(next, LinkStatus::Disconnected { .. }), "{next:?}");
+            connector.stop().await;
+            assert_eq!(*updates.borrow(), LinkStatus::Stopped);
+        });
+    }
+
     #[test]
     fn refuses_a_page_address_off_this_mac() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -584,16 +638,6 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            struct Nothing;
-            #[async_trait::async_trait]
-            impl HostActions for Nothing {
-                async fn start_pairing(&self, _: &str) -> Result<String, String> {
-                    Err("no".into())
-                }
-                async fn devices(&self) -> Vec<DeviceSummary> {
-                    Vec::new()
-                }
-            }
             let config = ConnectorConfig::new(
                 "http://127.0.0.1:48640",
                 "token",
