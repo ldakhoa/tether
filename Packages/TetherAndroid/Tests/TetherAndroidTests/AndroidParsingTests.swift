@@ -239,6 +239,41 @@ struct AppParsingTests {
         #expect(AndroidParsing.installFailure("Success\n") == nil)
         #expect(AndroidParsing.installFailure("Failure [INSTALL_FAILED_NO_CERTIFICATES: no signature]") == "INSTALL_FAILED_NO_CERTIFICATES: no signature")
     }
+
+    @Test func aLinkIsViewedAndAnIntentURLIsReadByAm() throws {
+        #expect(
+            try AndroidParsing.openURLCommand("example://item?a=1&b=2")
+                == "am start -a android.intent.action.VIEW -d 'example://item?a=1&b=2'")
+        let intent = "intent://item/7#Intent;scheme=example;package=com.example.app;end"
+        #expect(
+            try AndroidParsing.openURLCommand(intent)
+                == "am start -c android.intent.category.BROWSABLE '\(intent)'")
+        let app = "android-app://com.example.app/example/item"
+        #expect(try AndroidParsing.openURLCommand(app) == "am start -c android.intent.category.BROWSABLE '\(app)'")
+    }
+
+    @Test(arguments: [
+        "intent:#Intent;component=com.example.app/.Secret;end",
+        "intent://x#Intent;scheme=example;SEL;component=com.example.app/.Secret;end",
+        "intent:x#action(android.intent.action.CALL)component(com.example.app/.Secret)end",
+    ])
+    func anIntentURLThatChoosesTheAppItselfIsRefused(url: String) {
+        #expect(throws: DeviceError.self) { try AndroidParsing.openURLCommand(url) }
+    }
+
+    @Test func amSaysWhyItStartedNothing() {
+        let output = """
+            Starting: Intent { act=android.intent.action.VIEW dat=example://item }
+            Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW }
+            """
+        #expect(
+            AndroidParsing.activityStartFailure(output)
+                == "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW }")
+        #expect(AndroidParsing.activityStartFailure("Starting: Intent { dat=example://Error: }\n") == nil)
+        #expect(
+            AndroidParsing.activityStartFailure(
+                "Warning: Activity not started, intent has been delivered to currently running top-most instance.\n") == nil)
+    }
 }
 
 struct KeyboardAndProcessParsingTests {

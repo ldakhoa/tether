@@ -7,6 +7,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ORIENTATIONS } from '../lib/deviceActions.ts';
 import { isAndroidFlip, postureAngle } from '../lib/frame.ts';
 import type { StatisticsStore } from '../lib/liveStore.ts';
+import { SHORTCUTS } from '../lib/shortcuts.ts';
 import { formatDuration } from '../lib/tools.ts';
 import type {
   Device, DeviceCapabilities, FoldableState, HardwareButton, MirrorStatus, Orientation, Posture,
@@ -38,6 +39,8 @@ interface ToolbarProps {
   onPressButton: (button: HardwareButton) => void;
   onGoBack: () => void;
   onScreenshot: () => void;
+  /** Opens the Open URL box; absent when the host cannot open links. */
+  onOpenURL?: () => void;
   onToggleRecording: () => void;
   onRotateLeft: () => void;
   onRotateRight: () => void;
@@ -150,6 +153,7 @@ export function Toolbar({
   onPressButton,
   onGoBack,
   onScreenshot,
+  onOpenURL,
   onToggleRecording,
   onRotateLeft,
   onRotateRight,
@@ -256,6 +260,22 @@ export function Toolbar({
             <Icon name="viewfinder" className="icon w-4 h-4" />
           </button>
         </MacTooltip>
+
+        {onOpenURL && (
+          <MacTooltip label="Open URL…" shortcut={SHORTCUTS.openURL.symbols} side="top">
+            <button
+              id="button-open-url"
+              type="button"
+              className="capsule-button"
+              aria-label="Open URL"
+              aria-keyshortcuts="Meta+Control+U"
+              disabled={!connected}
+              onClick={onOpenURL}
+            >
+              <Icon name="link" className="icon w-4 h-4" />
+            </button>
+          </MacTooltip>
+        )}
 
         {canRecord && (
           <MacTooltip label={recording ? 'Stop Recording' : 'Record Screen'} side="top">

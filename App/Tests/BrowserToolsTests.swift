@@ -19,7 +19,7 @@ struct BrowserToolsTests {
     static let listed = [
         "describe_ui", "accessibility_audit", "shutdown_device", "boot_device", "edit_emulator", "duplicate_emulator",
         "rename_simulator", "delete_simulator", "wipe_emulator_data", "go_back", "hide_keyboard", "system_action", "rotate_crown",
-        "list_apps", "launch_app", "terminate_app", "read_logs", "list_crash_reports", "read_crash_report",
+        "list_apps", "launch_app", "terminate_app", "open_url", "read_logs", "list_crash_reports", "read_crash_report",
         "get_device_settings", "set_device_setting", "set_location", "clear_location", "play_route",
         "set_device_language", "send_push_notification", "set_app_permission", "set_status_bar", "clear_status_bar",
         "start_recording", "stop_recording",

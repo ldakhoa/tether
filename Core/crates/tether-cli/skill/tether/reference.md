@@ -193,7 +193,8 @@ page's URL or title; leave it out when the simulator has one web view.
   not drawn yet (then use `wait_for`).
 - `terminate_app`, `uninstall_app`: `bundle_id`*.
 - `install_app`: `path`* (absolute: a `.app` or `.ipa` for Apple devices, an `.apk` for Android).
-- `open_url`: `url`*.
+- `open_url`: `url`*. On Android an intent URL (`intent://…#Intent;…;end`) works too; it reaches
+  only activities that accept links from a browser and cannot name a component.
 - `download_app_data`: `bundle_id`*, `destination` (an absolute folder).
 - `start_recording`: `path` (.mov or .mp4), `write_index` (default false).
 - `stop_recording`, `recording_status`.

@@ -511,6 +511,46 @@ async fn launching_runs_without_asking_and_shows_in_the_activity_list() {
 }
 
 #[tokio::test]
+async fn a_browser_opens_a_link_without_asking_and_an_agent_still_asks() {
+    let h = Harness::new(vec![Some(ApprovalDecision::Deny)]);
+    let opened = call(&h, "open_url", r#"{"url":"example://item/7"}"#)
+        .await
+        .unwrap();
+    assert!(!opened.is_error, "{opened:?}");
+    assert!(h.approvals.asked_titles().is_empty());
+    let link = FakeEvent::OpenUrl("example://item/7".into());
+    assert!(h.phone().events().contains(&link));
+    let activity = h.feed.finished();
+    let last = activity.last().unwrap();
+    assert_eq!(last.tool, "open_url");
+    assert_eq!(last.client.name, "Test Browser");
+    assert_eq!(last.device_id.as_deref(), Some("FAKE-IPHONE"));
+    assert_eq!(last.outcome, ActivityOutcome::Succeeded);
+
+    let refused = call(&h, "open_url", r#"{"url":"file:///Users/someone/a.txt"}"#).await;
+    assert!(
+        matches!(refused, Err(ToolFailure::Invalid(_))),
+        "{refused:?}"
+    );
+    assert_eq!(h.phone().events(), [link]);
+
+    let declined = h
+        .call(
+            "open_url",
+            serde_json::json!({"device": "FAKE-IPHONE", "url": "example://other"}),
+        )
+        .await;
+    assert!(
+        matches!(declined, Err(ToolFailure::Denied(_))),
+        "{declined:?}"
+    );
+    assert_eq!(
+        h.approvals.asked_titles(),
+        ["Open example://other on Fake iPhone?"]
+    );
+}
+
+#[tokio::test]
 async fn tools_outside_the_list_never_reach_the_device() {
     let h = Harness::new(vec![]);
     for (tool, arguments) in [
@@ -893,6 +933,7 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "list_apps",
             "launch_app",
             "terminate_app",
+            "open_url",
             "read_logs",
             "list_crash_reports",
             "read_crash_report",

@@ -1336,8 +1336,11 @@ public final class AndroidSession: DeviceSession {
     }
 
     public func openURL(_ url: URL) async throws {
-        try await adb.check(
-            "am start -a android.intent.action.VIEW -d \(AndroidParsing.shellQuoted(url.absoluteString))", operation: "opening \(url)")
+        let result = try await adb.shell(AndroidParsing.openURLCommand(url.absoluteString))
+        let refusal = AndroidParsing.activityStartFailure(result.output + "\n" + result.errorText)
+        guard result.succeeded, refusal == nil else {
+            throw DeviceError.operationFailed("Failed opening \(url): \(refusal ?? result.failureMessage)")
+        }
     }
 
     // MARK: Logs

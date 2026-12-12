@@ -2,7 +2,8 @@
 //!
 //! Pairing is the authorization here and this list is the limit. A call on the list is never put to
 //! the person at the Mac as a question, so the list holds tools that read the screen, apps, logs
-//! and diagnostic reports, start and quit apps, read an app's UIKit views through LookinServer,
+//! and diagnostic reports, start and quit apps, open a link, read an app's UIKit views through
+//! LookinServer,
 //! read what an app saved, or change reversible settings on the device. It excludes tools that
 //! erase data, write or delete an app's files, run JavaScript in a web view, build or need the
 //! person's approval, with the exceptions below. The largest exception: a paired browser can
@@ -24,6 +25,12 @@
 //! not consent to install. A browser sends the app file to the host instead, and
 //! [`RemoteTools::install_uploaded_app`] runs `install_app` on the copy the host keeps, which asks
 //! the person at the Mac (or in the daemon's terminal) as it does for an agent.
+//!
+//! `open_url` opens a link on the device, in whatever app the device chooses for it. An agent's
+//! call asks the person at the Mac, because the agent chose the address. A browser's does not:
+//! its own person typed the address, and a paired browser can already reach any page by typing on
+//! the device. A `file:` address is refused, since on a simulator it can name a file of this
+//! Mac's.
 //!
 //! `boot_device` starts a shut-down simulator or emulator, as the protocol's own `Boot` message
 //! does; it is listed for its `cold_boot` option, which starts an Android emulator without the
@@ -209,7 +216,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 59] = [
+pub const REMOTE_TOOLS: [RemoteTool; 60] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "reading_order", "format"],
@@ -281,6 +288,10 @@ pub const REMOTE_TOOLS: [RemoteTool; 59] = [
     RemoteTool {
         tool: Tool::TerminateApp,
         arguments: &["bundle_id"],
+    },
+    RemoteTool {
+        tool: Tool::OpenUrl,
+        arguments: &["url"],
     },
     RemoteTool {
         tool: Tool::ReadLogs,
@@ -509,14 +520,15 @@ pub const REMOTE_TOOLS: [RemoteTool; 59] = [
 
 // Camera approval depends on the source. Remote camera calls are checked below before
 // they reach ToolSession, which still applies Mac-camera approval to other callers.
-// `network_start` is answered by the host's network-capture setting, `set_tether_setting` by
-// pairing, and `delete_simulator` and `wipe_emulator_data` by the page's own confirmation (see
-// `RemoteTools::call`).
+// `network_start` is answered by the host's network-capture setting, `open_url` and
+// `set_tether_setting` by pairing, and `delete_simulator` and `wipe_emulator_data` by the page's
+// own confirmation (see `RemoteTools::call`).
 fn may_offer(tool: Tool) -> bool {
     !tool.needs_approval()
         || matches!(
             tool,
             Tool::SetCameraFeed
+                | Tool::OpenUrl
                 | Tool::NetworkStart
                 | Tool::SetTetherSetting
                 | Tool::DeleteSimulator
@@ -675,6 +687,16 @@ pub fn remote_arguments(
                 .into(),
         ));
     }
+    if spec.tool == Tool::OpenUrl
+        && let Some(Value::String(url)) = arguments.get("url")
+        && url
+            .split_once(':')
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("file"))
+    {
+        return Err(ToolFailure::Invalid(
+            "open_url: a browser cannot open a file: address.".into(),
+        ));
+    }
     // A missing name, or one that is not text, is left to the tool's own parsing to report.
     if matches!(
         spec.tool,
@@ -792,6 +814,10 @@ impl RemoteTools {
                 )));
             }
             session.allow_without_asking(Tool::NetworkStart);
+        }
+        if spec.tool == Tool::OpenUrl {
+            // The browser's person typed the address: see the module documentation.
+            session.allow_without_asking(Tool::OpenUrl);
         }
         if spec.tool == Tool::SetTetherSetting {
             // Pairing is the browser's consent. Only the session made for this one call is
@@ -1233,6 +1259,7 @@ mod tests {
                 "list_apps",
                 "launch_app",
                 "terminate_app",
+                "open_url",
                 "read_logs",
                 "list_crash_reports",
                 "read_crash_report",
@@ -1357,6 +1384,27 @@ mod tests {
             assert!(
                 matches!(&error, ToolFailure::Invalid(m) if m.contains("not one of the tools")),
                 "{name}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_browser_opens_links_but_no_file_address() {
+        for url in [
+            "example://item/7",
+            "https://example.com/item",
+            "intent://item/7#Intent;scheme=example;end",
+        ] {
+            let arguments = serde_json::json!({ "url": url }).to_string();
+            let (spec, _) = remote_arguments("open_url", "A", &arguments).unwrap();
+            assert_eq!(spec.tool, Tool::OpenUrl, "{url}");
+        }
+        for url in ["file:///Users/someone/a.txt", "FILE:/etc/hosts", "File:a"] {
+            let arguments = serde_json::json!({ "url": url }).to_string();
+            let refused = remote_arguments("open_url", "A", &arguments);
+            assert!(
+                matches!(&refused, Err(ToolFailure::Invalid(m)) if m.contains("file:")),
+                "{url}: {refused:?}"
             );
         }
     }

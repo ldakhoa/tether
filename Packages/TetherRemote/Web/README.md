@@ -209,6 +209,14 @@ the characters of a US keyboard, as in the Mac app, because anything else would 
 its pasteboard, which Xcode syncs to the Mac's clipboard; the page names the characters and types
 nothing. Android devices and real iPhones and iPads take any text.
 
+The link button below the mirror, or ⌃⌘U, opens **Open URL**: one field, empty each time, where
+Return opens what was typed on the device with the `open_url` tool. The device chooses the app. The
+page can say only that the device accepted the URL, or show what the device said instead. A browser
+is not asked about at the Mac, because its own person typed the address, and `file:` addresses are
+refused, since on a simulator one can name a file of the Mac's. An Android intent URL
+(`intent://…#Intent;…;end`) reaches only activities that accept links from a browser, and one that
+names a component or a selector is refused.
+
 The Info tab's **Screen** row gives the display's size in points and in its own pixels, as the Mac's
 does. The video may be scaled, so the pixels come from one screenshot of the display.
 

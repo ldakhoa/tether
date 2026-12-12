@@ -448,6 +448,36 @@ public enum AndroidParsing {
         return escaped
     }
 
+    /// The `am` command that follows `url` as tapping a link does. `am` reads an intent URL
+    /// (`intent://…#Intent;…;end` or `android-app://…`) itself; such a link reaches only activities
+    /// that accept links from a browser, and one that names a component or a selector is refused,
+    /// so the device chooses the app.
+    static func openURLCommand(_ url: String) throws -> String {
+        let scheme = url.prefix { $0 != ":" }.lowercased()
+        guard scheme == "intent" || scheme == "android-app" else {
+            return "am start -a android.intent.action.VIEW -d \(shellQuoted(url))"
+        }
+        if let hash = url.lastIndex(of: "#") {
+            let fragment = url[hash...]
+            // `am` reads any other fragment in an older intent syntax with its own component key.
+            guard fragment.hasPrefix("#Intent;") else {
+                throw DeviceError.operationFailed("An intent URL's part after # must start with \"Intent;\".")
+            }
+            if fragment.split(separator: ";").contains(where: { $0.hasPrefix("component=") || $0 == "SEL" }) {
+                throw DeviceError.operationFailed(
+                    "An intent URL opened here cannot name a component or a selector: the device chooses the app.")
+            }
+        }
+        return "am start -c android.intent.category.BROWSABLE \(shellQuoted(url))"
+    }
+
+    /// What `am start` said when it started nothing, or nil. It gives the reason on lines of their
+    /// own, which count even when it exits with status 0.
+    static func activityStartFailure(_ output: String) -> String? {
+        let errors = output.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("Error:") }
+        return errors.isEmpty ? nil : errors.joined(separator: " ")
+    }
+
     /// Quotes one argument for the device's `sh`.
     public static func shellQuoted(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"

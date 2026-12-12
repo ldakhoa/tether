@@ -31,6 +31,9 @@ A [fleet hub](fleet.md) serves the page for many Macs from one address for a tea
   Quick Settings and the notification shade for Android emulators; Siri or Assistant.
 - The Digital Crown of a watchOS simulator: scroll over its screen, or press ⌘↑ and ⌘↓.
 - The Design Tools' Magnifier and an orientation picker.
+- **Open URL** (the link button below the mirror, or ⌃⌘U): a custom scheme, a universal link or an
+  Android intent URL, opened in whatever app the device chooses. It opens without a question on the
+  Mac, since the person in the browser typed it, and shows in the activity list.
 - Media import into a simulator's Photos or an Android emulator's gallery, by drag and drop or
   More Actions ▸ Import Media….
 

@@ -73,6 +73,7 @@ import type { DevicesLayout } from './components/Titlebar.tsx';
 import { Toolbar } from './components/Toolbar.tsx';
 import { ToolsPanel } from './components/ToolsPanel.tsx';
 import { ShutdownDialog } from './components/ShutdownDialog.tsx';
+import { OpenURLDialog } from './components/OpenURLDialog.tsx';
 import { TypeTextDialog } from './components/TypeTextDialog.tsx';
 import { ViewInspector } from './components/ViewInspector.tsx';
 import { canInspectViews } from './lib/viewInspector.ts';
@@ -81,6 +82,9 @@ import { errorMessage } from './types.ts';
 import { forPeople, inputRefusedNotice } from './lib/wording.ts';
 import { CONNECT_DEVICE, remembersSelection, showsConnectDevice } from './lib/selection.ts';
 import { AgentStore } from './lib/agents.ts';
+import { openURL, openURLRefusal, openedMessage } from './lib/openURL.ts';
+import { keyboardPlace, shortcutFor, shortcutVerdict } from './lib/shortcuts.ts';
+import type { ShortcutAction } from './lib/shortcuts.ts';
 import { AgentSetupDialog } from './components/AgentSetupDialog.tsx';
 import type {
   AccessibilitySeverity,
@@ -328,6 +332,8 @@ export function App() {
   }, [touchStore, showTouches]);
   const [capturesKeyboard, setCapturesKeyboard] = useState(false);
   const [typeTextOpen, setTypeTextOpen] = useState(false);
+  /** The device the Open URL box is open for. */
+  const [openURLDevice, setOpenURLDevice] = useState<Device | null>(null);
   // The device whose Shut Down is waiting to be confirmed.
   const [shutdownAsked, setShutdownAsked] = useState<string | null>(null);
   const [newSimulatorOpen, setNewSimulatorOpen] = useState(false);
@@ -410,6 +416,7 @@ export function App() {
   const toolNameSet = useMemo(() => new Set(offeredTools.map((tool) => tool.name)), [offeredTools]);
   const canRecord = toolNameSet.has('start_recording') && toolNameSet.has('stop_recording');
   const canGoBack = toolNameSet.has('go_back');
+  const canOpenURL = toolNameSet.has('open_url');
   const canHideKeyboard = toolNameSet.has('hide_keyboard');
   const canShutdown = toolNameSet.has('shutdown_device');
   const canInspect = canInspectViews(toolNameSet);
@@ -1842,6 +1849,34 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, [gridActive, capturesKeyboard, canShakeSelected, shake]);
 
+  const showOpenURL = useCallback(() => {
+    const device = devicesRef.current.find((entry) => entry.id === selectedIdRef.current);
+    const refusal = openURLRefusal(device);
+    if (refusal) showToast(refusal);
+    else if (device) setOpenURLDevice(device);
+  }, [showToast]);
+
+  // The toolbar's shortcuts. They are taken before the screen's own key handling, so they act on
+  // the page while the keyboard is captured, as the Mac app's menu keys do.
+  const runShortcutRef = useRef<(action: ShortcutAction) => void>(() => {});
+  runShortcutRef.current = (action) => {
+    const toolbarShown = !gridActive && !viewInspectorOpen;
+    if (action === 'openURL' && toolbarShown && canOpenURL) showOpenURL();
+  };
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const action = shortcutFor(event);
+      if (!action) return;
+      const verdict = shortcutVerdict(event, keyboardPlace(event.target, document));
+      if (verdict === 'pass') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (verdict === 'run') runShortcutRef.current(action);
+    };
+    window.addEventListener('keydown', onKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
+  }, []);
+
   const toolbar = (
     <Toolbar
       device={selectedDevice}
@@ -1862,6 +1897,7 @@ export function App() {
       onPressButton={pressButton}
       onGoBack={() => void goBack()}
       onScreenshot={takeScreenshot}
+      onOpenURL={canOpenURL ? showOpenURL : undefined}
       onToggleRecording={toggleRecording}
       onRotateLeft={() => rotateDevice('left')}
       onRotateRight={() => rotateDevice('right')}
@@ -2188,6 +2224,17 @@ export function App() {
         device={shutdownCandidate}
         onClose={() => setShutdownAsked(null)}
         onConfirm={(device) => void shutdownDevice(device)}
+      />
+
+      <OpenURLDialog
+        device={openURLDevice}
+        onClose={() => {
+          setOpenURLDevice(null);
+          focusStage();
+        }}
+        onOpen={(device, url) => openURL(callDeviceTool, device.id, url)}
+        onOpened={(device) => showToast(openedMessage(device.name))}
+        onLateFailure={showToast}
       />
 
       <TypeTextDialog
