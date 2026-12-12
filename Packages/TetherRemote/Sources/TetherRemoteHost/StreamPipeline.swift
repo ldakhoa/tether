@@ -44,6 +44,14 @@ actor StreamPipeline {
     private var codec: VideoCodec
 
     private var encoder: VideoEncoder?
+    /// The encoder of the screen a foldable showed before this one, kept for when it shows that
+    /// screen again, with the size of the pictures it takes.
+    ///
+    /// A new hardware session is slow to give its first frame, and far slower while something
+    /// else on the Mac keeps the hardware encoder busy (a screen recording): the picture after a
+    /// fold then waits seconds for it. A device with two screens goes back and forth between two
+    /// sizes, so the session for the other one is ready when the hinge turns again.
+    private var restingEncoder: (encoder: VideoEncoder, sourceSize: CGSize)?
     private var mjpegEncoder: MjpegEncoder?
     private var sourceSize: CGSize = .zero
     private var pacer: FramePacer
@@ -447,6 +455,8 @@ actor StreamPipeline {
         pending = nil
         encoder?.invalidate()
         encoder = nil
+        restingEncoder?.encoder.invalidate()
+        restingEncoder = nil
         mjpegEncoder = nil
     }
 
@@ -482,12 +492,27 @@ actor StreamPipeline {
     }
 
     private func makeEncoder(for size: CGSize) throws {
-        encoder?.invalidate()
+        let rested = restingEncoder
+        restingEncoder = nil
+        if foldable, let encoder, sourceSize != size {
+            encoder.finishFrames()
+            restingEncoder = (encoder, sourceSize)
+        } else {
+            encoder?.invalidate()
+        }
         encoder = nil
         if codec == .h264 {
             do {
-                encoder = try makeH264Encoder(for: size)
+                if let rested, rested.sourceSize == size {
+                    rested.encoder.setBitrate(Int(bitrate.bitrateBps()))
+                    encoder = rested.encoder
+                } else {
+                    rested?.encoder.invalidate()
+                    encoder = try makeH264Encoder(for: size)
+                }
             } catch where allowsMjpeg {
+                restingEncoder?.encoder.invalidate()
+                restingEncoder = nil
                 codec = .mjpeg
             }
         }

@@ -117,6 +117,13 @@ final class VideoEncoder: @unchecked Sendable {
         VTPixelTransferSessionInvalidate(transfer)
     }
 
+    /// Waits for the frames already given to the encoder to come out, so none of them follows
+    /// whatever is sent next. The session stays usable.
+    func finishFrames() {
+        guard !lock.withLock({ $0 }) else { return }
+        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+    }
+
     func setBitrate(_ bitrate: Int) {
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
     }

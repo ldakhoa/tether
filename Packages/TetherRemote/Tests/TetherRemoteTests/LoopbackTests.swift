@@ -489,6 +489,45 @@ struct LoopbackTests {
         #expect(touches() == [.touch(.ended, CGPoint(x: 201, y: 437))])
     }
 
+    @Test func aFoldableGoingBackToAScreenGetsAKeyframeOfItsSize() async throws {
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let deviceID = "FAKE-IPHONE"
+        let fake = try #require(try await loop.registry.session(for: DeviceID(deviceID)) as? FakeSession)
+        let inner = FakeDisplay(pixelSize: CGSize(width: 320, height: 400), scale: 1)
+        fake.makeTwoScreenFoldable(inner: inner, foldDuration: .zero)
+        let client = try await loop.pairCore()
+        defer { client.close(.closedByClient) }
+
+        let request = StreamRequest(deviceId: deviceID, maxFps: 30, maxLongSide: 320, codecs: [.h264])
+        let reply = try await client.request { .startStream(requestId: $0, request: request) }
+        guard case .streamStarted(let cover) = reply else { throw TestFailure("missing cover format") }
+        let stream = try #require(client.stream(cover.streamId))
+        var events = stream.events.makeAsyncIterator()
+
+        // Each screen keeps its encoder while the other shows, so the second visit to a screen
+        // reuses one: its first frame must still be a keyframe a new decoder can start from.
+        for posture in [RemotePosture.open, .closed, .open, .closed] {
+            let folded = try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .posture(posture)) }
+            #expect(folded == .done)
+            let size: (width: Int, height: Int) = posture == .open ? (256, 320) : (Int(cover.width), Int(cover.height))
+            var sawFormat = false
+            while let event = await events.next() {
+                if case .format(let format) = event, Int(format.width) == size.width, Int(format.height) == size.height {
+                    sawFormat = true
+                }
+                if sawFormat, case .frame(let frame) = event {
+                    #expect(frame.keyframe)
+                    let picture = try #require(try VideoDecoder().decode(frame))
+                    #expect(picture.width == size.width && picture.height == size.height)
+                    stream.didDisplay(frame)
+                    break
+                }
+            }
+            #expect(sawFormat)
+        }
+    }
+
     @Test func aNewerFoldTakesOverFromOneStillUnderWay() async throws {
         let loop = try await Loopback()
         defer { loop.server.stop() }
