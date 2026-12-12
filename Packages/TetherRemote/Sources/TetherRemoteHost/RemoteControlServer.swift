@@ -224,6 +224,8 @@ public final class RemoteControlServer: Sendable {
         /// Whether paired browsers may call the tool runner's tools.
         var toolsAllowed: Bool
         var deviceOrder: RemoteDeviceOrder?
+        /// The last removal of the upload folders earlier hosts left behind.
+        var uploadSweep: Task<Void, Never>?
     }
 
     private let state: Mutex<State>
@@ -836,6 +838,10 @@ public final class RemoteControlServer: Sendable {
             guard let httpPort = webServer.port else { throw RemoteServerError.notRunning }
             let running = state.withLock { $0.browserToken == token }
             if running {
+                // A browser can now send an app file, so clear what earlier hosts left. The
+                // temporary directory can hold very many entries: nothing waits for this.
+                let sweep = Task.detached(priority: .utility) { [uploadFolders] in uploadFolders.removeAbandoned() }
+                state.withLock { $0.uploadSweep = sweep }
                 setBrowserStatus(.running(pageURL: BrowserAccess.pageURL(port: httpPort)))
                 await startNetworkAccess()
             } else {
@@ -876,6 +882,9 @@ public final class RemoteControlServer: Sendable {
         webSocketListener?.stateUpdateHandler = nil
         webSocketListener?.cancel()
     }
+
+    /// The removal of abandoned upload folders that starting browser access began, for tests.
+    var uploadSweep: Task<Void, Never>? { state.withLock { $0.uploadSweep } }
 
     /// The internal WebSocket listener's port while browser access runs, for tests.
     var webSocketListenerPort: UInt16? { state.withLock { $0.webSocketListener?.port?.rawValue } }

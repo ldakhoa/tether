@@ -125,14 +125,24 @@ final class BrowserAppUpload {
 /// The folders that hold uploaded apps, so a host that stops can remove them all without waiting
 /// for the sessions that made them.
 final class BrowserUploadFolders: Sendable {
+    private static let prefix = "TetherApp-"
+    /// How long a folder must have been left untouched to count as abandoned, well past the time
+    /// an install may take.
+    static let abandonedAfter: TimeInterval = 60 * 60
+
+    /// Where the folders are made: the temporary directory, which the user's hosts share.
+    private let root: URL
     private let folders = Mutex<Set<URL>>([])
+
+    init(root: URL = FileManager.default.temporaryDirectory) {
+        self.root = root
+    }
 
     /// The folders there are now.
     var current: Set<URL> { folders.withLock { $0 } }
 
     func make() throws -> URL {
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("TetherApp-\(UUID().uuidString)", isDirectory: true)
+        let folder = root.appendingPathComponent(Self.prefix + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(
             at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         folders.withLock { _ = $0.insert(folder) }
@@ -146,6 +156,41 @@ final class BrowserUploadFolders: Sendable {
 
     func removeAll() {
         for folder in current { remove(folder) }
+    }
+
+    /// Removes the folders a host left behind when it crashed or was killed. Another host may be
+    /// running (the app and a `tether serve`, say), so a folder goes only once nothing has touched
+    /// it for `abandonedAfter`: a younger one may hold that host's upload in progress.
+    func removeAbandoned(now: Date = Date()) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        let held = current
+        for name in names {
+            guard name.hasPrefix(Self.prefix), UUID(uuidString: String(name.dropFirst(Self.prefix.count))) != nil
+            else { continue }
+            let folder = root.appendingPathComponent(name, isDirectory: true)
+            guard !held.contains(folder), let changed = Self.lastChange(of: folder),
+                  now.timeIntervalSince(changed) > Self.abandonedAfter
+            else { continue }
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    /// When the folder or a file in it last changed, since writing to a file leaves its folder's
+    /// time alone. Nil when it is not a folder (a link is not followed) or cannot be read.
+    private static func lastChange(of folder: URL) -> Date? {
+        let manager = FileManager.default
+        guard let attributes = try? manager.attributesOfItem(atPath: folder.path),
+              attributes[.type] as? FileAttributeType == .typeDirectory,
+              var newest = attributes[.modificationDate] as? Date,
+              let names = try? manager.contentsOfDirectory(atPath: folder.path)
+        else { return nil }
+        for name in names {
+            let file = folder.appendingPathComponent(name)
+            guard let changed = (try? manager.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+            else { return nil }
+            newest = max(newest, changed)
+        }
+        return newest
     }
 }
 #endif

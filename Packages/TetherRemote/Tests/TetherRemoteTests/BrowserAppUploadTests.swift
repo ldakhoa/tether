@@ -113,6 +113,26 @@ private struct PairedBrowser {
     var folders: Set<URL> { loop.server.uploadFolders.current }
 }
 
+/// A folder as a host leaves it, with a file in it unless `file` is nil, last changed the given
+/// number of seconds ago.
+private func leftover(_ name: String, in root: URL, folder: TimeInterval, file: TimeInterval?) throws -> URL {
+    let manager = FileManager.default
+    let url = root.appendingPathComponent(name, isDirectory: true)
+    try manager.createDirectory(at: url, withIntermediateDirectories: false)
+    if let file {
+        let inside = url.appendingPathComponent("Sample.ipa")
+        try archive.write(to: inside)
+        try manager.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -file)], ofItemAtPath: inside.path)
+    }
+    // Last, since writing the file changes it.
+    try manager.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -folder)], ofItemAtPath: url.path)
+    return url
+}
+
+private func exists(_ url: URL) -> Bool {
+    FileManager.default.fileExists(atPath: url.path)
+}
+
 private func message(of result: ReplyResult) -> String? {
     if case .failed(let error) = result { return error.message }
     return nil
@@ -120,6 +140,56 @@ private func message(of result: ReplyResult) -> String? {
 
 @Suite(.timeLimit(.minutes(1)))
 struct BrowserAppUploadTests {
+    @Test func removesOnlyTheFoldersNothingHasTouchedForAnHour() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent("sweep-\(UUID().uuidString)", isDirectory: true)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let old: TimeInterval = 2 * 60 * 60
+        let young: TimeInterval = 50 * 60
+        func ours() -> String { "TetherApp-\(UUID().uuidString)" }
+
+        let abandoned = try leftover(ours(), in: root, folder: old, file: old)
+        let empty = try leftover(ours(), in: root, folder: old, file: nil)
+        // Another host's upload: chunks change the file's time, not the folder's.
+        let receiving = try leftover(ours(), in: root, folder: old, file: young)
+        let started = try leftover(ours(), in: root, folder: young, file: old)
+        let others = try [
+            leftover("Other-\(UUID().uuidString)", in: root, folder: old, file: old),
+            leftover("TetherApp-notes", in: root, folder: old, file: old),
+        ]
+        // A link with our kind of name is not followed.
+        let link = root.appendingPathComponent(ours())
+        try manager.createSymbolicLink(at: link, withDestinationURL: others[0])
+
+        BrowserUploadFolders(root: root).removeAbandoned()
+
+        #expect(!exists(abandoned))
+        #expect(!exists(empty))
+        #expect(exists(receiving))
+        #expect(exists(started))
+        #expect(others.allSatisfy { exists($0.appendingPathComponent("Sample.ipa")) })
+        #expect((try? manager.destinationOfSymbolicLink(atPath: link.path)) != nil)
+    }
+
+    @Test func aHostThatStartsTakingUploadsClearsWhatEarlierOnesLeft() async throws {
+        let root = FileManager.default.temporaryDirectory
+        let old: TimeInterval = 2 * 60 * 60
+        let abandoned = try leftover("TetherApp-\(UUID().uuidString)", in: root, folder: old, file: old)
+        let receiving = try leftover("TetherApp-\(UUID().uuidString)", in: root, folder: old, file: 0)
+        defer {
+            try? FileManager.default.removeItem(at: abandoned)
+            try? FileManager.default.removeItem(at: receiving)
+        }
+
+        let loop = try await BrowserLoopback()
+        defer { loop.cleanUp() }
+
+        await (try #require(loop.server.uploadSweep)).value
+        #expect(!exists(abandoned))
+        #expect(exists(receiving))
+    }
+
     @Test func keepsOnlyAHarmlessNameOfTheFile() throws {
         #expect(try BrowserAppUpload.keptName("Sample.ipa") == "Sample.ipa")
         #expect(try BrowserAppUpload.keptName("../../etc/Sample.APK") == "Sample.apk")

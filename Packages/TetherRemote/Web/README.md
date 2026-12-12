@@ -371,7 +371,9 @@ question nobody answers in two minutes is taken as a no.
 The page shows the upload's progress and then waits for the answer. **Cancel** stops the upload or
 withdraws the question; an install already under way finishes, and the page says so. The host keeps
 the file in a folder only its user can read, and removes it after the install, on cancel, when the
-browser leaves and when the host quits. One browser installs one app at a time.
+browser leaves and when the host quits. What a crashed or killed host left behind is removed when a
+host next starts serving browsers, once nothing has touched it for an hour. One browser installs one
+app at a time.
 
 ## Importing photos and videos
 
