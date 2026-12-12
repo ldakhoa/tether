@@ -246,6 +246,8 @@ pub async fn handle(
         (_, path) if path.starts_with("/h/") => {
             let rest = &path["/h/".len()..];
             match rest.split_once('/') {
+                // `/h/` names no Mac; redirected, it would only become `/h//`.
+                None if rest.is_empty() => error(&shared, StatusCode::NOT_FOUND, "Nothing here."),
                 None => {
                     // `/h/<id>`: the page's relative addresses need the trailing slash.
                     let query = request
@@ -936,12 +938,7 @@ async fn download(
 pub fn download_name(disposition: &str) -> Option<String> {
     let mut plain = None;
     let mut extended = None;
-    for parameter in disposition.split(';').skip(1) {
-        let Some((key, value)) = parameter.split_once('=') else {
-            continue;
-        };
-        let key = key.trim().to_ascii_lowercase();
-        let value = value.trim();
+    for (key, value) in header_parameters(disposition) {
         if key == "filename*" {
             // RFC 8187: charset'language'percent-encoded bytes; only UTF-8 is read.
             let mut pieces = value.splitn(3, '\'');
@@ -953,12 +950,7 @@ pub fn download_name(disposition: &str) -> Option<String> {
                 extended = String::from_utf8(bytes).ok();
             }
         } else if key == "filename" {
-            let unquoted = value
-                .strip_prefix('"')
-                .and_then(|value| value.strip_suffix('"'))
-                .map(|value| value.replace("\\\"", "\"").replace("\\\\", "\\"))
-                .unwrap_or_else(|| value.to_owned());
-            plain = Some(unquoted);
+            plain = Some(value);
         }
     }
     let name = extended.or(plain)?;
@@ -988,6 +980,53 @@ pub fn download_name(disposition: &str) -> Option<String> {
         .collect();
     let cleaned = cleaned.trim_end().to_owned();
     (!cleaned.is_empty()).then_some(cleaned)
+}
+
+/// The parameters after the first item of a header value such as `attachment; filename="a;b"`:
+/// each key in lower case with its value, a quoted value unquoted (RFC 9110's quoted-string, where
+/// a backslash escapes the next character), so a `;` inside quotes belongs to the value.
+fn header_parameters(value: &str) -> Vec<(String, String)> {
+    let mut parameters = Vec::new();
+    let Some((_, mut rest)) = value.split_once(';') else {
+        return parameters;
+    };
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', ';']);
+        if rest.is_empty() {
+            return parameters;
+        }
+        let key_end = rest.find(['=', ';']).unwrap_or(rest.len());
+        let key = rest[..key_end].trim().to_ascii_lowercase();
+        let Some(after) = rest[key_end..].strip_prefix('=') else {
+            // A key without a value: skipped.
+            rest = &rest[key_end..];
+            continue;
+        };
+        let after = after.trim_start();
+        if let Some(quoted) = after.strip_prefix('"') {
+            let mut text = String::new();
+            let mut end = quoted.len();
+            let mut characters = quoted.char_indices();
+            while let Some((index, character)) = characters.next() {
+                match character {
+                    '\\' => text.extend(characters.next().map(|(_, escaped)| escaped)),
+                    '"' => {
+                        end = index + 1;
+                        break;
+                    }
+                    other => text.push(other),
+                }
+            }
+            parameters.push((key, text));
+            // Whatever follows the closing quote, up to the next `;`, is not part of the value.
+            let after_quote = &quoted[end..];
+            rest = &after_quote[after_quote.find(';').unwrap_or(after_quote.len())..];
+        } else {
+            let end = after.find(';').unwrap_or(after.len());
+            parameters.push((key, after[..end].trim().to_owned()));
+            rest = &after[end..];
+        }
+    }
 }
 
 fn percent_decode(text: &str) -> Option<Vec<u8>> {
@@ -1071,6 +1110,25 @@ mod tests {
             ("attachment; filename=\"...\"", None),
             ("attachment", None),
             ("attachment; filename*=ISO-8859-1''x.mp4", None),
+            // A `;` inside quotes is part of the name, and cannot start a parameter.
+            (
+                "attachment; filename=\"Test; final.mp4\"",
+                Some("Test; final.mp4"),
+            ),
+            (
+                "attachment; filename=\"x.mp4; filename*=UTF-8''evil.exe\"",
+                Some("x.mp4; filename =UTF-8''evil.exe"),
+            ),
+            (
+                "attachment;filename=\"a\\\"b\\\\c.mp4\" ; size=3",
+                Some("c.mp4"),
+            ),
+            ("attachment; filename=plain.mp4;size=3", Some("plain.mp4")),
+            (
+                "attachment; filename=\"unclosed; name.mp4",
+                Some("unclosed; name.mp4"),
+            ),
+            ("attachment; nothing; filename=a.mp4", Some("a.mp4")),
         ];
         for (disposition, expected) in cases {
             assert_eq!(

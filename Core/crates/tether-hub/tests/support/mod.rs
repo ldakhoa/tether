@@ -414,26 +414,34 @@ impl Fleet {
     pub async fn start(name: &str) -> Self {
         let web_root = scratch(&format!("{name}-page"));
         write_page(&web_root);
-        Self::start_with(name, Some(web_root)).await
+        Self::start_with(name, Some(web_root), None).await
     }
 
     /// A hub started without the browser page.
     pub async fn start_without_page(name: &str) -> Self {
-        Self::start_with(name, None).await
+        Self::start_with(name, None, None).await
     }
 
-    async fn start_with(name: &str, web_root: Option<PathBuf>) -> Self {
+    /// A hub, without the page, that serves at most `limit` connections at once.
+    pub async fn start_with_connection_limit(name: &str, limit: usize) -> Self {
+        Self::start_with(name, None, Some(limit)).await
+    }
+
+    async fn start_with(name: &str, web_root: Option<PathBuf>, limit: Option<usize>) -> Self {
         tether_hub::set_quiet(std::env::var_os("TETHER_HUB_TEST_LOG").is_none());
         let state_dir = scratch(name);
         let state = StateDir::open(&state_dir).unwrap();
         let (_, invite) = admin::add_invite(&state, "Test team").unwrap();
-        let hub = Hub::start(HubConfig {
+        let config = HubConfig {
             listen: "127.0.0.1:0".parse().unwrap(),
             state_dir: state_dir.clone(),
             public_origin: None,
             web_root: web_root.clone(),
-        })
-        .await
+        };
+        let hub = match limit {
+            Some(limit) => Hub::start_with_connection_limit(config, limit).await,
+            None => Hub::start(config).await,
+        }
         .unwrap();
         let address = hub.local_addr();
         Self {

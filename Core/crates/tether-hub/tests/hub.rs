@@ -252,6 +252,12 @@ async fn serves_its_own_page_whatever_the_mac_sends() {
         fleet.get("/h/nobody/", &cookie).await.status,
         StatusCode::NOT_FOUND
     );
+    // `/h/` names no Mac: not found at once, not sent on to `/h//`.
+    for path in ["/h/", "/h//"] {
+        let response = fleet.get(path, &cookie).await;
+        assert_eq!(response.status, StatusCode::NOT_FOUND, "{path}");
+        assert!(response.header("location").is_none(), "{path}");
+    }
     // And none of it for someone who has not joined.
     let stranger = fleet.send("GET", "/h/studio-mac/", &[], Bytes::new()).await;
     assert_eq!(stranger.status, StatusCode::UNAUTHORIZED);
@@ -1213,6 +1219,30 @@ async fn answers_the_health_check_a_container_runs() {
     fleet.stop().await;
     let error = tether_hub::command::health(&settings).await.unwrap_err();
     assert!(error.starts_with("No hub answers on 127.0.0.1:"), "{error}");
+}
+
+#[tokio::test]
+async fn counts_an_upgraded_socket_against_the_connection_limit() {
+    let mut fleet = Fleet::start_with_connection_limit("limit", 1).await;
+    let token = fleet.add_mac("Studio Mac");
+    let mac = HandMac::connect(&fleet, &token).await;
+    let settings = tether_hub::command::Settings {
+        listen: Some(fleet.host()),
+        ..Default::default()
+    };
+    // The Mac's link, upgraded from a request, still holds the one place: nothing else is served.
+    assert!(tether_hub::command::health(&settings).await.is_err());
+    // Its place is free once it closes.
+    drop(mac);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while tether_hub::command::health(&settings).await.is_err() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the closed link's place was not freed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    fleet.stop().await;
 }
 
 #[tokio::test]

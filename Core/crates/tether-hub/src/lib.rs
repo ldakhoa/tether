@@ -145,6 +145,15 @@ pub struct Hub {
 impl Hub {
     /// Checks the configuration, binds the address and starts serving.
     pub async fn start(config: HubConfig) -> Result<Self, StartError> {
+        Self::start_with_connection_limit(config, MAX_CONNECTIONS).await
+    }
+
+    /// [`Hub::start`] serving at most `limit` connections at once, for tests.
+    #[doc(hidden)]
+    pub async fn start_with_connection_limit(
+        config: HubConfig,
+        limit: usize,
+    ) -> Result<Self, StartError> {
         let public = check_config(&config)?;
         let page = match &config.web_root {
             Some(folder) => Some(webpage::WebPage::load(folder).map_err(StartError::Config)?),
@@ -174,7 +183,7 @@ impl Hub {
             ),
         }
         let shared = Arc::new(fleet::Shared::new(state, OriginPolicy::new(public), page)?);
-        let accept = tokio::spawn(accept_loop(shared.clone(), listener));
+        let accept = tokio::spawn(accept_loop(shared.clone(), listener, limit));
         let maintenance = tokio::spawn({
             let shared = shared.clone();
             async move {
@@ -218,8 +227,8 @@ impl Hub {
     }
 }
 
-async fn accept_loop(shared: Arc<fleet::Shared>, listener: TcpListener) {
-    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+async fn accept_loop(shared: Arc<fleet::Shared>, listener: TcpListener, limit: usize) {
+    let connections = Arc::new(Semaphore::new(limit));
     loop {
         let (stream, _) = tokio::select! {
             () = shared.shutdown.cancelled() => return,
