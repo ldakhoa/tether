@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -191,14 +192,29 @@ impl WebPage {
             if !plain_name(&relative) {
                 continue;
             }
-            let body = fs::read(&path)
-                .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
-            bytes += body.len() as u64;
-            if bytes > MAX_TOTAL_BYTES {
-                return Err(format!(
+            let too_large = || {
+                format!(
                     "The page folder {shown} holds more than {} MiB; is it the built browser page?",
                     MAX_TOTAL_BYTES >> 20
-                ));
+                )
+            };
+            let could_not_read =
+                |error: io::Error| format!("Could not read {}: {error}", path.display());
+            // The size first, so a huge file is refused without being read; then no more than
+            // what is left is read, in case the file grows in between.
+            let left = MAX_TOTAL_BYTES - bytes;
+            let size = fs::metadata(&path).map_err(could_not_read)?.len();
+            if size > left {
+                return Err(too_large());
+            }
+            let file = fs::File::open(&path).map_err(could_not_read)?;
+            let mut body = Vec::with_capacity(size as usize);
+            file.take(left + 1)
+                .read_to_end(&mut body)
+                .map_err(could_not_read)?;
+            bytes += body.len() as u64;
+            if bytes > MAX_TOTAL_BYTES {
+                return Err(too_large());
             }
             read.insert(relative, Bytes::from(body));
         }
@@ -282,6 +298,22 @@ mod tests {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(path.join("assets")).unwrap();
         path
+    }
+
+    #[test]
+    fn refuses_a_page_too_large_without_reading_it() {
+        let root = folder("large");
+        fs::write(root.join("index.html"), "<!doctype html>hub").unwrap();
+        // Sparse, so it takes no room, and unreadable: refused for its size, not for reading.
+        let huge = root.join("assets/huge.bin");
+        fs::File::create(&huge)
+            .unwrap()
+            .set_len(MAX_TOTAL_BYTES + 1)
+            .unwrap();
+        fs::set_permissions(&huge, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        let error = WebPage::load(&root).unwrap_err();
+        assert!(error.contains("holds more than 128 MiB"), "{error}");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
