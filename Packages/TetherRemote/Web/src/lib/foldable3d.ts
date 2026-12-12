@@ -4,6 +4,8 @@
 
 import { bench } from './bench.ts';
 import { ShellClock } from './shellClock.ts';
+import { ShellDecoder } from './shellDecoder.ts';
+import type { ShellPixels } from './shellPng.ts';
 import { treePoint, treeTurns, turnRect } from './tools.ts';
 import type { ElementHighlight, HardwareButton, Point, Rect, Size } from '../types.ts';
 
@@ -60,9 +62,19 @@ export interface FoldableModelFrame {
   presentationUs?: number;
 }
 
+/**
+ * A shell's decoded picture: its pixels from the page's own decoder, or a bitmap from the
+ * browser's where that one cannot be used.
+ */
+type ShellPicture = ShellPixels | ImageBitmap;
+
 interface PendingShell {
   frame: FoldableModelFrame;
-  bitmap: ImageBitmap | null;
+  picture: ShellPicture | null;
+}
+
+function closePicture(picture: ShellPicture | null): void {
+  if (picture && 'close' in picture) picture.close();
 }
 
 // Room for the shells the host renders ahead (about 50 ms) plus the page's buffer of two refreshes,
@@ -583,6 +595,8 @@ export class Foldable3DCanvas {
   #outgoingMaskKey = '';
   #frame: FoldableModelFrame | null = null;
   #pendingShells: PendingShell[] = [];
+  /** Decodes the shells off the main thread; null where it cannot, and the browser's decoder is used. */
+  #decoder: ShellDecoder | null = null;
   #lastShellRefresh: number | undefined;
   /** Picks the shell each refresh shows from the presentation times the host stamps. */
   #clock = new ShellClock();
@@ -662,10 +676,12 @@ export class Foldable3DCanvas {
     this.#shellTex = makeTexture(gl, false);
     this.#screenMaskTex = makeTexture(gl, false);
     this.#outgoingMaskTex = makeTexture(gl, false);
+    // Last, so that a canvas that could not be made leaves no workers running.
+    this.#decoder = ShellDecoder.create();
   }
 
   get currentFrame(): FoldableModelFrame | null {
-    return this.#frame ?? (this.#pendingShells[0]?.bitmap ? this.#pendingShells[0].frame : null);
+    return this.#frame ?? (this.#pendingShells[0]?.picture ? this.#pendingShells[0].frame : null);
   }
 
   get hasFrame(): boolean {
@@ -683,7 +699,7 @@ export class Foldable3DCanvas {
     if (!this.#visible) {
       this.#canvas.hidden = true;
       this.#overlay?.setAttribute('hidden', '');
-    } else if (this.#pendingShells.some((shell) => shell.bitmap)) {
+    } else if (this.#pendingShells.some((shell) => shell.picture)) {
       this.#schedulePaint();
     } else if (this.#frame) {
       this.paint();
@@ -731,41 +747,41 @@ export class Foldable3DCanvas {
   }
 
   /**
-   * Accepts a host `FoldableModelFrame`, decodes its cropped shell PNG off-thread and paints it at
-   * the refresh its presentation time falls on (see `ShellClock`).
+   * Accepts a host `FoldableModelFrame`, decodes its cropped shell PNG off the main thread and
+   * paints it at the refresh its presentation time falls on (see `ShellClock`).
    */
   async applyFrame(frame: FoldableModelFrame, onApplied?: (frame: FoldableModelFrame) => void): Promise<void> {
     if (this.#destroyed) return;
     if (frame.sequence <= this.#decodingSeq) return;
     this.#decodingSeq = frame.sequence;
-    const pending: PendingShell = { frame, bitmap: null };
+    const pending: PendingShell = { frame, picture: null };
     if (this.#pendingShells.length === MODEL_QUEUE_LIMIT) {
       this.#discardShell(this.#pendingShells.shift()!, 'queue');
     }
     this.#pendingShells.push(pending);
     bench?.modelShellQueued(frame.streamId, frame.sequence, this.#pendingShells.length);
 
-    let bitmap: ImageBitmap;
+    let picture: ShellPicture;
     const decodeStarted = bench ? performance.now() : 0;
     try {
-      bitmap = await decodePremultipliedPNG(frame.shellPng);
+      picture = await this.#decodeShell(frame.shellPng);
     } catch {
       const index = this.#pendingShells.indexOf(pending);
       if (index >= 0) {
         this.#pendingShells.splice(index, 1);
         this.#discardShell(pending, 'decodeError');
-        if (this.#pendingShells.some((shell) => shell.bitmap)) this.#schedulePaint();
+        if (this.#pendingShells.some((shell) => shell.picture)) this.#schedulePaint();
       }
       return;
     }
     bench?.modelFrameDecoded(frame.streamId, frame.sequence, performance.now() - decodeStarted);
-    if (!this.#pendingShells.includes(pending)) {
-      bitmap.close();
+    if (this.#destroyed || !this.#pendingShells.includes(pending)) {
+      closePicture(picture);
       return;
     }
 
     const isFirst = this.#frame === null;
-    pending.bitmap = bitmap;
+    pending.picture = picture;
     // Let the host keep rendering while the decoded shells wait for their refreshes.
     onApplied?.(frame);
     if (isFirst) {
@@ -775,8 +791,28 @@ export class Foldable3DCanvas {
     }
   }
 
+  /**
+   * Decodes a shell's PNG in a worker. Where the browser cannot decode this way (no workers, no
+   * `DecompressionStream`) its image decoder takes every shell from the first that fails on.
+   */
+  async #decodeShell(png: Uint8Array<ArrayBuffer>): Promise<ShellPicture> {
+    const decoder = this.#decoder;
+    if (decoder?.usable) {
+      try {
+        return await decoder.decode(png);
+      } catch {
+        if (this.#decoder === decoder) {
+          decoder.destroy();
+          this.#decoder = null;
+        }
+      }
+    }
+    return decodePremultipliedPNG(png);
+  }
+
   #discardShell(pending: PendingShell, cause: 'streamReplaced' | 'queue' | 'decodeError' | 'late'): void {
-    pending.bitmap?.close();
+    closePicture(pending.picture);
+    pending.picture = null;
     bench?.modelFrameDiscarded(pending.frame.streamId, pending.frame.sequence, cause);
   }
 
@@ -805,12 +841,12 @@ export class Foldable3DCanvas {
       let take: number;
       if (this.#frame === null) {
         // The first shell of all shows as soon as it is decoded.
-        take = queue[0]?.bitmap ? 1 : 0;
+        take = queue[0]?.picture ? 1 : 0;
       } else {
         take = this.#clock.pick(queue.map((shell) => ({
           presentationUs: shell.frame.presentationUs,
           settled: shell.frame.settled,
-          ready: shell.bitmap !== null,
+          ready: shell.picture !== null,
         })), refreshMs ?? performance.now(), refreshMs !== undefined);
       }
       if (take > 0) {
@@ -820,14 +856,23 @@ export class Foldable3DCanvas {
         this.#lastShellRefresh = refreshMs;
       }
     }
-    if (pending?.bitmap) {
-      const { frame, bitmap } = pending;
+    const picture = pending?.picture;
+    if (pending && picture) {
+      const { frame } = pending;
+      pending.picture = null;
       this.#frame = frame;
       const gl = this.#gl;
       gl.bindTexture(gl.TEXTURE_2D, this.#shellTex);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
-      bitmap.close();
+      if ('close' in picture) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, picture);
+        picture.close();
+      } else {
+        // Already premultiplied, and plain bytes: the upload does not wait on anything.
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, picture.width, picture.height, 0,
+          gl.RGBA, gl.UNSIGNED_BYTE, picture.pixels);
+      }
 
       if (frame.screen) {
         this.#ensureMask(frame.screen, false);
@@ -836,14 +881,14 @@ export class Foldable3DCanvas {
         this.#ensureMask(frame.outgoing, true);
       }
     }
-    if (pending?.bitmap || videoChanged || refreshMs === undefined) this.paint();
-    if (pending?.bitmap) {
+    if (picture || videoChanged || refreshMs === undefined) this.paint();
+    if (pending && picture) {
       bench?.modelFramePainted(pending.frame.streamId, pending.frame.sequence, refreshMs);
       this.#updateHighlightSVG();
     }
     // Keep looking at each refresh while shells wait or a motion plays, so a queue that runs dry
     // is noticed when it happens.
-    if (this.#pendingShells.some((shell) => shell.bitmap) || this.#clock.anchored) this.#schedulePaint();
+    if (this.#pendingShells.some((shell) => shell.picture) || this.#clock.anchored) this.#schedulePaint();
   }
 
   /**
@@ -881,6 +926,8 @@ export class Foldable3DCanvas {
   destroy(): void {
     this.#destroyed = true;
     this.clear();
+    this.#decoder?.destroy();
+    this.#decoder = null;
     const gl = this.#gl;
     gl.deleteTexture(this.#videoTextures.cover);
     gl.deleteTexture(this.#videoTextures.inner);

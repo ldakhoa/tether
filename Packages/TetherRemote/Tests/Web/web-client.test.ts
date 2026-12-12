@@ -793,6 +793,90 @@ check('paints queued shells in order across separate refreshes', async () => {
   }
 });
 
+/**
+ * Runs `body` with the page's globals the 3D canvas needs replaced: a WebGL context that records
+ * its texture uploads, an image decoder that counts its calls, and workers that answer a shell
+ * with `answer`.
+ */
+async function withShellWorkers(answer, body) {
+  const uploads = [];
+  const context = new Proxy({}, {
+    get: (_, name) => (name === 'texImage2D' ? (...args) => { uploads.push(args); } : () => true),
+  });
+  const workers = [];
+  class StubWorker {
+    onmessage = null;
+    onerror = null;
+    terminated = false;
+    received = [];
+    constructor() { workers.push(this); }
+    postMessage(message) {
+      this.received.push(message);
+      queueMicrotask(() => this.onmessage?.({ data: answer(message) }));
+    }
+    terminate() { this.terminated = true; }
+  }
+  const globals = {
+    document: globalThis.document,
+    createImageBitmap: globalThis.createImageBitmap,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    Worker: globalThis.Worker,
+  };
+  const browserDecodes = { count: 0 };
+  globalThis.document = { createElement: () => ({ getContext: () => context }) };
+  globalThis.createImageBitmap = async () => {
+    browserDecodes.count += 1;
+    return { close() {} };
+  };
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.Worker = StubWorker;
+  const renderer = new foldable3d.Foldable3DCanvas({ getContext: () => context });
+  try {
+    await body({ renderer, uploads, workers, browserDecodes });
+  } finally {
+    renderer.destroy();
+    Object.assign(globalThis, globals);
+  }
+}
+
+check('uploads a shell its workers decoded as plain bytes', async () => {
+  const answer = ({ id }) => ({ id, width: 2, height: 1, buffer: new ArrayBuffer(16), length: 8 });
+  await withShellWorkers(answer, async ({ renderer, uploads, workers, browserDecodes }) => {
+    assert.equal(workers.length, 2);
+    const shellPng = new Uint8Array([1, 2, 3]);
+    await renderer.applyFrame({ sequence: 1, activeDisplay: 'cover', previewingOpening: false, shellPng });
+    assert.equal(renderer.currentFrame.sequence, 1);
+    assert.equal(workers[0].received[0].png, shellPng);
+    // Width, height and the bytes themselves, not a picture the upload has to read back.
+    const upload = uploads.at(-1);
+    assert.equal(upload.length, 9);
+    assert.deepEqual([upload[3], upload[4]], [2, 1]);
+    assert.ok(upload[8] instanceof Uint8Array);
+    assert.equal(upload[8].length, 8);
+    assert.equal(browserDecodes.count, 0);
+    renderer.destroy();
+    assert.deepEqual(workers.map((worker) => worker.terminated), [true, true]);
+  });
+});
+
+check('decodes shells with the browser’s decoder from the first its workers refuse', async () => {
+  const answer = ({ id }) => ({ id, error: 'PNG is not plain 8-bit RGBA' });
+  await withShellWorkers(answer, async ({ renderer, uploads, workers, browserDecodes }) => {
+    const pose = (sequence) => ({ sequence, activeDisplay: 'cover', previewingOpening: false, shellPng: new Uint8Array() });
+    await renderer.applyFrame(pose(1));
+    assert.equal(renderer.currentFrame.sequence, 1);
+    assert.equal(browserDecodes.count, 1);
+    assert.equal(uploads.at(-1).length, 6, 'the bitmap is uploaded as a picture');
+    assert.deepEqual(workers.map((worker) => worker.terminated), [true, true]);
+    const sent = workers.map((worker) => worker.received.length);
+    await renderer.applyFrame(pose(2));
+    assert.equal(browserDecodes.count, 2);
+    assert.deepEqual(workers.map((worker) => worker.received.length), sent, 'the workers are not asked again');
+  });
+});
+
 check('keeps the host’s order under Recent, running first, and sorts by name or OS version', () => {
   const simulator = (id, name, osVersion, state = 'shutdown') => (
     { id, name, kind: 'simulator', platform: 'ios', osVersion, state, canBoot: true }

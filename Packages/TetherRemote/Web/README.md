@@ -35,8 +35,9 @@ npm ci
 npm run build
 ```
 
-The built page holds `index.html` and, under `assets/`, one script, one style sheet, the icon
-sprite and the WebAssembly module, each with a hash of its contents in its name. The host lets
+The built page holds `index.html` and, under `assets/`, the page's script, the script of the
+workers that decode iPhone Duo shells, one style sheet, the icon sprite and the WebAssembly
+module, each with a hash of its contents in its name. The host lets
 browsers keep those for a year and checks `index.html` on every load. There are no inline scripts
 or styles and no `data:` URLs, so the host's Content-Security-Policy (`script-src 'self'
 'wasm-unsafe-eval'; style-src 'self'`) holds. No source maps are shipped.
@@ -130,6 +131,12 @@ the leaving display’s picture on its turning half during cover ↔ inner switc
 critically damped hinge, rotation, camera framing and hardware-button press springs as the Mac app,
 and maps touches, clicks on the 3D hardware buttons and curved inspector highlights back through
 the projected mesh.
+
+Each shell frame is a PNG. The page decodes them itself, in two workers (`shellPng.ts`,
+`shellDecoder.ts`), and uploads the pixels as plain bytes: the browser's image decoder would do
+that work on the main thread in Safari and stall it sixty times a second while a fold plays. A
+worker that does not answer in time has its shell decoded on the page instead, and where workers
+or `DecompressionStream` are missing the browser's decoder is used.
 
 When the 3D model is unavailable on the host, the browser lacks WebGL2 or the connection is on
 protocol version 3, the mirror falls back automatically to the 2D drawn cover/inner body with CSS
