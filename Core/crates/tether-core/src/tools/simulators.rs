@@ -4,15 +4,15 @@
 //!
 //! Creating costs nothing and is undone by deleting, so it asks no one; the new simulator is
 //! left shut down, because booting it is `boot_device`'s job and takes minutes of a Mac's memory.
-//! Deleting erases every app and all data on the simulator for good, so the user is asked
-//! first, by name, and the answer is never remembered for the session: allowing one deletion
-//! must not allow the next.
+//! Deleting erases every app and all data on the simulator or emulator for good, so the user is
+//! asked first, by name, and the answer is never remembered for the session: allowing one
+//! deletion must not allow the next.
 //!
 //! `create_simulator` also makes Android emulators when the Mac has an Android SDK: the catalog
 //! lists Tether's Android device profiles and the installed system images, and a profile passed
-//! as `model` makes an AVD the way Tether's New Android Emulator sheet does. Only simulators can
-//! be deleted: a real device or an emulator is refused with a sentence saying so, before anyone is
-//! asked.
+//! as `model` makes an AVD the way Tether's New Android Emulator sheet does. `delete_simulator`
+//! deletes an Android emulator too (its AVD, with its apps and data), as Delete… in Tether's own
+//! menu does; a real device is refused with a sentence saying so, before anyone is asked.
 //!
 //! `rename_simulator` changes the name a simulator or an Android emulator is listed under, as the
 //! Mac app's Rename… does. Its identifier stays (a simulator's UDID, an emulator's AVD ID), so
@@ -168,7 +168,7 @@ pub fn description(tool: Tool) -> &'static str {
             "Change the name a simulator or an Android emulator is listed under, as Rename… in Tether does. Its id stays (a simulator's UDID, an emulator's AVD ID), so boot_device and every other tool still find it by id, and nothing on it changes. It may be running or shut down. name is trimmed, must not be empty and is at most 128 characters on one line; two devices may share a name. A real device is refused: its name is set on the device itself."
         }
         Tool::DeleteSimulator => {
-            "Delete a simulator and everything in it, apps and data, after the user approves; this cannot be undone. A booted simulator is shut down first, and the result says so. Only simulators can be deleted: a real device or an Android emulator is refused. device is required, so a call can never delete whichever simulator happens to be booted."
+            "Delete a simulator or an Android emulator and everything in it, apps and data, after the user approves; this cannot be undone. A running one is shut down first, and the result says so. A real device is refused. device is required, so a call can never delete whichever simulator happens to be booted."
         }
         Tool::WipeEmulatorData => {
             "Erase a stopped Android emulator's apps and data, after the user approves, so it starts as new on its next boot; this cannot be undone. The emulator, its name, its hardware and its system image stay. It must be shut down: a running emulator is refused, so shutdown_device it first. Only Android emulators can be wiped; a simulator or a real device is refused. device is required, so a call can never wipe whichever emulator happens to be booted."
@@ -224,7 +224,7 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             required.push("device");
             properties.insert(
                 "device".into(),
-                json!({"type": "string", "description": "Id or name of the simulator to delete, from list_devices. Required."}),
+                json!({"type": "string", "description": "Id or name of the simulator or Android emulator to delete, from list_devices. Required."}),
             );
         }
         Tool::WipeEmulatorData => {
@@ -411,20 +411,21 @@ impl SimulatorsCall {
         let Self::Delete = self else {
             return Ok(None);
         };
-        refuse_unless_simulator(device)?;
+        refuse_unless_deletable(device)?;
         let name = &device.name;
         let id = &device.id;
+        let what = what_kind(device);
         let booted = if is_running(device) {
             " It is running, so it is shut down first."
         } else {
             ""
         };
         Ok(Some((
-            format!("Delete the simulator {name}?"),
+            format!("Delete the {what} {name}?"),
             format!(
-                "{client} wants to delete the simulator {name} ({id}). Every app and all the data on it are erased, and it cannot be undone.{booted}"
+                "{client} wants to delete the {what} {name} ({id}). Every app and all the data on it are erased, and it cannot be undone.{booted}"
             ),
-            format!("delete the simulator {name}"),
+            format!("delete the {what} {name}"),
         )))
     }
 }
@@ -469,16 +470,16 @@ fn refuse_unless_made_by_tether(device: &DeviceDescriptor) -> Result<(), ToolFai
     Ok(())
 }
 
-fn refuse_unless_simulator(device: &DeviceDescriptor) -> Result<(), ToolFailure> {
-    let what = match (device.kind, device.platform) {
-        (DeviceKind::Simulator, _) => return Ok(()),
-        (DeviceKind::Emulator, _) | (_, DevicePlatform::Android) => "an Android emulator",
-        (DeviceKind::Physical, _) => "a real device",
-    };
-    Err(ToolFailure::Failed(format!(
-        "delete_simulator deletes simulators only, and {} is {what}. Nothing was deleted.",
-        device.name
-    )))
+/// Only a simulator or an Android emulator can be deleted, as in Tether's own menu. Checked
+/// before anyone is asked, and again before it runs.
+fn refuse_unless_deletable(device: &DeviceDescriptor) -> Result<(), ToolFailure> {
+    if device.kind == DeviceKind::Physical {
+        return Err(ToolFailure::Failed(format!(
+            "delete_simulator deletes simulators and Android emulators only, and {} is a real device. Nothing was deleted.",
+            device.name
+        )));
+    }
+    Ok(())
 }
 
 /// Only a stopped Android emulator can be wiped. Checked before anyone is asked, and again
@@ -644,7 +645,8 @@ pub async fn run(
             let device = device.ok_or_else(|| {
                 ToolFailure::Invalid("delete_simulator: \"device\" is required.".into())
             })?;
-            refuse_unless_simulator(device)?;
+            refuse_unless_deletable(device)?;
+            let what = what_kind(device);
             let mut shut_down = false;
             if is_running(device) {
                 host.registry.shutdown(&device.id).await?;
@@ -658,10 +660,10 @@ pub async fn run(
                 ""
             };
             Ok(ToolOutput::text(format!(
-                "Deleted the simulator \"{}\" ({}) with every app and all the data on it.{note}",
+                "Deleted the {what} \"{}\" ({}) with every app and all the data on it.{note}",
                 device.name, device.id
             ))
-            .with_summary(format!("Delete simulator {}", device.name)))
+            .with_summary(format!("Delete {what} {}", device.name)))
         }
         SimulatorsCall::WipeData => {
             let device = device.ok_or_else(|| {

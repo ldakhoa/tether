@@ -992,8 +992,8 @@ async fn an_answer_for_the_session_does_not_cover_the_next_deletion() {
 }
 
 #[tokio::test]
-async fn only_simulators_can_be_deleted_and_nobody_is_asked_about_the_rest() {
-    let h = Harness::new(vec![Some(ApprovalDecision::AllowOnce)]);
+async fn a_real_device_is_refused_before_anyone_is_asked() {
+    let h = Harness::new(vec![]);
     with_android_and_tv(&h);
     let message = failure(
         h.call("delete_simulator", json!({"device": "FAKE-PHONE"}))
@@ -1001,18 +1001,28 @@ async fn only_simulators_can_be_deleted_and_nobody_is_asked_about_the_rest() {
     );
     assert_eq!(
         message,
-        "delete_simulator deletes simulators only, and Fake Phone is a real device. Nothing was deleted."
-    );
-    let message = failure(
-        h.call("delete_simulator", json!({"device": "FAKE-ANDROID"}))
-            .await,
-    );
-    assert_eq!(
-        message,
-        "delete_simulator deletes simulators only, and Fake Pixel is an Android emulator. Nothing was deleted."
+        "delete_simulator deletes simulators and Android emulators only, and Fake Phone is a real device. Nothing was deleted."
     );
     assert!(h.approvals.asked_titles().is_empty());
     assert!(h.backend.deleted().is_empty());
+}
+
+#[tokio::test]
+async fn an_android_emulator_is_deleted_as_in_tethers_menu_after_asking() {
+    let h = Harness::new(vec![Some(ApprovalDecision::AllowOnce)]);
+    with_android_and_tv(&h);
+    let text = h
+        .text("delete_simulator", json!({"device": "FAKE-ANDROID"}))
+        .await;
+    assert!(
+        text.starts_with("Deleted the Android emulator \"Fake Pixel\" (FAKE-ANDROID)"),
+        "{text}"
+    );
+    assert_eq!(
+        h.approvals.asked_titles(),
+        ["Delete the Android emulator Fake Pixel?"]
+    );
+    assert_eq!(h.backend.deleted(), ["FAKE-ANDROID"]);
 }
 
 #[tokio::test]

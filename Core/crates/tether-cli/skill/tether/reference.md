@@ -27,8 +27,8 @@ Tether may offer more tools than this file lists.
   no system image is installed).
 - `rename_simulator`: `device`*, `name`*. Changes the name a simulator or an Android emulator is
   listed under; its id stays, and it may be running. Asks no one. A real device is refused.
-- `delete_simulator`: `device`*. Asks the person first; simulators only. A temporary simulator
-  that this same connection made is deleted without asking.
+- `delete_simulator`: `device`*. Asks the person first; a simulator or an Android emulator, never a
+  real device. A temporary simulator that this same connection made is deleted without asking.
 - `wipe_emulator_data`: `device`*. Erases a shut-down Android emulator's apps and data so it starts
   as new; the emulator and its settings stay. Asks the person every time; refused while it runs.
 - `edit_emulator`: `device`*, `name`, `memory_mb` (512 to 65536), `cores` (1 to 64, and at most

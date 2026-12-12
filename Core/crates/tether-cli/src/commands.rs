@@ -3110,11 +3110,11 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "sim-delete",
         group: Group::Devices,
-        summary: "Delete a simulator and everything in it (asks you in Tether first).",
+        summary: "Delete a simulator or an Android emulator and everything in it (asks you in Tether first).",
         usage: "<device>",
         options: &[],
         max_positionals: 1,
-        notes: "Tether asks the person at the Mac to approve and names the simulator; the command waits for the answer. Exits 4 if they decline. Only simulators can be deleted, and a booted one is shut down first. A temporary simulator that this connection made (`tether simulator run`, or create_simulator with temporary) is deleted without asking.",
+        notes: "Tether asks the person at the Mac to approve and names the simulator or emulator; the command waits for the answer. Exits 4 if they decline. A real device is refused, and a running simulator or emulator is shut down first. A temporary simulator that this connection made (`tether simulator run`, or create_simulator with temporary) is deleted without asking.",
         example: "tether sim-delete \"Checkout flow\"",
         build: delete_simulator,
     },
