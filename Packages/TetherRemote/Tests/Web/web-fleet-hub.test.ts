@@ -231,3 +231,150 @@ test('the hub’s fleet page asks a Mac for a code only when the page holds no p
   assert.deepEqual(asked.filter((request) => request.startsWith('POST')), ['POST /api/hosts/other-mac/pairing']);
   assert.equal(went.at(-1), '/h/other-mac/#pair=123456');
 });
+
+/** A node of the small document the fleet page renders into: what it shows and what it holds. */
+type FakeNode = {
+  tag: string;
+  className: string;
+  textContent: string;
+  hidden: boolean;
+  disabled: boolean;
+  type: string;
+  children: FakeNode[];
+  append(...nodes: FakeNode[]): void;
+  replaceChildren(...nodes: FakeNode[]): void;
+  addEventListener(): void;
+};
+
+function fakeNode(tag: string): FakeNode {
+  return {
+    tag,
+    className: '',
+    textContent: '',
+    hidden: false,
+    disabled: false,
+    type: '',
+    children: [],
+    append(...nodes) {
+      this.children.push(...nodes);
+    },
+    replaceChildren(...nodes) {
+      this.children = nodes;
+    },
+    addEventListener() {},
+  };
+}
+
+/** The fleet page's script with its own `render`, and the parts of the page it writes. */
+function fleetPage() {
+  const byId = new Map<string, FakeNode>();
+  const context = vm.createContext({
+    document: {
+      getElementById: (id: string) => byId.get(id) ?? byId.set(id, fakeNode(`#${id}`)).get(id),
+      createElement: fakeNode,
+    },
+    localStorage: { getItem: () => null },
+    location: { pathname: '/', hash: '', assign() {} },
+    navigator: { userAgent: 'Chrome/140 Mac OS X' },
+    setInterval: () => 0,
+    // The first refresh: not a member yet. The tests then render fleets themselves.
+    fetch: async () => ({ ok: false, status: 401, json: async () => ({}) }),
+  });
+  const script = new URL('../../../../Core/crates/tether-hub/web/fleet.js', import.meta.url);
+  vm.runInContext(readFileSync(script, 'utf8'), context);
+  const element = (id: string) => context.document.getElementById(id) as FakeNode;
+  return {
+    render: context.render as (fleet: unknown) => void,
+    hosts: () => element('hosts').children,
+    message: () => element('message').textContent,
+    member: () => element('member'),
+    memberName: () => element('member-name').textContent,
+  };
+}
+
+/** Every text a node and the nodes in it show, in order. */
+function texts(node: FakeNode): string[] {
+  return [...(node.textContent ? [node.textContent] : []), ...node.children.flatMap(texts)];
+}
+
+function buttons(node: FakeNode): FakeNode[] {
+  return [...(node.tag === 'button' ? [node] : []), ...node.children.flatMap(buttons)];
+}
+
+const device = (id: string, state: string) => ({
+  id, name: `Test iPhone ${id}`, platform: 'iOS', os_version: '26.0', state,
+});
+
+test('the fleet page shows a connected Mac with each device state, and one not connected', async () => {
+  const page = fleetPage();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  page.render({
+    member: 'Design team',
+    page: true,
+    hosts: [
+      {
+        id: 'studio-mac',
+        name: 'Studio Mac',
+        connected: true,
+        tether_version: '0.3.1',
+        devices: [
+          device('A', 'booted'),
+          device('B', 'booting'),
+          device('C', 'shutdown'),
+          device('D', 'shuttingDown'),
+          device('E', 'unavailable'),
+          device('F', 'creating'),
+        ],
+      },
+      { id: 'test-mac', name: 'Test Mac', connected: false, devices: [device('G', 'booted')] },
+    ],
+  });
+  assert.equal(page.member().hidden, false);
+  assert.equal(page.memberName(), 'Joined as Design team');
+  assert.doesNotMatch(page.message(), /browser page/);
+  const [studio, other] = page.hosts();
+  assert.deepEqual(texts(studio), [
+    'Studio Mac', 'Connected · Tether 0.3.1', 'Open Mac',
+    'Test iPhone A', 'iOS · 26.0 · On', 'Open',
+    'Test iPhone B', 'iOS · 26.0 · Starting', 'Open',
+    'Test iPhone C', 'iOS · 26.0 · Off', 'Open',
+    'Test iPhone D', 'iOS · 26.0 · Shutting down', 'Open',
+    'Test iPhone E', 'iOS · 26.0 · Unavailable', 'Open',
+    // A state this page does not know yet is shown as the hub names it.
+    'Test iPhone F', 'iOS · 26.0 · creating', 'Open',
+  ]);
+  assert.ok(buttons(studio).every((node) => !node.disabled && node.type === 'button'));
+  // Not connected: no devices, as the Mac's list may be stale, and nothing to open.
+  assert.deepEqual(texts(other), ['Test Mac', 'Not connected', 'Open Mac']);
+  assert.deepEqual(buttons(other).map((node) => node.disabled), [true]);
+});
+
+test('the fleet page says when a Mac has no devices and when the fleet has no Macs', async () => {
+  const page = fleetPage();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  page.render({
+    member: 'Design team',
+    hosts: [{ id: 'studio-mac', name: 'Studio Mac', connected: true, devices: [] }],
+  });
+  assert.deepEqual(texts(page.hosts()[0]), ['Studio Mac', 'Connected', 'Open Mac', 'No devices.']);
+  page.render({ member: 'Design team', page: true, hosts: [] });
+  assert.deepEqual(page.hosts().flatMap(texts), ['No Macs have been added to this fleet yet.']);
+});
+
+test('a hub without the browser page lists its Macs but opens none, and says who can fix it', async () => {
+  const page = fleetPage();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  page.render({
+    member: 'Design team',
+    page: false,
+    hosts: [
+      { id: 'studio-mac', name: 'Studio Mac', connected: true, devices: [device('A', 'booted')] },
+    ],
+  });
+  assert.match(page.message(), /started without Tether’s browser page/);
+  assert.match(page.message(), /Whoever runs the hub .* --web-root/);
+  assert.deepEqual(texts(page.hosts()[0]), [
+    'Studio Mac', 'Connected', 'Open Mac', 'Test iPhone A', 'iOS · 26.0 · On', 'Open',
+  ]);
+  assert.deepEqual(buttons(page.hosts()[0]).map((node) => node.disabled), [true, true]);
+});
