@@ -445,7 +445,11 @@ function chart(host, data, boxWidth) {
   drawing.addEventListener('focus', () => {
     if (indexOf() === undefined && model.points.length) show(model.points.length - 1);
   });
-  drawing.addEventListener('blur', () => show(undefined));
+  // A chart taken off the page by a refresh may lose focus on its way out: its reading stays, for
+  // the chart that replaces it.
+  drawing.addEventListener('blur', () => {
+    if (drawing.isConnected !== false) show(undefined);
+  });
   drawing.addEventListener('pointermove', (event) => {
     if (!model.points.length || typeof drawing.getBoundingClientRect !== 'function') return;
     const bounds = drawing.getBoundingClientRect();

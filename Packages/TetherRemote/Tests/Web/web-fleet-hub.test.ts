@@ -648,11 +648,17 @@ test('a focused chart steps through its readings with the keyboard', async () =>
   press('ArrowLeft');
   assert.match(reading.textContent, /Processor 25%/);
 
-  // A refresh keeps the reading shown and the focus on the chart.
+  press('ArrowLeft');
+  assert.match(reading.textContent, /Processor 35%/);
+
+  // A refresh keeps the reading shown and the focus on the chart, though the browser takes focus
+  // from the chart it removes.
+  (drawing as FakeNode & { isConnected?: boolean }).isConnected = false;
+  drawing.listeners.get('blur')!({});
   page.renderResources(resources());
   const again = svgOf(page.charts()[0]);
   assert.equal(focus.active, again);
-  assert.match(byClass(page.charts()[0], 'reading')[0].textContent, /Processor 25%/);
+  assert.match(byClass(page.charts()[0], 'reading')[0].textContent, /Processor 35%/);
 });
 
 test('a reading over several minutes names its span', async () => {
