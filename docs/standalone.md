@@ -1,0 +1,217 @@
+# Tether without the Mac app
+
+You can run the `tether` CLI, `tether-mcp`, `tether-daemon` and the paired browser UI completely
+independently without installing or opening `Tether.app`. The host needs an Apple silicon Mac with
+macOS 26 or later, and Xcode for iOS simulators.
+
+What the browser page does is in [Remote control](remote.md), and the commands are in
+[The `tether` command](cli.md).
+
+## Install
+
+Install them with Homebrew:
+
+```sh
+brew tap ldakhoa/tether
+brew install tether
+tether serve
+```
+
+Or run the same package with Node.js, without installing it: `npx @ldakhoa1/tether` starts the
+host, and `npx @ldakhoa1/tether <command>` runs any other `tether` command.
+
+`tether serve` prints a pairing link for the browser page; add `--network` to open it from another
+computer or phone on the same network. The
+[standalone installation guide](../Tools/tether-distribution/README.md) has the details and how a
+release is packaged. To build the same tools from source instead, follow the steps below; the
+commands after step 1 then run from `build/standalone/bin`.
+
+## 1. Build the standalone tools
+
+```sh
+make standalone          # binaries and browser assets
+make standalone-cli      # binaries only
+make standalone-web      # browser assets only
+export PATH="$PWD/build/standalone/bin:$PATH"
+```
+
+Use `make install-cli` to install `tether` and `tether-mcp` in `~/.local/bin` and the daemon
+and helpers under `~/.local/share/tether/bin`. For an existing build, run
+`Scripts/install-standalone.sh --from /path/to/standalone`. Add `~/.local/bin` to your PATH.
+
+`build/standalone/bin/` contains the daemon, CLI tools and device helpers. The static browser
+assets are in `build/standalone/web/`. Keep those directories next to each other for automatic
+discovery, or point `tether serve --web-root <path>` at the assets after moving them.
+[Daemon guide](../Packages/TetherDaemon/README.md)
+
+## 2. Run the browser UI and CLI together (one command)
+
+`tether serve` starts `tether-daemon` on the MCP Unix socket. When `web/` is alongside the
+daemon's `bin/` directory, it also starts the browser page on `http://localhost:48632/` and
+prints a pairing link. For a user-local install, put the assets in `~/.local/share/tether/web/`.
+
+```sh
+tether serve                                          # browser page on :48632 + CLI/MCP socket
+tether serve --demo                                   # try it with synthetic devices, no simulator needed
+tether serve --port 48635                             # custom browser port (0 picks a free port)
+tether serve --network                                # also serve over LAN HTTPS + print cert fingerprint
+tether serve --browser-network-capture                # let paired browsers capture network traffic
+tether serve --tunnel                                 # expose browser page via cloudflared quick tunnel
+tether serve --public-origin https://sim.example.com  # use an existing HTTPS reverse proxy (e.g. Tailscale Serve)
+tether serve --http-port 48630                        # browser page + remote HTTP MCP bridge together
+```
+
+Open the printed `http://localhost:48632/#pair=<code>` (or `Public: https://…/#pair=<code>` with
+`--tunnel`) in your browser to mirror and control devices while running `tether` commands in another
+terminal. To pair additional browsers later without restarting, start with
+`--allow start_browser_pairing` and run `tether remote browser` (or `tether remote browser --tunnel`):
+
+```sh
+tether-daemon --web --pair --allow start_browser_pairing
+# In another terminal whenever you want a fresh pairing link:
+tether remote browser
+tether remote browser --tunnel
+```
+
+To serve the static files from a separate web server, run `tether serve --web-api-only` and proxy
+`/config.json` and the `/ws` WebSocket upgrade from the web server to Tether. Pass
+`--public-origin https://sim.example.com` to print a pairing link for that deployment.
+[Separate web server setup](../Packages/TetherRemote/Web/README.md#serving-the-browser-assets-from-a-separate-web-server)
+
+You can also mount the standalone browser UI inside an existing Vite, Express, Expo or Metro dev
+server at `/.tether/` using [`Tools/tether-middleware`](../Tools/tether-middleware/README.md) while
+`tether serve` is running.
+
+## 3. Run the CLI and daemon only (without the browser page)
+
+Pass `--no-web` when you only want the CLI and MCP server (approvals are answered in the terminal,
+or pass `--detached --allow all` for CI; `--allow` covers only that daemon, and never actions that
+erase data):
+
+```sh
+tether serve --no-web                          # foreground daemon on the default socket
+tether serve --no-web --demo                   # synthetic devices, no simulator needed
+tether serve --no-web --device-set /tmp/sims   # isolated CoreSimulator device set
+```
+
+Use `tether` from any other terminal:
+
+```sh
+tether devices
+tether elements --refs
+tether tap @e1 --settle
+tether record start --index
+tether buffer start --seconds 15
+tether simulator run -- ./ui-tests.sh
+```
+
+When `tether` or `tether-mcp` runs outside `Tether.app`, it automatically finds and launches the
+sibling `tether-daemon` (or `$TETHER_DAEMON`, or `tether-daemon` on `PATH`) whenever no daemon is
+listening yet. To isolate a run on its own socket and disable auto-launch:
+
+```sh
+export TETHER_MCP_SOCKET=/tmp/tether-standalone/mcp.sock
+export TETHER_MCP_NO_LAUNCH=1
+tether-daemon --detached --allow all
+```
+
+## Capture network traffic without the app
+
+The standalone host has the same capture proxy as the app. The `tether network` commands and the
+`network_*` tools work against it, and `network_start` asks in the daemon's terminal first (or pass
+`--allow network_start`):
+
+```sh
+tether network start
+tether network requests
+tether network request <id>
+tether network har --path traffic.har
+tether network stop
+```
+
+It signs HTTPS with a certificate of its own, kept in the daemon's state folder
+(`~/Library/Application Support/Tether/standalone`, or `--state-dir`), which starting a capture
+adds to a simulator's or a rooted emulator's trust store; the Mac's keychain is not touched. On a
+simulator, only apps launched after the capture started are routed, and Safari and web views never
+are. Stop the capture, or the daemon, before using the device without it.
+
+Paired browsers are not given capture unless the host is started with
+`--browser-network-capture`: what it records includes the passwords and tokens apps send.
+
+## Settings without the app
+
+The standalone host has the two of Tether's settings that change what it does itself, kept in
+`Settings.json` in its state folder: Slim Simulators (on unless you turn it off: the simulators it
+boots start without optional background services) and Recording Format (`mp4` or `mov`). The
+settings that belong to the app's window are not there, and neither is diagnostics export.
+
+```sh
+tether settings
+tether settings set recording_format mov
+```
+
+An agent's or a command's change asks in the daemon's terminal first, as in the app; a paired
+browser reads and changes the same two settings without being asked, since pairing it was the
+consent. The settings only the person changes in the app (Safety, Automation, remote access and
+the like) cannot be changed from either.
+
+## Host Android emulators and connected devices
+
+`tether serve` discovers both Apple and Android devices by default. Use `--android-only` for a
+host that serves Android emulators and authorized USB or wireless debugging devices.
+
+```sh
+tether serve --android-only --boot-avd Pixel_9_Pro_Fold
+tether serve --android-only --no-web
+tether serve --android-only --web-api-only
+```
+
+Use an installed AVD's ID from `tether devices`. Repeat `--boot-avd` to queue several emulators
+at startup, or boot them after startup from the browser's device list or with
+`tether boot <avd-id>` in another terminal. For the separate web server, use the same
+`/config.json` and `/ws` proxy setup as above.
+
+Tether finds the Android SDK through `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or
+`~/Library/Android/sdk`. Use the emulator package and a system image for AVDs and platform-tools
+for connected devices. The standalone binaries include the Android mirroring and input helper
+when the Android SDK build tools and a JDK are available at build time.
+
+## 4. Connect an MCP agent without `Tether.app`
+
+Point your agent directly at the standalone `tether-mcp` binary. With Homebrew it is
+`$(brew --prefix)/bin/tether-mcp`:
+
+```sh
+claude mcp add --scope user tether -- "$(brew --prefix)/bin/tether-mcp"
+codex mcp add tether -- "$(brew --prefix)/bin/tether-mcp"
+```
+
+From a source build:
+
+```sh
+claude mcp add --scope user tether -- "$PWD/build/standalone/bin/tether-mcp"
+codex mcp add tether -- "$PWD/build/standalone/bin/tether-mcp"
+```
+
+Or pass `TETHER_MCP_SOCKET` (and optionally `TETHER_DAEMON`) in the MCP client environment to talk
+to a pre-started daemon.
+
+## 5. Use the CLI from another machine
+
+Run an authenticated HTTP MCP bridge beside the standalone daemon on the Mac (with or without the
+browser UI):
+
+```sh
+tether serve --no-web --http-port 48630        # CLI/MCP bridge only; prints local URL and bearer token
+tether serve --http-port 48630 --tunnel        # browser UI tunnel + loopback HTTP MCP bridge
+# Or expose any running daemon over HTTPS with cloudflared:
+tether tunnel
+```
+
+On the remote machine (macOS or Linux):
+
+```sh
+export TETHER_AUTH_TOKEN="<printed token>"
+tether connect <url>
+tether devices
+```

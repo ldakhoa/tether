@@ -31,8 +31,10 @@ Open a pull request against `main`. Before you do:
 - Follow [Writing code](CLAUDE.md#writing-code): the Mac and iOS apps use system controls,
   materials, text styles and SF Symbols, and comments and names are written for a reader from
   outside the project.
-- When a change adds a feature or changes what a kind of device can do, update the README's
-  feature list and its "What works where" table in the same change, and
+- When a change adds a feature, give it a line in the README's feature list and describe how it
+  works in the guide for its area under [`docs/`](docs). When it changes what a kind of device can
+  do, update the table in [docs/devices.md](docs/devices.md), and the README's shorter "What works
+  where" table if the short answer changes. Update
   [the agent skill](Core/crates/tether-cli/skill/tether) when a tool changes.
 - Write the commit subject as a sentence about what the product now does, such as "Show the
   inspector's filters as a pop-up button when segments don't fit", with a body in the same style.

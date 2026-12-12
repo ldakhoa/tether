@@ -12,8 +12,9 @@ the current state, open work and the rules for this machine.
 
 - `App/`: the macOS app (SwiftUI, Swift 6 with complete strict concurrency, macOS 26). `Sources/`,
   `Tests/` (the app's unit and snapshot tests), `Scripts/` (`snapshot.sh` renders one window of the
-  demo app to a PNG, `screenshots.sh` retakes the whole set), `Screenshots/` (demo-mode images
-  only; `README.md` shows them and the landing page shows crops of them).
+  demo app to a PNG, `screenshots.sh` retakes the whole set), `Screenshots/` (demo-mode images,
+  and `agent-sign-in.webp`, the recording `Tools/NotesDemo/record.sh` makes of a simulator created
+  for it; `README.md` shows them and the landing page shows crops of them).
 - `Packages/`: Swift packages the app links, one per concern: `TetherCore` (device model, sessions,
   identity), `TetherSimulator`, `TetherAndroid`, `TetherPhysical` (real devices and the input
   driver), `TetherAgent` (the bridge to the Rust core), `TetherInspector` (the inspector column),
@@ -28,6 +29,8 @@ the current state, open work and the rules for this machine.
   `tether-net` (the HTTP and HTTPS capture proxy), `uniffi-bindgen-swift` (writes the bindings at
   build time). `Core/README.md` says how the pieces fit.
 - `iOS/`: the iOS companion app (`TetherMobile`), with its own Tuist project and UI tests.
+- `docs/`: the guides `README.md` links to, one per area (`cli.md`, `devices.md`,
+  `inspecting.md`, `remote.md`, `standalone.md`).
 - `Tools/`: `make-icon.swift` draws the app icon (the iOS variant goes to `Design/AppIcon/`);
   `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update;
   `tether-distribution` packages the standalone CLI and browser page for Homebrew and npm;
@@ -122,7 +125,8 @@ Everything tracked is published, and so is its history.
   Tests and fixtures use made-up ones: `00000000-0000-0000-0000-00000000A001`, "Test iPhone",
   `/Users/someone`, `example.com`, `192.0.2.4`. Sanitize `devicectl` output before it becomes a
   fixture.
-- No screenshots of real devices or real traffic: published images come from demo mode.
+- No screenshots of real devices or real traffic: published images come from demo mode, or from
+  a simulator and a sample app made for the recording.
 - No progress notes, checklists, handover notes, results of one machine's test runs or research
   on other products. They go in `.reference/`, which is ignored. A document in the repository
   says how the product works, for a reader who was not there.
@@ -131,9 +135,17 @@ Everything tracked is published, and so is its history.
 
 ## Documentation
 
-- `README.md` is the public description. When a feature lands or changes what a kind of device can
-  do, update its feature list and its "What works where" table in the same commit; retake the
-  screenshots it shows when the window changes (`App/Scripts/screenshots.sh`).
+- `README.md` is the public description, and it is kept short: a visitor should see what Tether
+  is on the first screen and be able to try it within minutes. A feature gets a line in its
+  feature list, or a few words in a line that is already there. How the feature works goes in the
+  guide for its area under `docs/`, or in the README of the package or tool it belongs to, in the
+  same commit.
+- When a feature changes what a kind of device can do, update the full table in
+  `docs/devices.md`, and the short "What works where" table in `README.md` when the short answer
+  changes. Retake the screenshots the README shows when the window changes
+  (`App/Scripts/screenshots.sh`).
+- `README.zh-CN.md` and `README.ja.md` translate the README's introduction, Install and feature
+  list. Change them with the English text.
 - The landing page, in the `tether-site` repository, repeats the headline features. Keep its
   claims no wider than the README's, and update it when the README's feature list changes.
 - `Core/crates/tether-cli/skill/tether/` is what agents read: `SKILL.md` and `reference.md` change
