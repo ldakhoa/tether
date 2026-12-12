@@ -286,6 +286,8 @@ async fn passes_on_only_its_own_copy_of_a_macs_settings() {
     let settings = answer.json();
     assert_eq!(settings["hostId"], "host-a");
     assert_eq!(settings["versions"]["max"], 7);
+    // The page learns it is the hub's copy, whatever the Mac says.
+    assert_eq!(settings["fleetHub"], true);
     assert_eq!(answer.body, settings.to_string().as_bytes());
     assert_eq!(answer.header("content-type").unwrap(), "application/json");
     assert_eq!(answer.header("x-content-type-options").unwrap(), "nosniff");

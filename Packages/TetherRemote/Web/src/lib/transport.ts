@@ -5,6 +5,11 @@ export interface HostConfig {
   hostId: string;
   hostName: string;
   versions: { min: number; max: number };
+  /**
+   * Whether a fleet hub serves the page: then the page and Tether on the Mac come from different
+   * places and can be updated apart. The hub sets it in the `config.json` it passes on.
+   */
+  fleetHub: boolean;
 }
 
 /** The largest WebSocket message the host accepts. */
@@ -47,6 +52,7 @@ export async function loadConfig(page: string = pageAddress()): Promise<HostConf
     hostId: config.hostId,
     hostName: typeof config.hostName === 'string' ? config.hostName : 'Tether',
     versions: config.versions ?? { min: 1, max: 1 },
+    fleetHub: config.fleetHub === true,
   };
 }
 

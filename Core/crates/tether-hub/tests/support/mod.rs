@@ -237,7 +237,7 @@ async fn serve_page(mut stream: TcpStream, behaviour: Behaviour) {
     match route {
         "/config.json" => {
             let good = format!(
-                r#"{{"hostId":"{host_id}","hostName":"{host_id}","versions":{{"min":1,"max":7}}}}"#
+                r#"{{"hostId":"{host_id}","hostName":"{host_id}","versions":{{"min":1,"max":7}},"fleetHub":false}}"#
             );
             let answer = match settings {
                 Settings::Good => reply("200 OK", "application/json", &good),

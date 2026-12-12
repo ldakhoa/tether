@@ -18,10 +18,25 @@ const MESSAGES = {
   pairingBusy: 'Another device is pairing with Tether right now. Try again in a moment.',
   forgotten: 'Tether no longer knows this browser. Pair it again with a new code from Settings ▸ Remote.',
   revoked: 'This browser was removed from Tether’s paired devices. Pair it again to reconnect.',
-  versions: 'This page and Tether speak different protocol versions. Reload the page; if that does not help, update Tether.',
   lost: 'The connection to Tether was lost.',
   stopped: 'Remote control was turned off in Tether.',
 } as const;
+
+/**
+ * What to say when the page and Tether share no protocol version. `pageVersion` is the newest
+ * the page speaks, `host` the range Tether on the Mac speaks. Tether serves the page itself, so
+ * there the cure is a reload, or a newer Tether; under a fleet hub the page is the hub's, so the
+ * message names the side that is behind and who can update it.
+ */
+export function versionsMessage(pageVersion: number, host: { min: number; max: number }, fleetHub: boolean): string {
+  if (!fleetHub) {
+    return 'This page and Tether speak different protocol versions. Reload the page; if that does not help, update Tether.';
+  }
+  if (pageVersion < host.min) {
+    return 'Tether on this Mac is newer than the fleet hub’s copy of this page. Ask whoever runs the hub to update the page it serves.';
+  }
+  return 'Tether on this Mac is too old for the fleet hub’s copy of this page. Update Tether on this Mac.';
+}
 
 type ConnectionMode =
   | { kind: 'pair'; code: string }
@@ -163,7 +178,7 @@ export class Connection {
     this.config = config;
     const version = this.#protocol.protocolVersion();
     if (version < config.versions.min) {
-      this.#setState('failed', { message: MESSAGES.versions });
+      this.#setState('failed', { message: versionsMessage(version, config.versions, config.fleetHub) });
       return;
     }
     const host = this.#credentials.host(config.hostId);
@@ -324,9 +339,14 @@ export class Connection {
     const pairing = this.#mode?.kind === 'pair';
     this.#teardown();
     switch (event.reason) {
-      case 'versionMismatch':
-        this.#setState('failed', { message: MESSAGES.versions });
+      case 'versionMismatch': {
+        const host = typeof event.minVersion === 'number' && typeof event.maxVersion === 'number'
+          ? { min: event.minVersion, max: event.maxVersion }
+          : this.config?.versions ?? { min: 1, max: 1 };
+        const message = versionsMessage(this.#protocol.protocolVersion(), host, this.config?.fleetHub === true);
+        this.#setState('failed', { message });
         return;
+      }
       case 'notPaired':
       case 'authenticationFailed':
       case 'hostMismatch':

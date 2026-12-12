@@ -143,3 +143,21 @@ The fleet page lists each Mac, whether it is connected, and its devices. Open go
 first asks the Mac for a pairing code through the hub and adds it to the address
 (`#pair=<code>`), and the page pairs as it does when Tether opens it. A browser keeps a separate
 pairing for each Mac.
+
+## Keeping the page and the Macs in step
+
+The page members run is the hub's copy, built from one version of Tether, while each Mac runs its
+own. The two meet over the remote protocol, whose versions are negotiated: each side says the
+range it speaks, and the session uses the newest version both know.
+
+- A page newer than a Mac's Tether works with that Mac, without what the Mac's version does not
+  have yet: the page offers a feature only on a session whose version has it. A tool the page
+  asks for that the Mac's Tether does not know answers with an error.
+- A page older than a Mac's Tether works too, without the Mac's newer features.
+- Only when one side no longer speaks any version the other does do they fail to connect. The
+  page then says which side is behind: that whoever runs the hub should update the page it
+  serves, or that Tether on that Mac needs updating.
+
+So build the hub's page from the newest Tether the team runs, and rebuild it, then restart the
+hub, when the Macs move to a newer Tether. A Mac that falls behind keeps working for as long as
+it and the page still share a protocol version.

@@ -785,7 +785,7 @@ async fn socket(
 }
 
 /// `GET /h/<id>/config.json`: the Mac's settings for the page, which the hub reads as a JSON
-/// object and writes out again itself.
+/// object and writes out again itself, with `"fleetHub": true` added.
 async fn config(shared: &Shared, id: &str, member: &Member) -> Response<Body> {
     let Ok(request) = to_mac("/config.json")
         .header(header::ACCEPT, "application/json")
@@ -827,7 +827,10 @@ async fn config(shared: &Shared, id: &str, member: &Member) -> Response<Body> {
         }
     };
     match serde_json::from_slice::<serde_json::Value>(&body) {
-        Ok(serde_json::Value::Object(settings)) => {
+        Ok(serde_json::Value::Object(mut settings)) => {
+            // Tells the page that it is the hub's copy, so that when it and Tether on the Mac
+            // share no protocol version it can say which of the two to update.
+            settings.insert("fleetHub".into(), serde_json::Value::Bool(true));
             json_response(shared, StatusCode::OK, serde_json::Value::Object(settings))
         }
         Ok(_) => refused("This Mac's settings are not a JSON object."),
