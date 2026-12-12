@@ -2,7 +2,8 @@
 //
 // They live in localStorage, under the page's origin: http://localhost:<port> on the Mac, the
 // Mac's own https://<name>.local:<port> on the local network, or the address of the SSH forward
-// or HTTPS proxy another machine opens it through.
+// or HTTPS proxy another machine opens it through. Under a fleet hub many Macs share the hub's
+// origin, so each Mac is filed under the key `HostConfig.storageKey` gives, not its host id alone.
 
 const STORAGE_KEY = 'tether.remote.v1';
 
@@ -24,6 +25,8 @@ export interface PairedHost {
 }
 
 interface StoredHost {
+  /** The Mac's host id, when it is filed under another key; earlier versions left it out. */
+  hostId?: string;
   name: string;
   publicKey: string;
   pairedAt: string;
@@ -150,16 +153,17 @@ export class Credentials {
   get privateKey(): Uint8Array { return fromBase64(this.#data.privateKey); }
   get publicKey(): Uint8Array { return fromBase64(this.#data.publicKey); }
 
-  /** The paired Mac with this id, or null. */
-  host(hostId: string): PairedHost | null {
-    const host = this.#data.hosts[hostId];
+  /** The paired Mac filed under this key (its host id unless a fleet hub serves the page), or null. */
+  host(key: string): PairedHost | null {
+    const host = this.#data.hosts[key];
     if (!host) return null;
-    return { hostId, hostName: host.name, hostPublicKey: fromBase64(host.publicKey) };
+    return { hostId: host.hostId ?? key, hostName: host.name, hostPublicKey: fromBase64(host.publicKey) };
   }
 
-  /** Remembers a Mac after pairing. */
-  rememberHost({ hostId, hostName, hostPublicKey }: PairedHost): void {
-    this.#data.hosts[hostId] = {
+  /** Remembers a Mac after pairing, under `key`. */
+  rememberHost({ hostId, hostName, hostPublicKey }: PairedHost, key: string = hostId): void {
+    this.#data.hosts[key] = {
+      hostId,
       name: hostName,
       publicKey: toBase64(hostPublicKey),
       pairedAt: new Date().toISOString(),
@@ -168,8 +172,8 @@ export class Credentials {
   }
 
   /** Follows a Mac's new name. */
-  renameHost(hostId: string, hostName: string): void {
-    const host = this.#data.hosts[hostId];
+  renameHost(key: string, hostName: string): void {
+    const host = this.#data.hosts[key];
     if (host && host.name !== hostName) {
       host.name = hostName;
       this.#save();
@@ -177,8 +181,8 @@ export class Credentials {
   }
 
   /** Forgets a Mac that revoked this browser; connecting again needs a new code. */
-  forgetHost(hostId: string): void {
-    delete this.#data.hosts[hostId];
+  forgetHost(key: string): void {
+    delete this.#data.hosts[key];
     this.#save();
   }
 }

@@ -54,10 +54,13 @@ sends may run there, and nothing does:
   The file name is cut to its last part and stripped of characters that could disguise it.
 - Over the encrypted session a Mac sends the page data (device lists, pictures, replies), which
   the page shows as data, as it does without a hub.
+- What the browser keeps for each Mac (its pairing, the canvas, the agent calls cleared) is filed
+  under the Mac's address on the hub as well as the host id the Mac states, so a Mac that gives
+  another Mac's host id reaches only what is kept for its own address.
 
 So a Mac in the fleet, or whoever holds its host token, can show a member wrong devices and
-pictures on its own address, but cannot run script on the hub's origin, read the pairings the
-browser keeps with other Macs or act as the member on the hub.
+pictures on its own address, but cannot run script on the hub's origin, read, replace or remove
+the pairings the browser keeps with other Macs, or act as the member on the hub.
 
 The hub never needs a device's picture, input, files or debugging data in the clear, and it keeps
 none of it: it stores the fleet (Macs and invites, with their secrets hashed) and members'

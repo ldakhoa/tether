@@ -218,8 +218,9 @@ export class AgentStore {
 
   constructor(connection: AgentConnection) {
     this.#stop.push(
-      connection.on('established', (event: { hostId?: string }) => {
-        this.#hostId = event.hostId ?? null;
+      connection.on('established', (event: { hostId?: string; storageKey?: string }) => {
+        // Kept per Mac under the key the connection files it by (see `HostConfig.storageKey`).
+        this.#hostId = event.storageKey ?? event.hostId ?? null;
         this.#set({ ...NO_AGENTS, clearedAt: readClearedAt(this.#hostId) });
         if (connection.protocolVersion >= AGENTS_PROTOCOL_VERSION) connection.send({ type: 'subscribeAgents' });
       }),

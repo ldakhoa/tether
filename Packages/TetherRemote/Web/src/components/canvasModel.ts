@@ -22,7 +22,9 @@ const EMPTY: CanvasState = { members: [], seeded: false };
 
 /**
  * `hostId` is the Mac the page is connected to, null until it is known: each Mac keeps its own
- * canvas, and nothing is read, kept or seeded before the page knows which one it is.
+ * canvas, and nothing is read, kept or seeded before the page knows which one it is. The page
+ * passes the key it files the Mac under (`HostConfig.storageKey`), which under a fleet hub
+ * includes the Mac's folder on the hub.
  */
 export function useCanvasModel(hostId: string | null, devices: Device[], devicesReady: boolean, showsFrame: boolean) {
   const [state, setState] = useState<CanvasState>(() => (hostId ? readCanvasState(storage(), hostId) : EMPTY));

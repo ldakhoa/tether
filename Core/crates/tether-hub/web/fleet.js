@@ -42,11 +42,16 @@ async function joinFromLink() {
   say(response.ok ? '' : await errorText(response, 'This invite link did not work.'));
 }
 
-/** Whether this browser holds a pairing with the Mac whose page reports `hostId`. */
-function pairedWith(hostId) {
+/**
+ * Whether this browser holds a pairing with the Mac whose page is at `base` and reports `hostId`.
+ * The browser page files a pairing under its folder on the hub, then the host id the Mac states
+ * (`HostConfig.storageKey` in the page's `transport.ts`). The two must agree: looked up any other
+ * way, no pairing is ever found and every opening asks the Mac for a new code.
+ */
+function pairedWith(base, hostId) {
   try {
     const stored = JSON.parse(localStorage.getItem('tether.remote.v1') || 'null');
-    return Boolean(stored && stored.hosts && stored.hosts[hostId]);
+    return Boolean(stored && stored.hosts && Object.hasOwn(stored.hosts, `${base}${hostId}`));
   } catch {
     return false;
   }
@@ -77,7 +82,7 @@ async function open(host, device) {
     }
     const { hostId } = await config.json();
     let fragment = '';
-    if (!pairedWith(hostId)) {
+    if (!pairedWith(base, hostId)) {
       say(`Asking ${host.name} for a pairing code…`);
       const response = await post(`/api/hosts/${encodeURIComponent(host.id)}/pairing`, {
         browser: browserName(),

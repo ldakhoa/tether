@@ -181,7 +181,7 @@ export class Connection {
       this.#setState('failed', { message: versionsMessage(version, config.versions, config.fleetHub) });
       return;
     }
-    const host = this.#credentials.host(config.hostId);
+    const host = this.#credentials.host(config.storageKey);
     if (pairingCode) {
       this.#open({ kind: 'pair', code: pairingCode });
     } else if (host) {
@@ -275,7 +275,7 @@ export class Connection {
   #handle(event: any): void {
     switch (event.type) {
       case 'paired':
-        this.#credentials.rememberHost(event);
+        this.#credentials.rememberHost(event, this.config?.storageKey);
         break;
       case 'established':
         clearTimeout(this.#handshakeTimer);
@@ -283,11 +283,11 @@ export class Connection {
         this.protocolVersion = event.version ?? 1;
         this.#retries = 0;
         this.#fallbackCode = null;
-        this.#credentials.renameHost(event.hostId, event.hostName);
+        this.#credentials.renameHost(this.config?.storageKey ?? event.hostId, event.hostName);
         this.#setState('connected', { message: `Connected to ${event.hostName}`, hostName: event.hostName });
         this.send({ type: 'subscribeDevices' });
         this.#startTicking();
-        this.#emit('established', event);
+        this.#emit('established', { ...event, storageKey: this.config?.storageKey ?? event.hostId });
         break;
       case 'rejected':
         this.#rejected(event);
@@ -319,7 +319,7 @@ export class Connection {
       }
       case 'goodbye':
         if (event.reason === 'revoked') {
-          if (this.config) this.#credentials.forgetHost(this.config.hostId);
+          if (this.config) this.#credentials.forgetHost(this.config.storageKey);
           this.#teardown();
           this.#setState('needsPairing', { message: MESSAGES.revoked });
         } else if (event.reason === 'serverStopping') {
@@ -351,7 +351,7 @@ export class Connection {
       case 'authenticationFailed':
       case 'hostMismatch':
         if (!pairing) {
-          if (this.config) this.#credentials.forgetHost(this.config.hostId);
+          if (this.config) this.#credentials.forgetHost(this.config.storageKey);
           if (this.#fallbackCode) {
             const code = this.#fallbackCode;
             this.#fallbackCode = null;

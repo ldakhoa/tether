@@ -786,7 +786,7 @@ export function App() {
       const unsubscribers = [
         connection.on('state', (state: ConnectionState) => {
           setConnectionState(state);
-          if (connection.config?.hostId) setHostId(connection.config.hostId);
+          if (connection.config?.storageKey) setHostId(connection.config.storageKey);
           if (state.name === 'connected' && state.hostName) {
             setHostName(state.hostName);
           } else if (connection.config?.hostName) {

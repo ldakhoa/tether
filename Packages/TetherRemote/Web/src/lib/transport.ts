@@ -10,6 +10,13 @@ export interface HostConfig {
    * places and can be updated apart. The hub sets it in the `config.json` it passes on.
    */
   fleetHub: boolean;
+  /**
+   * What this browser files the Mac's pairing, canvas and other state under. On Tether's own
+   * address it is the host id. Under a fleet hub every Mac shares the hub's origin, and a Mac
+   * states its own host id, so a Mac could name another Mac's: there the page's folder on the
+   * hub, which the hub routes to that Mac alone, comes first (`/h/studio-mac/<host id>`).
+   */
+  storageKey: string;
 }
 
 /** The largest WebSocket message the host accepts. */
@@ -48,11 +55,13 @@ export async function loadConfig(page: string = pageAddress()): Promise<HostConf
   if (typeof config.hostId !== 'string' || config.hostId === '') {
     throw new Error('Tether is not ready for browsers yet.');
   }
+  const fleetHub = config.fleetHub === true;
   return {
     hostId: config.hostId,
     hostName: typeof config.hostName === 'string' ? config.hostName : 'Tether',
     versions: config.versions ?? { min: 1, max: 1 },
-    fleetHub: config.fleetHub === true,
+    fleetHub,
+    storageKey: fleetHub ? `${new URL('./', page).pathname}${config.hostId}` : config.hostId,
   };
 }
 
