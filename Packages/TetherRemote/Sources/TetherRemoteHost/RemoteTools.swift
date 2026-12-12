@@ -62,7 +62,7 @@ public struct RemoteToolRefusal: Error, LocalizedError, Sendable, Hashable {
 /// The host checks each call against `tools()` and its own limits before passing it on, and caps
 /// what comes back; a runner keeps its own list as well, so a call that gets past the host
 /// still meets one. Calls never ask the person anything: pairing is the authorization and the
-/// list is the limit.
+/// list is the limit. Installing an uploaded app is not a call: see `RemoteAppInstaller`.
 public protocol RemoteToolRunner: Sendable {
     /// The tools a paired client may call, the `network_*` tools included when the runner has
     /// them: the host leaves those out while network capture in the browser is off.
@@ -79,6 +79,16 @@ public protocol RemoteToolRunner: Sendable {
 extension RemoteToolRunner {
     /// No tool acts on the Mac unless a runner says so.
     public func hostTools() async -> Set<String> { [] }
+}
+
+/// A `RemoteToolRunner` that can also install an app file a paired browser uploaded. Unlike a
+/// tool call, this asks the person at the host first, as an agent's `install_app` does: pairing a
+/// browser is not consent to install.
+public protocol RemoteAppInstaller: Sendable {
+    /// Asks, then installs `file` on the device. `file` stays until this returns. Throws when the
+    /// app was not installed. Cancelling the task withdraws the question; an install that has
+    /// started finishes.
+    func installUploadedApp(clientID: String, clientName: String, deviceID: String, file: URL) async throws
 }
 
 /// What the host accepts in a tool call and sends back.

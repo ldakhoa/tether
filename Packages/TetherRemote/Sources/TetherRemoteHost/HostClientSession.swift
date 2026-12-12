@@ -24,6 +24,9 @@ actor HostClientSession {
     private var version: UInt16 = 1
     private var mediaUpload: BrowserMediaUpload?
     private var mediaImportTask: Task<Void, Never>?
+    private var appUpload: BrowserAppUpload?
+    /// The app being installed, from the question to the person until the installer returns.
+    private var appInstall: (deviceID: String, task: Task<Void, Never>)?
     private var toolCalls: [UUID: Task<Void, Never>] = [:]
 
     private(set) var clientID: String?
@@ -134,6 +137,8 @@ actor HostClientSession {
         closingTask?.cancel()
         mediaUpload = nil
         mediaImportTask?.cancel()
+        appUpload = nil
+        appInstall?.task.cancel()
         for call in toolCalls.values { call.cancel() }
         toolCalls.removeAll()
         input.finish()
@@ -238,6 +243,11 @@ actor HostClientSession {
             await streams[streamID]?.ackFoldableModel(sequence: sequence)
         case .subscribeAgents:
             subscribeAgents()
+        case .appUploadChunk(let requestID, let deviceID, let fileName, let offset, let totalBytes, let data):
+            await receiveAppChunk(requestID: requestID, deviceID: deviceID, fileName: fileName,
+                                  offset: Int(offset), totalBytes: Int(totalBytes), data: data)
+        case .cancelAppUpload(let deviceID):
+            cancelAppUpload(deviceID: deviceID)
         }
     }
 
@@ -289,6 +299,90 @@ actor HostClientSession {
         if !closed { link.send(.reply(requestId: requestID, result: result)) }
     }
 
+    // MARK: App installs
+
+    private func receiveAppChunk(
+        requestID: UInt32, deviceID: String, fileName: String, offset: Int, totalBytes: Int, data: Data
+    ) async {
+        do {
+            guard isBrowser, clientID != nil, version >= 9 else {
+                throw RemoteToolRefusal("Installing an app needs a paired browser.", code: .unsupported)
+            }
+            guard server.browserToolRunner is any RemoteAppInstaller else {
+                throw RemoteToolRefusal("Installing apps from a browser is turned off on the Mac.", code: .unsupported)
+            }
+            guard appInstall == nil else {
+                throw RemoteToolRefusal("Wait for the current app installation to finish.", code: .busy)
+            }
+            if offset == 0 {
+                appUpload = nil
+                // No mirror is required: the page's tools reach a booted device without one too,
+                // and a tab in the background has stopped its stream.
+                guard let device = await registry.devices().first(where: { $0.id.rawValue == deviceID }),
+                      device.isBooted, !closed
+                else {
+                    throw RemoteToolRefusal("Start the device before installing an app on it.")
+                }
+                appUpload = try BrowserAppUpload(
+                    device: device, fileName: fileName, totalBytes: totalBytes, folders: server.uploadFolders)
+            }
+            guard let upload = appUpload else { throw RemoteToolRefusal("Start the app upload again.") }
+            try upload.append(
+                deviceID: deviceID, fileName: fileName, offset: offset, totalBytes: totalBytes, chunk: data)
+            guard upload.isComplete else {
+                link.send(.reply(requestId: requestID, result: .done))
+                return
+            }
+            appUpload = nil
+            let file = try upload.finish()
+            appInstall = (deviceID, Task { await finishAppInstall(upload, file: file, requestID: requestID) })
+        } catch {
+            appUpload = nil
+            link.send(.reply(requestId: requestID, result: .failed(Self.installFailure(error))))
+        }
+    }
+
+    private func finishAppInstall(_ upload: BrowserAppUpload, file: URL, requestID: UInt32) async {
+        // The file stays until the installer has returned, even when the client has gone.
+        defer {
+            withExtendedLifetime(upload) {}
+            appInstall = nil
+        }
+        let result: ReplyResult
+        do {
+            try Task.checkCancellation()
+            guard let installer = server.browserToolRunner as? any RemoteAppInstaller, let clientID else {
+                throw RemoteToolRefusal("Installing apps from a browser is turned off on the Mac.", code: .unsupported)
+            }
+            try await installer.installUploadedApp(
+                clientID: clientID, clientName: clientName ?? "Browser", deviceID: upload.deviceID, file: file)
+            result = .done
+            server.log("browser app install: \(upload.fileName)")
+        } catch {
+            result = .failed(Self.installFailure(error))
+            server.log("browser app install of \(upload.fileName) failed: \(error.localizedDescription)")
+        }
+        if !closed { link.send(.reply(requestId: requestID, result: result)) }
+    }
+
+    /// Gives up the upload to `deviceID`, and withdraws the question about installing it. An
+    /// install that has already started finishes, and its request then says so.
+    private func cancelAppUpload(deviceID: String) {
+        if appUpload?.deviceID == deviceID { appUpload = nil }
+        if appInstall?.deviceID == deviceID { appInstall?.task.cancel() }
+    }
+
+    private static func installFailure(_ error: any Error) -> RemoteError {
+        if let refusal = error as? RemoteToolRefusal {
+            return RemoteError(code: refusal.code, message: refusal.message)
+        }
+        if error is CancellationError {
+            return RemoteError(code: .failed, message: "The install was cancelled.")
+        }
+        // An installer's own output can run long; the page shows it in a line.
+        return RemoteError(code: .failed, message: String(error.localizedDescription.prefix(1000)))
+    }
+
     // MARK: Tools
 
     /// Answers with the tools this client may call: none unless it is a browser and tools are on.
@@ -304,8 +398,10 @@ actor HostClientSession {
         }
         let link = self.link
         let server = self.server
+        let offersAppUpload = version >= 9 && runner is any RemoteAppInstaller
         Task {
-            let tools = await runner.tools().filter { server.offersToBrowser($0.name) }
+            var tools = await runner.tools().filter { server.offersToBrowser($0.name) }
+            if offersAppUpload { tools.append(RemoteTool(name: BrowserAppUpload.capability, title: "Add Apps")) }
             link.send(.reply(requestId: requestID, result: .tools(tools: tools)))
         }
     }

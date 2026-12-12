@@ -158,6 +158,8 @@ public final class RemoteControlServer: Sendable {
     private let browserCapture = BrowserNetworkCapture()
     /// Movies browsers recorded, and the files offered to browser connections to download.
     let browserDownloads = BrowserDownloads()
+    /// Where apps uploaded by browsers are kept until they are installed.
+    let uploadFolders = BrowserUploadFolders()
     private let browserRecordings: BrowserRecordings
     let log: @Sendable (String) -> Void
     /// Whether each running stream also sends `log` a line of statistics once a second.
@@ -499,6 +501,8 @@ public final class RemoteControlServer: Sendable {
         monitor?.cancel()
         stopBrowserAccess()
         setBrowserStatus(.off)
+        // At once: the host may exit before its sessions have closed.
+        uploadFolders.removeAll()
         guard listener != nil || !sessions.isEmpty else { return }
         listener?.stateUpdateHandler = nil
         listener?.cancel()

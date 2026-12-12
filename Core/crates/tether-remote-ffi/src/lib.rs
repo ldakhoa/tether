@@ -460,6 +460,20 @@ pub enum ClientMessage {
     },
     /// Asks for `Agents` now and after every change (version 6).
     SubscribeAgents,
+    /// One chunk of an app file a browser sends for the host to install (version 9). Offset zero
+    /// starts a new upload. The last chunk gets its reply after the install.
+    AppUploadChunk {
+        request_id: u32,
+        device_id: String,
+        file_name: String,
+        offset: u32,
+        total_bytes: u32,
+        data: Vec<u8>,
+    },
+    /// Gives up the app upload to a device (version 9).
+    CancelAppUpload {
+        device_id: String,
+    },
 }
 
 #[uniffi::remote(Enum)]

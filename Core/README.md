@@ -62,6 +62,10 @@ Protocol version 3 adds the foldable state advertised by `PostureChanged`, the `
 request and display-scoped touches. Versions 1 and 2 keep their existing message shapes. See
 the [browser page documentation](../Packages/TetherRemote/Web/README.md) for the controls.
 
+Protocol version 9 adds `AppUploadChunk` and `CancelAppUpload`, with which a paired browser sends
+an app file for the host to install once the person at the Mac allows it. Each version's additions
+are listed in [`version.rs`](crates/tether-remote/src/version.rs).
+
 ## Checks
 
 ```sh

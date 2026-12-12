@@ -349,6 +349,19 @@ pub enum ClientMessage {
     },
     /// Asks for `agents` events now and after every change; needs version 6.
     SubscribeAgents,
+    /// Part of an app file for the host to install, after asking its person; needs version 9.
+    AppUploadChunk {
+        request_id: u32,
+        device_id: String,
+        file_name: String,
+        offset: u32,
+        total_bytes: u32,
+        data: ByteBuf,
+    },
+    /// Gives up the app upload to a device; needs version 9.
+    CancelAppUpload {
+        device_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -487,6 +500,22 @@ impl From<ClientMessage> for remote::ClientMessage {
                 arguments_json,
             },
             ClientMessage::SubscribeAgents => R::SubscribeAgents,
+            ClientMessage::AppUploadChunk {
+                request_id,
+                device_id,
+                file_name,
+                offset,
+                total_bytes,
+                data,
+            } => R::AppUploadChunk {
+                request_id,
+                device_id,
+                file_name,
+                offset,
+                total_bytes,
+                data: data.into_vec(),
+            },
+            ClientMessage::CancelAppUpload { device_id } => R::CancelAppUpload { device_id },
             ClientMessage::MediaUploadChunk {
                 request_id,
                 device_id,
@@ -637,6 +666,22 @@ impl From<remote::ClientMessage> for ClientMessage {
                 arguments_json,
             },
             R::SubscribeAgents => ClientMessage::SubscribeAgents,
+            R::AppUploadChunk {
+                request_id,
+                device_id,
+                file_name,
+                offset,
+                total_bytes,
+                data,
+            } => ClientMessage::AppUploadChunk {
+                request_id,
+                device_id,
+                file_name,
+                offset,
+                total_bytes,
+                data: ByteBuf::from(data),
+            },
+            R::CancelAppUpload { device_id } => ClientMessage::CancelAppUpload { device_id },
             R::MediaUploadChunk {
                 request_id,
                 device_id,
@@ -1452,6 +1497,17 @@ mod tests {
                 arguments_json: r#"{"limit":50}"#.into(),
             },
             remote::ClientMessage::SubscribeAgents,
+            remote::ClientMessage::AppUploadChunk {
+                request_id: 8,
+                device_id: "A".into(),
+                file_name: "Sample.ipa".into(),
+                offset: 0,
+                total_bytes: 3,
+                data: vec![1, 2, 3],
+            },
+            remote::ClientMessage::CancelAppUpload {
+                device_id: "A".into(),
+            },
         ];
         for message in messages {
             let page = serde_json::to_value(ClientMessage::from(message.clone())).unwrap();

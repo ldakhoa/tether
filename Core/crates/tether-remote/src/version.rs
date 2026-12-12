@@ -24,7 +24,10 @@ use serde::{Deserialize, Serialize};
 ///   by the host's animation clock instead of by arrival. Appended as the frame's last field,
 ///   which older peers ignore.
 /// - 8: adds `InputRefused`, why a device did not take input, which has no reply of its own.
-pub const PROTOCOL_VERSION: u16 = 8;
+/// - 9: adds installing an app a browser uploads (`AppUploadChunk`, `CancelAppUpload`), which the
+///   host installs only once its person approves. Only used on a session that settled on 9 or
+///   later.
+pub const PROTOCOL_VERSION: u16 = 9;
 /// The oldest version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 

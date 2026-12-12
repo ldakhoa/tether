@@ -1594,6 +1594,59 @@ mod tests {
         }
     }
 
+    /// A page on version 9 sends an app to a version 8 host (an older Mac app): the session
+    /// settles on 8, so the page never sends the upload the host could not decode.
+    #[test]
+    fn app_uploads_are_only_sent_on_version_nine() {
+        let (host_key, client_key, paired, trusted) = paired_once();
+        for version in 8..=9 {
+            let mut host_config = host_config(&host_key);
+            host_config.versions.max = version;
+            let client =
+                ClientConnection::connect(client_config(&client_key), paired.clone()).unwrap();
+            let host = HostConnection::new(
+                host_config,
+                vec![trusted.clone()],
+                Arc::new(PairingGate::new()),
+            )
+            .unwrap();
+            let mut pair = Pair {
+                client,
+                host,
+                client_events: vec![],
+                host_events: vec![],
+            };
+            pair.pump().unwrap();
+            assert_eq!(pair.client.version(), Some(version));
+
+            let chunk = ClientMessage::AppUploadChunk {
+                request_id: 1,
+                device_id: "A".into(),
+                file_name: "Sample.apk".into(),
+                offset: 0,
+                total_bytes: 4,
+                data: vec![0x50, 0x4b, 0x03, 0x04],
+            };
+            let cancel = ClientMessage::CancelAppUpload {
+                device_id: "A".into(),
+            };
+            for message in [chunk, cancel] {
+                if version < 9 {
+                    let refused = Err(ProtocolError::NeedsVersion {
+                        needed: 9,
+                        session: version,
+                    });
+                    assert_eq!(pair.client.send(&message), refused);
+                    assert!(pair.client.take_outgoing().is_empty());
+                } else {
+                    pair.client.send(&message).unwrap();
+                    pair.pump().unwrap();
+                    assert_eq!(pair.host_events.last(), Some(&HostEvent::Message(message)));
+                }
+            }
+        }
+    }
+
     #[test]
     fn versions_that_do_not_overlap_are_refused_with_the_hosts_range() {
         let mut config = client_config(&generate_keypair());

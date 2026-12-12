@@ -13,6 +13,8 @@
 //! Version 7 appended [`FoldableModelFrame::presentation_micros`], the time to show a 3D shell at.
 //! Version 8 appended [`HostMessage::InputRefused`]: why a device did not take a touch, a key or
 //! a button, since input messages carry no request to answer.
+//! Version 9 appended [`ClientMessage::AppUploadChunk`] and [`ClientMessage::CancelAppUpload`]:
+//! an app file a browser sends for the host to install.
 //!
 //! Coordinates: touches carry **normalised native display coordinates**, 0…1 across the device's
 //! framebuffer in its native (portrait) orientation, origin top-left. The host multiplies by the
@@ -566,6 +568,24 @@ pub enum ClientMessage {
     },
     /// Asks for [`HostMessage::Agents`] now and after every change (version 6).
     SubscribeAgents,
+    /// One chunk of an app file a browser sends for the host to install (version 9), with the
+    /// file's name, which the host shows the person it asks. Offset zero starts a new upload.
+    /// Each chunk gets `Done` or `Failed`. The last chunk gets its reply once the app is
+    /// installed, or the install was refused or failed, which waits for that person.
+    AppUploadChunk {
+        request_id: u32,
+        device_id: String,
+        file_name: String,
+        offset: u32,
+        total_bytes: u32,
+        data: Vec<u8>,
+    },
+    /// Gives up the app upload to a device (version 9), also while the host still asks whether
+    /// to install it. It has no reply of its own: a request still waiting on the upload gets
+    /// `Failed`, or `Done` when the app was already being installed and that succeeded.
+    CancelAppUpload {
+        device_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -629,6 +649,7 @@ impl ClientMessage {
             {
                 5
             }
+            ClientMessage::AppUploadChunk { .. } | ClientMessage::CancelAppUpload { .. } => 9,
             ClientMessage::SubscribeAgents => 6,
             ClientMessage::MediaUploadChunk { .. } => 5,
             ClientMessage::ConfigureFoldableModel { .. }
@@ -864,6 +885,38 @@ mod tests {
             postcard::from_bytes::<ClientMessage>(&bytes).unwrap(),
             message
         );
+    }
+
+    #[test]
+    fn app_upload_messages_round_trip_after_every_older_variant() {
+        let messages = [
+            (
+                ClientMessage::AppUploadChunk {
+                    request_id: 1,
+                    device_id: "A".into(),
+                    file_name: "Sample App.apk".into(),
+                    offset: 0,
+                    total_bytes: 3,
+                    data: vec![0, 128, 255],
+                },
+                23,
+            ),
+            (
+                ClientMessage::CancelAppUpload {
+                    device_id: "A".into(),
+                },
+                24,
+            ),
+        ];
+        for (message, index) in messages {
+            assert_eq!(message.min_version(), 9);
+            let bytes = postcard::to_allocvec(&message).unwrap();
+            assert_eq!(bytes[0], index);
+            assert_eq!(
+                postcard::from_bytes::<ClientMessage>(&bytes).unwrap(),
+                message
+            );
+        }
     }
 
     #[test]

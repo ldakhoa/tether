@@ -5,6 +5,7 @@ import TetherRemoteHost
 /// The debugging tools a paired browser calls, run by the same core agents use: the core holds
 /// the list and the arguments each tool may take, records each call in the activity list under
 /// the browser's name, and never asks the person (`TetherAgentServer.callRemoteTool`).
+/// Installing an app a browser uploaded does ask (`TetherAgentServer.installUploadedApp`).
 final class AgentToolRunner: RemoteToolRunner {
     private let server: TetherAgentServer
 
@@ -36,6 +37,23 @@ final class AgentToolRunner: RemoteToolRunner {
                 images: output.images.map { RemoteToolImage(mimeType: $0.mimeType, data: $0.data) },
                 isError: output.isError
             )
+        } catch .refused(let message), .failed(let message) {
+            throw RemoteToolRefusal(message)
+        } catch .cancelled {
+            throw CancellationError()
+        }
+    }
+}
+
+extension AgentToolRunner: RemoteAppInstaller {
+    /// How long an upload's install may take, waiting for the person's answer included.
+    static let installTimeout: Duration = .seconds(15 * 60)
+
+    func installUploadedApp(clientID: String, clientName: String, deviceID: String, file: URL) async throws {
+        do {
+            try await server.installUploadedApp(
+                clientID: clientID, clientName: clientName, deviceID: deviceID, file: file,
+                timeout: Self.installTimeout)
         } catch .refused(let message), .failed(let message) {
             throw RemoteToolRefusal(message)
         } catch .cancelled {
