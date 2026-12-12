@@ -35,7 +35,7 @@ let usage = """
       launch <device> <bundle-id> [args…]
       terminate <device> <bundle-id>
       open-url <device> <url>
-      watch-frames <device> [seconds]          frames per second from the display
+      watch-frames <device> [seconds]          frames per second from the display, and their spacing
       settings <device> [--json]               appearance, text size, accessibility, audio, location
       set <device> <setting> <value>           appearance light|dark, contentSize <size>,
                                                increaseContrast|reduceMotion|reduceTransparency|
@@ -425,8 +425,17 @@ func run(_ arguments: [String]) async throws {
             guard let display = session.display else { fail("This simulator has no display stream.") }
             print("display \(Int(display.info.pixelSize.width))x\(Int(display.info.pixelSize.height)) px, scale \(display.info.scale), callbacks: \((display as? SimulatorDisplay)?.callbackKind ?? "?")")
             let count = Mutex(0)
+            // The time between one picture and the next, in milliseconds.
+            let gaps = Mutex<[Double]>([])
             let counter = Task {
-                for await _ in display.frames() { count.withLock { $0 += 1 } }
+                let clock = ContinuousClock()
+                var last: ContinuousClock.Instant?
+                for await _ in display.frames() {
+                    let now = clock.now
+                    if let last { gaps.withLock { $0.append((now - last) / .milliseconds(1)) } }
+                    last = now
+                    count.withLock { $0 += 1 }
+                }
             }
             // The stream yields only when the screen changes, so sample it on a fixed clock.
             let reporter = Task {
@@ -441,7 +450,18 @@ func run(_ arguments: [String]) async throws {
                     }
                     total += frames
                     seconds += 1
-                    print("\(frames) fps")
+                    // A second of sixty pictures spaced 8 ms and 25 ms apart is not the same as
+                    // one of sixty spaced evenly: say how they were spaced as well.
+                    let spacing = gaps.withLock { values -> [Double] in
+                        defer { values.removeAll(keepingCapacity: true) }
+                        return values.sorted()
+                    }
+                    if spacing.count < 2 {
+                        print("\(frames) fps")
+                    } else {
+                        let at = { (fraction: Double) in spacing[min(spacing.count - 1, Int(Double(spacing.count) * fraction))] }
+                        print(String(format: "%d fps, %.1f / %.1f / %.1f ms apart (10th percentile / median / 90th)", frames, at(0.1), at(0.5), at(0.9)))
+                    }
                 }
                 print("average \(seconds > 0 ? total / seconds : 0) fps over \(seconds) s")
             }
