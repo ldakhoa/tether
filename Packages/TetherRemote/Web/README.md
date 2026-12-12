@@ -248,27 +248,45 @@ Tether bounds what a browser may make: a name of at most 64 characters of letter
 and `- _ . , ( ) ' ’ +` with at least one letter A–Z or digit (which an AVD ID is made from); no
 temporary simulators; and at most 10 simulators and emulators made by one paired browser that are
 still on the Mac at a time. A name whose AVD ID an existing emulator has is refused, never
-overwritten. The page offers no delete: a person deletes simulators and emulators in Tether on
-the Mac. The demo host (`tether-remote-host --demo`) answers both tools with synthetic device
+overwritten. A simulator or an emulator the browser made and then deleted stops counting at once.
+The demo host (`tether-remote-host --demo`) answers both tools with synthetic device
 types, an Android profile and a system image.
 
 ## A device's context menu
 
-A secondary click on a row in the sidebar, or a long press on a touch screen, opens what the Mac's
-row menu offers that is safe from a browser, in its order, leaving out what does not apply:
+A secondary click on a row in the sidebar, or a long press on a touch screen, opens the Mac's row
+menu, in its order and groups, with the words of the Mac's menu. An item that does not apply to the
+device right now is greyed out, as on the Mac; an item whose tool this host does not offer at all
+is left out. Show in Finder, Unpair…, Set Up Control…, Control Settings… and Remove from List act
+on the Mac itself and are never offered.
 
-- **Reconnect** and **Stop Mirroring** for the device being mirrored. Stop Mirroring stops the
-  picture and leaves the device running; **Start Mirroring** in its place brings it back.
+- **Open in New Window**, for a running device: a second window of the page opens with that device
+  selected and mirroring. **Reconnect** and **Stop Mirroring** for the device being mirrored; Stop
+  Mirroring stops the picture and leaves the device running, and **Start Mirroring** in its place
+  brings it back.
 - **Copy UDID**, **Copy AVD Name** or **Copy ADB Serial**, onto the browser's own clipboard.
-- **Rename…** (below), **Edit…** and **Duplicate…** for a shut-down Android emulator.
+- For a simulator or an Android emulator: **Rename…**, running or not; **Edit…**, **Duplicate…**
+  and **Wipe Data…** for a shut-down Android emulator; and **Delete…**. Wipe Data… and Delete… are
+  shown in red.
 - **Restart** and **Shut Down…** for a running simulator or emulator, which asks first as the Mac
   does, or **Start** for a stopped one and, for an Android emulator, **Cold Boot**, which starts it
   without its saved state through `boot_device` with `cold_boot`. The saved state stays, and is
   replaced as usual when the emulator next shuts down.
 
-Rename… sends `edit_emulator` only a `name`, checked as for a new simulator. A simulator's name is
-changed in Tether on the Mac. The menu never offers Delete, Wipe Data or Remove from List: what
-erases a device is left to the person at the Mac.
+Rename… sends `rename_simulator` only a `name`, checked as for a new simulator; the device keeps
+its id. Delete… (`delete_simulator`) and Wipe Data… (`wipe_emulator_data`) send no arguments at
+all, only the device's id, and open the page's own confirmation first, with the Mac's title,
+message and red button, Cancel holding the focus. That confirmation is the only question: Tether
+does not ask the person at the Mac again for a browser's call, as it does for an agent's, so a
+paired browser can erase any simulator or Android emulator on the Mac. Tether still refuses a real
+device, a wipe of an emulator that is running, and any argument besides the device, and the call
+appears in the activity list under the browser's name. A running simulator or emulator is shut
+down before it is deleted.
+
+Open in New Window opens the page's own address with `?device=<id>`. The new window reads the
+parameter once, removes it from the address, and selects and mirrors that device; it uses the
+pairing this browser already has, so the link carries no secret and a window that is not paired
+pairs as usual. The `#pair=` link is not touched.
 
 ## Editing and duplicating an emulator
 

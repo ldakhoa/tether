@@ -51,19 +51,23 @@ export function MacMenuItem({
   label,
   shortcut,
   disabled,
+  destructive,
   onClick,
 }: {
   icon?: ReactNode;
   label: string;
   shortcut?: string;
   disabled?: boolean;
+  /** Erases something: drawn in the error colour, as a Mac menu draws a destructive item. */
+  destructive?: boolean;
   onClick: () => void;
 }) {
   return (
     <Menu.Item
       disabled={disabled}
       onClick={onClick}
-      className="flex items-center gap-2 min-h-[26px] px-2.5 rounded-[7px] text-[12px] text-primary select-none outline-none data-[highlighted]:bg-accent data-[highlighted]:text-on-accent data-[disabled]:opacity-40"
+      data-destructive={destructive ? '' : undefined}
+      className={`flex items-center gap-2 min-h-[26px] px-2.5 rounded-[7px] text-[12px] ${destructive ? 'text-error' : 'text-primary'} select-none outline-none data-[highlighted]:bg-accent data-[highlighted]:text-on-accent data-[disabled]:opacity-40`}
     >
       {icon && <span className="flex-none opacity-80">{icon}</span>}
       <span className="flex-1 truncate">{label}</span>

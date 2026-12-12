@@ -80,12 +80,14 @@ export function ErrorBox({ message }: { message: string | null }) {
   );
 }
 
-export function Footer({ busy, busyLabel, action, ready, onClose }: {
+export function Footer({ busy, busyLabel, action, ready, onClose, destructive = false }: {
   busy: boolean;
   busyLabel: string;
   action: string;
   ready: boolean;
   onClose: () => void;
+  /** The action erases something: its button takes the error colour instead of the accent. */
+  destructive?: boolean;
 }) {
   return (
     <div className="flex items-center justify-end gap-2">
@@ -98,7 +100,7 @@ export function Footer({ busy, busyLabel, action, ready, onClose }: {
       <button type="button" className="push-button" disabled={busy} onClick={onClose}>
         Cancel
       </button>
-      <button type="submit" className="push-button primary" disabled={!ready}>
+      <button type="submit" className={destructive ? 'push-button text-error' : 'push-button primary'} disabled={!ready}>
         {action}
       </button>
     </div>

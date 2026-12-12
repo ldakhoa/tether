@@ -1,18 +1,27 @@
 // What the page offers to do with a device, without the DOM: a sidebar row's context menu, the
 // system items in More Actions, and the rotate button's orientation picker. They follow the Mac
-// app's DeviceContextMenu, DeviceActionItems and RotateButton: the same names, order and the same
-// device kinds. An item is left out, not disabled, when the host offers no tool for it or it does
-// not apply to the device's kind or state. Nothing here deletes or overwrites: Delete, Wipe Data
-// and Remove from List stay on the Mac, where the person can confirm them.
+// app's DeviceContextMenu, DeviceActionItems and RotateButton: the same names, order, groups and
+// device kinds. A row's item that does not apply to the device's state right now is shown
+// greyed out, as on the Mac; one whose tool this host does not offer at all, or that has no
+// meaning in a browser (Show in Finder, Unpair…, Set Up Control…, Remove from List), is left out.
+// Delete… and Wipe Data… erase a device for good, so each asks first in the page with the Mac's
+// words (`deletePrompt`, `wipeDataPrompt`); pairing and that answer are the consent, and the Mac
+// does not ask again.
 
 import type { Device, HardwareButton, Orientation, RemoteResult } from '../types.ts';
-import { EDIT_TOOL, canDuplicateEmulator, canEditEmulator } from './emulatorEdit.ts';
+import { DUPLICATE_TOOL, EDIT_TOOL } from './emulatorEdit.ts';
 import { nameProblem } from './newSimulator.ts';
 import { parseJSON } from './tools.ts';
 
 export const BOOT_TOOL = 'boot_device';
 export const SYSTEM_ACTION_TOOL = 'system_action';
 export const SET_SETTING_TOOL = 'set_device_setting';
+/** Renames a simulator or an Android emulator, running or not. */
+export const RENAME_TOOL = 'rename_simulator';
+/** Deletes a simulator or an Android emulator, shutting it down first when it runs. */
+export const DELETE_TOOL = 'delete_simulator';
+/** Erases a shut-down Android emulator's apps and data. */
+export const WIPE_TOOL = 'wipe_emulator_data';
 
 const isAppleHandheld = (device: Pick<Device, 'platform'>): boolean =>
   device.platform === 'ios' || device.platform === 'ipadOs';
@@ -20,15 +29,22 @@ const isAppleHandheld = (device: Pick<Device, 'platform'>): boolean =>
 const isAndroidEmulator = (device: Pick<Device, 'kind' | 'platform'>): boolean =>
   device.kind === 'emulator' && device.platform === 'android';
 
+/** What the Mac's `canManage` covers: the devices Tether can create, rename and delete. */
+const isManaged = (device: Pick<Device, 'kind' | 'platform'>): boolean =>
+  device.kind === 'simulator' || isAndroidEmulator(device);
+
 // MARK: The row's context menu
 
 export type RowAction =
+  | 'openInNewWindow'
   | 'reconnect'
   | 'stopMirroring'
   | 'copyIdentifier'
   | 'rename'
   | 'edit'
   | 'duplicate'
+  | 'wipeData'
+  | 'delete'
   | 'start'
   | 'coldBoot'
   | 'restart'
@@ -37,6 +53,10 @@ export type RowAction =
 export interface RowMenuItem {
   action: RowAction;
   label: string;
+  /** Shown greyed out: it does not apply to the device as it is now. */
+  disabled: boolean;
+  /** Erases something, drawn in the destructive colour as the Mac does. */
+  destructive?: boolean;
 }
 
 /** An item, or a line between groups. */
@@ -47,8 +67,12 @@ export interface RowMenuContext {
   tools: ReadonlySet<string>;
   /** Whether the page is mirroring this device now (its picture is live or connecting). */
   mirroring: boolean;
+  /** Whether the person stopped this device's mirror, which Reconnect starts again. */
+  mirrorStopped?: boolean;
   /** Whether the browser can put text on its own clipboard (a secure page with the API). */
   canCopy: boolean;
+  /** Whether the page can open another window of itself. */
+  canOpenWindow?: boolean;
   /** Whether the page is starting or shutting the device down already. */
   busy: boolean;
 }
@@ -59,10 +83,10 @@ export function identifierLabel(device: Pick<Device, 'kind' | 'platform'>): stri
   return device.kind === 'emulator' ? 'AVD Name' : 'ADB Serial';
 }
 
-/** Whether Rename… is offered: a stopped Android emulator, renamed through `edit_emulator`. A
- *  simulator's name has no tool a browser may call, so it is renamed on the Mac. */
+/** Whether Rename… is offered: a simulator or an Android emulator, running or not, on a host that
+ *  offers `rename_simulator`. Greyed out only while the device starts or shuts down. */
 export function canRename(device: Device, tools: ReadonlySet<string>): boolean {
-  return isAndroidEmulator(device) && device.state === 'shutdown' && tools.has(EDIT_TOOL);
+  return isManaged(device) && tools.has(RENAME_TOOL);
 }
 
 /** Whether Cold Boot is offered: a stopped Android emulator on a host that offers `boot_device`. */
@@ -70,37 +94,64 @@ export function canColdBoot(device: Device, tools: ReadonlySet<string>): boolean
   return isAndroidEmulator(device) && device.state === 'shutdown' && device.canBoot && tools.has(BOOT_TOOL);
 }
 
-/** A row's context menu in the Mac's order: the mirror, copying, changing the device, then
- *  starting or stopping it. Groups with nothing in them leave no line behind. */
+/** Whether Delete… can be chosen: a simulator or an Android emulator that is not starting or
+ *  shutting down. A running one is shut down first, as on the Mac. */
+export function canDelete(device: Device, tools: ReadonlySet<string>): boolean {
+  return isManaged(device) && tools.has(DELETE_TOOL) && !isTransitioning(device);
+}
+
+/** Whether Wipe Data… can be chosen: a shut-down Android emulator. */
+export function canWipeData(device: Device, tools: ReadonlySet<string>): boolean {
+  return isAndroidEmulator(device) && device.state === 'shutdown' && tools.has(WIPE_TOOL);
+}
+
+const isTransitioning = (device: Pick<Device, 'state'>): boolean =>
+  device.state === 'booting' || device.state === 'shuttingDown';
+
+/** A row's context menu in the Mac's order and groups: the mirror, copying, changing the device,
+ *  then starting or stopping it. Groups with nothing in them leave no line behind. */
 export function deviceRowMenu(device: Device, context: RowMenuContext): RowMenuEntry[] {
   const groups: RowMenuItem[][] = [];
   const booted = device.state === 'booted';
+  const busy = context.busy || isTransitioning(device);
+  const item = (action: RowAction, label: string, enabled: boolean, destructive = false): RowMenuItem =>
+    (destructive ? { action, label, disabled: !enabled, destructive } : { action, label, disabled: !enabled });
 
-  if (context.mirroring && booted) {
-    groups.push([
-      { action: 'reconnect', label: 'Reconnect' },
-      { action: 'stopMirroring', label: 'Stop Mirroring' },
-    ]);
-  }
+  const mirror: RowMenuItem[] = [];
+  if (context.canOpenWindow ?? true) mirror.push(item('openInNewWindow', 'Open in New Window', booted));
+  mirror.push(item('reconnect', 'Reconnect', booted && (context.mirroring || Boolean(context.mirrorStopped))));
+  mirror.push(item('stopMirroring', 'Stop Mirroring', booted && context.mirroring));
+  groups.push(mirror);
+
   if (context.canCopy) {
-    groups.push([{ action: 'copyIdentifier', label: `Copy ${identifierLabel(device)}` }]);
+    groups.push([item('copyIdentifier', `Copy ${identifierLabel(device)}`, true)]);
   }
+
   const changes: RowMenuItem[] = [];
-  if (!context.busy) {
-    if (canRename(device, context.tools)) changes.push({ action: 'rename', label: 'Rename…' });
-    if (canEditEmulator(device, context.tools)) changes.push({ action: 'edit', label: 'Edit…' });
-    if (canDuplicateEmulator(device, context.tools)) changes.push({ action: 'duplicate', label: 'Duplicate…' });
+  if (isManaged(device)) {
+    const stopped = device.state === 'shutdown' && !busy;
+    if (context.tools.has(RENAME_TOOL)) changes.push(item('rename', 'Rename…', !busy));
+    if (isAndroidEmulator(device)) {
+      // All three change files the running emulator holds open, so only while it is stopped.
+      if (context.tools.has(EDIT_TOOL)) changes.push(item('edit', 'Edit…', stopped));
+      if (context.tools.has(DUPLICATE_TOOL)) changes.push(item('duplicate', 'Duplicate…', stopped));
+      if (context.tools.has(WIPE_TOOL)) changes.push(item('wipeData', 'Wipe Data…', stopped, true));
+    }
+    if (context.tools.has(DELETE_TOOL)) changes.push(item('delete', 'Delete…', !busy, true));
   }
   groups.push(changes);
 
   const lifecycle: RowMenuItem[] = [];
-  if (device.kind !== 'physical' && device.canBoot && !context.busy) {
+  if (device.kind !== 'physical' && device.canBoot) {
     if (booted) {
-      lifecycle.push({ action: 'restart', label: 'Restart' });
-      lifecycle.push({ action: 'shutDown', label: 'Shut Down…' });
-    } else if (device.state === 'shutdown') {
-      lifecycle.push({ action: 'start', label: 'Start' });
-      if (canColdBoot(device, context.tools)) lifecycle.push({ action: 'coldBoot', label: 'Cold Boot' });
+      lifecycle.push(item('restart', 'Restart', !busy));
+      lifecycle.push(item('shutDown', 'Shut Down…', !busy));
+    } else {
+      lifecycle.push(item('start', 'Start', device.state === 'shutdown' && !busy));
+      if (isAndroidEmulator(device) && context.tools.has(BOOT_TOOL)) {
+        // Boots Android from the start instead of resuming its saved state.
+        lifecycle.push(item('coldBoot', 'Cold Boot', device.state === 'shutdown' && !busy));
+      }
     }
   }
   groups.push(lifecycle);
@@ -115,17 +166,69 @@ export function deviceRowMenu(device: Device, context: RowMenuContext): RowMenuE
 
 /** Why Rename can't be pressed with `name`, or null. The name it has, or none, disables Rename
  *  without a message. */
-export function renameProblem(device: Pick<Device, 'name'>, name: string): string | null {
+export function renameProblem(device: Pick<Device, 'name' | 'platform'>, name: string): string | null {
   const trimmed = name.trim();
   if (trimmed === '' || trimmed === device.name.trim()) return null;
-  return nameProblem(trimmed, 'android');
+  return nameProblem(trimmed, device.platform === 'android' ? 'android' : 'apple');
 }
 
-/** What Rename sends to `edit_emulator`, or null when it can't be pressed. */
-export function renameArguments(device: Pick<Device, 'name'>, name: string): { name: string } | null {
+/** What Rename sends to `rename_simulator`, or null when it can't be pressed. */
+export function renameArguments(device: Pick<Device, 'name' | 'platform'>, name: string): { name: string } | null {
   const trimmed = name.trim();
   if (trimmed === '' || trimmed === device.name.trim() || renameProblem(device, trimmed)) return null;
   return { name: trimmed };
+}
+
+/** A confirmation that erases a device, in the words of the Mac's sidebar. */
+export interface ErasePrompt {
+  title: string;
+  message: string;
+  /** The destructive button. */
+  button: string;
+  /** The button while the call runs. */
+  busyLabel: string;
+  /** The tool it calls, with no arguments: the device comes with the call. */
+  tool: typeof DELETE_TOOL | typeof WIPE_TOOL;
+}
+
+/** The Mac's Delete confirmation. */
+export function deletePrompt(device: Pick<Device, 'name' | 'kind'>): ErasePrompt {
+  return {
+    title: `Delete “${device.name}”?`,
+    message: device.kind === 'emulator'
+      ? 'The Android emulator and all of its apps and data will be deleted. This can’t be undone.'
+      : 'The simulator and all of its apps and data will be deleted. This can’t be undone.',
+    button: 'Delete',
+    busyLabel: 'Deleting…',
+    tool: DELETE_TOOL,
+  };
+}
+
+/** The Mac's Wipe Data confirmation (`WipeDataPrompt`). */
+export function wipeDataPrompt(device: Pick<Device, 'name'>): ErasePrompt {
+  return {
+    title: `Wipe the data of “${device.name}”?`,
+    message: `Every app and all the data on “${device.name}” will be erased, and it will start as new on its next boot. `
+      + 'The emulator and its settings stay. This can’t be undone.',
+    button: 'Wipe Data',
+    busyLabel: 'Wiping…',
+    tool: WIPE_TOOL,
+  };
+}
+
+export type EraseKind = 'delete' | 'wipeData';
+
+/** The device a Delete or Wipe Data confirmation is about, while it still applies: gone when the
+ *  device leaves the list, or for Wipe Data when it is no longer shut down. */
+export function eraseCandidate(
+  devices: readonly Device[],
+  asked: { id: string; kind: EraseKind } | null,
+): Device | null {
+  if (!asked) return null;
+  const device = devices.find((entry) => entry.id === asked.id);
+  if (!device || !isManaged(device)) return null;
+  if (asked.kind === 'wipeData' && !(isAndroidEmulator(device) && device.state === 'shutdown')) return null;
+  return device;
 }
 
 /** The Mac's Shut Down confirmation. */

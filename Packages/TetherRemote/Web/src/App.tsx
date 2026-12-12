@@ -44,13 +44,15 @@ import {
   buttonNote,
   canMute,
   deviceRowMenu,
+  eraseCandidate,
   muteArguments,
   muteProgress,
   systemMenuItems,
   volumeFrom,
 } from './lib/deviceActions.ts';
-import type { RowAction, SystemActionName } from './lib/deviceActions.ts';
-import { RenameDeviceDialog } from './components/DeviceRowDialogs.tsx';
+import type { EraseKind, RowAction, SystemActionName } from './lib/deviceActions.ts';
+import { deviceWindowURL, takeLinkedDevice, windowFeatures } from './lib/deviceLink.ts';
+import { EraseDeviceDialog, RenameDeviceDialog } from './components/DeviceRowDialogs.tsx';
 import type { DeviceAction } from './components/Sidebar.tsx';
 import { PairDialog } from './components/PairDialog.tsx';
 import { ScreenshotDialog } from './components/ScreenshotDialog.tsx';
@@ -131,7 +133,11 @@ const COMPACT_LAYOUT = '(max-width: 699px)';
  */
 const MEDIUM_LAYOUT = '(max-width: 959px)';
 
+/** The device this window was opened for with Open in New Window, read once as the page loads. */
+const linkedDevice = takeLinkedDevice();
+
 function readSelection() {
+  if (linkedDevice) return linkedDevice;
   try {
     return localStorage.getItem(SELECTION_KEY);
   } catch {
@@ -282,6 +288,8 @@ export function App() {
   const [editingEmulator, setEditingEmulator] = useState<Device | null>(null);
   const [duplicatingEmulator, setDuplicatingEmulator] = useState<Device | null>(null);
   const [renamingDevice, setRenamingDevice] = useState<Device | null>(null);
+  /** The device whose Delete… or Wipe Data… confirmation is up. */
+  const [eraseAsked, setEraseAsked] = useState<{ id: string; kind: EraseKind } | null>(null);
   /** The device whose mirror the person stopped; it stays stopped until Start Mirroring. */
   const [stoppedMirrorId, setStoppedMirrorId] = useState<string | null>(null);
   const stoppedMirrorIdRef = useRef<string | null>(null);
@@ -877,13 +885,21 @@ export function App() {
 
   const deviceActions = useCallback((device: Device): DeviceAction[] => {
     const mirroring = mirrorView.deviceId === device.id && mirrorView.status !== 'idle';
+    const mirrorStopped = stoppedMirrorId === device.id && selectedId === device.id;
     const canCopy = globalThis.isSecureContext && typeof navigator.clipboard?.writeText === 'function';
     const busy = bootingIds.has(device.id) || shuttingDownIds.has(device.id);
-    const entries = deviceRowMenu(device, { tools: toolNameSet, mirroring, canCopy, busy });
+    const entries = deviceRowMenu(device, {
+      tools: toolNameSet, mirroring, mirrorStopped, canCopy, canOpenWindow: typeof window.open === 'function', busy,
+    });
     return entries.map((entry) => (entry === 'separator'
       ? entry
-      : { label: entry.label, onClick: () => runRowActionRef.current(device, entry.action) }));
-  }, [toolNameSet, mirrorView.deviceId, mirrorView.status, bootingIds, shuttingDownIds]);
+      : {
+        label: entry.label,
+        disabled: entry.disabled,
+        destructive: entry.destructive,
+        onClick: () => runRowActionRef.current(device, entry.action),
+      }));
+  }, [toolNameSet, mirrorView.deviceId, mirrorView.status, stoppedMirrorId, selectedId, bootingIds, shuttingDownIds]);
 
   const emulatorSaved = useCallback((message: string) => {
     setEditingEmulator(null);
@@ -1356,6 +1372,8 @@ export function App() {
     keepRoutes(new Set(devices.filter((device) => device.state === 'booted').map((device) => device.id)));
   }, [devices]);
 
+  // Gone when the device leaves the list, or a wiped one starts, while the question is up.
+  const eraseDevice = eraseCandidate(devices, eraseAsked);
   // Gone when the device stops or leaves the list while the question is up.
   const shutdownCandidate = devices.find((device) => device.id === shutdownAsked && device.state === 'booted') ?? null;
 
@@ -1419,14 +1437,26 @@ export function App() {
     }
   }, [showToast]);
 
+  /** The Mac's Open in New Window: the page again, in a window of its own, with the device
+   *  selected and mirrored there. */
+  const openDeviceWindow = (device: Device) => {
+    window.open(deviceWindowURL(location.href, device.id), '_blank', windowFeatures(window.outerWidth, window.outerHeight));
+  };
+
   const runRowAction = (device: Device, action: RowAction) => {
     switch (action) {
-      case 'reconnect': reconnectMirror(); break;
+      case 'openInNewWindow': openDeviceWindow(device); break;
+      case 'reconnect':
+        if (selectedIdRef.current !== device.id) selectDevice(device.id);
+        reconnectMirror();
+        break;
       case 'stopMirroring': stopMirroring(device); break;
       case 'copyIdentifier': void copyIdentifier(device); break;
       case 'rename': setRenamingDevice(device); break;
       case 'edit': setEditingEmulator(device); break;
       case 'duplicate': setDuplicatingEmulator(device); break;
+      case 'wipeData': setEraseAsked({ id: device.id, kind: 'wipeData' }); break;
+      case 'delete': setEraseAsked({ id: device.id, kind: 'delete' }); break;
       case 'start': void bootDevice(device); break;
       case 'coldBoot': void coldBootDevice(device); break;
       case 'restart':
@@ -1860,6 +1890,17 @@ export function App() {
           onClose={closeViewInspector}
         />
       )}
+
+      <EraseDeviceDialog
+        device={eraseDevice}
+        kind={eraseAsked?.kind ?? 'delete'}
+        onClose={() => setEraseAsked(null)}
+        callDeviceTool={callDeviceTool}
+        onErased={(message) => {
+          setEraseAsked(null);
+          showToast(message);
+        }}
+      />
 
       <ShutdownDialog
         device={shutdownCandidate}

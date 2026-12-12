@@ -187,9 +187,11 @@ reverse proxy.
   simulators, and Android emulators (phones, tablets, book foldables and flip foldables) in one
   sidebar, with sorting, a filter and sections you can collapse.
 - Create, rename, boot, shut down and delete simulators and Android emulators without opening
-  Xcode or Android Studio. An emulator can also start with a cold boot, without the state it saved
-  when it last stopped, have its apps and data wiped once it is shut down (agents must ask you
-  first, and the browser page cannot), and show its AVD folder in Finder. While it is shut down,
+  Xcode or Android Studio, in the Mac app, from a row's context menu in the browser page, and for
+  agents (who must ask you before deleting). An emulator can also start with a cold boot, without
+  the state it saved when it last stopped, have its apps and data wiped once it is shut down
+  (agents must ask you first; the browser page asks in its own dialog), and show its AVD folder in
+  Finder. While it is shut down,
   Edit… changes its name, memory, processor cores and boot option (quick or cold) for its next
   start, and Duplicate… copies it with its apps and data under a new name and AVD ID, in the Mac
   app, from the row's context menu in the browser page, and for agents without asking.
@@ -252,9 +254,12 @@ reverse proxy.
   nothing to install. Its + menu makes a
   new iOS, iPadOS, watchOS, tvOS or visionOS simulator, or an Android emulator when the Mac has an
   Android SDK with a system image, as the Mac's New Simulator sheet does, or starts a simulator or
-  emulator that is shut down. A device's context menu has Reconnect, Stop Mirroring, Copy
-  Identifier, Start, Restart and Shut Down…, and for a stopped Android emulator Cold Boot,
-  Rename…, Edit… and Duplicate…; deleting or wiping a simulator or an emulator stays on the Mac. Allow on
+  emulator that is shut down. A device's context menu follows the Mac's: Open in New Window (a
+  second window of the page showing that device), Reconnect, Stop Mirroring, Copy Identifier,
+  Rename…, Edit…, Duplicate…, Wipe Data…, Delete…, Shut Down…, Start and Cold Boot, plus Restart,
+  with what does not apply to the device right now greyed out. Delete… and Wipe Data… ask in the
+  page, in the Mac's words, and not again on the Mac: a paired browser can erase any simulator or
+  Android emulator on the Mac, never a real device. Allow on
   This Network lets other machines on the same network open the page over HTTPS too, and an SSH
   forward, `tether remote browser --tunnel`, `tether serve --tunnel` (standalone without
   Tether.app), an HTTPS reverse proxy or development-server middleware (`Tools/tether-middleware`)
@@ -333,6 +338,7 @@ Every image is taken in the app's demo mode, with made-up devices and traffic.
 | Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No | No |
 | Network capture | [App Metrics](#urlsession-metrics-on-ios-simulators) or automatically routed Proxy | You set the proxy and trust the certificate on the device; Tether lists the steps (a browser cannot start it) | Routed automatically | Routed automatically via `adb reverse` (a browser cannot start it) |
 | Rotate | Yes | No | Yes | Yes (via `user_rotation`) |
+| Rename, delete | Yes (Mac app, browser page and agents) | No | Yes, and wipe its data while shut down (Mac app, browser page and agents; agents must ask you before deleting or wiping) | No |
 | Edit hardware settings, duplicate | No | No | While shut down (Mac app, browser page and agents) | No |
 | Snapshots | No | No | While running: list, save, load and delete (the browser page lists and saves only; agents must ask you before loading or deleting) | No |
 | Foldables | iPhone Duo, with Xcode 27 or later | No | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend | Live posture & Cover/Inner display tracking + 3D bend |

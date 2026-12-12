@@ -1,7 +1,7 @@
 // The sidebar: mirrors Tether Mac's DeviceSidebar — a neutral fill on the selected row,
 // collapsible sections (Devices, Simulators capped at 5 with "Show N More", Android Emulators,
-// Unavailable), double-click to boot, a context menu on a row when there is something to offer
-// (see lib/deviceActions.ts), bottom Filter (⌘F) capsule with Sort & Show, and the Add Simulator
+// Unavailable), double-click to boot, the Mac's context menu on a row, with what does not apply
+// greyed out (see lib/deviceActions.ts), bottom Filter (⌘F) capsule with Sort & Show, and the Add Simulator
 // menu: New Simulator… when Tether lets this browser make one, then Start a Simulator and Start an
 // Emulator for the ones that are shut down.
 
@@ -83,7 +83,12 @@ function DeviceTile({ device, status }: { device: Device | null; status: string 
 }
 
 /** An item in a device row's context menu, or a line between groups. */
-export type DeviceAction = { label: string; onClick: () => void } | 'separator';
+export type DeviceAction = {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  destructive?: boolean;
+} | 'separator';
 
 function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
   device: Device;
@@ -145,7 +150,15 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
         <MacContextMenu trigger={row}>
           {actions.map((action, index) => (action === 'separator'
             ? <MacMenuSeparator key={`separator-${index}`} />
-            : <MacMenuItem key={action.label} label={action.label} onClick={action.onClick} />))}
+            : (
+              <MacMenuItem
+                key={action.label}
+                label={action.label}
+                disabled={action.disabled}
+                destructive={action.destructive}
+                onClick={action.onClick}
+              />
+            )))}
         </MacContextMenu>
       ) : row}
     </li>

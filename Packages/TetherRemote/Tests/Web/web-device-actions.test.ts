@@ -6,9 +6,13 @@ import {
   assistantButton,
   buttonNote,
   canColdBoot,
+  canDelete,
   canMute,
   canRename,
+  canWipeData,
+  deletePrompt,
   deviceRowMenu,
+  eraseCandidate,
   identifierLabel,
   muteArguments,
   muteMenuItem,
@@ -18,6 +22,7 @@ import {
   shutDownPrompt,
   systemMenuItems,
   volumeFrom,
+  wipeDataPrompt,
 } from '../../Web/src/lib/deviceActions.ts';
 import type { RowMenuContext, RowMenuEntry } from '../../Web/src/lib/deviceActions.ts';
 import type { Device, RemoteResult } from '../../Web/src/types.ts';
@@ -54,6 +59,7 @@ const phone = (overrides: Partial<Device> = {}): Device => ({
 
 const ALL_TOOLS = new Set([
   'boot_device', 'shutdown_device', 'edit_emulator', 'duplicate_emulator', 'system_action', 'set_device_setting',
+  'rename_simulator', 'delete_simulator', 'wipe_emulator_data',
 ]);
 
 const context = (overrides: Partial<RowMenuContext> = {}): RowMenuContext => ({
@@ -64,64 +70,128 @@ const context = (overrides: Partial<RowMenuContext> = {}): RowMenuContext => ({
   ...overrides,
 });
 
-const labels = (entries: RowMenuEntry[]) => entries.map((entry) => (entry === 'separator' ? '—' : entry.label));
+/** Each item's label, greyed-out ones in brackets and destructive ones marked with !. */
+const labels = (entries: RowMenuEntry[]) => entries.map((entry) => {
+  if (entry === 'separator') return '—';
+  const label = entry.destructive ? `${entry.label}!` : entry.label;
+  return entry.disabled ? `(${label})` : label;
+});
 
-test('a stopped emulator offers copying, its changes and both ways to start, in the Mac order', () => {
+test('a stopped simulator shows the Mac menu, with what needs it running greyed out', () => {
+  assert.deepEqual(labels(deviceRowMenu(simulator({ state: 'shutdown' }), context())), [
+    '(Open in New Window)', '(Reconnect)', '(Stop Mirroring)', '—',
+    'Copy UDID', '—',
+    'Rename…', 'Delete…!', '—',
+    'Start',
+  ]);
+});
+
+test('a stopped emulator offers every change, both erasing ones, and both ways to start', () => {
   assert.deepEqual(labels(deviceRowMenu(emulator(), context())), [
-    'Copy AVD Name', '—', 'Rename…', 'Edit…', 'Duplicate…', '—', 'Start', 'Cold Boot',
+    '(Open in New Window)', '(Reconnect)', '(Stop Mirroring)', '—',
+    'Copy AVD Name', '—',
+    'Rename…', 'Edit…', 'Duplicate…', 'Wipe Data…!', 'Delete…!', '—',
+    'Start', 'Cold Boot',
   ]);
 });
 
-test('a running device being mirrored offers the mirror, Restart and Shut Down…, and nothing that changes it', () => {
+test('a running device being mirrored offers the mirror, Restart and Shut Down…', () => {
   assert.deepEqual(labels(deviceRowMenu(simulator(), context({ mirroring: true }))), [
-    'Reconnect', 'Stop Mirroring', '—', 'Copy UDID', '—', 'Restart', 'Shut Down…',
+    'Open in New Window', 'Reconnect', 'Stop Mirroring', '—',
+    'Copy UDID', '—',
+    'Rename…', 'Delete…!', '—',
+    'Restart', 'Shut Down…',
   ]);
-  // A running emulator cannot be renamed, edited or copied: those wait until it is stopped.
+  // A running emulator is renamed and deleted as on the Mac; the rest waits until it is stopped.
   assert.deepEqual(labels(deviceRowMenu(emulator({ state: 'booted' }), context())), [
-    'Copy AVD Name', '—', 'Restart', 'Shut Down…',
+    'Open in New Window', '(Reconnect)', '(Stop Mirroring)', '—',
+    'Copy AVD Name', '—',
+    'Rename…', '(Edit…)', '(Duplicate…)', '(Wipe Data…!)', 'Delete…!', '—',
+    'Restart', 'Shut Down…',
   ]);
 });
 
-test('the menu leaves out what the host does not offer', () => {
+test('a stopped mirror can be reconnected but not stopped again', () => {
+  const entries = deviceRowMenu(simulator(), context({ mirrorStopped: true }));
+  assert.deepEqual(labels(entries).slice(0, 3), ['Open in New Window', 'Reconnect', '(Stop Mirroring)']);
+});
+
+test('the menu leaves out what the host does not offer, rather than greying it for good', () => {
   const none = new Set<string>();
-  assert.deepEqual(labels(deviceRowMenu(emulator(), context({ tools: none, canCopy: false }))), ['Start']);
+  assert.deepEqual(labels(deviceRowMenu(emulator(), context({ tools: none, canCopy: false }))), [
+    '(Open in New Window)', '(Reconnect)', '(Stop Mirroring)', '—', 'Start',
+  ]);
   // Without boot_device there is no cold boot; Start uses the protocol's own Boot.
   assert.deepEqual(
-    labels(deviceRowMenu(emulator(), context({ tools: new Set(['edit_emulator']), canCopy: false }))),
-    ['Rename…', 'Edit…', '—', 'Start'],
+    labels(deviceRowMenu(emulator(), context({ tools: new Set(['edit_emulator']), canCopy: false, canOpenWindow: false }))),
+    ['(Reconnect)', '(Stop Mirroring)', '—', 'Edit…', '—', 'Start'],
   );
   // A device the host cannot start or stop offers no lifecycle at all.
-  assert.deepEqual(labels(deviceRowMenu(simulator({ canBoot: false }), context({ canCopy: false }))), []);
+  assert.deepEqual(
+    labels(deviceRowMenu(simulator({ canBoot: false }), context({ canCopy: false, tools: none }))),
+    ['Open in New Window', '(Reconnect)', '(Stop Mirroring)'],
+  );
 });
 
-test('a real device offers only copying and its mirror', () => {
+test('a real device offers its mirror and copying, and nothing that changes or erases it', () => {
   assert.deepEqual(labels(deviceRowMenu(phone(), context({ mirroring: true }))), [
-    'Reconnect', 'Stop Mirroring', '—', 'Copy UDID',
+    'Open in New Window', 'Reconnect', 'Stop Mirroring', '—', 'Copy UDID',
   ]);
-  assert.deepEqual(labels(deviceRowMenu(phone({ platform: 'android' }), context())), ['Copy ADB Serial']);
-});
-
-test('while a device starts or stops, nothing else can start or change it', () => {
-  assert.deepEqual(labels(deviceRowMenu(emulator(), context({ busy: true }))), ['Copy AVD Name']);
-  assert.deepEqual(labels(deviceRowMenu(simulator({ state: 'booting' }), context())), ['Copy UDID']);
-  // The mirror's items need a running device.
-  assert.deepEqual(labels(deviceRowMenu(simulator({ state: 'shuttingDown' }), context({ mirroring: true }))), ['Copy UDID']);
-});
-
-test('no item deletes, wipes or hides a device', () => {
-  const devices = [emulator(), emulator({ state: 'booted' }), simulator(), simulator({ state: 'shutdown' }), phone()];
-  for (const device of devices) {
+  assert.deepEqual(labels(deviceRowMenu(phone({ platform: 'android' }), context())), [
+    'Open in New Window', '(Reconnect)', '(Stop Mirroring)', '—', 'Copy ADB Serial',
+  ]);
+  for (const device of [phone(), phone({ platform: 'android', state: 'shutdown' })]) {
     for (const entry of deviceRowMenu(device, context({ mirroring: true }))) {
       if (entry === 'separator') continue;
-      assert.doesNotMatch(entry.label, /Delete|Wipe|Remove|Unpair|Erase/);
+      assert.doesNotMatch(entry.label, /Rename|Edit|Duplicate|Delete|Wipe|Remove|Unpair|Erase|Start|Shut/);
+      assert.equal(entry.destructive, undefined);
     }
   }
 });
 
-test('Rename, Cold Boot and the identifier follow the device kind', () => {
+test('while a device starts or stops, everything that would start, change or erase it is greyed out', () => {
+  assert.deepEqual(labels(deviceRowMenu(emulator(), context({ busy: true }))), [
+    '(Open in New Window)', '(Reconnect)', '(Stop Mirroring)', '—',
+    'Copy AVD Name', '—',
+    '(Rename…)', '(Edit…)', '(Duplicate…)', '(Wipe Data…!)', '(Delete…!)', '—',
+    '(Start)', '(Cold Boot)',
+  ]);
+  assert.deepEqual(labels(deviceRowMenu(simulator({ state: 'booting' }), context())), [
+    '(Open in New Window)', '(Reconnect)', '(Stop Mirroring)', '—',
+    'Copy UDID', '—',
+    '(Rename…)', '(Delete…!)', '—',
+    '(Start)',
+  ]);
+  // The mirror's items need a running device.
+  const stopping = deviceRowMenu(simulator({ state: 'shuttingDown' }), context({ mirroring: true }));
+  assert.deepEqual(labels(stopping).slice(0, 3), ['(Open in New Window)', '(Reconnect)', '(Stop Mirroring)']);
+});
+
+test('nothing the browser has no use for is offered', () => {
+  const devices = [emulator(), emulator({ state: 'booted' }), simulator(), simulator({ state: 'shutdown' }), phone()];
+  for (const device of devices) {
+    for (const entry of deviceRowMenu(device, context({ mirroring: true }))) {
+      if (entry === 'separator') continue;
+      assert.doesNotMatch(entry.label, /Finder|Unpair|Control|Remove from List/);
+    }
+  }
+});
+
+test('Rename, Delete, Wipe Data, Cold Boot and the identifier follow the device kind', () => {
   assert.equal(canRename(emulator(), ALL_TOOLS), true);
-  assert.equal(canRename(emulator({ state: 'booted' }), ALL_TOOLS), false);
-  assert.equal(canRename(simulator({ state: 'shutdown' }), ALL_TOOLS), false);
+  assert.equal(canRename(emulator({ state: 'booted' }), ALL_TOOLS), true);
+  assert.equal(canRename(simulator({ state: 'shutdown' }), ALL_TOOLS), true);
+  assert.equal(canRename(simulator(), new Set(['edit_emulator'])), false);
+  assert.equal(canRename(phone(), ALL_TOOLS), false);
+  assert.equal(canDelete(simulator(), ALL_TOOLS), true);
+  assert.equal(canDelete(emulator(), ALL_TOOLS), true);
+  assert.equal(canDelete(simulator({ state: 'booting' }), ALL_TOOLS), false);
+  assert.equal(canDelete(phone(), ALL_TOOLS), false);
+  assert.equal(canDelete(simulator(), new Set()), false);
+  assert.equal(canWipeData(emulator(), ALL_TOOLS), true);
+  assert.equal(canWipeData(emulator({ state: 'booted' }), ALL_TOOLS), false);
+  assert.equal(canWipeData(simulator({ state: 'shutdown' }), ALL_TOOLS), false);
+  assert.equal(canWipeData(phone({ platform: 'android', state: 'shutdown' }), ALL_TOOLS), false);
   assert.equal(canColdBoot(emulator(), ALL_TOOLS), true);
   assert.equal(canColdBoot(emulator({ canBoot: false }), ALL_TOOLS), false);
   assert.equal(canColdBoot(simulator({ state: 'shutdown' }), ALL_TOOLS), false);
@@ -140,6 +210,44 @@ test('Rename sends a trimmed new name that Tether would take, and nothing else',
   assert.match(renameProblem(device, 'bad/name') ?? '', /not "\/"/);
   assert.equal(renameArguments(device, 'bad/name'), null);
   assert.match(renameProblem(device, 'x'.repeat(65)) ?? '', /at most 64/);
+  // A simulator's name follows the same rule, in its own words.
+  assert.deepEqual(renameArguments(simulator(), 'Test iPhone 2'), { name: 'Test iPhone 2' });
+  assert.match(renameProblem(simulator(), 'semi;colon') ?? '', /^A simulator name/);
+  assert.match(renameProblem(emulator(), 'semi;colon') ?? '', /^An emulator name/);
+});
+
+test('Delete and Wipe Data ask in the Mac’s words and call the erasing tool with nothing else', () => {
+  assert.deepEqual(deletePrompt(simulator()), {
+    title: 'Delete “Test iPhone”?',
+    message: 'The simulator and all of its apps and data will be deleted. This can’t be undone.',
+    button: 'Delete',
+    busyLabel: 'Deleting…',
+    tool: 'delete_simulator',
+  });
+  assert.equal(
+    deletePrompt(emulator()).message,
+    'The Android emulator and all of its apps and data will be deleted. This can’t be undone.',
+  );
+  assert.deepEqual(wipeDataPrompt(emulator()), {
+    title: 'Wipe the data of “Test Pixel”?',
+    message: 'Every app and all the data on “Test Pixel” will be erased, and it will start as new on its next boot. '
+      + 'The emulator and its settings stay. This can’t be undone.',
+    button: 'Wipe Data',
+    busyLabel: 'Wiping…',
+    tool: 'wipe_emulator_data',
+  });
+});
+
+test('an erase question goes away when its device leaves the list or no longer fits it', () => {
+  const list = [simulator(), emulator(), phone()];
+  assert.equal(eraseCandidate(list, null), null);
+  assert.equal(eraseCandidate(list, { id: simulator().id, kind: 'delete' })?.name, 'Test iPhone');
+  assert.equal(eraseCandidate(list, { id: 'Test_Pixel', kind: 'wipeData' })?.name, 'Test Pixel');
+  assert.equal(eraseCandidate(list, { id: 'Gone', kind: 'delete' }), null);
+  // A real device is never asked about, and a wipe needs the emulator shut down.
+  assert.equal(eraseCandidate(list, { id: phone().id, kind: 'delete' }), null);
+  assert.equal(eraseCandidate(list, { id: simulator().id, kind: 'wipeData' }), null);
+  assert.equal(eraseCandidate([emulator({ state: 'booting' })], { id: 'Test_Pixel', kind: 'wipeData' }), null);
 });
 
 test('Shut Down asks as the Mac does', () => {
