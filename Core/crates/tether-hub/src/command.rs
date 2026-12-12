@@ -1,0 +1,502 @@
+//! The hub's commands, shared by the `tether-hub` binary and by `tether hub`: the same words, the
+//! same settings and the same environment variables, so one description serves both.
+//!
+//! Each setting has one flag and one environment variable, and a flag wins over its variable:
+//!
+//! | Setting       | Flag              | Variable                   | Default                         |
+//! |---------------|-------------------|----------------------------|---------------------------------|
+//! | state folder  | `--state-dir`     | `TETHER_HUB_STATE_DIR`     | `$XDG_STATE_HOME/tether-hub`, else `~/.local/state/tether-hub` |
+//! | listen        | `--listen`        | `TETHER_HUB_LISTEN`        | `127.0.0.1:48640`               |
+//! | public origin | `--public-origin` | `TETHER_HUB_PUBLIC_ORIGIN` | none: loopback names only       |
+//! | page folder   | `--web-root`      | `TETHER_HUB_WEB_ROOT`      | `web/` beside the `bin/` folder |
+
+use std::io::{self, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::admin::{self, AdminError};
+use crate::store::StateDir;
+use crate::{DEFAULT_PORT, Hub, HubConfig, default_web_root, log};
+
+/// The environment variable of each setting.
+pub const STATE_DIR_VARIABLE: &str = "TETHER_HUB_STATE_DIR";
+pub const LISTEN_VARIABLE: &str = "TETHER_HUB_LISTEN";
+pub const PUBLIC_ORIGIN_VARIABLE: &str = "TETHER_HUB_PUBLIC_ORIGIN";
+pub const WEB_ROOT_VARIABLE: &str = "TETHER_HUB_WEB_ROOT";
+
+/// How long `health` waits for the hub's answer.
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The usage text, for `program` (`tether-hub` or `tether hub`).
+pub fn usage(program: &str) -> String {
+    format!(
+        "\
+{program}: one address for a team, many Macs behind it.
+
+Usage:
+  {program} serve [--listen <address>] [--public-origin https://fleet.example.com]
+             [--web-root <folder>]
+  {program} health                  Exit 0 if the hub on --listen answers, 1 if not
+  {program} host add <name>         Add a Mac and print its token (shown once)
+  {program} host list
+  {program} host remove <name>      Remove a Mac; a connected one is disconnected
+  {program} invite add <name>       Add an invite and print its join link (shown once)
+  {program} invite list
+  {program} invite remove <name>    Remove an invite; its members are signed out
+
+Every command takes --state-dir <folder>. Changes apply to a running hub at once.
+
+Each setting can come from the environment instead; a flag wins over its variable:
+
+  --state-dir       TETHER_HUB_STATE_DIR      default $XDG_STATE_HOME/tether-hub, else
+                                              ~/.local/state/tether-hub
+  --listen          TETHER_HUB_LISTEN         default 127.0.0.1:{DEFAULT_PORT}; a port alone
+                                              means 127.0.0.1 and that port
+  --public-origin   TETHER_HUB_PUBLIC_ORIGIN  the https:// address people open, required to
+                                              listen anywhere but loopback
+  --web-root        TETHER_HUB_WEB_ROOT       Tether's browser page; default web/ beside the
+                                              bin/ folder {program} is in
+
+To let other computers reach the hub, put a proxy that serves HTTPS in front of it and give the
+address people open as the public origin. `make standalone-web` builds the browser page into
+build/standalone/web; without it the hub lists the Macs but cannot open them.
+"
+    )
+}
+
+/// What to do: the words after the program's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Serve,
+    Health,
+    HostAdd(String),
+    HostList,
+    HostRemove(String),
+    InviteAdd(String),
+    InviteList,
+    InviteRemove(String),
+}
+
+impl Command {
+    /// Reads the words; a name may be several words, which are joined with spaces.
+    pub fn parse(words: &[impl AsRef<str>]) -> Option<Self> {
+        let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
+        let joined = |name: &[&str]| (!name.is_empty()).then(|| name.join(" "));
+        Some(match words.as_slice() {
+            ["serve"] => Self::Serve,
+            ["health"] => Self::Health,
+            ["host", "add", name @ ..] => Self::HostAdd(joined(name)?),
+            ["host", "list"] => Self::HostList,
+            ["host", "remove", name @ ..] => Self::HostRemove(joined(name)?),
+            ["invite", "add", name @ ..] => Self::InviteAdd(joined(name)?),
+            ["invite", "list"] => Self::InviteList,
+            ["invite", "remove", name @ ..] => Self::InviteRemove(joined(name)?),
+            _ => return None,
+        })
+    }
+}
+
+/// The settings every command reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub state_dir: Option<PathBuf>,
+    pub listen: Option<String>,
+    pub public_origin: Option<String>,
+    pub web_root: Option<PathBuf>,
+}
+
+impl Settings {
+    /// Fills each setting no flag gave from its environment variable, and the state folder from
+    /// its defaults. `variable` reads the environment; an empty value counts as none.
+    pub fn with_environment(mut self, variable: impl Fn(&str) -> Option<String>) -> Self {
+        let variable = |name: &str| variable(name).filter(|value| !value.is_empty());
+        self.state_dir = self
+            .state_dir
+            .or_else(|| variable(STATE_DIR_VARIABLE).map(PathBuf::from))
+            .or_else(|| {
+                variable("XDG_STATE_HOME").map(|folder| Path::new(&folder).join("tether-hub"))
+            })
+            .or_else(|| {
+                variable("HOME").map(|home| Path::new(&home).join(".local/state/tether-hub"))
+            });
+        self.listen = self.listen.or_else(|| variable(LISTEN_VARIABLE));
+        self.public_origin = self
+            .public_origin
+            .or_else(|| variable(PUBLIC_ORIGIN_VARIABLE));
+        self.web_root = self
+            .web_root
+            .or_else(|| variable(WEB_ROOT_VARIABLE).map(PathBuf::from));
+        self
+    }
+
+    /// The address to listen on.
+    pub fn listen_address(&self) -> Result<SocketAddr, String> {
+        listen_address(self.listen.as_deref())
+    }
+
+    /// The state folder, opened.
+    pub fn open_state(&self) -> Result<StateDir, String> {
+        let Some(folder) = &self.state_dir else {
+            return Err(format!(
+                "Give a folder for the hub's state with --state-dir or {STATE_DIR_VARIABLE}."
+            ));
+        };
+        StateDir::open(folder).map_err(|error| {
+            format!(
+                "Could not open the state folder {}: {error}",
+                folder.display()
+            )
+        })
+    }
+
+    /// The configuration `serve` starts a hub with. `executable` is the running program, beside
+    /// whose `bin/` folder the browser page is looked for when no folder is given.
+    pub fn hub_config(&self, executable: Option<&Path>) -> Result<HubConfig, String> {
+        let Some(state_dir) = self.state_dir.clone() else {
+            return Err(format!(
+                "Give a folder for the hub's state with --state-dir or {STATE_DIR_VARIABLE}."
+            ));
+        };
+        Ok(HubConfig {
+            listen: self.listen_address()?,
+            state_dir,
+            public_origin: self.public_origin.clone(),
+            web_root: self
+                .web_root
+                .clone()
+                .or_else(|| default_web_root(executable)),
+        })
+    }
+}
+
+/// Reads an address to listen on: an address with a port, a port alone (on 127.0.0.1), or
+/// `localhost:<port>`. None is the default, 127.0.0.1 on [`DEFAULT_PORT`].
+pub fn listen_address(text: Option<&str>) -> Result<SocketAddr, String> {
+    let Some(text) = text else {
+        return Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_PORT)));
+    };
+    let text = text.trim();
+    if let Ok(address) = text.parse() {
+        return Ok(address);
+    }
+    if let Ok(port) = text.parse::<u16>() {
+        return Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+    }
+    if let Some(port) = text
+        .strip_prefix("localhost:")
+        .and_then(|port| port.parse().ok())
+    {
+        return Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+    }
+    Err(format!(
+        "“{text}” is not an address to listen on, such as 127.0.0.1:{DEFAULT_PORT} or 0.0.0.0:{DEFAULT_PORT}."
+    ))
+}
+
+/// Where a program on this machine reaches a hub that listens on `listen`: the address itself,
+/// or loopback when it listens on every address.
+pub fn local_address(listen: SocketAddr) -> SocketAddr {
+    let ip = match listen.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    SocketAddr::new(ip, listen.port())
+}
+
+/// Where the fleet is opened, for the links the commands print: what the running hub last
+/// recorded, else the default local address.
+pub fn opened_origin(state: &StateDir) -> String {
+    state
+        .load()
+        .ok()
+        .and_then(|fleet| fleet.public_origin)
+        .unwrap_or_else(|| format!("http://localhost:{DEFAULT_PORT}"))
+}
+
+/// Starts a hub with these settings.
+pub async fn start(settings: &Settings, executable: Option<&Path>) -> Result<Hub, String> {
+    let config = settings.hub_config(executable)?;
+    Hub::start(config).await.map_err(|error| error.to_string())
+}
+
+/// Waits for Control-C or SIGTERM.
+pub async fn stop_requested() -> io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::select! {
+        _ = interrupt.recv() => {}
+        _ = terminate.recv() => {}
+    }
+    Ok(())
+}
+
+/// Runs a command as `program`, writing what it prints to `out`. `serve` runs until Control-C
+/// or SIGTERM.
+pub async fn run(
+    command: &Command,
+    settings: &Settings,
+    program: &str,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    match command {
+        Command::Serve => {
+            let hub = start(settings, std::env::current_exe().ok().as_deref()).await?;
+            stop_requested().await.map_err(|error| error.to_string())?;
+            log("stopping");
+            hub.shutdown().await;
+            Ok(())
+        }
+        Command::Health => health(settings).await,
+        command => {
+            let state = settings.open_state()?;
+            admin_command(command, &state, program, out).map_err(|error| error.to_string())
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum Failure {
+    #[error(transparent)]
+    Admin(#[from] AdminError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+fn admin_command(
+    command: &Command,
+    state: &StateDir,
+    program: &str,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
+    match command {
+        Command::Serve | Command::Health => unreachable!("run handles serve and health"),
+        Command::HostAdd(name) => {
+            let (record, token) = admin::add_host(state, name)?;
+            let origin = opened_origin(state);
+            writeln!(out, "Added the Mac “{}” as {}.", record.name, record.id)?;
+            writeln!(out)?;
+            writeln!(out, "Its token, shown only this once:")?;
+            writeln!(out)?;
+            writeln!(out, "  {token}")?;
+            writeln!(out)?;
+            writeln!(
+                out,
+                "Keep it in a file only you can read on that Mac (chmod 600), then join:"
+            )?;
+            writeln!(out)?;
+            writeln!(out, "  tether serve --hub {origin} --hub-token-file <file>")?;
+            writeln!(out)?;
+            writeln!(out, "{}", grants("that Mac"))?;
+        }
+        Command::HostList => {
+            let fleet = admin::fleet(state)?;
+            if fleet.hosts.is_empty() {
+                writeln!(out, "No Macs. Add one with: {program} host add <name>")?;
+            }
+            for host in fleet.hosts {
+                writeln!(out, "{}\t{}", host.id, host.name)?;
+            }
+        }
+        Command::HostRemove(name) => {
+            let record = admin::remove_host(state, name)?;
+            writeln!(
+                out,
+                "Removed the Mac “{}”. Its token no longer works.",
+                record.name
+            )?;
+        }
+        Command::InviteAdd(name) => {
+            let (record, secret) = admin::add_invite(state, name)?;
+            let origin = opened_origin(state);
+            writeln!(out, "Added the invite “{}” as {}.", record.name, record.id)?;
+            writeln!(out)?;
+            writeln!(
+                out,
+                "Its join link, shown only this once. Anyone who opens it joins the fleet:"
+            )?;
+            writeln!(out)?;
+            writeln!(out, "  {origin}/join#{secret}")?;
+        }
+        Command::InviteList => {
+            let fleet = admin::fleet(state)?;
+            if fleet.invites.is_empty() {
+                writeln!(out, "No invites. Add one with: {program} invite add <name>")?;
+            }
+            for invite in fleet.invites {
+                writeln!(out, "{}\t{}", invite.id, invite.name)?;
+            }
+        }
+        Command::InviteRemove(name) => {
+            let record = admin::remove_invite(state, name)?;
+            writeln!(
+                out,
+                "Removed the invite “{}”. Everyone who joined with it is signed out.",
+                record.name
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// What adding a Mac to the fleet allows, in one sentence, for `mac` ("that Mac", "this Mac").
+pub fn grants(mac: &str) -> String {
+    format!(
+        "Every member of the fleet can then pair a browser with {mac} without anyone at the Mac approving."
+    )
+}
+
+/// Asks the hub on the settings' listen address whether it is up: what a container's health
+/// check runs, with no shell or HTTP client in the image.
+pub async fn health(settings: &Settings) -> Result<(), String> {
+    let address = local_address(settings.listen_address()?);
+    let check = async {
+        let mut stream = tokio::net::TcpStream::connect(address).await?;
+        stream
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut answer = Vec::new();
+        stream.take(1024).read_to_end(&mut answer).await?;
+        Ok::<_, io::Error>(answer)
+    };
+    let answer = match tokio::time::timeout(HEALTH_TIMEOUT, check).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(error)) => return Err(format!("No hub answers on {address}: {error}")),
+        Err(_) => {
+            return Err(format!(
+                "The hub on {address} did not answer within {} seconds.",
+                HEALTH_TIMEOUT.as_secs()
+            ));
+        }
+    };
+    let status = answer
+        .split(|byte| *byte == b'\r')
+        .next()
+        .unwrap_or_default();
+    if status.starts_with(b"HTTP/1.1 200 ") {
+        Ok(())
+    } else {
+        Err(format!(
+            "The hub on {address} answered “{}”.",
+            String::from_utf8_lossy(status)
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_words() {
+        assert_eq!(Command::parse(&["serve"]), Some(Command::Serve));
+        assert_eq!(Command::parse(&["health"]), Some(Command::Health));
+        assert_eq!(
+            Command::parse(&["host", "add", "Build", "Mac"]),
+            Some(Command::HostAdd("Build Mac".into()))
+        );
+        assert_eq!(
+            Command::parse(&["invite", "remove", "team"]),
+            Some(Command::InviteRemove("team".into()))
+        );
+        assert_eq!(Command::parse(&["host", "add"]), None);
+        assert_eq!(Command::parse(&["serve", "now"]), None);
+        assert_eq!(Command::parse(&[] as &[&str]), None);
+    }
+
+    #[test]
+    fn takes_each_setting_from_its_variable_unless_a_flag_gave_it() {
+        let environment = |name: &str| {
+            match name {
+                "TETHER_HUB_STATE_DIR" => Some("/var/lib/tether-hub"),
+                "TETHER_HUB_LISTEN" => Some("0.0.0.0:48640"),
+                "TETHER_HUB_PUBLIC_ORIGIN" => Some("https://fleet.example.com"),
+                "TETHER_HUB_WEB_ROOT" => Some("/opt/tether-hub/web"),
+                "HOME" => Some("/Users/someone"),
+                _ => None,
+            }
+            .map(str::to_owned)
+        };
+        let settings = Settings::default().with_environment(environment);
+        assert_eq!(
+            settings,
+            Settings {
+                state_dir: Some("/var/lib/tether-hub".into()),
+                listen: Some("0.0.0.0:48640".into()),
+                public_origin: Some("https://fleet.example.com".into()),
+                web_root: Some("/opt/tether-hub/web".into()),
+            }
+        );
+        let flags = Settings {
+            state_dir: Some("/Users/someone/hub".into()),
+            listen: Some("48641".into()),
+            public_origin: Some("https://other.example.com".into()),
+            web_root: Some("/Users/someone/web".into()),
+        };
+        assert_eq!(flags.clone().with_environment(environment), flags);
+    }
+
+    #[test]
+    fn falls_back_to_the_state_folders_of_the_platform() {
+        let xdg = |name: &str| match name {
+            "XDG_STATE_HOME" => Some("/Users/someone/.state".to_owned()),
+            "HOME" => Some("/Users/someone".to_owned()),
+            "TETHER_HUB_STATE_DIR" => Some(String::new()),
+            _ => None,
+        };
+        assert_eq!(
+            Settings::default().with_environment(xdg).state_dir,
+            Some(PathBuf::from("/Users/someone/.state/tether-hub"))
+        );
+        let home = |name: &str| (name == "HOME").then(|| "/Users/someone".to_owned());
+        assert_eq!(
+            Settings::default().with_environment(home).state_dir,
+            Some(PathBuf::from("/Users/someone/.local/state/tether-hub"))
+        );
+        assert_eq!(
+            Settings::default().with_environment(|_| None).state_dir,
+            None
+        );
+    }
+
+    #[test]
+    fn reads_listen_addresses() {
+        assert_eq!(
+            listen_address(None).unwrap(),
+            "127.0.0.1:48640".parse().unwrap()
+        );
+        assert_eq!(
+            listen_address(Some("48641")).unwrap(),
+            "127.0.0.1:48641".parse().unwrap()
+        );
+        assert_eq!(
+            listen_address(Some("localhost:48642")).unwrap(),
+            "127.0.0.1:48642".parse().unwrap()
+        );
+        assert_eq!(
+            listen_address(Some("[::]:48640")).unwrap(),
+            "[::]:48640".parse().unwrap()
+        );
+        assert!(listen_address(Some("fleet.example.com:443")).is_err());
+    }
+
+    #[test]
+    fn reaches_a_hub_on_every_address_over_loopback() {
+        assert_eq!(
+            local_address("0.0.0.0:48640".parse().unwrap()),
+            "127.0.0.1:48640".parse().unwrap()
+        );
+        assert_eq!(
+            local_address("[::]:48640".parse().unwrap()),
+            "[::1]:48640".parse().unwrap()
+        );
+        assert_eq!(
+            local_address("192.0.2.4:48640".parse().unwrap()),
+            "192.0.2.4:48640".parse().unwrap()
+        );
+    }
+}

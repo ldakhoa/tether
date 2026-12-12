@@ -1195,3 +1195,67 @@ async fn measures_a_circuit_on_loopback() {
         hub_trip.saturating_sub(direct_trip)
     );
 }
+
+#[tokio::test]
+async fn answers_the_health_check_a_container_runs() {
+    let mut fleet = Fleet::start("health").await;
+    let settings = tether_hub::command::Settings {
+        listen: Some(fleet.host()),
+        ..Default::default()
+    };
+    tether_hub::command::health(&settings).await.unwrap();
+    // A hub on every address is checked over loopback.
+    let everywhere = tether_hub::command::Settings {
+        listen: Some(format!("0.0.0.0:{}", fleet.address.port())),
+        ..Default::default()
+    };
+    tether_hub::command::health(&everywhere).await.unwrap();
+    fleet.stop().await;
+    let error = tether_hub::command::health(&settings).await.unwrap_err();
+    assert!(error.starts_with("No hub answers on 127.0.0.1:"), "{error}");
+}
+
+#[tokio::test]
+async fn runs_the_same_commands_under_either_program_name() {
+    use tether_hub::command::{Command, Settings, run};
+    let folder = scratch("commands");
+    let settings = Settings {
+        state_dir: Some(folder.clone()),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    run(&Command::HostList, &settings, "tether hub", &mut out)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "No Macs. Add one with: tether hub host add <name>\n"
+    );
+    let mut out = Vec::new();
+    run(
+        &Command::HostAdd("Build Mac".into()),
+        &settings,
+        "tether-hub",
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let printed = String::from_utf8(out).unwrap();
+    assert!(printed.starts_with("Added the Mac “Build Mac” as build-mac."));
+    assert!(printed.contains("tether serve --hub http://localhost:48640 --hub-token-file <file>"));
+    let mut out = Vec::new();
+    run(&Command::HostList, &settings, "tether-hub", &mut out)
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), "build-mac\tBuild Mac\n");
+    let error = run(
+        &Command::HostAdd("Build Mac".into()),
+        &settings,
+        "tether-hub",
+        &mut Vec::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("is taken"), "{error}");
+    let _ = std::fs::remove_dir_all(folder);
+}

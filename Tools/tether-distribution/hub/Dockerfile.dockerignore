@@ -1,0 +1,12 @@
+# The build context of the hub's image (Dockerfile beside this file): only the sources it
+# builds from, never build output, dependencies or local folders, which run to gigabytes.
+*
+!LICENSE
+!Core
+Core/target
+Core/build
+!Packages/TetherRemote/Web
+Packages/TetherRemote/Web/node_modules
+Packages/TetherRemote/Web/src/pkg
+!Tools/tether-distribution/rust-notices.mjs
+**/.DS_Store

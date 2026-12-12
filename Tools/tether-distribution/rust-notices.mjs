@@ -2,11 +2,19 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
-const [manifest] = process.argv.slice(2);
-const distributions = [
-  ['aarch64-apple-darwin', ['tether-cli', 'tether-mcp', 'tether-ffi', 'tether-remote-ffi']],
-  ['wasm32-unknown-unknown', ['tether-remote-wasm']],
-];
+// node rust-notices.mjs <Cargo.toml> [hub]: the notices of the crates in the standalone
+// package, or with `hub` in the fleet hub's container image (hub/Dockerfile). Both carry the
+// browser page's WebAssembly.
+const [manifest, distribution = 'standalone'] = process.argv.slice(2);
+const products = {
+  standalone: ['aarch64-apple-darwin', ['tether-cli', 'tether-mcp', 'tether-ffi', 'tether-remote-ffi']],
+  hub: ['x86_64-unknown-linux-gnu', ['tether-hub']],
+}[distribution];
+if (!products) {
+  console.error('usage: node rust-notices.mjs <Cargo.toml> [hub]');
+  process.exit(64);
+}
+const distributions = [products, ['wasm32-unknown-unknown', ['tether-remote-wasm']]];
 const dependencies = new Map();
 
 for (const [target, products] of distributions) {

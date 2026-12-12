@@ -79,21 +79,35 @@ Core/target/release/tether-hub serve --web-root build/standalone/web
 ```
 
 `make standalone-web` writes the page to `build/standalone/web/`, the folder `tether serve
---web-root` takes too. Without `--web-root` the hub looks in `$TETHER_HUB_WEB_ROOT`, then in
-`web/` beside the `bin/` folder it runs from. A folder given without a built `index.html` stops it
-from starting. With no page at all it still runs and lists the Macs, but says, in its log and on
-the fleet page, that it cannot open them; it never falls back to a Mac's own page. The hub reads
-the page once when it starts: restart it after building a new one.
+--web-root` takes too. A folder given without a built `index.html` stops the hub from starting.
+With no page at all it still runs and lists the Macs, but says, in its log and on the fleet page,
+that it cannot open them; it never falls back to a Mac's own page. The hub reads the page once
+when it starts: restart it after building a new one.
 
-It listens on `127.0.0.1:48640` and keeps its state in `$TETHER_HUB_STATE_DIR`, else
-`$XDG_STATE_HOME/tether-hub`, else `~/.local/state/tether-hub`, in a folder only its user can read
-(`--state-dir` chooses another). Open `http://localhost:48640/` on the same machine.
+It listens on `127.0.0.1:48640` and keeps its state in a folder only its user can read. Open
+`http://localhost:48640/` on the same machine. To run it on Linux, build it there the same way,
+or run the [container image](#in-a-container).
+
+### Settings
+
+Every setting has one option and one environment variable; an option wins over its variable.
+`serve` reads all four, the other commands the state folder (and `health` the address).
+
+| Setting | Option | Variable | Default |
+| --- | --- | --- | --- |
+| State folder | `--state-dir` | `TETHER_HUB_STATE_DIR` | `$XDG_STATE_HOME/tether-hub`, else `~/.local/state/tether-hub` |
+| Address to listen on | `--listen` | `TETHER_HUB_LISTEN` | `127.0.0.1:48640`; a port alone means that port on `127.0.0.1` |
+| Address people open | `--public-origin` | `TETHER_HUB_PUBLIC_ORIGIN` | none: the hub answers only to loopback names |
+| Browser page | `--web-root` | `TETHER_HUB_WEB_ROOT` | `web/` beside the `bin/` folder the program is in, when it holds the page |
+
+`tether-hub health` asks the hub on the address to listen on whether it is up (over loopback when
+it listens on every address) and exits 0 when it answers, 1 when it does not.
 
 ### Over HTTPS
 
 The hub does not serve HTTPS itself. To let other computers reach it, put a reverse proxy that
-serves HTTPS in front of it (one that passes WebSocket upgrades on), and tell the hub the address
-people open:
+serves HTTPS in front of it (one that passes WebSocket upgrades and the `Host` header on), and
+tell the hub the address people open:
 
 ```sh
 tether-hub serve --listen 127.0.0.1:48640 --public-origin https://fleet.example.com
@@ -102,6 +116,59 @@ tether-hub serve --listen 127.0.0.1:48640 --public-origin https://fleet.example.
 The hub then answers only to that name and to loopback names, takes WebSockets and changes only
 from pages of that origin, and marks its cookie `Secure`. It refuses to listen on an address other
 computers can reach without an `https://` public origin.
+
+### In a container
+
+`Tools/tether-distribution/hub/Dockerfile` builds an image with the hub and the browser page it
+serves, from the root of a checkout:
+
+```sh
+docker build -f Tools/tether-distribution/hub/Dockerfile -t tether-hub .
+```
+
+The image has the hub, the page, their licenses and the C runtime, and no shell or package
+manager. It runs as an unprivileged user (65532), keeps its state in the volume
+`/var/lib/tether-hub`, listens on port 48640 on every address of the container, and checks its
+own health with `tether-hub health`. Give it the address people open in
+`TETHER_HUB_PUBLIC_ORIGIN`; without one it refuses to start. A folder mounted at
+`/var/lib/tether-hub` instead of a volume must belong to user 65532.
+
+With Docker Compose, and Caddy in front of it for HTTPS (it gets a certificate for the name and
+passes WebSockets and the `Host` header on):
+
+```yaml
+services:
+  hub:
+    image: tether-hub
+    restart: unless-stopped
+    environment:
+      TETHER_HUB_PUBLIC_ORIGIN: https://fleet.example.com
+    volumes:
+      - hub-state:/var/lib/tether-hub
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from fleet.example.com --to hub:48640
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - proxy-data:/data
+volumes:
+  hub-state:
+  proxy-data:
+```
+
+Only the proxy is reachable from outside; the hub's port stays inside the Compose network. Manage
+the fleet from outside the container with the same commands, run inside it:
+
+```sh
+docker compose exec hub tether-hub invite add "Design team"
+docker compose exec hub tether-hub host add "Studio Mac"
+```
+
+(`docker exec <container> tether-hub …` without Compose.) Each prints its link or token once,
+with the hub's public address in it. The Mac then joins as [Adding Macs](#adding-macs) says.
 
 ## Adding Macs
 

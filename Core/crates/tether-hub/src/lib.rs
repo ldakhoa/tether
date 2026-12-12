@@ -26,6 +26,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 
 pub mod admin;
+pub mod command;
 mod control;
 mod fleet;
 mod http;
@@ -84,14 +85,11 @@ pub struct HubConfig {
     pub web_root: Option<PathBuf>,
 }
 
-/// Where the hub finds the browser page when not given a folder: `$TETHER_HUB_WEB_ROOT`, else
-/// `web/` beside the `bin/` folder `executable` is in (the standalone distribution's layout),
-/// if it holds a built `index.html`. An explicit folder is checked when the hub starts.
+/// Where the hub finds the browser page when no folder is given (see [`command::Settings`]):
+/// `web/` beside the `bin/` folder `executable` is in (the standalone distribution's layout, and
+/// the container image's), if it holds a built `index.html`. A folder that is given is checked
+/// when the hub starts.
 pub fn default_web_root(executable: Option<&std::path::Path>) -> Option<PathBuf> {
-    if let Some(folder) = std::env::var_os("TETHER_HUB_WEB_ROOT").filter(|value| !value.is_empty())
-    {
-        return Some(folder.into());
-    }
     let executable = std::fs::canonicalize(executable?).ok()?;
     let bin = executable.parent()?;
     if bin.file_name()? != "bin" {

@@ -28,6 +28,12 @@ same network, start the host with `tether serve --network` or `npx @ldakhoa1/tet
 and open the printed HTTPS link there. See the
 [standalone browser setup](../../Packages/TetherDaemon/README.md#browser-ui) for details.
 
+## The fleet hub's image
+
+`hub/Dockerfile` builds a container image of the fleet hub, `tether-hub`, with the browser page
+it serves, for Linux servers. [docs/fleet.md](../../docs/fleet.md#in-a-container) says how to
+build and run it. There is no published image yet.
+
 ## Prepare a release
 
 From a clean checkout of the release revision, run `make check` and build the native tools and
