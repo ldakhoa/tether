@@ -67,12 +67,13 @@ const POSTURE_BUTTONS: { preset: Posture; label: string; bookIcon: string; flipI
 
 /**
  * The statistics with each number in a box wide enough for its usual digits (two for the frame
- * rate, three for the latency), so the centred toolbar stays where it is as the numbers change.
+ * rate, three for the latency or the dash that stands for an unknown one), so the centred toolbar
+ * stays where it is as the numbers change.
  */
 function StatisticsText({ text }: { text: string }) {
   let numbers = 0;
-  return text.split(/(\d+)/).map((part, index) => {
-    if (!/^\d+$/.test(part)) return part;
+  return text.split(/(\d+|–)/).map((part, index) => {
+    if (!/^(\d+|–)$/.test(part)) return part;
     numbers += 1;
     return (
       <span key={index} className={`inline-block text-right ${numbers === 1 ? 'min-w-[2ch]' : 'min-w-[3ch]'}`}>

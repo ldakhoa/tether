@@ -1453,8 +1453,9 @@ export class Mirror {
     const roundTrip = this.#connection.roundTripMs();
     const bitrateMbps = stats.bitrateBps / 1e6;
     return {
-      text: stats.latencyMedianMs === undefined
-        ? `${Math.round(stats.fps)} fps` : `${Math.round(stats.fps)} fps · ${latency}`,
+      // The latency keeps its place when no frame was shown this second, as on a still screen,
+      // so the pill keeps its width and the toolbar centred on it does not shift.
+      text: `${Math.round(stats.fps)} fps · ${stats.latencyMedianMs === undefined ? '– ms' : latency}`,
       details: `${Math.round(stats.fps)} frames a second; capture to screen ${latency} `
         + `(95th percentile ${p95}); ${bitrateMbps.toFixed(1)} Mb/s; round trip `
         + `${roundTrip === undefined ? '–' : `${roundTrip.toFixed(1)} ms`}`,
