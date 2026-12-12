@@ -138,11 +138,19 @@ function focusable(node, key) {
   return node;
 }
 
+/** Whether the page is replacing what it shows, which takes focus from what it removes. */
+let redrawing = false;
+
 function rerender(draw) {
   const active = document.activeElement;
   const key = active && typeof active.getAttribute === 'function' ? active.getAttribute('data-key') : null;
   focusables = new Map();
-  draw();
+  redrawing = true;
+  try {
+    draw();
+  } finally {
+    redrawing = false;
+  }
   if (key && focusables.has(key)) focusables.get(key).focus({ preventScroll: true });
 }
 
@@ -445,10 +453,10 @@ function chart(host, data, boxWidth) {
   drawing.addEventListener('focus', () => {
     if (indexOf() === undefined && model.points.length) show(model.points.length - 1);
   });
-  // A chart taken off the page by a refresh may lose focus on its way out: its reading stays, for
-  // the chart that replaces it.
+  // A chart taken off the page by a refresh loses focus on its way out (Chrome says so while the
+  // chart is still on the page): its reading stays, for the chart that replaces it.
   drawing.addEventListener('blur', () => {
-    if (drawing.isConnected !== false) show(undefined);
+    if (!redrawing) show(undefined);
   });
   drawing.addEventListener('pointermove', (event) => {
     if (!model.points.length || typeof drawing.getBoundingClientRect !== 'function') return;

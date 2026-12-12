@@ -273,6 +273,13 @@ function fakeNode(tag: string): FakeNode {
       this.children.push(...nodes);
     },
     replaceChildren(...nodes) {
+      // As Chrome does, a node that leaves the page with focus loses it first.
+      const holds = (node: FakeNode): boolean => node === focus.active || node.children.some(holds);
+      const leaving = this.children.some(holds) ? focus.active : null;
+      if (leaving) {
+        focus.active = null;
+        leaving.listeners.get('blur')?.({});
+      }
       this.children = nodes;
     },
     addEventListener(type, listener) {
@@ -653,8 +660,6 @@ test('a focused chart steps through its readings with the keyboard', async () =>
 
   // A refresh keeps the reading shown and the focus on the chart, though the browser takes focus
   // from the chart it removes.
-  (drawing as FakeNode & { isConnected?: boolean }).isConnected = false;
-  drawing.listeners.get('blur')!({});
   page.renderResources(resources());
   const again = svgOf(page.charts()[0]);
   assert.equal(focus.active, again);
