@@ -1,17 +1,21 @@
 //! The tools a paired remote client may call: the debugging panel of the browser page.
 //!
-//! Pairing is the authorization here and this list is the limit. A call on the list is never put to
+//! Pairing is the authorization here and this list is the limit. A call on the list is not put to
 //! the person at the Mac as a question, so the list holds tools that read the screen, apps, logs
 //! and diagnostic reports, start and quit apps, open a link, read an app's UIKit views through
-//! LookinServer,
-//! read what an app saved, or change reversible settings on the device. It excludes tools that
-//! erase data, write or delete an app's files, run JavaScript in a web view, build or need the
-//! person's approval, with the exceptions below. The largest exception: a paired browser can
-//! delete simulators and Android emulators on the Mac, and wipe an emulator's data (see "Deleting
-//! and wiping" below). Each tool also takes only the arguments listed with it,
-//! so a listed tool cannot be stretched (`launch_app` takes no environment, which on a simulator
-//! could load code into the app). `batch` is not listed, so no call reaches another tool through
-//! it.
+//! LookinServer, read what an app saved, or change reversible settings on the device. It excludes
+//! tools that erase data, write or delete an app's files, run JavaScript in a web view, build or
+//! need the person's approval, with the exceptions below. The largest exception: a paired browser
+//! can delete simulators and Android emulators on the Mac, and wipe an emulator's data (see
+//! "Deleting and wiping" below). Each tool also takes only the arguments listed with it, so a
+//! listed tool cannot be stretched (`launch_app` takes no environment, which on a simulator could
+//! load code into the app). `batch` is not listed, so no call reaches another tool through it.
+//!
+//! `uninstall_app` removes an app and its data, and is the one listed call put to the person at
+//! the host (or in the daemon's terminal): every time, as for an agent, with the browser named as
+//! the caller. Pairing is not consent to lose an app's data. Such a call may wait for the answer
+//! longer than the others, and is withdrawn when the browser goes away: see
+//! [`asks_the_person`].
 //! `system_action` takes only actions that open system UI or that a person does with their hands
 //! on the device, and that store nothing: opening Control Center (Quick Settings), Notification
 //! Center (the notification shade) or Spotlight, a shake and a touch of the fingerprint sensor.
@@ -216,7 +220,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 61] = [
+pub const REMOTE_TOOLS: [RemoteTool; 62] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "reading_order", "format"],
@@ -296,6 +300,11 @@ pub const REMOTE_TOOLS: [RemoteTool; 61] = [
     RemoteTool {
         tool: Tool::OpenUrl,
         arguments: &["url"],
+    },
+    // Asked about every time: see the module documentation.
+    RemoteTool {
+        tool: Tool::UninstallApp,
+        arguments: &["bundle_id"],
     },
     RemoteTool {
         tool: Tool::ReadLogs,
@@ -526,9 +535,10 @@ pub const REMOTE_TOOLS: [RemoteTool; 61] = [
 // they reach ToolSession, which still applies Mac-camera approval to other callers.
 // `network_start` is answered by the host's network-capture setting, `open_url` and
 // `set_tether_setting` by pairing, and `delete_simulator` and `wipe_emulator_data` by the page's
-// own confirmation (see `RemoteTools::call`).
+// own confirmation (see `RemoteTools::call`). `uninstall_app` is offered and still asks.
 fn may_offer(tool: Tool) -> bool {
     !tool.needs_approval()
+        || asks_the_person(tool.name())
         || matches!(
             tool,
             Tool::SetCameraFeed
@@ -538,6 +548,12 @@ fn may_offer(tool: Tool) -> bool {
                 | Tool::DeleteSimulator
                 | Tool::WipeEmulatorData
         )
+}
+
+/// Whether a remote client's call to the tool named `name` is put to the person at the host. A
+/// host gives such a call time for the answer, and withdraws it when the client goes away.
+pub fn asks_the_person(name: &str) -> bool {
+    name == Tool::UninstallApp.name()
 }
 
 /// Every listed tool: [`REMOTE_TOOLS`], then [`REMOTE_HOST_TOOLS`].
@@ -887,6 +903,10 @@ impl RemoteTools {
                     .map_err(|error| ToolFailure::Failed(error.to_string()))?;
                 Ok(recording_answer(spec.tool, &device.name, &output))
             }
+            // The person who said no is at the host, not at the browser that reads this.
+            (Tool::UninstallApp, Err(ToolFailure::Denied(_))) => Err(ToolFailure::Denied(
+                "The uninstall was declined on the host Mac.".into(),
+            )),
             (_, result) => result,
         }
     }
@@ -1220,10 +1240,13 @@ mod tests {
     fn the_list_holds_no_tool_that_asks_erases_or_reaches_further() {
         for spec in REMOTE_TOOLS {
             assert!(may_offer(spec.tool), "{} asks first", spec.name());
-            // The two tools that erase data are listed on purpose: see the module documentation.
+            // The tools that erase data are listed on purpose: see the module documentation.
             assert!(
                 !spec.tool.erases_data()
-                    || matches!(spec.tool, Tool::DeleteSimulator | Tool::WipeEmulatorData),
+                    || matches!(
+                        spec.tool,
+                        Tool::DeleteSimulator | Tool::WipeEmulatorData | Tool::UninstallApp
+                    ),
                 "{} erases data",
                 spec.name()
             );
@@ -1265,6 +1288,7 @@ mod tests {
                 "launch_app",
                 "terminate_app",
                 "open_url",
+                "uninstall_app",
                 "read_logs",
                 "list_crash_reports",
                 "read_crash_report",
@@ -1380,7 +1404,6 @@ mod tests {
             "export_diagnostics",
             "build_and_run",
             "network_export_har",
-            "uninstall_app",
             "tap",
             "settle",
             "no_such_tool",

@@ -380,6 +380,13 @@ and the scopes of the Mac's Apps tab: All, Developer, Removable and Apple (All, 
 Removable and System on Android). A row's menu, also opened by a secondary click, copies the bundle
 identifier or package name to the browser's own clipboard.
 
+The menu of an app you installed (not a system one) ends with **Uninstall…**, which removes the app
+and its data (`uninstall_app`). Pairing a browser is not permission for that: the person at the Mac
+is asked every time, with the browser named, as for an agent, and no answer given earlier covers it.
+In `tether serve` the question appears in the daemon's terminal, and `--allow` cannot answer it in
+advance. A question nobody answers in two minutes is taken as a no, and closing the page withdraws
+it. The list is read again once the app is gone.
+
 On a simulator, the menu of an app you installed has **User Defaults…**, which shows what the app
 saved in its own preferences and its app groups (`get_user_defaults`), filtered by key, type or
 value; a row opens to the whole value, and its menu copies the key or the value. The page only

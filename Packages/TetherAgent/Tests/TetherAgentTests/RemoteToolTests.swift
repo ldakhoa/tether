@@ -12,7 +12,7 @@ import TetherCore
         #expect(names == [
             "describe_ui", "accessibility_audit", "shutdown_device", "boot_device", "edit_emulator", "duplicate_emulator",
             "rename_simulator", "delete_simulator", "wipe_emulator_data", "go_back", "hide_keyboard", "toggle_keyboard", "system_action", "rotate_crown",
-            "list_apps", "launch_app", "terminate_app", "open_url", "read_logs", "list_crash_reports", "read_crash_report",
+            "list_apps", "launch_app", "terminate_app", "open_url", "uninstall_app", "read_logs", "list_crash_reports", "read_crash_report",
             "get_device_settings", "set_device_setting", "set_location", "clear_location", "play_route",
             "set_device_language", "send_push_notification", "set_app_permission", "set_status_bar", "clear_status_bar",
             "start_recording", "stop_recording",
@@ -90,11 +90,42 @@ import TetherCore
         #expect(await fixture.registry.devices().contains { $0.name == "A" } == false)
     }
 
+    @Test func uninstallingIsTheOneListedCallThatAsksThePerson() async throws {
+        let fixture = Fixture(approvals: [.decide(.deny), .decide(.allowOnce)])
+        #expect(fixture.server.remoteTools(networkCapture: true).filter(\.asksThePerson).map(\.name) == ["uninstall_app"])
+
+        await #expect(throws: AgentRemoteToolError.failed("The uninstall was declined on the host Mac.")) {
+            try await uninstall(fixture)
+        }
+        #expect(try await !fixture.phone().events.contains(.uninstall("com.example.Notes")))
+
+        let output = try await uninstall(fixture)
+        #expect(!output.isError, "\(output.text)")
+        #expect(try await fixture.phone().events.contains(.uninstall("com.example.Notes")))
+        #expect(fixture.approvals.requests.map(\.detail) == Array(repeating: "Test Browser wants to remove the app and its data.", count: 2))
+    }
+
+    @Test func cancellingTheUninstallWithdrawsTheQuestion() async throws {
+        let fixture = Fixture(approvals: [.wait])
+        let call = Task { try await uninstall(fixture) }
+        #expect(await eventually { fixture.approvals.requests.count == 1 })
+        call.cancel()
+        #expect(await eventually(.seconds(2)) { fixture.approvals.withdrawnCount == 1 })
+        await #expect(throws: (any Error).self) { try await call.value }
+        #expect(try await !fixture.phone().events.contains(.uninstall("com.example.Notes")))
+    }
+
+    private func uninstall(_ fixture: Fixture) async throws -> AgentRemoteToolOutput {
+        try await fixture.server.callRemoteTool(
+            clientID: "browser-1", clientName: "Test Browser", deviceID: "FAKE-IPHONE",
+            tool: "uninstall_app", argumentsJSON: #"{"bundle_id":"com.example.Notes"}"#, timeout: .seconds(10)
+        )
+    }
+
     @Test func batchAndUnlistedToolsAreRefused() async throws {
         let fixture = Fixture()
         for (tool, arguments) in [
             ("batch", #"{"steps":[{"tool":"uninstall_app","arguments":{"bundle_id":"com.example.Notes"}}]}"#),
-            ("uninstall_app", #"{"bundle_id":"com.example.Notes"}"#),
             ("evaluate_webview_js", #"{"script":"1"}"#),
             ("paste_text", #"{"text":"hello"}"#),
             ("add_media", #"{"paths":["/tmp/photo.png"]}"#),

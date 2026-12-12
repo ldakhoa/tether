@@ -19,7 +19,7 @@ struct BrowserToolsTests {
     static let listed = [
         "describe_ui", "accessibility_audit", "shutdown_device", "boot_device", "edit_emulator", "duplicate_emulator",
         "rename_simulator", "delete_simulator", "wipe_emulator_data", "go_back", "hide_keyboard", "toggle_keyboard", "system_action", "rotate_crown",
-        "list_apps", "launch_app", "terminate_app", "open_url", "read_logs", "list_crash_reports", "read_crash_report",
+        "list_apps", "launch_app", "terminate_app", "open_url", "uninstall_app", "read_logs", "list_crash_reports", "read_crash_report",
         "get_device_settings", "set_device_setting", "set_location", "clear_location", "play_route",
         "set_device_language", "send_push_notification", "set_app_permission", "set_status_bar", "clear_status_bar",
         "start_recording", "stop_recording",
@@ -133,7 +133,6 @@ struct BrowserToolsTests {
         defer { fixture.cleanUp() }
         for (tool, arguments) in [
             ("batch", #"{"steps":[{"tool":"uninstall_app","arguments":{"bundle_id":"com.example.Notes"}}]}"#),
-            ("uninstall_app", #"{"bundle_id":"com.example.Notes"}"#),
             ("erase_device", "{}"),
             ("evaluate_webview_js", #"{"script":"1"}"#),
             ("write_app_file", #"{"bundle_id":"com.example.Notes","path":"a","content":"b"}"#),
@@ -214,6 +213,31 @@ struct BrowserToolsTests {
             if case .install(let url) = event { url.lastPathComponent == "Sample.ipa" } else { false }
         }
         #expect(installed == (decision != .deny))
+    }
+
+    @Test(arguments: [ApprovalDecision.allowOnce, .deny])
+    func uninstallingAsksThePersonAtTheMac(decision: ApprovalDecision) async throws {
+        let fixture = await Fixture()
+        defer { fixture.cleanUp() }
+        // The host gives such a call the time the question may take.
+        #expect(await fixture.runner.askingTools() == ["uninstall_app"])
+
+        let uninstall = Task {
+            try await fixture.call("uninstall_app", #"{"bundle_id":"com.example.Notes"}"#, on: "FAKE-IPHONE")
+        }
+        while fixture.approvals.current == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let request = try #require(fixture.approvals.current)
+        #expect(request.tool == "uninstall_app")
+        #expect(request.detail == "Test Browser wants to remove the app and its data.")
+        fixture.approvals.resolve(request.id, with: decision)
+
+        if decision == .deny {
+            await #expect(throws: RemoteToolRefusal.self) { try await uninstall.value }
+        } else {
+            #expect(try await !uninstall.value.isError)
+        }
+        let removed = try await fixture.phoneEvents().contains(.uninstall("com.example.Notes"))
+        #expect(removed == (decision != .deny))
     }
 
     @Test func aPairedBrowserCallsTheCoreThroughTheRealServer() async throws {

@@ -4,8 +4,9 @@ internal import TetherCoreFFI
 /// The tools a paired remote client (the browser page) may call, as the core lists them: a
 /// short list that reads the screen, apps, logs and diagnostic reports, starts and quits apps,
 /// and changes the device's reversible settings, and, with a second setting, captures network
-/// traffic on simulators and emulators. Pairing authorizes the listed calls. The list and
-/// the arguments each tool takes live in the core (`tether_core::tools::remote`).
+/// traffic on simulators and emulators. Pairing authorizes the listed calls, except the few that
+/// still ask the person at the host (`asksThePerson`). The list and the arguments each tool takes
+/// live in the core (`tether_core::tools::remote`).
 public struct AgentRemoteTool: Hashable, Sendable {
     /// The name to call it by, e.g. `describe_ui`.
     public var name: String
@@ -14,11 +15,14 @@ public struct AgentRemoteTool: Hashable, Sendable {
     /// False for a tool that acts on the Mac rather than on a device (`create_simulator`): a call
     /// to it names no device.
     public var takesDevice: Bool
+    /// Whether a call is put to the person at the host (`uninstall_app`), so it may wait for them.
+    public var asksThePerson: Bool
 
-    public init(name: String, title: String, takesDevice: Bool = true) {
+    public init(name: String, title: String, takesDevice: Bool = true, asksThePerson: Bool = false) {
         self.name = name
         self.title = title
         self.takesDevice = takesDevice
+        self.asksThePerson = asksThePerson
     }
 }
 
@@ -62,6 +66,18 @@ public enum AgentRemoteToolError: LocalizedError, Hashable, Sendable {
     }
 }
 
+extension AgentRemoteToolError {
+    /// What the core's `error` means to a remote client.
+    fileprivate init(_ error: any Error) {
+        switch error as? FfiRemoteToolError {
+        case .Refused(let message): self = .refused(message)
+        case .Failed(let message): self = .failed(message)
+        case .Cancelled: self = .cancelled
+        case nil: self = .failed(error.localizedDescription)
+        }
+    }
+}
+
 /// A tool that needs Tether.app, so the standalone daemon turns it down.
 public struct AgentToolNeedingApp: Sendable, Equatable {
     public var name: String
@@ -87,14 +103,18 @@ extension TetherAgentServer {
     /// Browser setting, which is off by default because captured traffic shows credentials.
     public func remoteTools(networkCapture: Bool = false) -> [AgentRemoteTool] {
         core.remoteTools(networkCapture: networkCapture).map {
-            AgentRemoteTool(name: $0.name, title: $0.title, takesDevice: $0.takesDevice)
+            AgentRemoteTool(
+                name: $0.name, title: $0.title, takesDevice: $0.takesDevice,
+                asksThePerson: $0.asksThePerson)
         }
     }
 
     /// Runs one remote call on a device (`deviceID` empty for a tool that takes none), recorded in
     /// the activity list under `clientName`. Runs whether or not the agent socket is listening.
-    /// Cancelling the task does not stop the call: the Swift bindings pass no cancellation on to
-    /// the core, so it runs until it finishes or `timeout` passes, and this returns as it did.
+    ///
+    /// A call that is put to the person (`AgentRemoteTool.asksThePerson`) is withdrawn when the
+    /// task is cancelled, unless it has started. Any other runs on until it finishes or `timeout`
+    /// passes, and this returns as it did: the Swift bindings pass no cancellation on to the core.
     public func callRemoteTool(
         clientID: String,
         clientName: String,
@@ -104,25 +124,41 @@ extension TetherAgentServer {
         timeout: Duration,
         networkCapture: Bool = false
     ) async throws(AgentRemoteToolError) -> AgentRemoteToolOutput {
+        let output: FfiRemoteToolOutput
+        if ffiRemoteToolAsksThePerson(name: tool) {
+            output = try await answer(
+                to: core.askRemoteTool(
+                    clientId: clientID, clientName: clientName, deviceId: deviceID, tool: tool,
+                    argumentsJson: argumentsJSON, timeout: timeout.timeInterval))
+        } else {
+            do {
+                output = try await core.callRemoteTool(
+                    clientId: clientID, clientName: clientName, deviceId: deviceID, tool: tool,
+                    argumentsJson: argumentsJSON, timeout: timeout.timeInterval,
+                    networkCapture: networkCapture
+                )
+            } catch {
+                throw AgentRemoteToolError(error)
+            }
+        }
+        return AgentRemoteToolOutput(
+            text: output.text,
+            images: output.images.map { AgentRemoteToolOutput.Image(mimeType: $0.mimeType, data: $0.data) },
+            isError: output.isError
+        )
+    }
+
+    /// Waits for a call that may be waiting for the person, telling the core when the task is
+    /// cancelled: cancelling a task does not reach it on its own.
+    private func answer(to call: FfiAskedCall) async throws(AgentRemoteToolError) -> FfiRemoteToolOutput {
         do {
-            let output = try await core.callRemoteTool(
-                clientId: clientID, clientName: clientName, deviceId: deviceID, tool: tool,
-                argumentsJson: argumentsJSON, timeout: timeout.timeInterval,
-                networkCapture: networkCapture
-            )
-            return AgentRemoteToolOutput(
-                text: output.text,
-                images: output.images.map { AgentRemoteToolOutput.Image(mimeType: $0.mimeType, data: $0.data) },
-                isError: output.isError
-            )
-        } catch let error as FfiRemoteToolError {
-            switch error {
-            case .Refused(let message): throw .refused(message)
-            case .Failed(let message): throw .failed(message)
-            case .Cancelled: throw .cancelled
+            return try await withTaskCancellationHandler {
+                try await call.result()
+            } onCancel: {
+                call.cancel()
             }
         } catch {
-            throw .failed(error.localizedDescription)
+            throw AgentRemoteToolError(error)
         }
     }
 
@@ -136,28 +172,10 @@ extension TetherAgentServer {
         file: URL,
         timeout: Duration
     ) async throws(AgentRemoteToolError) {
-        // The core is told to cancel by hand: cancelling a task does not reach it on its own.
-        let install = core.installUploadedApp(
-            clientId: clientID, clientName: clientName, deviceId: deviceID, stagedPath: file.path,
-            timeout: timeout.timeInterval
-        )
-        do {
-            let output = try await withTaskCancellationHandler {
-                try await install.result()
-            } onCancel: {
-                install.cancel()
-            }
-            if output.isError { throw AgentRemoteToolError.failed(output.text) }
-        } catch let error as AgentRemoteToolError {
-            throw error
-        } catch let error as FfiRemoteToolError {
-            switch error {
-            case .Refused(let message): throw .refused(message)
-            case .Failed(let message): throw .failed(message)
-            case .Cancelled: throw .cancelled
-            }
-        } catch {
-            throw .failed(error.localizedDescription)
-        }
+        let output = try await answer(
+            to: core.installUploadedApp(
+                clientId: clientID, clientName: clientName, deviceId: deviceID, stagedPath: file.path,
+                timeout: timeout.timeInterval))
+        if output.isError { throw .failed(output.text) }
     }
 }

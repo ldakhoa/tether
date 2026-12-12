@@ -3,15 +3,16 @@ import TetherAgent
 import TetherRemoteHost
 
 /// The debugging tools a paired browser calls, run by the same core agents use: the core holds
-/// the list and the arguments each tool may take, records each call in the activity list under
-/// the browser's name, and never asks the person (`TetherAgentServer.callRemoteTool`).
-/// Installing an app a browser uploaded does ask (`TetherAgentServer.installUploadedApp`).
+/// the list and the arguments each tool may take, and records each call in the activity list under
+/// the browser's name (`TetherAgentServer.callRemoteTool`). Uninstalling an app asks the person,
+/// and so does installing one a browser uploaded (`TetherAgentServer.installUploadedApp`).
 @MainActor
 final class AgentToolRunner: RemoteToolRunner {
     private weak var server: TetherAgentServer?
 
     /// A little under the host's own limit, so the core stops a slow call and says which.
     static let timeout: Duration = RemoteToolLimits.timeout - .seconds(5)
+    static let askingTimeout: Duration = RemoteToolLimits.askingTimeout - .seconds(5)
 
     init(server: TetherAgentServer) {
         self.server = server
@@ -26,12 +27,17 @@ final class AgentToolRunner: RemoteToolRunner {
         Set((server?.remoteTools() ?? []).filter { !$0.takesDevice }.map(\.name))
     }
 
+    func askingTools() async -> Set<String> {
+        Set((server?.remoteTools() ?? []).filter(\.asksThePerson).map(\.name))
+    }
+
     func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
         guard let server else { throw CancellationError() }
         do {
             let output = try await server.callRemoteTool(
                 clientID: call.clientID, clientName: call.clientName, deviceID: call.deviceID, tool: call.tool,
-                argumentsJSON: call.argumentsJSON, timeout: Self.timeout,
+                argumentsJSON: call.argumentsJSON,
+                timeout: await askingTools().contains(call.tool) ? Self.askingTimeout : Self.timeout,
                 networkCapture: call.allowsNetworkCapture
             )
             return RemoteToolOutput(

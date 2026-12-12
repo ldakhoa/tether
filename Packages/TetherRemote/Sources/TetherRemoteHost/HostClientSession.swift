@@ -449,7 +449,9 @@ actor HostClientSession {
                 } else if deviceID.isEmpty {
                     throw RemoteToolRefusal("The tool or device name is not valid.")
                 }
-                let output = try await withTimeout(RemoteToolLimits.timeout, what: tool) {
+                let asks = await runner.askingTools().contains(tool)
+                let limit = asks ? RemoteToolLimits.askingTimeout : RemoteToolLimits.timeout
+                let output = try await withTimeout(limit, what: tool) {
                     try await server.runBrowserTool(call, session: sessionID, on: runner)
                 }
                 result = .tool(RemoteToolLimits.reply(output))

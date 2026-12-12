@@ -103,7 +103,8 @@ Allow Debugging Tools in the Browser controls access to the panel.
   Identifier, and read-only views of an app's User Defaults (on a simulator) and data container
   (on a simulator or emulator, with downloads). Drop an `.ipa` or `.apk` on the mirror, or choose
   **Add Apps…**, to [install it](../Packages/TetherRemote/Web/README.md#installing-apps) once the
-  person at the Mac allows it.
+  person at the Mac allows it. **Uninstall…** in the menu of an app you installed removes it and
+  its data, once the person at the Mac allows that too.
 - **App actions**: simulator permissions for the app in front, the camera's placeholder and
   mirroring, and Core Animation debug overlays.
 - **Reports**: recent logs, and crash, hang and diagnostic reports to filter, read as summaries or

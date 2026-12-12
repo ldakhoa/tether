@@ -13,7 +13,7 @@ use tether_core::locale::{DeviceLocale, LocaleChange};
 use tether_core::model::SystemAction;
 use tether_core::testing::FakeEvent;
 use tether_core::tools::app_files::MAX_REMOTE_FILE_BYTES;
-use tether_core::tools::remote::RemoteTools;
+use tether_core::tools::remote::{RemoteTools, asks_the_person};
 use tether_core::tools::{Content, ToolFailure};
 use tether_core::user_defaults::DomainKind;
 use tokio_util::sync::CancellationToken;
@@ -551,6 +551,71 @@ async fn a_browser_opens_a_link_without_asking_and_an_agent_still_asks() {
 }
 
 #[tokio::test]
+async fn a_browser_uninstalls_an_app_only_after_the_person_at_the_host_allows_it() {
+    let h = Harness::new(vec![
+        Some(ApprovalDecision::Deny),
+        Some(ApprovalDecision::AllowForSession),
+        Some(ApprovalDecision::Deny),
+    ]);
+    let arguments = r#"{"bundle_id":"com.example.Notes"}"#;
+    assert_eq!(
+        call(&h, "uninstall_app", arguments).await,
+        Err(ToolFailure::Denied(
+            "The uninstall was declined on the host Mac.".into()
+        ))
+    );
+    assert!(h.phone().events().is_empty());
+
+    call(&h, "uninstall_app", arguments).await.unwrap();
+    assert_eq!(
+        h.phone().events(),
+        vec![FakeEvent::Uninstall("com.example.Notes".into())]
+    );
+    // An answer for the session does not cover the next removal.
+    let again = call(&h, "uninstall_app", arguments).await;
+    assert!(matches!(again, Err(ToolFailure::Denied(_))), "{again:?}");
+
+    let asked = h.approvals.asked.lock().unwrap();
+    assert_eq!(asked.len(), 3);
+    for request in asked.iter() {
+        assert_eq!(
+            request.title,
+            "Uninstall com.example.Notes from Fake iPhone?"
+        );
+        assert_eq!(
+            request.detail.as_deref(),
+            Some("Test Browser wants to remove the app and its data.")
+        );
+        assert!(request.erases_data && request.asked_every_time);
+    }
+    assert!(asks_the_person("uninstall_app"));
+}
+
+#[tokio::test]
+async fn a_browser_that_goes_away_withdraws_its_uninstall_question() {
+    let h = Harness::new(vec![None]);
+    let cancel = CancellationToken::new();
+    let remote = RemoteTools::new(h.host.clone());
+    let (answer, ()) = tokio::join!(
+        remote.call(
+            browser(),
+            "FAKE-IPHONE",
+            "uninstall_app",
+            r#"{"bundle_id":"com.example.Notes"}"#,
+            Duration::from_secs(10),
+            cancel.clone(),
+        ),
+        async {
+            eventually(|| !h.approvals.asked_titles().is_empty()).await;
+            cancel.cancel();
+        }
+    );
+    assert_eq!(answer, Err(ToolFailure::Cancelled));
+    assert_eq!(h.approvals.withdrawn.load(Ordering::SeqCst), 1);
+    assert!(h.phone().events().is_empty());
+}
+
+#[tokio::test]
 async fn tools_outside_the_list_never_reach_the_device() {
     let h = Harness::new(vec![]);
     for (tool, arguments) in [
@@ -558,7 +623,6 @@ async fn tools_outside_the_list_never_reach_the_device() {
             "batch",
             r#"{"steps":[{"tool":"uninstall_app","arguments":{"bundle_id":"com.example.Notes"}}]}"#,
         ),
-        ("uninstall_app", r#"{"bundle_id":"com.example.Notes"}"#),
         ("erase_device", "{}"),
         ("tap", r#"{"x":1,"y":1}"#),
     ] {
@@ -935,6 +999,7 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "launch_app",
             "terminate_app",
             "open_url",
+            "uninstall_app",
             "read_logs",
             "list_crash_reports",
             "read_crash_report",

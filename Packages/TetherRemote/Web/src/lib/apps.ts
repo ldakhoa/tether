@@ -19,6 +19,20 @@ export function isDeveloperApp(app: InstalledAppEntry): boolean {
   return app.developer ?? !app.system;
 }
 
+/** Whether the Apps tab offers to uninstall `app`: one the person installed, on a host that can. */
+export function canUninstall(app: InstalledAppEntry, tools: ReadonlySet<string>): boolean {
+  return tools.has('uninstall_app') && !app.system && (app.removable ?? true);
+}
+
+/** The host asks its person before it uninstalls anything, and the answer may take a while. */
+export function uninstallWaitingMessage(appName: string): string {
+  return `Uninstalling ${appName}: allow it on the Mac.`;
+}
+
+export function uninstalledMessage(appName: string): string {
+  return `Uninstalled ${appName}.`;
+}
+
 function inScope(app: InstalledAppEntry, scope: AppScope, isAndroid: boolean): boolean {
   switch (scope) {
     case 'developer': return isDeveloperApp(app);

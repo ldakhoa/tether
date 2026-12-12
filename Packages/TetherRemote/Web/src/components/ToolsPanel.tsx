@@ -49,7 +49,9 @@ import { Icon } from './Icon.tsx';
 import { NetworkTab } from './NetworkTab.tsx';
 import { WebViewsTab } from './WebViewsTab.tsx';
 import { forPeople } from '../lib/wording.ts';
-import { appScopeOptions, appsInList, isDeveloperApp } from '../lib/apps.ts';
+import {
+  appScopeOptions, appsInList, canUninstall, isDeveloperApp, uninstalledMessage, uninstallWaitingMessage,
+} from '../lib/apps.ts';
 import type { AppScope } from '../lib/apps.ts';
 import { AppRow } from './AppRow.tsx';
 import { UserDefaultsView } from './UserDefaultsView.tsx';
@@ -453,6 +455,27 @@ export function ToolsPanel({
     }
   }
 
+  async function handleUninstall(app: InstalledApp) {
+    const key = `uninstall_app:${app.bundleId}`;
+    const name = app.name || app.bundleId;
+    const generation = generationRef.current;
+    setBusyApps((prev) => new Set(prev).add(key));
+    setAppsStatus(uninstallWaitingMessage(name));
+    try {
+      replyText(await callTool('uninstall_app', { bundle_id: app.bundleId }), 'answer');
+      await refreshApps();
+      if (generation === generationRef.current) setAppsStatus(uninstalledMessage(name));
+    } catch (error) {
+      if (!(error instanceof StaleReply)) setAppsStatus(errorMessage(error));
+    } finally {
+      setBusyApps((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    }
+  }
+
   const noRunningDevice = !device;
   const needsRunningDevice = activeTab !== 'info' && activeTab !== 'agent';
   const selectedIndex = visibleTabs.findIndex((tab) => tab.id === activeTab);
@@ -621,6 +644,8 @@ export function ToolsPanel({
                     onLaunch={() => handleAppAction('launch_app', app)}
                     onQuit={() => handleAppAction('terminate_app', app)}
                     onCopyID={() => copyBundleID(app)}
+                    onUninstall={canUninstall(app, toolNames) ? () => handleUninstall(app) : undefined}
+                    uninstalling={busyApps.has(`uninstall_app:${app.bundleId}`)}
                     onUserDefaults={toolNames.has('get_user_defaults') && device?.kind === 'simulator' && !app.system
                       ? () => setAppData({ view: 'defaults', app })
                       : undefined}

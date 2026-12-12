@@ -61,8 +61,9 @@ public struct RemoteToolRefusal: Error, LocalizedError, Sendable, Hashable {
 ///
 /// The host checks each call against `tools()` and its own limits before passing it on, and caps
 /// what comes back; a runner keeps its own list as well, so a call that gets past the host
-/// still meets one. Calls never ask the person anything: pairing is the authorization and the
-/// list is the limit. Installing an uploaded app is not a call: see `RemoteAppInstaller`.
+/// still meets one. Pairing is the authorization and the list is the limit: a call asks the person
+/// nothing, unless it is one of `askingTools()`. Installing an uploaded app is not a call: see
+/// `RemoteAppInstaller`.
 public protocol RemoteToolRunner: Sendable {
     /// The tools a paired client may call, the `network_*` tools included when the runner has
     /// them: the host leaves those out while network capture in the browser is off.
@@ -71,6 +72,9 @@ public protocol RemoteToolRunner: Sendable {
     /// simulator). A call to one names no device, and the host refuses one that does; a call to any
     /// other tool must name a device.
     func hostTools() async -> Set<String>
+    /// The names of the tools in `tools()` whose calls are put to the person at the host, so may
+    /// run for `RemoteToolLimits.askingTimeout`.
+    func askingTools() async -> Set<String>
     /// Runs one call. Throws `RemoteToolRefusal` (or any error, reported as a failure) when the
     /// call did not run. Cancelled when the client goes away or the call takes too long.
     func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput
@@ -79,6 +83,8 @@ public protocol RemoteToolRunner: Sendable {
 extension RemoteToolRunner {
     /// No tool acts on the Mac unless a runner says so.
     public func hostTools() async -> Set<String> { [] }
+    /// No call asks the person unless a runner says so.
+    public func askingTools() async -> Set<String> { [] }
 }
 
 /// A `RemoteToolRunner` that can also install an app file a paired browser uploaded. Unlike a
@@ -107,6 +113,9 @@ public enum RemoteToolLimits {
     public static let maxConcurrentCalls = 4
     /// How long a call may run before the host stops it.
     public static let timeout: Duration = .seconds(60)
+    /// The same for a call that is put to the person at the host: the two minutes the question
+    /// stays up, and the time to run it.
+    public static let askingTimeout: Duration = .seconds(3 * 60)
 
     /// The reply for `output`, within the limits: text cut on a character boundary and images
     /// past the budget left out, with `truncated` set and a line saying what was cut.
