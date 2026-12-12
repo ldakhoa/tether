@@ -2,12 +2,13 @@
 
 mod common;
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::*;
 use serde_json::Value;
 use tether_core::app_files::AppContainer;
-use tether_core::host::{ActivityOutcome, AgentClient};
+use tether_core::host::{ActivityOutcome, AgentClient, ApprovalDecision};
 use tether_core::locale::{DeviceLocale, LocaleChange};
 use tether_core::model::SystemAction;
 use tether_core::testing::FakeEvent;
@@ -1890,4 +1891,88 @@ async fn without_an_app_host_a_browser_is_told_the_settings_are_not_here() {
         matches!(&result, Err(ToolFailure::Invalid(m)) if m.contains("not available")),
         "{result:?}"
     );
+}
+
+/// A file a browser uploaded, kept under its own name as the host keeps it.
+fn uploaded(name: &str) -> String {
+    let path = scratch_dir("upload").join(name);
+    std::fs::write(&path, b"PK\x03\x04").unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+async fn install(
+    h: &Harness,
+    path: &str,
+    cancel: CancellationToken,
+) -> Result<tether_core::tools::ToolOutput, ToolFailure> {
+    RemoteTools::new(h.host.clone())
+        .install_uploaded_app(
+            browser(),
+            "FAKE-IPHONE",
+            path,
+            Duration::from_secs(10),
+            cancel,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn an_uploaded_app_is_installed_only_after_the_person_at_the_host_allows_it() {
+    let h = Harness::new(vec![
+        Some(ApprovalDecision::Deny),
+        Some(ApprovalDecision::AllowOnce),
+    ]);
+    let path = uploaded("Sample.ipa");
+    assert_eq!(
+        install(&h, &path, CancellationToken::new()).await,
+        Err(ToolFailure::Denied(
+            "The install was declined on the host Mac.".into()
+        ))
+    );
+    assert!(h.phone().events().is_empty());
+
+    let answer = install(&h, &path, CancellationToken::new()).await.unwrap();
+    assert_eq!(answer.joined_text(), "Installed Sample.ipa on Fake iPhone.");
+    assert_eq!(h.phone().events(), vec![FakeEvent::Install(path.into())]);
+    assert_eq!(
+        h.approvals.asked_titles(),
+        vec!["Install Sample.ipa on Fake iPhone?"; 2]
+    );
+}
+
+#[tokio::test]
+async fn cancelling_an_upload_withdraws_the_question() {
+    let h = Harness::new(vec![None]);
+    let path = uploaded("Sample.ipa");
+    let cancel = CancellationToken::new();
+    let (answer, ()) = tokio::join!(install(&h, &path, cancel.clone()), async {
+        eventually(|| !h.approvals.asked_titles().is_empty()).await;
+        cancel.cancel();
+    });
+    assert_eq!(answer, Err(ToolFailure::Cancelled));
+    assert_eq!(h.approvals.withdrawn.load(Ordering::SeqCst), 1);
+    assert!(h.phone().events().is_empty());
+}
+
+#[tokio::test]
+async fn an_upload_nobody_can_be_asked_about_is_not_installed() {
+    let h = Harness::new(vec![Some(ApprovalDecision::NobodyToAsk)]);
+    let message = install(&h, &uploaded("Sample.ipa"), CancellationToken::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("--allow install_app"), "{message}");
+    assert!(h.phone().events().is_empty());
+}
+
+#[tokio::test]
+async fn an_uploaded_file_of_the_wrong_kind_is_refused_before_asking() {
+    let h = Harness::new(vec![]);
+    let message = install(&h, &uploaded("Sample.apk"), CancellationToken::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("Sample.apk is an .apk"), "{message}");
+    assert!(!message.contains('/'), "{message}");
+    assert!(h.approvals.asked_titles().is_empty());
 }

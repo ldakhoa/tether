@@ -124,4 +124,39 @@ extension TetherAgentServer {
             throw .failed(error.localizedDescription)
         }
     }
+
+    /// Installs the app file a paired browser uploaded, after asking the person as for an agent's
+    /// `install_app`: pairing a browser is not consent to install. Cancelling the task withdraws
+    /// the question; an install that has already started finishes, and this returns as it did.
+    public func installUploadedApp(
+        clientID: String,
+        clientName: String,
+        deviceID: String,
+        file: URL,
+        timeout: Duration
+    ) async throws(AgentRemoteToolError) {
+        // The core is told to cancel by hand: cancelling a task does not reach it on its own.
+        let install = core.installUploadedApp(
+            clientId: clientID, clientName: clientName, deviceId: deviceID, stagedPath: file.path,
+            timeout: timeout.timeInterval
+        )
+        do {
+            let output = try await withTaskCancellationHandler {
+                try await install.result()
+            } onCancel: {
+                install.cancel()
+            }
+            if output.isError { throw AgentRemoteToolError.failed(output.text) }
+        } catch let error as AgentRemoteToolError {
+            throw error
+        } catch let error as FfiRemoteToolError {
+            switch error {
+            case .Refused(let message): throw .refused(message)
+            case .Failed(let message): throw .failed(message)
+            case .Cancelled: throw .cancelled
+            }
+        } catch {
+            throw .failed(error.localizedDescription)
+        }
+    }
 }

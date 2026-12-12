@@ -1,16 +1,18 @@
 //! The tools a paired remote client (the browser page) may call, for `TetherRemoteHost`. The
 //! list and its limits live in `tether_core::tools::remote`; this only carries calls across.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use tether_core::host::AgentClient;
 use tether_core::tools::remote::RemoteTools;
 use tether_core::tools::standalone::{NOT_STANDALONE, Refusal};
-use tether_core::tools::{Content, ToolFailure};
+use tether_core::tools::{Content, ToolFailure, ToolOutput};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::on_runtime;
 use crate::server::FfiAgentServer;
+use crate::{on_runtime, runtime};
 
 /// A tool a remote client may call.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -54,6 +56,59 @@ impl From<ToolFailure> for FfiRemoteToolError {
             ToolFailure::Failed(message) | ToolFailure::Denied(message) => Self::Failed { message },
             ToolFailure::Cancelled => Self::Cancelled,
         }
+    }
+}
+
+fn remote_tool_output(output: ToolOutput) -> FfiRemoteToolOutput {
+    let mut text = Vec::new();
+    let mut images = Vec::new();
+    for content in output.content {
+        match content {
+            Content::Text(line) => text.push(line),
+            Content::Image { data, mime_type } => images.push(FfiRemoteToolImage {
+                mime_type: mime_type.to_owned(),
+                data,
+            }),
+        }
+    }
+    FfiRemoteToolOutput {
+        text: text.join("\n"),
+        images,
+        is_error: output.is_error,
+    }
+}
+
+type InstallOutcome = Option<Result<FfiRemoteToolOutput, FfiRemoteToolError>>;
+
+/// An app a paired browser uploaded, being installed. Cancelling withdraws the question put to
+/// the person at the host; an install that has started finishes, and `result` says how it went.
+#[derive(uniffi::Object)]
+pub struct FfiAppInstall {
+    receiver: watch::Receiver<InstallOutcome>,
+    token: CancellationToken,
+}
+
+#[uniffi::export]
+impl FfiAppInstall {
+    /// Waits for the install to finish. Can be awaited more than once.
+    pub async fn result(&self) -> Result<FfiRemoteToolOutput, FfiRemoteToolError> {
+        let mut receiver = self.receiver.clone();
+        match receiver.wait_for(Option::is_some).await {
+            Ok(outcome) => outcome
+                .clone()
+                .unwrap_or(Err(FfiRemoteToolError::Cancelled)),
+            Err(_) => Err(FfiRemoteToolError::Cancelled),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.token.cancel();
+    }
+}
+
+impl Drop for FfiAppInstall {
+    fn drop(&mut self) {
+        self.token.cancel();
     }
 }
 
@@ -133,21 +188,37 @@ impl FfiAgentServer {
                 .await
         })
         .await?;
-        let mut text = Vec::new();
-        let mut images = Vec::new();
-        for content in output.content {
-            match content {
-                Content::Text(line) => text.push(line),
-                Content::Image { data, mime_type } => images.push(FfiRemoteToolImage {
-                    mime_type: mime_type.to_owned(),
-                    data,
-                }),
-            }
-        }
-        Ok(FfiRemoteToolOutput {
-            text: text.join("\n"),
-            images,
-            is_error: output.is_error,
-        })
+        Ok(remote_tool_output(output))
+    }
+
+    /// Installs the app file a paired browser uploaded to `device_id`, which the host keeps at
+    /// `staged_path`. It asks the person as `install_app` does for an agent, and is recorded in
+    /// the activity list as `client_name`'s. See `RemoteTools::install_uploaded_app`.
+    pub fn install_uploaded_app(
+        &self,
+        client_id: String,
+        client_name: String,
+        device_id: String,
+        staged_path: String,
+        timeout: Duration,
+    ) -> Arc<FfiAppInstall> {
+        let tools = RemoteTools::new(self.tool_host());
+        let token = CancellationToken::new();
+        let cancel = token.clone();
+        let (sender, receiver) = watch::channel(None);
+        let client = AgentClient {
+            id: client_id,
+            name: client_name,
+            version: None,
+        };
+        runtime().spawn(async move {
+            let result = tools
+                .install_uploaded_app(client, &device_id, &staged_path, timeout, cancel)
+                .await
+                .map(remote_tool_output)
+                .map_err(Into::into);
+            let _ = sender.send(Some(result));
+        });
+        Arc::new(FfiAppInstall { receiver, token })
     }
 }

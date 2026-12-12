@@ -1,6 +1,6 @@
 //! The tools a paired remote client may call: the debugging panel of the browser page.
 //!
-//! Pairing is the authorization here and this list is the limit. A remote call is never put to
+//! Pairing is the authorization here and this list is the limit. A call on the list is never put to
 //! the person at the Mac as a question, so the list holds tools that read the screen, apps, logs
 //! and diagnostic reports, start and quit apps, read an app's UIKit views through LookinServer,
 //! read what an app saved, or change reversible settings on the device. It excludes tools that
@@ -19,6 +19,11 @@
 //! does on the Mac; like a touch it stores nothing.
 //! `toggle_mute` stays out: it flips a setting rather than opening anything, simulators have no
 //! ring/silent switch, and the page mutes a simulator with `set_device_setting` `volume` instead.
+//!
+//! Installing an app is not on the list and is not a call a browser can name: pairing a browser is
+//! not consent to install. A browser sends the app file to the host instead, and
+//! [`RemoteTools::install_uploaded_app`] runs `install_app` on the copy the host keeps, which asks
+//! the person at the Mac (or in the daemon's terminal) as it does for an agent.
 //!
 //! `boot_device` starts a shut-down simulator or emulator, as the protocol's own `Boot` message
 //! does; it is listed for its `cold_boot` option, which starts an Android emulator without the
@@ -129,6 +134,7 @@ use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput, ToolSession};
 use crate::device::with_cancellation;
 use crate::host::AgentClient;
 use crate::model::DeviceKind;
+use crate::terminal::NOBODY_HERE_PREFIX;
 
 /// The longest argument object a remote client may send, in bytes of JSON.
 pub const MAX_ARGUMENTS_BYTES: usize = 64 * 1024;
@@ -854,6 +860,46 @@ impl RemoteTools {
         }
     }
 
+    /// Installs an app file a paired browser uploaded, which the host keeps at `staged_path`
+    /// under the file's own name. This is the one remote request put to the person at the host:
+    /// it runs `install_app` as an agent's call does, with the same question, the same answers
+    /// and the same `--allow`. `cancel` withdraws the question; an install that has started
+    /// finishes. What comes back names the file, never the folder it was kept in.
+    pub async fn install_uploaded_app(
+        &self,
+        client: AgentClient,
+        device_id: &str,
+        staged_path: &str,
+        timeout: Duration,
+        cancel: CancellationToken,
+    ) -> Result<ToolOutput, ToolFailure> {
+        if !self.host.offers(Tool::InstallApp) {
+            return Err(ToolFailure::Invalid(
+                "Installing apps is not available in this Tether.".into(),
+            ));
+        }
+        let arguments = Map::from_iter([
+            ("device".to_owned(), Value::String(device_id.to_owned())),
+            ("path".to_owned(), Value::String(staged_path.to_owned())),
+        ]);
+        let session = ToolSession::new(Arc::clone(&self.host), client);
+        let call = with_cancellation(
+            cancel.clone(),
+            session.call(Tool::InstallApp.name(), &arguments),
+        );
+        let result = tokio::select! {
+            result = call => result,
+            _ = tokio::time::sleep(timeout) => {
+                cancel.cancel();
+                Err(ToolFailure::Failed(format!(
+                    "The install took longer than {} and was stopped.",
+                    super::session::describe_duration(timeout)
+                )))
+            }
+        };
+        install_answer(result, staged_path)
+    }
+
     /// Lets `client` save one more snapshot on the device it named, counting the snapshots it
     /// saved that are still there.
     async fn reserve_snapshot(
@@ -1085,9 +1131,71 @@ impl Drop for SimulatorReservation<'_> {
     }
 }
 
+/// What a browser is told about installing its upload: the tool's own answer, in words for
+/// someone who is not at the host and without the host's folder for the upload.
+fn install_answer(
+    result: Result<ToolOutput, ToolFailure>,
+    staged_path: &str,
+) -> Result<ToolOutput, ToolFailure> {
+    let path = std::path::Path::new(staged_path);
+    let folder = path
+        .parent()
+        .map(|folder| format!("{}/", folder.display()))
+        .unwrap_or_default();
+    // Some programs name the folder by the path its symlink leads to.
+    let scrub = |message: String| {
+        if folder.is_empty() {
+            return message;
+        }
+        message
+            .replace(&format!("/private{folder}"), "")
+            .replace(&folder, "")
+    };
+    match result {
+        Ok(mut output) => {
+            for content in &mut output.content {
+                if let Content::Text(text) = content {
+                    *text = scrub(std::mem::take(text));
+                }
+            }
+            Ok(output)
+        }
+        Err(ToolFailure::Denied(_)) => Err(ToolFailure::Denied(
+            "The install was declined on the host Mac.".into(),
+        )),
+        Err(ToolFailure::Failed(message)) if message.starts_with(NOBODY_HERE_PREFIX) => {
+            Err(ToolFailure::Failed(
+                "Nobody at the host Mac could be asked, so the app was not installed. Run `tether serve` in a terminal you watch, or start it with `--allow install_app`."
+                    .into(),
+            ))
+        }
+        Err(ToolFailure::Failed(message)) => Err(ToolFailure::Failed(scrub(message))),
+        Err(ToolFailure::Invalid(message)) => Err(ToolFailure::Invalid(scrub(message))),
+        Err(ToolFailure::Cancelled) => Err(ToolFailure::Cancelled),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_install_answer_keeps_the_upload_folder_out() {
+        let staged = "/var/folders/x/TetherApp-1/Sample.apk";
+        let failed = install_answer(
+            Err(ToolFailure::Failed(
+                "adb: failed to install /private/var/folders/x/TetherApp-1/Sample.apk (also /var/folders/x/TetherApp-1/Sample.apk)"
+                    .into(),
+            )),
+            staged,
+        );
+        assert_eq!(
+            failed,
+            Err(ToolFailure::Failed(
+                "adb: failed to install Sample.apk (also Sample.apk)".into()
+            ))
+        );
+    }
 
     #[test]
     fn the_list_holds_no_tool_that_asks_erases_or_reaches_further() {
