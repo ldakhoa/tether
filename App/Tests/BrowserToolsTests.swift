@@ -16,7 +16,8 @@ import TetherRemoteKit
 struct BrowserToolsTests {
     /// The tools the browser panel uses. Each must stay a tool of the core's catalog.
     static let listed = [
-        "describe_ui", "accessibility_audit", "shutdown_device", "boot_device", "edit_emulator", "duplicate_emulator", "go_back", "hide_keyboard", "system_action", "rotate_crown",
+        "describe_ui", "accessibility_audit", "shutdown_device", "boot_device", "edit_emulator", "duplicate_emulator",
+        "rename_simulator", "delete_simulator", "wipe_emulator_data", "go_back", "hide_keyboard", "system_action", "rotate_crown",
         "list_apps", "launch_app", "terminate_app", "read_logs", "list_crash_reports", "read_crash_report",
         "get_device_settings", "set_device_setting", "set_location", "clear_location", "play_route",
         "set_device_language", "send_push_notification", "set_app_permission", "set_status_bar", "clear_status_bar",
@@ -112,6 +113,20 @@ struct BrowserToolsTests {
         #expect(fixture.approvals.requests.isEmpty)
     }
 
+    /// The page asks its own person first, so the person at the Mac is not asked again; a real
+    /// device is still refused by the tool.
+    @Test func aBrowserDeletesASimulatorWithoutAskingTheMac() async throws {
+        let fixture = await Fixture()
+        defer { fixture.cleanUp() }
+        let deleted = try await fixture.call("delete_simulator", on: "FAKE-IPAD")
+        #expect(!deleted.isError, "\(deleted.text)")
+        await fixture.registry.refresh()
+        #expect(await !fixture.registry.devices().contains { $0.id == "FAKE-IPAD" })
+        let phone = try? await fixture.call("delete_simulator", on: "FAKE-PHONE")
+        #expect(phone == nil || phone?.isError == true)
+        #expect(fixture.approvals.requests.isEmpty)
+    }
+
     @Test func anUnlistedToolAndBatchAreRefusedBeforeTheDevice() async throws {
         let fixture = await Fixture()
         defer { fixture.cleanUp() }
@@ -119,7 +134,6 @@ struct BrowserToolsTests {
             ("batch", #"{"steps":[{"tool":"uninstall_app","arguments":{"bundle_id":"com.example.Notes"}}]}"#),
             ("uninstall_app", #"{"bundle_id":"com.example.Notes"}"#),
             ("erase_device", "{}"),
-            ("wipe_emulator_data", #"{"device":"FAKE-IPAD"}"#),
             ("evaluate_webview_js", #"{"script":"1"}"#),
             ("write_app_file", #"{"bundle_id":"com.example.Notes","path":"a","content":"b"}"#),
             ("set_user_default", #"{"bundle_id":"com.example.Notes","key":"a","value":1}"#),

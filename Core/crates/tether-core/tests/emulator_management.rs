@@ -165,10 +165,17 @@ fn wipe_emulator_data_always_asks_and_erases_data() {
 }
 
 #[test]
-fn a_paired_browser_can_never_wipe_an_emulator() {
-    assert!(remote_tool("wipe_emulator_data").is_none());
+fn a_paired_browser_wipes_only_through_the_tool_itself() {
+    // Listed, after the page's own confirmation, with no argument but the device the call names.
+    let wipe = remote_tool("wipe_emulator_data").unwrap();
+    assert!(wipe.arguments.is_empty() && wipe.takes_device());
     for remote in REMOTE_TOOLS.iter().chain(REMOTE_HOST_TOOLS.iter()) {
-        assert!(!remote.tool.erases_data(), "{}", remote.name());
+        assert!(
+            !remote.tool.erases_data()
+                || matches!(remote.tool, Tool::WipeEmulatorData | Tool::DeleteSimulator),
+            "{}",
+            remote.name()
+        );
         assert!(
             remote.arguments.iter().all(|a| !a.contains("wipe")),
             "{}",

@@ -1,11 +1,13 @@
 //! The tools a paired remote client may call: the debugging panel of the browser page.
 //!
 //! Pairing is the authorization here and this list is the limit. A remote call is never put to
-//! the person as a question, so the list holds tools that read the screen, apps, logs and
-//! diagnostic reports, start and quit apps, read an app's UIKit views through LookinServer, read
-//! what an app saved, or change reversible settings on the device. It excludes tools that erase
-//! data, write or delete an app's files, run JavaScript in a web view, build or need the person's
-//! approval, with the exceptions below. Each tool also takes only the arguments listed with it,
+//! the person at the Mac as a question, so the list holds tools that read the screen, apps, logs
+//! and diagnostic reports, start and quit apps, read an app's UIKit views through LookinServer,
+//! read what an app saved, or change reversible settings on the device. It excludes tools that
+//! erase data, write or delete an app's files, run JavaScript in a web view, build or need the
+//! person's approval, with the exceptions below. The largest exception: a paired browser can
+//! delete simulators and Android emulators on the Mac, and wipe an emulator's data (see "Deleting
+//! and wiping" below). Each tool also takes only the arguments listed with it,
 //! so a listed tool cannot be stretched (`launch_app` takes no environment, which on a simulator
 //! could load code into the app). `batch` is not listed, so no call reaches another tool through
 //! it.
@@ -57,9 +59,11 @@
 //! AVD ID can be made from ([`check_remote_simulator_name`]), an emulator whose AVD ID is taken is
 //! refused by the host rather than overwritten, `temporary` is not offered (it ties a simulator to
 //! an agent's connection, which a remote call does not have), and one client may have at most
-//! [`MAX_REMOTE_SIMULATORS`] of the simulators and emulators it made on the Mac at once. Deleting
-//! stays out: `delete_simulator` erases data and asks the person, so the page offers no delete and
-//! the person removes a simulator or an emulator in Tether on the Mac.
+//! [`MAX_REMOTE_SIMULATORS`] of the simulators and emulators it made on the Mac at once.
+//!
+//! `rename_simulator` changes the name a simulator or an Android emulator is listed under, as
+//! Rename… in Tether's menu does: the id stays and nothing is erased. The new name passes
+//! [`check_remote_simulator_name`].
 //!
 //! `edit_emulator` and `duplicate_emulator` act on a shut-down Android emulator the call names.
 //! Neither erases or overwrites: editing changes the name, memory, cores and boot option (the
@@ -67,6 +71,25 @@
 //! taken is refused. A new name given to either passes [`check_remote_simulator_name`], memory and
 //! cores are bounded by the tool's own parsing, and a duplicate counts against the same
 //! [`MAX_REMOTE_SIMULATORS`] as the simulators and emulators the client created.
+//!
+//! Deleting and wiping. A paired browser can erase simulators and Android emulators on the Mac:
+//! `delete_simulator` deletes any simulator or Android emulator, with every app and all the data
+//! on it, and `wipe_emulator_data` erases a shut-down Android emulator's apps and data. These are
+//! the devices Tether's own menu on the Mac can delete or wipe, whoever made them; a browser is
+//! not limited to the ones it created. For an agent both tools ask the person at the Mac every
+//! time. For a browser they do not: the page shows its own confirmation, with the words of the
+//! Mac's dialog, and that confirmation in the browser is the only question asked. Anyone holding a
+//! paired browser can therefore erase every simulator and emulator on the Mac, and pairing a
+//! browser should be treated that way. What still holds: the tools' own refusals run first (a real
+//! device is never deleted or wiped, an emulator is wiped only while shut down), neither takes
+//! any argument besides the device the call names, and each call is in the activity list under
+//! the browser's name with a note that nobody was asked on the Mac. A deleted simulator or
+//! emulator that the browser made stops counting against [`MAX_REMOTE_SIMULATORS`] at once.
+//!
+//! To limit a browser to the simulators and emulators it made itself, [`RemoteTools::call`]
+//! would refuse `delete_simulator` and `wipe_emulator_data` for a device that is not among the
+//! ids [`RemoteSimulators`] recorded for that client (kept in memory while Tether runs, so a
+//! restart would leave the browser able to erase none of them).
 //!
 //! Tether's own settings are listed too, as host tools: `get_tether_settings` and
 //! `set_tether_setting`, so the page can offer a Settings window of its own. They reach exactly
@@ -179,7 +202,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 56] = [
+pub const REMOTE_TOOLS: [RemoteTool; 59] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "reading_order", "format"],
@@ -203,6 +226,20 @@ pub const REMOTE_TOOLS: [RemoteTool; 56] = [
     RemoteTool {
         tool: Tool::DuplicateEmulator,
         arguments: &["name"],
+    },
+    // Tether's own menu for a simulator or an emulator: rename, and, after the page's own
+    // confirmation, delete and wipe (see the module documentation).
+    RemoteTool {
+        tool: Tool::RenameSimulator,
+        arguments: &["name"],
+    },
+    RemoteTool {
+        tool: Tool::DeleteSimulator,
+        arguments: &[],
+    },
+    RemoteTool {
+        tool: Tool::WipeEmulatorData,
+        arguments: &[],
     },
     RemoteTool {
         tool: Tool::GoBack,
@@ -465,13 +502,18 @@ pub const REMOTE_TOOLS: [RemoteTool; 56] = [
 
 // Camera approval depends on the source. Remote camera calls are checked below before
 // they reach ToolSession, which still applies Mac-camera approval to other callers.
-// `network_start` is answered by the host's network-capture setting, and `set_tether_setting`
-// by pairing (see `RemoteTools::call`).
+// `network_start` is answered by the host's network-capture setting, `set_tether_setting` by
+// pairing, and `delete_simulator` and `wipe_emulator_data` by the page's own confirmation (see
+// `RemoteTools::call`).
 fn may_offer(tool: Tool) -> bool {
     !tool.needs_approval()
         || matches!(
             tool,
-            Tool::SetCameraFeed | Tool::NetworkStart | Tool::SetTetherSetting
+            Tool::SetCameraFeed
+                | Tool::NetworkStart
+                | Tool::SetTetherSetting
+                | Tool::DeleteSimulator
+                | Tool::WipeEmulatorData
         )
 }
 
@@ -629,7 +671,10 @@ pub fn remote_arguments(
     // A missing name, or one that is not text, is left to the tool's own parsing to report.
     if matches!(
         spec.tool,
-        Tool::CreateSimulator | Tool::EditEmulator | Tool::DuplicateEmulator
+        Tool::CreateSimulator
+            | Tool::RenameSimulator
+            | Tool::EditEmulator
+            | Tool::DuplicateEmulator
     ) && let Some(Value::String(simulator)) = arguments.get("name")
     {
         check_remote_simulator_name(simulator)
@@ -747,6 +792,24 @@ impl RemoteTools {
             // tool's own parsing, as for an agent.
             session.allow_without_asking(Tool::SetTetherSetting);
         }
+        // The page asked its person with the Mac's own words, so the person at the Mac is not
+        // asked again. Only this call's session is allowed, so an agent's call still asks; the
+        // tool still refuses a real device and a running emulator before anything is erased.
+        let erasing = matches!(spec.tool, Tool::DeleteSimulator | Tool::WipeEmulatorData);
+        if erasing {
+            session.confirmed_by_caller(spec.tool);
+        }
+        // The id the call resolves to, to stop counting a deleted device against the limit.
+        let deleting = if spec.tool == Tool::DeleteSimulator {
+            self.host
+                .registry
+                .resolve(Some(device_id))
+                .await
+                .ok()
+                .map(|device| device.id)
+        } else {
+            None
+        };
         let call = with_cancellation(cancel.clone(), session.call(spec.name(), &arguments));
         let result = tokio::select! {
             result = call => result,
@@ -764,6 +827,11 @@ impl RemoteTools {
             && let Some(id) = super::simulators::created_simulator_id(text)
         {
             reservation.record(id);
+        }
+        if let (Some(id), Ok(output)) = (deleting, &result)
+            && !output.is_error
+        {
+            self.host.remote_simulators.forget(&id);
         }
         if let (Some(reservation), Ok(output)) = (saving, &result)
             && !output.is_error
@@ -964,7 +1032,7 @@ impl RemoteSimulators {
         entry.made.retain(|id| existing.contains(id));
         if entry.made.len() + entry.running >= MAX_REMOTE_SIMULATORS {
             return Err(ToolFailure::Failed(format!(
-                "This browser has made {MAX_REMOTE_SIMULATORS} simulators and emulators that are still on the Mac, the most it may. Delete some in Tether on the Mac to make room."
+                "This browser has made {MAX_REMOTE_SIMULATORS} simulators and emulators that are still on the Mac, the most it may. Delete some to make room."
             )));
         }
         entry.running += 1;
@@ -972,6 +1040,14 @@ impl RemoteSimulators {
             owner: self,
             client: client.to_owned(),
         })
+    }
+
+    /// Stops counting the simulator or emulator `id` for whichever client made it: it was deleted.
+    pub fn forget(&self, id: &str) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        for entry in state.values_mut() {
+            entry.made.retain(|made| made != id);
+        }
     }
 
     /// How many simulators `client` made that it still counts.
@@ -1017,7 +1093,13 @@ mod tests {
     fn the_list_holds_no_tool_that_asks_erases_or_reaches_further() {
         for spec in REMOTE_TOOLS {
             assert!(may_offer(spec.tool), "{} asks first", spec.name());
-            assert!(!spec.tool.erases_data(), "{} erases data", spec.name());
+            // The two tools that erase data are listed on purpose: see the module documentation.
+            assert!(
+                !spec.tool.erases_data()
+                    || matches!(spec.tool, Tool::DeleteSimulator | Tool::WipeEmulatorData),
+                "{} erases data",
+                spec.name()
+            );
             assert!(
                 (!spec.tool.is_webview()
                     || matches!(
@@ -1044,6 +1126,9 @@ mod tests {
                 "boot_device",
                 "edit_emulator",
                 "duplicate_emulator",
+                "rename_simulator",
+                "delete_simulator",
+                "wipe_emulator_data",
                 "go_back",
                 "hide_keyboard",
                 "system_action",
@@ -1379,7 +1464,8 @@ mod tests {
             }
         }
         assert!(REMOTE_TOOLS.iter().all(RemoteTool::takes_device));
-        assert!(remote_tool("delete_simulator").is_none());
+        // Deleting names a device, so it is a device tool, not one of these.
+        assert!(remote_tool("delete_simulator").is_some_and(RemoteTool::takes_device));
         // Of Tether's own tools, a browser reads and changes settings but exports nothing.
         assert!(remote_tool("export_diagnostics").is_none());
     }
@@ -1491,7 +1577,7 @@ mod tests {
         assert_eq!(simulators.count("browser"), MAX_REMOTE_SIMULATORS);
         let error = simulators.reserve("browser", &existing).err().unwrap();
         assert!(
-            matches!(&error, ToolFailure::Failed(m) if m.contains("Delete some in Tether")),
+            matches!(&error, ToolFailure::Failed(m) if m.contains("Delete some to make room")),
             "{error:?}"
         );
         // Another client has its own allowance.
@@ -1503,6 +1589,10 @@ mod tests {
         assert!(simulators.reserve("browser", &existing).is_err());
         drop(again);
         assert!(simulators.reserve("browser", &existing).is_ok());
+        // A deleted one stops counting at once, before the next reservation looks.
+        let before = simulators.count("browser");
+        simulators.forget("SIM-1");
+        assert_eq!(simulators.count("browser"), before - 1);
     }
 
     #[test]

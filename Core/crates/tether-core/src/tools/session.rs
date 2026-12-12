@@ -29,6 +29,9 @@ pub struct ToolSession {
     client: Mutex<AgentClient>,
     /// Tools the user allowed for the rest of this connection.
     approved: Mutex<HashSet<Tool>>,
+    /// Tools the caller confirmed with the person itself, which run without a question here even
+    /// when they erase data: see [`ToolSession::confirmed_by_caller`].
+    confirmed: Mutex<HashSet<Tool>>,
     /// This connection, as the owner of the temporary simulators it makes.
     owner: crate::temporary::Owner,
     /// Set by [`ToolSession::return_app_files`].
@@ -107,6 +110,7 @@ impl ToolSession {
             host,
             client: Mutex::new(client),
             approved: Mutex::new(HashSet::new()),
+            confirmed: Mutex::new(HashSet::new()),
             owner,
             returns_app_files: AtomicBool::new(false),
             terminal: Mutex::new(None),
@@ -152,6 +156,17 @@ impl ToolSession {
     /// is allowed by the host's network-capture setting.
     pub fn allow_without_asking(&self, tool: Tool) {
         locked(&self.approved).insert(tool);
+    }
+
+    /// Lets `tool` run in this session without the question it would put to the person at the
+    /// Mac, because the caller asked its own person first. Unlike [`Self::allow_without_asking`]
+    /// it covers the tools that erase data, which an answer for the session never does, so it is
+    /// only for a session made for one call: a paired browser's `delete_simulator` and
+    /// `wipe_emulator_data`, confirmed in the page's own dialog (see `RemoteTools::call`). The
+    /// tool's own refusals (a real device, a running emulator) still come first, and the activity
+    /// list notes that nobody was asked here.
+    pub fn confirmed_by_caller(&self, tool: Tool) {
+        locked(&self.confirmed).insert(tool);
     }
 
     /// The connection is over: deletes the temporary simulators it made, by id. Returns their ids.
@@ -538,6 +553,10 @@ impl ToolSession {
         let Some(approval) = approval else {
             return Ok(());
         };
+        if locked(&self.confirmed).contains(&tool) {
+            note("not asked here: confirmed in the paired browser".into());
+            return Ok(());
+        }
         // An answer for the session covers only a call that is remembered (`Tool::asking`):
         // allowing one deletion must not allow the next, which may name another simulator or
         // app, and allowing one script or Mac file copy must not allow the next.

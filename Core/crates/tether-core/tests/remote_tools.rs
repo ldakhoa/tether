@@ -674,6 +674,176 @@ async fn a_browser_renames_a_stopped_emulator_with_edit_emulator_only() {
     assert!(h.approvals.asked_titles().is_empty());
 }
 
+// MARK: Rename, delete and wipe from the device's menu
+
+#[tokio::test]
+async fn a_browser_renames_a_simulator_and_an_emulator_without_asking() {
+    let h = with_an_emulator();
+    for (device, name) in [("FAKE-IPAD", "Checkout flow"), ("EMU", "Pixel (tests)")] {
+        let arguments = serde_json::json!({ "name": name }).to_string();
+        let renamed = call_on(&h, device, "rename_simulator", &arguments).await;
+        assert!(renamed.is_ok(), "{renamed:?}");
+    }
+    let names: Vec<String> = h
+        .host
+        .registry
+        .devices(false)
+        .await
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    assert!(names.contains(&"Checkout flow".to_owned()), "{names:?}");
+    assert!(names.contains(&"Pixel (tests)".to_owned()), "{names:?}");
+    // A name a browser may not give, or another argument, is refused before anything runs.
+    for arguments in [r#"{"name":"bad/name"}"#, r#"{"name":"  Padded"}"#] {
+        let refused = call_on(&h, "FAKE-IPAD", "rename_simulator", arguments).await;
+        assert!(
+            matches!(&refused, Err(ToolFailure::Invalid(m)) if m.starts_with("rename_simulator: ")),
+            "{arguments}: {refused:?}"
+        );
+    }
+    let refused = call_on(
+        &h,
+        "FAKE-IPAD",
+        "rename_simulator",
+        r#"{"name":"Other","device":"EMU"}"#,
+    )
+    .await;
+    assert!(
+        matches!(&refused, Err(ToolFailure::Invalid(m)) if m.contains("cannot pass")),
+        "{refused:?}"
+    );
+    // A real device's name is set on the device.
+    let phone = call_on(&h, "FAKE-PHONE", "rename_simulator", r#"{"name":"Mine"}"#).await;
+    assert!(
+        matches!(&phone, Err(ToolFailure::Failed(m)) if m.contains("is a real device")),
+        "{phone:?}"
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
+async fn a_browser_deletes_a_simulator_and_an_emulator_without_asking_the_mac() {
+    let h = with_an_emulator();
+    let deleted = call_on(&h, "FAKE-IPAD", "delete_simulator", "")
+        .await
+        .unwrap();
+    assert!(
+        deleted
+            .joined_text()
+            .starts_with("Deleted the simulator \"Fake iPad\""),
+        "{}",
+        deleted.joined_text()
+    );
+    call_on(&h, "EMU", "delete_simulator", "{}").await.unwrap();
+    assert_eq!(h.backend.deleted(), ["FAKE-IPAD", "EMU"]);
+    assert!(h.approvals.asked_titles().is_empty());
+    // The activity list says nobody was asked on the Mac.
+    let summary = h.feed.finished().last().unwrap().summary.clone();
+    assert!(
+        summary.contains("confirmed in the paired browser"),
+        "{summary}"
+    );
+    // A real device is refused by the tool, and nothing else may be passed.
+    let phone = call_on(&h, "FAKE-PHONE", "delete_simulator", "{}").await;
+    assert!(
+        matches!(&phone, Err(ToolFailure::Failed(m)) if m.contains("is a real device")),
+        "{phone:?}"
+    );
+    for arguments in [r#"{"device":"FAKE-IPHONE"}"#, r#"{"temporary":true}"#] {
+        let refused = call_on(&h, "FAKE-IPHONE", "delete_simulator", arguments).await;
+        assert!(
+            matches!(&refused, Err(ToolFailure::Invalid(m)) if m.contains("cannot pass")),
+            "{arguments}: {refused:?}"
+        );
+    }
+    assert_eq!(h.backend.deleted(), ["FAKE-IPAD", "EMU"]);
+}
+
+#[tokio::test]
+async fn a_browser_wipes_only_a_shut_down_emulator() {
+    let h = with_an_emulator();
+    let simulator = call_on(&h, "FAKE-IPAD", "wipe_emulator_data", "{}").await;
+    assert!(
+        matches!(&simulator, Err(ToolFailure::Failed(m)) if m.contains("is a simulator")),
+        "{simulator:?}"
+    );
+    let phone = call_on(&h, "FAKE-PHONE", "wipe_emulator_data", "{}").await;
+    assert!(
+        matches!(&phone, Err(ToolFailure::Failed(m)) if m.contains("is a real device")),
+        "{phone:?}"
+    );
+    let wiped = call_on(&h, "EMU", "wipe_emulator_data", "{}")
+        .await
+        .unwrap();
+    assert!(
+        wiped
+            .joined_text()
+            .starts_with("Wiped the Android emulator \"Test EMU\""),
+        "{}",
+        wiped.joined_text()
+    );
+    assert_eq!(h.backend.wiped(), ["EMU"]);
+    // Running, it is refused before anything is erased.
+    call_on(&h, "EMU", "boot_device", "{}").await.unwrap();
+    let running = call_on(&h, "EMU", "wipe_emulator_data", "{}").await;
+    assert!(
+        matches!(&running, Err(ToolFailure::Failed(m)) if m.contains("shutdown_device")),
+        "{running:?}"
+    );
+    let stretched = call_on(&h, "EMU", "wipe_emulator_data", r#"{"keep":"apps"}"#).await;
+    assert!(
+        matches!(&stretched, Err(ToolFailure::Invalid(m)) if m.contains("cannot pass")),
+        "{stretched:?}"
+    );
+    assert_eq!(h.backend.wiped(), ["EMU"]);
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_still_asks_before_deleting_after_a_browser_deleted() {
+    let h = Harness::new(vec![Some(tether_core::host::ApprovalDecision::Deny)]);
+    call_on(&h, "FAKE-IPAD", "delete_simulator", "{}")
+        .await
+        .unwrap();
+    assert!(h.approvals.asked_titles().is_empty());
+    let declined = h
+        .call(
+            "delete_simulator",
+            serde_json::json!({"device": "FAKE-IPHONE"}),
+        )
+        .await;
+    assert!(
+        matches!(declined, Err(ToolFailure::Denied(_))),
+        "{declined:?}"
+    );
+    assert_eq!(
+        h.approvals.asked_titles(),
+        ["Delete the simulator Fake iPhone?"]
+    );
+    assert_eq!(h.backend.deleted(), ["FAKE-IPAD"]);
+}
+
+#[tokio::test]
+async fn a_simulator_a_browser_made_and_deleted_stops_counting_at_once() {
+    let h = Harness::new(vec![]);
+    let me = browser();
+    let created = call_on_the_mac(
+        &h,
+        me.clone(),
+        "create_simulator",
+        r#"{"name":"Made Here","model":"iPhone 17"}"#,
+    )
+    .await
+    .unwrap();
+    let id = tether_core::tools::simulators::created_simulator_id(&created.joined_text())
+        .unwrap()
+        .to_owned();
+    assert_eq!(h.host.remote_simulators.count(&me.id), 1);
+    call_on(&h, &id, "delete_simulator", "{}").await.unwrap();
+    assert_eq!(h.host.remote_simulators.count(&me.id), 0);
+}
+
 #[tokio::test]
 async fn a_slow_call_stops_at_its_timeout() {
     let h = Harness::new(vec![]);
@@ -712,6 +882,9 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "boot_device",
             "edit_emulator",
             "duplicate_emulator",
+            "rename_simulator",
+            "delete_simulator",
+            "wipe_emulator_data",
             "go_back",
             "hide_keyboard",
             "system_action",
@@ -818,7 +991,6 @@ async fn a_browser_lists_simulator_models_and_creates_one_without_a_device() {
         .collect();
     assert!(offered.contains(&"list_simulator_models"), "{offered:?}");
     assert!(offered.contains(&"create_simulator"), "{offered:?}");
-    assert!(!offered.contains(&"delete_simulator"), "{offered:?}");
 
     let catalog: Value = serde_json::from_str(
         &call_on_the_mac(
