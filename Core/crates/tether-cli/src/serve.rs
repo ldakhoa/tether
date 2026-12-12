@@ -47,6 +47,8 @@ pub struct Request {
     /// never becomes an argument; without a file the daemon reads `TETHER_HUB_TOKEN`.
     pub hub: Option<String>,
     pub hub_token_file: Option<String>,
+    /// `--allow-display-sleep`: while joined to the hub, keep the Mac awake but not its display.
+    pub allow_display_sleep: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +144,9 @@ pub fn plan(
         arguments.extend(["--hub".into(), hub.clone()]);
         if let Some(path) = &request.hub_token_file {
             arguments.extend(["--hub-token-file".into(), path.clone()]);
+        }
+        if request.allow_display_sleep {
+            arguments.push("--allow-display-sleep".into());
         }
     }
     if request.web {
@@ -693,6 +698,7 @@ mod tests {
                 browser_network_capture: true,
                 hub: None,
                 hub_token_file: None,
+                allow_display_sleep: false,
             },
             true,
             &fake_machine(socket.clone(), false),
@@ -744,6 +750,7 @@ mod tests {
                 web_port: Some(48745),
                 hub: Some("https://fleet.example.com".into()),
                 hub_token_file: Some("/tmp/hub-token".into()),
+                allow_display_sleep: true,
                 ..Request::default()
             },
             false,
@@ -760,6 +767,7 @@ mod tests {
                 "https://fleet.example.com",
                 "--hub-token-file",
                 "/tmp/hub-token",
+                "--allow-display-sleep",
                 "--web",
                 "--web-port",
                 "48745",

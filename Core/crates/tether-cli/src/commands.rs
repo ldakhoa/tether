@@ -722,6 +722,9 @@ fn serve(p: &Parsed) -> Built {
     if hub.is_none() && hub_token_file.is_some() {
         return Err("--hub-token-file needs --hub with the hub's address".into());
     }
+    if hub.is_none() && p.has("allow-display-sleep") {
+        return Err("--allow-display-sleep applies while joined to a hub and needs --hub".into());
+    }
     let android_only = p.has("android-only");
     if android_only && p.value("device-set").is_some() {
         return Err(
@@ -760,6 +763,7 @@ fn serve(p: &Parsed) -> Built {
         browser_network_capture: p.has("browser-network-capture"),
         hub,
         hub_token_file,
+        allow_display_sleep: p.has("allow-display-sleep"),
     }))
     .without_launch())
 }
@@ -805,6 +809,7 @@ fn hub(p: &Parsed) -> Built {
         demo: p.has("demo"),
         detached: p.has("detached"),
         browser_network_capture: p.has("browser-network-capture"),
+        allow_display_sleep: p.has("allow-display-sleep"),
         ..Default::default()
     });
     let path = |name: &str| p.value(name).map(absolute).map(std::path::PathBuf::from);
@@ -823,7 +828,7 @@ fn hub(p: &Parsed) -> Built {
 }
 
 /// The options of `tether hub serve --join` that go to this Mac's side, as `tether serve`'s.
-const HUB_MAC_OPTIONS: [&str; 10] = [
+const HUB_MAC_OPTIONS: [&str; 11] = [
     "name",
     "port",
     "allow",
@@ -834,6 +839,7 @@ const HUB_MAC_OPTIONS: [&str; 10] = [
     "demo",
     "detached",
     "browser-network-capture",
+    "allow-display-sleep",
 ];
 
 fn tools(p: &Parsed) -> Built {
@@ -3003,7 +3009,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "serve",
         group: Group::Control,
         summary: "Run Tether's standalone CLI and browser web daemon without Tether.app.",
-        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--hub <address> [--hub-token-file <path>]] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
+        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--hub <address> [--hub-token-file <path>] [--allow-display-sleep]] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
         options: &[
             Opt::value(
                 "port",
@@ -3059,6 +3065,10 @@ pub static COMMANDS: &[Cmd] = &[
                 "path",
                 "Read this Mac's host token for --hub from a file only you can read (chmod 600); without it, from TETHER_HUB_TOKEN.",
             ),
+            Opt::flag(
+                "allow-display-sleep",
+                "With --hub: keep this Mac awake while it is joined but let its display sleep (by default both stay awake).",
+            ),
             Opt::value(
                 "device-set",
                 "path",
@@ -3095,7 +3105,7 @@ pub static COMMANDS: &[Cmd] = &[
             ),
         ],
         max_positionals: 0,
-        notes: "Starts standalone tether-daemon directly without requiring Tether.app (install it with `make install-cli` or set TETHER_DAEMON). Listens on the MCP Unix socket. When the browser assets are installed, it also starts pairing by default. For a separately hosted page, use --web-api-only and forward /config.json and /ws from the page's origin. Pass --tunnel to expose a page served by Tether via cloudflared, --public-origin for an existing HTTPS reverse proxy, or --http-port to run the authenticated loopback HTTP MCP bridge beside the daemon. --hub joins a fleet hub (docs/fleet.md): the hub lists this Mac's devices and serves the page, so this Mac serves only the browser endpoints and opens no pairing code of its own at startup. Joining is consent: every member of the hub can pair a browser with this Mac without anyone at the Mac approving, and the terminal names who did (never the code). What a paired browser may do is unchanged: tool approvals still come here or from --allow. The token never goes on the command line, where other users see it in ps. Control-C stops the daemon and any tunnel cleanly, and the hub shows the Mac as not connected at once.",
+        notes: "Starts standalone tether-daemon directly without requiring Tether.app (install it with `make install-cli` or set TETHER_DAEMON). Listens on the MCP Unix socket. When the browser assets are installed, it also starts pairing by default. For a separately hosted page, use --web-api-only and forward /config.json and /ws from the page's origin. Pass --tunnel to expose a page served by Tether via cloudflared, --public-origin for an existing HTTPS reverse proxy, or --http-port to run the authenticated loopback HTTP MCP bridge beside the daemon. --hub joins a fleet hub (docs/fleet.md): the hub lists this Mac's devices and serves the page, so this Mac serves only the browser endpoints and opens no pairing code of its own at startup. Joining is consent: every member of the hub can pair a browser with this Mac without anyone at the Mac approving, and the terminal names who did (never the code). What a paired browser may do is unchanged: tool approvals still come here or from --allow. The token never goes on the command line, where other users see it in ps. While joined (and while it retries a lost link), the Mac does not go to sleep when idle, and neither does its display unless --allow-display-sleep is given; closing a laptop's lid still sleeps it. Control-C stops the daemon and any tunnel cleanly, and the hub shows the Mac as not connected at once.",
         example: "tether serve
   tether serve --hub https://fleet.example.com --hub-token-file ~/.tether-hub-token
   tether serve --android-only --boot-avd Pixel_9_Pro_Fold
@@ -3157,6 +3167,10 @@ pub static COMMANDS: &[Cmd] = &[
                 "detached",
                 "With --join: read no answers from stdin, as tether serve --detached.",
             ),
+            Opt::flag(
+                "allow-display-sleep",
+                "With --join: keep this Mac awake while it is joined but let its display sleep (by default both stay awake).",
+            ),
             Opt::value(
                 "listen",
                 "address",
@@ -3199,8 +3213,9 @@ and prints its join link once. Other Macs join with tether serve --hub. Control-
 Mac's link first and the hub last, so members see the Mac leave first. --json prints the same as
 JSON lines (hub_serving, hub_this_mac, hub_invite, then tether serve's events, and hub_closed).
 With --join, --port, --allow, --device-set, --android-only, --boot-avd, --browser-network-capture,
---demo and --detached mean what they mean for tether serve, and --mac-state-dir is tether serve's
---state-dir: --state-dir is the hub's.",
+--allow-display-sleep, --demo and --detached mean what they mean for tether serve, and
+--mac-state-dir is tether serve's --state-dir: --state-dir is the hub's. While it is joined, this
+Mac does not sleep when idle, and neither does its display unless --allow-display-sleep is given.",
         example: "tether hub serve --join
   tether hub invite add \"Design team\"
   tether hub host add \"Studio Mac\"
@@ -4703,6 +4718,7 @@ mod tests {
                 "--boot-avd",
                 "Test_AVD",
                 "--browser-network-capture",
+                "--allow-display-sleep",
             ],
         )
         .unwrap()
@@ -4722,6 +4738,7 @@ mod tests {
                 demo: true,
                 detached: true,
                 browser_network_capture: true,
+                allow_display_sleep: true,
                 ..Default::default()
             })
         );
@@ -5217,6 +5234,7 @@ mod tests {
                 browser_network_capture: false,
                 hub: None,
                 hub_token_file: None,
+                allow_display_sleep: false,
             })
         );
         assert_eq!(
@@ -5257,6 +5275,7 @@ mod tests {
                 browser_network_capture: true,
                 hub: None,
                 hub_token_file: None,
+                allow_display_sleep: false,
             })
         );
         assert!(
@@ -5271,6 +5290,7 @@ mod tests {
                 "https://fleet.example.com",
                 "--hub-token-file",
                 "/tmp/hub-token",
+                "--allow-display-sleep",
             ],
         )
         .unwrap()
@@ -5280,6 +5300,17 @@ mod tests {
         };
         assert_eq!(joined.hub.as_deref(), Some("https://fleet.example.com"));
         assert_eq!(joined.hub_token_file.as_deref(), Some("/tmp/hub-token"));
+        assert!(joined.allow_display_sleep);
+        assert!(
+            built("serve", &["--allow-display-sleep"])
+                .unwrap_err()
+                .contains("needs --hub")
+        );
+        assert!(
+            built("hub", &["serve", "--allow-display-sleep"])
+                .unwrap_err()
+                .contains("--join")
+        );
         assert!(
             built("serve", &["--no-web", "--hub", "https://fleet.example.com"])
                 .unwrap_err()

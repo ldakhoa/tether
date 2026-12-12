@@ -7,14 +7,14 @@ import TetherHubLink
 enum DaemonHub {
     static let consent = "Every member of the hub can pair a browser with this Mac without anyone here approving."
 
-    static func report(_ link: HubLink, output: DaemonOutput) -> Task<Void, Never> {
+    static func report(_ link: HubLink, awake: DaemonStayAwake.Kind, output: DaemonOutput) -> Task<Void, Never> {
         let statuses = link.statusUpdates()
         let events = link.events()
         let hub = link.hub
         return Task {
             await withTaskGroup(of: Void.self) { group in
                 group.addTask {
-                    var reporter = StatusReporter(hub: hub)
+                    var reporter = StatusReporter(hub: hub, awake: awake)
                     for await status in statuses {
                         guard let (event, message, fields) = reporter.next(status) else { continue }
                         output.emit(event, message, fields: fields)
@@ -43,14 +43,16 @@ enum DaemonHub {
     /// Turns the link's states into the lines worth printing.
     struct StatusReporter {
         let hub: String
+        let awake: DaemonStayAwake.Kind
         private var joinedOnce = false
         private var reportedLoss = false
         private var reportedRefusal: String?
         private var reportedFailure: String?
         private var announcedJoining = false
 
-        init(hub: String) {
+        init(hub: String, awake: DaemonStayAwake.Kind = .macAndDisplay) {
             self.hub = hub
+            self.awake = awake
         }
 
         mutating func next(_ status: HubLinkStatus) -> (String, String, [String: String])? {
@@ -60,7 +62,9 @@ enum DaemonHub {
             case .connecting:
                 guard !announcedJoining else { return nil }
                 announcedJoining = true
-                return ("hub_connecting", "Joining the fleet hub at \(hub)…", ["hub": hub])
+                return ("hub_connecting", "Joining the fleet hub at \(hub)… \(awake.sentence)", [
+                    "hub": hub, "display_sleeps": awake == .macOnly ? "true" : "false",
+                ])
             case .connected(let hostID, let hostName):
                 reportedLoss = false
                 reportedRefusal = nil

@@ -155,7 +155,10 @@ public enum Daemon {
         output.emit("started", "Tether daemon listening on \(options.socket.path)", fields: ["socket": options.socket.path])
         if let pairing { DaemonBrowser.reportPairing(pairing, apiOnly: options.webAPIOnly, output: output) }
         if let access { DaemonBrowser.reportAccess(access, apiOnly: options.webAPIOnly, output: output) }
-        let hubReport = hubLink.map { DaemonHub.report($0, output: output) }
+        let hubReport = hubLink.map { DaemonHub.report($0, awake: options.stayAwake, output: output) }
+        let hubAwake = hubLink.map {
+            DaemonStayAwake.follow($0.statusUpdates(), hub: $0.hub, kind: options.stayAwake, output: output)
+        }
         hubLink?.start()
         if options.browserNetworkCapture {
             output.emit("browser_network_capture", "Paired browsers can capture network traffic, which shows credentials as apps sent them.")
@@ -206,6 +209,7 @@ public enum Daemon {
         // First, so the hub shows this Mac as gone before its endpoints close.
         await hubLink?.stop()
         await hubReport?.value
+        await hubAwake?.value
         await server.stop()
         await browser.stop()
         for (device, error) in await network?.stopAllCaptures() ?? [:] {

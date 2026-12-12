@@ -36,6 +36,8 @@ public struct DaemonOptions: Sendable {
     /// The fleet hub to join (its origin), and this Mac's token for it.
     public private(set) var hub: String?
     public private(set) var hubToken: HubToken?
+    /// What stays awake while this Mac is joined to the hub.
+    public private(set) var stayAwake = DaemonStayAwake.Kind.macAndDisplay
 
     /// The environment variable `--hub` reads this Mac's host token from, when no
     /// `--hub-token-file` is given.
@@ -72,6 +74,9 @@ public struct DaemonOptions: Sendable {
           --hub-token-file <path>
                                Read this Mac's host token from a file only you can read (default:
                                the TETHER_HUB_TOKEN environment variable)
+          --allow-display-sleep
+                               While joined to the hub, keep this Mac awake but let its display sleep
+                               (by default both stay awake)
           --physical-simulator <udid>
                                For testing: serve only this simulator, through the real-device
                                backend (repeatable)
@@ -161,6 +166,7 @@ public struct DaemonOptions: Sendable {
                     throw DaemonOptionError(message: "--hub: \(error.message)")
                 }
             case "--hub-token-file": hubTokenFile = path(try value())
+            case "--allow-display-sleep": options.stayAwake = .macOnly
             case "--json": options.json = true
             case "--help", "-h": options.help = true
             default: throw DaemonOptionError(message: "Unknown option \(flag).")
@@ -194,6 +200,8 @@ public struct DaemonOptions: Sendable {
             }
         } else if hubTokenFile != nil {
             throw DaemonOptionError(message: "--hub-token-file needs --hub with the hub's address.")
+        } else if options.stayAwake != .macAndDisplay {
+            throw DaemonOptionError(message: "--allow-display-sleep applies while joined to a hub and needs --hub.")
         }
         if webIfAvailable, options.web || options.standaloneWebRoot != nil || RemoteControlServer.bundledWebRoot != nil {
             options.web = true
