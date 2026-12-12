@@ -3,10 +3,12 @@
 // filters) & Diagnostic Reports, App Actions (Push/Permissions/Relaunch), Accessibility Audit, Web
 // Views and Network.
 
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { Connection } from '../lib/connection.ts';
+import { appHint } from '../lib/appUpload.ts';
+import type { AppInstall } from './AppInstall.tsx';
 import type { StatisticsStore } from '../lib/liveStore.ts';
 import { errorMessage } from '../types.ts';
 import type {
@@ -125,6 +127,7 @@ interface ToolsPanelProps {
   selectedDevice: Device | null;
   device: Device | null;
   connection: Connection | null;
+  appInstall: AppInstall;
   mirrorView: MirrorView;
   statistics: StatisticsStore;
   booting: boolean;
@@ -163,6 +166,7 @@ export function ToolsPanel({
   selectedDevice,
   device,
   connection,
+  appInstall,
   mirrorView,
   statistics,
   booting,
@@ -327,6 +331,13 @@ export function ToolsPanel({
     setAppsStatus('');
     setLogsStatus('');
   }, [deviceId]);
+
+  // An install changes the apps: read them again when they are next shown.
+  useEffect(() => {
+    if (!appInstall.revision) return;
+    setApps([]);
+    setAppsStatus('');
+  }, [appInstall.revision]);
 
   // Load the shown tab's data the first time it opens for the current device.
   useEffect(() => {
@@ -626,6 +637,21 @@ export function ToolsPanel({
               <span id="apps-status" className="inspector-status flex-1 min-w-0 text-[11px] text-secondary break-words" role="status">
                 {appsStatus || (apps.length ? `${filteredApps.length} of ${apps.length} apps` : '')}
               </span>
+              {appInstall.available && device && (
+                <MacTooltip label="Add Apps…" side="top">
+                  <button
+                    id="apps-add"
+                    type="button"
+                    className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-secondary hover:text-primary hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
+                    aria-label="Add Apps…"
+                    aria-describedby="apps-add-hint"
+                    disabled={appInstall.busy}
+                    onClick={() => appInstall.choose(device)}
+                  >
+                    <Plus className="w-3.5 h-3.5" strokeWidth={2} aria-hidden />
+                  </button>
+                </MacTooltip>
+              )}
               <MacTooltip label="Refresh Apps" side="top">
                 <button
                   id="apps-refresh"
@@ -639,6 +665,9 @@ export function ToolsPanel({
                 </button>
               </MacTooltip>
             </footer>
+            {appInstall.available && device && (
+              <p id="apps-add-hint" className="flex-none -mx-3 px-3.5 pb-1.5 text-[11px] text-secondary">{appHint(device)}</p>
+            )}
           </div>
         </section>
 

@@ -10,6 +10,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | Touch, keys, buttons, the screen as text | Yes | After Set Up Control…, or `tether control on` without the Mac app (below) | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
 | CLI from another machine | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` |
 | Apps and crash reports | Yes | Yes | Yes | Yes |
+| Install an app file (Mac app, CLI and agents; browser page) | `.app` or `.ipa` built for the simulator; the page takes `.ipa` | Signed `.app` or `.ipa`; the page takes `.ipa` | `.apk` | `.apk` |
 | Logs | Yes | Not yet | Yes | Yes |
 | Device settings, simulated location | Yes (volume is the simulator's own, on top of the Mac's; 0 mutes it) | Yes | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume, location & routes, battery, network speed & latency, cellular state, incoming calls & SMS) | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume) |
 | Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No | No |

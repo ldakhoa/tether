@@ -39,6 +39,8 @@ interface StageProps {
   connection: Connection | null;
   mediaDeviceId: string | null;
   mediaInputRef: Ref<HTMLInputElement>;
+  /** Installs app files dropped here on the device shown. */
+  installApps: (files: File[], folders: string[]) => void;
   stageRef: Ref<HTMLDivElement>;
   canvasRef: Ref<HTMLCanvasElement>;
   modelCanvasRef: Ref<HTMLCanvasElement>;
@@ -244,11 +246,12 @@ export function Stage({
   onInspectLeave,
   message,
   showsFrame,
+  installApps,
 }: StageProps) {
   const [measureBox, setMeasureBox] = useState<MeasureBox | null>(null);
   const draggingMeasureRef = useRef(false);
 
-  const media = useMediaImport(connection, mediaDeviceId);
+  const media = useMediaImport(connection, mediaDeviceId, installApps);
 
   // Clear measure rectangle when measure mode turns off or Esc is pressed.
   useEffect(() => {

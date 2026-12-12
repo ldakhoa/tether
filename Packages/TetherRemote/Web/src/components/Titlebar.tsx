@@ -25,6 +25,7 @@ import {
   Settings,
   SlidersHorizontal,
   Vibrate,
+  PackagePlus,
   Volume1,
   Volume2,
   VolumeX,
@@ -101,6 +102,7 @@ interface TitlebarProps {
   onToggleShowTouches: (checked: boolean) => void;
   /** Left out while the live device takes no photos or videos. */
   onImportMedia?: () => void;
+  onAddApps?: () => void;
   onOpenTypeText: () => void;
   canGoBack: boolean;
   onGoBack: () => void;
@@ -162,6 +164,7 @@ export function Titlebar({
   showTouches,
   onToggleShowTouches,
   onImportMedia,
+  onAddApps,
   onOpenTypeText,
   canGoBack,
   onGoBack,
@@ -497,16 +500,21 @@ export function Titlebar({
                     <MacMenuSeparator />
                   </>
                 )}
-                {onImportMedia && (
-                  <>
-                    <MacMenuItem
-                      icon={<ImagePlus className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
-                      label="Import Media…"
-                      onClick={onImportMedia}
-                    />
-                    <MacMenuSeparator />
-                  </>
+                {onAddApps && (
+                  <MacMenuItem
+                    icon={<PackagePlus className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                    label="Add Apps…"
+                    onClick={onAddApps}
+                  />
                 )}
+                {onImportMedia && (
+                  <MacMenuItem
+                    icon={<ImagePlus className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                    label="Import Media…"
+                    onClick={onImportMedia}
+                  />
+                )}
+                {(onAddApps || onImportMedia) && <MacMenuSeparator />}
                 <MacMenuItem
                   icon={<RefreshCw className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                   label="Reconnect"

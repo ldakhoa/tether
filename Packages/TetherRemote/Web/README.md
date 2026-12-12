@@ -342,6 +342,37 @@ push card's **Open…** button, or a drop on the card, reads a `.json` or `.apns
 browser's disk, and a payload that names an installed app under `Simulator Target Bundle` chooses
 that app.
 
+## Installing apps
+
+Drop an app file on the mirror, or choose **Add Apps…** in More Actions or at the foot of the Apps
+tab, to install it on the device shown. On the canvas a drop installs on the device under the
+pointer. A device takes one kind of file:
+
+| Device | File |
+| --- | --- |
+| Android emulator or device | `.apk` |
+| iOS simulator | `.ipa` holding a simulator build |
+| Real iPhone or iPad | `.ipa` signed for that device |
+
+An `.app` is a folder, which a browser cannot send. To make an `.ipa` of one:
+
+```sh
+mkdir Payload
+ditto MyApp.app Payload/MyApp.app
+ditto -c -k --norsrc --keepParent Payload MyApp.ipa
+```
+
+A file for the wrong kind of device, an empty one or one over 512 MB is refused before anything is
+sent. Pairing a browser is not permission to install: after the upload, the person at the Mac is
+asked, as for an agent's `install_app`, with the file and the device named. In `tether serve` the
+question appears in the daemon's terminal, and `--allow install_app` answers it in advance. A
+question nobody answers in two minutes is taken as a no.
+
+The page shows the upload's progress and then waits for the answer. **Cancel** stops the upload or
+withdraws the question; an install already under way finishes, and the page says so. The host keeps
+the file in a folder only its user can read, and removes it after the install, on cancel, when the
+browser leaves and when the host quits. One browser installs one app at a time.
+
 ## Importing photos and videos
 
 Drop image or video files on the live mirror, or choose **Import Media…** in More Actions, to put

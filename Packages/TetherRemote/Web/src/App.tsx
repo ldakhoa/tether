@@ -66,6 +66,7 @@ import { readThemeSettings, setPageTheme } from './lib/pageTheme.ts';
 import type { ThemeMode } from './lib/pageTheme.ts';
 import { Sidebar } from './components/Sidebar.tsx';
 import { Stage } from './components/Stage.tsx';
+import { AppInstallLayer, useAppInstall } from './components/AppInstall.tsx';
 import type { StageMode } from './components/Stage.tsx';
 import { Titlebar } from './components/Titlebar.tsx';
 import type { DevicesLayout } from './components/Titlebar.tsx';
@@ -939,6 +940,12 @@ export function App() {
   // The device photos and videos go to, when the live mirror's device takes them.
   const mediaDeviceId = mirrorView.status === 'live' && liveDevice?.id === mirrorView.deviceId
     && liveDevice && acceptsMedia(liveDevice) ? liveDevice.id : null;
+  const appInstall = useAppInstall(connectionRef.current, toolNameSet);
+  /** Installs files on a device by its ID, when that device is running. */
+  const installApps = (id: string | null, files: File[], folders: string[]) => {
+    const device = connected ? devices.find((entry) => entry.id === id && entry.state === 'booted') : null;
+    void appInstall.install(device ?? null, files, folders);
+  };
 
   const handleThemeModeChange = useCallback((mode: ThemeMode) => {
     setTheme((current) => ({ ...current, mode }));
@@ -1945,6 +1952,9 @@ export function App() {
             onImportMedia={mediaDeviceId && (connectionRef.current?.protocolVersion ?? 0) >= 5
               ? () => mediaInputRef.current?.click()
               : undefined}
+            onAddApps={liveDevice && appInstall.available && !appInstall.busy
+              ? () => appInstall.choose(liveDevice)
+              : undefined}
             onOpenTypeText={() => setTypeTextOpen(true)}
             canGoBack={canGoBack}
             onGoBack={() => void goBack()}
@@ -1979,6 +1989,7 @@ export function App() {
             connection={connectionRef.current}
             mediaDeviceId={mediaDeviceId}
             mediaInputRef={mediaInputRef}
+            installApps={(files, folders) => installApps(liveDevice?.id ?? null, files, folders)}
             stageRef={stageRef}
             canvasRef={canvasRef}
             modelCanvasRef={modelCanvasRef}
@@ -2040,6 +2051,7 @@ export function App() {
               stageMode={stageMode}
               mediaDeviceId={mediaDeviceId}
               mediaInputRef={mediaInputRef}
+              installApps={installApps}
               createInput={createCanvasInput}
               onSelect={chooseSelection}
               onDeselect={clearCanvasSelection}
@@ -2062,6 +2074,7 @@ export function App() {
           <div id="toast" className="toast" role="alert" hidden={!toastMessage}>
             {toastMessage}
           </div>
+          <AppInstallLayer apps={appInstall} />
         </main>
 
         <ToolsPanel
@@ -2070,6 +2083,7 @@ export function App() {
           selectedDevice={selectedDevice}
           device={liveDevice}
           connection={connectionRef.current}
+          appInstall={appInstall}
           mirrorView={mirrorView}
           statistics={statisticsStore}
           booting={Boolean(selectedDevice && (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting'))}

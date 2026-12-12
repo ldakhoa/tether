@@ -88,6 +88,8 @@ interface CanvasPanelProps {
   /** The device photos and videos dropped on the canvas go to: the selected one, when it takes them. */
   mediaDeviceId: string | null;
   mediaInputRef: Ref<HTMLInputElement>;
+  /** Installs app files dropped on the canvas on the device named. */
+  installApps: (deviceId: string | null, files: File[], folders: string[]) => void;
   createInput: (mirror: Mirror, stage: HTMLDivElement, touches: TouchStore) => InputController;
   onSelect: (id: string) => void;
   /** A click on the empty space, which selects nothing. */
@@ -131,7 +133,13 @@ export function CanvasPanel(props: CanvasPanelProps) {
   const settleTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [settledZoom, setSettledZoom] = useState(1);
   const [shapeVersion, setShapeVersion] = useState(0);
-  const media = useMediaImport(connection, mediaDeviceId);
+  // An app dropped on a device goes to that one; dropped between devices, to the selected one.
+  const dropTarget = useRef<string | null>(null);
+  const media = useMediaImport(connection, mediaDeviceId, (files, folders) => {
+    const target = dropTarget.current ?? selectedId;
+    dropTarget.current = null;
+    props.installApps(target, files, folders);
+  });
 
   const byId = useMemo(() => new Map(devices.map((device) => [device.id, device])), [devices]);
   const members = model.members;
@@ -407,7 +415,7 @@ export function CanvasPanel(props: CanvasPanelProps) {
   }, []);
 
   // A device dragged from the sidebar is added where it is dropped; anything else dropped here
-  // is a file for the selected device.
+  // is a file for the device under it, or else the selected one.
   const onSurfaceDragOver = (event: ReactDragEvent<HTMLElement>) => {
     if (!event.dataTransfer.types.includes(DEVICE_DRAG_TYPE)) {
       media.onDragOver(event);
@@ -419,6 +427,8 @@ export function CanvasPanel(props: CanvasPanelProps) {
   const onSurfaceDrop = (event: ReactDragEvent<HTMLElement>) => {
     const id = event.dataTransfer.getData(DEVICE_DRAG_TYPE);
     if (!id) {
+      const over = (event.target as Element).closest<HTMLElement>('[data-canvas-device]');
+      dropTarget.current = over?.dataset.canvasDevice ?? null;
       media.onDrop(event);
       return;
     }
@@ -872,6 +882,7 @@ const CanvasDevice = memo(function CanvasDevice({
       className="canvas-device"
       role="group"
       aria-label={label}
+      data-canvas-device={id}
       data-selected={String(selected)}
       style={style}
       onPointerDownCapture={(event) => {
