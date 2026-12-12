@@ -121,7 +121,9 @@ function button(label, enabled, action) {
 const NO_PAGE = 'This hub was started without Tether’s browser page, so it cannot open a Mac. '
   + 'Whoever runs the hub can give it the page with --web-root (see the fleet guide).';
 
-const STATES = { booted: 'On', booting: 'Starting', shutdown: 'Off', shuttingDown: 'Shutting down' };
+const STATES = {
+  booted: 'On', booting: 'Starting', shutdown: 'Off', shuttingDown: 'Shutting down', unavailable: 'Unavailable',
+};
 
 function render(fleet) {
   memberView.hidden = false;
