@@ -707,6 +707,20 @@ fn serve(p: &Parsed) -> Built {
                 .into(),
         );
     }
+    let hub = p.value("hub").map(str::to_owned);
+    let hub_token_file = p.value("hub-token-file").map(absolute);
+    if hub.is_some() && !web {
+        return Err("--hub needs the browser endpoints the hub reaches; leave out --no-web".into());
+    }
+    if hub.is_some() && (p.has("tunnel") || p.value("public-origin").is_some()) {
+        return Err(
+            "--hub serves the page from the hub; --tunnel and --public-origin cannot be used with it"
+                .into(),
+        );
+    }
+    if hub.is_none() && hub_token_file.is_some() {
+        return Err("--hub-token-file needs --hub with the hub's address".into());
+    }
     let android_only = p.has("android-only");
     if android_only && p.value("device-set").is_some() {
         return Err(
@@ -743,6 +757,8 @@ fn serve(p: &Parsed) -> Built {
         demo: p.has("demo"),
         detached: p.has("detached"),
         browser_network_capture: p.has("browser-network-capture"),
+        hub,
+        hub_token_file,
     }))
     .without_launch())
 }
@@ -2910,7 +2926,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "serve",
         group: Group::Control,
         summary: "Run Tether's standalone CLI and browser web daemon without Tether.app.",
-        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
+        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--hub <address> [--hub-token-file <path>]] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
         options: &[
             Opt::value(
                 "port",
@@ -2957,6 +2973,16 @@ pub static COMMANDS: &[Cmd] = &[
                 "Use an existing HTTPS reverse proxy at this origin (adds its host to --allow-host and prints its pairing link).",
             ),
             Opt::value(
+                "hub",
+                "address",
+                "Join this fleet hub (https://…, or http:// on this Mac) until the run ends. Every member of the hub can pair a browser with this Mac without anyone at the Mac approving.",
+            ),
+            Opt::value(
+                "hub-token-file",
+                "path",
+                "Read this Mac's host token for --hub from a file only you can read (chmod 600); without it, from TETHER_HUB_TOKEN.",
+            ),
+            Opt::value(
                 "device-set",
                 "path",
                 "Use this CoreSimulator device set for the run.",
@@ -2992,8 +3018,9 @@ pub static COMMANDS: &[Cmd] = &[
             ),
         ],
         max_positionals: 0,
-        notes: "Starts standalone tether-daemon directly without requiring Tether.app (install it with `make install-cli` or set TETHER_DAEMON). Listens on the MCP Unix socket. When the browser assets are installed, it also starts pairing by default. For a separately hosted page, use --web-api-only and forward /config.json and /ws from the page's origin. Pass --tunnel to expose a page served by Tether via cloudflared, --public-origin for an existing HTTPS reverse proxy, or --http-port to run the authenticated loopback HTTP MCP bridge beside the daemon. Control-C stops the daemon and any tunnel cleanly.",
+        notes: "Starts standalone tether-daemon directly without requiring Tether.app (install it with `make install-cli` or set TETHER_DAEMON). Listens on the MCP Unix socket. When the browser assets are installed, it also starts pairing by default. For a separately hosted page, use --web-api-only and forward /config.json and /ws from the page's origin. Pass --tunnel to expose a page served by Tether via cloudflared, --public-origin for an existing HTTPS reverse proxy, or --http-port to run the authenticated loopback HTTP MCP bridge beside the daemon. --hub joins a fleet hub (docs/fleet.md): the hub lists this Mac's devices and serves the page, so this Mac serves only the browser endpoints and opens no pairing code of its own at startup. Joining is consent: every member of the hub can pair a browser with this Mac without anyone at the Mac approving, and the terminal names who did (never the code). What a paired browser may do is unchanged: tool approvals still come here or from --allow. The token never goes on the command line, where other users see it in ps. Control-C stops the daemon and any tunnel cleanly, and the hub shows the Mac as not connected at once.",
         example: "tether serve
+  tether serve --hub https://fleet.example.com --hub-token-file ~/.tether-hub-token
   tether serve --android-only --boot-avd Pixel_9_Pro_Fold
   tether serve --tunnel
   tether serve --no-web --allow all --demo
@@ -4860,6 +4887,8 @@ mod tests {
                 demo: true,
                 detached: true,
                 browser_network_capture: false,
+                hub: None,
+                hub_token_file: None,
             })
         );
         assert_eq!(
@@ -4898,12 +4927,45 @@ mod tests {
                 demo: false,
                 detached: false,
                 browser_network_capture: true,
+                hub: None,
+                hub_token_file: None,
             })
         );
         assert!(
             built("serve", &["--no-web", "--tunnel"])
                 .unwrap_err()
                 .contains("--no-web")
+        );
+        let Action::Serve(joined) = built(
+            "serve",
+            &[
+                "--hub",
+                "https://fleet.example.com",
+                "--hub-token-file",
+                "/tmp/hub-token",
+            ],
+        )
+        .unwrap()
+        .action
+        else {
+            panic!("serve plans a Serve action");
+        };
+        assert_eq!(joined.hub.as_deref(), Some("https://fleet.example.com"));
+        assert_eq!(joined.hub_token_file.as_deref(), Some("/tmp/hub-token"));
+        assert!(
+            built("serve", &["--no-web", "--hub", "https://fleet.example.com"])
+                .unwrap_err()
+                .contains("--no-web")
+        );
+        assert!(
+            built("serve", &["--hub", "https://fleet.example.com", "--tunnel"])
+                .unwrap_err()
+                .contains("--tunnel")
+        );
+        assert!(
+            built("serve", &["--hub-token-file", "/tmp/hub-token"])
+                .unwrap_err()
+                .contains("needs --hub")
         );
         assert!(
             built(

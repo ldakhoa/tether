@@ -83,6 +83,17 @@ tether remote browser
 tether remote browser --tunnel
 ```
 
+To put this Mac behind a team's fleet hub, start it with `--hub` and the host token the hub's
+owner gave you, kept in a file only you can read (or in `TETHER_HUB_TOKEN`):
+
+```sh
+tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-hub-token
+```
+
+Every member of the hub can then pair a browser with this Mac without anyone at the Mac
+approving; tool approvals still come to this terminal or from `--allow`. The hub serves the page,
+so this needs no built page here. [A fleet](fleet.md) says how the hub works.
+
 To serve the static files from a separate web server, run `tether serve --web-api-only` and proxy
 `/config.json` and the `/ws` WebSocket upgrade from the web server to Tether. Pass
 `--public-origin https://sim.example.com` to print a pairing link for that deployment.

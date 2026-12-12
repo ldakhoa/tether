@@ -43,6 +43,10 @@ pub struct Request {
     pub public_origin: Option<RemoteUrl>,
     pub demo: bool,
     pub detached: bool,
+    /// The fleet hub to join, and the file holding this Mac's token for it. The token itself
+    /// never becomes an argument; without a file the daemon reads `TETHER_HUB_TOKEN`.
+    pub hub: Option<String>,
+    pub hub_token_file: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,8 +137,20 @@ pub fn plan(
     if request.browser_network_capture {
         arguments.push("--browser-network-capture".into());
     }
+    if let Some(hub) = &request.hub {
+        // The daemon turns its browser endpoints on for the hub by itself.
+        arguments.extend(["--hub".into(), hub.clone()]);
+        if let Some(path) = &request.hub_token_file {
+            arguments.extend(["--hub-token-file".into(), path.clone()]);
+        }
+    }
     if request.web {
-        if request.web_port.is_some()
+        if request.hub.is_some() {
+            // Under a hub, members pair through the hub: no code of this Mac's own at startup.
+            if request.web_port.is_some() || request.web_root.is_some() || request.web_api_only {
+                arguments.push("--web".into());
+            }
+        } else if request.web_port.is_some()
             || request.web_root.is_some()
             || request.web_api_only
             || request.network
@@ -675,6 +691,8 @@ mod tests {
                 demo: true,
                 detached: true,
                 browser_network_capture: true,
+                hub: None,
+                hub_token_file: None,
             },
             true,
             &fake_machine(socket.clone(), false),
@@ -717,6 +735,41 @@ mod tests {
         assert_eq!(
             extract_pairing(r#"{"event":"pairing","code":"991122","port":"51234"}"#),
             Some(("991122".into(), 51234))
+        );
+
+        // Under a hub, the daemon turns the endpoints on and opens no code of its own.
+        let joined = plan(
+            &Request {
+                web: true,
+                web_port: Some(48745),
+                hub: Some("https://fleet.example.com".into()),
+                hub_token_file: Some("/tmp/hub-token".into()),
+                ..Request::default()
+            },
+            false,
+            &fake_machine(socket.clone(), false),
+            Some(daemon.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            joined.arguments,
+            [
+                "--socket",
+                "/tmp/tether-serve-test/mcp.sock",
+                "--hub",
+                "https://fleet.example.com",
+                "--hub-token-file",
+                "/tmp/hub-token",
+                "--web",
+                "--web-port",
+                "48745",
+            ]
+        );
+        assert!(
+            !joined
+                .arguments
+                .iter()
+                .any(|argument| argument.contains("thub_"))
         );
 
         let running = plan(

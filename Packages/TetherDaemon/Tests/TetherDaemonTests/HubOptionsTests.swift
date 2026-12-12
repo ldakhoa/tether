@@ -1,0 +1,114 @@
+import Foundation
+import Testing
+@testable import TetherDaemonCore
+import TetherHubLink
+
+/// A token file in a folder of its own, with these permissions.
+private func tokenFile(_ contents: String, mode: Int) throws -> URL {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "HubOptionsTests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = folder.appending(path: "hub-token")
+    try Data(contents.utf8).write(to: file)
+    try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
+    return file
+}
+
+@Suite struct HubOptionsTests {
+    @Test func joiningAHubReadsTheTokenFromAPrivateFileAndServesTheEndpoints() throws {
+        let file = try tokenFile("thub_host_test\n", mode: 0o600)
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let options = try DaemonOptions.parse(
+            ["--hub", "https://fleet.example.com/", "--hub-token-file", file.path], environment: [:]
+        )
+        #expect(options.hub == "https://fleet.example.com")
+        #expect(options.hubToken?.value == "thub_host_test")
+        #expect(options.web)
+        #expect(!options.pair)
+        // The token never prints.
+        #expect("\(options.hubToken!)" == "<hub token>")
+        #expect(String(reflecting: options.hubToken!) == "<hub token>")
+    }
+
+    @Test func theTokenCanComeFromTheEnvironment() throws {
+        let options = try DaemonOptions.parse(
+            ["--hub", "http://127.0.0.1:48640"], environment: ["TETHER_HUB_TOKEN": " thub_host_env "]
+        )
+        #expect(options.hubToken?.value == "thub_host_env")
+    }
+
+    @Test func refusesATokenFileOthersCanRead() throws {
+        let file = try tokenFile("thub_host_test", mode: 0o644)
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        do {
+            _ = try DaemonOptions.parse(["--hub", "https://fleet.example.com", "--hub-token-file", file.path], environment: [:])
+            Issue.record("a readable token file was accepted")
+        } catch let error as DaemonOptionError {
+            #expect(error.message.contains("can be read by other users"))
+            #expect(error.message.contains("chmod 600 \(DaemonOptions.shellQuoted(file.path))"))
+        }
+    }
+
+    @Test(arguments: [
+        // No token anywhere.
+        (["--hub", "https://fleet.example.com"], [String: String](), "--hub needs this Mac's host token"),
+        // A token file without a hub.
+        (["--hub-token-file", "/tmp/nowhere"], [:], "--hub-token-file needs --hub"),
+        // Plain HTTP to another machine.
+        (["--hub", "http://fleet.example.com"], ["TETHER_HUB_TOKEN": "thub_host_env"], "https://"),
+        // A token file that is not there.
+        (["--hub", "https://fleet.example.com", "--hub-token-file", "/tmp/no-such-hub-token"], [:], "Cannot read the hub token file"),
+        (["--hub"], [:], "needs a value"),
+    ])
+    func refusesWhatCannotJoin(arguments: [String], environment: [String: String], says: String) {
+        do {
+            _ = try DaemonOptions.parse(arguments, environment: environment)
+            Issue.record("accepted \(arguments)")
+        } catch {
+            #expect(error.localizedDescription.contains(says), "\(error.localizedDescription)")
+        }
+    }
+
+    @Test func quotesAPathForTheShellOnlyWhenItMustBe() {
+        #expect(DaemonOptions.shellQuoted("/Users/someone/.config/hub-token") == "/Users/someone/.config/hub-token")
+        #expect(DaemonOptions.shellQuoted("/Users/someone/My Tokens/it's") == "'/Users/someone/My Tokens/it'\\''s'")
+    }
+
+    @Test func refusesAnEmptyTokenFile() throws {
+        let file = try tokenFile("\n", mode: 0o600)
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        #expect(throws: DaemonOptionError.self) {
+            try DaemonOptions.parse(["--hub", "https://fleet.example.com", "--hub-token-file", file.path], environment: [:])
+        }
+    }
+
+    @Test func reportsEachLossAndRefusalOnceAndNeverAToken() {
+        var reporter = DaemonHub.StatusReporter(hub: "https://fleet.example.com")
+        var lines: [String] = []
+        let statuses: [HubLinkStatus] = [
+            .waitingForPage, .connecting,
+            .disconnected(reason: "Connection refused.", retryIn: .seconds(1)),
+            .connecting, .disconnected(reason: "Connection refused.", retryIn: .seconds(2)),
+            .connecting, .connected(hostID: "studio-mac", hostName: "Studio Mac"),
+            .disconnected(reason: "The hub went away.", retryIn: .milliseconds(500)),
+            .connecting,
+            .refused(reason: "The hub does not know this Mac's token.", retryIn: .seconds(300)),
+            .connecting,
+            .refused(reason: "The hub does not know this Mac's token.", retryIn: .seconds(290)),
+            .connecting, .connected(hostID: "studio-mac", hostName: "Studio Mac"), .stopped,
+        ]
+        var neverJoined = DaemonHub.StatusReporter(hub: "https://fleet.example.com")
+        _ = neverJoined.next(.connecting)
+        #expect(neverJoined.next(.stopped) == nil)
+        for status in statuses {
+            if let (event, _, _) = reporter.next(status) { lines.append(event) }
+        }
+        #expect(lines == [
+            "hub_connecting", "hub_reconnecting", "hub_connected", "hub_reconnecting", "hub_refused",
+            "hub_connected", "hub_stopped",
+        ])
+        var fresh = DaemonHub.StatusReporter(hub: "https://fleet.example.com")
+        let joined = fresh.next(.connected(hostID: "studio-mac", hostName: "Studio Mac"))
+        #expect(joined?.1 == "Joined the fleet hub at https://fleet.example.com as Studio Mac. \(DaemonHub.consent)")
+        #expect(joined?.2 == ["hub": "https://fleet.example.com", "host_id": "studio-mac", "host_name": "Studio Mac"])
+    }
+}

@@ -8,8 +8,8 @@ dial the hub, so they can sit behind a home router or an office firewall.
 The hub is `tether-hub`, built from `Core/crates/tether-hub`. It runs on macOS or Linux and has no
 dependencies besides itself. The Mac's side is `Core/crates/tether-hub-link`.
 
-> The Mac app and `tether serve` cannot join a fleet yet. Until they can, a Mac connects with the
-> development connector described below, which stands in for them.
+A Mac joins with `tether serve --hub` (see [Adding Macs](#adding-macs)). The Mac app cannot join
+a fleet yet.
 
 ## How it works
 
@@ -109,22 +109,47 @@ computers can reach without an `https://` public origin.
 tether-hub host add "Studio Mac"
 ```
 
-prints the Mac's token once. Keep it in a file only you can read on that Mac, then connect the
-Mac:
+prints the Mac's token once. On that Mac, keep it in a file only you can read, then start Tether's
+standalone host joined to the hub:
 
 ```sh
-cd Core && cargo run -p tether-hub-link --example connect -- \
-  --hub https://fleet.example.com --token-file ~/.config/tether-hub-token \
-  --page 127.0.0.1:48632
+chmod 600 ~/.config/tether-hub-token
+tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-hub-token
 ```
 
-`--page` is the port of the Mac's browser page (`tether serve` prints it). The development
-connector lists fixed devices (`--device "id|name|platform"`, repeatable) and gives the pairing
-code in `--code-file` (where `tether-remote-host --code-file` writes it) or `--code`, in place of
-asking Tether.
+The token can come from the `TETHER_HUB_TOKEN` environment variable instead, never from the
+command line, where other users of the Mac would see it. `tether serve` refuses a token file that
+other users can read, and says how to fix it.
+
+The Mac stays joined until `tether serve` stops; the hub then shows it as not connected at once.
+The terminal (and `--json`) says when the Mac joins, under the name the hub knows it by, when the
+link drops and comes back, and when the hub refuses the Mac. A token the hub does not know, for
+example after `host remove`, is reported once with what to do, and the Mac asks the hub again
+only every few minutes.
+
+The hub serves the page, so the Mac serves only the three addresses the hub asks it for, on its
+loopback port. It needs no built browser page for that, and opens no pairing code of its own at
+startup.
+
+What joining grants:
+
+- **Every member of the hub can pair a browser with this Mac without anyone at the Mac
+  approving.** Starting with `--hub` is that consent. The terminal names who paired ("Design team
+  (Chrome on Mac)"), never the code.
+- What a paired browser may then do is unchanged: tools that ask still ask in the terminal, unless
+  `--allow` approves them for the run.
+- The Mac holds one pairing code at a time. A member who asks while another member's code is
+  still fresh waits a few seconds for it to be used, then is told to try again, so nobody is
+  given a code that another member's request has already replaced.
+
+The Mac's devices reach the fleet page as they change: a device that boots, shuts down, appears or
+goes away shows there without a reload.
 
 `tether-hub host list` lists the Macs; `tether-hub host remove "Studio Mac"` removes one,
 disconnects it at once and stops its token from working.
+
+For working on the hub without a Mac set up, `cargo run -p tether-hub-link --example connect`
+(in `Core/`) joins with fixed devices and a given pairing code; its source says how.
 
 ## Adding people
 

@@ -65,6 +65,11 @@ final class DaemonBrowser: AgentBrowserControl {
         try await access(using: host())
     }
 
+    /// The remote control server, made if it was not yet (for joining a fleet hub).
+    func remoteServer() throws -> RemoteControlServer {
+        try host()
+    }
+
     func startBrowserPairing(_ request: AgentBrowserPairingRequest) async throws -> AgentBrowserPairing {
         let added = BrowserHostList(parsing: request.allowHosts)
         if let bad = added.invalid.first {

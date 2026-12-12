@@ -500,7 +500,9 @@ tether serve --no-web --device-set /tmp/sims --http-port 48630
 
 Options for `tether serve` include `--no-web` (MCP socket only), `--http-port <port>` (authenticated
 loopback HTTP MCP bridge), `--device-set <path>`, `--state-dir <path>`, `--allow all|<tools>`,
-`--demo`, `--detached`, `--json` and `--socket <path>`. The network tools work with either host;
+`--demo`, `--detached`, `--json`, `--socket <path>` and `--hub <address>` with
+`--hub-token-file <path>` (join a team's fleet hub; every member of the hub can then pair a browser
+with the Mac without anyone at the Mac approving). The network tools work with either host;
 `--browser-network-capture` also offers them to paired browsers, which then see the credentials
 apps send.
 

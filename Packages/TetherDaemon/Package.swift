@@ -22,6 +22,7 @@ let package = Package(
                 + [
                     .product(name: "TetherCoreTesting", package: "TetherCore"),
                     .product(name: "TetherRemoteHost", package: "TetherRemote"),
+                    .product(name: "TetherHubLink", package: "TetherAgent"),
                 ],
             swiftSettings: warnings
         ),

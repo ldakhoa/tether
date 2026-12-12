@@ -1,5 +1,6 @@
 import Foundation
 import TetherCore
+import TetherHubLink
 import TetherRemoteHost
 
 public struct DaemonOptionError: LocalizedError {
@@ -32,6 +33,13 @@ public struct DaemonOptions: Sendable {
     /// For tests: list these simulators (by UDID) through the real-device backend, which drives
     /// them as it drives a phone, and serve nothing else.
     public private(set) var physicalSimulators: [String] = []
+    /// The fleet hub to join (its origin), and this Mac's token for it.
+    public private(set) var hub: String?
+    public private(set) var hubToken: HubToken?
+
+    /// The environment variable `--hub` reads this Mac's host token from, when no
+    /// `--hub-token-file` is given.
+    public static let hubTokenVariable = "TETHER_HUB_TOKEN"
 
     public static let usage = """
         usage: tether-daemon [options]
@@ -58,6 +66,12 @@ public struct DaemonOptions: Sendable {
           --allow-host <list>  Accept additional reverse proxy hosts, comma-separated or repeated
           --pair               Open a browser pairing code at startup
           --keychain           Store remote keys and pairings in Keychain
+          --hub <address>      Join this fleet hub (https://, or http:// on this Mac) until the daemon stops.
+                               Every member of the hub can pair a browser with this Mac without anyone
+                               at the Mac approving; tool approvals still come here or from --allow
+          --hub-token-file <path>
+                               Read this Mac's host token from a file only you can read (default:
+                               the TETHER_HUB_TOKEN environment variable)
           --physical-simulator <udid>
                                For testing: serve only this simulator, through the real-device
                                backend (repeatable)
@@ -77,6 +91,7 @@ public struct DaemonOptions: Sendable {
         )
         var hasDeviceSetArgument = false
         var webIfAvailable = false
+        var hubTokenFile: URL?
         var remaining = arguments[...]
         while let flag = remaining.popFirst() {
             func value() throws -> String {
@@ -139,6 +154,13 @@ public struct DaemonOptions: Sendable {
                 options.web = true
             case "--keychain": options.keychain = true
             case "--physical-simulator": options.physicalSimulators.append(try value())
+            case "--hub":
+                do {
+                    options.hub = try HubLink.origin(of: try value())
+                } catch let error as HubLinkError {
+                    throw DaemonOptionError(message: "--hub: \(error.message)")
+                }
+            case "--hub-token-file": hubTokenFile = path(try value())
             case "--json": options.json = true
             case "--help", "-h": options.help = true
             default: throw DaemonOptionError(message: "Unknown option \(flag).")
@@ -161,11 +183,67 @@ public struct DaemonOptions: Sendable {
         if let root = options.webRoot, !hasWebPage(in: root) {
             throw DaemonOptionError(message: "--web-root needs a built index.html in \(root.path).")
         }
+        if options.help { return options }
+        if let hub = options.hub {
+            options.hubToken = try hubToken(hub: hub, file: hubTokenFile, environment: environment)
+            // The hub serves the page; this Mac serves only /config.json, /ws and /downloads/,
+            // which it does without a built page.
+            options.web = true
+            if options.webRoot == nil, options.standaloneWebRoot == nil, RemoteControlServer.bundledWebRoot == nil {
+                options.webAPIOnly = true
+            }
+        } else if hubTokenFile != nil {
+            throw DaemonOptionError(message: "--hub-token-file needs --hub with the hub's address.")
+        }
         if webIfAvailable, options.web || options.standaloneWebRoot != nil || RemoteControlServer.bundledWebRoot != nil {
             options.web = true
             options.pair = true
         }
         return options
+    }
+
+    /// This Mac's host token for `hub`: from `file`, which only its owner may read, or else from
+    /// the environment.
+    static func hubToken(hub: String, file: URL?, environment: [String: String]) throws -> HubToken {
+        let missing = "--hub needs this Mac's host token, as `tether-hub host add` printed it: put it in a file only you can read and pass --hub-token-file <path>, or set \(hubTokenVariable)."
+        guard let file else {
+            guard let token = environment[hubTokenVariable].map(HubToken.init), !token.value.isEmpty else {
+                throw DaemonOptionError(message: missing)
+            }
+            return token
+        }
+        let shown = file.path(percentEncoded: false)
+        let attributes: [FileAttributeKey: Any]
+        do {
+            attributes = try FileManager.default.attributesOfItem(atPath: shown)
+        } catch {
+            throw DaemonOptionError(message: "Cannot read the hub token file \(shown): \(error.localizedDescription)")
+        }
+        guard attributes[.type] as? FileAttributeType == .typeRegular else {
+            throw DaemonOptionError(message: "The hub token file \(shown) is not a regular file.")
+        }
+        let mode = (attributes[.posixPermissions] as? NSNumber)?.uint16Value ?? 0o777
+        guard mode & 0o077 == 0 else {
+            throw DaemonOptionError(message: "The hub token file \(shown) can be read by other users. Make it yours alone with `chmod 600 \(shellQuoted(shown))`, then start again.")
+        }
+        let contents: String
+        do {
+            contents = try String(contentsOf: file, encoding: .utf8)
+        } catch {
+            throw DaemonOptionError(message: "Cannot read the hub token file \(shown): \(error.localizedDescription)")
+        }
+        let token = HubToken(contents)
+        guard !token.value.isEmpty else {
+            throw DaemonOptionError(message: "The hub token file \(shown) is empty. \(missing)")
+        }
+        return token
+    }
+
+    /// `path` as a shell word: as it is when it has only safe characters, else in single quotes.
+    static func shellQuoted(_ path: String) -> String {
+        let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+~@%:,")
+        if !path.isEmpty, path.unicodeScalars.allSatisfy(safe.contains) { return path }
+        return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     /// The standalone distribution keeps the browser assets beside its bin directory.
@@ -195,4 +273,16 @@ public struct DaemonOptions: Sendable {
     private static func path(_ value: String) -> URL {
         URL(filePath: (value as NSString).expandingTildeInPath).absoluteURL
     }
+}
+
+/// A fleet hub host token. It prints as a placeholder, so it never reaches a log by accident.
+public struct HubToken: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
+    public let value: String
+
+    public init(_ text: String) {
+        value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var description: String { "<hub token>" }
+    public var debugDescription: String { description }
 }

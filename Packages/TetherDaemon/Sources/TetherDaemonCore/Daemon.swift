@@ -3,6 +3,7 @@ import TetherAgent
 import TetherAndroid
 import TetherCore
 import TetherCoreTesting
+import TetherHubLink
 import TetherLookin
 import TetherPhysical
 import TetherPrompts
@@ -34,6 +35,9 @@ public enum Daemon {
             signals.forEach { $0.cancel() }
             stop.finish()
         }
+
+        // Nothing the daemon starts (simctl, adb, a build) needs the hub token.
+        if options.hub != nil { unsetenv(DaemonOptions.hubTokenVariable) }
 
         let scratch = options.demo && options.stateDirectory == nil
         let state = options.stateDirectory ?? (scratch
@@ -128,6 +132,7 @@ public enum Daemon {
         ))
         var access: DaemonBrowser.Access?
         var pairing: AgentBrowserPairing?
+        var hubLink: HubLink?
         do {
             if options.pair {
                 pairing = try await browser.startBrowserPairing(.init())
@@ -138,6 +143,9 @@ public enum Daemon {
             if options.tailscale, let problem = pairing?.tailnetProblem ?? access?.tailnetProblem {
                 throw DaemonOptionError(message: "--tailscale: \(problem). Connect Tailscale, or run without --tailscale.")
             }
+            if let hub = options.hub, let token = options.hubToken {
+                hubLink = try HubLink(server: try await browser.remoteServer(), hub: hub, token: token.value)
+            }
             try await server.start()
         } catch {
             await browser.stop()
@@ -147,6 +155,8 @@ public enum Daemon {
         output.emit("started", "Tether daemon listening on \(options.socket.path)", fields: ["socket": options.socket.path])
         if let pairing { DaemonBrowser.reportPairing(pairing, apiOnly: options.webAPIOnly, output: output) }
         if let access { DaemonBrowser.reportAccess(access, apiOnly: options.webAPIOnly, output: output) }
+        let hubReport = hubLink.map { DaemonHub.report($0, output: output) }
+        hubLink?.start()
         if options.browserNetworkCapture {
             output.emit("browser_network_capture", "Paired browsers can capture network traffic, which shows credentials as apps sent them.")
         }
@@ -193,6 +203,9 @@ public enum Daemon {
         await boot?.value
         await approvals.close()
         await handoff.close()
+        // First, so the hub shows this Mac as gone before its endpoints close.
+        await hubLink?.stop()
+        await hubReport?.value
         await server.stop()
         await browser.stop()
         for (device, error) in await network?.stopAllCaptures() ?? [:] {

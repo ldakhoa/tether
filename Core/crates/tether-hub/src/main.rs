@@ -157,12 +157,12 @@ fn run_admin(words: &[&str], state: &StateDir) -> Result<(), String> {
             println!();
             println!("  {token}");
             println!();
-            println!("Keep it in a file only you can read on that Mac. For now the Mac connects");
-            println!("with the development connector, from a checkout of Tether's Core folder:");
+            println!("Keep it in a file only you can read on that Mac (chmod 600), then join:");
             println!();
-            println!(
-                "  cargo run -p tether-hub-link --example connect -- --hub {origin} --token-file <file> --page 127.0.0.1:<browser page port>"
-            );
+            println!("  tether serve --hub {origin} --hub-token-file <file>");
+            println!();
+            println!("Every member of the fleet can then pair a browser with that Mac without");
+            println!("anyone at the Mac approving.");
             Ok(())
         }
         ["host", "list"] => {

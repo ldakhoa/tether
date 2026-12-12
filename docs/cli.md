@@ -37,6 +37,8 @@ tether simulator run -- ./ui-tests.sh         # a temporary simulator for one jo
 tether headless --device-set /tmp/sims        # no window; approvals in the terminal
 tether serve --demo                           # standalone daemon without Tether.app
 tether control on "Test iPhone" --team ABCDE12345  # let the standalone host control a real iPhone
+tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-hub-token
+                                              # join a team's fleet hub (docs/fleet.md)
 tether remote browser                         # a link and a code for remote control in a browser
 ```
 
