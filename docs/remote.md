@@ -26,7 +26,10 @@ A [fleet hub](fleet.md) serves the page for many Macs from one address for a tea
 
 - A single device, a live grid of several devices, or a canvas of up to nine (below).
 - Trackpad and mouse scrolling are forwarded, a trackpad pinch zooms, and scrolling up from the
-  bottom edge goes Home.
+  bottom edge goes Home. With a mouse, hold Option (Alt) and drag to pinch with two fingers either
+  side of the centre of the screen.
+- **Show Touches** draws your own taps and drags on the picture as marks that fade. It is on until
+  turned off in Settings or More Actions.
 - Shake, Mute, Control Center, Notification Center and Spotlight for iPhone and iPad simulators;
   Quick Settings and the notification shade for Android emulators; Siri or Assistant.
 - The Digital Crown of a watchOS simulator: scroll over its screen, or press ⌘↑ and ⌘↓.

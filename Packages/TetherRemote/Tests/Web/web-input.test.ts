@@ -206,6 +206,69 @@ test('Alt-drag can take over from wheel input and continues to send a two-finger
   ]);
 });
 
+test('Option marks a pinch before it starts, mirrored about the screen, and letting go ends it', (t) => {
+  const f = fixture(t);
+  const key = (type: string) => window.dispatchEvent(Object.assign(new Event(type), { key: 'Alt' }));
+  const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190, altKey: true };
+  // The screen is 100 by 200 at (20, 40), so its middle is (70, 140).
+  const hover = [
+    { id: -10, x: 70, y: 100, option: true, hover: true },
+    { id: -11, x: 70, y: 180, option: true, hover: true },
+  ];
+  f.dispatch('pointermove', { ...pointer, clientY: 150, altKey: false });
+  assert.deepEqual(f.rings, []);
+  key('keydown');
+  assert.deepEqual(f.rings.at(-1), hover);
+  key('keyup');
+  assert.deepEqual(f.rings.at(-1), []);
+  assert.deepEqual(f.sent, []);
+
+  f.dispatch('pointerdown', pointer);
+  f.dispatch('pointermove', { ...pointer, clientX: 180 });
+  assert.deepEqual(f.rings.at(-1), [
+    { id: 2, x: 80, y: 140, option: true }, { id: 3, x: 60, y: 140, option: true },
+  ]);
+  key('keyup');
+  assert.deepEqual(f.sent.at(-1)!.touches.map(({ finger: at, phase, x, y }) => [at, phase, x, y]),
+    [[0, 'ended', 0.6, 0.5], [1, 'ended', 0.4, 0.5]]);
+  assert.deepEqual(f.rings.at(-1), []);
+  const count = f.sent.length;
+  f.dispatch('pointermove', { ...pointer, clientX: 190, altKey: false });
+  f.dispatch('pointerup', { ...pointer, clientX: 190, altKey: false });
+  assert.equal(f.sent.length, count);
+});
+
+test('a pinch also ends when the pointer says Option is no longer held, and on blur', (t) => {
+  const f = fixture(t);
+  const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190, altKey: true };
+  f.dispatch('pointerdown', pointer);
+  f.dispatch('pointermove', { ...pointer, clientX: 180, altKey: false });
+  assert.deepEqual(f.sent.map(({ touches }) => touches.map(({ phase }) => phase)), [['began', 'began'], ['ended', 'ended']]);
+
+  f.sent.length = 0;
+  f.dispatch('pointerdown', pointer);
+  window.dispatchEvent(new Event('blur'));
+  assert.deepEqual(f.sent.map(({ touches }) => touches.map(({ phase }) => phase)), [['began', 'began'], ['ended', 'ended']]);
+});
+
+test('Option marks nothing on a device with one finger or while a tool holds the screen', (t) => {
+  const f = fixture(t);
+  const hover = () => f.dispatch('pointermove',
+    { pointerType: 'mouse', pointerId: 1, clientX: 170, clientY: 150, altKey: true });
+  f.mirror.capabilities = { touch: true, multiTouch: false };
+  hover();
+  assert.deepEqual(f.rings.flat(), []);
+  f.mirror.capabilities = { touch: true, multiTouch: true };
+  f.input.setHeld(true);
+  hover();
+  assert.deepEqual(f.rings.at(-1), []);
+  f.input.setHeld(false);
+  hover();
+  assert.equal(f.rings.at(-1)!.length, 2);
+  f.dispatch('pointerleave');
+  assert.deepEqual(f.rings.at(-1), []);
+});
+
 test('scrolling up from the bottom Home strip or chin triggers Home and absorbs trackpad momentum', (t) => {
   const f = fixture(t);
   f.mirror.capabilities = { touch: true, multiTouch: true, buttons: true };

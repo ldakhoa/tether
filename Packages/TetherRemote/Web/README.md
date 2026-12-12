@@ -184,9 +184,16 @@ fingers go down either side of the pointer, as far apart as the Mac app puts the
 with the gesture and lift when it ends. Near an edge the pair moves inwards so both stay on the
 screen. Chrome, Edge and Firefox report the gesture as wheel events with Control held, so
 Control-scrolling with a mouse pinches too, and the fingers lift after a short pause; Safari
-reports gesture events. The page does not zoom while the pointer is on the picture. Holding Option
-while dragging pinches about the centre of the screen. Pinching and scrolling outside the device
-picture keep their usual behavior in the browser.
+reports gesture events. The page does not zoom while the pointer is on the picture. Pinching and
+scrolling outside the device picture keep their usual behavior in the browser.
+
+Holding Option (Alt) with the pointer over the screen marks where two fingers would go down, one
+under the pointer and one mirrored through the centre of the screen. Dragging then pinches about the
+centre; the fingers lift when the button or the key is released, or the window loses focus.
+
+**Show Touches** (Settings, or More Actions), on until turned off, marks your own taps and drags on
+the picture, and each mark fades when its finger lifts. The page draws the marks itself; the device
+is sent nothing for them. The two marks of an Option pinch show even with it off.
 
 While the Web Views tab's **Select Element**, the **Measure**
 tool or the **Magnifier** is on, the screen belongs to that tool: clicks, drags, scrolling,

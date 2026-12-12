@@ -60,7 +60,6 @@ interface StageProps {
   designTools: DesignToolsState;
   /** Ends Measure or the Magnifier. */
   onStopMeasuring: () => void;
-  showTouches: boolean;
   touches: TouchStore;
   mode: StageMode;
   onInspectDown: (event: PointerEvent) => void;
@@ -173,15 +172,18 @@ function RulersOverlay({ screenRect, points }: { screenRect: Rect; points: Size 
   );
 }
 
-/** The Show Touches rings. They follow every pointer move, so only this renders when one does. */
+/**
+ * The marks of the fingers on the screen, for Show Touches and an Option pinch. They follow every
+ * pointer move, so only this renders when one does, and moving a mark lays nothing out.
+ */
 export function TouchRings({ store }: { store: TouchStore }) {
   const touches = useSyncExternalStore(store.subscribe, store.getSnapshot);
   return touches.map((touch) => (
     <div
-      key={touch.id}
-      className="touch-ring"
+      key={touch.lifted ? `lifted-${touch.lifted}` : touch.id}
+      className={touch.lifted ? 'touch-ring lifted' : 'touch-ring'}
       aria-hidden="true"
-      style={{ left: `${touch.x}px`, top: `${touch.y}px` }}
+      style={{ transform: `translate(${touch.x}px, ${touch.y}px)` }}
     />
   ));
 }
@@ -238,7 +240,6 @@ export function Stage({
   extraHighlights,
   designTools,
   onStopMeasuring,
-  showTouches,
   touches,
   mode,
   onInspectDown,
@@ -417,7 +418,7 @@ export function Stage({
       </div>
 
       {/* Show Touches visual rings */}
-      {showTouches && <TouchRings store={touches} />}
+      <TouchRings store={touches} />
 
       {/* Interactive Measure overlay. */}
       {mode === 'measure' && (

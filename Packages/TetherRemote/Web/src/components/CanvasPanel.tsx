@@ -914,7 +914,7 @@ const CanvasDevice = memo(function CanvasDevice({
         <div ref={overlayRef} className="screen-overlay" aria-hidden="true" hidden>
           <div ref={highlightRef} className="element-highlight" />
         </div>
-        {showTouches && <TouchRings store={touches} />}
+        <TouchRings store={touches} />
         {inspecting && (
           <div
             className="inspect-layer"

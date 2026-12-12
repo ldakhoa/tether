@@ -174,11 +174,12 @@ function readShowFrame() {
   }
 }
 
+/** On until turned off, as the Mac app's setting of the same name is. */
 function readShowTouches(): boolean {
   try {
-    return localStorage.getItem(SHOW_TOUCHES_KEY) === 'true';
+    return localStorage.getItem(SHOW_TOUCHES_KEY) !== 'false';
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -2078,7 +2079,6 @@ export function App() {
             extraHighlights={extraHighlights}
             designTools={designTools}
             onStopMeasuring={stopMeasuring}
-            showTouches={showTouches}
             touches={touchStore}
             mode={stageMode}
             onInspectDown={handleInspectDown}

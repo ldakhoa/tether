@@ -1629,15 +1629,25 @@
 
   .touch-ring {
     position: absolute;
-    width: 34px;
-    height: 34px;
-    margin-top: -17px;
-    margin-left: -17px;
-    border: 2px solid color-mix(in srgb, var(--accent) 85%, white);
+    left: 0;
+    top: 0;
+    width: 30px;
+    height: 30px;
+    margin-top: -15px;
+    margin-left: -15px;
+    border: 2px solid rgb(255 255 255 / 90%);
     border-radius: 999px;
-    background: color-mix(in srgb, var(--accent) 26%, transparent);
-    box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 40%, transparent);
+    background: rgb(255 255 255 / 18%);
+    box-shadow: 0 0 3px rgb(0 0 0 / 35%);
     pointer-events: none;
+  }
+
+  .touch-ring.lifted {
+    animation: touch-fade 400ms ease-out forwards;
+  }
+
+  @keyframes touch-fade {
+    to { opacity: 0; }
   }
 
   .measure-box {

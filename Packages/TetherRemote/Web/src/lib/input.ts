@@ -114,6 +114,11 @@ export class InputController {
   #wheelTimer: ReturnType<typeof setTimeout> | undefined;
   #homeWheel: HomeWheel | null = null;
   #pinch: Pinch | null = null;
+  /** Where the mouse is over the stage, and whether Option (Alt) is held. */
+  #over: Pick<MouseEvent, 'clientX' | 'clientY'> | null = null;
+  #option = false;
+  /** Whether the marks shown last include an Option pinch's fingers. */
+  #optionMarked = false;
   #cleanups: Array<() => void> = [];
 
   constructor({ protocol, connection, mirror, stage, touchVisuals, prepareText, crownFor }: InputControllerOptions) {
@@ -139,6 +144,8 @@ export class InputController {
     listen<PointerEvent>(stage, 'pointerdown', (event) => this.#down(event));
     listen<PointerEvent>(stage, 'pointermove', (event) => this.#move(event));
     listen<PointerEvent>(stage, 'pointerleave', () => {
+      this.#over = null;
+      if (this.#optionMarked) this.#emitTouchVisuals();
       this.#stage.dataset.overButton = 'false';
       this.#finishWheel('cancelled');
       this.#resetHomeWheel();
@@ -149,6 +156,8 @@ export class InputController {
     listen<GestureLikeEvent>(stage, 'gesturechange', (event) => this.#gestureChange(event), { passive: false });
     listen<GestureLikeEvent>(stage, 'gestureend', (event) => this.#gestureEnd(event), { passive: false });
     listen(window, 'blur', () => {
+      // The key's release would go to another window.
+      this.#releaseOption();
       this.#finishWheel('cancelled');
       this.#resetHomeWheel();
       this.#finishPinch('cancelled');
@@ -167,6 +176,15 @@ export class InputController {
       this.#key(event, true);
     });
     listen<ClipboardEvent>(document, 'paste', (event) => this.#paste(event));
+    // Option marks where a pinch's two fingers would go down, and letting go of it ends the pinch.
+    listen<KeyboardEvent>(window, 'keydown', (event) => {
+      if (event.key !== 'Alt' || this.#option) return;
+      this.#option = true;
+      if (this.#over) this.#emitTouchVisuals();
+    });
+    listen<KeyboardEvent>(window, 'keyup', (event) => {
+      if (event.key === 'Alt') this.#releaseOption();
+    });
   }
 
   setCapturesKeyboard(enabled: boolean): void {
@@ -183,6 +201,7 @@ export class InputController {
     // Fingers already down lift first, while the device can still be told.
     if (held) this.cancelAll();
     this.#held = held;
+    if (this.#optionMarked || this.#option) this.#emitTouchVisuals();
   }
 
   destroy(): void {
@@ -336,8 +355,18 @@ export class InputController {
       this.#stage.dataset.overButton = 'false';
       return;
     }
+    if (event.pointerType !== 'touch') {
+      this.#over = { clientX: event.clientX, clientY: event.clientY };
+      this.#option = Boolean(event.altKey);
+    }
     const pointer = this.#pointers.get(event.pointerId);
+    // Option was let go of where the page did not hear of it, as over another window.
+    if (pointer?.fingers.length === 2 && !event.altKey) {
+      this.#releaseOption();
+      return;
+    }
     if (!pointer) {
+      if (this.#option || this.#optionMarked) this.#emitTouchVisuals();
       const view = this.#viewPoint(event);
       if (this.#wheel && !this.#normalised(view, false)) {
         this.#finishWheel('cancelled');
@@ -371,6 +400,26 @@ export class InputController {
     this.#emitTouchVisuals();
   }
 
+  /** Ends an Option pinch where its fingers are, and takes its marks away. */
+  #releaseOption(): void {
+    this.#option = false;
+    for (const [pointerId, pointer] of this.#pointers) {
+      if (pointer.fingers.length !== 2) continue;
+      this.#pointers.delete(pointerId);
+      this.#sendLast(pointer, 'ended');
+    }
+    this.#emitTouchVisuals();
+  }
+
+  /** Where the first of Option's two fingers would go down, while nothing is pressed yet. */
+  #optionHint(): Point | null {
+    if (!this.#option || !this.#over || this.#held || this.#pointers.size || this.#pinch) return null;
+    const capabilities = this.#mirror.capabilities;
+    if (!capabilities?.touch || !capabilities.multiTouch || !this.#mirror.touchTarget) return null;
+    const view = this.#viewPoint(this.#over as MouseEvent);
+    return this.#normalised(view, false) ? view : null;
+  }
+
   #sendPointer(event: PointerEvent, pointer: TrackedPointer, phase: TouchPhase): void {
     const view = this.#viewPoint(event);
     pointer.viewX = view.x;
@@ -384,19 +433,32 @@ export class InputController {
 
   #emitTouchVisuals(): void {
     const visuals = this.#touchVisuals;
-    if (!visuals?.enabled) return;
+    if (!visuals) return;
+    const hint = this.#optionHint();
+    const option = hint !== null
+      || [...this.#pointers.values()].some((pointer) => pointer.fingers.length === 2);
+    // With Show Touches off, only an Option pinch's fingers are marked, and then taken away.
+    if (!visuals.enabled && !option && !this.#optionMarked) return;
+    this.#optionMarked = option;
     const active: TouchIndicator[] = [];
     const screen = this.#mirror.frame;
+    const mirrored = ({ x, y }: Point): Point | null => screen
+      ? { x: 2 * screen.x + screen.width - x, y: 2 * screen.y + screen.height - y }
+      : null;
     for (const [id, pointer] of this.#pointers) {
-      active.push({ id: id * 2, x: pointer.viewX, y: pointer.viewY });
-      if (pointer.fingers.length === 2 && screen) {
-        const cx = screen.x + screen.width / 2;
-        const cy = screen.y + screen.height / 2;
-        active.push({ id: id * 2 + 1, x: 2 * cx - pointer.viewX, y: 2 * cy - pointer.viewY });
-      }
+      const paired = pointer.fingers.length === 2;
+      const at = { x: pointer.viewX, y: pointer.viewY };
+      active.push({ id: id * 2, ...at, ...(paired && { option: true }) });
+      const other = paired ? mirrored(at) : null;
+      if (other) active.push({ id: id * 2 + 1, ...other, option: true });
     }
-    // Negative, so a pinch's rings are never taken for a pointer's.
+    // Negative, so these rings are never taken for a pointer's.
     this.#pinch?.fingers?.forEach((finger, index) => active.push({ id: -1 - index, ...finger.view }));
+    const other = hint && mirrored(hint);
+    if (hint && other) {
+      active.push({ id: -10, ...hint, option: true, hover: true });
+      active.push({ id: -11, ...other, option: true, hover: true });
+    }
     visuals.set(active);
   }
 

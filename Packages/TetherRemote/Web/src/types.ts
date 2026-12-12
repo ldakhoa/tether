@@ -260,6 +260,12 @@ export interface TouchIndicator {
   id: number;
   x: number;
   y: number;
+  /** One of the two fingers of an Option (Alt) pinch, shown whether Show Touches is on or not. */
+  option?: boolean;
+  /** Where Option's fingers would go down: nothing is pressed yet. */
+  hover?: boolean;
+  /** Set once the finger lifted and the mark is fading; a number of its own for each such mark. */
+  lifted?: number;
 }
 
 /** Chooses a point on the mirrored screen while the stage keeps input from the device. */
