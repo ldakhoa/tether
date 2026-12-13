@@ -26,16 +26,26 @@ final class AndroidInjectedKeys: Sendable {
             : "input keycombination " + (modifiers + [keyCode]).map(String.init).joined(separator: " ")
     }
 
+    /// The most one `input text` is given: the device's shell limits how long an argument may be.
+    static let textCommandLength = 500
+
     /// The commands that type `line`, which holds no line break. `input text` reads `%s` as a
     /// space, so a `%s` in the text itself is split between two commands.
     static func textCommands(_ line: Substring) -> [String] {
-        let parts = line.split(separator: "%s", omittingEmptySubsequences: false)
-        return parts.indices.compactMap { index in
-            // Each cut leaves the "%" at the end of one piece and the "s" at the start of the next.
-            let piece = (index > 0 ? "s" : "") + parts[index] + (index < parts.count - 1 ? "%" : "")
-            guard !piece.isEmpty else { return nil }
-            return "input text \(AndroidParsing.shellQuoted(AndroidParsing.inputTextArgument(piece)))"
+        var commands: [String] = []
+        var remaining = line
+        while !remaining.isEmpty {
+            let run = remaining.prefix(textCommandLength)
+            remaining = remaining.dropFirst(run.count)
+            let parts = run.split(separator: "%s", omittingEmptySubsequences: false)
+            for index in parts.indices {
+                // Each cut leaves the "%" at the end of one piece and the "s" at the start of the next.
+                let piece = (index > 0 ? "s" : "") + parts[index] + (index < parts.count - 1 ? "%" : "")
+                guard !piece.isEmpty else { continue }
+                commands.append("input text \(AndroidParsing.shellQuoted(AndroidParsing.inputTextArgument(piece)))")
+            }
         }
+        return commands
     }
 
     /// `input` has no way to leave a key down, so a modifier is only remembered until a key goes

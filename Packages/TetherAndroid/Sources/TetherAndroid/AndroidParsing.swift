@@ -445,18 +445,11 @@ public enum AndroidParsing {
         }
     }
 
-    /// Escapes text for `input text`, which splits on spaces and runs through the shell.
+    /// Text as `input text` takes it, which reads `%s` as a space. It still has to be quoted for
+    /// the device's shell (`shellQuoted`), and nothing in it is escaped besides: inside those
+    /// quotes a backslash would be typed.
     public static func inputTextArgument(_ text: String) -> String {
-        var escaped = ""
-        for character in text {
-            switch character {
-            case " ": escaped += "%s"
-            case "\\", "\"", "'", "`", "$", "&", "|", ";", "<", ">", "(", ")", "*", "?", "!", "#", "~", "[", "]", "{", "}":
-                escaped += "\\\(character)"
-            default: escaped.append(character)
-            }
-        }
-        return escaped
+        text.replacingOccurrences(of: " ", with: "%s")
     }
 
     /// The `am` command that follows `url` as tapping a link does. `am` reads an intent URL

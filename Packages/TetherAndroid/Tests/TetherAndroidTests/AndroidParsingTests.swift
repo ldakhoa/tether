@@ -413,7 +413,7 @@ struct SettingsAndInputTests {
     }
 
     @Test func textEscaping() {
-        #expect(AndroidParsing.inputTextArgument("a b&c") == "a%sb\\&c")
+        #expect(AndroidParsing.inputTextArgument(#"a b&c "d" $HOME"#) == #"a%sb&c%s"d"%s$HOME"#)
         #expect(AndroidParsing.shellQuoted("it's") == "'it'\\''s'")
     }
 }

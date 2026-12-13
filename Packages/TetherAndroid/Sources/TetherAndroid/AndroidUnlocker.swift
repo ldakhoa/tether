@@ -43,9 +43,10 @@ public struct AndroidUnlocker: DeviceUnlocker {
     }
 
     public func type(_ passcode: Passcode) async throws {
-        let argument = passcode.withText { AndroidParsing.shellQuoted(AndroidParsing.inputTextArgument($0)) }
+        let typing = passcode.withText { AndroidInjectedKeys.textCommands($0[...]) }
+        let command = (typing + ["input keyevent \(AndroidLockParsing.enterKeyCode)"]).joined(separator: " && ")
         do {
-            _ = try await shell("input text \(argument) && input keyevent \(AndroidLockParsing.enterKeyCode)")
+            _ = try await shell(command)
         } catch {
             // The error could repeat the command.
             throw DeviceError.operationFailed("Typing on the lock screen failed.")
