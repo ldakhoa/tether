@@ -59,6 +59,7 @@ struct AVDTests {
         #expect(emulator.grpcPort == 8600)
         #expect(emulator.grpcToken == "dGVzdC10b2tlbi1ub3QtYS1yZWFsLW9uZQ==")
         #expect(emulator.serial == "emulator-5600")
+        #expect(!emulator.hasWindow)
 
         // Modern Android Emulator writes `avd.id` as the filename-safe AVD ID and `avd.name` as
         // the display name with spaces. `RunningEmulator.avdName` must match `<avd.id>.ini` so
@@ -75,6 +76,8 @@ struct AVDTests {
         #expect(fold.avdName == "Pixel_9_Pro_Fold")
         #expect(fold.consolePort == 5556)
         #expect(fold.grpcPort == 8556)
+        // Without a command line to go by, it may have a window.
+        #expect(fold.hasWindow)
 
         // When `avd.id` is absent, fall back to the `.avd` folder basename before `avd.name`.
         let dirOnly = """

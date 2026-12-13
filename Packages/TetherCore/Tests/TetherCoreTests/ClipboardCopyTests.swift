@@ -11,11 +11,11 @@ struct ClipboardCopyTests {
 
         init(_ values: [String]) { state = Mutex((values, 0, 0)) }
 
-        func read() -> (mark: String, text: String) {
+        func read() -> String {
             state.withLock { state in
                 let value = state.values[min(state.reads, state.values.count - 1)]
                 state.reads += 1
-                return (value, value)
+                return value
             }
         }
 
@@ -51,19 +51,11 @@ struct ClipboardCopyTests {
         #expect(try await copy(Clipboard(["before", ""])) == nil)
     }
 
-    @Test func aCountOfChangesTellsTheSameTextCopiedAgain() async throws {
-        let reads = Mutex(0)
-        let copied = try await ClipboardCopy.run(
-            read: { reads.withLock { $0 += 1; return (mark: $0 > 1 ? 2 : 1, text: "same") } }, press: {},
-            interval: .milliseconds(5))
-        #expect(copied == "same")
-    }
-
     @Test func pressesNothingWhenTheClipboardCannotBeRead() async throws {
         let pressed = Mutex(false)
         await #expect(throws: DeviceError.operationFailed("gone")) {
             _ = try await ClipboardCopy.run(
-                read: { () -> (mark: String, text: String) in throw DeviceError.operationFailed("gone") },
+                read: { () -> String in throw DeviceError.operationFailed("gone") },
                 press: { pressed.withLock { $0 = true } })
         }
         #expect(!pressed.withLock { $0 })
@@ -76,12 +68,12 @@ struct ClipboardCopyTests {
                 read: {
                     let count = reads.withLock { $0 += 1; return $0 }
                     guard count == 1 else { throw DeviceError.operationFailed("gone") }
-                    return (mark: "before", text: "before")
+                    return "before"
                 }, press: {}, interval: .milliseconds(5))
         }
         await #expect(throws: DeviceError.operationFailed("no key")) {
             _ = try await ClipboardCopy.run(
-                read: { (mark: "", text: "") }, press: { throw DeviceError.operationFailed("no key") })
+                read: { "" }, press: { throw DeviceError.operationFailed("no key") })
         }
     }
 

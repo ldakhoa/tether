@@ -302,6 +302,8 @@ public struct RunningEmulator: Sendable, Hashable {
     public var grpcPort: Int?
     /// A bearer token the gRPC service wants, when it was started with `-grpc-use-token`.
     public var grpcToken: String?
+    /// False only when its command line says it was started with `-no-window`, as Tether starts them.
+    public var hasWindow: Bool
 
     public var serial: String { "emulator-\(consolePort)" }
 
@@ -331,5 +333,6 @@ public struct RunningEmulator: Sendable, Hashable {
             ?? "emulator-\(console)"
         grpcPort = values["grpc.port"].flatMap(Int.init)
         grpcToken = values["grpc.token"].flatMap { $0.isEmpty ? nil : $0 }
+        hasWindow = values["cmdline"]?.contains("-no-window") != true
     }
 }

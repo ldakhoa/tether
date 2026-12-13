@@ -366,17 +366,6 @@ struct EmulatorController: Sendable {
         Self.clipboardText(try await client.unary("getClipboard"))
     }
 
-    /// Calls `onText` with what the clipboard holds, then with each value put on it. Returns the
-    /// stream's ID for cancellation.
-    func streamClipboard(
-        onText: @escaping @Sendable (String) -> Void, onEnd: @escaping @Sendable ((any Error)?) -> Void
-    ) throws -> UInt32 {
-        try client.start(
-            "streamClipboard", Data(),
-            onMessage: { onText(Self.clipboardText($0)) },
-            onEnd: onEnd)
-    }
-
     // MARK: Foldables (hinge & posture)
 
     /// `PhysicalModelValue.PhysicalType` values relevant to foldables.

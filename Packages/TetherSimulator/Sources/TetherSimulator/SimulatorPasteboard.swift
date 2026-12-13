@@ -75,10 +75,9 @@ struct SimulatorPasteboard: Sendable {
                     // The value already read is the one before the key.
                     if let value = before {
                         before = nil
-                        return (mark: value, text: value)
+                        return value
                     }
-                    let value = try await first.again()
-                    return (mark: value, text: value)
+                    return try await first.again()
                 },
                 press: { try await press(stroke) }, wait: wait, interval: interval)
         }

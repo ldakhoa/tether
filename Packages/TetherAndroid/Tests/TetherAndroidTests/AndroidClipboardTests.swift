@@ -1,42 +1,92 @@
 import Foundation
+import Synchronization
 import Testing
 import TetherCore
 
 @testable import TetherAndroid
 
 struct AndroidClipboardTests {
+    /// An emulator's clipboard: its text, and what has been written to it from the Mac.
+    private final class Clipboard: Sendable {
+        private let state: Mutex<(text: String, writes: [String])>
+
+        init(_ text: String) { state = Mutex((text, [])) }
+
+        var text: String { state.withLock { $0.text } }
+        var writes: [String] { state.withLock { $0.writes } }
+        /// What Copy on the device does.
+        func deviceCopies(_ text: String) { state.withLock { $0.text = text } }
+
+        func copy(mayEmpty: Bool = true) -> EmulatorCopy {
+            EmulatorCopy(
+                read: { self.text },
+                write: { text in
+                    self.state.withLock {
+                        $0.text = text
+                        $0.writes.append(text)
+                    }
+                },
+                mayEmpty: mayEmpty)
+        }
+    }
+
+    private let wait = Duration.milliseconds(30)
+    private let interval = Duration.milliseconds(5)
+
     @Test func readsTheTextOfAClipDataMessage() {
         let message = EmulatorController.clipboardRequest("Xin chào 👋")
         #expect(EmulatorController.clipboardText(message) == "Xin chào 👋")
         #expect(EmulatorController.clipboardText(Data()).isEmpty)
     }
 
-    @Test func theSameTextCopiedAgainCounts() async throws {
-        let events = EmulatorClipboardEvents()
-        events.received("same")
-        let copied = try await ClipboardCopy.run(
-            read: { try await events.latest() }, press: { events.received("same") }, interval: .milliseconds(5))
+    @Test func theSameTextCopiedAgainIsReturned() async throws {
+        let clipboard = Clipboard("same")
+        let copied = try await clipboard.copy().run(wait: wait, interval: interval) { clipboard.deviceCopies("same") }
         #expect(copied == "same")
+        #expect(clipboard.writes == [""])
     }
 
-    @Test func whatTheClipboardAlreadyHeldIsNotReturned() async throws {
-        let events = EmulatorClipboardEvents()
-        events.received("before")
-        let copied = try await ClipboardCopy.run(
-            read: { try await events.latest() }, press: {}, wait: .milliseconds(30), interval: .milliseconds(5))
+    @Test func anEmptyClipboardIsCopiedToWithoutBeingWritten() async throws {
+        let clipboard = Clipboard("")
+        let copied = try await clipboard.copy().run(wait: wait, interval: interval) { clipboard.deviceCopies("new") }
+        #expect(copied == "new")
+        #expect(clipboard.writes.isEmpty)
+    }
+
+    @Test func whenNothingIsCopiedTheOldTextIsPutBackAndNotReturned() async throws {
+        let clipboard = Clipboard("before")
+        let copied = try await clipboard.copy().run(wait: wait, interval: interval) {}
         #expect(copied == nil)
+        #expect(clipboard.text == "before")
     }
 
-    @Test func aStreamThatEndsOrSaysNothingIsAFailure() async throws {
-        let silent = EmulatorClipboardEvents()
-        await #expect(throws: DeviceError.operationFailed("The emulator did not report its clipboard.")) {
-            _ = try await silent.latest(wait: .milliseconds(30))
+    @Test func aKeyThatFailsOrACallerThatLeavesPutsTheOldTextBack() async throws {
+        let failing = Clipboard("before")
+        await #expect(throws: DeviceError.operationFailed("no key")) {
+            _ = try await failing.copy().run(wait: wait, interval: interval) { throw DeviceError.operationFailed("no key") }
         }
-        let ended = EmulatorClipboardEvents()
-        ended.received("before")
-        ended.ended(nil)
-        await #expect(throws: DeviceError.operationFailed("The emulator stopped reporting its clipboard.")) {
-            _ = try await ended.latest()
+        #expect(failing.text == "before")
+
+        let left = Clipboard("before")
+        let task = Task {
+            try await left.copy().run(wait: .seconds(30), interval: interval) {}
         }
+        while left.writes.isEmpty { try await Task.sleep(for: interval) }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(left.text == "before")
+    }
+
+    @Test func aClipboardTheMacMaySeeIsNeverWritten() async throws {
+        let clipboard = Clipboard("before")
+        let same = try await clipboard.copy(mayEmpty: false).run(wait: wait, interval: interval) {
+            clipboard.deviceCopies("before")
+        }
+        #expect(same == nil)
+        let other = try await clipboard.copy(mayEmpty: false).run(wait: wait, interval: interval) {
+            clipboard.deviceCopies("after")
+        }
+        #expect(other == "after")
+        #expect(clipboard.writes.isEmpty)
     }
 }

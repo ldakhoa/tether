@@ -1,42 +1,42 @@
 import Foundation
-import Synchronization
 import TetherCore
 
-/// What an emulator's clipboard stream has said: the value it held when the stream opened, then
-/// each one put on it, the same text again included.
-final class EmulatorClipboardEvents: Sendable {
-    private struct State {
-        var count = 0
-        var text = ""
-        var ended: (any Error)?
-    }
+/// Copy or Cut on an emulator, and the text that put on its clipboard.
+///
+/// An emulator gives no sign when the text copied is the text its clipboard already holds. So where
+/// nothing else shares that clipboard it is emptied before the key, and put back when the key
+/// copied nothing. Where something may share it, it is left alone, and the same text copied again
+/// reads as nothing copied.
+struct EmulatorCopy: Sendable {
+    var read: @Sendable () async throws -> String
+    var write: @Sendable (String) async throws -> Void
+    /// False for an emulator with a window, which passes its clipboard on to the Mac's.
+    var mayEmpty: Bool
 
-    private let state = Mutex(State())
-
-    func received(_ text: String) {
-        state.withLock {
-            $0.count += 1
-            $0.text = text
+    func run(
+        wait: Duration = ClipboardCopy.wait, interval: Duration = ClipboardCopy.interval,
+        press: @Sendable () async throws -> Void
+    ) async throws -> String? {
+        let before = try await read()
+        let emptied = mayEmpty && !before.isEmpty
+        if emptied { try await write("") }
+        do {
+            let copied = try await ClipboardCopy.run(read: read, press: press, wait: wait, interval: interval)
+            if copied == nil, emptied { await putBack(before) }
+            return copied
+        } catch {
+            if emptied { await putBack(before) }
+            throw error
         }
     }
 
-    func ended(_ error: (any Error)?) {
-        state.withLock { $0.ended = error ?? DeviceError.operationFailed("The emulator stopped reporting its clipboard.") }
-    }
-
-    /// The latest value and how many have come, once the first has.
-    func latest(wait: Duration = .seconds(3)) async throws -> (mark: Int, text: String) {
-        let clock = ContinuousClock()
-        let deadline = clock.now + wait
-        while true {
-            let now = state.withLock { $0 }
-            if let error = now.ended { throw error }
-            if now.count > 0 { return (now.count, now.text) }
-            guard clock.now < deadline else {
-                throw DeviceError.operationFailed("The emulator did not report its clipboard.")
-            }
-            try await Task.sleep(for: .milliseconds(20))
-        }
+    /// In a task of its own, so that a caller who has left does not leave the clipboard empty, and
+    /// never over something put there since.
+    private func putBack(_ text: String) async {
+        await Task {
+            guard (try? await read())?.isEmpty == true else { return }
+            try? await write(text)
+        }.value
     }
 }
 
@@ -59,17 +59,17 @@ extension AndroidSession {
         try await clipboardController().setClipboard(text)
     }
 
-    /// Presses the Copy or Cut key, which needs no keyboard on the emulator, and waits for the
-    /// emulator to say what was put on its clipboard.
+    /// Presses the Copy or Cut key, which needs no keyboard on the emulator, and waits for text on
+    /// its clipboard.
     public func copySelection(cut: Bool) async throws -> String? {
         let controller = try clipboardController()
-        let events = EmulatorClipboardEvents()
-        let stream = try controller.streamClipboard(
-            onText: { events.received($0) }, onEnd: { events.ended($0) })
-        defer { controller.client.cancel(stream) }
+        let copy = EmulatorCopy(
+            read: { try await controller.clipboard() },
+            write: { try await controller.setClipboard($0) },
+            mayEmpty: emulator?.hasWindow == false)
         let key = cut ? AndroidDebugActions.cutKeyCode : AndroidDebugActions.copyKeyCode
-        return try await ClipboardCopy.run(
-            read: { try await events.latest() },
-            press: { try await self.adb.check("input keyevent \(key)", operation: cut ? "cutting" : "copying") })
+        return try await copy.run {
+            try await self.adb.check("input keyevent \(key)", operation: cut ? "cutting" : "copying")
+        }
     }
 }
