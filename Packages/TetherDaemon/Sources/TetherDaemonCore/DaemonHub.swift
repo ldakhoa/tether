@@ -7,14 +7,23 @@ import TetherHubLink
 enum DaemonHub {
     static let consent = "Every member of the hub can pair a browser with this Mac without anyone here approving."
 
-    static func report(_ link: HubLink, awake: DaemonStayAwake.Kind, output: DaemonOutput) -> Task<Void, Never> {
+    /// What the joining line says about the real devices connected to this Mac.
+    static func realDevicesSentence(_ offered: Bool) -> String {
+        offered
+            ? "Real devices connected to this Mac are offered to the hub's members."
+            : "Real devices connected to this Mac are left out; --real-devices offers them to the hub's members."
+    }
+
+    static func report(
+        _ link: HubLink, awake: DaemonStayAwake.Kind, realDevices: Bool, output: DaemonOutput
+    ) -> Task<Void, Never> {
         let statuses = link.statusUpdates()
         let events = link.events()
         let hub = link.hub
         return Task {
             await withTaskGroup(of: Void.self) { group in
                 group.addTask {
-                    var reporter = StatusReporter(hub: hub, awake: awake)
+                    var reporter = StatusReporter(hub: hub, awake: awake, realDevices: realDevices)
                     for await status in statuses {
                         guard let (event, message, fields) = reporter.next(status) else { continue }
                         output.emit(event, message, fields: fields)
@@ -44,15 +53,17 @@ enum DaemonHub {
     struct StatusReporter {
         let hub: String
         let awake: DaemonStayAwake.Kind
+        let realDevices: Bool
         private var joinedOnce = false
         private var reportedLoss = false
         private var reportedRefusal: String?
         private var reportedFailure: String?
         private var announcedJoining = false
 
-        init(hub: String, awake: DaemonStayAwake.Kind = .macAndDisplay) {
+        init(hub: String, awake: DaemonStayAwake.Kind = .macAndDisplay, realDevices: Bool = false) {
             self.hub = hub
             self.awake = awake
+            self.realDevices = realDevices
         }
 
         mutating func next(_ status: HubLinkStatus) -> (String, String, [String: String])? {
@@ -62,8 +73,9 @@ enum DaemonHub {
             case .connecting:
                 guard !announcedJoining else { return nil }
                 announcedJoining = true
-                return ("hub_connecting", "Joining the fleet hub at \(hub)… \(awake.sentence)", [
+                return ("hub_connecting", "Joining the fleet hub at \(hub)… \(awake.sentence) \(DaemonHub.realDevicesSentence(realDevices))", [
                     "hub": hub, "display_sleeps": awake == .macOnly ? "true" : "false",
+                    "real_devices": realDevices ? "offered" : "left_out",
                 ])
             case .connected(let hostID, let hostName):
                 reportedLoss = false

@@ -59,6 +59,7 @@ tether serve --port 48635                             # custom browser port (0 p
 tether serve --network                                # also serve over LAN HTTPS + print cert fingerprint
 tether serve --tailscale                              # also serve over HTTPS on the Mac's tailnet (MagicDNS name first)
 tether serve --browser-network-capture                # let paired browsers capture network traffic
+tether serve --no-real-devices                        # simulators and emulators only
 tether serve --tunnel                                 # expose browser page via cloudflared quick tunnel
 tether serve --public-origin https://sim.example.com  # use an existing HTTPS reverse proxy (e.g. Tailscale Serve)
 tether serve --http-port 48630                        # browser page + remote HTTP MCP bridge together
@@ -94,7 +95,9 @@ Every member of the hub can then pair a browser with this Mac without anyone at 
 approving; tool approvals still come to this terminal or from `--allow`. The hub serves the page,
 so this needs no built page here. The Mac reports its processor and memory use to the hub, and
 while it is joined it does not sleep when idle, nor does its display unless you add
-`--allow-display-sleep`. [A fleet](fleet.md) says how the hub works.
+`--allow-display-sleep`. A joined Mac leaves out the real iPhones, iPads and Android devices
+connected to it unless you add `--real-devices`, so a phone plugged in to charge is not shown to
+the team. [A fleet](fleet.md) says how the hub works.
 
 The hub itself can run on this Mac too, from the same command: `tether hub serve --join` starts a
 hub and joins this Mac to it, makes the Mac's token the first time and keeps it in the hub's
@@ -190,6 +193,10 @@ the like) cannot be changed from either.
 `tether serve` lists the iPhones and iPads paired with the Mac beside the simulators and emulators,
 for the browser page, the `tether` command and agents. A device must have Developer Mode on and be
 unlocked.
+
+`tether serve --no-real-devices` leaves them out, and real Android devices with them, so only
+simulators and emulators are served. A Mac joined to a fleet hub leaves them out unless you add
+`--real-devices`.
 
 Mirroring needs nothing more. Over USB the live screen stream, about 60 frames a second, is behind
 camera access, and macOS gives that to the app the host runs in (Terminal, for instance), not to

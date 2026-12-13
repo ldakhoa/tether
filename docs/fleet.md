@@ -122,7 +122,8 @@ tether hub serve --join
 
 The Mac's side takes the options of `tether serve` that make sense with a hub: `--port`,
 `--allow`, `--device-set`, `--android-only`, `--boot-avd`, `--browser-network-capture`,
-`--allow-display-sleep` (see [Staying awake](#staying-awake)), `--demo` and `--detached`, and
+`--allow-display-sleep` (see [Staying awake](#staying-awake)), `--real-devices` (see [Real
+devices](#real-devices)), `--demo` and `--detached`, and
 `--socket` like every command. `--state-dir` is the hub's state folder, so
 the Mac's is `--mac-state-dir`:
 
@@ -264,6 +265,18 @@ goes away shows there without a reload.
 
 `tether-hub host list` lists the Macs; `tether-hub host remove "Studio Mac"` removes one,
 disconnects it at once and stops its token from working.
+
+### Real devices
+
+A Mac that joins a hub leaves out the real iPhones, iPads and Android devices connected to it:
+the hub's members, and agents on that Mac, get its simulators and emulators only. Every member
+can pair with a joined Mac without anyone there approving, so a phone someone plugs into their
+own Mac to charge would otherwise be on the whole team's fleet page, to watch and to control.
+
+A Mac set up to share its real devices, such as one in a device lab, offers them with
+`--real-devices` (on `tether serve --hub` or `tether hub serve --join`). The line that says the
+Mac is joining also says whether its real devices are offered. `--no-real-devices` leaves them
+out of any `tether serve`, joined or not.
 
 ### Staying awake
 

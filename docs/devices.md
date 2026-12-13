@@ -48,7 +48,9 @@ Without the Mac app, `tether serve` lists, mirrors and controls real iPhones and
 (see [Tether without the Mac app](standalone.md#real-iphones-and-ipads)). It only mirrors them until
 you name a device to `tether control on`, which installs the runner on that device alone; `tether
 control off` takes it away again. Camera access for the live USB mirror belongs to the app the
-host runs in, such as Terminal.
+host runs in, such as Terminal. `tether serve --no-real-devices` leaves real devices out, and a
+Mac joined to a [fleet hub](fleet.md#real-devices) leaves them out unless `--real-devices` is
+given.
 
 When a device refuses input, the Mac app writes why to the system log (category `RemoteInput` for
 the browser page and the iPhone app), and the browser page and the iPhone app show the reason once,

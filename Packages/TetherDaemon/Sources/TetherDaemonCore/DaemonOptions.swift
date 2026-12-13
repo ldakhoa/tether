@@ -38,6 +38,10 @@ public struct DaemonOptions: Sendable {
     public private(set) var hubToken: HubToken?
     /// What stays awake while this Mac is joined to the hub.
     public private(set) var stayAwake = DaemonStayAwake.Kind.macAndDisplay
+    /// Whether the real iPhones, iPads and Android devices connected to this Mac are served, to
+    /// agents and browsers alike. On unless `--no-real-devices`; off on a Mac that joins a hub
+    /// unless `--real-devices`, so a phone plugged in to charge is not shown to a whole team.
+    public private(set) var realDevices = true
 
     /// The environment variable `--hub` reads this Mac's host token from, when no
     /// `--hub-token-file` is given.
@@ -77,6 +81,10 @@ public struct DaemonOptions: Sendable {
           --allow-display-sleep
                                While joined to the hub, keep this Mac awake but let its display sleep
                                (by default both stay awake)
+          --no-real-devices    Leave out the real iPhones, iPads and Android devices connected to this
+                               Mac: only simulators and emulators are served
+          --real-devices       Serve real devices to the hub's members too (with --hub they are left
+                               out unless this is given)
           --physical-simulator <udid>
                                For testing: serve only this simulator, through the real-device
                                backend (repeatable)
@@ -97,6 +105,7 @@ public struct DaemonOptions: Sendable {
         var hasDeviceSetArgument = false
         var webIfAvailable = false
         var hubTokenFile: URL?
+        var realDevices: Bool?
         var remaining = arguments[...]
         while let flag = remaining.popFirst() {
             func value() throws -> String {
@@ -167,6 +176,12 @@ public struct DaemonOptions: Sendable {
                 }
             case "--hub-token-file": hubTokenFile = path(try value())
             case "--allow-display-sleep": options.stayAwake = .macOnly
+            case "--real-devices", "--no-real-devices":
+                let wanted = flag == "--real-devices"
+                if realDevices == !wanted {
+                    throw DaemonOptionError(message: "--real-devices and --no-real-devices cannot be used together.")
+                }
+                realDevices = wanted
             case "--json": options.json = true
             case "--help", "-h": options.help = true
             default: throw DaemonOptionError(message: "Unknown option \(flag).")
@@ -190,6 +205,12 @@ public struct DaemonOptions: Sendable {
             throw DaemonOptionError(message: "--web-root needs a built index.html in \(root.path).")
         }
         if options.help { return options }
+        options.realDevices = realDevices ?? (options.hub == nil)
+        if !options.realDevices, !options.physicalSimulators.isEmpty {
+            throw DaemonOptionError(message: options.hub == nil
+                ? "--physical-simulator serves simulators as real devices, which --no-real-devices leaves out."
+                : "--physical-simulator serves simulators as real devices, which a Mac joined to a hub leaves out unless --real-devices is given.")
+        }
         if let hub = options.hub {
             options.hubToken = try hubToken(hub: hub, file: hubTokenFile, environment: environment)
             // The hub serves the page; this Mac serves only /config.json, /ws and /downloads/,

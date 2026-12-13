@@ -49,6 +49,9 @@ pub struct Request {
     pub hub_token_file: Option<String>,
     /// `--allow-display-sleep`: while joined to the hub, keep the Mac awake but not its display.
     pub allow_display_sleep: bool,
+    /// `--real-devices` (`Some(true)`) or `--no-real-devices` (`Some(false)`); `None` leaves the
+    /// choice to the daemon, which serves them unless the Mac joins a hub.
+    pub real_devices: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +141,11 @@ pub fn plan(
     }
     if request.browser_network_capture {
         arguments.push("--browser-network-capture".into());
+    }
+    match request.real_devices {
+        Some(true) => arguments.push("--real-devices".into()),
+        Some(false) => arguments.push("--no-real-devices".into()),
+        None => {}
     }
     if let Some(hub) = &request.hub {
         // The daemon turns its browser endpoints on for the hub by itself.
@@ -699,6 +707,7 @@ mod tests {
                 hub: None,
                 hub_token_file: None,
                 allow_display_sleep: false,
+                real_devices: None,
             },
             true,
             &fake_machine(socket.clone(), false),
@@ -751,6 +760,7 @@ mod tests {
                 hub: Some("https://fleet.example.com".into()),
                 hub_token_file: Some("/tmp/hub-token".into()),
                 allow_display_sleep: true,
+                real_devices: Some(true),
                 ..Request::default()
             },
             false,
@@ -763,6 +773,7 @@ mod tests {
             [
                 "--socket",
                 "/tmp/tether-serve-test/mcp.sock",
+                "--real-devices",
                 "--hub",
                 "https://fleet.example.com",
                 "--hub-token-file",

@@ -119,9 +119,9 @@ private final class FakePowerAssertions: PowerAssertions {
         }
         var reporter = DaemonHub.StatusReporter(hub: hub, awake: .macOnly)
         let line = reporter.next(.connecting)
-        #expect(line?.1 == "Joining the fleet hub at \(hub)… This Mac stays awake while it is joined; its display sleeps as usual.")
+        #expect(line?.1.hasPrefix("Joining the fleet hub at \(hub)… This Mac stays awake while it is joined; its display sleeps as usual.") == true)
         #expect(line?.2["display_sleeps"] == "true")
         var standard = DaemonHub.StatusReporter(hub: hub)
-        #expect(standard.next(.connecting)?.1 == "Joining the fleet hub at \(hub)… This Mac and its display stay awake while it is joined.")
+        #expect(standard.next(.connecting)?.1.hasPrefix("Joining the fleet hub at \(hub)… This Mac and its display stay awake while it is joined.") == true)
     }
 }

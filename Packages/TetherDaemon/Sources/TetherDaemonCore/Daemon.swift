@@ -48,7 +48,7 @@ public enum Daemon {
 
         // The few of Tether's settings that mean something without the app (`DaemonAppControl`).
         let settings = DaemonAppControl(file: state.appending(path: "Settings.json"))
-        let physical = options.demo || options.androidOnly
+        let physical = options.demo || options.androidOnly || !options.realDevices
             ? nil : DaemonPhysicalDevices(state: state, options: options, interactive: interactive)
         let registry = DeviceRegistry(backends: backends(for: options, state: state, settings: settings, physical: physical))
         if let physical { settings.attach(physical, registry: registry) }
@@ -155,7 +155,7 @@ public enum Daemon {
         output.emit("started", "Tether daemon listening on \(options.socket.path)", fields: ["socket": options.socket.path])
         if let pairing { DaemonBrowser.reportPairing(pairing, apiOnly: options.webAPIOnly, output: output) }
         if let access { DaemonBrowser.reportAccess(access, apiOnly: options.webAPIOnly, output: output) }
-        let hubReport = hubLink.map { DaemonHub.report($0, awake: options.stayAwake, output: output) }
+        let hubReport = hubLink.map { DaemonHub.report($0, awake: options.stayAwake, realDevices: options.realDevices, output: output) }
         let hubAwake = hubLink.map {
             DaemonStayAwake.follow($0.statusUpdates(), hub: $0.hub, kind: options.stayAwake, output: output)
         }
@@ -222,9 +222,13 @@ public enum Daemon {
         output.emit("stopped", "Tether daemon stopped.")
     }
 
-    private static func backends(
+    static func backends(
         for options: DaemonOptions, state: URL, settings: DaemonAppControl, physical: DaemonPhysicalDevices?
     ) -> [any DeviceBackend] {
+        // The demo's real phone stands for the real devices a Mac would list.
+        func served(_ devices: [DeviceDescriptor]) -> [DeviceDescriptor] {
+            options.realDevices ? devices : devices.filter { $0.kind != .physical }
+        }
         if options.demo {
             if options.androidOnly || !options.bootAVDs.isEmpty {
                 let avds = [
@@ -233,11 +237,11 @@ public enum Daemon {
                     DeviceDescriptor(id: "FAKE-PIXEL-TABLET", name: "Fake Pixel Tablet", kind: .emulator, platform: .android,
                                      osVersion: "15", modelName: "Pixel Tablet", state: .shutdown, backendID: "fake", formFactor: .tablet),
                 ]
-                return [FakeBackend(devices: options.androidOnly ? avds : FakeBackend.sampleDevices() + avds)]
+                return [FakeBackend(devices: served(options.androidOnly ? avds : FakeBackend.sampleDevices() + avds))]
             }
-            return [FakeBackend()]
+            return [FakeBackend(devices: served(FakeBackend.sampleDevices()))]
         }
-        let android: [any DeviceBackend] = [AndroidBackend(), AndroidPhysicalBackend()]
+        let android: [any DeviceBackend] = [AndroidBackend()] + (options.realDevices ? [AndroidPhysicalBackend()] : [])
         if options.androidOnly { return android }
         // Simulators listed as real devices for a test would clash with their simulator rows.
         if !options.physicalSimulators.isEmpty, let physical { return [physical.backend] }
