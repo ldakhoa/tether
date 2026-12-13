@@ -148,12 +148,18 @@ export const clockTime: TimeFormat = (ms) =>
 
 /**
  * A device's session in a few words, for its row in the sidebar or a tile of the Grid; null for a
- * host that keeps no sessions. States are told apart by words, never only by colour.
+ * host that keeps no sessions. States are told apart by words, never only by colour. A device
+ * nobody holds is called free only when it can be used: an unavailable one says why elsewhere.
  */
-export function sessionLabel(snapshot: SessionsSnapshot, deviceId: string, nowMs: number): string | null {
+export function sessionLabel(
+  snapshot: SessionsSnapshot,
+  deviceId: string,
+  nowMs: number,
+  usable = true,
+): string | null {
   if (!snapshot.kept) return null;
   const session = snapshot.byDevice.get(deviceId);
-  if (!session) return 'Free';
+  if (!session) return usable ? 'Free' : null;
   const left = session.waitingUntilMs === undefined ? null : minutesLeft(session.waitingUntilMs - nowMs);
   switch (session.holder.kind) {
     case 'you':

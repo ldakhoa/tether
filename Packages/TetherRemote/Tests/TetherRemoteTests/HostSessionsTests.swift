@@ -159,7 +159,7 @@ struct HostSessionsTests {
         defer { ana.stopStream(stream) }
         ana.press(.home, on: "FAKE-IPHONE")
         try await eventually("the press to be refused") { !anaSees.refusals.withLock { $0.isEmpty } }
-        #expect(anaSees.refusals.withLock { $0.first?.message } == "An agent is driving Fake iPhone. You can watch it, or take control from the browser page.")
+        #expect(anaSees.refusals.withLock { $0.first?.message } == "An agent is driving Fake iPhone. You can watch it, or choose Take Control to use it yourself.")
 
         try await ana.takeOver("FAKE-IPHONE")
         try await eventually("Ana to hold it") { anaSees.holder(of: "FAKE-IPHONE") == .you }

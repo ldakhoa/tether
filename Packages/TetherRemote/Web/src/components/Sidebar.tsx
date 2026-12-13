@@ -108,7 +108,7 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
     : describeState(device);
   // Who holds the device, on a Mac that keeps one person per device.
   const sessions = useSessions();
-  const sessionText = sessionLabel(sessions, device.id, useSessionClock(sessions));
+  const sessionText = sessionLabel(sessions, device.id, useSessionClock(sessions), device.state !== 'unavailable');
   const details = [describeDevice(device), stateText, status === 'live' ? DEVICE_STATUS_LABELS.live : '', sessionText]
     .filter(Boolean)
     .join(' · ');

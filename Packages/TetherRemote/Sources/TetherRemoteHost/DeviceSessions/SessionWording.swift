@@ -12,7 +12,7 @@ public enum SessionWording {
             return heldSentence(state, deviceName: deviceName, now: now) + " Try again later, or use another device."
         case .agentDriving:
             return canTakeOver
-                ? "An agent is driving \(deviceName). You can watch it, or take control from the browser page."
+                ? "An agent is driving \(deviceName). You can watch it, or choose Take Control to use it yourself."
                 : "An agent is driving \(deviceName). Try again later, or use another device."
         case .notHeld:
             return "You have no session on \(deviceName)."

@@ -54,6 +54,9 @@ test('each state reads in words, not only colour', () => {
   assert.equal(sessionLabel(snapshot, C, NOW), 'Waiting for Other team, 4 min left');
   assert.equal(sessionLabel(snapshot, D, NOW), 'An agent is driving it');
   assert.equal(sessionLabel(snapshot, 'free-one', NOW), 'Free');
+  // An unavailable device nobody holds is not offered as free; one somebody holds still says who.
+  assert.equal(sessionLabel(snapshot, 'free-one', NOW, false), null);
+  assert.equal(sessionLabel(snapshot, B, NOW, false), 'In use by Test team');
   // The countdown runs on the page's clock from when the list arrived.
   assert.equal(sessionLabel(snapshot, C, NOW + 3 * 60_000 + 30_000), 'Waiting for Other team, under a minute left');
   const yoursAway = book([{ deviceId: A, holder: { kind: 'you' }, sinceMs: NOW, waitingMsLeft: 90_000 }]).getSnapshot();

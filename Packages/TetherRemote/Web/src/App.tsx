@@ -2076,7 +2076,8 @@ export function App() {
     <Toolbar
       session={session}
       device={selectedDevice}
-      connected={connected}
+      // Someone else's device takes no action from this page, and its picture never starts.
+      connected={connected && (!selectedDevice || mayShow(sessionsSnapshot.byDevice.get(selectedDevice.id)))}
       mirrorStatus={mirrorView.status}
       mirrorDeviceId={mirrorView.deviceId}
       capabilities={activeCapabilities}
