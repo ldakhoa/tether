@@ -10,8 +10,8 @@ enum DaemonHub {
     /// What the joining line says about the real devices connected to this Mac.
     static func realDevicesSentence(_ offered: Bool) -> String {
         offered
-            ? "Real devices connected to this Mac are offered to the hub's members."
-            : "Real devices connected to this Mac are left out; --real-devices offers them to the hub's members."
+            ? "Real iPhones, iPads and Android devices connected to this Mac are offered to the hub's members."
+            : "Real iPhones, iPads and Android devices connected to this Mac are left out; --real-devices offers them to the hub's members."
     }
 
     static func report(

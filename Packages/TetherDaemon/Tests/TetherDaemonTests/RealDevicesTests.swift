@@ -76,11 +76,11 @@ struct RealDevicesTests {
     @Test func theJoiningLineSaysWhetherTheyAreOffered() {
         var leftOut = DaemonHub.StatusReporter(hub: hub, realDevices: false)
         let line = leftOut.next(.connecting)
-        #expect(line?.1.hasSuffix("Real devices connected to this Mac are left out; --real-devices offers them to the hub's members.") == true)
+        #expect(line?.1.hasSuffix("Real iPhones, iPads and Android devices connected to this Mac are left out; --real-devices offers them to the hub's members.") == true)
         #expect(line?.2["real_devices"] == "left_out")
         var offered = DaemonHub.StatusReporter(hub: hub, realDevices: true)
         let offeredLine = offered.next(.connecting)
-        #expect(offeredLine?.1.hasSuffix("Real devices connected to this Mac are offered to the hub's members.") == true)
+        #expect(offeredLine?.1.hasSuffix("Real iPhones, iPads and Android devices connected to this Mac are offered to the hub's members.") == true)
         #expect(offeredLine?.2["real_devices"] == "offered")
     }
 

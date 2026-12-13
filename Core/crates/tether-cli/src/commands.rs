@@ -3259,8 +3259,8 @@ With --join, --port, --allow, --device-set, --android-only, --boot-avd, --browse
 --allow-display-sleep, --real-devices, --demo and --detached mean what they mean for tether
 serve, and --mac-state-dir is tether serve's --state-dir: --state-dir is the hub's. While it is
 joined, this Mac does not sleep when idle, and neither does its display unless
---allow-display-sleep is given. Real devices connected to this Mac are left out unless
---real-devices is given.",
+--allow-display-sleep is given. Real iPhones, iPads and Android devices connected to this Mac
+are left out unless --real-devices is given.",
         example: "tether hub serve --join
   tether hub invite add \"Design team\"
   tether hub host add \"Studio Mac\"
