@@ -68,8 +68,8 @@ the pairings the browser keeps with other Macs, or act as the member on the hub.
 
 The hub never needs a device's picture, input, files or debugging data in the clear, and it keeps
 none of it: it stores the fleet (Macs and invites, with their secrets hashed), members' sessions
-(hashed) and each Mac's [load history](#history), and nothing else. Downloads pass through without being stored. Its log names
-Macs and invites, never secrets.
+(hashed) and each Mac's [load history](#history), and nothing else. Downloads pass through
+without being stored. Its log names Macs and invites, never secrets.
 
 ## Running the hub
 
