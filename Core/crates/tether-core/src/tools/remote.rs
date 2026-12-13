@@ -22,6 +22,8 @@
 //! The page offers them in More Actions. A browser always touches with the first finger.
 //! `rotate_crown` turns an Apple Watch's Digital Crown, as scrolling over the watch's screen
 //! does on the Mac; like a touch it stores nothing.
+//! `press_button` is how the page holds a hardware button for a time: a plain press travels as
+//! the protocol's own `Button` message, which a paired browser can already send.
 //! `toggle_mute` stays out: it flips a setting rather than opening anything, simulators have no
 //! ring/silent switch, and the page mutes a simulator with `set_device_setting` `volume` instead.
 //!
@@ -228,7 +230,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 64] = [
+pub const REMOTE_TOOLS: [RemoteTool; 65] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "reading_order", "format"],
@@ -289,6 +291,11 @@ pub const REMOTE_TOOLS: [RemoteTool; 64] = [
     RemoteTool {
         tool: Tool::ToggleKeyboard,
         arguments: &[],
+    },
+    // A button held down: a plain press travels as the protocol's own message, which cannot hold.
+    RemoteTool {
+        tool: Tool::PressButton,
+        arguments: &["button", "hold_ms"],
     },
     RemoteTool {
         tool: Tool::SystemAction,
@@ -1317,6 +1324,7 @@ mod tests {
                 "go_back",
                 "hide_keyboard",
                 "toggle_keyboard",
+                "press_button",
                 "system_action",
                 "rotate_crown",
                 "list_apps",

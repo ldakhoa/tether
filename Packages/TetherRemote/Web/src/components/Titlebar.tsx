@@ -33,9 +33,11 @@ import {
   Eraser,
   RotateCcw,
 } from 'lucide-react';
+import { useSyncExternalStore } from 'react';
 import type { Ref } from 'react';
 import { SHORTCUTS } from '../lib/shortcuts.ts';
 import { assistantButton, muteMenuItem } from '../lib/deviceActions.ts';
+import { supportsButton } from '../lib/frameButtons.ts';
 import type { SystemActionName, SystemMenuItem } from '../lib/deviceActions.ts';
 import type { OfflineControl } from '../lib/offline.ts';
 import { describeSystem } from '../lib/devices.ts';
@@ -57,6 +59,22 @@ import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { DesignToolsPopover } from './DesignToolsPopover.tsx';
 import { OfflineButton } from './OfflineToggle.tsx';
 import { Icon } from './Icon.tsx';
+
+/** A window as narrow as a phone's, where the offline button moves into More Actions so that
+ *  nothing is pushed off the bar. */
+const PHONE_LAYOUT = '(max-width: 479px)';
+
+function useMatches(query: string): boolean {
+  return useSyncExternalStore(
+    (changed) => {
+      const list = matchMedia(query);
+      list.addEventListener('change', changed);
+      return () => list.removeEventListener('change', changed);
+    },
+    () => matchMedia(query).matches,
+    () => false,
+  );
+}
 
 const SYSTEM_ICONS: Record<SystemActionName, typeof Bell> = {
   control_center: SlidersHorizontal,
@@ -234,6 +252,7 @@ export function Titlebar({
       ? <Check className="w-3.5 h-3.5" strokeWidth={2} aria-hidden />
       : <span className="inline-block w-3.5" aria-hidden />
   );
+  const phone = useMatches(PHONE_LAYOUT);
   const subtitle = canvasActive ? canvasSubtitle : device
     ? [describeSystem(device), activeDisplayLabel].filter(Boolean).join(' · ')
     : '';
@@ -363,7 +382,7 @@ export function Titlebar({
         </div>
 
         <div className="capsule titlebar-capsule">
-          {offline && !gridActive && !canvasActive && (
+          {offline && !phone && !gridActive && !canvasActive && (
             <OfflineButton control={offline} onClick={onToggleOffline} />
           )}
 
@@ -408,6 +427,14 @@ export function Titlebar({
           >
             {device && (
               <>
+                {offline && phone && !canvasActive && (
+                  <MacMenuItem
+                    icon={<Icon name="airplane" className="icon w-3.5 h-3.5" />}
+                    label={offline.label}
+                    // Never disabled: choosing it says why it cannot be done.
+                    onClick={onToggleOffline}
+                  />
+                )}
                 <MacMenuItem
                   icon={<Keyboard className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                   label="Type Text…"
@@ -477,26 +504,32 @@ export function Titlebar({
                     />
                   );
                 })}
-                <MacMenuItem
-                  icon={isAndroid
-                    ? <Power className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />
-                    : <Lock className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
-                  label={isAndroid ? 'Power' : 'Lock'}
-                  disabled={!capabilities?.buttons}
-                  onClick={() => onPressButton('lock')}
-                />
-                <MacMenuItem
-                  icon={<Volume2 className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
-                  label="Volume Up"
-                  disabled={!capabilities?.buttons}
-                  onClick={() => onPressButton('volumeUp')}
-                />
-                <MacMenuItem
-                  icon={<Volume1 className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
-                  label="Volume Down"
-                  disabled={!capabilities?.buttons}
-                  onClick={() => onPressButton('volumeDown')}
-                />
+                {supportsButton(device, 'lock') && (
+                  <MacMenuItem
+                    icon={isAndroid
+                      ? <Power className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />
+                      : <Lock className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                    label={isAndroid ? 'Power' : 'Lock'}
+                    disabled={!capabilities?.buttons}
+                    onClick={() => onPressButton('lock')}
+                  />
+                )}
+                {supportsButton(device, 'volumeUp') && (
+                  <>
+                    <MacMenuItem
+                      icon={<Volume2 className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                      label="Volume Up"
+                      disabled={!capabilities?.buttons}
+                      onClick={() => onPressButton('volumeUp')}
+                    />
+                    <MacMenuItem
+                      icon={<Volume1 className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                      label="Volume Down"
+                      disabled={!capabilities?.buttons}
+                      onClick={() => onPressButton('volumeDown')}
+                    />
+                  </>
+                )}
                 {canMute && (
                   <MacMenuItem
                     icon={<VolumeX className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}

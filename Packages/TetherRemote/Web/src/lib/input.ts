@@ -168,7 +168,11 @@ export class InputController {
     listen<MouseEvent>(stage, 'contextmenu', (event) => {
       if (this.#mirror.capabilities?.touch) event.preventDefault();
     });
-    listen<KeyboardEvent>(stage, 'keydown', (event) => this.#key(event, false));
+    listen<KeyboardEvent>(stage, 'keydown', (event) => {
+      // Space and Return on a button drawn on the stage press that button.
+      if (event.target !== stage && isButton(event.target)) return;
+      this.#key(event, false);
+    });
     listen<KeyboardEvent>(window, 'keydown', (event) => {
       if (!this.#capturesKeyboard) return;
       if (event.target === this.#stage) return;
@@ -301,6 +305,9 @@ export class InputController {
     const capabilities = this.#mirror.capabilities;
     if (this.#held) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
+    // A button drawn on the frame has its own click: it neither touches the screen nor takes the
+    // keyboard.
+    if ((event.target as Element | null)?.closest?.('.side-button')) return;
     if (this.#mirror.isModel3D && capabilities?.buttons && this.#mirror.deviceId) {
       const view = this.#viewPoint(event);
       const hitButton = this.#mirror.model3DHitButton(view.x, view.y);
@@ -857,7 +864,12 @@ function sameTarget(a: TouchTarget, b: TouchTarget | null): boolean {
   return b.type === 'foldableTouches' && a.streamId === b.streamId && a.displayRevision === b.displayRevision;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
+function isButton(target: EventTarget | null): boolean {
+  return typeof HTMLElement === 'function' && target instanceof HTMLElement && target.closest('button') !== null;
+}
+
+/** Whether what has the focus takes typing of its own, so the device must not have it. */
+export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.closest('dialog[open]')) return true;
   const tag = target.tagName;

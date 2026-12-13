@@ -1,12 +1,15 @@
 // Glass capsules of device controls below the mirror, matching the Mac app's MirrorBottomBar:
 // [Home | Screenshot | Record], [Rotate (+ foldable posture & hinge angle)], and a compact
-// live/reconnect status pill. The rotate button's context menu turns either way or picks an
-// orientation, as the Mac's does.
+// live/reconnect status pill, which also says whether keys reach the device and how the picture is
+// decoded. The rotate button's context menu turns either way or picks an orientation, as the Mac's
+// does.
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ORIENTATIONS } from '../lib/deviceActions.ts';
 import { isAndroidFlip, postureAngle } from '../lib/frame.ts';
 import type { StatisticsStore } from '../lib/liveStore.ts';
+import { IDLE_NOTE, pictureActivity } from '../lib/sessionStatus.ts';
+import type { Decoding } from '../lib/sessionStatus.ts';
 import { SHORTCUTS } from '../lib/shortcuts.ts';
 import { formatDuration } from '../lib/tools.ts';
 import type {
@@ -18,6 +21,7 @@ import { MacTooltip } from '../ui/MacTooltip.tsx';
 import type { AgentStore } from '../lib/agents.ts';
 import { Icon } from './Icon.tsx';
 import { McpPill } from './McpPill.tsx';
+import { DecodingIndicator, KeyboardIndicator } from './SessionIndicators.tsx';
 
 interface ToolbarProps {
   device: Device | null;
@@ -37,6 +41,8 @@ interface ToolbarProps {
   recordingStartedAt: number | null;
   onRetryMirror: (id: string) => void;
   onPressButton: (button: HardwareButton) => void;
+  /** Null where no one screen takes the keys, as in the grid. */
+  session?: SessionStatus | null;
   onGoBack: () => void;
   onScreenshot: () => void;
   /** Opens the Open URL box; absent when the host cannot open links. */
@@ -86,33 +92,57 @@ function StatisticsText({ text }: { text: string }) {
   });
 }
 
+/** What the bar says about the session beside the frame rate. */
+export interface SessionStatus {
+  /** Keys pressed now go to the device. */
+  keys: boolean;
+  deviceName: string;
+  decoding: Decoding;
+}
+
 /** The statistics change every second, so only this renders when they do. */
-function StatusPill({ statistics, state, label, onClick }: {
+function StatusPill({ statistics, state, label, session, onClick }: {
   statistics: StatisticsStore;
   state: MirrorStatus;
   label: string;
+  session: SessionStatus | null;
   onClick: () => void;
 }) {
   const stats = useSyncExternalStore(statistics.subscribe, statistics.getSnapshot);
+  const activity = state === 'live' && stats ? pictureActivity(stats.fps) : null;
+  const details = stats && activity === 'Idle' ? `${IDLE_NOTE} ${stats.details}` : stats?.details;
   return (
-    <div id="mirror-pill" className="capsule status-pill" data-state={state}>
+    <div id="mirror-pill" className="capsule status-pill" data-state={state} data-activity={activity?.toLowerCase()}>
       <MacTooltip
-        label={state === 'ended' ? 'Try Again' : (stats?.details ?? label)}
+        label={state === 'ended' ? 'Try Again' : (details ?? label)}
         side="top"
+        wrap={activity === 'Idle'}
       >
         <button
           id="mirror-state"
           type="button"
-          className="flex items-center gap-1.5 h-[30px] px-2.5 rounded-full border-0 bg-transparent text-[12px] font-medium text-primary whitespace-nowrap tabular-nums hover:bg-hover disabled:hover:bg-transparent transition-colors"
+          className="flex items-center gap-1.5 h-[30px] px-2.5 @max-[408px]/device-bar:px-1 rounded-full border-0 bg-transparent text-[12px] font-medium text-primary whitespace-nowrap tabular-nums hover:bg-hover disabled:hover:bg-transparent transition-colors"
           disabled={state !== 'ended'}
           onClick={onClick}
         >
           <span className="status-pill-dot" aria-hidden="true" />
           <span id="mirror-state-text">
-            {state === 'live' && stats ? <StatisticsText text={stats.text} /> : label}
+            {activity && stats ? (
+              <>
+                <span className="session-activity">{activity}</span>
+                <span className="session-gap">{' · '}</span>
+                <StatisticsText text={stats.text} />
+              </>
+            ) : label}
           </span>
         </button>
       </MacTooltip>
+      {session && (
+        <>
+          <KeyboardIndicator keys={session.keys} device={session.deviceName} />
+          <DecodingIndicator decoding={session.decoding} />
+        </>
+      )}
     </div>
   );
 }
@@ -151,6 +181,7 @@ export function Toolbar({
   recordingStartedAt,
   onRetryMirror,
   onPressButton,
+  session = null,
   onGoBack,
   onScreenshot,
   onOpenURL,
@@ -394,6 +425,7 @@ export function Toolbar({
         statistics={statistics}
         state={pillState}
         label={pillLabel}
+        session={session}
         onClick={() => {
           if (device && mirrorStatus === 'ended') onRetryMirror(device.id);
         }}

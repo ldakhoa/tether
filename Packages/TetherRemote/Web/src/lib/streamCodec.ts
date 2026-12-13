@@ -34,11 +34,15 @@ export function saveStreamCodec(preference: StreamCodecPreference): void {
   }
 }
 
-export function streamCodecs(preference: StreamCodecPreference, version: number): VideoCodec[] {
-  const hasWebCodecs = typeof globalThis.VideoDecoder === 'function'
+/** Whether the browser offers the video decoder H.264 needs; only secure origins get it. */
+export function hasWebCodecs(): boolean {
+  return typeof globalThis.VideoDecoder === 'function'
     && typeof globalThis.EncodedVideoChunk === 'function';
+}
+
+export function streamCodecs(preference: StreamCodecPreference, version: number): VideoCodec[] {
   const codecs: VideoCodec[] = [];
-  if (preference !== 'mjpeg' && hasWebCodecs) codecs.push('h264');
+  if (preference !== 'mjpeg' && hasWebCodecs()) codecs.push('h264');
   if (preference !== 'h264' && version >= MJPEG_PROTOCOL_VERSION) codecs.push('mjpeg');
   return codecs;
 }

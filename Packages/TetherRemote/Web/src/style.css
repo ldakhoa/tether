@@ -1372,6 +1372,7 @@
   .canvas-bar > #toolbar {
     padding: 0;
     overflow: visible;
+    container-type: normal;
   }
 
   .stage {
@@ -1488,7 +1489,7 @@
     transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  .stage[data-animating-zoom="true"] > :is(.device-body, .screen, .device-cutout, .device-hinge, .screen-overlay) {
+  .stage[data-animating-zoom="true"] > :is(.device-body, .screen, .device-cutout, .device-hinge, .screen-overlay, .side-button) {
     transition:
       left 220ms cubic-bezier(0.22, 1, 0.36, 1),
       top 220ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -1720,6 +1721,151 @@
 
   .status-pill[data-state="ended"] .status-pill-dot {
     background: var(--error);
+  }
+
+  /* A still screen: a ring where the live dot is filled. */
+  .status-pill[data-activity="idle"] .status-pill-dot {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--success);
+  }
+
+  /* Each word keeps the same room, so nothing beside it moves when it changes. */
+  .session-activity {
+    display: inline-block;
+    min-width: 4ch;
+  }
+
+  .session-chip {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 22px;
+    margin-right: 4px;
+    padding: 0 7px;
+    border: 0;
+    border-radius: var(--radius-capsule);
+    background: transparent;
+    color: var(--secondary-text);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .session-chip[data-on="true"] {
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
+    color: var(--accent-text);
+  }
+
+  .session-word {
+    display: inline-block;
+    min-width: 6ch;
+  }
+
+  .session-codec {
+    min-width: 7ch;
+  }
+
+  .session-codec[data-fallback="true"] {
+    background: color-mix(in srgb, var(--warning) 18%, transparent);
+    color: var(--primary-text);
+    cursor: pointer;
+  }
+
+  /* The bar is measured by its own room, which a sidebar or the inspector takes from the window. In
+     the floating canvas bar it takes the width of its buttons and has no room to measure. */
+  #toolbar {
+    container: device-bar / inline-size;
+  }
+
+  /* Short of room, first the word beside the keyboard goes; then the dot alone says live or idle
+     and only the fallback names the decoder; at a phone's width the buttons close up too, so the bar
+     is no wider than without the indicators. The words stay for assistive technology. The widths are
+     the bar's without its padding. */
+  @container device-bar (max-width: 567px) {
+    .session-word {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      min-width: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .session-chip {
+      min-width: 0;
+      margin-right: 2px;
+      padding: 0 5px;
+    }
+  }
+
+  @container device-bar (max-width: 507px) {
+    .session-activity {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      min-width: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+
+    .session-gap,
+    .session-codec:not([data-fallback="true"]) {
+      display: none;
+    }
+  }
+
+  @container device-bar (max-width: 407px) {
+    .capsule {
+      --capsule-button-size: 28px;
+    }
+
+    .session-chip {
+      margin-right: 0;
+      padding: 0 3px;
+    }
+  }
+
+  /* The buttons on the drawn device's sides, under the pointer a little past their edge. */
+  .side-button {
+    position: absolute;
+    padding: 0;
+    border: 0;
+    border-radius: 2px;
+    background: linear-gradient(170deg, var(--frame-metal-top), var(--frame-metal-bottom));
+    cursor: pointer;
+    touch-action: none;
+  }
+
+  .side-button::before {
+    content: '';
+    position: absolute;
+    inset: -4px -2px;
+  }
+
+  .side-button[data-edge="left"]::before {
+    inset: -3px -2px -3px -10px;
+  }
+
+  .side-button[data-edge="right"]::before {
+    inset: -3px -10px -3px -2px;
+  }
+
+  .side-button[data-edge="top"]::before {
+    inset: -10px -3px -2px -3px;
+  }
+
+  .side-button[data-edge="bottom"]::before {
+    inset: -2px -3px -10px -3px;
+  }
+
+  .side-button:hover {
+    filter: brightness(1.25);
+  }
+
+  .side-button[data-pressed] {
+    filter: brightness(0.7);
   }
 
   .record-button[data-recording="true"] {

@@ -11,7 +11,12 @@ import {
 import { FoldSender } from './lib/foldSender.ts';
 import { foldableDisplayLabel } from './lib/frame.ts';
 import { InputController, stagePoint } from './lib/input.ts';
-import { TouchStore, createStatisticsStore } from './lib/liveStore.ts';
+import { LiveStore, TouchStore, createStatisticsStore } from './lib/liveStore.ts';
+import { canHoldButtons, sameButtons, toolButtonName } from './lib/frameButtons.ts';
+import type { PlacedButton } from './lib/frameButtons.ts';
+import { decoding } from './lib/sessionStatus.ts';
+import { useKeysToDevice } from './components/SessionIndicators.tsx';
+import { SideButtons } from './components/SideButtons.tsx';
 import { CrownTurner, hasDigitalCrown, rotateCrownArguments } from './lib/crown.ts';
 import { acceptsMedia } from './lib/mediaUpload.ts';
 import { keepRoutes } from './lib/routes.ts';
@@ -22,7 +27,7 @@ import { normalizeText, typingRefusal } from './lib/typing.ts';
 import { Mirror } from './lib/mirror.ts';
 import { bench } from './lib/bench.ts';
 import { loadProtocol } from './lib/protocol.ts';
-import { readStreamCodec, saveStreamCodec } from './lib/streamCodec.ts';
+import { hasWebCodecs, readStreamCodec, saveStreamCodec } from './lib/streamCodec.ts';
 import type { StreamCodecPreference } from './lib/streamCodec.ts';
 import {
   TOOLS_PROTOCOL_VERSION,
@@ -336,6 +341,7 @@ export function App() {
   // Both change too often to be state of this component: see `lib/liveStore.ts`.
   const [touchStore] = useState(() => new TouchStore(readShowTouches()));
   const [statisticsStore] = useState(createStatisticsStore);
+  const [sideButtonStore] = useState(() => new LiveStore<PlacedButton[]>([], sameButtons));
   useLayoutEffect(() => {
     touchStore.setEnabled(showTouches);
   }, [touchStore, showTouches]);
@@ -407,6 +413,7 @@ export function App() {
     capabilities: undefined,
     info: null,
     isModel3D: false,
+    decoderFailed: false,
   });
   const [pendingFoldAngle, setPendingFoldAngle] = useState<number | null>(null);
   const [capturingScreenshot, setCapturingScreenshot] = useState(false);
@@ -555,7 +562,10 @@ export function App() {
     if (!connection || !mirror || !input) return;
     const device = list.find((entry) => entry.id === chosenId) ?? null;
     if (gridActiveRef.current || canvasActiveRef.current || !device || device.state !== 'booted' || !connection.isConnected
-      || device.id === stoppedMirrorIdRef.current) {
+      || device.id === stoppedMirrorIdRef.current
+      // Being restarted or erased: the page says so in place of the picture, so there is none to
+      // show behind that, or to touch.
+      || cyclesRef.current.has(device.id)) {
       if (mirror.deviceId !== null) {
         input.cancelAll();
         mirror.stop();
@@ -579,6 +589,7 @@ export function App() {
       capabilities: m?.capabilities,
       info: m?.info ?? null,
       isModel3D: m?.isModel3D ?? false,
+      decoderFailed: m?.decoderFailed ?? false,
     });
     if (m && !canvasActiveRef.current) {
       setZoomState({
@@ -758,6 +769,7 @@ export function App() {
           homeButton: homeButtonRef.current,
           hinge: hingeRef.current,
           foldPanels: foldPanelsRef.current,
+          sideButtons: sideButtonStore,
         },
         // While the canvas shows, its selected device's mirror is the one shown.
         onChange: () => {
@@ -1109,7 +1121,8 @@ export function App() {
     else next.delete(id);
     cyclesRef.current = next;
     setCycles(next);
-  }, []);
+    syncMirror();
+  }, [syncMirror]);
 
   /** Moves the device's restart or erase on, if one is under way. */
   const stepCycle = useCallback((id: string, step: (cycle: PowerCycle) => CycleStep) => {
@@ -1227,6 +1240,15 @@ export function App() {
     const note = device && buttonNote(device, button);
     if (note) showToast(note);
   }, [showToast]);
+
+  /** A button on the drawn device, held down for as long as the click that asked was. */
+  const holdButton = useCallback((button: HardwareButton, ms: number) => {
+    const deviceId = mirrorRef.current?.deviceId;
+    if (!deviceId) return;
+    callDeviceTool(deviceId, 'press_button', { button: toolButtonName(button), hold_ms: ms })
+      .then((result) => replyText(result, 'button reply'))
+      .catch((error: unknown) => showToast(`The button was not held. ${forPeople(errorMessage(error))}`));
+  }, [callDeviceTool, showToast]);
 
   const rotateDevice = useCallback(async (direction: 'left' | 'right') => {
     const mirror = mirrorRef.current;
@@ -2002,8 +2024,29 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
   }, []);
 
+  // The single view's screen: in the grid and the canvas each tile takes keys of its own.
+  const single = !gridActive && !canvasActive;
+  const keysToDevice = useKeysToDevice(stageRef, {
+    ready: single && mirrorView.status === 'live' && Boolean(mirrorView.capabilities?.keyboard)
+      && stageMode === null,
+    captures: capturesKeyboard,
+  });
+  const session = single && selectedDevice ? {
+    keys: keysToDevice,
+    deviceName: selectedDevice.name,
+    decoding: decoding({
+      codec: mirrorView.deviceId === selectedDevice.id && mirrorView.status === 'live'
+        ? mirrorView.info?.codec ?? null : null,
+      preference: streamCodec,
+      secure: globalThis.isSecureContext !== false,
+      webCodecs: hasWebCodecs(),
+      decoderFailed: mirrorView.decoderFailed,
+    }),
+  } : null;
+
   const toolbar = (
     <Toolbar
+      session={session}
       device={selectedDevice}
       connected={connected}
       mirrorStatus={mirrorView.status}
@@ -2158,6 +2201,18 @@ export function App() {
             mediaInputRef={mediaInputRef}
             installApps={(files, folders) => installApps(liveDevice?.id ?? null, files, folders)}
             stageRef={stageRef}
+            frameButtons={(
+              <SideButtons
+                store={sideButtonStore}
+                device={mirrorView.deviceId === selectedDevice?.id ? selectedDevice : null}
+                canHold={Boolean(selectedDevice && canHoldButtons(selectedDevice) && toolNameSet.has('press_button'))}
+                canMute={Boolean(selectedDevice && canMute(selectedDevice, toolNameSet))}
+                muted={Boolean(selectedDevice && mutedVolumes.has(selectedDevice.id))}
+                onPress={pressButton}
+                onHold={holdButton}
+                onToggleMute={() => void toggleMute()}
+              />
+            )}
             canvasRef={canvasRef}
             modelCanvasRef={modelCanvasRef}
             modelOverlayRef={modelOverlayRef}

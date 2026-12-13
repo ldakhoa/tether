@@ -358,8 +358,9 @@ The page owns what it says meanwhile:
 - Restart asks, naming what is lost (everything running on the device closes) and what stays
   (installed apps and their data). Erase asks as Delete… does, with Cancel holding the focus, and
   that is the only question.
-- While the call runs, the picture's place says what is happening. The device list, not the reply,
-  says when the device is back, and the page selects and mirrors the same device again.
+- While the call runs, the picture's place says what is happening, and the device is not mirrored
+  behind it. The page mirrors it again when the host answers, or, when no answer is coming or it is
+  late, once the device list shows the device running again.
 - A call the host gives up on, or a connection lost meanwhile, is not reported as a failure: the
   page says the host has not answered and keeps following the device. It reports a failure only
   with the host's reason, and offers **Start** when the device was left shut down.
@@ -380,6 +381,34 @@ The toolbar's airplane button is **Take Offline** or **Bring Online**, for a hos
   description saying why. A click says the same, for a touch screen that shows no tooltip.
 - While a device is in airplane mode the button stays filled in the warning colour. The device list
   does not carry the state, so the sidebar does not show it.
+
+## Side buttons and the session indicators
+
+The buttons on the drawn device's sides are where the Mac window draws them
+(`src/lib/frameButtons.ts` follows `DeviceShape`). They turn with the device, and are not drawn
+folded, on the 3D foldable (which has its own), with the frame off or on the canvas.
+
+- A device is offered the buttons Tether can press: no lock on a real iPhone or iPad, no volume on
+  an Apple Watch. More Actions follows the same rule.
+- A click presses a button through the protocol's `Button` message. A click held for 500 ms or
+  more on the lock button of a simulator calls `press_button` with `hold_ms` once it is let go, for
+  at most 10 seconds; the host has no way to keep a button down while the mouse is.
+- A press leaves the keyboard where it was and touches nothing on the screen.
+
+The status pill holds what the page knows about the session, each part with a fixed width:
+
+- **Live** or **Idle**: at most one frame in the last second is a still screen, not a fault. A
+  stalled stream on a connection that is still up looks the same.
+- **Device** or **Page**: where a key pressed now goes, following the focus and Capture Keyboard. A
+  change is announced to assistive technology.
+- **H.264** or **JPEG**: what the stream carries. A page cannot tell whether the browser's decoder
+  used video hardware, so it does not say. JPEG opens a note on why: the codec chosen, an origin
+  that is not secure, a browser without WebCodecs or a decoder that failed.
+
+A bar short of room (measured by its own width, which a sidebar or the inspector takes from the
+window) drops the word beside the keyboard first, then **Live**/**Idle** and the decoder's name,
+keeping the dot, the keyboard's icon and the **JPEG** fallback. On a window narrower than 480 px,
+**Take Offline** is in **More Actions** rather than in the title bar.
 
 ## Editing and duplicating an emulator
 

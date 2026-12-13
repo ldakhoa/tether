@@ -32,6 +32,9 @@ import { bench, measureSharpness } from './bench.ts';
 import { Presenter } from './presenter.ts';
 import type { QueuedFrame } from './presenter.ts';
 import { decodeJpeg, MJPEG_PROTOCOL_VERSION, streamCodecs } from './streamCodec.ts';
+import { placeSideButtons, sideButtons } from './frameButtons.ts';
+import type { PlacedButton } from './frameButtons.ts';
+import type { LiveStore } from './liveStore.ts';
 import type { DecodedPicture, StreamCodecPreference } from './streamCodec.ts';
 import type { Connection } from './connection.ts';
 import type {
@@ -97,6 +100,8 @@ export interface MirrorFrameParts {
   homeButton?: HTMLElement | null;
   hinge?: HTMLElement | null;
   foldPanels?: HTMLElement | null;
+  /** Where the buttons on the drawn device's sides are, for the page to make them work. */
+  sideButtons?: LiveStore<PlacedButton[]>;
 }
 
 export interface MirrorOptions {
@@ -227,6 +232,8 @@ export class Mirror {
   #requestedLongSide = 0;
   #codecPreference: StreamCodecPreference;
   #switchingToMjpeg = false;
+  /** The browser's H.264 decoder gave up on this device's screen, so it comes as JPEG. */
+  #decoderGaveUp = false;
   #lastScreenLength = 0;
   /**
    * A foldable's two screens are shown at different sizes. The stream asks for the larger of the
@@ -415,6 +422,10 @@ export class Mirror {
   acceptsPoint(x: number, y: number): boolean {
     return !this.#foldableCorners || !this.#screenRect
       || withinScreen(x, y, this.#screenRect, this.#foldableCorners);
+  }
+
+  get decoderFailed(): boolean {
+    return this.#decoderGaveUp;
   }
 
   get isModel3D(): boolean {
@@ -612,7 +623,10 @@ export class Mirror {
 
   async show(deviceId: string, device: Device | null = null): Promise<void> {
     this.stop();
-    if (deviceId !== this.deviceId) this.#foldableLongSides = {};
+    if (deviceId !== this.deviceId) {
+      this.#foldableLongSides = {};
+      this.#decoderGaveUp = false;
+    }
     this.deviceId = deviceId;
     this.#device = device;
     this.status = 'starting';
@@ -1146,6 +1160,7 @@ export class Mirror {
     if (unsupported || this.#failures >= MAX_DECODER_FAILURES) {
       if (this.#codecPreference === 'auto' && this.#connection.protocolVersion >= MJPEG_PROTOCOL_VERSION) {
         this.#switchingToMjpeg = true;
+        this.#decoderGaveUp = true;
         void this.#replaceStream(this.#requestedLongSide, ['mjpeg']);
       } else {
         this.#endDecoding(error);
@@ -1347,6 +1362,7 @@ export class Mirror {
       this.#bodyRect = null;
       this.#hasHomeButton = false;
       for (const part of [body, cutout, homeButton, hinge]) if (part) part.hidden = true;
+      this.#parts.sideButtons?.set([]);
       return;
     }
     const turns = this.#protocol.quarterTurns(this.orientation);
@@ -1361,6 +1377,7 @@ export class Mirror {
       this.#screenRect = null;
       this.#bodyRect = null;
       this.#hasHomeButton = false;
+      this.#parts.sideButtons?.set([]);
       return;
     }
     this.#currentScale = layout.scale;
@@ -1414,6 +1431,11 @@ export class Mirror {
           x: layout.homeButton.x - layout.body.x, y: layout.homeButton.y - layout.body.y });
       }
     }
+    // None on a device that takes no buttons, or folded, where the body is drawn bent.
+    this.#parts.sideButtons?.set(live && drawsBody && !this.#bend && this.capabilities?.buttons
+      ? placeSideButtons(sideButtons(shape, info.pointWidth, info.pointHeight), shape,
+        info.pointWidth, info.pointHeight, layout)
+      : []);
   }
 
   #layoutPanels(layout: FrameLayout): void {

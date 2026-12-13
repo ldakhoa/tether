@@ -27,6 +27,11 @@ final class DemoToolRunner: RemoteToolRunner {
         ])
     }
 
+    /// The buttons of `press_button`, by the names it takes.
+    private static let buttons: [String: HardwareButton] = [
+        "home": .home, "lock": .lock, "volume_up": .volumeUp, "volume_down": .volumeDown,
+    ]
+
     func tools() async -> [RemoteTool] {
         [
             RemoteTool(name: "describe_ui", title: "Describe the screen"),
@@ -43,6 +48,7 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "read_crash_report", title: "Read crash report"),
             RemoteTool(name: "system_action", title: "System action"),
             RemoteTool(name: "rotate_crown", title: "Turn the Digital Crown"),
+            RemoteTool(name: "press_button", title: "Press button"),
             RemoteTool(name: "get_device_settings", title: "Read device settings"),
             RemoteTool(name: "set_device_setting", title: "Change a device setting"),
             RemoteTool(name: "set_location", title: "Set location"),
@@ -236,6 +242,19 @@ final class DemoToolRunner: RemoteToolRunner {
             }
         case "lookin_status", "lookin_hierarchy", "lookin_view_attributes", "lookin_view_image":
             return try await lookin(call, arguments: arguments, session: session)
+        case "press_button":
+            // The page calls it to hold a button; a press is the protocol's own message.
+            let held = (arguments["hold_ms"] as? NSNumber)?.intValue ?? 0
+            guard let name = arguments["button"] as? String, let button = Self.buttons[name], held > 0 else {
+                return RemoteToolOutput(text: "press_button: \"button\" and \"hold_ms\" are needed.", isError: true)
+            }
+            do {
+                try await session.holdButton(button, duration: .milliseconds(held))
+            } catch {
+                return RemoteToolOutput(text: "press_button: \(error.localizedDescription)", isError: true)
+            }
+            append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "\(name) held for \(call.clientName)"))
+            return RemoteToolOutput(text: "Held \(name).")
         case "rotate_crown":
             // The same checks and answer as the core's `rotate_crown`.
             guard let amount = (arguments["amount"] as? NSNumber)?.doubleValue, amount.isFinite, amount != 0 else {

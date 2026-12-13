@@ -5,7 +5,7 @@
 
 import { AlertTriangle, Loader2, Power, Smartphone } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { PointerEvent, Ref } from 'react';
+import type { PointerEvent, ReactNode, Ref } from 'react';
 import type { Connection } from '../lib/connection.ts';
 import type { TouchStore } from '../lib/liveStore.ts';
 import { DevicePlaceholder } from './DevicePlaceholder.tsx';
@@ -47,6 +47,8 @@ interface StageProps {
   modelOverlayRef: Ref<SVGSVGElement>;
   bodyRef: Ref<HTMLDivElement>;
   homeButtonRef: Ref<HTMLDivElement>;
+  /** The buttons on the drawn device's sides. */
+  frameButtons?: ReactNode;
   hingeRef: Ref<HTMLDivElement>;
   foldPanelsRef: Ref<HTMLDivElement>;
   cutoutRef: Ref<HTMLDivElement>;
@@ -228,6 +230,7 @@ export function Stage({
   modelOverlayRef,
   bodyRef,
   homeButtonRef,
+  frameButtons,
   hingeRef,
   foldPanelsRef,
   cutoutRef,
@@ -357,6 +360,7 @@ export function Stage({
       <div ref={hingeRef} id="device-hinge" className="device-hinge" aria-hidden="true" hidden />
       <div ref={foldPanelsRef} id="fold-panels" className="fold-panels" aria-hidden="true" hidden />
       <div ref={cutoutRef} id="device-cutout" className="device-cutout" aria-hidden="true" hidden />
+      {!hidden && frameButtons}
       <canvas ref={modelCanvasRef} id="foldable-3d" className="foldable-3d" aria-hidden="true" hidden />
       <svg ref={modelOverlayRef} id="foldable-3d-overlay" className="foldable-3d-overlay" aria-hidden="true" />
 

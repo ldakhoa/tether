@@ -137,6 +137,8 @@ export interface MirrorView {
   capabilities: DeviceCapabilities | undefined;
   info: StreamInfo | null;
   isModel3D: boolean;
+  /** The browser's H.264 decoder gave up on this screen. */
+  decoderFailed: boolean;
 }
 
 export interface MirrorStatisticsView {
