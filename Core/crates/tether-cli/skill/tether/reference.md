@@ -364,7 +364,8 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
   UTF-8 to the device's pasteboard or clipboard. Xcode pasteboard sync may copy a simulator's to
   the Mac clipboard; the headless Android emulators Tether starts keep theirs to themselves. With
   insertion enabled, the device also receives Cmd+V (a simulator) or the Paste key (Android). A
-  real Android device can only paste, so `insert` false is refused there.
+  real Android device can only paste, so `insert` false is refused there. An Android emulator takes
+  32 KiB at most here; `type_text` takes longer text.
 - `copy_selection`: `cut` (defaults to false), `format` ("text" or "json"). Presses Copy or Cut on
   the device and returns the text that put on its clipboard, never what was there before; says so
   when nothing was copied within about 3 seconds. Does not ask. "json" answers
