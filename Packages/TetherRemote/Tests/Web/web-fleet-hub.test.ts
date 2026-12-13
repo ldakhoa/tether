@@ -410,6 +410,48 @@ test('the fleet page shows a connected Mac with each device state, and one not c
   assert.deepEqual(buttons(other).map((node) => node.disabled), [true]);
 });
 
+test('the fleet page says who holds each device of a Mac that keeps sessions, in words', async () => {
+  const page = fleetPage();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const now = 1_800_000_000;
+  const held = (id: string, session: unknown) => ({ ...device(id, 'booted'), session });
+  page.render({
+    member: 'Design team',
+    member_id: 'm_me',
+    page: true,
+    now,
+    hosts: [
+      {
+        id: 'studio-mac', name: 'Studio Mac', connected: true, sessions: true, free: 1, total: 7,
+        devices: [
+          held('A', { state: 'held', holder: 'member', member: { id: 'm_me', name: 'Design team' }, since: now - 720 }),
+          held('B', { state: 'waiting', holder: 'member', member: { id: 'm_me', name: 'Design team' }, since: now - 900, until: now + 250 }),
+          held('C', { state: 'held', holder: 'member', member: { id: 'm_2', name: 'Test team' }, since: now - 3900 }),
+          held('D', { state: 'waiting', holder: 'member', member: { id: 'm_2', name: 'Test team' }, since: now - 60, until: now + 30 }),
+          held('E', { state: 'held', holder: 'local', since: now - 120 }),
+          held('F', { state: 'held', holder: 'agent', since: now - 10 }),
+          device('G', 'shutdown'),
+        ],
+      },
+      // A Mac from before sessions says nothing about them.
+      { id: 'old-mac', name: 'Old Mac', connected: true, devices: [device('H', 'booted')] },
+    ],
+  });
+  const [studio, old] = page.hosts();
+  const shown = texts(studio);
+  const sessions = ['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((id) => shown[shown.indexOf(`Test iPhone ${id}`) + 2]);
+  assert.deepEqual(sessions, [
+    'Yours for 12 min',
+    'Yours, kept for you for 4 min more',
+    'In use by Test team for 1 h 5 min',
+    'Waiting for Test team, under a minute left',
+    'In use by someone at that Mac for 2 min',
+    'An agent is driving it for under a minute',
+    'Free',
+  ]);
+  assert.deepEqual(texts(old).slice(-3), ['Test iPhone H', 'iOS · 26.0 · On', 'Open']);
+});
+
 test('the fleet page says when a Mac has no devices and when the fleet has no Macs', async () => {
   const page = fleetPage();
   await new Promise((resolve) => setTimeout(resolve, 0));

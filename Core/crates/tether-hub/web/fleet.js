@@ -196,6 +196,37 @@ function percent(value) {
   return `${Math.round(value)}%`;
 }
 
+/** A span of seconds in words: “under a minute”, “12 min”, “1 h 5 min”. */
+function span(seconds) {
+  const minutes = Math.floor(Math.max(0, seconds) / 60);
+  if (minutes < 1) return 'under a minute';
+  if (minutes < 60) return `${minutes} min`;
+  const rest = minutes % 60;
+  return rest ? `${Math.floor(minutes / 60)} h ${rest} min` : `${Math.floor(minutes / 60)} h`;
+}
+
+/**
+ * Who holds a device on a Mac that keeps one person per device, in words that tell the states
+ * apart without colour: free; yours; in use by a named member, by someone at that Mac or by an
+ * agent; or waiting for its holder, with the time left. `me` is the member's own id.
+ */
+function sessionText(session, me, now) {
+  if (!session || typeof session !== 'object') return 'Free';
+  const mine = session.holder === 'member' && session.member && session.member.id === me;
+  const holder = mine ? 'you'
+    : session.holder === 'member' ? (session.member && session.member.name) || 'a member'
+    : session.holder === 'local' ? 'someone at that Mac'
+    : session.holder === 'agent' ? 'an agent' : 'someone';
+  if (session.state === 'waiting' && typeof session.until === 'number') {
+    const left = span(session.until - now);
+    return mine ? `Yours, kept for you for ${left} more` : `Waiting for ${holder}, ${left} left`;
+  }
+  const since = typeof session.since === 'number' ? ` for ${span(now - session.since)}` : '';
+  if (mine) return `Yours${since}`;
+  if (session.holder === 'agent') return `An agent is driving it${since}`;
+  return `In use by ${holder}${since}`;
+}
+
 /** What a Mac's card says, worked out apart from drawing it. */
 function cardModel(host, now) {
   const load = host.load && !host.load.stale ? host.load : null;
@@ -232,7 +263,7 @@ function metric(label, value, className) {
   return cell;
 }
 
-function card(host, canOpen, now) {
+function card(host, canOpen, now, me) {
   const model = cardModel(host, now);
   const section = element('section', 'host');
   const title = element('div', 'host-title');
@@ -261,6 +292,9 @@ function card(host, canOpen, now) {
         .filter(Boolean)
         .join(' · ');
       label.append(element('div', 'detail', detail));
+      if (host.sessions === true) {
+        label.append(element('div', 'detail session', sessionText(device.session, me, now)));
+      }
       row.append(label, button('Open', canOpen, () => open(host, device), `open:${host.id}:${device.id}`));
       list.append(row);
     }
@@ -282,7 +316,7 @@ function render(fleet) {
     if (fleet.hosts.length === 0) {
       hostsView.append(element('p', 'detail', 'No Macs have been added to this fleet yet.'));
     }
-    for (const host of fleet.hosts) hostsView.append(card(host, canOpen, now));
+    for (const host of fleet.hosts) hostsView.append(card(host, canOpen, now, fleet.member_id));
   });
 }
 

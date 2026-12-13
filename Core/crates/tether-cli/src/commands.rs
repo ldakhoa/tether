@@ -845,6 +845,7 @@ fn hub(p: &Parsed) -> Built {
             listen: p.value("listen").map(str::to_owned),
             public_origin: p.value("public-origin").map(str::to_owned),
             web_root: path("web-root"),
+            session_grace: p.value("session-grace").map(str::to_owned),
         },
         mac,
         name: p.value("name").map(str::to_owned),
@@ -3251,6 +3252,11 @@ pub static COMMANDS: &[Cmd] = &[
                 "The built browser page the hub serves (default: web/ beside the bin/ folder tether is in). Or TETHER_HUB_WEB_ROOT.",
             ),
             Opt::value(
+                "session-grace",
+                "duration",
+                "How long a device stays held for a member who went away before anyone else can use it, such as 90s or 10m (default 5m, from 10s to 24h); one value for every Mac of the fleet. Or TETHER_HUB_SESSION_GRACE.",
+            ),
+            Opt::value(
                 "state-dir",
                 "path",
                 "The hub's state folder (default $XDG_STATE_HOME/tether-hub, else ~/.local/state/tether-hub). Or TETHER_HUB_STATE_DIR.",
@@ -4778,6 +4784,7 @@ mod tests {
                 listen: Some("0.0.0.0:48640".into()),
                 public_origin: Some("https://fleet.example.com".into()),
                 web_root: Some("/Users/someone/web".into()),
+                session_grace: None,
             }
         );
 

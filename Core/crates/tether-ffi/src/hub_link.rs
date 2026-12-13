@@ -12,7 +12,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tether_hub_link::{Connector, ConnectorConfig, DeviceSummary, HostActions, LinkStatus};
+use tether_hub_link::protocol::{
+    HOLDER_AGENT, HOLDER_LOCAL, HOLDER_MEMBER, SESSION_HELD, SESSION_WAITING,
+};
+use tether_hub_link::{
+    Connector, ConnectorConfig, DeviceSummary, HostActions, LinkStatus, MemberRef, SessionSummary,
+};
 
 use crate::{on_runtime, runtime};
 
@@ -26,6 +31,9 @@ pub struct FfiHubLinkConfig {
     pub token: String,
     /// The port of the browser page server on this Mac's loopback interface (`127.0.0.1`).
     pub page_port: u16,
+    /// Whether this Mac keeps one person per device. A hub that shows sessions is then told who
+    /// holds each device ([`FfiHubDevice::session`]) and names the member of each pairing.
+    pub sessions: bool,
 }
 
 /// Checks a hub address as the link will read it and returns the hub's origin, such as
@@ -48,6 +56,67 @@ pub struct FfiHubDevice {
     pub platform: String,
     pub os_version: Option<String>,
     pub state: String,
+    /// Who holds the device, on a Mac that keeps sessions; none when it is free.
+    pub session: Option<FfiHubSession>,
+}
+
+/// A member of the fleet, as the hub names them. The Mac trusts the hub about who its members
+/// are.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiFleetMember {
+    /// The hub's stable identifier for the member.
+    pub id: String,
+    pub name: String,
+}
+
+/// Who holds a device.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiHubHolder {
+    /// A member of the fleet.
+    Member { member: FfiFleetMember },
+    /// Someone who paired at the Mac itself: never named to the hub.
+    Local,
+    /// An agent, through the Mac's MCP server or the `tether` command.
+    Agent,
+}
+
+/// A device's session as the hub is told it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHubSession {
+    pub holder: FfiHubHolder,
+    /// When it started, in seconds since 1970.
+    pub since: i64,
+    /// While the holder is away: when the session ends unless they come back, in seconds since
+    /// 1970. None while they are connected.
+    pub waiting_until: Option<i64>,
+}
+
+impl From<FfiHubSession> for SessionSummary {
+    fn from(session: FfiHubSession) -> Self {
+        let (holder, member) = match session.holder {
+            FfiHubHolder::Member { member } => (
+                HOLDER_MEMBER,
+                Some(MemberRef {
+                    id: member.id,
+                    name: member.name,
+                }),
+            ),
+            FfiHubHolder::Local => (HOLDER_LOCAL, None),
+            FfiHubHolder::Agent => (HOLDER_AGENT, None),
+        };
+        SessionSummary {
+            state: if session.waiting_until.is_some() {
+                SESSION_WAITING
+            } else {
+                SESSION_HELD
+            }
+            .into(),
+            holder: holder.into(),
+            member,
+            since: session.since,
+            until: session.waiting_until,
+        }
+    }
 }
 
 /// The state of the link.
@@ -102,11 +171,26 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for FfiHubLinkError {
 #[async_trait]
 pub trait FfiHubLinkHost: Send + Sync {
     /// Opens a pairing for one browser and returns its code. `requester` names the member and
-    /// their browser as the hub reports them, such as "Test team (Chrome on Mac)".
-    async fn start_pairing(&self, requester: String) -> Result<String, FfiHubLinkError>;
+    /// their browser as the hub reports them, such as "Test team (Chrome on Mac)". `member` is
+    /// who the member is, to keep with the pairing; a hub from before sessions gives none, and
+    /// the pairing is then a person of its own.
+    async fn start_pairing(
+        &self,
+        requester: String,
+        member: Option<FfiFleetMember>,
+    ) -> Result<String, FfiHubLinkError>;
 
     /// The devices now.
     async fn devices(&self) -> Vec<FfiHubDevice>;
+
+    /// The hub keeps this grace period, in seconds, for device sessions on every Mac of the
+    /// fleet. Called after each welcome from a hub that shows sessions, when
+    /// [`FfiHubLinkConfig::sessions`] is on.
+    async fn session_grace(&self, seconds: u64);
+
+    /// The ids of every member of the fleet now: end the sessions of members not among them.
+    /// Called in order, one at a time, when [`FfiHubLinkConfig::sessions`] is on.
+    async fn members(&self, ids: Vec<String>);
 
     /// The link's state changed. Called on a Rust thread, in order; must return quickly.
     fn status_changed(&self, status: FfiHubLinkStatus);
@@ -116,9 +200,17 @@ struct Actions(Arc<dyn FfiHubLinkHost>);
 
 #[async_trait]
 impl HostActions for Actions {
-    async fn start_pairing(&self, requester: &str) -> Result<String, String> {
+    async fn start_pairing(
+        &self,
+        requester: &str,
+        member: Option<MemberRef>,
+    ) -> Result<String, String> {
+        let member = member.map(|member| FfiFleetMember {
+            id: member.id,
+            name: member.name,
+        });
         self.0
-            .start_pairing(requester.to_owned())
+            .start_pairing(requester.to_owned(), member)
             .await
             .map_err(|FfiHubLinkError::Refused { message }| message)
     }
@@ -136,10 +228,19 @@ impl HostActions for Actions {
                     platform: device.platform,
                     os_version: device.os_version,
                     state: device.state,
+                    session: device.session.map(SessionSummary::from),
                 }
                 .truncated()
             })
             .collect()
+    }
+
+    async fn session_grace(&self, grace: Duration) {
+        self.0.session_grace(grace.as_secs()).await;
+    }
+
+    async fn members(&self, members: Vec<String>) {
+        self.0.members(members).await;
     }
 }
 
@@ -165,6 +266,7 @@ impl FfiHubLink {
         connector_config.tether_version = env!("CARGO_PKG_VERSION").into();
         // Swift reports device changes as they happen (`devices_changed`).
         connector_config.device_poll_interval = None;
+        connector_config.sessions = config.sessions;
         let _entered = runtime().enter();
         let connector = Connector::start(connector_config, Arc::new(Actions(host.clone())))
             .map_err(|error| FfiHubLinkError::Refused {
@@ -235,11 +337,27 @@ mod tests {
     struct Recorder {
         statuses: mpsc::UnboundedSender<FfiHubLinkStatus>,
         refuses: bool,
+        members: std::sync::Mutex<Vec<Option<FfiFleetMember>>>,
+    }
+
+    impl Recorder {
+        fn new(statuses: mpsc::UnboundedSender<FfiHubLinkStatus>, refuses: bool) -> Self {
+            Self {
+                statuses,
+                refuses,
+                members: std::sync::Mutex::new(Vec::new()),
+            }
+        }
     }
 
     #[async_trait]
     impl FfiHubLinkHost for Recorder {
-        async fn start_pairing(&self, requester: String) -> Result<String, FfiHubLinkError> {
+        async fn start_pairing(
+            &self,
+            requester: String,
+            member: Option<FfiFleetMember>,
+        ) -> Result<String, FfiHubLinkError> {
+            self.members.lock().unwrap().push(member);
             if self.refuses {
                 Err(FfiHubLinkError::Refused {
                     message: format!("Not now, {requester}."),
@@ -257,8 +375,22 @@ mod tests {
                 platform: "iOS".into(),
                 os_version: Some("26.3".into()),
                 state: "booted".into(),
+                session: Some(FfiHubSession {
+                    holder: FfiHubHolder::Member {
+                        member: FfiFleetMember {
+                            id: "m_1".into(),
+                            name: "Test team".into(),
+                        },
+                    },
+                    since: 1_800_000_000,
+                    waiting_until: Some(1_800_000_300),
+                }),
             }]
         }
+
+        async fn session_grace(&self, _: u64) {}
+
+        async fn members(&self, _: Vec<String>) {}
 
         fn status_changed(&self, status: FfiHubLinkStatus) {
             let _ = self.statuses.send(status);
@@ -279,6 +411,7 @@ mod tests {
             hub: hub.into(),
             token: "thub_host_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
             page_port: 48632,
+            sessions: true,
         }
     }
 
@@ -299,10 +432,7 @@ mod tests {
     #[test]
     fn refuses_an_address_the_link_cannot_use() {
         let (statuses, _) = mpsc::unbounded_channel();
-        let host = Arc::new(Recorder {
-            statuses,
-            refuses: false,
-        });
+        let host = Arc::new(Recorder::new(statuses, false));
         let error = FfiHubLink::start(config("http://fleet.example.com"), host.clone())
             .err()
             .expect("plain HTTP off this Mac is refused");
@@ -321,10 +451,7 @@ mod tests {
         let (statuses, mut heard) = mpsc::unbounded_channel();
         let link = FfiHubLink::start(
             config(&format!("http://127.0.0.1:{port}")),
-            Arc::new(Recorder {
-                statuses,
-                refuses: false,
-            }),
+            Arc::new(Recorder::new(statuses, false)),
         )
         .unwrap();
         runtime().block_on(async {
@@ -352,26 +479,43 @@ mod tests {
     #[test]
     fn passes_pairing_and_devices_through() {
         let (statuses, _) = mpsc::unbounded_channel();
-        let actions = Actions(Arc::new(Recorder {
-            statuses: statuses.clone(),
-            refuses: false,
-        }));
-        let refusing = Actions(Arc::new(Recorder {
-            statuses,
-            refuses: true,
-        }));
+        let recorder = Arc::new(Recorder::new(statuses.clone(), false));
+        let actions = Actions(recorder.clone());
+        let refusing = Actions(Arc::new(Recorder::new(statuses, true)));
         runtime().block_on(async {
             assert_eq!(
-                actions.start_pairing("Test team (Chrome on Mac)").await,
+                actions
+                    .start_pairing(
+                        "Test team (Chrome on Mac)",
+                        Some(MemberRef {
+                            id: "m_1".into(),
+                            name: "Test team".into()
+                        })
+                    )
+                    .await,
                 Ok("123456".to_owned())
             );
             assert_eq!(
-                refusing.start_pairing("Test team").await,
+                *recorder.members.lock().unwrap(),
+                [Some(FfiFleetMember {
+                    id: "m_1".into(),
+                    name: "Test team".into()
+                })]
+            );
+            assert_eq!(
+                refusing.start_pairing("Test team", None).await,
                 Err("Not now, Test team.".to_owned())
             );
             let devices = actions.devices().await;
             assert_eq!(devices.len(), 1);
             assert_eq!(devices[0].os_version.as_deref(), Some("26.3"));
+            // A session goes to the hub with its state named.
+            let session = devices[0].session.as_ref().unwrap();
+            assert_eq!(
+                (session.state.as_str(), session.holder.as_str()),
+                (SESSION_WAITING, HOLDER_MEMBER)
+            );
+            assert_eq!(session.until, Some(1_800_000_300));
             // Long names are cut to what the hub keeps.
             assert_eq!(
                 devices[0].name.chars().count(),

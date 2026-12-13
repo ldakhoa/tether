@@ -19,8 +19,8 @@ Core/
   crates/tether-hub             the self-hosted fleet hub: `tether-hub`, its server program, and
                                 the commands `tether hub` shares (docs/fleet.md), with each Mac's
                                 load history in SQLite; builds for Linux
-  crates/tether-hub-link        the link between a Mac and a fleet hub: protocol, connector and
-                                the Mac's load sampler
+  crates/tether-hub-link        the link between a Mac and a fleet hub: protocol, connector,
+                                the Mac's load sampler and the session grace period's limits
   crates/uniffi-bindgen-swift   build-time tool that writes the Swift bindings
 ```
 
@@ -76,6 +76,14 @@ holds each device (`DeviceSessions`) and why a session ended without its person 
 A client older than 10 is refused someone else's device through the stream and tool replies and
 `InputRefused`. Each version's additions are listed in
 [`version.rs`](crates/tether-remote/src/version.rs).
+
+The link between a Mac and a fleet hub (`tether-hub-link`) has no version number: the hub's
+`Welcome` lists the features it takes and the Mac's `Hello` the ones it keeps, each side sends
+optional messages and fields only when the other listed the feature, and both ignore what they do
+not know. `load` covers load reports, listed by the hub; `sessions`, listed by both, covers device
+sessions: the members a hub names with a pairing
+request (`StartPairing.member`) and lists after any change (`Members`), the fleet's grace period
+(`Welcome.session_grace_seconds`) and who holds each device (`DeviceSummary.session`).
 
 ## Checks
 

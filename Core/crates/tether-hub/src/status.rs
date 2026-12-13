@@ -20,14 +20,19 @@
 //!                "tether_version": "…", "last_seen": 0, "level": "calm",
 //!                "load": { "cpu": 12.5, "memory": 61.0, "memory_total_bytes": 0,
 //!                          "starting_device": false, "reported_at": 0, "stale": false },
-//!                "free": 2, "total": 4,
+//!                "free": 2, "total": 4, "sessions": true,
 //!                "devices": [ { "id": "…", "name": "…", "kind": "simulator", "platform": "iOS",
-//!                               "os_version": "26.0", "state": "booted" } ] } ]
+//!                               "os_version": "26.0", "state": "booted",
+//!                               "session": { "state": "held", "holder": "member",
+//!                                            "member": { "id": "m_…", "name": "…" },
+//!                                            "since": 0 } } ] } ]
 //! }
 //! ```
 //!
-//! Each device is an object so that later fields (who is using it) can join it without changing
-//! what is there.
+//! `sessions` says whether the Mac keeps one person per device. On such a Mac a device without
+//! `session` is free; a session's `state` is `held` or `waiting` (with `until`), and its
+//! `holder` is `member` (with `member`), `local` (someone who paired at that Mac, never named) or
+//! `agent`. A Mac from before sessions says nothing about them.
 
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -153,6 +158,8 @@ fn live(shared: &Shared, info: &HubInfo) -> Value {
             "listen": info.listen.to_string(),
             "public_origin": info.public_origin,
             "started_at": info.started_at,
+            // How long a device session waits for a holder who went away, on every Mac.
+            "session_grace_seconds": shared.session_grace.as_secs(),
             "database": {
                 "path": shared.history.path().display().to_string(),
                 "bytes": shared.history.size_bytes(),
@@ -410,11 +417,13 @@ pub fn write_table(
             writeln!(out, "  No devices.")?;
             continue;
         }
+        let sessions = host["sessions"] == true;
         let mut rows = vec![[
             "DEVICE".to_owned(),
             "PLATFORM".to_owned(),
             "KIND".to_owned(),
             "STATE".to_owned(),
+            if sessions { "SESSION" } else { "" }.to_owned(),
         ]];
         for device in devices {
             let platform = [&device["platform"], &device["os_version"]]
@@ -427,11 +436,53 @@ pub fn write_table(
                 platform,
                 device["kind"].as_str().unwrap_or_default().to_owned(),
                 device["state"].as_str().unwrap_or_default().to_owned(),
+                if sessions {
+                    session_text(&device["session"], now)
+                } else {
+                    String::new()
+                },
             ]);
         }
         write_rows(&rows, "  ", out)?;
     }
     Ok(())
+}
+
+/// Who holds a device, for the status table: `free`, `Test team, for 12 min`, `an agent, for
+/// 3 min`, `someone at that Mac, for 1 h 5 min`, or `waiting for Test team, 4 min left`.
+pub fn session_text(session: &Value, now: i64) -> String {
+    if !session.is_object() {
+        return "free".to_owned();
+    }
+    let holder = match session["holder"].as_str() {
+        Some("member") => session["member"]["name"]
+            .as_str()
+            .unwrap_or("a member")
+            .to_owned(),
+        Some("local") => "someone at that Mac".to_owned(),
+        Some("agent") => "an agent".to_owned(),
+        _ => "someone".to_owned(),
+    };
+    match (session["state"].as_str(), session["until"].as_i64()) {
+        (Some("waiting"), Some(until)) => {
+            format!("waiting for {holder}, {} left", span(until - now))
+        }
+        _ => {
+            let since = session["since"].as_i64().unwrap_or(now);
+            format!("{holder}, for {}", span(now - since))
+        }
+    }
+}
+
+/// A span of seconds as people read it: `under a minute`, `12 min`, `1 h 5 min`.
+fn span(seconds: i64) -> String {
+    let minutes = seconds.max(0) / 60;
+    match minutes {
+        0 => "under a minute".to_owned(),
+        1..60 => format!("{minutes} min"),
+        _ if minutes % 60 == 0 => format!("{} h", minutes / 60),
+        _ => format!("{} h {} min", minutes / 60, minutes % 60),
+    }
 }
 
 /// `text` as it is safe to print: a Mac names its devices, and a name may hold characters that
@@ -581,6 +632,62 @@ Studio Mac (studio-mac):
 Lab Mac (lab-mac):
   No devices.
 "
+        );
+    }
+
+    #[test]
+    fn says_who_holds_each_device_of_a_mac_that_keeps_sessions() {
+        let status = json!({
+            "hub": { "running": true, "listen": "127.0.0.1:48640", "started_at": NOW,
+                     "database": null },
+            "hosts": [
+                { "id": "studio-mac", "name": "Studio Mac", "connected": true, "level": "unknown",
+                  "load": null, "free": 1, "total": 4, "sessions": true,
+                  "devices": [
+                    { "name": "Test iPhone", "platform": "iOS", "kind": "simulator",
+                      "state": "booted",
+                      "session": { "state": "held", "holder": "member", "since": NOW - 720,
+                                   "member": { "id": "m_1", "name": "Test team" } } },
+                    { "name": "Test iPad", "platform": "iPadOS", "kind": "simulator",
+                      "state": "booted",
+                      "session": { "state": "waiting", "holder": "member", "since": NOW - 3900,
+                                   "until": NOW + 250,
+                                   "member": { "id": "m_2", "name": "Other team" } } },
+                    { "name": "Test Pixel", "platform": "android", "kind": "emulator",
+                      "state": "booted",
+                      "session": { "state": "held", "holder": "agent", "since": NOW - 30 } },
+                    { "name": "Spare iPhone", "platform": "iOS", "kind": "simulator",
+                      "state": "shutdown" } ] },
+                { "id": "lab-mac", "name": "Lab Mac", "connected": true, "level": "unknown",
+                  "load": null, "free": 1, "total": 1,
+                  "devices": [ { "name": "Lab iPhone", "platform": "iOS", "kind": "simulator",
+                                 "state": "shutdown" } ] },
+            ],
+        });
+        let text = table(&status, None);
+        assert!(
+            text.ends_with(
+                "\
+Studio Mac (studio-mac):
+  DEVICE        PLATFORM  KIND       STATE     SESSION
+  Test iPhone   iOS       simulator  booted    Test team, for 12 min
+  Test iPad     iPadOS    simulator  booted    waiting for Other team, 4 min left
+  Test Pixel    android   emulator   booted    an agent, for under a minute
+  Spare iPhone  iOS       simulator  shutdown  free
+
+Lab Mac (lab-mac):
+  DEVICE      PLATFORM  KIND       STATE
+  Lab iPhone  iOS       simulator  shutdown
+"
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            session_text(
+                &json!({ "state": "held", "holder": "local", "since": NOW - 3900 }),
+                NOW
+            ),
+            "someone at that Mac, for 1 h 5 min"
         );
     }
 

@@ -145,6 +145,7 @@ Every setting has one option and one environment variable; an option wins over i
 | Address to listen on | `--listen` | `TETHER_HUB_LISTEN` | `127.0.0.1:48640`; a port alone means that port on `127.0.0.1` |
 | Address people open | `--public-origin` | `TETHER_HUB_PUBLIC_ORIGIN` | none: the hub answers only to loopback names |
 | Browser page | `--web-root` | `TETHER_HUB_WEB_ROOT` | `web/` beside the `bin/` folder the program is in, when it holds the page |
+| Grace period of a session | `--session-grace` | `TETHER_HUB_SESSION_GRACE` | `5m`; seconds, or a number with `s`, `m` or `h`, from 10 seconds to 24 hours (see [One person per device](#one-person-per-device)) |
 
 `tether-hub health` asks the hub on the address to listen on whether it is up (over loopback when
 it listens on every address) and exits 0 when it answers, 1 when it does not. `tether-hub status`
@@ -350,6 +351,30 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
 Simulator.app and the person sitting at the Mac can still use any device; sessions keep the
 fleet's holders apart, not the Mac's own user.
 
+### Members and the hub
+
+- **Who a member is.** When a member opens a device on a Mac they have not paired with, the hub
+  asks the Mac for the pairing on their behalf and names them: an id the hub derives from the
+  invite they joined with, and the invite's name. The Mac keeps both with the pairing, so every
+  browser that joined with one invite is one person on that Mac, and the page shows other people
+  the invite's name. People who share an invite are one person to the Mac; give each person an
+  invite of their own when they should not share devices.
+- **The Mac trusts the hub** about who its members are: it cannot check that the browser behind
+  a pairing is the member the hub names. That is the same trust a Mac gives a hub when it joins
+  it, since the hub already decides who may reach the Mac at all.
+- **Removing an invite** ends the sessions of everyone who joined with it at once: the hub tells
+  each Mac which members it still has whenever the fleet changes, and a Mac ends the sessions of
+  members no longer listed.
+- **One grace period per fleet.** The hub sends its grace period (`--session-grace`) to each Mac
+  when the Mac connects, and the Mac uses it instead of its own option. A Mac that is not joined
+  uses `tether serve --session-grace`.
+- **What the hub is told.** Each Mac reports, with each device, whether it is free, held or
+  waiting for its person, who holds it (a member by the hub's id, someone at that Mac, or an
+  agent), since when and, for a waiting session, until when. A person who paired at the Mac
+  itself is never named to the hub, only "someone at that Mac", and agents are never named.
+  With sessions, the hub counts a device as free when nobody holds it and it is not unavailable,
+  whether it is running or not.
+
 ## Watching the Macs' load
 
 Each joined Mac reports its load to the hub every five seconds:
@@ -365,7 +390,9 @@ Each joined Mac reports its load to the hub every five seconds:
 
 The hub counts a Mac's **free devices** from the devices the Mac already lists: simulators and
 emulators that are shut down, and real devices that are connected and ready. A device that is
-running, starting or unavailable is not free.
+running, starting or unavailable is not free. A Mac that keeps sessions counts instead the
+devices nobody holds that are not unavailable, running or not, since a running device nobody
+holds is one a member can open.
 
 ### The fleet page
 
@@ -413,8 +440,13 @@ tether hub status --json
 ```
 
 prints the Macs, whether each is connected, its load mark, processor and memory use, free devices
-and when it was last seen, then the devices of each connected Mac with their state. `--json`
-prints the same as one JSON object.
+and when it was last seen, then the devices of each connected Mac with their state. For a Mac
+that keeps sessions, each device also says who holds it and for how long ("Design team, for 12
+min", "an agent, for 3 min", "someone at that Mac, for 1 h 5 min"), or how long it still waits for
+its person ("waiting for Design team, 4 min left"), or that it is free. The fleet page says the
+same under each device, in words rather than colour, and calls a member's own devices theirs.
+`--json` prints the same as one JSON object, with each device's `session` (`state`, `holder`,
+`member`, `since` and `until`, in seconds since 1970) and the hub's `session_grace_seconds`.
 
 It asks the hub running with the same state folder (`--state-dir`, or `TETHER_HUB_STATE_DIR`),
 over `hub.sock` in that folder: a Unix socket only the hub's user can open, which the hub answers
@@ -431,6 +463,14 @@ hub that does. So a Mac from before load reports joins a newer hub as before and
 (its mark says it does not report one), and a newer Mac joins a hub from before load reports and
 sends it nothing it would not know. A hub ignores message kinds it does not know rather than
 closing the link, so later Macs can add more.
+
+Sessions follow the same rule, both ways:
+
+| Mac | Hub | What happens |
+| --- | --- | --- |
+| From before sessions | With sessions | The Mac ignores the member the hub names with a pairing and the grace period; it keeps no sessions, and the fleet page and `status` show its devices without one. |
+| With sessions | From before sessions | The Mac keeps sessions for the people at its page, with its own grace period, and tells the hub nothing about them; each pairing the hub asks for is a person of its own. |
+| With sessions | With sessions | As described in [One person per device](#one-person-per-device). |
 
 ## Keeping the page and the Macs in step
 

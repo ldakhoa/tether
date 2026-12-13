@@ -53,6 +53,14 @@ pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 /// The feature a hub lists in [`HubMessage::Welcome`] when it takes [`HostMessage::Load`].
 pub const FEATURE_LOAD: &str = "load";
 
+/// The feature that says a side keeps one person per device. A Mac lists it in
+/// [`HostMessage::Hello`] when it keeps device sessions; a hub lists it in [`HubMessage::Welcome`]
+/// when it shows them. A Mac sends [`DeviceSummary::session`] only to a hub that lists it, and a
+/// hub sends [`HubMessage::Members`] only to a Mac that lists it. A Mac whose hub does not list it
+/// keeps its sessions to itself; a hub whose Mac does not list it shows no session states for
+/// that Mac.
+pub const FEATURE_SESSIONS: &str = "sessions";
+
 /// How often a Mac reports its load to a hub that takes it.
 pub const LOAD_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -84,6 +92,10 @@ pub enum HostMessage {
     Hello {
         protocol: u32,
         tether_version: String,
+        /// What this Mac does beyond the base protocol, such as [`FEATURE_SESSIONS`]. A Mac from
+        /// before features sends none, and a hub from before them ignores the field.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
     },
     /// The Mac's devices, all of them, sent after the welcome and whenever they change.
     Devices { devices: Vec<DeviceSummary> },
@@ -145,13 +157,80 @@ pub enum HubMessage {
         /// features sends none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         features: Vec<String>,
+        /// How long a device session waits for its holder to come back, for every Mac of the
+        /// fleet, in seconds. Sent by a hub that lists [`FEATURE_SESSIONS`]; a Mac without it
+        /// keeps its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_grace_seconds: Option<u64>,
     },
     /// Dial a circuit with this id and connect it to the page server.
     OpenCircuit { circuit: String },
     /// A member's browser asks to pair: open a pairing and answer with its code.
-    /// `requester` names the member and their browser, for the Mac to show or log.
-    StartPairing { request: u64, requester: String },
+    /// `requester` names the member and their browser, for the Mac to show or log. `member` says
+    /// who the member is, for the Mac to keep with the pairing: every browser of one member is
+    /// one person to the Mac's device sessions. A hub from before sessions sends no `member`, and
+    /// the Mac then treats the pairing as a person of its own; a Mac from before sessions ignores
+    /// it.
+    StartPairing {
+        request: u64,
+        requester: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<MemberRef>,
+    },
+    /// The ids of every member of the fleet now, sent after the welcome and whenever the members
+    /// change, only to a Mac whose hello lists [`FEATURE_SESSIONS`]. The Mac ends the sessions of
+    /// members no longer listed (an invite was removed).
+    Members { members: Vec<String> },
 }
+
+/// A member of the fleet, as the hub names them to a Mac. The Mac trusts the hub about who its
+/// members are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRef {
+    /// The hub's stable identifier for the member. Not a secret, and never reused for someone
+    /// else.
+    pub id: String,
+    /// The member's name, as the hub's invite names them.
+    pub name: String,
+}
+
+impl MemberRef {
+    /// The member with both fields cut to [`MAX_FIELD_CHARS`] characters.
+    pub fn truncated(mut self) -> Self {
+        truncate(&mut self.id);
+        truncate(&mut self.name);
+        self
+    }
+}
+
+/// Who holds a device on a Mac that keeps one person per device, as the Mac tells a hub that
+/// lists [`FEATURE_SESSIONS`]. A device with no session is free.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSummary {
+    /// `held`, or `waiting` while the holder is away and the session waits for them until
+    /// `until`. A string, so that a hub shows a state it does not know yet.
+    pub state: String,
+    /// `member` (a member of the fleet, named in `member`), `local` (someone who paired at the
+    /// Mac itself, never named to the hub) or `agent` (an agent, through the Mac's MCP server
+    /// or the `tether` command).
+    pub holder: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<MemberRef>,
+    /// When the session started, in seconds since 1970 by the Mac's clock.
+    pub since: i64,
+    /// When a waiting session ends unless its holder comes back, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+/// [`SessionSummary::state`] of a session whose holder is connected.
+pub const SESSION_HELD: &str = "held";
+/// [`SessionSummary::state`] of a session that waits for its holder.
+pub const SESSION_WAITING: &str = "waiting";
+/// [`SessionSummary::holder`] values.
+pub const HOLDER_MEMBER: &str = "member";
+pub const HOLDER_LOCAL: &str = "local";
+pub const HOLDER_AGENT: &str = "agent";
 
 /// One device of a Mac, as the hub lists it. The values follow `tether_core::model`: `kind` is
 /// `simulator`, `emulator` or `physical`; `platform` is `iOS`, `iPadOS`, `watchOS`, `tvOS`,
@@ -167,6 +246,10 @@ pub struct DeviceSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os_version: Option<String>,
     pub state: String,
+    /// Who holds the device, from a Mac that keeps one person per device, sent only to a hub
+    /// that lists [`FEATURE_SESSIONS`]. None is a free device, or a Mac that does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionSummary>,
 }
 
 impl DeviceSummary {
@@ -183,6 +266,11 @@ impl DeviceSummary {
         }
         if let Some(version) = self.os_version.as_mut() {
             truncate(version);
+        }
+        if let Some(session) = self.session.as_mut() {
+            truncate(&mut session.state);
+            truncate(&mut session.holder);
+            session.member = session.member.take().map(MemberRef::truncated);
         }
         self
     }
@@ -216,6 +304,7 @@ mod tests {
         let hello = HostMessage::Hello {
             protocol: 1,
             tether_version: "0.3.1".into(),
+            features: Vec::new(),
         };
         assert_eq!(
             serde_json::to_string(&hello).unwrap(),
@@ -250,6 +339,7 @@ mod tests {
             host_id: "studio-mac".into(),
             host_name: "Studio Mac".into(),
             features: vec![FEATURE_LOAD.into()],
+            session_grace_seconds: None,
         };
         assert_eq!(
             serde_json::to_string(&welcome).unwrap(),
@@ -264,6 +354,88 @@ mod tests {
         )
         .unwrap();
         assert_eq!(device.os_version, None);
+    }
+
+    #[test]
+    fn sessions_are_optional_on_both_sides() {
+        // A new Mac's hello, read as an old hub reads it (unknown fields ignored) and as a new
+        // one does.
+        let hello = HostMessage::Hello {
+            protocol: 1,
+            tether_version: "0.4.0".into(),
+            features: vec![FEATURE_SESSIONS.into()],
+        };
+        let text = serde_json::to_string(&hello).unwrap();
+        assert_eq!(
+            text,
+            r#"{"type":"hello","protocol":1,"tether_version":"0.4.0","features":["sessions"]}"#
+        );
+        let old_hello: HostMessage =
+            serde_json::from_str(r#"{"type":"hello","protocol":1,"tether_version":"0.3.1"}"#)
+                .unwrap();
+        assert!(matches!(old_hello, HostMessage::Hello { features, .. } if features.is_empty()));
+
+        // A new hub's welcome and pairing request carry the grace and the member; an old hub's
+        // carry neither.
+        let welcome: HubMessage = serde_json::from_str(
+            r#"{"type":"welcome","protocol":1,"host_id":"m","host_name":"M","features":["load","sessions"],"session_grace_seconds":300}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            welcome,
+            HubMessage::Welcome { session_grace_seconds: Some(300), ref features, .. }
+                if features.contains(&FEATURE_SESSIONS.to_owned())
+        ));
+        let pairing = HubMessage::StartPairing {
+            request: 4,
+            requester: "Test team (Chrome on Mac)".into(),
+            member: Some(MemberRef {
+                id: "m-1".into(),
+                name: "Test team".into(),
+            }),
+        };
+        assert_eq!(
+            serde_json::to_string(&pairing).unwrap(),
+            r#"{"type":"start_pairing","request":4,"requester":"Test team (Chrome on Mac)","member":{"id":"m-1","name":"Test team"}}"#
+        );
+        let old_pairing: HubMessage =
+            serde_json::from_str(r#"{"type":"start_pairing","request":4,"requester":"Test team"}"#)
+                .unwrap();
+        assert!(matches!(
+            old_pairing,
+            HubMessage::StartPairing { member: None, .. }
+        ));
+
+        // A device with a session, and the same device as an old Mac sends it.
+        let held = DeviceSummary {
+            id: "A".into(),
+            name: "Test iPhone".into(),
+            kind: "simulator".into(),
+            platform: "iOS".into(),
+            os_version: None,
+            state: "booted".into(),
+            session: Some(SessionSummary {
+                state: SESSION_WAITING.into(),
+                holder: HOLDER_MEMBER.into(),
+                member: Some(MemberRef {
+                    id: "m-1".into(),
+                    name: "Test team".into(),
+                }),
+                since: 1_800_000_000,
+                until: Some(1_800_000_300),
+            }),
+        };
+        let text = serde_json::to_string(&held).unwrap();
+        assert_eq!(
+            text,
+            r#"{"id":"A","name":"Test iPhone","kind":"simulator","platform":"iOS","state":"booted","session":{"state":"waiting","holder":"member","member":{"id":"m-1","name":"Test team"},"since":1800000000,"until":1800000300}}"#
+        );
+        assert_eq!(serde_json::from_str::<DeviceSummary>(&text).unwrap(), held);
+        let free = DeviceSummary {
+            session: None,
+            ..held
+        };
+        assert!(!serde_json::to_string(&free).unwrap().contains("session"));
     }
 
     #[test]

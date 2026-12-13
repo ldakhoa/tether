@@ -25,4 +25,6 @@ pub use connector::{
 };
 pub use dial::{AddressError, HubAddress};
 pub use load::{Counters, LoadMeter, LoadSource, SystemLoad};
-pub use protocol::{DeviceSummary, HostMessage, HubMessage, LoadReport, PROTOCOL_VERSION};
+pub use protocol::{
+    DeviceSummary, HostMessage, HubMessage, LoadReport, MemberRef, PROTOCOL_VERSION, SessionSummary,
+};

@@ -53,25 +53,25 @@ actor PairingDesk {
     /// patience runs from when they asked, not from when their turn came: however many asked
     /// before them, they have an answer within `patience`, and a request whose member has
     /// already been told to try again never opens a code nobody will receive.
-    func open() async throws -> String {
+    func open(member: FleetMember? = nil) async throws -> String {
         let deadline = ContinuousClock.now + patience
         let previous = turn
         let attempt = Task { () async throws -> String in
             await previous?.value
-            return try await self.openWhenFree(by: deadline)
+            return try await self.openWhenFree(by: deadline, member: member)
         }
         turn = Task { _ = try? await attempt.value }
         return try await attempt.value
     }
 
-    private func openWhenFree(by deadline: ContinuousClock.Instant) async throws -> String {
+    private func openWhenFree(by deadline: ContinuousClock.Instant, member: FleetMember?) async throws -> String {
         while true {
             note(server.pairingState)
             guard let open = openCode, ContinuousClock.now - open.since < fresh else { break }
             guard ContinuousClock.now < deadline else { throw HubLinkError(message: Self.busy) }
             try await Task.sleep(for: poll)
         }
-        guard case .open(let code, _, _, _) = try server.beginPairing() else {
+        guard case .open(let code, _, _, _) = try server.beginPairing(member: member) else {
             throw HubLinkError(message: RemoteServerError.notRunning.localizedDescription)
         }
         openCode = (code, .now)

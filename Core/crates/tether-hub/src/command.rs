@@ -9,6 +9,7 @@
 //! | listen        | `--listen`        | `TETHER_HUB_LISTEN`        | `127.0.0.1:48640`               |
 //! | public origin | `--public-origin` | `TETHER_HUB_PUBLIC_ORIGIN` | none: loopback names only       |
 //! | page folder   | `--web-root`      | `TETHER_HUB_WEB_ROOT`      | `web/` beside the `bin/` folder |
+//! | session grace | `--session-grace` | `TETHER_HUB_SESSION_GRACE` | `5m`                            |
 
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -26,6 +27,7 @@ pub const STATE_DIR_VARIABLE: &str = "TETHER_HUB_STATE_DIR";
 pub const LISTEN_VARIABLE: &str = "TETHER_HUB_LISTEN";
 pub const PUBLIC_ORIGIN_VARIABLE: &str = "TETHER_HUB_PUBLIC_ORIGIN";
 pub const WEB_ROOT_VARIABLE: &str = "TETHER_HUB_WEB_ROOT";
+pub const SESSION_GRACE_VARIABLE: &str = "TETHER_HUB_SESSION_GRACE";
 
 /// How long `health` waits for the hub's answer.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -38,7 +40,7 @@ pub fn usage(program: &str) -> String {
 
 Usage:
   {program} serve [--listen <address>] [--public-origin https://fleet.example.com]
-             [--web-root <folder>]
+             [--web-root <folder>] [--session-grace <duration>]
   {program} health                  Exit 0 if the hub on --listen answers, 1 if not
   {program} status [--json]         The Macs: connected or not, load, last seen, devices
   {program} host add <name>         Add a Mac and print its token (shown once)
@@ -62,6 +64,9 @@ Each setting can come from the environment instead; a flag wins over its variabl
                                               listen anywhere but loopback
   --web-root        TETHER_HUB_WEB_ROOT       Tether's browser page; default web/ beside the
                                               bin/ folder {program} is in
+  --session-grace   TETHER_HUB_SESSION_GRACE  how long a device stays held for a member who
+                                              went away, such as 90s or 10m; default 5m, from
+                                              10s to 24h, the same on every Mac of the fleet
 
 To let other computers reach the hub, put a proxy that serves HTTPS in front of it and give the
 address people open as the public origin. `make standalone-web` builds the browser page into
@@ -114,6 +119,8 @@ pub struct Settings {
     pub listen: Option<String>,
     pub public_origin: Option<String>,
     pub web_root: Option<PathBuf>,
+    /// How long a device session waits for its holder, as given (`90s`, `5m`).
+    pub session_grace: Option<String>,
 }
 
 impl Settings {
@@ -137,6 +144,9 @@ impl Settings {
         self.web_root = self
             .web_root
             .or_else(|| variable(WEB_ROOT_VARIABLE).map(PathBuf::from));
+        self.session_grace = self
+            .session_grace
+            .or_else(|| variable(SESSION_GRACE_VARIABLE));
         self
     }
 
@@ -176,6 +186,10 @@ impl Settings {
                 .web_root
                 .clone()
                 .or_else(|| default_web_root(executable)),
+            session_grace: match &self.session_grace {
+                Some(text) => tether_hub_link::sessions::parse_grace(text, "--session-grace")?,
+                None => tether_hub_link::sessions::DEFAULT_GRACE,
+            },
         })
     }
 }
@@ -459,6 +473,7 @@ mod tests {
                 "TETHER_HUB_LISTEN" => Some("0.0.0.0:48640"),
                 "TETHER_HUB_PUBLIC_ORIGIN" => Some("https://fleet.example.com"),
                 "TETHER_HUB_WEB_ROOT" => Some("/opt/tether-hub/web"),
+                "TETHER_HUB_SESSION_GRACE" => Some("10m"),
                 "HOME" => Some("/Users/someone"),
                 _ => None,
             }
@@ -472,6 +487,7 @@ mod tests {
                 listen: Some("0.0.0.0:48640".into()),
                 public_origin: Some("https://fleet.example.com".into()),
                 web_root: Some("/opt/tether-hub/web".into()),
+                session_grace: Some("10m".into()),
             }
         );
         let flags = Settings {
@@ -479,8 +495,21 @@ mod tests {
             listen: Some("48641".into()),
             public_origin: Some("https://other.example.com".into()),
             web_root: Some("/Users/someone/web".into()),
+            session_grace: Some("90s".into()),
         };
         assert_eq!(flags.clone().with_environment(environment), flags);
+        let config = flags.hub_config(None).unwrap();
+        assert_eq!(config.session_grace, Duration::from_secs(90));
+        let wrong = Settings {
+            session_grace: Some("2s".into()),
+            ..flags
+        };
+        assert!(
+            wrong
+                .hub_config(None)
+                .unwrap_err()
+                .contains("--session-grace")
+        );
     }
 
     #[test]

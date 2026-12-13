@@ -21,24 +21,41 @@ use crate::dial::{AddressError, DialError, Dialer, HubAddress, HubStream};
 use crate::load::{LoadMeter, LoadSource, SystemLoad};
 use crate::protocol::{
     CIRCUIT_PATH_PREFIX, CLOSE_PROTOCOL_ERROR, CLOSE_REPLACED, CLOSE_TOKEN_REVOKED,
-    CLOSE_UNSUPPORTED_PROTOCOL, CONTROL_PATH, DeviceSummary, FEATURE_LOAD, HEARTBEAT_INTERVAL,
-    HEARTBEAT_TIMEOUT, HostMessage, HubMessage, LOAD_INTERVAL, MAX_CIRCUIT_CHUNK, MAX_DEVICES,
-    PROTOCOL_VERSION,
+    CLOSE_UNSUPPORTED_PROTOCOL, CONTROL_PATH, DeviceSummary, FEATURE_LOAD, FEATURE_SESSIONS,
+    HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage, HubMessage, LOAD_INTERVAL,
+    MAX_CIRCUIT_CHUNK, MAX_DEVICES, MemberRef, PROTOCOL_VERSION,
 };
 
-/// What the program embedding the connector does for the hub. Both methods may be called from
+/// What the program embedding the connector does for the hub. Every method may be called from
 /// any task, several times at once.
 #[async_trait::async_trait]
 pub trait HostActions: Send + Sync + 'static {
     /// Opens a pairing for one browser and returns its code (the six digits the page takes in
     /// `#pair=`), or a sentence saying why not. `requester` names the member and their browser,
-    /// as the hub reports them, for the Mac to show or log. The hub asks one at a time per Mac.
-    async fn start_pairing(&self, requester: &str) -> Result<String, String>;
+    /// as the hub reports them, for the Mac to show or log. `member` says who the member is, for
+    /// a Mac that keeps one person per device to keep with the pairing; a hub from before
+    /// sessions gives none, and the pairing is then a person of its own. The hub asks one at a
+    /// time per Mac.
+    async fn start_pairing(
+        &self,
+        requester: &str,
+        member: Option<MemberRef>,
+    ) -> Result<String, String>;
 
     /// The Mac's devices now. The connector sends them when they differ from what it last sent,
     /// checking every [`ConnectorConfig::device_poll_interval`] and whenever
     /// [`Connector::devices_changed`] is called.
     async fn devices(&self) -> Vec<DeviceSummary>;
+
+    /// The hub that just welcomed this Mac shows device sessions and keeps one grace period for
+    /// the fleet: how long a session waits for a holder who went away. Called only when
+    /// [`ConnectorConfig::sessions`] is on, after each welcome that gives one.
+    async fn session_grace(&self, _grace: Duration) {}
+
+    /// The ids of every member of the fleet now: end the sessions of members not among them.
+    /// Called only when [`ConnectorConfig::sessions`] is on, after the welcome and whenever the
+    /// hub's members change, one call at a time and in order.
+    async fn members(&self, _members: Vec<String>) {}
 }
 
 /// How to reach the hub and what to connect circuits to. Its `Debug` leaves the token out.
@@ -60,6 +77,10 @@ pub struct ConnectorConfig {
     pub load_source: Option<Arc<dyn LoadSource>>,
     /// How often to report the load ([`LOAD_INTERVAL`] unless a test wants it sooner).
     pub load_interval: Duration,
+    /// Whether this Mac keeps one person per device. The hello then says so, and a hub that shows
+    /// sessions is told who holds each device ([`DeviceSummary::session`]); a hub that does not
+    /// is told nothing about them.
+    pub sessions: bool,
 }
 
 impl ConnectorConfig {
@@ -72,6 +93,7 @@ impl ConnectorConfig {
             device_poll_interval: Some(Duration::from_secs(5)),
             load_source: Some(SystemLoad::shared()),
             load_interval: LOAD_INTERVAL,
+            sessions: false,
         }
     }
 }
@@ -86,6 +108,7 @@ impl std::fmt::Debug for ConnectorConfig {
             .field("device_poll_interval", &self.device_poll_interval)
             .field("reports_load", &self.load_source.is_some())
             .field("load_interval", &self.load_interval)
+            .field("sessions", &self.sessions)
             .finish()
     }
 }
@@ -165,6 +188,7 @@ impl Connector {
             poll: config.device_poll_interval,
             load_source: config.load_source,
             load_interval: config.load_interval.max(Duration::from_millis(10)),
+            sessions: config.sessions,
             actions,
             status: status_tx,
             devices_changed: devices_changed.clone(),
@@ -218,6 +242,7 @@ struct Link {
     poll: Option<Duration>,
     load_source: Option<Arc<dyn LoadSource>>,
     load_interval: Duration,
+    sessions: bool,
     actions: Arc<dyn HostActions>,
     status: watch::Sender<LinkStatus>,
     devices_changed: Arc<Notify>,
@@ -304,16 +329,32 @@ impl Link {
         let hello = HostMessage::Hello {
             protocol: PROTOCOL_VERSION,
             tether_version: self.tether_version.clone(),
+            features: if self.sessions {
+                vec![FEATURE_SESSIONS.to_owned()]
+            } else {
+                Vec::new()
+            },
         };
         if let Err(error) = send(&mut socket, &hello).await {
             return dropped(format!("The hub closed the link: {error}"), false);
         }
-        let (host_id, host_name, features) =
-            match timeout(WELCOME_TIMEOUT, welcome(&mut socket)).await {
-                Err(_) => return dropped("The hub did not answer.".into(), false),
-                Ok(Err(ended)) => return ended,
-                Ok(Ok(welcome)) => welcome,
-            };
+        let Welcomed {
+            host_id,
+            host_name,
+            features,
+            session_grace,
+        } = match timeout(WELCOME_TIMEOUT, welcome(&mut socket)).await {
+            Err(_) => return dropped("The hub did not answer.".into(), false),
+            Ok(Err(ended)) => return ended,
+            Ok(Ok(welcome)) => welcome,
+        };
+        // Sessions are shared only when both sides keep them: a Mac whose hub does not show them
+        // keeps them to itself.
+        let shares_sessions =
+            self.sessions && features.iter().any(|feature| feature == FEATURE_SESSIONS);
+        if shares_sessions && let Some(grace) = session_grace {
+            let _ = timeout(ACTION_TIMEOUT, self.actions.session_grace(grace)).await;
+        }
         self.status
             .send_replace(LinkStatus::Connected { host_id, host_name });
 
@@ -327,10 +368,21 @@ impl Link {
             outgoing.clone(),
             self.devices_changed.clone(),
             self.poll,
+            shares_sessions,
             starting_tx,
             session.clone(),
         ));
         let _reporter = AbortOnDrop(reporter);
+        // The hub's member lists, applied one at a time and in order; a list that arrives while
+        // the one before is still being applied replaces any that waited.
+        let (members_tx, members_rx) = watch::channel(None::<Vec<String>>);
+        let _members = self.sessions.then(|| {
+            AbortOnDrop(tokio::spawn(apply_members(
+                self.actions.clone(),
+                members_rx,
+                session.clone(),
+            )))
+        });
         // A hub from before load reports closes the link on a message it does not know, so load
         // goes only to a hub that says it takes it.
         let _load = match &self.load_source {
@@ -380,11 +432,12 @@ impl Link {
                     match message {
                         Message::Text(text) => match serde_json::from_str::<HubMessage>(&text) {
                             Ok(HubMessage::OpenCircuit { circuit }) => self.open_circuit(circuit, circuits),
-                            Ok(HubMessage::StartPairing { request, requester }) => {
+                            Ok(HubMessage::StartPairing { request, requester, member }) => {
                                 let actions = self.actions.clone();
                                 let outgoing = outgoing.clone();
+                                let member = member.map(MemberRef::truncated);
                                 tokio::spawn(async move {
-                                    let reply = match timeout(ACTION_TIMEOUT, actions.start_pairing(&requester)).await {
+                                    let reply = match timeout(ACTION_TIMEOUT, actions.start_pairing(&requester, member)).await {
                                         Ok(Ok(code)) => HostMessage::PairingCode { request, code },
                                         Ok(Err(reason)) => HostMessage::PairingFailed { request, reason },
                                         Err(_) => HostMessage::PairingFailed {
@@ -394,6 +447,11 @@ impl Link {
                                     };
                                     let _ = outgoing.send(reply).await;
                                 });
+                            }
+                            Ok(HubMessage::Members { members }) => {
+                                if self.sessions {
+                                    members_tx.send_replace(Some(members));
+                                }
                             }
                             // A newer hub's message this version does not know, or a repeated
                             // welcome: neither needs an answer.
@@ -457,13 +515,37 @@ async fn splice(dialer: Dialer, token: String, page: SocketAddr, id: String) {
     circuit.close().await;
 }
 
+/// Hands each member list the hub sends to [`HostActions::members`], in order.
+async fn apply_members(
+    actions: Arc<dyn HostActions>,
+    mut lists: watch::Receiver<Option<Vec<String>>>,
+    cancel: CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            changed = lists.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+        }
+        let Some(members) = lists.borrow_and_update().clone() else {
+            continue;
+        };
+        let _ = timeout(ACTION_TIMEOUT, actions.members(members)).await;
+    }
+}
+
 /// Sends the devices after the welcome and whenever they change, and says in `starting` whether
-/// one of them is starting up.
+/// one of them is starting up. Who holds each device goes only to a hub that shows sessions
+/// (`shares_sessions`).
 async fn report_devices(
     actions: Arc<dyn HostActions>,
     outgoing: mpsc::Sender<HostMessage>,
     changed: Arc<Notify>,
     poll: Option<Duration>,
+    shares_sessions: bool,
     starting: watch::Sender<bool>,
     cancel: CancellationToken,
 ) {
@@ -471,6 +553,11 @@ async fn report_devices(
     loop {
         if let Ok(mut devices) = timeout(ACTION_TIMEOUT, actions.devices()).await {
             devices.truncate(MAX_DEVICES);
+            if !shares_sessions {
+                for device in &mut devices {
+                    device.session = None;
+                }
+            }
             starting.send_if_modified(|current| {
                 let now = devices.iter().any(|device| device.state == "booting");
                 std::mem::replace(current, now) != now
@@ -546,10 +633,17 @@ async fn send(
     socket.send(Message::text(text)).await
 }
 
-/// Waits for the hub's welcome: the id and name it gives this Mac, and the features it takes.
-async fn welcome(
-    socket: &mut WebSocketStream<HubStream>,
-) -> Result<(String, String, Vec<String>), Ended> {
+/// What the hub's welcome says.
+struct Welcomed {
+    host_id: String,
+    host_name: String,
+    features: Vec<String>,
+    session_grace: Option<Duration>,
+}
+
+/// Waits for the hub's welcome: the id and name it gives this Mac, the features it takes and the
+/// fleet's grace period for sessions.
+async fn welcome(socket: &mut WebSocketStream<HubStream>) -> Result<Welcomed, Ended> {
     loop {
         match socket.next().await {
             None => return Err(dropped("The hub closed the link.".into(), false)),
@@ -565,8 +659,21 @@ async fn welcome(
                     host_id,
                     host_name,
                     features,
+                    session_grace_seconds,
                     ..
-                }) => return Ok((host_id, host_name, features)),
+                }) => {
+                    // A grace the Mac's own option could not take is clamped into its range.
+                    let session_grace = session_grace_seconds.map(|seconds| {
+                        Duration::from_secs(seconds)
+                            .clamp(crate::sessions::MIN_GRACE, crate::sessions::MAX_GRACE)
+                    });
+                    return Ok(Welcomed {
+                        host_id,
+                        host_name,
+                        features,
+                        session_grace,
+                    });
+                }
                 _ => {
                     return Err(dropped(
                         "The hub sent something other than a welcome.".into(),
@@ -675,7 +782,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl HostActions for Nothing {
-        async fn start_pairing(&self, _: &str) -> Result<String, String> {
+        async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
             Err("no".into())
         }
         async fn devices(&self) -> Vec<DeviceSummary> {
@@ -764,7 +871,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl HostActions for Booting {
-        async fn start_pairing(&self, _: &str) -> Result<String, String> {
+        async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
             Err("no".into())
         }
         async fn devices(&self) -> Vec<DeviceSummary> {
@@ -775,6 +882,7 @@ mod tests {
                 platform: "iOS".into(),
                 os_version: None,
                 state: "booting".into(),
+                session: None,
             }]
         }
     }
@@ -926,5 +1034,211 @@ mod tests {
             cancel.cancel();
             task.await.unwrap();
         });
+    }
+
+    // MARK: Sessions, with Macs and hubs from before and after them
+
+    /// A Mac with one device held by a member, recording what the hub asked of it.
+    #[derive(Default)]
+    struct Holding {
+        pairings: std::sync::Mutex<Vec<Option<MemberRef>>>,
+        graces: std::sync::Mutex<Vec<Duration>>,
+        member_lists: std::sync::Mutex<Vec<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl HostActions for Holding {
+        async fn start_pairing(
+            &self,
+            _: &str,
+            member: Option<MemberRef>,
+        ) -> Result<String, String> {
+            self.pairings.lock().unwrap().push(member);
+            Ok("123456".into())
+        }
+        async fn devices(&self) -> Vec<DeviceSummary> {
+            vec![DeviceSummary {
+                id: "00000000-0000-0000-0000-00000000A001".into(),
+                name: "Test iPhone".into(),
+                kind: "simulator".into(),
+                platform: "iOS".into(),
+                os_version: None,
+                state: "booted".into(),
+                session: Some(crate::protocol::SessionSummary {
+                    state: crate::protocol::SESSION_HELD.into(),
+                    holder: crate::protocol::HOLDER_MEMBER.into(),
+                    member: Some(MemberRef {
+                        id: "member-1".into(),
+                        name: "Test team".into(),
+                    }),
+                    since: 1_800_000_000,
+                    until: None,
+                }),
+            }]
+        }
+        async fn session_grace(&self, grace: Duration) {
+            self.graces.lock().unwrap().push(grace);
+        }
+        async fn members(&self, members: Vec<String>) {
+            self.member_lists.lock().unwrap().push(members);
+        }
+    }
+
+    /// A hub that welcomes one Mac with `welcome` and then sends `then`, passing on every message
+    /// the Mac sends. A hub from before sessions sends no member with a pairing request and no
+    /// member list; it also ignores the hello's features, as serde does with unknown fields.
+    async fn scripted_hub(
+        welcome: serde_json::Value,
+        then: Vec<serde_json::Value>,
+    ) -> (String, mpsc::UnboundedReceiver<serde_json::Value>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (seen, messages) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(message)) = socket.next().await {
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "hello" {
+                    let mut welcome = welcome.clone();
+                    welcome["type"] = "welcome".into();
+                    welcome["protocol"] = PROTOCOL_VERSION.into();
+                    welcome["host_id"] = "studio".into();
+                    welcome["host_name"] = "Studio".into();
+                    socket
+                        .send(Message::text(welcome.to_string()))
+                        .await
+                        .unwrap();
+                    for message in &then {
+                        socket
+                            .send(Message::text(message.to_string()))
+                            .await
+                            .unwrap();
+                    }
+                }
+                let _ = seen.send(value);
+            }
+        });
+        (format!("http://{address}"), messages)
+    }
+
+    /// Runs a Mac that does (`sessions`) or does not keep sessions against a scripted hub until
+    /// it has answered the pairing request the hub sends, and returns what the Mac sent and
+    /// what the hub asked of it.
+    fn link_with(
+        sessions: bool,
+        welcome: serde_json::Value,
+        then: Vec<serde_json::Value>,
+    ) -> (Vec<serde_json::Value>, Arc<Holding>) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (hub, mut messages) = scripted_hub(welcome, then).await;
+            let mut config = ConnectorConfig::new(hub, "token", "127.0.0.1:48632".parse().unwrap());
+            config.load_source = None;
+            config.sessions = sessions;
+            let actions = Arc::new(Holding::default());
+            let connector = Connector::start(config, actions.clone()).unwrap();
+            let mut sent = Vec::new();
+            loop {
+                let message = timeout(Duration::from_secs(10), messages.recv())
+                    .await
+                    .expect("the Mac answered in time")
+                    .unwrap();
+                let answered = message["type"] == "pairing_code";
+                sent.push(message);
+                if answered {
+                    break;
+                }
+            }
+            // The member list goes to its own task: let it run.
+            for _ in 0..10 {
+                tokio::task::yield_now().await;
+            }
+            connector.stop().await;
+            (sent, actions)
+        })
+    }
+
+    fn pairing_request(member: bool) -> serde_json::Value {
+        let mut request = serde_json::json!({
+            "type": "start_pairing", "request": 1, "requester": "Test team (Chrome on Mac)",
+        });
+        if member {
+            request["member"] = serde_json::json!({ "id": "member-1", "name": "Test team" });
+        }
+        request
+    }
+
+    #[test]
+    fn a_mac_with_sessions_and_a_hub_with_sessions_share_them() {
+        let (sent, actions) = link_with(
+            true,
+            serde_json::json!({ "features": ["sessions"], "session_grace_seconds": 120 }),
+            vec![
+                serde_json::json!({ "type": "members", "members": ["member-1"] }),
+                pairing_request(true),
+            ],
+        );
+        assert_eq!(sent[0]["features"], serde_json::json!(["sessions"]));
+        let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
+        assert_eq!(devices["devices"][0]["session"]["holder"], "member");
+        assert_eq!(*actions.graces.lock().unwrap(), [Duration::from_secs(120)]);
+        assert_eq!(*actions.member_lists.lock().unwrap(), [vec!["member-1"]]);
+        assert_eq!(
+            *actions.pairings.lock().unwrap(),
+            [Some(MemberRef {
+                id: "member-1".into(),
+                name: "Test team".into()
+            })]
+        );
+    }
+
+    #[test]
+    fn a_mac_with_sessions_keeps_them_from_a_hub_without() {
+        // A hub from before sessions: no features, no grace, no member in the pairing request.
+        let (sent, actions) = link_with(true, serde_json::json!({}), vec![pairing_request(false)]);
+        let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
+        assert!(devices["devices"][0].get("session").is_none(), "{devices}");
+        assert!(actions.graces.lock().unwrap().is_empty());
+        // Given no member, the Mac treats the pairing as a person of its own.
+        assert_eq!(*actions.pairings.lock().unwrap(), [None]);
+    }
+
+    #[test]
+    fn a_mac_without_sessions_ignores_what_a_hub_with_them_sends() {
+        let (sent, actions) = link_with(
+            false,
+            serde_json::json!({ "features": ["load", "sessions"], "session_grace_seconds": 120 }),
+            vec![
+                serde_json::json!({ "type": "members", "members": [] }),
+                pairing_request(true),
+            ],
+        );
+        assert!(sent[0].get("features").is_none(), "{}", sent[0]);
+        let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
+        assert!(devices["devices"][0].get("session").is_none());
+        assert!(actions.graces.lock().unwrap().is_empty());
+        assert!(actions.member_lists.lock().unwrap().is_empty());
+        // The pairing works; what the Mac does with the member is its own business.
+        assert_eq!(sent.last().unwrap()["code"], "123456");
+    }
+
+    #[test]
+    fn a_grace_out_of_range_is_clamped() {
+        let (_, actions) = link_with(
+            true,
+            serde_json::json!({ "features": ["sessions"], "session_grace_seconds": 1 }),
+            vec![pairing_request(true)],
+        );
+        assert_eq!(
+            *actions.graces.lock().unwrap(),
+            [crate::sessions::MIN_GRACE]
+        );
     }
 }

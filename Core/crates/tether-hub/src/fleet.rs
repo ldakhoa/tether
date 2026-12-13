@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
 use tether_hub_link::protocol::{
-    CIRCUIT_CLAIM_TIMEOUT, DeviceSummary, HubMessage, LOAD_INTERVAL, LoadReport,
+    CIRCUIT_CLAIM_TIMEOUT, DeviceSummary, HOLDER_MEMBER, HubMessage, LOAD_INTERVAL, LoadReport,
+    MemberRef,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
@@ -70,6 +71,8 @@ pub struct LiveHost {
     pub sender: mpsc::Sender<HubMessage>,
     pub devices: Vec<DeviceSummary>,
     pub tether_version: String,
+    /// Whether the Mac keeps one person per device and says who holds each one.
+    pub sessions: bool,
     /// The latest load report, if the Mac sends them (a Mac from before load reports does not).
     pub load: Option<LiveLoad>,
     /// Cancelled when the Mac goes: ends its control channel and everything proxied to it.
@@ -98,6 +101,8 @@ struct Session {
 /// A member, as a request's session cookie shows them.
 #[derive(Clone)]
 pub struct Member {
+    /// The id Macs know the member by ([`secrets::member_id`]).
+    pub id: String,
     pub name: String,
     /// Cancelled when the session ends (its invite removed, or the member left).
     pub cancel: CancellationToken,
@@ -126,6 +131,9 @@ pub struct Shared {
     pub shutdown: CancellationToken,
     /// The browser page served under `/h/<id>/`, if the hub was given one.
     pub page: Option<WebPage>,
+    /// How long a device session waits for a holder who went away, on every Mac of the fleet
+    /// that keeps sessions.
+    pub session_grace: Duration,
     registry: Mutex<Registry>,
     hosts: Mutex<HashMap<String, LiveHost>>,
     circuits: Mutex<HashMap<String, PendingCircuit>>,
@@ -133,16 +141,22 @@ pub struct Shared {
     counter: AtomicU64,
 }
 
-/// How many of a Mac's devices are free: simulators and emulators that are not running, and
-/// real devices that are connected. A running simulator counts as in use; a real device is
-/// always running, so it counts as free while connected. A device that is unavailable is never
-/// free.
-pub fn free_devices(devices: &[DeviceSummary]) -> u32 {
+/// How many of a Mac's devices are free. On a Mac that keeps one person per device
+/// (`sessions`), a device is free when nobody holds it and it is not unavailable, running or not.
+/// On any other Mac: simulators and emulators that are not running, and real devices that are
+/// connected. A running simulator counts as in use there; a real device is always running, so it
+/// counts as free while connected. A device that is unavailable is never free.
+pub fn free_devices(devices: &[DeviceSummary], sessions: bool) -> u32 {
     let free = devices
         .iter()
-        .filter(|device| match device.kind.as_str() {
-            "physical" => device.state == "booted",
-            _ => device.state == "shutdown",
+        .filter(|device| {
+            if sessions {
+                return device.session.is_none() && device.state != "unavailable";
+            }
+            match device.kind.as_str() {
+                "physical" => device.state == "booted",
+                _ => device.state == "shutdown",
+            }
         })
         .count();
     u32::try_from(free).unwrap_or(u32::MAX)
@@ -198,6 +212,7 @@ impl Shared {
         history: History,
         policy: OriginPolicy,
         page: Option<WebPage>,
+        session_grace: Duration,
     ) -> std::io::Result<Self> {
         let (fleet, fingerprint) = state.load_with_fingerprint()?;
         let invites: Vec<String> = fleet
@@ -226,6 +241,7 @@ impl Shared {
             policy,
             shutdown: CancellationToken::new(),
             page,
+            session_grace,
             registry: Mutex::new(Registry { fleet, fingerprint }),
             hosts: Mutex::new(HashMap::new()),
             circuits: Mutex::new(HashMap::new()),
@@ -305,6 +321,23 @@ impl Shared {
             log("ended the sessions of removed invites");
             self.save_sessions();
         }
+        // Macs that keep sessions end those of members whose invite went.
+        let members = HubMessage::Members {
+            members: self.member_ids(),
+        };
+        for host in lock(&self.hosts).values().filter(|host| host.sessions) {
+            let _ = host.sender.try_send(members.clone());
+        }
+    }
+
+    /// The ids of every member of the fleet now, one per invite.
+    pub fn member_ids(&self) -> Vec<String> {
+        lock(&self.registry)
+            .fleet
+            .invites
+            .iter()
+            .map(|invite| secrets::member_id(&invite.secret_hash))
+            .collect()
     }
 
     pub fn fleet(&self) -> Fleet {
@@ -337,6 +370,7 @@ impl Shared {
         record: &HostRecord,
         sender: mpsc::Sender<HubMessage>,
         tether_version: String,
+        sessions: bool,
         cancel: CancellationToken,
         close: Arc<Mutex<Option<(u16, String)>>>,
     ) -> u64 {
@@ -347,6 +381,7 @@ impl Shared {
             sender,
             devices: Vec::new(),
             tether_version,
+            sessions,
             load: None,
             cancel,
             close,
@@ -378,10 +413,17 @@ impl Shared {
         }
     }
 
-    pub fn set_devices(&self, id: &str, connection: u64, devices: Vec<DeviceSummary>) {
+    /// Keeps a Mac's devices. Who holds them is kept only from a Mac that said it keeps
+    /// sessions.
+    pub fn set_devices(&self, id: &str, connection: u64, mut devices: Vec<DeviceSummary>) {
         if let Some(host) = lock(&self.hosts).get_mut(id)
             && host.connection == connection
         {
+            if !host.sessions {
+                for device in &mut devices {
+                    device.session = None;
+                }
+            }
             host.devices = devices;
         }
     }
@@ -405,7 +447,7 @@ impl Shared {
             Reading {
                 load: report,
                 devices: u32::try_from(host.devices.len()).unwrap_or(u32::MAX),
-                free: free_devices(&host.devices),
+                free: free_devices(&host.devices, host.sessions),
             }
         };
         self.history.record(id, reading, now());
@@ -439,13 +481,28 @@ impl Shared {
         self.refresh();
         let last_seen = self.history.last_seen();
         let fleet = self.fleet();
+        // Members are named as the hub names them now, not as the Mac heard it at pairing.
+        let names: HashMap<String, String> = fleet
+            .invites
+            .iter()
+            .map(|invite| (secrets::member_id(&invite.secret_hash), invite.name.clone()))
+            .collect();
         let hosts = lock(&self.hosts);
         fleet
             .hosts
             .iter()
             .map(|record| {
                 let live = hosts.get(&record.id);
-                let devices = live.map(|host| host.devices.clone()).unwrap_or_default();
+                let sessions = live.is_some_and(|host| host.sessions);
+                let mut devices = live.map(|host| host.devices.clone()).unwrap_or_default();
+                for session in devices.iter_mut().filter_map(|device| device.session.as_mut()) {
+                    if session.holder == HOLDER_MEMBER
+                        && let Some(member) = session.member.as_mut()
+                        && let Some(name) = names.get(&member.id)
+                    {
+                        member.name = name.clone();
+                    }
+                }
                 let load = live.and_then(|host| host.load);
                 let stale = load.is_none_or(|load| load.received.elapsed() > LOAD_STALE_AFTER);
                 serde_json::json!({
@@ -456,8 +513,11 @@ impl Shared {
                     "last_seen": if live.is_some() { Some(now()) } else { last_seen.get(&record.id).copied() },
                     "load": load.map(|load| load_json(&load, stale)),
                     "level": level(load.filter(|_| !stale).map(|load| load.report)),
-                    "free": free_devices(&devices),
+                    "free": free_devices(&devices, sessions),
                     "total": devices.len(),
+                    // Whether the Mac keeps one person per device: each device then says who
+                    // holds it in `session` (none when free).
+                    "sessions": sessions,
                     "devices": devices,
                 })
             })
@@ -466,9 +526,14 @@ impl Shared {
 
     // MARK: Pairing
 
-    /// Asks Mac `id` to open a pairing for `requester` and waits for its code. One request per
-    /// Mac at a time.
-    pub async fn request_pairing(&self, id: &str, requester: String) -> Result<String, String> {
+    /// Asks Mac `id` to open a pairing for `requester`, a browser of `member`, and waits for its
+    /// code. One request per Mac at a time.
+    pub async fn request_pairing(
+        &self,
+        id: &str,
+        requester: String,
+        member: MemberRef,
+    ) -> Result<String, String> {
         let gate = lock(&self.hosts)
             .get(id)
             .map(|host| host.pairing.clone())
@@ -485,7 +550,11 @@ impl Shared {
             host.sender.clone()
         };
         let asked = sender
-            .send(HubMessage::StartPairing { request, requester })
+            .send(HubMessage::StartPairing {
+                request,
+                requester,
+                member: Some(member),
+            })
             .await;
         let result = if asked.is_err() {
             Err("This Mac is not connected to the hub.".to_owned())
@@ -666,7 +735,11 @@ impl Shared {
             .find(|record| record.secret_hash == invite)?
             .name
             .clone();
-        Some(Member { name, cancel })
+        Some(Member {
+            id: secrets::member_id(&invite),
+            name,
+            cancel,
+        })
     }
 
     /// Ends a session.

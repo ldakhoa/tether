@@ -20,6 +20,7 @@ use tether_hub::store::StateDir;
 use tether_hub::{Hub, HubConfig, admin};
 use tether_hub_link::{
     Connector, ConnectorConfig, Counters, DeviceSummary, HostActions, LinkStatus, LoadSource,
+    MemberRef,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -355,6 +356,8 @@ pub struct StandIn {
     pub devices: Vec<DeviceSummary>,
     pub code: String,
     pub requesters: Mutex<Vec<String>>,
+    /// The member the hub named with each pairing request.
+    pub members: Mutex<Vec<Option<MemberRef>>>,
 }
 
 impl StandIn {
@@ -367,17 +370,24 @@ impl StandIn {
                 platform: "iOS".into(),
                 os_version: Some("26.0".into()),
                 state: "booted".into(),
+                session: None,
             }],
             code: "123456".into(),
             requesters: Mutex::new(Vec::new()),
+            members: Mutex::new(Vec::new()),
         })
     }
 }
 
 #[async_trait]
 impl HostActions for StandIn {
-    async fn start_pairing(&self, requester: &str) -> Result<String, String> {
+    async fn start_pairing(
+        &self,
+        requester: &str,
+        member: Option<MemberRef>,
+    ) -> Result<String, String> {
         self.requesters.lock().unwrap().push(requester.to_owned());
+        self.members.lock().unwrap().push(member);
         Ok(self.code.clone())
     }
 
@@ -460,7 +470,27 @@ impl Fleet {
         Self::start_with(name, None, Some(limit)).await
     }
 
+    /// A hub without the page whose Macs keep device sessions for `grace`.
+    pub async fn start_with_grace(name: &str, grace: Duration) -> Self {
+        Self::start_configured(name, None, None, grace).await
+    }
+
     async fn start_with(name: &str, web_root: Option<PathBuf>, limit: Option<usize>) -> Self {
+        Self::start_configured(
+            name,
+            web_root,
+            limit,
+            tether_hub_link::sessions::DEFAULT_GRACE,
+        )
+        .await
+    }
+
+    async fn start_configured(
+        name: &str,
+        web_root: Option<PathBuf>,
+        limit: Option<usize>,
+        grace: Duration,
+    ) -> Self {
         tether_hub::set_quiet(std::env::var_os("TETHER_HUB_TEST_LOG").is_none());
         let state_dir = scratch(name);
         let state = StateDir::open(&state_dir).unwrap();
@@ -470,6 +500,7 @@ impl Fleet {
             state_dir: state_dir.clone(),
             public_origin: None,
             web_root: web_root.clone(),
+            session_grace: grace,
         };
         let hub = match limit {
             Some(limit) => Hub::start_with_connection_limit(config, limit).await,
@@ -523,6 +554,27 @@ impl Fleet {
         let mut config = ConnectorConfig::new(self.origin(), token, page.address);
         config.load_source = source;
         config.load_interval = Duration::from_millis(50);
+        let connector = Connector::start(config, actions).unwrap();
+        wait_for(&connector, |status| {
+            matches!(status, LinkStatus::Connected { .. })
+        })
+        .await;
+        connector
+    }
+
+    /// Starts a connector for a Mac with `actions`, keeping device sessions or not, and waits
+    /// until the hub welcomed it.
+    pub async fn connect_actions(
+        &self,
+        token: &str,
+        page: &PageServer,
+        actions: Arc<dyn HostActions>,
+        sessions: bool,
+    ) -> Connector {
+        let mut config = ConnectorConfig::new(self.origin(), token, page.address);
+        config.load_source = None;
+        config.device_poll_interval = Some(Duration::from_millis(50));
+        config.sessions = sessions;
         let connector = Connector::start(config, actions).unwrap();
         wait_for(&connector, |status| {
             matches!(status, LinkStatus::Connected { .. })
@@ -609,6 +661,7 @@ impl Fleet {
             state_dir: self.state_dir.clone(),
             public_origin: None,
             web_root: self.web_root.clone(),
+            session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         })
         .await
         .unwrap();

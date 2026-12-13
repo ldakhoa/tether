@@ -6,8 +6,8 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use tether_hub_link::protocol::{
     CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_PROTOCOL, DeviceSummary, FEATURE_LOAD,
-    HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage, HubMessage, MAX_DEVICES, PROTOCOL_VERSION,
-    truncate,
+    FEATURE_SESSIONS, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage, HubMessage, MAX_DEVICES,
+    PROTOCOL_VERSION, truncate,
 };
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout};
@@ -42,10 +42,11 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
         }
     })
     .await;
-    let tether_version = match hello {
+    let (tether_version, sessions) = match hello {
         Ok(Some(HostMessage::Hello {
             protocol,
             tether_version,
+            features,
         })) => {
             if protocol != PROTOCOL_VERSION {
                 let reason = format!(
@@ -58,7 +59,11 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
             }
             let mut version = tether_version;
             truncate(&mut version);
-            version
+            // A Mac from before sessions lists nothing: the hub shows no session states for it.
+            (
+                version,
+                features.iter().any(|feature| feature == FEATURE_SESSIONS),
+            )
         }
         _ => {
             let _ = socket
@@ -75,6 +80,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
         &record,
         sender,
         tether_version,
+        sessions,
         cancel.clone(),
         close.clone(),
     );
@@ -83,11 +89,17 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
         protocol: PROTOCOL_VERSION,
         host_id: record.id.clone(),
         host_name: record.name.clone(),
-        features: vec![FEATURE_LOAD.to_owned()],
+        features: vec![FEATURE_LOAD.to_owned(), FEATURE_SESSIONS.to_owned()],
+        session_grace_seconds: Some(shared.session_grace.as_secs()),
     };
     let (mut sink, mut stream) = socket.split();
     let mut ended = "closed the link";
-    if sink.send(text(&welcome)).await.is_err() {
+    let members = HubMessage::Members {
+        members: shared.member_ids(),
+    };
+    let welcomed = sink.send(text(&welcome)).await.is_ok()
+        && (!sessions || sink.send(text(&members)).await.is_ok());
+    if !welcomed {
         ended = "went away";
     } else {
         let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);

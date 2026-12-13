@@ -414,6 +414,8 @@ fn fleet(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
         StatusCode::OK,
         json!({
             "member": member.name,
+            // The id Macs know this member by, so the page tells the member's own devices.
+            "member_id": member.id,
             "hosts": shared.listing(),
             // Without the browser page the fleet page says so instead of offering to open Macs.
             "page": shared.page.is_some(),
@@ -536,7 +538,11 @@ async fn pairing(shared: &Shared, request: Request<Incoming>, id: &str) -> Respo
     } else {
         format!("{} ({})", member.name, browser.trim())
     };
-    match shared.request_pairing(id, requester).await {
+    let member = tether_hub_link::MemberRef {
+        id: member.id,
+        name: member.name,
+    };
+    match shared.request_pairing(id, requester, member).await {
         Ok(code) => json_response(shared, StatusCode::OK, json!({ "code": code })),
         Err(reason) => error(shared, StatusCode::BAD_GATEWAY, &reason),
     }

@@ -44,6 +44,13 @@ public enum HubLinkEvent: Sendable, Equatable {
 /// page (`webAPIOnly` is enough). The link follows the server's browser status: it waits while
 /// the endpoints are not running and dials again when their port changes.
 ///
+/// When the server keeps one person per device (`deviceSessions`), the link says so to the hub:
+/// a hub that shows sessions then names the member of each pairing (every browser of one member
+/// is one person), is told who holds each device (a person who paired at the Mac itself only as
+/// "local", never by name), sets the grace period for the whole fleet, and lists its members
+/// so that the sessions of a removed invite end. A hub from before sessions is told nothing about
+/// them, and each pairing through it is a person of its own.
+///
 /// Joining is consent: any member of the hub can ask for a pairing code, and gets one without
 /// anyone at the Mac approving (`events()` reports who asked). What a paired browser may then do
 /// is the server's business, as for any other browser. One code is open at a time: a member who
@@ -116,7 +123,8 @@ public final class HubLink: Sendable {
         let browser = server.browserStatusUpdates()
         let devices = server.deviceUpdates()
         let pairing = server.pairingUpdates()
-        let tasks = [
+        let sessions = server.deviceSessions
+        var tasks = [
             Task { [weak self] in
                 for await status in browser {
                     guard let self else { return }
@@ -133,6 +141,14 @@ public final class HubLink: Sendable {
                 for await pairing in pairing { await desk.note(pairing) }
             },
         ]
+        if let sessions {
+            tasks.append(Task { [weak self] in
+                for await _ in await sessions.updates() {
+                    guard let self else { return }
+                    self.state.withLock { $0.link }?.devicesChanged()
+                }
+            })
+        }
         let stopped = state.withLock { state -> Bool in
             state.tasks = tasks
             return state.stopped
@@ -187,10 +203,13 @@ public final class HubLink: Sendable {
         }
         guard let (previous, generation) = replaced else { return }
         if let previous { Task { await previous.stop() } }
-        let host = LinkHost(owner: self, generation: generation, desk: desk)
+        let host = LinkHost(owner: self, generation: generation, desk: desk, sessions: server.deviceSessions)
         do {
             let link = try FfiHubLink.start(
-                config: FfiHubLinkConfig(hub: hub, token: token, pagePort: port), host: host
+                config: FfiHubLinkConfig(
+                    hub: hub, token: token, pagePort: port, sessions: server.deviceSessions != nil
+                ),
+                host: host
             )
             let kept = state.withLock { state -> Bool in
                 guard state.generation == generation, !state.stopped else { return false }
@@ -271,20 +290,21 @@ private final class LinkHost: FfiHubLinkHost {
     private weak let owner: HubLink?
     private let generation: Int
     private let desk: PairingDesk
+    private let sessions: DeviceSessions?
 
-    init(owner: HubLink, generation: Int, desk: PairingDesk) {
+    init(owner: HubLink, generation: Int, desk: PairingDesk, sessions: DeviceSessions?) {
         self.owner = owner
         self.generation = generation
         self.desk = desk
+        self.sessions = sessions
     }
 
-    func startPairing(requester: String) async throws -> String {
+    func startPairing(requester: String, member: FfiFleetMember?) async throws -> String {
         // Shown at the Mac's terminal: no control characters (escape sequences) from the hub.
-        let requester = String(String.UnicodeScalarView(
-            requester.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(120)
-        ))
+        let requester = HubSessionReport.printable(requester, limit: 120)
+        let member = HubSessionReport.member(id: member?.id, name: member?.name, keepsSessions: sessions != nil)
         do {
-            let code = try await desk.open()
+            let code = try await desk.open(member: member)
             owner?.report(.pairingStarted(requester: requester))
             return code
         } catch {
@@ -295,14 +315,34 @@ private final class LinkHost: FfiHubLinkHost {
     }
 
     func devices() async -> [FfiHubDevice] {
-        await desk.devices().map { device in
+        let held = await sessions?.states() ?? []
+        let byDevice = Dictionary(held.map { ($0.deviceID, $0) }, uniquingKeysWith: { first, _ in first })
+        return await desk.devices().map { device in
             FfiHubDevice(
                 id: device.id.rawValue, name: device.name, kind: device.kind.rawValue,
                 platform: device.platform.rawValue,
                 osVersion: device.osVersion.isEmpty ? nil : device.osVersion,
-                state: device.state.rawValue
+                state: device.state.rawValue,
+                session: byDevice[device.id.rawValue].map { Self.summary(HubSessionReport($0)) }
             )
         }
+    }
+
+    func sessionGrace(seconds: UInt64) async {
+        await sessions?.setGrace(TimeInterval(seconds))
+    }
+
+    func members(ids: [String]) async {
+        await sessions?.endSessions(ofMembersNotIn: Set(ids))
+    }
+
+    private static func summary(_ report: HubSessionReport) -> FfiHubSession {
+        let holder: FfiHubHolder = switch report.holder {
+        case .member(let id, let name): .member(member: FfiFleetMember(id: id, name: name))
+        case .local: .local
+        case .agent: .agent
+        }
+        return FfiHubSession(holder: holder, since: report.since, waitingUntil: report.waitingUntil)
     }
 
     func statusChanged(status: FfiHubLinkStatus) {

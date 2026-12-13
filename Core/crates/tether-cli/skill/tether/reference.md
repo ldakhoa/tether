@@ -527,11 +527,12 @@ apps send.
 `tether hub` runs a team's fleet hub with the same commands as the `tether-hub` server program:
 `tether hub serve`, `tether hub health`, `tether hub status [--json]` (the Macs: connected or
 not, processor and memory use, free devices, when last seen, and the devices of each connected
-one; with no hub running it says so and prints what the state folder knows), `tether hub host
-add|list|remove <name>` and `tether hub invite add|list|remove <name>`, each with `--state-dir
-<path>`, and `tether hub serve` with
-`--listen`, `--public-origin` and `--web-root` (or `TETHER_HUB_STATE_DIR`, `TETHER_HUB_LISTEN`,
-`TETHER_HUB_PUBLIC_ORIGIN`, `TETHER_HUB_WEB_ROOT`). `tether hub serve --join [--name <name>]`
+one with who holds each; with no hub running it says so and prints what the state folder knows),
+`tether hub host add|list|remove <name>` and `tether hub invite add|list|remove <name>`, each with
+`--state-dir <path>`, and `tether hub serve` with `--listen`, `--public-origin`, `--web-root` and
+`--session-grace <duration>` (the fleet's grace period for a session whose person left, `5m` by
+default; or `TETHER_HUB_STATE_DIR`, `TETHER_HUB_LISTEN`, `TETHER_HUB_PUBLIC_ORIGIN`,
+`TETHER_HUB_WEB_ROOT`, `TETHER_HUB_SESSION_GRACE`). `tether hub serve --join [--name <name>]`
 runs the hub with this Mac joined, until Control-C, and takes `tether serve`'s options for this
 Mac, with `--mac-state-dir <path>` for its state folder. Every member can then pair a browser with
 this Mac without anyone at the Mac approving, so run it only when the person asked for that. It

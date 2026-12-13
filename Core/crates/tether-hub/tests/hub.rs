@@ -501,6 +501,7 @@ async fn says_so_when_started_without_the_page() {
         state_dir: scratch("empty-page-state"),
         public_origin: None,
         web_root: Some(empty.clone()),
+        session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
     })
     .await;
     match refused {
@@ -807,6 +808,7 @@ impl HandMac {
         let hello = HostMessage::Hello {
             protocol: PROTOCOL_VERSION,
             tether_version: "0.0.0".into(),
+            features: Vec::new(),
         };
         control
             .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
@@ -1119,6 +1121,7 @@ fn device(name: &str, kind: &str, state: &str) -> tether_hub_link::DeviceSummary
         platform: "iOS".into(),
         os_version: Some("26.0".into()),
         state: state.into(),
+        session: None,
     }
 }
 
@@ -1133,6 +1136,7 @@ fn busy_mac() -> std::sync::Arc<StandIn> {
         ],
         code: "123456".into(),
         requesters: std::sync::Mutex::new(Vec::new()),
+        members: std::sync::Mutex::new(Vec::new()),
     })
 }
 
@@ -1253,7 +1257,7 @@ async fn lists_a_mac_from_before_load_reports_and_tolerates_newer_messages() {
         }
     };
     assert_eq!(welcome["type"], "welcome");
-    assert_eq!(welcome["features"], serde_json::json!(["load"]));
+    assert_eq!(welcome["features"], serde_json::json!(["load", "sessions"]));
     let devices = |state: &str| {
         serde_json::json!({"type": "devices", "devices": [
             {"id": "00000000-0000-0000-0000-00000000A001", "name": "Test iPhone", "kind": "simulator",
@@ -1360,6 +1364,7 @@ async fn answers_status_over_its_socket_and_the_folder_when_stopped() {
         state_dir: fleet.state_dir.clone(),
         public_origin: None,
         web_root: None,
+        session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
     })
     .await;
     let error = second.err().expect("a second hub is refused").to_string();

@@ -29,7 +29,11 @@ struct StandIn {
 
 #[async_trait]
 impl HostActions for StandIn {
-    async fn start_pairing(&self, requester: &str) -> Result<String, String> {
+    async fn start_pairing(
+        &self,
+        requester: &str,
+        _member: Option<tether_hub_link::MemberRef>,
+    ) -> Result<String, String> {
         eprintln!("pairing asked for by {requester}");
         if let Some(path) = &self.code_file {
             // The demo host writes a new code when pairing starts; give it a moment to appear.
@@ -73,6 +77,7 @@ fn device(text: &str) -> Result<DeviceSummary, String> {
         platform: platform.into(),
         os_version: None,
         state: "booted".into(),
+        session: None,
     })
 }
 

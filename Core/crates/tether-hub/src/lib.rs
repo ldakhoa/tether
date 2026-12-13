@@ -85,6 +85,10 @@ pub struct HubConfig {
     /// The folder of the built browser page, served under `/h/<id>/`. Without one, the hub lists
     /// the Macs but cannot open them: it never falls back to a Mac's own page.
     pub web_root: Option<PathBuf>,
+    /// How long a device session on a Mac of the fleet waits for a holder who went away before
+    /// it ends ([`tether_hub_link::sessions::DEFAULT_GRACE`] unless set). One value for the whole
+    /// fleet, sent to each Mac when it connects.
+    pub session_grace: Duration,
 }
 
 /// Where the hub finds the browser page when no folder is given (see [`command::Settings`]):
@@ -215,6 +219,7 @@ impl Hub {
             history,
             OriginPolicy::new(public),
             page,
+            config.session_grace,
         )?);
         let accept = tokio::spawn(accept_loop(shared.clone(), listener, limit));
         let status = status_listener.map(|listener| {
@@ -361,6 +366,7 @@ mod tests {
             state_dir: PathBuf::from("/nonexistent"),
             public_origin: public.map(str::to_owned),
             web_root: None,
+            session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         }
     }
 

@@ -30,6 +30,15 @@ pub fn hash(secret: &str) -> String {
     ))
 }
 
+/// The identifier the hub gives the member of an invite, from the hash of the invite's secret:
+/// stable while the invite lasts, never the same for two invites (an invite's id can be reused
+/// after a removal, its secret not), and no help in finding the secret. Macs keep it with the
+/// pairings members make, to know every browser of one member as one person.
+pub fn member_id(secret_hash: &str) -> String {
+    let digest = hash(&format!("tether-hub member {secret_hash}"));
+    format!("m_{}", &digest[..22])
+}
+
 /// Whether `secret` hashes to `stored`, compared in constant time.
 pub fn matches(stored: &str, secret: &str) -> bool {
     bool::from(stored.as_bytes().ct_eq(hash(secret).as_bytes()))

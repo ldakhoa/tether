@@ -192,6 +192,47 @@ private struct HubLinkTestFailure: Error, CustomStringConvertible {
         #expect(ContinuousClock.now - started >= .milliseconds(150))
     }
 
+    @Test func tellsTheHubWhoHoldsEachDeviceWithoutNamingPeopleAtTheMac() async throws {
+        let clock = ManualSessionClock()
+        let sessions = DeviceSessions(grace: 300, clock: clock) { _ in }
+        await sessions.update(devices: [
+            SessionDevice(id: "A001", name: "Test iPhone", isRunning: true, isReal: false),
+            SessionDevice(id: "A002", name: "Test iPad", isRunning: true, isReal: false),
+            SessionDevice(id: "A003", name: "Test Pixel", isRunning: true, isReal: false),
+        ])
+        let member = UUID()
+        let local = UUID()
+        await sessions.connect(member, person: .member(id: "m_1", name: "Test team"), listener: SessionListener())
+        await sessions.connect(local, person: .pairing(clientID: "client-1", name: "Someone"), listener: SessionListener())
+        #expect(await sessions.open(member, "A001", for: .control) == nil)
+        #expect(await sessions.open(local, "A002", for: .control) == nil)
+        #expect(await sessions.agentCall("A003") == nil)
+        // The member goes away: their session waits for the grace period.
+        await sessions.disconnect(member)
+
+        let reports = Dictionary(
+            uniqueKeysWithValues: await sessions.states().map { ($0.deviceID, HubSessionReport($0)) }
+        )
+        let started = Int64(clock.now.timeIntervalSince1970)
+        #expect(reports["A001"]?.holder == .member(id: "m_1", name: "Test team"))
+        #expect(reports["A001"]?.waitingUntil == started + 300)
+        #expect(reports["A002"]?.holder == .local)
+        #expect(reports["A002"]?.waitingUntil == nil)
+        #expect(reports["A003"]?.holder == .agent)
+        #expect(reports["A003"]?.since == started)
+    }
+
+    @Test func keepsAHubMemberWithThePairingOnlyWhenTheMacKeepsSessions() {
+        #expect(
+            HubSessionReport.member(id: "m_1", name: "Test\u{1B}[2J team", keepsSessions: true)
+                == FleetMember(id: "m_1", name: "Test[2J team")
+        )
+        // A Mac without sessions, a hub from before them and an empty id: a person of its own.
+        #expect(HubSessionReport.member(id: "m_1", name: "Test team", keepsSessions: false) == nil)
+        #expect(HubSessionReport.member(id: nil, name: nil, keepsSessions: true) == nil)
+        #expect(HubSessionReport.member(id: "", name: "Test team", keepsSessions: true) == nil)
+    }
+
     @Test func reportsTheServersDevicesInItsOrder() async throws {
         let registry = DeviceRegistry(backends: [FakeBackend()])
         let server = try await makeServer(registry: registry)
