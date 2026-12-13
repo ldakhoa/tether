@@ -5897,6 +5897,21 @@ mod tests {
     }
 
     #[test]
+    fn restarting_and_erasing_name_the_device_and_nothing_else() {
+        maps(
+            &["restart", "Test iPhone"],
+            "restart_device",
+            json!({"device": "Test iPhone"}),
+        );
+        maps(
+            &["erase", "Test iPhone"],
+            "erase_device",
+            json!({"device": "Test iPhone"}),
+        );
+        assert!(plan_for("erase", &["Test iPhone", "another"]).is_err());
+    }
+
+    #[test]
     fn device_settings_and_location() {
         maps(&["device-settings"], "get_device_settings", json!({}));
         maps(
