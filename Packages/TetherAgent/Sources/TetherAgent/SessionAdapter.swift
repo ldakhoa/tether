@@ -83,6 +83,21 @@ final class SessionAdapter: FfiSessionHost {
         try await bridging { try await session.pasteText(text, insert: insert) }
     }
 
+    func clipboardUnavailable() -> String? { session.clipboardUnavailable }
+
+    func clipboardText() async throws -> String {
+        try await bridging { try await session.clipboardText() }
+    }
+
+    func setClipboardText(text: String) async throws {
+        try await bridging { try await session.setClipboardText(text) }
+    }
+
+    func copySelection(cut: Bool) async throws -> String? {
+        if session.clipboardUnavailable == nil { try await prepareScreen() }
+        return try await bridging { try await session.copySelection(cut: cut) }
+    }
+
     func orientation() -> FfiOrientation { FfiOrientation(session.orientation) }
 
     func refreshOrientation() async throws -> FfiOrientation {

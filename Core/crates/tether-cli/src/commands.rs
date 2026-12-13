@@ -55,6 +55,9 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("simulate_memory_warning", "memory-warning"),
     ("add_media", "add-media"),
     ("paste_text", "paste"),
+    ("copy_selection", "copy"),
+    ("get_clipboard", "clipboard get"),
+    ("set_clipboard", "clipboard set"),
     ("list_devices", "devices"),
     ("select_device", "devices select"),
     ("remove_device_from_list", "devices remove"),
@@ -583,6 +586,27 @@ fn paste(p: &Parsed) -> Built {
             ("insert".into(), json!(!p.has("no-insert"))),
         ]),
     )
+}
+
+fn copy(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    if p.has("cut") {
+        args.insert("cut".into(), json!(true));
+    }
+    plan("copy_selection", args)
+}
+
+fn clipboard(p: &Parsed) -> Built {
+    let text = p.positionals.get(1);
+    match (p.positionals.first().map(String::as_str), text) {
+        (None | Some("get"), None) => plan("get_clipboard", Map::new()),
+        (Some("set"), Some(text)) => plan(
+            "set_clipboard",
+            Map::from_iter([("text".into(), json!(text))]),
+        ),
+        (Some("set"), None) => Err("missing text: tether clipboard set <text>".into()),
+        _ => Err("expected clipboard get or clipboard set <text>".into()),
+    }
 }
 
 fn headless(p: &Parsed) -> Built {
@@ -2998,6 +3022,28 @@ pub static COMMANDS: &[Cmd] = &[
         notes: "Xcode pasteboard sync may copy the text to the Mac clipboard.",
         example: "tether paste --file message.txt",
         build: paste,
+    },
+    Cmd {
+        name: "copy",
+        group: Group::Control,
+        summary: "Copy the selection on the device and print the text.",
+        usage: "[--cut]",
+        options: &[Opt::flag("cut", "Cut the selection rather than copying it.")],
+        max_positionals: 0,
+        notes: "Prints only what this copy put on the device's clipboard. Select the text first.",
+        example: "tether copy",
+        build: copy,
+    },
+    Cmd {
+        name: "clipboard",
+        group: Group::Control,
+        summary: "Read or set the text on the device's clipboard.",
+        usage: "get | set <text>",
+        options: &[],
+        max_positionals: 2,
+        notes: "get asks for approval. set pastes nothing; on a simulator it needs Simulator's Automatically Sync Pasteboard turned off.",
+        example: "tether clipboard get",
+        build: clipboard,
     },
     Cmd {
         name: "headless",
@@ -6015,6 +6061,25 @@ mod tests {
             (tool.to_owned(), args),
             "tether {}",
             words.join(" ")
+        );
+    }
+
+    #[test]
+    fn the_clipboard_commands_name_their_tool() {
+        maps(&["copy"], "copy_selection", json!({}));
+        maps(&["copy", "--cut"], "copy_selection", json!({"cut": true}));
+        maps(&["clipboard"], "get_clipboard", json!({}));
+        maps(&["clipboard", "get"], "get_clipboard", json!({}));
+        maps(
+            &["clipboard", "set", "Xin chào"],
+            "set_clipboard",
+            json!({"text": "Xin chào"}),
+        );
+        // An empty text empties the clipboard.
+        maps(
+            &["clipboard", "set", ""],
+            "set_clipboard",
+            json!({"text": ""}),
         );
     }
 

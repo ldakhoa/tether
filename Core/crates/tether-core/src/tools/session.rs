@@ -602,6 +602,22 @@ impl ToolSession {
                     }
                 }
             }
+            ToolCall::Clipboard(super::clipboard::Call::Get) => {
+                // A device whose kind has no clipboard here gets that sentence, not a question.
+                if let Some(reason) = super::clipboard::refusal(device_descriptor) {
+                    return Err(ToolFailure::Failed(reason.into()));
+                }
+                let shared = if device_descriptor.platform == DevicePlatform::Android {
+                    ""
+                } else {
+                    " A simulator’s clipboard can hold what was copied on this Mac."
+                };
+                Approval {
+                    title: format!("Read the clipboard of {device}?"),
+                    detail: format!("{client} wants the text on the device’s clipboard.{shared}"),
+                    what: "read the device's clipboard".into(),
+                }
+            }
             ToolCall::Camera(call) => {
                 let Some((title, detail, what)) = call.approval(&client, device) else {
                     return Ok(None);

@@ -152,6 +152,7 @@ final class ApprovalPolicy {
     nonisolated static func actionName(for tool: String) -> String {
         switch tool {
         case "paste_text": "Paste text to simulator"
+        case "get_clipboard": "Read a device's clipboard"
         case "install_app": "Install apps"
         case "open_url": "Open links"
         case "download_app_data": "Download app data"

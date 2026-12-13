@@ -308,6 +308,11 @@ fn append_to_focused(root: &mut UiElement, text: &str, hidden_focus: Option<&str
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FakeEvent {
+    /// Copy, or Cut, pressed by `copy_selection`.
+    Copied {
+        cut: bool,
+    },
+    ClipboardSet(String),
     Touch(TouchPhase, Point),
     /// A touch from any finger but the first.
     ExtraTouch(TouchPoint),
@@ -398,6 +403,9 @@ struct SessionState {
     launches: Vec<(String, AppLaunchOptions)>,
     /// False for a device that cannot do app actions: they fail with `Unsupported`.
     app_actions_supported: bool,
+    clipboard_unavailable: Option<String>,
+    clipboard: String,
+    selection: Option<String>,
     /// False for a device without the simulator camera.
     camera_supported: bool,
     /// What each app has saved, by bundle identifier: its own domain first, then its groups.
@@ -532,6 +540,9 @@ impl FakeSession {
                 unsupported_settings: HashMap::new(),
                 launches: Vec::new(),
                 app_actions_supported: true,
+                clipboard_unavailable: None,
+                clipboard: String::new(),
+                selection: None,
                 camera_supported: true,
                 user_defaults: HashMap::new(),
                 status_bar: None,
@@ -674,6 +685,20 @@ impl FakeSession {
     /// they are on a physical device.
     pub fn set_camera_supported(&self, supported: bool) {
         self.state().camera_supported = supported;
+    }
+
+    /// Why the clipboard cannot be reached; `None`, the default, for a device that has one.
+    pub fn set_clipboard_unavailable(&self, reason: Option<&str>) {
+        self.state().clipboard_unavailable = reason.map(str::to_owned);
+    }
+
+    pub fn set_clipboard_contents(&self, text: &str) {
+        self.state().clipboard = text.to_owned();
+    }
+
+    /// What the next Copy or Cut puts on the clipboard; `None` for nothing selected.
+    pub fn set_selection(&self, text: Option<&str>) {
+        self.state().selection = text.map(str::to_owned);
     }
 
     pub fn set_app_actions_supported(&self, supported: bool) {
@@ -1341,6 +1366,38 @@ impl DeviceSession for FakeSession {
         }
         state.events.push(FakeEvent::KeychainReset);
         Ok(())
+    }
+
+    fn clipboard_unavailable(&self) -> Option<String> {
+        self.state().clipboard_unavailable.clone()
+    }
+
+    async fn clipboard_text(&self) -> DeviceResult<String> {
+        let state = self.state();
+        match &state.clipboard_unavailable {
+            Some(reason) => Err(DeviceError::OperationFailed(reason.clone())),
+            None => Ok(state.clipboard.clone()),
+        }
+    }
+
+    async fn set_clipboard_text(&self, text: &str) -> DeviceResult<()> {
+        let mut state = self.state();
+        if let Some(reason) = &state.clipboard_unavailable {
+            return Err(DeviceError::OperationFailed(reason.clone()));
+        }
+        state.clipboard = text.to_owned();
+        state.events.push(FakeEvent::ClipboardSet(text.to_owned()));
+        Ok(())
+    }
+
+    async fn copy_selection(&self, cut: bool) -> DeviceResult<Option<String>> {
+        let mut state = self.state();
+        state.events.push(FakeEvent::Copied { cut });
+        let copied = state.selection.clone();
+        if let Some(text) = &copied {
+            state.clipboard = text.clone();
+        }
+        Ok(copied)
     }
 
     async fn paste_text(&self, text: &str, insert: bool) -> DeviceResult<()> {

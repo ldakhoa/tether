@@ -143,7 +143,9 @@ Tether may offer more tools than this file lists.
 - `drag`: the same as `swipe`, and `hold_ms`.
 - `pinch`: `scale`*, `x`, `y`, `duration_ms`.
 - `scroll`: `direction`* (`up` | `down` | `left` | `right`), `distance` (0 to 1).
-- `type_text`: `text`*, `clear` (empty the focused field first), `submit`.
+- `type_text`: `text`*, `clear` (empty the focused field first), `submit`. A simulator is typed to
+  with the US keyboard layout; text it has no key for goes in through the pasteboard, only while
+  Simulator's Automatically Sync Pasteboard is off on the Mac, and is refused otherwise.
 - `fill`: `fields`* (each `label` or `identifier`, `text`*, `clear`), `submit`.
 - `press_key`: `key`* (return, escape, tab, space, delete, an arrow, home, end, pageup,
   pagedown or one character), `modifiers` (`shift`, `control`, `option`, `command`).
@@ -363,6 +365,15 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
   the Mac clipboard; the headless Android emulators Tether starts keep theirs to themselves. With
   insertion enabled, the device also receives Cmd+V (a simulator) or the Paste key (Android). A
   real Android device can only paste, so `insert` false is refused there.
+- `copy_selection`: `cut` (defaults to false), `format` ("text" or "json"). Presses Copy or Cut on
+  the device and returns the text that put on its clipboard, never what was there before; says so
+  when nothing was copied within about 3 seconds. Does not ask. "json" answers
+  `{"copied": true, "text": …}` or `{"copied": false, "pressed": …, "reason": …}`. Android
+  emulators over gRPC and iOS and iPadOS simulators.
+- `get_clipboard`: no extra arguments. The text on the device's clipboard, after the person
+  approves: a simulator's can hold what was copied on the Mac.
+- `set_clipboard`: `text`* (at most 1 MB; empty empties the clipboard). Pastes nothing. A
+  simulator takes it only while Automatically Sync Pasteboard is off, and at most 256 KiB.
 
 ## App preferences (simulators)
 
@@ -427,6 +438,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether permissions grant\|revoke\|reset <service> [<bundle-id>]`, `tether permissions list [<bundle-id>]` | `set_app_permission`, `list_app_permissions` |
 | `tether camera placeholder`, `tether camera mirror auto\|on\|off`, `tether camera list`, `tether camera status` | `set_camera_feed`, `list_cameras`, `get_camera_feed` |
 | `tether ca-debug <option> on\|off`, `tether memory-warning`, `tether add-media <path>...`, `tether paste [<text>] [--stdin \| --file <path>] [--no-insert]` | `set_ca_debug`, `simulate_memory_warning`, `add_media`, `paste_text` |
+| `tether copy [--cut]`, `tether clipboard get`, `tether clipboard set <text>` | `copy_selection`, `get_clipboard`, `set_clipboard` |
 | `tether tools [<tool>]` | none: the list, or one tool's full description and arguments |
 | `tether call <tool> key=value …` | any tool, by name |
 | `tether app open [--hidden \| --headless]`, `tether app quit`, `tether headless`, `tether serve`, `tether hub …`, `tether mcp [status]`, `tether mcp on\|off`, `tether mcp setup claude\|codex [--print] [--headless]`, `tether mcp config` | no tool: they act on Tether itself, without its MCP server |

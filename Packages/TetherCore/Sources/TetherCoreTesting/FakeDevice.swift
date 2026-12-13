@@ -437,6 +437,8 @@ public final class FakeSession: DeviceSession {
         var orientation: DeviceOrientation = .portrait
         /// Whether the keyboard is up, for `hideKeyboard`.
         var keyboardShown = false
+        /// The made-up clipboard of this device: no clipboard of the Mac's is read or written.
+        var clipboard = ""
         /// Set by `refuseInput`: what touches, keys and buttons throw instead of arriving.
         var inputRefusal: DeviceError?
         /// Bundle ids running now, for `runningApps`; nil is a device that cannot tell.
@@ -677,6 +679,33 @@ public final class FakeSession: DeviceSession {
                 UIElement(role: "Button", label: "Help", frame: CGRect(x: 24, y: 340, width: 80, height: 44), isEnabled: false),
             ]
         )
+    }
+
+    // MARK: Clipboard
+
+    /// What `copySelection` copies here: the fake screen has no selection of its own.
+    public static let selectedText = "Lakeside Cabin"
+
+    public var clipboardUnavailable: String? {
+        switch (device.platform, device.kind) {
+        case (.iOS, .simulator), (.iPadOS, .simulator), (.android, .emulator): nil
+        default: "Tether cannot reach this device's clipboard."
+        }
+    }
+
+    public func clipboardText() async throws -> String {
+        if let reason = clipboardUnavailable { throw DeviceError.operationFailed(reason) }
+        return state.withLock { $0.clipboard }
+    }
+
+    public func setClipboardText(_ text: String) async throws {
+        if let reason = clipboardUnavailable { throw DeviceError.operationFailed(reason) }
+        state.withLock { $0.clipboard = text }
+    }
+
+    public func copySelection(cut: Bool) async throws -> String? {
+        try await setClipboardText(Self.selectedText)
+        return Self.selectedText
     }
 
     // MARK: DeviceSession

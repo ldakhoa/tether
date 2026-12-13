@@ -59,7 +59,7 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 - Text: `fill` completes several fields at once (`fields` holds `label` or `identifier`
   and `text` for each; `submit=true` presses Return after the last). `type_text` types into
   the field that already has focus (`clear=true` empties it first). `press_key` sends one key
-  (return, tab, escape, a letter) with `modifiers` held.
+  (return, tab, escape, a letter) with `modifiers` held. On a simulator, text the US keyboard layout cannot type goes in through the pasteboard, only while Simulator's Automatically Sync Pasteboard is off on the Mac; the refusal says so. `copy_selection` (`cut`) returns what is selected on the device and `set_clipboard` puts text on its clipboard, on simulators and Android emulators.
 - Movement: `scroll` (`direction` is where the content moves into view, so `down` reveals
   what is further down; `distance` is a fraction of the screen), `swipe` for a precise
   stroke (give `from_x`, `from_y`, `to_x`, `to_y`, or `path` for a curve), `drag` for
@@ -150,7 +150,7 @@ as a result. Use refs on added elements for the next gesture.
 ## 8. When a tool needs the person's approval
 
 `install_app`, `uninstall_app`, `delete_simulator`, `wipe_emulator_data`, `erase_device`, `load_emulator_snapshot`, `delete_emulator_snapshot`, `open_url`, `download_app_data`,
-`write_app_file`, `build_and_run`, `lookin_modify_view`, `set_tether_setting`, `unpair_device`, `start_browser_pairing` and `network_start` make Tether ask the person (in its window, the daemon's terminal, a notification, or the
+`write_app_file`, `get_clipboard`, `build_and_run`, `lookin_modify_view`, `set_tether_setting`, `unpair_device`, `start_browser_pairing` and `network_start` make Tether ask the person (in its window, the daemon's terminal, a notification, or the
 terminal a person typed the `tether` command in) and wait for their answer. That wait is normal.
 
 If the result starts with "The user declined to ", the person said no. **Stop.** Do not retry,
@@ -237,7 +237,7 @@ Exit status: 0 success; 1 the tool failed or timed out; 2 bad usage; 3 Tether is
 4 the person declined an approval (stop, as in section 8); 5 this Tether lacks the tool; 6 another Tether already runs;
 7 nobody is there to approve or take over (section 8). In a script, treat 4 and 7 as final, not as something to retry. Commands start Tether when needed (not `tether status`, `tether mcp`, `tether logs` or with `--no-launch`); `--device` picks a booted device. `tether app open|quit`, `tether headless` and `tether mcp on|off|setup` act on Tether itself: only when asked.
 
-On simulators, use `tether permissions` to read or change app permissions, `tether camera` to set the feed or mirroring and `tether ca-debug` for rendering overlays; on simulators and Android, `tether memory-warning` to exercise memory pressure handling and `tether add-media` to import photos or videos. Select a CoreSimulator device set with `tether headless --device-set <path>`. `tether paste` asks before writing Unicode text to the device's pasteboard or clipboard; Xcode may sync a simulator's to the Mac clipboard.
+On simulators, use `tether permissions` to read or change app permissions, `tether camera` to set the feed or mirroring and `tether ca-debug` for rendering overlays; on simulators and Android, `tether memory-warning` to exercise memory pressure handling and `tether add-media` to import photos or videos. Select a CoreSimulator device set with `tether headless --device-set <path>`. `tether paste` asks before writing Unicode text to the device's pasteboard or clipboard; Xcode may sync a simulator's to the Mac clipboard. `tether copy [--cut]` prints the device's selection, `tether clipboard get` (asks) its clipboard, and `tether clipboard set <text>` sets it.
 `tether headless` runs Tether in a terminal with no window, printing one line per event; approvals and requests are answered there or from Mac notifications. `tether remote browser` opens browser pairing on the running Tether and prints a link with the code in it, an SSH forward and the code's expiry (`--json` for one object); a code lasts five minutes, so run it when someone is ready to pair. On a Mac nobody sits at, start Tether with `tether headless --remote-browser --allow start_browser_pairing`.
 When Tether is headless its server's instructions say so: nobody watches a mirror, so show the person screenshots of the steps that matter. From another machine, run `tether tunnel` on the Mac, set `TETHER_AUTH_TOKEN`, then `tether connect <url>` (`tether disconnect` clears it).
 

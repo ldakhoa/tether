@@ -357,6 +357,12 @@ pub trait FfiSessionHost: Send + Sync {
     async fn send_emulator_event(&self, event: FfiEmulatorEvent) -> Result<(), FfiDeviceError>;
     async fn add_media(&self, paths: Vec<String>) -> Result<(), FfiDeviceError>;
     async fn paste_text(&self, text: String, insert: bool) -> Result<(), FfiDeviceError>;
+    /// Why the device's clipboard cannot be reached; `None` where it can.
+    fn clipboard_unavailable(&self) -> Option<String>;
+    async fn clipboard_text(&self) -> Result<String, FfiDeviceError>;
+    async fn set_clipboard_text(&self, text: String) -> Result<(), FfiDeviceError>;
+    /// Presses Copy or Cut; the text that put on the clipboard, `None` when nothing was copied.
+    async fn copy_selection(&self, cut: bool) -> Result<Option<String>, FfiDeviceError>;
     /// A running emulator's snapshots, newest first, without its Quick Boot state.
     async fn list_emulator_snapshots(
         &self,
@@ -836,6 +842,22 @@ impl DeviceSession for SessionAdapter {
 
     async fn paste_text(&self, text: &str, insert: bool) -> DeviceResult<()> {
         Ok(self.0.paste_text(text.into(), insert).await?)
+    }
+
+    fn clipboard_unavailable(&self) -> Option<String> {
+        self.0.clipboard_unavailable()
+    }
+
+    async fn clipboard_text(&self) -> DeviceResult<String> {
+        Ok(self.0.clipboard_text().await?)
+    }
+
+    async fn set_clipboard_text(&self, text: &str) -> DeviceResult<()> {
+        Ok(self.0.set_clipboard_text(text.into()).await?)
+    }
+
+    async fn copy_selection(&self, cut: bool) -> DeviceResult<Option<String>> {
+        Ok(self.0.copy_selection(cut).await?)
     }
 
     async fn list_emulator_snapshots(

@@ -345,6 +345,22 @@ impl DeviceSession for UprightSession {
         self.inner.paste_text(text, insert).await
     }
 
+    fn clipboard_unavailable(&self) -> Option<String> {
+        self.inner.clipboard_unavailable()
+    }
+
+    async fn clipboard_text(&self) -> DeviceResult<String> {
+        self.inner.clipboard_text().await
+    }
+
+    async fn set_clipboard_text(&self, text: &str) -> DeviceResult<()> {
+        self.inner.set_clipboard_text(text).await
+    }
+
+    async fn copy_selection(&self, cut: bool) -> DeviceResult<Option<String>> {
+        self.inner.copy_selection(cut).await
+    }
+
     async fn list_emulator_snapshots(
         &self,
     ) -> DeviceResult<Vec<crate::snapshot::EmulatorSnapshot>> {

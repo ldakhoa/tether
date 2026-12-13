@@ -293,6 +293,8 @@ pub enum ToolCall {
     /// `set_camera_feed`.
     Camera(CameraCall),
     SimulatorControls(super::simulator_controls::Call),
+    /// `copy_selection`, `get_clipboard` and `set_clipboard`.
+    Clipboard(super::clipboard::Call),
     EmulatorEvents(super::emulator_events::Call),
     /// `get_user_defaults`, `set_user_default` and `delete_user_default`.
     UserDefaults(UserDefaultsCall),
@@ -925,6 +927,9 @@ impl ToolCall {
             | Tool::ListCameras => {
                 Self::SimulatorControls(super::simulator_controls::Call::parse(tool, args, home)?)
             }
+            Tool::CopySelection | Tool::GetClipboard | Tool::SetClipboard => {
+                Self::Clipboard(super::clipboard::Call::parse(tool, args)?)
+            }
             Tool::SetCameraFeed => Self::Camera(CameraCall::parse(args, home)?),
             Tool::IncomingCall | Tool::IncomingSms => {
                 Self::EmulatorEvents(super::emulator_events::Call::parse(tool, args)?)
@@ -1129,6 +1134,7 @@ impl ToolCall {
         match self {
             Self::TypeText { .. } | Self::Fill { .. } => true,
             Self::UserDefaults(call) => call.carries_secret(),
+            Self::Clipboard(super::clipboard::Call::Set { .. }) => true,
             _ => false,
         }
     }
@@ -1249,6 +1255,7 @@ impl ToolCall {
             Self::AppActions(call) => call.summary(),
             Self::Camera(call) => call.summary(),
             Self::SimulatorControls(call) => call.summary().into(),
+            Self::Clipboard(call) => call.summary().into(),
             Self::EmulatorEvents(call) => call.summary(),
             Self::UserDefaults(call) => call.summary(),
             Self::Language(call) => call.summary(),

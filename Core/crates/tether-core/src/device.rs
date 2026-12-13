@@ -607,6 +607,29 @@ pub trait DeviceSession: Send + Sync {
         Err(DeviceError::Unsupported("pasting text".into()))
     }
 
+    // MARK: Clipboard
+
+    /// Why the device's clipboard cannot be reached, in a sentence for a person.
+    fn clipboard_unavailable(&self) -> Option<String> {
+        Some("Tether cannot reach this device's clipboard.".into())
+    }
+
+    /// The text on the device's clipboard, empty when it holds none.
+    async fn clipboard_text(&self) -> DeviceResult<String> {
+        Err(DeviceError::Unsupported("reading the clipboard".into()))
+    }
+
+    /// Puts `text` on the device's clipboard without pasting it.
+    async fn set_clipboard_text(&self, _text: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("writing the clipboard".into()))
+    }
+
+    /// Presses Copy, or Cut, on the device and returns what that put on its clipboard, never
+    /// what was there before; `None` when nothing was copied.
+    async fn copy_selection(&self, _cut: bool) -> DeviceResult<Option<String>> {
+        Err(DeviceError::Unsupported("copying".into()))
+    }
+
     // MARK: Emulator snapshots
 
     /// The snapshots of a running Android emulator, newest first, without its Quick Boot state.

@@ -95,6 +95,9 @@ pub enum Tool {
     SimulateMemoryWarning,
     AddMedia,
     PasteText,
+    CopySelection,
+    GetClipboard,
+    SetClipboard,
     GetCameraFeed,
     ListCameras,
     IncomingCall,
@@ -148,7 +151,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 127] = [
+    pub const ALL: [Self; 130] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -237,6 +240,9 @@ impl Tool {
         Self::SimulateMemoryWarning,
         Self::AddMedia,
         Self::PasteText,
+        Self::CopySelection,
+        Self::GetClipboard,
+        Self::SetClipboard,
         Self::GetCameraFeed,
         Self::ListCameras,
         Self::IncomingCall,
@@ -414,6 +420,9 @@ impl Tool {
             | Self::PasteText
             | Self::GetCameraFeed
             | Self::ListCameras => super::simulator_controls::name(self),
+            Self::CopySelection | Self::GetClipboard | Self::SetClipboard => {
+                super::clipboard::name(self)
+            }
             Self::IncomingCall | Self::IncomingSms => super::emulator_events::name(self),
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::name(self)
@@ -508,6 +517,8 @@ impl Tool {
                 | Self::IncomingSms
                 | Self::AddMedia
                 | Self::PasteText
+                | Self::CopySelection
+                | Self::SetClipboard
                 | Self::SetUserDefault
                 | Self::DeleteUserDefault
                 | Self::Rotate
@@ -555,6 +566,7 @@ impl Tool {
                 | Self::RemoveDeviceControl
                 | Self::StartBrowserPairing
                 | Self::PasteText
+                | Self::GetClipboard
         )
     }
 
@@ -709,6 +721,9 @@ impl Tool {
             | Self::PasteText
             | Self::GetCameraFeed
             | Self::ListCameras => super::simulator_controls::title(self),
+            Self::CopySelection | Self::GetClipboard | Self::SetClipboard => {
+                super::clipboard::title(self)
+            }
             Self::IncomingCall | Self::IncomingSms => super::emulator_events::title(self),
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::title(self)
@@ -929,6 +944,9 @@ impl Tool {
             | Self::PasteText
             | Self::GetCameraFeed
             | Self::ListCameras => super::simulator_controls::description(self),
+            Self::CopySelection | Self::GetClipboard | Self::SetClipboard => {
+                super::clipboard::description(self)
+            }
             Self::IncomingCall | Self::IncomingSms => super::emulator_events::description(self),
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::description(self)
@@ -1010,6 +1028,7 @@ impl Tool {
                 | Self::GetTetherSettings
                 | Self::ListAppPermissions
                 | Self::GetCameraFeed
+                | Self::GetClipboard
                 | Self::ListCameras
                 | Self::GetUserDefaults
                 | Self::ListAppFiles
@@ -1075,6 +1094,7 @@ impl Tool {
                     | Self::StopMirroring
                     | Self::RemoveDeviceFromList
                     | Self::SetTetherSetting
+                    | Self::SetClipboard
             )),
             // Browser pairing lets someone outside this Mac in, through a page anyone with the link
             // and the code can open.
@@ -1764,6 +1784,9 @@ impl Tool {
             | Self::PasteText
             | Self::GetCameraFeed
             | Self::ListCameras => super::simulator_controls::input_schema(self),
+            Self::CopySelection | Self::GetClipboard | Self::SetClipboard => {
+                super::clipboard::input_schema(self)
+            }
             Self::IncomingCall | Self::IncomingSms => super::emulator_events::input_schema(self),
             Self::GetUserDefaults | Self::SetUserDefault | Self::DeleteUserDefault => {
                 super::user_defaults::input_schema(self)
@@ -2113,9 +2136,10 @@ pub fn instructions() -> &'static str {
      To turn a simulator or an Android emulator, use rotate; to fold or unfold a foldable (an iPhone Duo simulator, a foldable Android device), use set_device_setting with posture (closed, half_open or open) or hinge_angle, and look again afterwards, since the screen in use changes; go_back goes back one screen (Android's Back key, the navigation bar's back button or a swipe from the left edge on an iPhone or iPad), hide_keyboard closes the on-screen keyboard and toggle_keyboard shows or hides it on an iPhone or iPad simulator; each says what it did, so check the screen afterwards. launch_app takes an app's name instead of its bundle_id and, on simulators, environment variables for the app; list_apps with running_only shows what is running. create_simulator makes a new simulator (boot_device starts it; list_simulator_models lists the device types and OS versions there are), rename_simulator changes the name a simulator or an emulator is listed under, and delete_simulator removes one with everything in it; restart_device turns a running simulator or emulator off and on again, and erase_device erases every app and all the data on one (it asks the person); wipe_emulator_data erases a shut-down Android emulator's apps and data, edit_emulator reads or changes its memory, cores, name and boot option, duplicate_emulator copies it, and boot_device with cold_boot starts one without its saved state. To come back to a running Android emulator's state later, save_emulator_snapshot saves it under a name, list_emulator_snapshots lists the saved ones, and load_emulator_snapshot and delete_emulator_snapshot (which ask the person) restore or remove one. \
      Tether's window is for the person watching; no tool needs it. When the user asks, select_device shows a device there, start_mirroring and stop_mirroring start and stop its mirror, reconnect_mirroring fixes a frozen one and remove_device_from_list tidies the list; unpair_device makes this Mac stop trusting a real iPhone or iPad, only when the user asks. \
      A real iPhone or iPad mirrors as it is; touching, typing and reading its screen need Tether's test runner on it, which set_up_device_control installs (only when the user asks; remove_device_control takes it off). \
+     To get text off a device, select it and call copy_selection; set_clipboard puts text on a device's clipboard without pasting it, and get_clipboard reads what is on it (the user is asked). \
      get_tether_settings lists the settings of Tether itself an agent may change and set_tether_setting changes one after the user approves; export_diagnostics writes Tether's scrubbed diagnostics to a zip on this Mac for a bug report, and sends nothing anywhere. \
      When the user wants someone elsewhere to see and control this Mac's devices in a web browser, start_browser_pairing turns browser access on until Tether quits and returns the page's links and a pairing code that lasts a few minutes: give them to that person and do not call it otherwise. \
-     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, deleting a simulator, unpairing a device or setting up control of one (every time), writing an app's files, showing this Mac's camera, changing one of Tether's settings, opening browser pairing and running JavaScript in a web page ask the user first; if they decline, do not retry."
+     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, reading a device's clipboard with get_clipboard, resetting the keychain, deleting a simulator, unpairing a device or setting up control of one (every time), writing an app's files, showing this Mac's camera, changing one of Tether's settings, opening browser pairing and running JavaScript in a web page ask the user first; if they decline, do not retry."
 }
 
 /// What the instructions add while Tether runs headless (`tether headless`).

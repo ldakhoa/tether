@@ -20,6 +20,9 @@ tether permissions grant notifications com.example.app
 tether camera placeholder                     # animated test pattern, mirror mode, or movie capture
 tether ca-debug color-blended on              # Core Animation debug overlays & memory warnings
 tether add-media photo.png                    # import photos/videos into Photos or Android's gallery
+tether copy                                   # copy the device's selection and print it
+tether clipboard get                          # what is on the device's clipboard (asks first)
+tether clipboard set "SPRING24"               # put text there without pasting it
 tether fold half-open                         # an iPhone Duo simulator
 tether toggle-keyboard                        # show or hide a simulator's on-screen keyboard
 tether device-settings set appearance dark    # appearance, text size, accessibility options
@@ -55,7 +58,8 @@ tether remote browser                         # a link and a code for remote con
 
 Every tool has a command of its own, and `tether <command> --help` shows an example. `tether tools`
 lists the tools, `tether tools <tool>` shows one with its arguments and `tether call <tool>
-key=value …` runs any of them by name. Exit statuses tell a failed tool (1) from Tether not running
+key=value …` runs any of them by name. The clipboard commands work on Android emulators and on iOS
+and iPadOS simulators; [remote.md](remote.md) says when a simulator's clipboard is left alone. Exit statuses tell a failed tool (1) from Tether not running
 (3), from a person declining an approval (4) and from nobody being there to approve (7), so a
 script can stop instead of retrying.
 

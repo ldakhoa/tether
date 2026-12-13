@@ -99,6 +99,23 @@ struct SmallToolTests {
         #expect(phone.events.contains(.toggleKeyboard))
     }
 
+    /// The clipboard tools reach the session through the bridge; the fake device's clipboard is
+    /// its own, never this Mac's.
+    @Test func theClipboardToolsReachTheSession() async throws {
+        let fixture = Fixture()
+        let client = try await fixture.started()
+        defer { client.close() }
+        _ = try await fixture.phone()
+
+        let set = try await client.call("set_clipboard", ["text": "Xin chào"])
+        #expect(!set.isError, "\(set.text)")
+        let copied = try await client.call("copy_selection", ["format": "json"])
+        #expect(!copied.isError, "\(copied.text)")
+        #expect(copied.text.contains("Lakeside Cabin"), "\(copied.text)")
+        let cut = try await client.call("copy_selection", ["cut": true])
+        #expect(cut.text == "Lakeside Cabin", "\(cut.text)")
+    }
+
     @Test func listAppsCanShowOnlyTheRunningOnes() async throws {
         let fixture = Fixture()
         let client = try await fixture.started()

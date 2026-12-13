@@ -49,6 +49,7 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "system_action", title: "System action"),
             RemoteTool(name: "rotate_crown", title: "Turn the Digital Crown"),
             RemoteTool(name: "press_button", title: "Press button"),
+            RemoteTool(name: "copy_selection", title: "Copy the selection"),
             RemoteTool(name: "get_device_settings", title: "Read device settings"),
             RemoteTool(name: "set_device_setting", title: "Change a device setting"),
             RemoteTool(name: "set_location", title: "Set location"),
@@ -218,6 +219,11 @@ final class DemoToolRunner: RemoteToolRunner {
             try await session.perform(entry.0)
             append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "\(name) for \(call.clientName)"))
             return RemoteToolOutput(text: entry.1)
+        case "copy_selection":
+            // Made up: the demo's devices have no selection, and no clipboard of the Mac's is used.
+            let text = "Lakeside Cabin"
+            let answer = arguments["format"] as? String == "json" ? Self.json(DemoCopy(copied: true, text: text)) : text
+            return RemoteToolOutput(text: answer)
         case "simulate_memory_warning":
             // The fake devices run no apps that could receive one, so the demo only logs it.
             append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Memory warning for \(call.clientName)"))
@@ -670,6 +676,11 @@ private struct DemoReportContent: Encodable {
 }
 
 /// `list_emulator_snapshots` with `format: "json"`, as the core writes it.
+private struct DemoCopy: Encodable {
+    var copied: Bool
+    var text: String
+}
+
 private struct DemoSnapshotList: Encodable {
     struct Entry: Encodable {
         var id: String

@@ -230,7 +230,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 65] = [
+pub const REMOTE_TOOLS: [RemoteTool; 66] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &["interactive_only", "reading_order", "format"],
@@ -291,6 +291,11 @@ pub const REMOTE_TOOLS: [RemoteTool; 65] = [
     RemoteTool {
         tool: Tool::ToggleKeyboard,
         arguments: &[],
+    },
+    // ⌘C and ⌘X in the page: what the key itself copied, never what the clipboard held.
+    RemoteTool {
+        tool: Tool::CopySelection,
+        arguments: &["cut", "format"],
     },
     // A button held down: a plain press travels as the protocol's own message, which cannot hold.
     RemoteTool {
@@ -1344,6 +1349,7 @@ mod tests {
                 "go_back",
                 "hide_keyboard",
                 "toggle_keyboard",
+                "copy_selection",
                 "press_button",
                 "system_action",
                 "rotate_crown",
