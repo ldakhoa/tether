@@ -1576,6 +1576,10 @@ mod skill {
             host.browser = Some(Arc::new(
                 tether_core::browser_host::fake::FakeBrowserHost::default(),
             ));
+            // A Mac that keeps one person per device offers `release_device`.
+            host.holds = Some(Arc::new(
+                tether_core::device_holds::fake::FakeDeviceHolds::default(),
+            ));
             host.build_history = Some(Arc::new(tether_core::build_history::BuildHistory::new(
                 tether_core::build_history::HistoryConfig {
                     store: std::env::temp_dir().join("tether-skill-builds.jsonl"),

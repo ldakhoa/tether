@@ -42,6 +42,12 @@ public struct DaemonOptions: Sendable {
     /// agents and browsers alike. On unless `--no-real-devices`; off on a Mac that joins a hub
     /// unless `--real-devices`, so a phone plugged in to charge is not shown to a whole team.
     public private(set) var realDevices = true
+    /// Whether each device is kept for one person at a time (see `DeviceSessions`). Always on a
+    /// Mac joined to a hub; on a Mac that is not joined only with `--device-sessions`.
+    public private(set) var deviceSessions = false
+    /// How long a person's device waits for them after they leave, from `--session-grace`. A
+    /// joined Mac uses the hub's grace period once the hub sends one.
+    public private(set) var sessionGrace: TimeInterval = 300
 
     /// The environment variable `--hub` reads this Mac's host token from, when no
     /// `--hub-token-file` is given.
@@ -85,6 +91,12 @@ public struct DaemonOptions: Sendable {
                                Mac: only simulators and emulators are served
           --real-devices       Serve real devices to the hub's members too (with --hub they are left
                                out unless this is given)
+          --device-sessions    Keep each device for one person at a time, as a Mac joined to a hub
+                               always does: others see who has it and wait, or take it over once
+                               it has waited for them
+          --session-grace <duration>
+                               How long a device waits for its person after they leave, such as 90s
+                               or 5m (default 5m). A joined Mac uses the hub's setting instead
           --physical-simulator <udid>
                                For testing: serve only this simulator, through the real-device
                                backend (repeatable)
@@ -93,6 +105,19 @@ public struct DaemonOptions: Sendable {
         At a terminal, answer pending approvals with y (once), a (this run), n (deny), or quit.
         For unattended tether remote browser, pass --allow start_browser_pairing.
         """
+
+    /// "90s", "5m", "1h" or a number of seconds.
+    static func duration(_ text: String) -> TimeInterval? {
+        let units: [Character: TimeInterval] = ["s": 1, "m": 60, "h": 3600]
+        var digits = Substring(text)
+        var unit: TimeInterval = 1
+        if let last = text.last, let scale = units[last] {
+            digits = digits.dropLast()
+            unit = scale
+        }
+        guard !digits.isEmpty, digits.allSatisfy(\.isASCII), let number = Int(digits) else { return nil }
+        return TimeInterval(number) * unit
+    }
 
     public static func parse(
         _ arguments: [String], environment: [String: String] = ProcessInfo.processInfo.environment
@@ -182,6 +207,13 @@ public struct DaemonOptions: Sendable {
                     throw DaemonOptionError(message: "--real-devices and --no-real-devices cannot be used together.")
                 }
                 realDevices = wanted
+            case "--device-sessions": options.deviceSessions = true
+            case "--session-grace":
+                let text = try value()
+                guard let grace = Self.duration(text), (10...86_400).contains(grace) else {
+                    throw DaemonOptionError(message: "--session-grace expects a duration from 10s to 24h, such as 90s or 5m.")
+                }
+                options.sessionGrace = grace
             case "--json": options.json = true
             case "--help", "-h": options.help = true
             default: throw DaemonOptionError(message: "Unknown option \(flag).")
@@ -206,6 +238,7 @@ public struct DaemonOptions: Sendable {
         }
         if options.help { return options }
         options.realDevices = realDevices ?? (options.hub == nil)
+        if options.hub != nil { options.deviceSessions = true }
         if !options.realDevices, !options.physicalSimulators.isEmpty {
             throw DaemonOptionError(message: options.hub == nil
                 ? "--physical-simulator serves simulators as real devices, which --no-real-devices leaves out."

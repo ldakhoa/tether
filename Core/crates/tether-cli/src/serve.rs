@@ -52,6 +52,11 @@ pub struct Request {
     /// `--real-devices` (`Some(true)`) or `--no-real-devices` (`Some(false)`); `None` leaves the
     /// choice to the daemon, which serves them unless the Mac joins a hub.
     pub real_devices: Option<bool>,
+    /// `--device-sessions`: keep each device for one person at a time on a Mac that is not
+    /// joined to a hub (a joined Mac always does).
+    pub device_sessions: bool,
+    /// `--session-grace`, in seconds: how long a device waits for its person after they leave.
+    pub session_grace: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +151,12 @@ pub fn plan(
         Some(true) => arguments.push("--real-devices".into()),
         Some(false) => arguments.push("--no-real-devices".into()),
         None => {}
+    }
+    if request.device_sessions {
+        arguments.push("--device-sessions".into());
+    }
+    if let Some(seconds) = request.session_grace {
+        arguments.extend(["--session-grace".into(), format!("{seconds}s")]);
     }
     if let Some(hub) = &request.hub {
         // The daemon turns its browser endpoints on for the hub by itself.
@@ -708,6 +719,8 @@ mod tests {
                 hub_token_file: None,
                 allow_display_sleep: false,
                 real_devices: None,
+                device_sessions: false,
+                session_grace: None,
             },
             true,
             &fake_machine(socket.clone(), false),
@@ -750,6 +763,26 @@ mod tests {
         assert_eq!(
             extract_pairing(r#"{"event":"pairing","code":"991122","port":"51234"}"#),
             Some(("991122".into(), 51234))
+        );
+
+        // Device sessions and their grace period go to the daemon as they are.
+        let kept = plan(
+            &Request {
+                device_sessions: true,
+                session_grace: Some(90),
+                ..Request::default()
+            },
+            false,
+            &fake_machine(socket.clone(), false),
+            Some(daemon.clone()),
+        )
+        .unwrap();
+        assert!(
+            kept.arguments
+                .windows(3)
+                .any(|w| w == ["--device-sessions", "--session-grace", "90s"]),
+            "{:?}",
+            kept.arguments
         );
 
         // Under a hub, the daemon turns the endpoints on and opens no code of its own.

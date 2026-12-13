@@ -45,6 +45,8 @@ pub struct ToolSession {
     watching: WatchRuns,
     /// Set by [`ToolSession::installs_sent_file`].
     sent_file: OnceLock<String>,
+    /// Set by [`ToolSession::keep_to_device_holds`].
+    keeps_holds: AtomicBool,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -146,6 +148,23 @@ impl ToolSession {
             terminal: Mutex::new(None),
             watching,
             sent_file: OnceLock::new(),
+            keeps_holds: AtomicBool::new(false),
+        }
+    }
+
+    /// Makes this session an agent's in the host's device sessions ([`ToolHost::holds`]): each
+    /// call on a device asks there first, and is refused on a device a person holds. Only the
+    /// MCP connection does this; a paired browser's calls are checked by the remote control.
+    pub fn keep_to_device_holds(&self) {
+        self.keeps_holds.store(true, Ordering::Relaxed);
+    }
+
+    /// The device sessions this session's calls ask, when it keeps to them.
+    fn device_holds(&self) -> Option<&Arc<dyn crate::device_holds::DeviceHolds>> {
+        if self.keeps_holds.load(Ordering::Relaxed) {
+            self.host.holds.as_ref()
+        } else {
+            None
         }
     }
 
@@ -261,6 +280,19 @@ impl ToolSession {
         } else {
             None
         };
+        // One person per device: a person's device is not the agents' to read or drive. Releasing
+        // asks nothing, since it only gives the device back.
+        if let (Some(device), Some(holds)) = (&device, self.device_holds())
+            && tool != Tool::ReleaseDevice
+            && let Err(sentence) = unless_cancelled(holds.agent_call(&device.id)).await?
+        {
+            recorder.begin(parsed.call.summary(), Some(device.id.clone()));
+            return Err(Self::finish_failure(
+                &mut recorder,
+                ToolFailure::Failed(sentence),
+                false,
+            ));
+        }
         if let (ToolCall::WatchFrame(_), Some(device)) = (&parsed.call, &device) {
             // Never begun, so dropping it publishes nothing: the frame is part of a run.
             drop(recorder);

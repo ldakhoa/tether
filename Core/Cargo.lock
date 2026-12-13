@@ -2361,6 +2361,7 @@ dependencies = [
  "serde_json",
  "tether-core",
  "tether-hub",
+ "tether-hub-link",
  "tether-mcp",
  "tokio",
  "tokio-rustls",

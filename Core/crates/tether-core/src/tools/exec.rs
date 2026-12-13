@@ -95,6 +95,21 @@ impl Executor<'_> {
                 return Ok(ToolOutput::text(format!("Shut down {}.", device.name))
                     .with_summary(format!("Shut down {}", device.name)));
             }
+            ToolCall::ReleaseDevice => {
+                let device = require(device)?;
+                let Some(holds) = &self.host.holds else {
+                    return Err(ToolFailure::Failed(
+                        "This Mac does not keep one person per device, so there is nothing to release."
+                            .into(),
+                    ));
+                };
+                let text = if holds.release(&device.id).await {
+                    format!("Released {}: anyone can use it now.", device.name)
+                } else {
+                    format!("The agents did not hold {}; nothing changed.", device.name)
+                };
+                return Ok(ToolOutput::text(text).with_summary(format!("Release {}", device.name)));
+            }
             ToolCall::RequestUser { .. }
             | ToolCall::Batch { .. }
             | ToolCall::RestartDevice
@@ -694,6 +709,7 @@ impl Executor<'_> {
             | ToolCall::ShutdownDevice
             | ToolCall::RestartDevice
             | ToolCall::EraseDevice
+            | ToolCall::ReleaseDevice
             | ToolCall::RequestUser { .. }
             | ToolCall::Batch { .. }
             | ToolCall::Lookin(_)

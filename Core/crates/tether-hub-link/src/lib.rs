@@ -16,6 +16,7 @@ pub mod connector;
 pub mod dial;
 pub mod load;
 pub mod protocol;
+pub mod sessions;
 
 pub use byte_stream::WsByteStream;
 pub use connector::{

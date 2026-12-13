@@ -196,6 +196,9 @@ pub struct ToolHost {
     pub app: Option<Arc<dyn AppHost>>,
     /// Remote control in a web browser; `None` disables `start_browser_pairing`.
     pub browser: Option<Arc<dyn BrowserHost>>,
+    /// The sessions of a remote control that keeps one person per device: an agent connection's
+    /// calls on a device ask here first. `None` (sessions off) disables `release_device`.
+    pub holds: Option<Arc<dyn crate::device_holds::DeviceHolds>>,
     pub builder: XcodeBuilder,
     /// Every Xcode build on this Mac; `None` disables the `build_history` tool.
     pub build_history: Option<Arc<crate::build_history::BuildHistory>>,
@@ -223,8 +226,8 @@ impl ToolHost {
     /// `network_*` tools a network host, the alert tools a prompt host, the web view tools a
     /// web inspector host, the window tools a window host, the Tether tools an app host
     /// (`export_diagnostics` one that writes diagnostics, the device control tools one that sets
-    /// up control) and `start_browser_pairing` a browser
-    /// host.
+    /// up control), `start_browser_pairing` a browser host and `release_device` device
+    /// sessions.
     pub fn offers(&self, tool: Tool) -> bool {
         (self.lookin.is_some() || !tool.is_lookin())
             && (self.prompts.is_some() || !tool.is_alert())
@@ -241,6 +244,7 @@ impl ToolHost {
             }
             && (self.rolling_buffer.is_some() || !tool.is_buffer())
             && (self.browser.is_some() || tool != Tool::StartBrowserPairing)
+            && (self.holds.is_some() || tool != Tool::ReleaseDevice)
     }
 
     pub fn new(
@@ -262,6 +266,7 @@ impl ToolHost {
             window: None,
             app: None,
             browser: None,
+            holds: None,
             builder: XcodeBuilder::new(&paths.home),
             build_history: None,
             observer,

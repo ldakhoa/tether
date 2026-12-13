@@ -24,7 +24,7 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
    Android emulator without its saved state, if that is stuck). Boot only what the task needs and leave a device the
    person already had running as it was. `shutdown_device` is for a device you booted and are done with, if the task is over. `restart_device` turns one off and on; `erase_device` (which asks) empties it.
    `save_emulator_snapshot` keeps a running emulator's state to come back to with `load_emulator_snapshot` (which asks).
-4. A real iPhone must be paired and unlocked. If it is locked, use `request_user` (section 9).
+4. A real iPhone must be paired and unlocked. If it is locked, use `request_user` (section 9). On a Mac that keeps one person per device (a Mac in a fleet, or `tether serve --device-sessions`; the server's instructions say so and `release_device` is offered), every agent counts as one holder: your calls on a free device keep it for the agents, and a call on a device a person holds is refused with a sentence saying so. Then use another device or try later; do not retry in a loop. When you are done with a device, `release_device` it so a person can use it at once (a simulator your calls started is shut down; one already running is left running); a device the agents leave alone for the grace period is released by itself.
 5. `create_simulator` makes a shut-down simulator from a device type (`model`, such as "iPhone 17 Pro", or the Android
    profile "Pixel 9" for an emulator, and optionally `os_version`; `list_simulator_models` lists them); `boot_device`
    starts it. Add `temporary=true` for one only this task needs: Tether deletes it, unasked, when your connection

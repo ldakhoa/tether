@@ -60,6 +60,7 @@ tether serve --network                                # also serve over LAN HTTP
 tether serve --tailscale                              # also serve over HTTPS on the Mac's tailnet (MagicDNS name first)
 tether serve --browser-network-capture                # let paired browsers capture network traffic
 tether serve --no-real-devices                        # simulators and emulators only
+tether serve --device-sessions --session-grace 2m     # keep each device for one person at a time
 tether serve --tunnel                                 # expose browser page via cloudflared quick tunnel
 tether serve --public-origin https://sim.example.com  # use an existing HTTPS reverse proxy (e.g. Tailscale Serve)
 tether serve --http-port 48630                        # browser page + remote HTTP MCP bridge together
@@ -187,6 +188,21 @@ An agent's or a command's change asks in the daemon's terminal first, as in the 
 browser reads and changes the same two settings without being asked, since pairing it was the
 consent. The settings only the person changes in the app (Safety, Automation, remote access and
 the like) cannot be changed from either.
+
+## One person per device
+
+By default every browser paired with `tether serve` and every agent can use every device at once,
+which suits one person with several screens. `tether serve --device-sessions` keeps each device
+for one holder at a time instead, as a Mac joined to a fleet hub always does: a person who opens a
+device holds it, the others see who has it, and every agent together counts as one holder. When the
+person leaves, the device waits for them for the grace period, five minutes unless
+`--session-grace` says otherwise (`90s`, `10m`, from 10 seconds to 24 hours); someone else can
+take it over meanwhile after confirming. A pairing made at this Mac is a person of its own.
+[A fleet](fleet.md#one-person-per-device) says what each holder sees.
+
+When the daemon stops, every session ends, and a simulator or emulator a session started is shut
+down; one that was already running is left running. A daemon that is killed outright cannot do
+that, so what its sessions started keeps running.
 
 ## Real iPhones and iPads
 

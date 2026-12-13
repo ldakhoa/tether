@@ -133,6 +133,7 @@ pub enum Tool {
     SetUpDeviceControl,
     RemoveDeviceControl,
     StartBrowserPairing,
+    ReleaseDevice,
 }
 
 /// Annotations as MCP reports them. Read-only tools leave destructive and idempotent unset,
@@ -147,7 +148,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 126] = [
+    pub const ALL: [Self; 127] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -274,6 +275,7 @@ impl Tool {
         Self::SetUpDeviceControl,
         Self::RemoveDeviceControl,
         Self::StartBrowserPairing,
+        Self::ReleaseDevice,
     ];
 
     /// The frame buffer tools need the host’s display capture service.
@@ -447,6 +449,7 @@ impl Tool {
                 super::device_control::name(self)
             }
             Self::StartBrowserPairing => super::browser::name(),
+            Self::ReleaseDevice => "release_device",
         }
     }
 
@@ -741,6 +744,7 @@ impl Tool {
                 super::device_control::title(self)
             }
             Self::StartBrowserPairing => super::browser::title(),
+            Self::ReleaseDevice => "Release device",
         }
     }
 
@@ -960,6 +964,9 @@ impl Tool {
                 super::device_control::description(self)
             }
             Self::StartBrowserPairing => super::browser::description(),
+            Self::ReleaseDevice => {
+                "Say you are done with a device, so that a person can use it at once. On this Mac each device is kept for one holder at a time: your calls on a free device keep it for the agents until you release it or stop calling for a few minutes, and a person who wants it meanwhile can only watch or take control from you. Call this when your work on the device is finished. A simulator your calls started is shut down; one that was already running is left running."
+            }
         }
     }
 
@@ -1041,6 +1048,7 @@ impl Tool {
                 self,
                 Self::BootDevice
                     | Self::ShutdownDevice
+                    | Self::ReleaseDevice
                     | Self::TerminateApp
                     | Self::LookinModifyView
                     | Self::NetworkStart
@@ -1791,6 +1799,7 @@ impl Tool {
                 super::device_control::input_schema(self)
             }
             Self::StartBrowserPairing => super::browser::input_schema(),
+            Self::ReleaseDevice => object(props(&[("device", required_device)]), &["device"]),
             Self::DownloadAppData => object(
                 with_device(props(&[
                     ("bundle_id", string("Bundle identifier of the app.")),
@@ -2114,13 +2123,22 @@ pub const HEADLESS_INSTRUCTIONS: &str = "Tether is running headless: it has no w
      At the steps that matter (before and after a change, an error, the end of a task), call screenshot and show the person the image, since it is the only way they see the device. \
      The window tools (select_device and the mirroring tools) are not offered.";
 
-/// The `initialize` instructions, with the headless paragraph when Tether runs headless.
-pub fn instructions_for(headless: bool) -> String {
+/// What the instructions add on a Mac whose remote control keeps one person per device.
+pub const SESSIONS_INSTRUCTIONS: &str = "This Mac keeps each device for one holder at a time, a person or the agents (every agent counts as one). \
+     A call on a free device keeps it for the agents; a call on a device a person holds is refused with a sentence saying so: try again later or use another device, and do not retry in a loop. \
+     When your work on a device is finished, call release_device so a person can use it at once; a device nobody calls for a few minutes is released on its own.";
+
+/// The `initialize` instructions, with the headless paragraph when Tether runs headless and the
+/// sessions paragraph when it keeps one person per device.
+pub fn instructions_for(headless: bool, sessions: bool) -> String {
+    let mut text = instructions().to_owned();
     if headless {
-        format!("{} {HEADLESS_INSTRUCTIONS}", instructions())
-    } else {
-        instructions().to_owned()
+        text = format!("{text} {HEADLESS_INSTRUCTIONS}");
     }
+    if sessions {
+        text = format!("{text} {SESSIONS_INSTRUCTIONS}");
+    }
+    text
 }
 
 /// The key `write_app_file` with `source` is remembered by (`Tool::action_key`).
@@ -2275,8 +2293,8 @@ mod tests {
 
     #[test]
     fn headless_instructions_add_the_screenshot_advice_only_while_headless() {
-        assert_eq!(instructions_for(false), instructions());
-        let headless = instructions_for(true);
+        assert_eq!(instructions_for(false, false), instructions());
+        let headless = instructions_for(true, false);
         assert!(headless.starts_with(instructions()));
         assert!(headless.contains("running headless"));
         assert!(headless.contains("call screenshot and show the person"));

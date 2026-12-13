@@ -18,6 +18,9 @@ Tether may offer more tools than this file lists.
 - `erase_device`: `device`*. Erases every app and all the data on a simulator or Android emulator,
   never a real device, and asks the person. A running one is running again afterwards, a stopped
   one stays stopped.
+- `release_device`: `device`*. Offered only on a Mac that keeps one person per device: the agents
+  are done with the device, so a person can use it at once. A simulator the agents' calls started
+  is shut down.
 - `create_simulator`: `name`*, `model`* (a device type name or identifier, or an Android profile
   such as `Pixel 9`), `os_version` (such as `26.3`, or an Android system image id), `temporary`
   (default false). Creates it shut down. An Android emulator's AVD ID is made from the name (other
@@ -384,7 +387,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 
 | Command | Tool |
 | --- | --- |
-| `tether devices [--booted]`, `tether boot <device> [--cold]`, `tether shutdown <device>`, `tether sim-create <name> --model <type> [--os v]`, `tether sim-rename <device> <name>`, `tether sim-delete <device>`, `tether sim-models` | `list_devices`, `boot_device`, `shutdown_device`, `create_simulator`, `rename_simulator`, `delete_simulator`, `list_simulator_models` |
+| `tether devices [--booted]`, `tether boot <device> [--cold]`, `tether shutdown <device>`, `tether release <device>`, `tether sim-create <name> --model <type> [--os v]`, `tether sim-rename <device> <name>`, `tether sim-delete <device>`, `tether sim-models` | `list_devices`, `boot_device`, `shutdown_device`, `release_device`, `create_simulator`, `rename_simulator`, `delete_simulator`, `list_simulator_models` |
 | `tether simulator run [--model <type>] [--os v] [--name n] [--keep] -- <command…>` | `create_simulator` (temporary), `boot_device`, then the command with `TETHER_DEVICE=<id>`, then `delete_simulator` |
 | `tether devices select [<device>]`, `tether devices remove <device>`, `tether devices unpair <device>`, `tether mirror start\|stop\|reconnect [<device>]` | `select_device`, `remove_device_from_list`, `unpair_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring` |
 | `tether control on <device> [--team <id>] [--bundle-prefix <prefix>]`, `tether control off <device>` | `set_up_device_control`, `remove_device_control` |
@@ -515,7 +518,9 @@ loopback HTTP MCP bridge), `--device-set <path>`, `--state-dir <path>`, `--allow
 `--demo`, `--detached`, `--json`, `--socket <path>` and `--hub <address>` with
 `--hub-token-file <path>` (join a team's fleet hub; every member of the hub can then pair a browser
 with the Mac without anyone at the Mac approving, and the Mac and its display stay awake while it is
-joined, or only the Mac with `--allow-display-sleep`). The network tools work with either host;
+joined, or only the Mac with `--allow-display-sleep`), and `--device-sessions` with `--session-grace
+<duration>` (keep each device for one holder at a time, as a joined Mac always does; every agent is
+one holder, and `release_device` gives a device back). The network tools work with either host;
 `--browser-network-capture` also offers them to paired browsers, which then see the credentials
 apps send.
 

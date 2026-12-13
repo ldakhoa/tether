@@ -68,6 +68,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("shutdown_device", "shutdown"),
     ("restart_device", "restart"),
     ("erase_device", "erase"),
+    ("release_device", "release"),
     ("create_simulator", "sim-create"),
     ("rename_simulator", "sim-rename"),
     ("delete_simulator", "sim-delete"),
@@ -728,6 +729,11 @@ fn serve(p: &Parsed) -> Built {
         return Err("--allow-display-sleep applies while joined to a hub and needs --hub".into());
     }
     let real_devices = real_devices(p)?;
+    let session_grace = p
+        .value("session-grace")
+        .map(|text| tether_hub_link::sessions::parse_grace(text, "--session-grace"))
+        .transpose()?
+        .map(|grace| grace.as_secs());
     let android_only = p.has("android-only");
     if android_only && p.value("device-set").is_some() {
         return Err(
@@ -768,6 +774,8 @@ fn serve(p: &Parsed) -> Built {
         hub_token_file,
         allow_display_sleep: p.has("allow-display-sleep"),
         real_devices,
+        device_sessions: p.has("device-sessions"),
+        session_grace,
     }))
     .without_launch())
 }
@@ -1072,6 +1080,10 @@ fn restart(p: &Parsed) -> Built {
 
 fn erase(p: &Parsed) -> Built {
     plan("erase_device", device_argument(p)?)
+}
+
+fn release(p: &Parsed) -> Built {
+    plan("release_device", device_argument(p)?)
 }
 
 fn create_simulator(p: &Parsed) -> Built {
@@ -3036,7 +3048,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "serve",
         group: Group::Control,
         summary: "Run Tether's standalone CLI and browser web daemon without Tether.app.",
-        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--hub <address> [--hub-token-file <path>] [--allow-display-sleep]] [--no-real-devices | --real-devices] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
+        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--hub <address> [--hub-token-file <path>] [--allow-display-sleep]] [--no-real-devices | --real-devices] [--device-sessions] [--session-grace <duration>] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
         options: &[
             Opt::value(
                 "port",
@@ -3103,6 +3115,15 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag(
                 "real-devices",
                 "With --hub: offer this Mac's real devices to the hub's members too. A Mac joined to a hub leaves them out unless this is given.",
+            ),
+            Opt::flag(
+                "device-sessions",
+                "Keep each device for one person at a time, as a Mac joined to a hub always does: others see who has it, and a device waits for its person after they leave.",
+            ),
+            Opt::value(
+                "session-grace",
+                "duration",
+                "How long a device waits for its person after they leave, such as 90s or 5m (default 5m, 10s to 24h). A Mac joined to a hub uses the hub's setting once it has one.",
             ),
             Opt::value(
                 "device-set",
@@ -3458,6 +3479,17 @@ are left out unless --real-devices is given.",
         notes: "Every app and all the data on the device are removed, which cannot be undone, so Tether asks its person every time, even with --allow all. A running device is shut down, erased and started again; a shut-down one stays shut down. Real devices are refused.",
         example: "tether erase \"Scratch iPhone\"",
         build: erase,
+    },
+    Cmd {
+        name: "release",
+        group: Group::Devices,
+        summary: "Say the agents are done with a device, so a person can use it at once.",
+        usage: "<device>",
+        options: &[],
+        max_positionals: 1,
+        notes: "Only where Tether keeps one person per device: on a Mac joined to a fleet hub, or `tether serve --device-sessions`. There a command on a free device keeps it for the agents (every agent and `tether` command counts as one) until you release it or none uses it for the grace period, and a command on a device a person holds is refused. A simulator the agents' commands started is shut down; one that was already running is left running.",
+        example: "tether release \"iPhone 17\"",
+        build: release,
     },
     Cmd {
         name: "sim-create",
@@ -5304,6 +5336,8 @@ mod tests {
                 hub_token_file: None,
                 allow_display_sleep: false,
                 real_devices: None,
+                device_sessions: false,
+                session_grace: None,
             })
         );
         assert_eq!(
@@ -5346,6 +5380,8 @@ mod tests {
                 hub_token_file: None,
                 allow_display_sleep: false,
                 real_devices: None,
+                device_sessions: false,
+                session_grace: None,
             })
         );
         assert!(
@@ -5388,6 +5424,23 @@ mod tests {
             built("serve", &["--real-devices", "--no-real-devices"])
                 .unwrap_err()
                 .contains("cannot be used together")
+        );
+        // Device sessions: off unless asked for (a joined daemon turns them on by itself), with
+        // the grace period checked here and passed on in seconds.
+        let sessions = |args: &[&str]| match built("serve", args).unwrap().action {
+            Action::Serve(request) => (request.device_sessions, request.session_grace),
+            _ => panic!("serve plans a Serve action"),
+        };
+        assert_eq!(sessions(&[]), (false, None));
+        assert_eq!(
+            sessions(&["--device-sessions", "--session-grace", "90s"]),
+            (true, Some(90))
+        );
+        assert_eq!(sessions(&["--session-grace", "2m"]), (false, Some(120)));
+        assert!(
+            built("serve", &["--session-grace", "5s"])
+                .unwrap_err()
+                .contains("from 10s to 24h")
         );
         let Action::Hub(offered) = built("hub", &["serve", "--join", "--real-devices"])
             .unwrap()

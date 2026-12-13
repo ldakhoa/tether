@@ -78,7 +78,12 @@ public enum Daemon {
             simulatorDevices: options.demo ? nil : options.deviceSet
                 ?? URL.libraryDirectory.appending(path: "Developer/CoreSimulator/Devices")
         )
-        let browser = await DaemonBrowser(options: options, registry: registry, state: state, recency: recency)
+        // One person per device: always on a joined Mac, on another with --device-sessions.
+        let sessions = options.deviceSessions
+            ? await DeviceSessions.serving(registry, grace: options.sessionGrace) : nil
+        let browser = await DaemonBrowser(
+            options: options, registry: registry, state: state, recency: recency, sessions: sessions
+        )
         let server = TetherAgentServer(
             registry: registry, approvals: approvals, handoff: handoff, recording: recordings,
             rollingBuffer: rollingBuffer,
@@ -100,7 +105,8 @@ public enum Daemon {
                 derivedDataFolder: state.appending(path: "Builds"),
                 cachesFolder: state.appending(path: "Caches"),
                 lookin: lookin, network: network, prompts: PromptRecognizer(), webInspector: WebInspectorClient(),
-                app: settings, browser: browser, headless: true, temporarySimulators: temporary,
+                app: settings, browser: browser, deviceHolds: sessions.map(DaemonDeviceHolds.init),
+                headless: true, temporarySimulators: temporary,
                 buildHistoryStore: state.appending(path: "BuildHistory.json")
             )
         )
@@ -212,6 +218,8 @@ public enum Daemon {
         await hubAwake?.value
         await server.stop()
         await browser.stop()
+        // Nobody can reach the devices now: end every session, shutting down what one started.
+        await sessions?.endAll(reason: .stopped)
         for (device, error) in await network?.stopAllCaptures() ?? [:] {
             output.emit("error", "\(device.rawValue) may still be set to use the capture proxy: \(error.localizedDescription)")
         }

@@ -121,6 +121,8 @@ pub enum ToolCall {
     ShutdownDevice,
     RestartDevice,
     EraseDevice,
+    /// `release_device`: the agents are done with the device.
+    ReleaseDevice,
     Screenshot {
         resolution: ImageResolution,
         jpeg: bool,
@@ -580,6 +582,10 @@ impl ToolCall {
             Tool::EraseDevice => {
                 args.required_string("device")?;
                 Self::EraseDevice
+            }
+            Tool::ReleaseDevice => {
+                args.required_string("device")?;
+                Self::ReleaseDevice
             }
             Tool::Screenshot => Self::Screenshot {
                 resolution: if args.choice("resolution", &["points", "native"])? == Some("native") {
@@ -1143,6 +1149,7 @@ impl ToolCall {
             Self::ShutdownDevice => "Shut down device".into(),
             Self::RestartDevice => "Restart device".into(),
             Self::EraseDevice => "Erase device".into(),
+            Self::ReleaseDevice => "Release device".into(),
             Self::Screenshot { .. } => "Take screenshot".into(),
             Self::SaveScreenshot { .. } => "Save screenshot".into(),
             Self::WatchFrame(_) => super::watch::RUNNING_SUMMARY.into(),

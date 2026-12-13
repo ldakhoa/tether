@@ -1,0 +1,104 @@
+import Foundation
+import Testing
+@testable import TetherDaemonCore
+@testable import TetherRemoteClient
+
+/// One person per device in the standalone daemon: on with `--device-sessions` or a hub, with the
+/// grace period from `--session-grace`. A paired browser that shows a device holds it, and an
+/// agent on the daemon's socket is refused it until the agents' own device is released.
+@Suite("Device sessions in the daemon")
+struct DeviceSessionsDaemonTests {
+    private let token = ["TETHER_HUB_TOKEN": "thub_host_env"]
+
+    @Test func sessionsAreOnWhenJoinedOrAskedFor() throws {
+        #expect(try !DaemonOptions.parse([], environment: [:]).deviceSessions)
+        #expect(try DaemonOptions.parse(["--device-sessions"], environment: [:]).deviceSessions)
+        #expect(try DaemonOptions.parse(["--hub", "https://fleet.example.com"], environment: token).deviceSessions)
+        #expect(try DaemonOptions.parse([], environment: [:]).sessionGrace == 300)
+    }
+
+    @Test(arguments: [("90s", 90.0), ("5m", 300.0), ("1h", 3600.0), ("45", 45.0), ("10s", 10.0)])
+    func theGracePeriodTakesADuration(text: String, seconds: TimeInterval) throws {
+        #expect(try DaemonOptions.parse(["--session-grace", text], environment: [:]).sessionGrace == seconds)
+    }
+
+    @Test(arguments: ["9s", "25h", "five", "5 m", "m", "5d"])
+    func aGracePeriodOutOfRangeIsRefused(text: String) throws {
+        do {
+            _ = try DaemonOptions.parse(["--session-grace", text], environment: [:])
+            Issue.record("\(text) was accepted")
+        } catch let error as DaemonOptionError {
+            #expect(error.message.contains("10s to 24h"), "\(error.message)")
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func anAgentIsRefusedTheDeviceABrowserHoldsAndReleasesItsOwn() async throws {
+        let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--pair", "--device-sessions"])
+        let browser = try await pairedBrowser(daemon)
+        var updates = browser.deviceSessionUpdates().makeAsyncIterator()
+        browser.show(["FAKE-IPHONE"])
+        _ = try await next(&updates) { $0.contains { $0.deviceId == "FAKE-IPHONE" && $0.holder == .you } }
+
+        let agent = try TestMCP(socket: daemon.socket)
+        let info = try agent.initialize()
+        let instructions = info["instructions"] as? String ?? ""
+        #expect(instructions.contains("release_device"))
+        let listed = try agent.request("tools/list")
+        let names = (listed["tools"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+        #expect(names.contains("release_device"))
+
+        let refused = try result(agent.call("screenshot", arguments: ["device": "FAKE-IPHONE"]))
+        #expect(refused.isError)
+        #expect(refused.text == "Fake iPhone is in use by Test Browser. Try again later, or use another device.")
+
+        // The agents take the iPad; the browser sees an agent, never its name.
+        let booted = try result(agent.call("boot_device", arguments: ["device": "FAKE-IPAD"]))
+        #expect(!booted.isError, "\(booted.text)")
+        _ = try await next(&updates) { $0.contains { $0.deviceId == "FAKE-IPAD" && $0.holder == .agent(name: nil) } }
+
+        let released = try result(agent.call("release_device", arguments: ["device": "FAKE-IPAD"]))
+        #expect(!released.isError)
+        #expect(released.text == "Released Fake iPad: anyone can use it now.")
+        _ = try await next(&updates) { !$0.contains { $0.deviceId == "FAKE-IPAD" } }
+        // The agents' session started the iPad, so it ended by shutting it down.
+        for await devices in browser.deviceUpdates() where devices.first(where: { $0.id == "FAKE-IPAD" })?.state == .shutdown {
+            break
+        }
+
+        browser.close()
+        try await daemon.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func withoutSessionsAnAgentAndABrowserShareADevice() async throws {
+        let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--pair"])
+        let browser = try await pairedBrowser(daemon)
+        browser.show(["FAKE-IPHONE"])
+        let agent = try TestMCP(socket: daemon.socket)
+        let info = try agent.initialize()
+        let instructions = info["instructions"] as? String ?? ""
+        #expect(!instructions.contains("release_device"))
+        let shot = try result(agent.call("screenshot", arguments: ["device": "FAKE-IPHONE"]))
+        #expect(!shot.isError, "\(shot.text)")
+        let shown = try await browser.callTool("describe_ui", on: "FAKE-IPHONE")
+        #expect(!shown.isError, "\(shown.text)")
+        browser.close()
+        try await daemon.stop()
+    }
+
+    private func result(_ result: [String: Any]) -> (isError: Bool, text: String) {
+        let content = result["content"] as? [[String: Any]] ?? []
+        let text = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
+        return (result["isError"] as? Bool ?? false, text)
+    }
+
+    /// The next device session list that `matches`, failing the test if the stream ends first.
+    private func next(
+        _ updates: inout AsyncStream<[RemoteDeviceSession]>.Iterator,
+        where matches: ([RemoteDeviceSession]) -> Bool
+    ) async throws -> [RemoteDeviceSession] {
+        while let sessions = await updates.next() {
+            if matches(sessions) { return sessions }
+        }
+        throw TestFailure("The device sessions stopped before the expected state.")
+    }
+}

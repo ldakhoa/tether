@@ -40,6 +40,8 @@ tether build-run MyApp.xcodeproj --scheme MyApp
 tether simulator run -- ./ui-tests.sh         # a temporary simulator for one job
 tether headless --device-set /tmp/sims        # no window; approvals in the terminal
 tether serve --demo                           # standalone daemon without Tether.app
+tether serve --device-sessions                # keep each device for one person at a time
+tether release "iPhone 17"                    # the agents are done with a device
 tether control on "Test iPhone" --team ABCDE12345  # let the standalone host control a real iPhone
 tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-hub-token
                                               # join a team's fleet hub (docs/fleet.md)
@@ -413,6 +415,16 @@ answered on the keyboard, never by piped input or by the tool's arguments. Run w
 as an agent's subprocess or a script, it is refused with exit status 7, and so is an agent
 connected to the daemon over MCP; `request_user` works the same way. Actions that erase data are
 asked every time and never pre-approved.
+
+## One person per device
+
+A Mac joined to a fleet hub, or one started with `tether serve --device-sessions`, keeps each
+device for one holder at a time. Every agent and every `tether` command on the Mac counts as one
+holder, "an agent": a command on a free device keeps it for the agents, and a command on a device a
+person holds fails (status 1) with a sentence naming who has it, so try later or use another
+device. `tether release <device>` gives a device back at once; one the agents leave alone for the
+grace period is released by itself. [A fleet](fleet.md#one-person-per-device) says how sessions
+work.
 
 ## From another machine
 

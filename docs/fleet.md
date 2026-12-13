@@ -318,6 +318,38 @@ first asks the Mac for a pairing code through the hub and adds it to the address
 (`#pair=<code>`), and the page pairs as it does when Tether opens it. A browser keeps a separate
 pairing for each Mac.
 
+## One person per device
+
+A Mac joined to a hub keeps each of its devices for one holder at a time, so two people never
+drive one phone by accident. A Mac that is not joined does the same with `tether serve
+--device-sessions`.
+
+- **Holders.** A person is one holder however many browsers or tabs they use: a member of the hub
+  is known by their membership, and a pairing made at the Mac itself is a person of its own. Every
+  agent on the Mac, through its MCP server or the `tether` command, counts as one more holder, "an
+  agent"; nobody is told an agent's name.
+- **A session starts** when a holder opens a free device: a person by showing it (its picture, or
+  one of the devices on the canvas) or by sending it anything, an agent with any tool call on it.
+- **It ends** at once when the person chooses End Session, or when the agents call
+  `release_device` (`tether release <device>`). When the person's last browser showing the device
+  closes, the session waits for them for the grace period, five minutes by default. Coming back
+  within it, from any of their browsers, resumes it; when it runs out, the session ends. A session
+  of the agents ends after the grace period without a tool call.
+- **Someone else's device** is not shown: no picture, no screenshots and no tool calls; the page
+  says who has it and since when. A device that waits for its person can be taken over after
+  confirming, and the person who lost it is told who took it and when as soon as they come back.
+  A person who is still connected cannot lose their device. A device an agent drives can be
+  watched by anyone paired, without sending input, and taken over with Take Control; the agents'
+  calls on it are then refused until that person's session ends.
+- **At the end of a session**, a simulator or emulator the session started is shut down; one that
+  was already running is left running, and a real device is never turned off. Removing a pairing,
+  or the invite a member joined with, ends that person's sessions at once. When the Mac's daemon
+  stops, every session ends and what the sessions started is shut down; a daemon killed outright
+  cannot, so what its sessions started keeps running.
+
+Simulator.app and the person sitting at the Mac can still use any device; sessions keep the
+fleet's holders apart, not the Mac's own user.
+
 ## Watching the Macs' load
 
 Each joined Mac reports its load to the hub every five seconds:
