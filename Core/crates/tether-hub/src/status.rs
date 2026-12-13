@@ -403,8 +403,8 @@ pub fn write_table(
         writeln!(
             out,
             "{} ({}):",
-            host["name"].as_str().unwrap_or_default(),
-            host["id"].as_str().unwrap_or_default()
+            plain(host["name"].as_str().unwrap_or_default()),
+            plain(host["id"].as_str().unwrap_or_default())
         )?;
         if devices.is_empty() {
             writeln!(out, "  No devices.")?;
@@ -434,11 +434,31 @@ pub fn write_table(
     Ok(())
 }
 
+/// `text` as it is safe to print: a Mac names its devices, and a name may hold characters that
+/// move the cursor, clear the screen or otherwise drive the terminal of whoever reads `status`.
+/// Each such character is printed as `?`.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_control() {
+                '?'
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
 fn write_rows<const N: usize>(
     rows: &[[String; N]],
     indent: &str,
     out: &mut impl Write,
 ) -> io::Result<()> {
+    let rows: Vec<[String; N]> = rows
+        .iter()
+        .map(|row| row.each_ref().map(|cell| plain(cell)))
+        .collect();
+    let rows = &rows;
     let widths: Vec<usize> = (0..N)
         .map(|column| {
             rows.iter()
@@ -592,6 +612,31 @@ Lab Mac (lab-mac):
         assert!(
             text.contains("each Mac's last minute in the load history"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn prints_nothing_that_drives_the_terminal() {
+        // A Mac names its devices: a name with an escape sequence must not reach the terminal.
+        let status = json!({
+            "hub": { "running": true, "listen": "127.0.0.1:48640", "started_at": NOW },
+            "hosts": [
+                { "id": "studio-mac", "name": "Studio Mac", "connected": true, "level": "unknown",
+                  "load": null, "free": 0, "total": 1,
+                  "devices": [
+                    { "name": "Test\u{1b}[2J\u{1b}]0;title\u{7} iPhone\r\n", "platform": "iOS",
+                      "os_version": "26.0\u{9b}1A", "kind": "simulator", "state": "booted" } ] },
+            ],
+        });
+        let text = table(&status, None);
+        assert!(
+            text.chars()
+                .all(|character| character == '\n' || !character.is_control()),
+            "{text:?}"
+        );
+        assert!(
+            text.contains("  Test?[2J?]0;title? iPhone??  iOS 26.0?1A  simulator  booted\n"),
+            "{text:?}"
         );
     }
 
