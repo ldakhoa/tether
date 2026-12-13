@@ -18,13 +18,17 @@ struct Loopback {
     let endpoint: NWEndpoint
     let credentials: ClientCredentials
 
-    init(toolRunner: (any RemoteToolRunner)? = nil, agents: AgentActivityFeed? = nil) async throws {
+    init(
+        toolRunner: (any RemoteToolRunner)? = nil, agents: AgentActivityFeed? = nil,
+        deviceSessions: ((DeviceRegistry) async -> DeviceSessions)? = nil
+    ) async throws {
         backend = FakeBackend()
         registry = DeviceRegistry(backends: [backend])
         await registry.start()
         await registry.refresh()
         server = try RemoteControlServer(
-            registry: registry, store: MemorySecureStore(), hostName: "Test Mac", advertises: false, toolRunner: toolRunner, agents: agents
+            registry: registry, store: MemorySecureStore(), hostName: "Test Mac", advertises: false, toolRunner: toolRunner, agents: agents,
+            deviceSessions: await deviceSessions?(registry)
         )
         server.useTailnetResolver(.fake(addresses: []))
         try await server.start()

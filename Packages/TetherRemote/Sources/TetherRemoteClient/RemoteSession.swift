@@ -156,6 +156,33 @@ public final class RemoteSession: Sendable {
         core.inputRefusals.stream()
     }
 
+    /// Who holds each device, on a Mac that keeps one person per device (protocol version 10):
+    /// the list now, then every change. The stream stays empty on any other Mac. The app shows no
+    /// screens for it yet; a device someone else holds refuses its stream and input with a sentence.
+    public func deviceSessionUpdates() -> AsyncStream<[RemoteDeviceSession]> {
+        core.deviceSessions.stream()
+    }
+
+    /// Sessions of this device's person that ended without them, each told once (version 10).
+    public func sessionNotices() -> AsyncStream<RemoteSessionEnded> {
+        core.sessionNotices.stream()
+    }
+
+    /// Says which devices this client shows (version 10), replacing the set it sent before.
+    public func show(_ deviceIDs: [String]) {
+        core.send(.showDevices(deviceIds: deviceIDs))
+    }
+
+    /// Ends this person's session on a device (version 10).
+    public func endSession(on deviceID: String) async throws {
+        try expectDone(await core.request { .endSession(requestId: $0, deviceId: deviceID) })
+    }
+
+    /// Takes over a device whose session waits, or one an agent drives (version 10).
+    public func takeOver(_ deviceID: String) async throws {
+        try expectDone(await core.request { .takeOver(requestId: $0, deviceId: deviceID) })
+    }
+
     /// The round trip to the Mac, once measured.
     public var roundTrip: Duration? {
         core.clock.roundTripUs().map { .microseconds(Int64($0)) }
@@ -325,6 +352,8 @@ final class SessionCore: Sendable {
     let devices = Fanout<[RemoteDevice]>()
     let agents = Fanout<RemoteAgents>(buffering: .unbounded)
     let inputRefusals = Fanout<InputRefusal>(buffering: .unbounded, replaysLatest: false)
+    let deviceSessions = Fanout<[RemoteDeviceSession]>()
+    let sessionNotices = Fanout<RemoteSessionEnded>(buffering: .unbounded)
     let states = Fanout<RemoteSessionState>(initial: .connected, buffering: .unbounded)
     let clock = RemoteClockSync()
 
@@ -522,10 +551,12 @@ final class SessionCore: Sendable {
             self.agents.send(agents)
         case .inputRefused(let deviceID, let message):
             inputRefusals.send(InputRefusal(deviceID: deviceID, message: message))
-        case .deviceSessions, .sessionEnded:
-            // The app has no screens for sessions: a device someone else holds refuses its stream
-            // and its input with a sentence, which the app shows as it shows any refusal.
-            break
+        case .deviceSessions(let sessions):
+            // The app has no screens for sessions yet: a device someone else holds refuses its
+            // stream and its input with a sentence, which it shows as it shows any refusal.
+            deviceSessions.send(sessions)
+        case .sessionEnded(let notice):
+            sessionNotices.send(notice)
         case .streamEnded(let streamID, let reason):
             removeStream(streamID, reason: reason)
         case .pong(let nonce, let clientTime, let hostTime):

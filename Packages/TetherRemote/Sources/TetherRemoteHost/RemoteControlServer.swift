@@ -155,6 +155,8 @@ public final class RemoteControlServer: Sendable {
     private let toolRunner: (any RemoteToolRunner)?
     /// The host's MCP server as paired browsers see it; nil sends none.
     let agentFeed: AgentActivityFeed?
+    /// One person per device; nil lets every paired client use every device.
+    public let deviceSessions: DeviceSessions?
     private let browserCapture = BrowserNetworkCapture()
     /// Movies browsers recorded, and the files offered to browser connections to download.
     let browserDownloads = BrowserDownloads()
@@ -226,6 +228,8 @@ public final class RemoteControlServer: Sendable {
         var deviceOrder: RemoteDeviceOrder?
         /// The last removal of the upload folders earlier hosts left behind.
         var uploadSweep: Task<Void, Never>?
+        /// The fleet member the open pairing code is for, when a hub asked for it.
+        var pairingMember: FleetMember?
     }
 
     private let state: Mutex<State>
@@ -266,6 +270,8 @@ public final class RemoteControlServer: Sendable {
     ///     later with `setAllowsBrowserTools(_:)`.
     ///   - agents: the host's MCP server and its recent activity, sent to paired browsers that
     ///     ask (protocol version 6). Nil (the default) sends none.
+    ///   - deviceSessions: keeps one person per device. Nil (the default) lets every paired
+    ///     client use every device at once.
     ///   - log: receives a line for each input a client sends and each input the device refused,
     ///     for diagnosing remote control. Ignored by default.
     ///   - logsStreamStatistics: whether `log` also gets a line per running stream once a second
@@ -288,11 +294,13 @@ public final class RemoteControlServer: Sendable {
         toolRunner: (any RemoteToolRunner)? = nil,
         allowsBrowserTools: Bool = true,
         agents: AgentActivityFeed? = nil,
+        deviceSessions: DeviceSessions? = nil,
         log: @escaping @Sendable (String) -> Void = { _ in },
         logsStreamStatistics: Bool = false
     ) throws {
         self.toolRunner = toolRunner
         self.agentFeed = agents
+        self.deviceSessions = deviceSessions
         self.browserRecordings = BrowserRecordings(downloads: browserDownloads)
         self.browserHosts = BrowserHostPolicy(BrowserHostList(parsing: browserAllowedHosts).names)
         self.requestedNetworkPort = browserNetworkPort
@@ -550,11 +558,16 @@ public final class RemoteControlServer: Sendable {
 
     /// Opens pairing with a new code for five minutes. Show the code, or a QR code of the `uri`, on
     /// the Mac; the device enters it.
+    /// `member` is the fleet member a hub asked for the code for: the pairing made with it is
+    /// theirs (see `PairedClient.member`). Nil makes a pairing of someone at the Mac.
     @discardableResult
-    public func beginPairing() throws -> RemotePairingState {
+    public func beginPairing(member: FleetMember? = nil) throws -> RemotePairingState {
         guard status.isRunning || status == .starting else { throw RemoteServerError.notRunning }
         let addresses = currentPairingAddresses()
-        state.withLock { $0.pairingAddresses = addresses }
+        state.withLock {
+            $0.pairingAddresses = addresses
+            $0.pairingMember = member
+        }
         _ = gate.open()
         let pairing = Self.pairingState(gate.status(), hostID: hostID, hostName: hostName, addresses: addresses) ?? .closed
         setPairing(pairing)
@@ -582,6 +595,7 @@ public final class RemoteControlServer: Sendable {
         }
         task?.cancel()
         gate.close()
+        state.withLock { $0.pairingMember = nil }
         setPairing(.closed)
     }
 
@@ -646,13 +660,22 @@ public final class RemoteControlServer: Sendable {
 
     /// Forgets a paired device and disconnects it. It must pair again to connect.
     public func revoke(_ clientID: String) throws {
-        let (clients, sessions) = state.withLock { state -> ([PairedClient], [HostClientSession]) in
+        let (clients, sessions, person) = state.withLock { state -> ([PairedClient], [HostClientSession], SessionPerson?) in
+            let removed = state.clients.first { $0.id == clientID }
             state.clients.removeAll { $0.id == clientID }
             let ids = state.established.filter { $0.value == clientID }.map(\.key)
-            return (state.clients, ids.compactMap { state.sessions[$0] })
+            // A member's sessions end with the last of their pairings.
+            let person = removed.flatMap { removed in
+                removed.member.map { member in state.clients.contains { $0.member?.id == member.id } } == true
+                    ? nil : Self.sessionPerson(for: removed)
+            }
+            return (state.clients, ids.compactMap { state.sessions[$0] }, person)
         }
         try credentials.saveClients(clients)
         clientsBroadcaster.send(clients)
+        if let person, let deviceSessions {
+            Task { await deviceSessions.endSessions(ofPerson: person.key) }
+        }
         for session in sessions {
             Task { await session.close(reason: .revoked) }
         }
@@ -710,7 +733,13 @@ public final class RemoteControlServer: Sendable {
     }
 
     func clientPaired(_ client: TrustedClient) {
-        let paired = PairedClient(id: client.clientId, name: client.clientName, publicKey: client.publicKey, pairedAt: Date())
+        let member = state.withLock { state in
+            defer { state.pairingMember = nil }
+            return state.pairingMember
+        }
+        let paired = PairedClient(
+            id: client.clientId, name: client.clientName, publicKey: client.publicKey, pairedAt: Date(), member: member
+        )
         let clients = state.withLock { state in
             state.clients.removeAll { $0.id == paired.id }
             state.clients.append(paired)
@@ -752,11 +781,24 @@ public final class RemoteControlServer: Sendable {
             return (removed, gone)
         }
         if removed { updateRunningStatus() }
+        if let deviceSessions {
+            Task { await deviceSessions.disconnect(session.id) }
+        }
         browserDownloads.sessionEnded(session.id)
         if let gone, let toolRunner {
             let name = pairedClients.first { $0.id == gone }?.name ?? "Browser"
             browserCapture.clientLeft(gone, name: name, runner: toolRunner, log: log)
         }
+    }
+
+    /// The person a paired client belongs to, for `DeviceSessions`.
+    func sessionPerson(forClient clientID: String) -> SessionPerson? {
+        state.withLock { state in state.clients.first { $0.id == clientID } }.map(Self.sessionPerson(for:))
+    }
+
+    static func sessionPerson(for client: PairedClient) -> SessionPerson {
+        client.member.map { SessionPerson.member(id: $0.id, name: $0.name) }
+            ?? .pairing(clientID: client.id, name: client.name)
     }
 
     // MARK: Browser access

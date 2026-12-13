@@ -16,12 +16,12 @@ actor HostClientSession {
     nonisolated let id = UUID()
     let link: HostLink
     private let registry: DeviceRegistry
-    private let server: RemoteControlServer
+    let server: RemoteControlServer
     /// The client came through the browser's WebSocket; only browsers are offered tools.
     private let isBrowser: Bool
     private let liveCounts: HostLiveCounts
     /// The protocol version the session settled on.
-    private var version: UInt16 = 1
+    private(set) var version: UInt16 = 1
     private var mediaUpload: BrowserMediaUpload?
     private var mediaImportTask: Task<Void, Never>?
     private var appUpload: BrowserAppUpload?
@@ -35,7 +35,7 @@ actor HostClientSession {
     private var agentTask: Task<Void, Never>?
     /// Follows the registry closing sessions, so a stream does not outlive its session.
     private var closingTask: Task<Void, Never>?
-    private var streams: [UInt32: StreamPipeline] = [:]
+    private(set) var streams: [UInt32: StreamPipeline] = [:]
     private var nextStreamID: UInt32 = 1
     private var sessions: [String: any DeviceSession] = [:]
     private let input = HostInputQueue()
@@ -163,6 +163,7 @@ actor HostClientSession {
             self.clientName = clientName
             self.version = version
             server.sessionEstablished(self, clientID: clientID)
+            await joinDeviceSessions()
         case .rejected:
             // The refusal is queued; let it reach the client before closing.
             flushing = true
@@ -174,6 +175,7 @@ actor HostClientSession {
     }
 
     private func handle(_ message: ClientMessage) async {
+        guard await admitsUnderSessions(message) else { return }
         switch message {
         case .subscribeDevices:
             subscribeDevices()
@@ -559,7 +561,7 @@ actor HostClientSession {
     }
 
     /// Stops the device's streams and tells the client why.
-    private func endStreams(of deviceID: String, reason: String) async {
+    func endStreams(of deviceID: String, reason: String) async {
         for (streamID, stream) in streams where stream.deviceID == deviceID {
             await stream.stop()
             streams[streamID] = nil
@@ -787,7 +789,7 @@ actor HostClientSession {
 
     /// Logs input the device refused and tells the client why, unless it was already told this
     /// reason since the device last took input. A client before version 8 has no message for it.
-    private func refuse(_ what: String, on deviceID: String, _ error: any Error) {
+    func refuse(_ what: String, on deviceID: String, _ error: any Error) {
         let message = RemoteError(error).message
         server.log("input: \(what) failed: \(message)")
         guard refusedInput[deviceID] != message else { return }

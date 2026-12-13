@@ -51,7 +51,8 @@ public actor DeviceSessions {
         func shows(_ deviceID: String) -> Bool { shown.contains(deviceID) || touched.contains(deviceID) }
     }
 
-    private let clock: any SessionClock
+    /// The time sessions run on.
+    public nonisolated let clock: any SessionClock
     private let shutDown: @Sendable (String) async -> Void
     /// How long a session waits for its person, and how long an agent's lasts without a call.
     public private(set) var grace: TimeInterval
@@ -65,6 +66,7 @@ public actor DeviceSessions {
     private var timer: Task<Void, Never>?
     private var timerDeadline: Date?
     private var shutdowns: [UUID: Task<Void, Never>] = [:]
+    private var following: Task<Void, Never>?
 
     /// `shutDown` turns a simulator or emulator off when its session ends; it runs in a task of
     /// its own, so a slow shutdown holds up nothing else.
@@ -120,6 +122,21 @@ public actor DeviceSessions {
             }
             devices[device.id] = device
         }
+    }
+
+    /// Follows the devices the Mac serves (see `update(devices:)`) until the stream ends.
+    public func follow(_ updates: AsyncStream<[SessionDevice]>) {
+        following?.cancel()
+        following = Task { [weak self] in
+            for await devices in updates {
+                await self?.update(devices: devices)
+            }
+        }
+    }
+
+    /// The device's name as people see it, for sentences about it.
+    public func deviceName(_ deviceID: String) -> String {
+        name(of: deviceID)
     }
 
     // MARK: People
@@ -272,6 +289,7 @@ public actor DeviceSessions {
     /// started to shut down.
     public func endAll(reason: SessionNotice.Reason = .stopped) async {
         await endSessions(where: { _ in true }, reason: reason)
+        following?.cancel()
         timer?.cancel()
         timer = nil
         timerDeadline = nil
