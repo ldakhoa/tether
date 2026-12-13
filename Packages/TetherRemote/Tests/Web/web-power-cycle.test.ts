@@ -9,6 +9,7 @@ import {
   canErase,
   canRestart,
   cycleFailed,
+  STILL_RUNNING_CODE,
   cycleLate,
   cycleObserved,
   cyclePrompt,
@@ -112,15 +113,29 @@ test('without an answer in time it says so, and follows the device when it comes
   assert.equal(cycleObserved(cycle, device()).cycle, null);
 });
 
-test('a host that is still at it has not failed', () => {
+test('a host that is still at it has not failed, however it words it', () => {
+  for (const message of [
+    // The code, after any sentence.
+    `Restarting is taking a while. ${STILL_RUNNING_CODE}`,
+    // A host from before the code.
+    'restart_device took longer than 6 minutes. Tether is still at it.',
+    'erase_device took longer than 355 seconds and was stopped.',
+  ]) {
+    const step = cycleFailed(startCycle('restart', device()), message, off, false);
+    assert.equal(after(step.cycle).late, true, message);
+    assert.equal(after(step.cycle).failure, null, message);
+  }
+});
+
+test('a failure that only mentions a delay is a failure', () => {
   const step = cycleFailed(
     startCycle('restart', device()),
-    'restart_device took longer than 6 minutes. Tether is still at it.',
+    'Test iPhone was not restarted: the shutdown took longer than a minute.',
     off,
     false,
   );
-  assert.equal(after(step.cycle).late, true);
-  assert.equal(after(step.cycle).failure, null);
+  assert.equal(after(step.cycle).late, false);
+  assert.notEqual(after(step.cycle).failure, null);
 });
 
 test('a device that does not come back says it was not restarted, and why', () => {

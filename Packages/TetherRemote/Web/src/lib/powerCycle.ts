@@ -130,6 +130,13 @@ export function cycleSucceeded(cycle: PowerCycle): CycleStep {
   return { cycle: null, toast };
 }
 
+/** What a host ends its answer with when it stops waiting for a restart or an erase that goes on.
+ *  The same as `STILL_RUNNING_CODE` in `tether-core/src/tools/remote.rs`. */
+export const STILL_RUNNING_CODE = '[still-running]';
+
+/** A host from before the code sends the sentence alone, begun with the tool's name. */
+const STILL_RUNNING_BEFORE_CODES = /^(?:restart|erase)_device took longer than /;
+
 /** The call ended without saying it worked. `lost`: the connection dropped, so no answer can
  *  come; a message that says Tether is still at it is no failure either. */
 export function cycleFailed(
@@ -139,7 +146,9 @@ export function cycleFailed(
   lost: boolean,
 ): CycleStep {
   if (lost) return { cycle: { ...cycle, late: true, lost: true } };
-  if (message.includes('took longer than')) return { cycle: { ...cycle, late: true } };
+  if (message.endsWith(STILL_RUNNING_CODE) || STILL_RUNNING_BEFORE_CODES.test(message)) {
+    return { cycle: { ...cycle, late: true } };
+  }
   const reason = message.startsWith(notDone(cycle)) ? message : `${notDone(cycle)}. ${message}`;
   // A device that is running has its picture back: the reason is said once and gets out of the way.
   if (!device || device.state === 'booted') return { cycle: null, toast: reason };

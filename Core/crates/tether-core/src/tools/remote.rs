@@ -899,16 +899,7 @@ impl RemoteTools {
             _ = tokio::time::sleep(timeout) => {
                 cancel.cancel();
                 let after = super::session::describe_duration(timeout);
-                // These run as a task of their own (`lifecycle`), which nothing stops.
-                Err(ToolFailure::Failed(
-                    if matches!(spec.tool, Tool::RestartDevice | Tool::EraseDevice) {
-                        format!(
-                            "{name} took longer than {after}. Tether is still at it; the device list shows when the device is back."
-                        )
-                    } else {
-                        format!("{name} took longer than {after} and was stopped.")
-                    },
-                ))
+                Err(ToolFailure::Failed(timed_out(spec.tool, name, &after)))
             }
         };
         if let (Some(reservation), Ok(output)) = (creating, &result)
@@ -1251,9 +1242,38 @@ fn install_answer(
     }
 }
 
+/// What the answer to a restart or an erase that outlived its call ends with. The browser page
+/// matches this, not the sentence before it, which may be reworded.
+pub const STILL_RUNNING_CODE: &str = "[still-running]";
+
+/// Why a call that ran for `after` is answered before it ended.
+fn timed_out(tool: Tool, name: &str, after: &str) -> String {
+    // These two run as a task of their own (`lifecycle`), which nothing stops.
+    if matches!(tool, Tool::RestartDevice | Tool::EraseDevice) {
+        format!(
+            "{name} took longer than {after}. Tether is still at it; the device list shows when the device is back. {STILL_RUNNING_CODE}"
+        )
+    } else {
+        format!("{name} took longer than {after} and was stopped.")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_call_that_goes_on_says_so_in_code() {
+        for tool in [Tool::RestartDevice, Tool::EraseDevice] {
+            let answer = timed_out(tool, tool.name(), "6 minutes");
+            assert!(answer.ends_with(STILL_RUNNING_CODE), "{answer}");
+            // Pages from before the code know the answer by these words.
+            assert!(answer.contains("took longer than"), "{answer}");
+        }
+        let stopped = timed_out(Tool::ReadLogs, "read_logs", "60 seconds");
+        assert!(!stopped.contains(STILL_RUNNING_CODE), "{stopped}");
+        assert!(stopped.contains("was stopped"), "{stopped}");
+    }
 
     #[test]
     fn an_install_answer_keeps_the_upload_folder_out() {
