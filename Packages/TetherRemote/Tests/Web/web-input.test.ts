@@ -700,3 +700,45 @@ test('a tap the page makes goes where the element is, however the screen is turn
   assert.equal(f.input.tapAt({ x: 1, y: 1 }, { width: 200, height: 100 }), false);
   assert.equal(f.sent.length, 0);
 });
+
+test('⌘C and ⌘X are taken for the clipboard, and ⌘V is left for the browser to paste', (t) => {
+  const taken: string[] = [];
+  let takes = true;
+  const sent: any[] = [];
+  Object.assign(globalThis, { window: new EventTarget(), document: new EventTarget() });
+  const stage = new Stage();
+  const input = new InputController({
+    protocol: wasm, connection: { send: (message: unknown) => sent.push(message) },
+    mirror: { deviceId: 'test-phone', capabilities: { keyboard: true }, inputSent() {} },
+    stage, commandKey: false,
+    copy: (deviceId: string, cut: boolean) => {
+      taken.push(`${deviceId} ${cut ? 'cut' : 'copy'}`);
+      return takes;
+    },
+  } as never);
+  t.after(() => input.destroy());
+  const press = (letter: string, fields = {}) => {
+    const event = Object.assign(new Event('keydown', { cancelable: true }), {
+      code: `Key${letter.toUpperCase()}`, key: letter, isComposing: false, repeat: false,
+      metaKey: false, ctrlKey: true, altKey: false, shiftKey: false, ...fields,
+    });
+    stage.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  assert.equal(press('c'), true);
+  assert.equal(press('x', { ctrlKey: false, metaKey: true }), true);
+  // A held key copies once.
+  assert.equal(press('c', { repeat: true }), true);
+  assert.deepEqual(taken, ['test-phone copy', 'test-phone cut']);
+  assert.deepEqual(sent, []);
+  // Left alone, so that the browser fires its paste event.
+  assert.equal(press('v'), false);
+  input.setCapturesKeyboard(true);
+  assert.equal(press('v', { ctrlKey: false, metaKey: true }), false);
+  assert.deepEqual(sent, []);
+  // Where nothing takes the key it goes to the device as before.
+  takes = false;
+  assert.equal(press('c'), true);
+  assert.deepEqual(sent.map((message) => message.type), ['key']);
+});

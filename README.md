@@ -134,7 +134,8 @@ approvals are asked in a terminal.
   graphics (`tether watch`), framed too, with a toolbar, a device list, an inspector, clicks,
   scrolling, typing, zoom and recording.
 - Click to tap, drag to swipe, pinch with two fingers, type with the Mac's keyboard (Capture
-  Keyboard sends every key, shortcuts included, to the device).
+  Keyboard sends every key, shortcuts included, to the device). In the browser page, ⌘C and ⌘V
+  carry text between your computer and a simulator or emulator.
 - Drag up from the bottom edge of an iPhone or iPad simulator's mirror to go Home, including
   from the bottom of the iPhone Duo's inner display.
 - Home, lock, volume, Siri and the app switcher; the Digital Crown and side button on Apple Watch

@@ -13,6 +13,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | Install an app file (Mac app, CLI and agents; browser page) | `.app` or `.ipa` built for the simulator; the page takes `.ipa` | Signed `.app` or `.ipa`; the page takes `.ipa` | `.apk` | `.apk` |
 | Logs | Yes | Not yet | Yes | Yes |
 | Device settings, simulated location | Yes (volume is the simulator's own, on top of the Mac's; 0 mutes it) | Yes | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume, location & routes, battery, network speed & latency, cellular state, incoming calls & SMS) | Yes (appearance, text size, reduce motion, slow animations, contrast, colour filters, volume) |
+| Clipboard: copy and cut the selection (browser page, CLI and agents), read and set (CLI and agents; reading asks you) | iOS and iPadOS, not watchOS or visionOS; setting it only while the Mac does not sync pasteboards ([Copy and paste](remote.md#copy-and-paste)) | No: pasting types the text | Yes, over gRPC | No: pasting types the text |
 | Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No | No |
 | Network capture | [App Metrics](../Packages/TetherNetworkMetrics/README.md) or automatically routed Proxy | You set the proxy and trust the certificate on the device; Tether lists the steps (a browser cannot start it) | Routed automatically | Routed automatically via `adb reverse` (a browser cannot start it) |
 | Rotate | Yes | No | Yes | Yes (via `user_rotation`) |

@@ -28,18 +28,24 @@ function named(character: string): string {
   return [...character].map((part) => `U+${part.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`).join(' ');
 }
 
+/** The first protocol version whose hosts say why a device refused input (`InputRefused`). */
+export const HOST_SAYS_WHY_VERSION = 8;
+
 /**
- * Why `text` cannot be typed on `device`, or null when it can. A simulator is typed into key by
- * key, as the Mac app does it: pasting would go through the simulator's pasteboard, which Xcode
- * keeps in step with the Mac's clipboard. Android and real devices type any text.
+ * Why `text` cannot be typed on `device`, or null when it can or the host is the one to say: a
+ * simulator is typed into key by key, and whether other characters can go through its pasteboard
+ * depends on a setting of the Mac's. Only a host too old to send its reason is answered for here.
+ * Android and real devices type any text.
  */
-export function typingRefusal(device: Pick<Device, 'kind'> | null | undefined, text: string): string | null {
-  if (device?.kind !== 'simulator') return null;
+export function typingRefusal(
+  device: Pick<Device, 'kind'> | null | undefined, text: string, protocolVersion: number,
+): string | null {
+  if (device?.kind !== 'simulator' || protocolVersion >= HOST_SAYS_WHY_VERSION) return null;
   const refused = untypeable(text);
   if (!refused.length) return null;
   const shown = refused.slice(0, SHOWN_CHARACTERS).map(named).join(' ');
   const more = refused.length - SHOWN_CHARACTERS;
-  return `Nothing was typed: a simulator takes only the characters of a US keyboard, not these: ${shown}`
-    + `${more > 0 ? ` and ${more} more` : ''}. Pasting them would go through the simulator’s pasteboard, `
-    + 'which Xcode syncs to the Mac’s clipboard.';
+  return `Nothing was typed: this Tether types only the characters of a US keyboard on a simulator, not these: ${shown}`
+    + `${more > 0 ? ` and ${more} more` : ''}. Update Tether on the Mac, and turn off Edit ▸ Automatically Sync `
+    + 'Pasteboard in Simulator there, to paste them.';
 }

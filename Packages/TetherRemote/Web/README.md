@@ -281,6 +281,8 @@ acts once. While the caret is in one of the page's text fields, or a dialog is o
 and the other keys are the field's or the browser's. With **Capture Keyboard** on, they still work
 the toolbar and are not typed on the device. A shortcut whose button is missing or disabled does
 nothing. With text selected on the page, ⌘C copies that text instead of going to the device.
+Otherwise, while the device has the keys, ⌘C, ⌘X and ⌘V (with Control on a keyboard without ⌘)
+[copy and paste text](../../../docs/remote.md#copy-and-paste) between the device and your computer.
 
 The page's other keys: ⌘F filter the devices, ⌘+ ⌘− ⌘0 ⌘1 zoom (while the keyboard is not
 captured), ⌥⌘I the inspector, ⌘, Settings, ⌃⌘Z shake, and on a watch ⌘↑ ⌘↓ the Digital Crown.

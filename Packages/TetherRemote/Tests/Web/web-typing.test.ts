@@ -13,20 +13,23 @@ test('every key of a US keyboard can be typed, and each other character is named
   assert.deepEqual(untypeable('Wi-Fi café, é café 👍'), ['é', 'é', '👍']);
 });
 
-test('only a simulator is refused, and the reason names what it cannot type', () => {
+test('only a simulator on a host that says no reason is refused by the page', () => {
   const simulator = { kind: 'simulator' as const };
-  assert.equal(typingRefusal(simulator, 'Wi-Fi\n'), null);
-  assert.equal(typingRefusal({ kind: 'emulator' }, 'café'), null);
-  assert.equal(typingRefusal({ kind: 'physical' }, 'café'), null);
-  assert.equal(typingRefusal(null, 'café'), null);
-  const refusal = typingRefusal(simulator, 'café “ok”');
+  assert.equal(typingRefusal(simulator, 'Wi-Fi\n', 7), null);
+  assert.equal(typingRefusal({ kind: 'emulator' }, 'café', 7), null);
+  assert.equal(typingRefusal({ kind: 'physical' }, 'café', 7), null);
+  assert.equal(typingRefusal(null, 'café', 7), null);
+  // A host from the version that sends InputRefused decides, and says why itself.
+  assert.equal(typingRefusal(simulator, 'café', 8), null);
+  assert.equal(typingRefusal(simulator, 'café', 9), null);
+  const refusal = typingRefusal(simulator, 'café “ok”', 7);
   assert.match(refusal!, /^Nothing was typed/);
   assert.match(refusal!, /not these: é “ ”\./);
-  assert.match(refusal!, /Mac’s clipboard/);
+  assert.match(refusal!, /turn off Edit ▸ Automatically Sync Pasteboard/);
 });
 
 test('a character with nothing to see is named by its number, and a long list is cut', () => {
   const simulator = { kind: 'simulator' as const };
-  assert.match(typingRefusal(simulator, 'a b')!, /not these: U\+00A0\./);
-  assert.match(typingRefusal(simulator, 'àâäçéèê')!, / é and 2 more\./);
+  assert.match(typingRefusal(simulator, 'a\u00a0b', 7)!, /not these: U\+00A0\./);
+  assert.match(typingRefusal(simulator, 'àâäçéèê', 7)!, / é and 2 more\./);
 });

@@ -32,6 +32,18 @@ export const SHORTCUTS: Record<ShortcutAction, Shortcut> = {
   sidebar: { code: 'KeyS', control: true, symbols: '⌃⌘S' },
 };
 
+/**
+ * The keys the stage takes for the clipboard while the device has the keyboard. Control stands
+ * for Command on a keyboard without one (see `clipboardChord`).
+ */
+export const CLIPBOARD_SHORTCUTS = {
+  // Brings what the device copies to this computer.
+  copy: { code: 'KeyC', symbols: '⌘C' },
+  cut: { code: 'KeyX', symbols: '⌘X' },
+  // Types this computer's clipboard text on the device.
+  paste: { code: 'KeyV', symbols: '⌘V' },
+} as const satisfies Record<string, Shortcut>;
+
 /** The page's text fields: while the caret is in one, a key is the field's. */
 const TEXT_FIELDS = 'textarea, select, [contenteditable]:not([contenteditable="false"]), '
   + 'input:not([type]), input[type="text"], input[type="search"], input[type="url"], '

@@ -3,6 +3,7 @@
 import { isModifierUsage, modifierBits, usageForCode } from './hid.ts';
 import { PINCH_SLOP, pinchFingers, pinchStartSpan, pinchWheelFactor } from './pinch.ts';
 import { crownTurnForKey, crownTurnForWheel, type CrownTurn } from './crown.ts';
+import { clipboardChord, hasCommandKey } from './clipboard.ts';
 import { elementRect } from './tools.ts';
 import type { Connection } from './connection.ts';
 import type { Mirror, TouchTarget } from './mirror.ts';
@@ -92,6 +93,13 @@ export interface InputControllerOptions {
   /** Pasted text as it is to be typed, or null when the device cannot type it. */
   prepareText?: (text: string) => string | null;
   /**
+   * Takes ⌘C or ⌘X to bring what the device copies to this computer; `press` sends the key after
+   * all. False leaves the key to go to the device as any other (see `DeviceCopier`).
+   */
+  copy?: (deviceId: string, cut: boolean, press: () => void) => boolean;
+  /** Whether this computer's keyboard has a ⌘ key; without one Control copies and pastes. */
+  commandKey?: boolean;
+  /**
    * How to turn the device's Digital Crown, or null when it has none (only an Apple Watch does).
    * Scrolling over its screen, and ⌘↑ or ⌘↓, then turn the crown; ⌥-scroll still drags.
    */
@@ -105,6 +113,8 @@ export class InputController {
   #stage: HTMLElement;
   #touchVisuals: InputControllerOptions['touchVisuals'];
   #prepareText?: (text: string) => string | null;
+  #copy: InputControllerOptions['copy'];
+  #commandKey: boolean;
   #crownFor?: (deviceId: string) => ((turn: CrownTurn) => void) | null;
   #capturesKeyboard = false;
   #held = false;
@@ -121,8 +131,12 @@ export class InputController {
   #optionMarked = false;
   #cleanups: Array<() => void> = [];
 
-  constructor({ protocol, connection, mirror, stage, touchVisuals, prepareText, crownFor }: InputControllerOptions) {
+  constructor({
+    protocol, connection, mirror, stage, touchVisuals, prepareText, copy, commandKey = hasCommandKey(), crownFor,
+  }: InputControllerOptions) {
     this.#prepareText = prepareText;
+    this.#copy = copy;
+    this.#commandKey = commandKey;
     this.#crownFor = crownFor;
     this.#protocol = protocol;
     this.#connection = connection;
@@ -810,16 +824,27 @@ export class InputController {
         return;
       }
     }
+    const chord = clipboardChord(event, this.#commandKey);
     // ⌘C with text selected on the page copies that text, whatever has the keyboard.
-    if (event.metaKey && event.code === 'KeyC' && globalThis.getSelection?.()?.toString()) return;
+    if ((chord === 'copy' || (event.metaKey && event.code === 'KeyC'))
+      && globalThis.getSelection?.()?.toString()) return;
     if (!this.#mirror.capabilities?.keyboard) return;
+    // Left to the browser, whose paste event brings this computer's text (see `#paste`).
+    if (chord === 'paste') return;
     if (event.isComposing || event.key === 'Process') return;
     if (!captured && event.code === 'Tab') return;
     const usage = usageForCode(event.code);
     if (usage === undefined || isModifierUsage(usage)) return;
     if (event.metaKey && !captured && !DEVICE_COMMAND_KEYS.has(event.code)) return;
     event.preventDefault();
-    this.#send({ type: 'key', deviceId, usage, modifiers: modifierBits(event) });
+    const message = { type: 'key', deviceId, usage, modifiers: modifierBits(event) };
+    const press = () => this.#send(message);
+    if ((chord === 'copy' || chord === 'cut') && this.#copy) {
+      // A held key copies once.
+      if (event.repeat) return;
+      if (this.#copy(deviceId, chord === 'cut', press)) return;
+    }
+    press();
   }
 
   #paste(event: ClipboardEvent): void {

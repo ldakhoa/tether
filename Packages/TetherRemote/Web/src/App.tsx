@@ -23,7 +23,8 @@ import { keepRoutes } from './lib/routes.ts';
 import { formatBytes } from './lib/network.ts';
 import { framedScreenshotPNG } from './lib/framedScreenshot.ts';
 import { captureName, downloadURL, parseRecordingReply, saveURL } from './lib/saving.ts';
-import { normalizeText, typingRefusal } from './lib/typing.ts';
+import { normalizeText, typingRefusal, untypeable } from './lib/typing.ts';
+import { DeviceCopier, PASTE_TOO_LARGE, pasteTooLarge, type CopyAnswer } from './lib/clipboard.ts';
 import { Mirror } from './lib/mirror.ts';
 import { bench } from './lib/bench.ts';
 import { loadProtocol } from './lib/protocol.ts';
@@ -790,6 +791,20 @@ export function App() {
           .then((result) => { if (result.type === 'tool' && result.isError) throw new Error(result.text); }),
         (error) => showToast(forPeople(errorMessage(error))),
       );
+      // ⌘C and ⌘X: the host presses the key and sends back what the device copied.
+      const copier = new DeviceCopier({
+        offered: () => (offeredToolsRef.current.length
+          ? offeredToolsRef.current.some((tool) => tool.name === 'copy_selection') : null),
+        copy: async (deviceId, cut) => {
+          const result = await connection.request((requestId) =>
+            callToolMessage(requestId, deviceId, 'copy_selection', { cut, format: 'json' }));
+          if (result.type !== 'tool') throw new Error('Tether sent no answer to the copy.');
+          if (result.isError) throw new Error(forPeople(result.text));
+          return JSON.parse(result.text) as CopyAnswer;
+        },
+        deviceName: (deviceId) => devicesRef.current.find((entry) => entry.id === deviceId)?.name,
+        say: showToast,
+      });
       // The single view's input, and each canvas device's, are made alike.
       const makeInput = (shown: Mirror, target: HTMLElement, touches: TouchStore) => new InputController({
         protocol,
@@ -800,10 +815,12 @@ export function App() {
         prepareText: (text) => {
           const typed = normalizeText(text);
           const device = devicesRef.current.find((entry) => entry.id === shown.deviceId);
-          const refusal = typingRefusal(device, typed);
+          const refusal = pasteTooLarge(typed)
+            ? PASTE_TOO_LARGE : typingRefusal(device, typed, connection.protocolVersion);
           if (refusal) showToast(refusal);
           return refusal ? null : typed;
         },
+        copy: (deviceId, cut, press) => copier.take(deviceId, cut, press),
         crownFor: (deviceId) => {
           const device = devicesRef.current.find((entry) => entry.id === deviceId);
           if (!hasDigitalCrown(device, offeredToolsRef.current.map((tool) => tool.name))) return null;
@@ -895,6 +912,7 @@ export function App() {
         connection.on('disconnected', () => {
           toolsSession += 1;
           input.cancelAll();
+          copier.reset();
           setDevicesReady(false);
           setOfferedTools([]);
         }),
@@ -1599,11 +1617,14 @@ export function App() {
   const sendText = useCallback((text: string) => {
     const mirror = mirrorRef.current;
     const connection = connectionRef.current;
-    if (!mirror?.deviceId || !connection || !text) return null;
+    if (!mirror?.deviceId || !connection || !text) return { refusal: null, keep: false };
     const typed = normalizeText(text);
-    const refusal = typingRefusal(devicesRef.current.find((entry) => entry.id === mirror.deviceId), typed);
+    const device = devicesRef.current.find((entry) => entry.id === mirror.deviceId);
+    const refusal = pasteTooLarge(typed)
+      ? PASTE_TOO_LARGE : typingRefusal(device, typed, connection.protocolVersion);
     if (!refusal) connection.send({ type: 'text', deviceId: mirror.deviceId, text: typed });
-    return refusal;
+    // The host may still refuse what only its pasteboard can carry, so the box keeps that text.
+    return { refusal, keep: device?.kind === 'simulator' && untypeable(typed).length > 0 };
   }, []);
 
   const copyScreen = useCallback(async () => {

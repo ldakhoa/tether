@@ -9,8 +9,11 @@ interface TypeTextDialogProps {
   open: boolean;
   deviceName: string;
   onClose: () => void;
-  /** Sends the text, or says why it cannot be typed. */
-  onSend: (text: string) => string | null;
+  /**
+   * Sends the text, or says why it cannot be typed. `keep` is for text the device may yet refuse:
+   * it stays in the box for another try.
+   */
+  onSend: (text: string) => { refusal: string | null; keep: boolean };
 }
 
 export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDialogProps) {
@@ -33,10 +36,10 @@ export function TypeTextDialog({ open, deviceName, onClose, onSend }: TypeTextDi
 
   function submit() {
     if (!text) return;
-    const reason = onSend(text);
+    const { refusal: reason, keep } = onSend(text);
     setRefusal(reason);
     if (reason) return;
-    setText('');
+    if (!keep) setText('');
     onClose();
   }
 

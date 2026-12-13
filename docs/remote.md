@@ -57,6 +57,40 @@ A [fleet hub](fleet.md) serves the page for many Macs from one address for a tea
 - Media import into a simulator's Photos or an Android emulator's gallery, by drag and drop or
   More Actions ▸ Import Media….
 
+### Copy and paste
+
+Text goes both ways between the device and the computer the page is on, while the device has the
+keys (the bar says **Device**):
+
+- **⌘C** and **⌘X** (Ctrl+C and Ctrl+X on a keyboard without ⌘) copy or cut on the device, and the
+  text lands on your computer's clipboard. A browser lets a page write the clipboard over HTTPS or
+  on `localhost` only; opened any other way, the text stays on the device and the page says so. It
+  also says when nothing was copied, as with nothing selected, and when the device has not answered
+  in 5 seconds.
+- **⌘V** (Ctrl+V) types your computer's clipboard text into the device's focused field, 1 MB at
+  most.
+
+| Device | Copy and cut to your computer | Paste |
+| --- | --- | --- |
+| Android emulator that Tether controls over gRPC | Yes | Any text |
+| iOS or iPadOS simulator | Yes | What a US keyboard types; other text while the Mac does not sync pasteboards (below), 256 KiB at most |
+| watchOS or visionOS simulator | No | What a US keyboard types |
+| Real iPhone or iPad, real Android device, emulator without gRPC | No | What the device can type |
+
+Where copying does not work, the keys go to the device as any other and the page says once why.
+
+Simulator's **Edit ▸ Automatically Sync Pasteboard**, on the Mac, keeps every simulator's
+pasteboard and the Mac's clipboard the same. A simulator's pasteboard is then the Mac's clipboard,
+so Tether does not write it: text a US keyboard cannot type is refused, with that reason. Turn the
+setting off in Simulator, or with
+`defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false`, to paste it. Tether
+reads the setting each time and never changes it. A Mac that serves several people should have it
+off: with it on, what one person copies in a simulator reaches the Mac's clipboard and the other
+simulators.
+
+Agents and the `tether` command can copy the selection too, and read and set a device's clipboard;
+reading it asks you first ([The `tether` command](cli.md)).
+
 ### The canvas
 
 The Several Devices button in the title bar lays several devices side by side on one dotted
