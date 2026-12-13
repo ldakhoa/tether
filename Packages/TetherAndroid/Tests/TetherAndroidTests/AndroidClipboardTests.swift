@@ -17,7 +17,7 @@ struct AndroidClipboardTests {
         /// What Copy on the device does.
         func deviceCopies(_ text: String) { state.withLock { $0.text = text } }
 
-        func copy(mayEmpty: Bool = true) -> EmulatorCopy {
+        func copy(mayEmpty: Bool = true, putsBack: Bool = true) -> EmulatorCopy {
             EmulatorCopy(
                 read: { self.text },
                 write: { text in
@@ -26,7 +26,7 @@ struct AndroidClipboardTests {
                         $0.writes.append(text)
                     }
                 },
-                mayEmpty: mayEmpty)
+                mayEmpty: mayEmpty, putsBack: putsBack)
         }
     }
 
@@ -88,6 +88,27 @@ struct AndroidClipboardTests {
         }
         #expect(other == "after")
         #expect(clipboard.writes.isEmpty)
+    }
+
+    @Test func aCutOfTheSameTextIsSeenAndNothingIsPutBackAfterOne() async throws {
+        let same = Clipboard("same")
+        let cut = try await same.copy(putsBack: false).run(wait: wait, interval: interval) { same.deviceCopies("same") }
+        #expect(cut == "same")
+
+        // What the guest holds may be more than it hands over: writing would replace it.
+        let unseen = Clipboard("before")
+        let nothing = try await unseen.copy(putsBack: false).run(wait: wait, interval: interval) {}
+        #expect(nothing == nil)
+        #expect(unseen.writes == [""])
+
+        // A key that never ran cut nothing.
+        let failing = Clipboard("before")
+        await #expect(throws: DeviceError.operationFailed("no key")) {
+            _ = try await failing.copy(putsBack: false).run(wait: wait, interval: interval) {
+                throw DeviceError.operationFailed("no key")
+            }
+        }
+        #expect(failing.text == "before")
     }
 
     @Test func textTooLongToGiveBackIsNotTakenAway() async throws {

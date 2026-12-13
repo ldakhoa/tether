@@ -4,15 +4,18 @@ import TetherCore
 /// Copy or Cut on an emulator, and the text that put on its clipboard.
 ///
 /// An emulator gives no sign when the text copied is the text its clipboard already holds. So where
-/// nothing else shares that clipboard it is emptied before Copy, and put back when Copy copied
-/// nothing. Where something may share it, it is left alone, and the same text copied again reads as
-/// nothing copied. So it is for Cut, which may have put there more than the emulator hands over:
-/// putting the old text back would then lose what was cut.
+/// nothing else shares that clipboard it is emptied before the key, and put back when Copy copied
+/// nothing. Cut may have put there more than the emulator hands over, which putting the old text
+/// back would lose, so after a Cut that brought nothing the clipboard stays as the key left it.
+/// Where something may share the clipboard it is only read, and the same text copied again reads as
+/// nothing copied.
 struct EmulatorCopy: Sendable {
     var read: @Sendable () async throws -> String
     var write: @Sendable (String) async throws -> Void
-    /// False for Cut, and for an emulator with a window, which passes its clipboard on to the Mac's.
+    /// False for an emulator with a window, which passes its clipboard on to the Mac's.
     var mayEmpty: Bool
+    /// False for Cut.
+    var putsBack = true
 
     func run(
         wait: Duration = ClipboardCopy.wait, interval: Duration = ClipboardCopy.interval,
@@ -24,7 +27,7 @@ struct EmulatorCopy: Sendable {
         if emptied { try await write("") }
         do {
             let copied = try await ClipboardCopy.run(read: read, press: press, wait: wait, interval: interval)
-            if copied == nil, emptied { await putBack(before) }
+            if copied == nil, emptied, putsBack { await putBack(before) }
             return copied
         } catch {
             if emptied { await putBack(before) }
@@ -68,7 +71,8 @@ extension AndroidSession {
         let copy = EmulatorCopy(
             read: { try await controller.clipboard() },
             write: { try await controller.setClipboard($0) },
-            mayEmpty: !cut && emulator?.hasWindow == false)
+            mayEmpty: emulator?.hasWindow == false,
+            putsBack: !cut)
         let key = cut ? AndroidDebugActions.cutKeyCode : AndroidDebugActions.copyKeyCode
         return try await copy.run {
             try await self.adb.check("input keyevent \(key)", operation: cut ? "cutting" : "copying")
