@@ -30,14 +30,14 @@ export function McpPill({ store, deviceId, onShowAllActivity }: McpPillProps) {
         aria-description={status}
         title={status}
         data-driving={driving ? 'true' : undefined}
-        className="flex flex-none items-center justify-center gap-[5px] h-[36px] px-3.5 rounded-full border-0 bg-accent text-on-accent hover:bg-accent-hover text-[13px] font-semibold whitespace-nowrap transition-colors max-[520px]:px-[11px]"
+        className="flex flex-none items-center justify-center gap-[5px] h-[36px] px-3.5 rounded-full border-0 bg-accent text-on-accent hover:bg-accent-hover text-[13px] font-semibold whitespace-nowrap transition-colors max-[520px]:px-[11px] @max-[408px]/device-bar:px-[11px]"
       >
         <Sparkle
           className={`w-[14px] h-[14px] flex-none ${driving ? 'motion-safe:animate-pulse' : ''}`}
           strokeWidth={2.2}
           aria-hidden
         />
-        <span className="max-[520px]:sr-only">MCP</span>
+        <span className="max-[520px]:sr-only @max-[408px]/device-bar:sr-only">MCP</span>
       </Popover.Trigger>
 
       <Popover.Portal>

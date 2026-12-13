@@ -1,6 +1,6 @@
 // The title bar above the mirror canvas, matching the Mac app's CanvasToolbar: sidebar toggle,
 // device name/system, Capture Keyboard, Zoom (Out / Fit / 1:1 / In), Take Offline, Design Tools,
-// Device Frame,
+// Device Frame (where the bar is narrow, Zoom and Take Offline are in More Actions),
 // More Actions (Type Text, Hide Keyboard, Copy Screen, Inspect Views, Show Touches, the System items,
 // Lock, Volume, Mute, Siri or Assistant, Import Media, Reconnect, Start/Shut Down, Settings), and
 // the Right Inspector toggle.
@@ -33,14 +33,15 @@ import {
   Eraser,
   RotateCcw,
 } from 'lucide-react';
-import { useSyncExternalStore } from 'react';
-import type { Ref } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import type { Ref, RefObject } from 'react';
 import { SHORTCUTS } from '../lib/shortcuts.ts';
 import { assistantButton, muteMenuItem } from '../lib/deviceActions.ts';
 import { supportsButton } from '../lib/frameButtons.ts';
 import type { SystemActionName, SystemMenuItem } from '../lib/deviceActions.ts';
 import type { OfflineControl } from '../lib/offline.ts';
 import { describeSystem } from '../lib/devices.ts';
+import { titleBarIsCompact } from '../lib/titleBar.ts';
 import type {
   DesignToolsState,
   Device,
@@ -60,20 +61,19 @@ import { DesignToolsPopover } from './DesignToolsPopover.tsx';
 import { OfflineButton } from './OfflineToggle.tsx';
 import { Icon } from './Icon.tsx';
 
-/** A window as narrow as a phone's, where the offline button moves into More Actions so that
- *  nothing is pushed off the bar. */
-const PHONE_LAYOUT = '(max-width: 479px)';
-
-function useMatches(query: string): boolean {
-  return useSyncExternalStore(
-    (changed) => {
-      const list = matchMedia(query);
-      list.addEventListener('change', changed);
-      return () => list.removeEventListener('change', changed);
-    },
-    () => matchMedia(query).matches,
-    () => false,
-  );
+/** Whether the bar is too narrow for all of its controls, as its own width changes. */
+function useCompactBar(bar: RefObject<HTMLElement | null>): boolean {
+  const [compact, setCompact] = useState(false);
+  useLayoutEffect(() => {
+    const element = bar.current;
+    if (!element) return undefined;
+    const measure = () => setCompact(titleBarIsCompact(element.getBoundingClientRect().width));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [bar]);
+  return compact;
 }
 
 const SYSTEM_ICONS: Record<SystemActionName, typeof Bell> = {
@@ -252,13 +252,14 @@ export function Titlebar({
       ? <Check className="w-3.5 h-3.5" strokeWidth={2} aria-hidden />
       : <span className="inline-block w-3.5" aria-hidden />
   );
-  const phone = useMatches(PHONE_LAYOUT);
+  const bar = useRef<HTMLElement>(null);
+  const narrow = useCompactBar(bar);
   const subtitle = canvasActive ? canvasSubtitle : device
     ? [describeSystem(device), activeDisplayLabel].filter(Boolean).join(' · ')
     : '';
 
   return (
-    <header className="relative z-10 flex flex-none items-center gap-3 h-[52px] px-4">
+    <header ref={bar} className="relative z-10 flex flex-none items-center gap-3 h-[52px] px-4">
       <MacTooltip label="Show Sidebar" shortcut={SHORTCUTS.sidebar.symbols}>
         <button
           ref={showSidebarButtonRef}
@@ -328,7 +329,7 @@ export function Titlebar({
           </button>
         </MacTooltip>
 
-        <div className="capsule titlebar-capsule" role="group" aria-label="Zoom" hidden={gridActive}>
+        <div className="capsule titlebar-capsule" role="group" aria-label="Zoom" hidden={gridActive || narrow}>
           <MacTooltip label="Zoom Out" shortcut="⌘−">
             <button
               id="button-zoom-out"
@@ -382,7 +383,7 @@ export function Titlebar({
         </div>
 
         <div className="capsule titlebar-capsule">
-          {offline && !phone && !gridActive && !canvasActive && (
+          {offline && !narrow && !gridActive && !canvasActive && (
             <OfflineButton control={offline} onClick={onToggleOffline} />
           )}
 
@@ -425,9 +426,28 @@ export function Titlebar({
               </button>
             )}
           >
+            {narrow && !gridActive && (
+              <>
+                <MacMenuItem
+                  label="Zoom In"
+                  shortcut="⌘+"
+                  disabled={!canZoom || !zoom.canZoomIn}
+                  onClick={onZoomIn}
+                />
+                <MacMenuItem
+                  label="Zoom Out"
+                  shortcut="⌘−"
+                  disabled={!canZoom || !zoom.canZoomOut}
+                  onClick={onZoomOut}
+                />
+                <MacMenuItem label="Zoom to Fit" shortcut="⌘0" disabled={!canZoom} onClick={onZoomFit} />
+                <MacMenuItem label="Actual Size" shortcut="⌘1" disabled={!canZoom} onClick={onZoomActual} />
+                <MacMenuSeparator />
+              </>
+            )}
             {device && (
               <>
-                {offline && phone && !canvasActive && (
+                {offline && narrow && !canvasActive && (
                   <MacMenuItem
                     icon={<Icon name="airplane" className="icon w-3.5 h-3.5" />}
                     label={offline.label}
