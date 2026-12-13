@@ -475,6 +475,11 @@ public final class PhysicalDeviceSession: DeviceSession {
         try await driver.withClient { try await $0.perform(.typeText, DriverWire.TypeText(text: text, bundleID: nil)) }
     }
 
+    static let clipboardReason =
+        "The clipboard of a real iPhone or iPad cannot be reached from here. Pasting still types the text."
+
+    public var clipboardUnavailable: String? { Self.clipboardReason }
+
     public func pressButton(_ button: HardwareButton) async throws {
         let driver = try requireDriver("the \(button.rawValue) button")
         switch button {

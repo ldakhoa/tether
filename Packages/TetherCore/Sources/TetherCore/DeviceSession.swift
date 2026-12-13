@@ -180,6 +180,19 @@ public protocol DeviceSession: AnyObject, Sendable {
     func addMedia(_ fileURLs: [URL]) async throws
     func pasteText(_ text: String, insert: Bool) async throws
 
+    // MARK: Clipboard
+
+    /// Why Tether cannot reach this device's clipboard, in a sentence for a person. Nil where it
+    /// can, though writing may still be refused (see `setClipboardText`).
+    var clipboardUnavailable: String? { get }
+    /// The text on the device's clipboard, empty when it holds none.
+    func clipboardText() async throws -> String
+    /// Puts `text` on the device's clipboard without pasting it.
+    func setClipboardText(_ text: String) async throws
+    /// Presses Copy, or Cut, on the device and returns what that put on its clipboard; see
+    /// `ClipboardCopy`. Nil when nothing was copied.
+    func copySelection(cut: Bool) async throws -> String?
+
     func openURL(_ url: URL) async throws
     /// Copies the app's data container into `directory` as an `.xcappdata` package (the form
     /// Xcode opens) and returns where it is.
@@ -249,6 +262,20 @@ extension DeviceSession {
 
     public func pasteText(_ text: String, insert: Bool) async throws {
         throw DeviceError.unsupported("pasting text")
+    }
+
+    public var clipboardUnavailable: String? { "Tether cannot reach this device's clipboard." }
+
+    public func clipboardText() async throws -> String {
+        throw DeviceError.operationFailed(clipboardUnavailable ?? "Tether cannot read this device's clipboard.")
+    }
+
+    public func setClipboardText(_ text: String) async throws {
+        throw DeviceError.operationFailed(clipboardUnavailable ?? "Tether cannot write this device's clipboard.")
+    }
+
+    public func copySelection(cut: Bool) async throws -> String? {
+        throw DeviceError.operationFailed(clipboardUnavailable ?? "Tether cannot copy on this device.")
     }
 
     public var display: (any DeviceDisplay)? { nil }

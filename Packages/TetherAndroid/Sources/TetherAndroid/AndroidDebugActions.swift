@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 enum AndroidDebugActions {
     /// `KEYCODE_PASTE`: pastes the clipboard into the focused field.
     static let pasteKeyCode = 279
+    static let copyKeyCode = 278
+    static let cutKeyCode = 277
 
     /// The foreground app hears `onTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL)`, the nearest thing
     /// Android has to a memory warning for an app in use.

@@ -40,7 +40,7 @@ public final class SimulatorSession: DeviceSession {
     let crashReportsDirectory: URL
     /// Where the library that routes this simulator's apps through a capture proxy is built.
     let networkRouteDirectory: URL
-    private var guest: SimulatorGuest { SimulatorGuest(simctl: simctl, udid: device.id.rawValue) }
+    var guest: SimulatorGuest { SimulatorGuest(simctl: simctl, udid: device.id.rawValue) }
 
     init(
         device: DeviceDescriptor, bridgeDevice: TSBDevice, display: SimulatorDisplay?, hid: TSBHIDClient?, orientation: OrientationMonitor?, simctl: Simctl,
@@ -611,13 +611,11 @@ public final class SimulatorSession: DeviceSession {
     /// Types with the hardware keyboard, one keystroke per character, so it works for any text
     /// the US layout can produce, at any length, with newlines and tabs.
     ///
-    /// Text outside the US layout (accents, emoji, CJK) is refused rather than pasted. Pasting
-    /// would mean writing the simulator's pasteboard, and with Xcode 27.2 CoreSimulatorService
-    /// copies a simulator's pasteboard to the Mac's clipboard whenever Simulator.app's "Automatically
-    /// Sync Pasteboard" preference is on (the default), even when Simulator.app is not running:
-    /// text put on an iOS 26.3 simulator's pasteboard appeared on the Mac clipboard. `simctl
-    /// pbcopy` also silently stores nothing on that runtime. Tether never touches the Mac clipboard,
-    /// so it does not paste.
+    /// Text outside the US layout (accents, emoji, CJK) goes on the pasteboard and is pasted, but
+    /// only while Simulator's "Automatically Sync Pasteboard" preference is off. While it is on
+    /// (the default) CoreSimulatorService copies a simulator's pasteboard to the Mac's clipboard,
+    /// even when Simulator.app is not running, and Tether never touches the Mac clipboard: the
+    /// text is then refused. See `SimulatorPasteboardSync`.
     ///
     /// Before the first text typed into a simulator, AutoFill Passwords is turned off in it (see
     /// `SimulatorGuest.passwordAutoFillKey`). Otherwise the first character typed into a sign-up
@@ -629,9 +627,8 @@ public final class SimulatorSession: DeviceSession {
     public func typeText(_ text: String) async throws {
         guard capabilities.contains(.keyboard) else { throw DeviceError.unsupported("keyboard input") }
         guard let strokes = USKeyboardLayout.keystrokes(for: text) else {
-            let sample = text.first { USKeyboardLayout.keystroke(for: $0) == nil }.map { " (\"\($0)\")" } ?? ""
-            throw DeviceError.unsupported(
-                "typing characters outside the US keyboard layout\(sample) on a simulator: pasting them would go through the simulator pasteboard, which Xcode syncs to the Mac clipboard")
+            try await typeThroughPasteboard(text)
+            return
         }
         try checkOpen()
         let platform = device.platform
