@@ -1,0 +1,415 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import TetherRemoteHost
+
+/// A value tests share with the closures they hand out.
+final class Shared<Value: Sendable>: Sendable {
+    private let mutex: Mutex<Value>
+
+    init(_ value: Value) { mutex = Mutex(value) }
+
+    func withLock<Result: Sendable>(_ body: (inout Value) -> Result) -> Result {
+        mutex.withLock { body(&$0) }
+    }
+}
+
+/// The rules of `DeviceSessions`, on a clock moved by hand.
+@Suite("Device sessions")
+struct DeviceSessionsTests {
+    static let ana = SessionPerson.member(id: "member-a", name: "Ana")
+    static let ben = SessionPerson.member(id: "member-b", name: "Ben")
+    static let atMac = SessionPerson.pairing(clientID: "00000000-0000-0000-0000-00000000A001", name: "Test Browser")
+    static let phone = "00000000-0000-0000-0000-00000000B001"
+    static let tablet = "00000000-0000-0000-0000-00000000B002"
+    static let realPhone = "00000000-0000-0000-0000-00000000B003"
+
+    /// The sessions under test, a clock, the devices shut down and what each connection heard.
+    final class Fixture: Sendable {
+        let clock = ManualSessionClock()
+        let shutDowns = Shared<[String]>([])
+        let sessions: DeviceSessions
+        let heard = Shared<[UUID: Heard]>([:])
+
+        struct Heard {
+            var states: [DeviceSessionState] = []
+            var lost: [String] = []
+            var notices: [SessionNotice] = []
+        }
+
+        init(grace: TimeInterval = 300) {
+            let shutDowns = self.shutDowns
+            sessions = DeviceSessions(grace: grace, clock: clock) { id in shutDowns.withLock { $0.append(id) } }
+        }
+
+        func devices(phoneRunning: Bool = true, tabletRunning: Bool = false, realRunning: Bool = true) async {
+            await sessions.update(devices: [
+                SessionDevice(id: DeviceSessionsTests.phone, name: "Test iPhone", isRunning: phoneRunning, isReal: false),
+                SessionDevice(id: DeviceSessionsTests.tablet, name: "Test iPad", isRunning: tabletRunning, isReal: false),
+                SessionDevice(id: DeviceSessionsTests.realPhone, name: "Test Phone", isRunning: realRunning, isReal: true),
+            ])
+        }
+
+        func connect(_ person: SessionPerson) async -> UUID {
+            let id = UUID()
+            let heard = self.heard
+            heard.withLock { $0[id] = Heard() }
+            await sessions.connect(id, person: person, listener: SessionListener(
+                changed: { states in heard.withLock { $0[id]?.states = states } },
+                lost: { device, _ in heard.withLock { $0[id]?.lost.append(device) } },
+                notice: { notice in heard.withLock { $0[id]?.notices.append(notice) } }
+            ))
+            return id
+        }
+
+        func heard(_ id: UUID) -> Heard { heard.withLock { $0[id] ?? Heard() } }
+
+        func advance(_ seconds: TimeInterval) async {
+            clock.advance(by: seconds)
+            await sessions.tick()
+        }
+    }
+
+    @Test func showingAFreeDeviceMakesItThePersons() async throws {
+        let f = Fixture()
+        let ana = await f.connect(Self.ana)
+        await f.sessions.show(ana, devices: [Self.phone])
+        let state = try #require(await f.sessions.state(of: Self.phone))
+        #expect(state.holder == .person(Self.ana))
+        #expect(state.since == f.clock.now)
+        #expect(!state.isWaiting)
+        #expect(f.heard(ana).states == [state])
+    }
+
+    @Test func aStreamOrAMessageStartsASessionToo() async throws {
+        let f = Fixture()
+        let ana = await f.connect(Self.ana)
+        #expect(await f.sessions.open(ana, Self.phone, for: .view) == nil)
+        #expect(await f.sessions.state(of: Self.phone)?.holder == .person(Self.ana))
+        #expect(await f.sessions.open(ana, Self.tablet, for: .control) == nil)
+        #expect(await f.sessions.state(of: Self.tablet)?.holder == .person(Self.ana))
+    }
+
+    @Test func someoneElsesDeviceIsRefused() async throws {
+        let f = Fixture()
+        let ana = await f.connect(Self.ana)
+        let ben = await f.connect(Self.ben)
+        await f.sessions.show(ana, devices: [Self.phone])
+        let held = try #require(await f.sessions.state(of: Self.phone))
+        #expect(await f.sessions.open(ben, Self.phone, for: .view) == Optional(.held(held)))
+        #expect(await f.sessions.open(ben, Self.phone, for: .control) == Optional(.held(held)))
+        // Showing it does not take it.
+        await f.sessions.show(ben, devices: [Self.phone])
+        #expect(await f.sessions.state(of: Self.phone) == held)
+        #expect(await f.sessions.agentCall(Self.phone) == Optional(.held(held)))
+    }
+
+    @Test func twoTabsOfOnePersonAreOneSession() async throws {
+        let f = Fixture()
+        let first = await f.connect(Self.ana)
+        let second = await f.connect(Self.ana)
+        await f.sessions.show(first, devices: [Self.phone])
+        #expect(await f.sessions.open(second, Self.phone, for: .control) == nil)
+        await f.sessions.disconnect(first)
+        #expect(await f.sessions.state(of: Self.phone)?.isWaiting == false)
+        await f.sessions.disconnect(second)
+        #expect(await f.sessions.state(of: Self.phone)?.isWaiting == true)
+    }
+
+    @Test func leavingStartsTheGracePeriodAndComingBackResumes() async throws {
+        let f = Fixture()
+        let tab = await f.connect(Self.ana)
+        await f.sessions.show(tab, devices: [Self.phone])
+        let since = f.clock.now
+        await f.sessions.disconnect(tab)
+        let waiting = try #require(await f.sessions.state(of: Self.phone))
+        #expect(waiting.waitingUntil == since.addingTimeInterval(300))
+        await f.advance(299)
+        // Another browser of the same member, a minute short of the deadline.
+        let laptop = await f.connect(Self.ana)
+        await f.sessions.show(laptop, devices: [Self.phone])
+        let resumed = try #require(await f.sessions.state(of: Self.phone))
+        #expect(!resumed.isWaiting)
+        #expect(resumed.since == since)
+        await f.advance(3600)
+        #expect(await f.sessions.state(of: Self.phone)?.holder == .person(Self.ana))
+    }
+
+    @Test func aPageReloadDoesNotEndTheSession() async throws {
+        let f = Fixture()
+        let tab = await f.connect(Self.ana)
+        await f.sessions.show(tab, devices: [Self.phone])
+        await f.sessions.disconnect(tab)
+        await f.advance(2)
+        let reloaded = await f.connect(Self.ana)
+        await f.sessions.show(reloaded, devices: [Self.phone])
+        await f.advance(600)
+        #expect(await f.sessions.state(of: Self.phone)?.isWaiting == false)
+        #expect(f.heard(reloaded).notices.isEmpty)
+    }
+
+    @Test func theGracePeriodRunningOutEndsTheSessionAndTellsThePersonOnReturn() async throws {
+        let f = Fixture()
+        await f.devices()
+        let tab = await f.connect(Self.ana)
+        await f.sessions.show(tab, devices: [Self.phone])
+        await f.sessions.disconnect(tab)
+        await f.advance(300)
+        #expect(await f.sessions.state(of: Self.phone) == nil)
+        let back = await f.connect(Self.ana)
+        let notices = f.heard(back).notices
+        #expect(notices == [SessionNotice(deviceID: Self.phone, deviceName: "Test iPhone", reason: .expired, at: f.clock.now)])
+        // Once.
+        let again = await f.connect(Self.ana)
+        #expect(f.heard(again).notices.isEmpty)
+    }
+
+    @Test func closingTheCanvasMakesEveryDeviceWait() async throws {
+        let f = Fixture()
+        let tab = await f.connect(Self.ana)
+        let nine = Set((1...9).map { "00000000-0000-0000-0000-00000000C00\($0)" })
+        await f.sessions.show(tab, devices: nine)
+        #expect(await f.sessions.states().count == 9)
+        await f.sessions.show(tab, devices: [])
+        let states = await f.sessions.states()
+        #expect(states.count == 9)
+        #expect(states.allSatisfy { $0.isWaiting && $0.holder == .person(Self.ana) })
+    }
+
+    @Test func endSessionFreesTheDeviceAtOnce() async throws {
+        let f = Fixture()
+        let ana = await f.connect(Self.ana)
+        let ben = await f.connect(Self.ben)
+        await f.sessions.show(ana, devices: [Self.phone])
+        #expect(await f.sessions.endSession(ben, Self.phone) == Optional(.notHeld))
+        #expect(await f.sessions.endSession(ana, Self.phone) == nil)
+        #expect(await f.sessions.state(of: Self.phone) == nil)
+        #expect(f.heard(ana).lost == [Self.phone])
+        #expect(f.heard(ana).notices.isEmpty)
+        #expect(await f.sessions.open(ben, Self.phone, for: .control) == nil)
+    }
+
+    @Test func aWaitingSessionCanBeTakenOverAndItsPersonIsToldWhoAndWhen() async throws {
+        let f = Fixture()
+        await f.devices()
+        let ana = await f.connect(Self.ana)
+        let ben = await f.connect(Self.ben)
+        await f.sessions.show(ana, devices: [Self.phone])
+        // Connected and showing it: Ana keeps it.
+        let present = try #require(await f.sessions.state(of: Self.phone))
+        #expect(await f.sessions.takeOver(ben, Self.phone) == Optional(.holderPresent(present)))
+        await f.sessions.disconnect(ana)
+        await f.advance(60)
+        #expect(await f.sessions.takeOver(ben, Self.phone) == nil)
+        let taken = try #require(await f.sessions.state(of: Self.phone))
+        #expect(taken.holder == .person(Self.ben))
+        #expect(taken.since == f.clock.now)
+        #expect(!taken.isWaiting)
+        let back = await f.connect(Self.ana)
+        #expect(f.heard(back).notices == [
+            SessionNotice(deviceID: Self.phone, deviceName: "Test iPhone", reason: .takenOver(by: .person(Self.ben)), at: f.clock.now)
+        ])
+    }
+
+    @Test func aPersonConnectedButNotShowingTheDeviceCanLoseIt() async throws {
+        let f = Fixture()
+        let ana = await f.connect(Self.ana)
+        let ben = await f.connect(Self.ben)
+        await f.sessions.show(ana, devices: [Self.phone])
+        await f.sessions.show(ana, devices: [])
+        #expect(await f.sessions.takeOver(ben, Self.phone) == nil)
+        // Ana is connected, so she is told at once.
+        #expect(f.heard(ana).notices.map(\.reason) == [.takenOver(by: .person(Self.ben))])
+    }
+
+    @Test func anAgentsCallStartsItsSessionAndAPersonsDeviceRefusesIt() async throws {
+        let f = Fixture()
+        let ana = await f.connect(Self.ana)
+        #expect(await f.sessions.agentCall(Self.phone) == nil)
+        let driving = try #require(await f.sessions.state(of: Self.phone))
+        #expect(driving.holder == .anAgent)
+        // Anyone may watch; nobody may send it input.
+        #expect(await f.sessions.open(ana, Self.phone, for: .view) == nil)
+        #expect(await f.sessions.open(ana, Self.phone, for: .control) == Optional(.agentDriving(driving)))
+        await f.sessions.show(ana, devices: [Self.tablet])
+        let held = try #require(await f.sessions.state(of: Self.tablet))
+        #expect(await f.sessions.agentCall(Self.tablet) == Optional(.held(held)))
+    }
+
+    @Test func takingControlFromAnAgentRefusesTheAgentUntilThePersonIsDone() async throws {
+        let f = Fixture()
+        let ana = await f.connect(Self.ana)
+        let ben = await f.connect(Self.ben)
+        _ = await f.sessions.agentCall(Self.phone)
+        _ = await f.sessions.open(ben, Self.phone, for: .view)
+        // Even a connected agent loses the device: an agent never counts as present.
+        #expect(await f.sessions.takeOver(ana, Self.phone) == nil)
+        #expect(await f.sessions.state(of: Self.phone)?.holder == .person(Self.ana))
+        // Ben was watching; the picture is no longer his to see.
+        #expect(f.heard(ben).lost == [Self.phone])
+        #expect(await f.sessions.agentCall(Self.phone) == Optional(.held(try #require(await f.sessions.state(of: Self.phone)))))
+        #expect(await f.sessions.endSession(ana, Self.phone) == nil)
+        #expect(await f.sessions.agentCall(Self.phone) == nil)
+    }
+
+    @Test func anAgentsSessionEndsAfterTheGracePeriodWithNoCall() async throws {
+        let f = Fixture()
+        _ = await f.sessions.agentCall(Self.phone)
+        await f.advance(200)
+        _ = await f.sessions.agentCall(Self.phone)
+        await f.advance(200)
+        #expect(await f.sessions.state(of: Self.phone)?.holder == .anAgent)
+        await f.advance(100)
+        #expect(await f.sessions.state(of: Self.phone) == nil)
+    }
+
+    @Test func anAgentCanLetGo() async throws {
+        let f = Fixture()
+        #expect(await f.sessions.agentDone(Self.phone) == false)
+        _ = await f.sessions.agentCall(Self.phone)
+        #expect(await f.sessions.agentDone(Self.phone))
+        #expect(await f.sessions.state(of: Self.phone) == nil)
+    }
+
+    @Test func aDeviceIsShutDownOnlyIfItsSessionStartedIt() async throws {
+        let f = Fixture()
+        await f.devices(phoneRunning: true, tabletRunning: false)
+        let ana = await f.connect(Self.ana)
+        await f.sessions.show(ana, devices: [Self.phone, Self.tablet, Self.realPhone])
+        // Ana starts the tablet; the phone was running already.
+        await f.devices(phoneRunning: true, tabletRunning: true)
+        _ = await f.sessions.endSession(ana, Self.phone)
+        _ = await f.sessions.endSession(ana, Self.tablet)
+        _ = await f.sessions.endSession(ana, Self.realPhone)
+        await f.sessions.finishShutdowns()
+        #expect(f.shutDowns.withLock { $0 } == [Self.tablet])
+    }
+
+    @Test func aRealDeviceIsNeverTurnedOff() async throws {
+        let f = Fixture()
+        await f.devices(realRunning: false)
+        let ana = await f.connect(Self.ana)
+        await f.sessions.show(ana, devices: [Self.realPhone])
+        await f.devices(realRunning: true)
+        _ = await f.sessions.endSession(ana, Self.realPhone)
+        await f.sessions.finishShutdowns()
+        #expect(f.shutDowns.withLock { $0 }.isEmpty)
+    }
+
+    @Test func aDeviceStartedForAWaitingSessionIsShutDownWhenItExpires() async throws {
+        let f = Fixture()
+        await f.devices(tabletRunning: false)
+        let ana = await f.connect(Self.ana)
+        await f.sessions.show(ana, devices: [Self.tablet])
+        await f.devices(tabletRunning: true)
+        await f.sessions.disconnect(ana)
+        await f.advance(300)
+        await f.sessions.finishShutdowns()
+        #expect(f.shutDowns.withLock { $0 } == [Self.tablet])
+    }
+
+    @Test func aTakenOverSessionKeepsTheDutyToShutTheDeviceDown() async throws {
+        let f = Fixture()
+        await f.devices(tabletRunning: false)
+        let ana = await f.connect(Self.ana)
+        let ben = await f.connect(Self.ben)
+        await f.sessions.show(ana, devices: [Self.tablet])
+        await f.devices(tabletRunning: true)
+        await f.sessions.disconnect(ana)
+        _ = await f.sessions.takeOver(ben, Self.tablet)
+        await f.sessions.finishShutdowns()
+        #expect(f.shutDowns.withLock { $0 }.isEmpty)
+        _ = await f.sessions.endSession(ben, Self.tablet)
+        await f.sessions.finishShutdowns()
+        #expect(f.shutDowns.withLock { $0 } == [Self.tablet])
+    }
+
+    @Test func aRemovedPairingEndsItsSessionsAndFreesTheDevices() async throws {
+        let f = Fixture()
+        let tab = await f.connect(Self.atMac)
+        await f.sessions.show(tab, devices: [Self.phone])
+        await f.sessions.endSessions(ofPerson: Self.atMac.key)
+        #expect(await f.sessions.state(of: Self.phone) == nil)
+        #expect(f.heard(tab).lost == [Self.phone])
+        #expect(f.heard(tab).notices.map(\.reason) == [.revoked])
+    }
+
+    @Test func aRemovedInviteEndsTheMembersSessions() async throws {
+        let f = Fixture()
+        let ana = await f.connect(Self.ana)
+        let ben = await f.connect(Self.ben)
+        let mac = await f.connect(Self.atMac)
+        await f.sessions.show(ana, devices: [Self.phone])
+        await f.sessions.show(ben, devices: [Self.tablet])
+        await f.sessions.show(mac, devices: [Self.realPhone])
+        await f.sessions.endSessions(ofMembersNotIn: ["member-b"])
+        #expect(await f.sessions.states().map(\.deviceID) == [Self.tablet, Self.realPhone])
+    }
+
+    @Test func stoppingEndsEverySessionAndShutsDownWhatTheyStarted() async throws {
+        let f = Fixture()
+        await f.devices(phoneRunning: true, tabletRunning: false)
+        let ana = await f.connect(Self.ana)
+        await f.sessions.show(ana, devices: [Self.phone, Self.tablet])
+        await f.devices(phoneRunning: true, tabletRunning: true)
+        await f.sessions.endAll()
+        #expect(await f.sessions.states().isEmpty)
+        #expect(f.shutDowns.withLock { $0 } == [Self.tablet])
+        #expect(f.heard(ana).notices.map(\.reason) == [.stopped, .stopped])
+    }
+
+    @Test func aDroppedLinkThatComesBackWithinTheGracePeriodKeepsEverySession() async throws {
+        let f = Fixture()
+        // A hub restart drops every circuit at once.
+        let ana = await f.connect(Self.ana)
+        let ben = await f.connect(Self.ben)
+        await f.sessions.show(ana, devices: [Self.phone])
+        await f.sessions.show(ben, devices: [Self.tablet])
+        await f.sessions.disconnect(ana)
+        await f.sessions.disconnect(ben)
+        await f.advance(30)
+        let ana2 = await f.connect(Self.ana)
+        let ben2 = await f.connect(Self.ben)
+        await f.sessions.show(ana2, devices: [Self.phone])
+        await f.sessions.show(ben2, devices: [Self.tablet])
+        await f.advance(1000)
+        #expect(await f.sessions.states().map(\.holder) == [.person(Self.ana), .person(Self.ben)])
+        #expect(await f.sessions.states().allSatisfy { !$0.isWaiting })
+    }
+
+    @Test func aStreamStoppedByAnOlderClientLetsTheDeviceWait() async throws {
+        let f = Fixture()
+        let app = await f.connect(Self.atMac)
+        _ = await f.sessions.open(app, Self.phone, for: .view)
+        await f.sessions.release(app, Self.phone)
+        #expect(await f.sessions.state(of: Self.phone)?.isWaiting == true)
+    }
+
+    @Test func theGracePeriodCanChangeAndShortensOnlyNewWaits() async throws {
+        let f = Fixture()
+        let ana = await f.connect(Self.ana)
+        await f.sessions.show(ana, devices: [Self.phone])
+        await f.sessions.show(ana, devices: [])
+        await f.sessions.setGrace(60)
+        await f.sessions.show(ana, devices: [Self.tablet])
+        await f.sessions.show(ana, devices: [])
+        await f.advance(60)
+        #expect(await f.sessions.states().map(\.deviceID) == [Self.phone])
+    }
+
+    @Test func theTimerEndsDueSessionsOnItsOwn() async throws {
+        let f = Fixture(grace: 10)
+        let updates = await f.sessions.updates()
+        var iterator = updates.makeAsyncIterator()
+        #expect(await iterator.next() == [])
+        let ana = await f.connect(Self.ana)
+        await f.sessions.show(ana, devices: [Self.phone])
+        #expect(await iterator.next()?.first?.isWaiting == false)
+        await f.sessions.disconnect(ana)
+        #expect(await iterator.next()?.first?.isWaiting == true)
+        // Wait for the timer to sleep on the clock, then move it past the deadline.
+        while f.clock.sleeperCount == 0 { await Task.yield() }
+        f.clock.advance(by: 10)
+        #expect(await iterator.next() == [])
+    }
+}
