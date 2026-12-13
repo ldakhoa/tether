@@ -248,6 +248,8 @@ actor HostClientSession {
                                   offset: Int(offset), totalBytes: Int(totalBytes), data: data)
         case .cancelAppUpload(let deviceID):
             cancelAppUpload(deviceID: deviceID)
+        case .showDevices, .endSession, .takeOver:
+            await handleSessionMessage(message)
         }
     }
 

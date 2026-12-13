@@ -362,6 +362,20 @@ pub enum ClientMessage {
     CancelAppUpload {
         device_id: String,
     },
+    /// The devices the page shows now; needs version 10.
+    ShowDevices {
+        device_ids: Vec<String>,
+    },
+    /// Ends this person's session on a device; needs version 10.
+    EndSession {
+        request_id: u32,
+        device_id: String,
+    },
+    /// Takes a waiting or agent-driven device over; needs version 10.
+    TakeOver {
+        request_id: u32,
+        device_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -516,6 +530,21 @@ impl From<ClientMessage> for remote::ClientMessage {
                 data: data.into_vec(),
             },
             ClientMessage::CancelAppUpload { device_id } => R::CancelAppUpload { device_id },
+            ClientMessage::ShowDevices { device_ids } => R::ShowDevices { device_ids },
+            ClientMessage::EndSession {
+                request_id,
+                device_id,
+            } => R::EndSession {
+                request_id,
+                device_id,
+            },
+            ClientMessage::TakeOver {
+                request_id,
+                device_id,
+            } => R::TakeOver {
+                request_id,
+                device_id,
+            },
             ClientMessage::MediaUploadChunk {
                 request_id,
                 device_id,
@@ -682,6 +711,21 @@ impl From<remote::ClientMessage> for ClientMessage {
                 data: ByteBuf::from(data),
             },
             R::CancelAppUpload { device_id } => ClientMessage::CancelAppUpload { device_id },
+            R::ShowDevices { device_ids } => ClientMessage::ShowDevices { device_ids },
+            R::EndSession {
+                request_id,
+                device_id,
+            } => ClientMessage::EndSession {
+                request_id,
+                device_id,
+            },
+            R::TakeOver {
+                request_id,
+                device_id,
+            } => ClientMessage::TakeOver {
+                request_id,
+                device_id,
+            },
             R::MediaUploadChunk {
                 request_id,
                 device_id,
@@ -1015,6 +1059,76 @@ impl From<remote::RemoteActivity> for Activity {
     }
 }
 
+/// Who holds a device: `{ kind: "you" }`, `{ kind: "person", name }` or `{ kind: "agent" }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SessionHolder {
+    You,
+    Person {
+        name: String,
+    },
+    Agent {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+}
+
+impl From<remote::RemoteSessionHolder> for SessionHolder {
+    fn from(holder: remote::RemoteSessionHolder) -> Self {
+        match holder {
+            remote::RemoteSessionHolder::You => Self::You,
+            remote::RemoteSessionHolder::Person { name } => Self::Person { name },
+            remote::RemoteSessionHolder::Agent { name } => Self::Agent { name },
+        }
+    }
+}
+
+/// One device's session: `{ deviceId, holder, sinceMs, waitingMsLeft? }`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceSession {
+    pub device_id: String,
+    pub holder: SessionHolder,
+    /// When it started, in milliseconds since 1970 on the host's clock.
+    pub since_ms: f64,
+    /// While it waits for its person: milliseconds left when the host sent it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_ms_left: Option<f64>,
+}
+
+impl From<remote::RemoteDeviceSession> for DeviceSession {
+    fn from(session: remote::RemoteDeviceSession) -> Self {
+        Self {
+            device_id: session.device_id,
+            holder: session.holder.into(),
+            since_ms: session.since_ms as f64,
+            waiting_ms_left: session.waiting_ms_left.map(|ms| ms as f64),
+        }
+    }
+}
+
+/// Why a session ended: `{ kind: "takenOver", by }`, `{ kind: "expired" }`, `{ kind: "revoked" }`
+/// or `{ kind: "stopped" }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SessionEndReason {
+    TakenOver { by: String },
+    Expired,
+    Revoked,
+    Stopped,
+}
+
+impl From<remote::RemoteSessionEndReason> for SessionEndReason {
+    fn from(reason: remote::RemoteSessionEndReason) -> Self {
+        match reason {
+            remote::RemoteSessionEndReason::TakenOver { by } => Self::TakenOver { by },
+            remote::RemoteSessionEndReason::Expired => Self::Expired,
+            remote::RemoteSessionEndReason::Revoked => Self::Revoked,
+            remote::RemoteSessionEndReason::Stopped => Self::Stopped,
+        }
+    }
+}
+
 /// How to connect one kind of agent: `{ client, snippet, hint }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AgentSetup {
@@ -1144,6 +1258,18 @@ pub enum Event {
     InputRefused {
         device_id: String,
         message: String,
+    },
+    /// Who holds each device, on a host that keeps one person per device (version 10). A device
+    /// missing from `sessions` is free.
+    DeviceSessions {
+        sessions: Vec<DeviceSession>,
+    },
+    /// A session of this person's ended without them (version 10): shown once.
+    SessionEnded {
+        device_id: String,
+        device_name: String,
+        reason: SessionEndReason,
+        at_ms: f64,
     },
     StreamEnded {
         stream_id: u32,
@@ -1276,6 +1402,15 @@ impl From<remote::HostMessage> for Event {
                 setup: agents.setup.into_iter().map(Into::into).collect(),
             },
             R::InputRefused { device_id, message } => Event::InputRefused { device_id, message },
+            R::DeviceSessions { sessions } => Event::DeviceSessions {
+                sessions: sessions.into_iter().map(Into::into).collect(),
+            },
+            R::SessionEnded(ended) => Event::SessionEnded {
+                device_id: ended.device_id,
+                device_name: ended.device_name,
+                reason: ended.reason.into(),
+                at_ms: ended.at_ms as f64,
+            },
             R::StreamEnded { stream_id, reason } => Event::StreamEnded { stream_id, reason },
             R::Pong {
                 nonce,
@@ -1506,6 +1641,17 @@ mod tests {
                 data: vec![1, 2, 3],
             },
             remote::ClientMessage::CancelAppUpload {
+                device_id: "A".into(),
+            },
+            remote::ClientMessage::ShowDevices {
+                device_ids: vec!["A".into(), "B".into()],
+            },
+            remote::ClientMessage::EndSession {
+                request_id: 9,
+                device_id: "A".into(),
+            },
+            remote::ClientMessage::TakeOver {
+                request_id: 10,
                 device_id: "A".into(),
             },
         ];
@@ -1754,6 +1900,74 @@ mod tests {
         assert_eq!(
             serde_json::to_value(event).unwrap(),
             json!({ "type": "inputRefused", "deviceId": "A", "message": "Touch input needs set-up." })
+        );
+    }
+
+    #[test]
+    fn session_messages_take_the_page_shape() {
+        let page: ClientMessage =
+            serde_json::from_value(json!({ "type": "showDevices", "deviceIds": ["A"] })).unwrap();
+        assert_eq!(
+            remote::ClientMessage::from(page),
+            remote::ClientMessage::ShowDevices {
+                device_ids: vec!["A".into()]
+            }
+        );
+        let page: ClientMessage =
+            serde_json::from_value(json!({ "type": "takeOver", "requestId": 3, "deviceId": "A" }))
+                .unwrap();
+        assert_eq!(
+            remote::ClientMessage::from(page),
+            remote::ClientMessage::TakeOver {
+                request_id: 3,
+                device_id: "A".into()
+            }
+        );
+        let event = Event::from(remote::ClientEvent::Message(
+            remote::HostMessage::DeviceSessions {
+                sessions: vec![
+                    remote::RemoteDeviceSession {
+                        device_id: "A".into(),
+                        holder: remote::RemoteSessionHolder::Person { name: "Ana".into() },
+                        since_ms: 1_800_000_000_000,
+                        waiting_ms_left: Some(240_000),
+                    },
+                    remote::RemoteDeviceSession {
+                        device_id: "B".into(),
+                        holder: remote::RemoteSessionHolder::Agent { name: None },
+                        since_ms: 1_800_000_000_000,
+                        waiting_ms_left: None,
+                    },
+                    remote::RemoteDeviceSession {
+                        device_id: "C".into(),
+                        holder: remote::RemoteSessionHolder::You,
+                        since_ms: 1_800_000_000_000,
+                        waiting_ms_left: None,
+                    },
+                ],
+            },
+        ));
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({ "type": "deviceSessions", "sessions": [
+                { "deviceId": "A", "holder": { "kind": "person", "name": "Ana" },
+                  "sinceMs": 1_800_000_000_000.0, "waitingMsLeft": 240_000.0 },
+                { "deviceId": "B", "holder": { "kind": "agent" }, "sinceMs": 1_800_000_000_000.0 },
+                { "deviceId": "C", "holder": { "kind": "you" }, "sinceMs": 1_800_000_000_000.0 },
+            ] })
+        );
+        let event = Event::from(remote::ClientEvent::Message(
+            remote::HostMessage::SessionEnded(remote::RemoteSessionEnded {
+                device_id: "A".into(),
+                device_name: "Test iPhone".into(),
+                reason: remote::RemoteSessionEndReason::TakenOver { by: "Ben".into() },
+                at_ms: 1_800_000_060_000,
+            }),
+        ));
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({ "type": "sessionEnded", "deviceId": "A", "deviceName": "Test iPhone",
+                    "reason": { "kind": "takenOver", "by": "Ben" }, "atMs": 1_800_000_060_000.0 })
         );
     }
 

@@ -1647,6 +1647,59 @@ mod tests {
         }
     }
 
+    /// A page on version 10 and a host on 9 (an older Mac), and the other way round: neither side
+    /// sends the session messages the other could not decode.
+    #[test]
+    fn session_messages_are_only_sent_on_version_ten() {
+        let (host_key, client_key, paired, trusted) = paired_once();
+        for (host_max, client_max) in [(9, 10), (10, 9), (10, 10)] {
+            let mut host_config = host_config(&host_key);
+            host_config.versions.max = host_max;
+            let mut client_config = client_config(&client_key);
+            client_config.versions.max = client_max;
+            let client = ClientConnection::connect(client_config, paired.clone()).unwrap();
+            let host = HostConnection::new(
+                host_config,
+                vec![trusted.clone()],
+                Arc::new(PairingGate::new()),
+            )
+            .unwrap();
+            let mut pair = Pair {
+                client,
+                host,
+                client_events: vec![],
+                host_events: vec![],
+            };
+            pair.pump().unwrap();
+            let version = host_max.min(client_max);
+            assert_eq!(pair.client.version(), Some(version));
+
+            let show = ClientMessage::TakeOver {
+                request_id: 1,
+                device_id: "A".into(),
+            };
+            let sessions = HostMessage::DeviceSessions { sessions: vec![] };
+            if version < 10 {
+                let refused = Err(ProtocolError::NeedsVersion {
+                    needed: 10,
+                    session: version,
+                });
+                assert_eq!(pair.client.send(&show), refused);
+                assert_eq!(pair.host.send(sessions), refused);
+                assert!(pair.client.take_outgoing().is_empty());
+            } else {
+                pair.client.send(&show).unwrap();
+                pair.host.send(sessions.clone()).unwrap();
+                pair.pump().unwrap();
+                assert_eq!(pair.host_events.last(), Some(&HostEvent::Message(show)));
+                assert_eq!(
+                    pair.client_events.last(),
+                    Some(&ClientEvent::Message(sessions))
+                );
+            }
+        }
+    }
+
     #[test]
     fn versions_that_do_not_overlap_are_refused_with_the_hosts_range() {
         let mut config = client_config(&generate_keypair());

@@ -27,7 +27,11 @@ use serde::{Deserialize, Serialize};
 /// - 9: adds installing an app a browser uploads (`AppUploadChunk`, `CancelAppUpload`), which the
 ///   host installs only once its person approves. Only used on a session that settled on 9 or
 ///   later.
-pub const PROTOCOL_VERSION: u16 = 9;
+/// - 10: adds device sessions on a host that keeps one person per device: what a client shows
+///   (`ShowDevices`), ending and taking over a session (`EndSession`, `TakeOver`), who holds each
+///   device (`DeviceSessions`) and why a session ended without its person (`SessionEnded`). An
+///   older client is refused someone else's device through the replies and `InputRefused`.
+pub const PROTOCOL_VERSION: u16 = 10;
 /// The oldest version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 

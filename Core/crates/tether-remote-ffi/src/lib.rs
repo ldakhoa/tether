@@ -353,6 +353,37 @@ pub struct RemoteAgents {
 }
 
 #[uniffi::remote(Enum)]
+pub enum RemoteSessionHolder {
+    You,
+    Person { name: String },
+    Agent { name: Option<String> },
+}
+
+#[uniffi::remote(Record)]
+pub struct RemoteDeviceSession {
+    pub device_id: String,
+    pub holder: RemoteSessionHolder,
+    pub since_ms: u64,
+    pub waiting_ms_left: Option<u64>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum RemoteSessionEndReason {
+    TakenOver { by: String },
+    Expired,
+    Revoked,
+    Stopped,
+}
+
+#[uniffi::remote(Record)]
+pub struct RemoteSessionEnded {
+    pub device_id: String,
+    pub device_name: String,
+    pub reason: RemoteSessionEndReason,
+    pub at_ms: u64,
+}
+
+#[uniffi::remote(Enum)]
 pub enum GoodbyeReason {
     ServerStopping,
     Revoked,
@@ -474,6 +505,20 @@ pub enum ClientMessage {
     CancelAppUpload {
         device_id: String,
     },
+    /// The devices the client shows now (version 10).
+    ShowDevices {
+        device_ids: Vec<String>,
+    },
+    /// Ends this person's session on a device (version 10).
+    EndSession {
+        request_id: u32,
+        device_id: String,
+    },
+    /// Takes a waiting or agent-driven device over (version 10).
+    TakeOver {
+        request_id: u32,
+        device_id: String,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -522,6 +567,12 @@ pub enum HostMessage {
         device_id: String,
         message: String,
     },
+    /// Who holds each device, on a host that keeps one person per device (version 10).
+    DeviceSessions {
+        sessions: Vec<RemoteDeviceSession>,
+    },
+    /// A session of this client's person ended without them (version 10).
+    SessionEnded(RemoteSessionEnded),
 }
 
 #[uniffi::remote(Enum)]

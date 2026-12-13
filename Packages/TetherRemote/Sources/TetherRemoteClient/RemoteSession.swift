@@ -522,6 +522,10 @@ final class SessionCore: Sendable {
             self.agents.send(agents)
         case .inputRefused(let deviceID, let message):
             inputRefusals.send(InputRefusal(deviceID: deviceID, message: message))
+        case .deviceSessions, .sessionEnded:
+            // The app has no screens for sessions: a device someone else holds refuses its stream
+            // and its input with a sentence, which the app shows as it shows any refusal.
+            break
         case .streamEnded(let streamID, let reason):
             removeStream(streamID, reason: reason)
         case .pong(let nonce, let clientTime, let hostTime):
