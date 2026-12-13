@@ -285,6 +285,21 @@ struct DeviceSessionsTests {
         #expect(f.shutDowns.withLock { $0 } == [Self.tablet])
     }
 
+    @Test func aDeviceThatWasRunningStaysOnAfterARestartInItsSession() async throws {
+        let f = Fixture()
+        await f.devices(phoneRunning: true, tabletRunning: false)
+        let ana = await f.connect(Self.ana)
+        await f.sessions.show(ana, devices: [Self.phone, Self.tablet])
+        // Ana restarts the phone, which ran before her session, and starts and restarts the tablet.
+        await f.devices(phoneRunning: false, tabletRunning: true)
+        await f.devices(phoneRunning: true, tabletRunning: false)
+        await f.devices(phoneRunning: true, tabletRunning: true)
+        _ = await f.sessions.endSession(ana, Self.phone)
+        _ = await f.sessions.endSession(ana, Self.tablet)
+        await f.sessions.finishShutdowns()
+        #expect(f.shutDowns.withLock { $0 } == [Self.tablet])
+    }
+
     @Test func aRealDeviceIsNeverTurnedOff() async throws {
         let f = Fixture()
         await f.devices(realRunning: false)

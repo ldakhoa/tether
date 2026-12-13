@@ -16,8 +16,8 @@ import Foundation
 /// which the agent's calls on it are refused until that person's session ends.
 ///
 /// A device that was off when it was taken, and started while it was held, is shut down when it
-/// becomes free again. A device that was already running is left running, and a real device is
-/// never turned off.
+/// becomes free again. A device that was already running is left running, also when it was
+/// restarted or erased while it was held, and a real device is never turned off.
 ///
 /// The grace period runs on a `SessionClock`, so tests move time by hand.
 public actor DeviceSessions {
@@ -31,7 +31,10 @@ public actor DeviceSessions {
         var waitingUntil: Date?
         /// When an agent's session ends without another tool call.
         var agentDeadline: Date?
-        /// The device went from off to running while it was held.
+        /// The device was off when it was taken. One that was running is never shut down for the
+        /// session, however often it went off and on while it was held.
+        var offWhenTaken = false
+        /// The device was off when it was taken and went from off to running while it was held.
         var startedDevice = false
 
         func state(for deviceID: String) -> DeviceSessionState {
@@ -116,7 +119,7 @@ public actor DeviceSessions {
     /// The devices the Mac serves, after every change: whether each runs, and its name for notices.
     public func update(devices list: [SessionDevice]) {
         for device in list {
-            if var hold = holds[device.id], device.isRunning, devices[device.id]?.isRunning == false {
+            if var hold = holds[device.id], hold.offWhenTaken, device.isRunning, devices[device.id]?.isRunning == false {
                 hold.startedDevice = true
                 holds[device.id] = hold
             }
@@ -166,7 +169,7 @@ public actor DeviceSessions {
         entry.touched = []
         connections[connection] = entry
         for deviceID in added.sorted() where holds[deviceID] == nil {
-            holds[deviceID] = newHold(for: .person(entry.person))
+            holds[deviceID] = newHold(for: .person(entry.person), on: deviceID)
         }
         settle()
     }
@@ -177,7 +180,7 @@ public actor DeviceSessions {
         guard var entry = connections[connection] else { return nil }
         switch holds[deviceID] {
         case nil:
-            holds[deviceID] = newHold(for: .person(entry.person))
+            holds[deviceID] = newHold(for: .person(entry.person), on: deviceID)
         case let hold? where hold.holder.key == entry.person.key:
             break
         case let hold? where hold.holder.isAgent:
@@ -221,7 +224,7 @@ public actor DeviceSessions {
         let now = clock.now
         switch holds[deviceID] {
         case nil:
-            holds[deviceID] = newHold(for: me)
+            holds[deviceID] = newHold(for: me, on: deviceID)
         case let hold? where hold.holder.key == me.key:
             break
         case var hold?:
@@ -250,7 +253,7 @@ public actor DeviceSessions {
     public func agentCall(_ deviceID: String, agent: SessionHolder = .anAgent) -> SessionRefusal? {
         switch holds[deviceID] {
         case nil:
-            holds[deviceID] = newHold(for: agent)
+            holds[deviceID] = newHold(for: agent, on: deviceID)
         case var hold? where hold.holder.key == agent.key:
             hold.agentDeadline = clock.now.addingTimeInterval(grace)
             holds[deviceID] = hold
@@ -329,9 +332,12 @@ public actor DeviceSessions {
 
     // MARK: Inside
 
-    private func newHold(for holder: SessionHolder) -> Hold {
+    private func newHold(for holder: SessionHolder, on deviceID: String) -> Hold {
         let now = clock.now
-        return Hold(holder: holder, since: now, agentDeadline: holder.isAgent ? now.addingTimeInterval(grace) : nil)
+        return Hold(
+            holder: holder, since: now, agentDeadline: holder.isAgent ? now.addingTimeInterval(grace) : nil,
+            offWhenTaken: devices[deviceID]?.isRunning == false
+        )
     }
 
     /// Frees a device. `reason` is nil when the holder ended the session themselves.
