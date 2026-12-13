@@ -19,6 +19,9 @@ pub const NOTHING_COPIED: &str = "Nothing was copied. Is something selected on t
 /// What `get_clipboard` says of a clipboard with no text on it.
 pub const EMPTY_CLIPBOARD: &str = "The device's clipboard holds no text.";
 
+/// Added to it for an emulator, which gives no sign of a selection it could not hand over.
+pub const EMULATOR_LIMIT: &str = "An emulator hands over 32 KiB of text at most.";
+
 const TOO_LARGE: &str =
     "The copied text is larger than 1 MB, too large to send. It is on the device's clipboard.";
 
@@ -27,7 +30,7 @@ fn metadata(tool: Tool) -> (&'static str, &'static str, &'static str) {
         Tool::CopySelection => (
             "copy_selection",
             "Copy the selection",
-            "Press Copy (or Cut, with cut) on the device and return the text that put on its clipboard. What was on the clipboard before is never returned: when nothing new arrives within about 3 seconds, the call says that nothing was copied. On Android emulators and on iOS and iPadOS simulators.",
+            "Press Copy (or Cut, with cut) on the device and return the text that put on its clipboard. What was on the clipboard before is never returned: when nothing new arrives within about 3 seconds, the call says that nothing was copied. On Android emulators, which hand over 32 KiB at most, and on iOS and iPadOS simulators.",
         ),
         Tool::GetClipboard => (
             "get_clipboard",
@@ -37,7 +40,7 @@ fn metadata(tool: Tool) -> (&'static str, &'static str, &'static str) {
         Tool::SetClipboard => (
             "set_clipboard",
             "Set the clipboard",
-            "Put text on the device's clipboard without pasting it; an empty text empties it. On Android emulators, and on iOS and iPadOS simulators only while Simulator's Automatically Sync Pasteboard is off, since with it on the text would replace this Mac's clipboard. To enter text into a field, use type_text.",
+            "Put text on the device's clipboard without pasting it; an empty text empties it. On Android emulators, which take 32 KiB at most, and on iOS and iPadOS simulators only while Simulator's Automatically Sync Pasteboard is off, since with it on the text would replace this Mac's clipboard. To enter text into a field, use type_text.",
         ),
         _ => unreachable!(),
     }
@@ -184,7 +187,11 @@ async fn copy(
         return not_copied(false, reason);
     }
     let Some(text) = session.copy_selection(cut).await? else {
-        return not_copied(true, NOTHING_COPIED.into());
+        let reason = match session.device().kind {
+            DeviceKind::Emulator => format!("{NOTHING_COPIED} {EMULATOR_LIMIT}"),
+            _ => NOTHING_COPIED.into(),
+        };
+        return not_copied(true, reason);
     };
     let answer = if json {
         json!({"copied": true, "text": text}).to_string()

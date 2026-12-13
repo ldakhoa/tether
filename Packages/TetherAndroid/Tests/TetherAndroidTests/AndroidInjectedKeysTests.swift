@@ -73,4 +73,11 @@ struct AndroidInjectedKeysTests {
             "input text ''".count + AndroidInjectedKeys.textCommandLength, "input text 'aaa'".count,
         ])
     }
+
+    @Test func longTextIsPastedRatherThanTyped() {
+        #expect(!AndroidSession.pastesWholeText(bytes: 200, injectsKeys: true))
+        #expect(AndroidSession.pastesWholeText(bytes: 201, injectsKeys: true))
+        #expect(!AndroidSession.pastesWholeText(bytes: 64 * 1024, injectsKeys: false))
+        #expect(AndroidSession.pastesWholeText(bytes: 64 * 1024 + 1, injectsKeys: false))
+    }
 }

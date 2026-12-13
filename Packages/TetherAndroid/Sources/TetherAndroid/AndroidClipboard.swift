@@ -4,13 +4,14 @@ import TetherCore
 /// Copy or Cut on an emulator, and the text that put on its clipboard.
 ///
 /// An emulator gives no sign when the text copied is the text its clipboard already holds. So where
-/// nothing else shares that clipboard it is emptied before the key, and put back when the key
-/// copied nothing. Where something may share it, it is left alone, and the same text copied again
-/// reads as nothing copied.
+/// nothing else shares that clipboard it is emptied before Copy, and put back when Copy copied
+/// nothing. Where something may share it, it is left alone, and the same text copied again reads as
+/// nothing copied. So it is for Cut, which may have put there more than the emulator hands over:
+/// putting the old text back would then lose what was cut.
 struct EmulatorCopy: Sendable {
     var read: @Sendable () async throws -> String
     var write: @Sendable (String) async throws -> Void
-    /// False for an emulator with a window, which passes its clipboard on to the Mac's.
+    /// False for Cut, and for an emulator with a window, which passes its clipboard on to the Mac's.
     var mayEmpty: Bool
 
     func run(
@@ -18,7 +19,8 @@ struct EmulatorCopy: Sendable {
         press: @Sendable () async throws -> Void
     ) async throws -> String? {
         let before = try await read()
-        let emptied = mayEmpty && !before.isEmpty
+        // Text too long to give back is left where it is.
+        let emptied = mayEmpty && !before.isEmpty && before.utf8.count <= EmulatorController.clipboardLimit
         if emptied { try await write("") }
         do {
             let copied = try await ClipboardCopy.run(read: read, press: press, wait: wait, interval: interval)
@@ -66,7 +68,7 @@ extension AndroidSession {
         let copy = EmulatorCopy(
             read: { try await controller.clipboard() },
             write: { try await controller.setClipboard($0) },
-            mayEmpty: emulator?.hasWindow == false)
+            mayEmpty: !cut && emulator?.hasWindow == false)
         let key = cut ? AndroidDebugActions.cutKeyCode : AndroidDebugActions.copyKeyCode
         return try await copy.run {
             try await self.adb.check("input keyevent \(key)", operation: cut ? "cutting" : "copying")

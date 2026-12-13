@@ -6,7 +6,9 @@ use tether_core::host::ApprovalDecision;
 use tether_core::model::{DeviceKind, DevicePlatform};
 use tether_core::testing::FakeEvent;
 use tether_core::tools::ToolFailure;
-use tether_core::tools::clipboard::{EMPTY_CLIPBOARD, MAX_TEXT_BYTES, NOTHING_COPIED};
+use tether_core::tools::clipboard::{
+    EMPTY_CLIPBOARD, EMULATOR_LIMIT, MAX_TEXT_BYTES, NOTHING_COPIED,
+};
 
 fn failed(result: Result<tether_core::tools::ToolOutput, ToolFailure>) -> String {
     match result {
@@ -66,6 +68,19 @@ async fn a_copy_of_nothing_says_so_and_returns_nothing_of_the_clipboard() {
     assert_eq!(
         answer(&h, json!({"format": "json"})).await,
         json!({"copied": false, "pressed": true, "reason": NOTHING_COPIED})
+    );
+}
+
+#[tokio::test]
+async fn an_emulator_that_copied_nothing_names_its_limit_too() {
+    let h = Harness::new(vec![]);
+    with_device(&h, DevicePlatform::Android, DeviceKind::Emulator);
+    assert_eq!(
+        failed(
+            h.call("copy_selection", json!({"device": "Fake Other"}))
+                .await
+        ),
+        format!("{NOTHING_COPIED} {EMULATOR_LIMIT}")
     );
 }
 

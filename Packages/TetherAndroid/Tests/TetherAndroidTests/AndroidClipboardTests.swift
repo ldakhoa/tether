@@ -89,4 +89,29 @@ struct AndroidClipboardTests {
         #expect(other == "after")
         #expect(clipboard.writes.isEmpty)
     }
+
+    @Test func textTooLongToGiveBackIsNotTakenAway() async throws {
+        let long = String(repeating: "a", count: EmulatorController.clipboardLimit + 1)
+        let clipboard = Clipboard(long)
+        let copied = try await clipboard.copy().run(wait: wait, interval: interval) {}
+        #expect(copied == nil)
+        #expect(clipboard.writes.isEmpty)
+    }
+
+    @Test func moreThanTheGuestTakesIsRefused() throws {
+        try EmulatorController.checkClipboard(String(repeating: "a", count: EmulatorController.clipboardLimit))
+        #expect(throws: DeviceError.operationFailed("An emulator takes 32 KiB of UTF-8 text on its clipboard at most.")) {
+            try EmulatorController.checkClipboard(String(repeating: "é", count: EmulatorController.clipboardLimit / 2 + 1))
+        }
+    }
+
+    @Test func longTextIsPastedInPiecesThatKeepItsCharactersWhole() {
+        let text = String(repeating: "đường 👨‍👩‍👧 ", count: 5_000)
+        let pieces = EmulatorController.clipboardPieces(text)
+        #expect(pieces.count > 1)
+        #expect(pieces.joined() == text)
+        #expect(pieces.allSatisfy { $0.utf8.count <= EmulatorController.clipboardLimit })
+        #expect(pieces.map(\.count).reduce(0, +) == text.count)
+        #expect(EmulatorController.clipboardPieces("") == [])
+    }
 }

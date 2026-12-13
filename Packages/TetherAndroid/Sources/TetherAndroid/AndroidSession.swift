@@ -1176,6 +1176,13 @@ public final class AndroidSession: DeviceSession {
         }
     }
 
+    /// Whether text goes onto the emulator's clipboard and is pasted rather than typed. The guest's
+    /// `input text` takes about 20 ms a character, and the paste helper below takes the text on its
+    /// command line, which the guest limits.
+    static func pastesWholeText(bytes: Int, injectsKeys: Bool) -> Bool {
+        bytes > (injectsKeys ? 200 : 64 * 1024)
+    }
+
     public func typeText(_ text: String) async throws {
         let isPrintableASCII = text.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value < 127 }
         if let controller, injectedKeys == nil, isPrintableASCII {
@@ -1184,6 +1191,12 @@ public final class AndroidSession: DeviceSession {
                 let piece = remaining.prefix(64)
                 remaining = remaining.dropFirst(piece.count)
                 try await controller.sendText(String(piece))
+            }
+            return
+        }
+        if controller != nil, Self.pastesWholeText(bytes: text.utf8.count, injectsKeys: injectedKeys != nil) {
+            for piece in EmulatorController.clipboardPieces(text) {
+                try await pasteText(piece, insert: true)
             }
             return
         }

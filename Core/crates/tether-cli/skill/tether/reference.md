@@ -369,11 +369,12 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
   the device and returns the text that put on its clipboard, never what was there before; says so
   when nothing was copied within about 3 seconds. Does not ask. "json" answers
   `{"copied": true, "text": …}` or `{"copied": false, "pressed": …, "reason": …}`. Android
-  emulators over gRPC and iOS and iPadOS simulators.
+  emulators over gRPC, which hand over 32 KiB at most, and iOS and iPadOS simulators.
 - `get_clipboard`: no extra arguments. The text on the device's clipboard, after the person
   approves: a simulator's can hold what was copied on the Mac.
 - `set_clipboard`: `text`* (at most 1 MB; empty empties the clipboard). Pastes nothing. A
-  simulator takes it only while Automatically Sync Pasteboard is off, and at most 256 KiB.
+  simulator takes it only while Automatically Sync Pasteboard is off, and at most 256 KiB; an
+  Android emulator takes 32 KiB at most.
 
 ## App preferences (simulators)
 

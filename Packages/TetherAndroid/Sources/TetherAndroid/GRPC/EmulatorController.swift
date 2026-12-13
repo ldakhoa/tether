@@ -350,9 +350,40 @@ struct EmulatorController: Sendable {
         return writer.data
     }
 
+    /// The most text that passes between the guest's clipboard and the control port, either way.
+    /// The emulator accepts more and the guest never gets it.
+    static let clipboardLimit = 32 * 1024
+
+    /// Refuses text the guest would not get, rather than leaving what it had.
+    static func checkClipboard(_ text: String) throws {
+        guard text.utf8.count <= clipboardLimit else {
+            throw DeviceError.operationFailed("An emulator takes 32 KiB of UTF-8 text on its clipboard at most.")
+        }
+    }
+
+    /// `text` in pieces the guest's clipboard takes, none cutting a character in two.
+    static func clipboardPieces(_ text: String) -> [String] {
+        var pieces: [String] = []
+        var piece = ""
+        var bytes = 0
+        for character in text {
+            let size = character.utf8.count
+            if bytes + size > clipboardLimit, !piece.isEmpty {
+                pieces.append(piece)
+                piece = ""
+                bytes = 0
+            }
+            piece.append(character)
+            bytes += size
+        }
+        if !piece.isEmpty { pieces.append(piece) }
+        return pieces
+    }
+
     /// Puts `text` on the guest's clipboard. An emulator that shows its own window also shares
     /// its clipboard with the host; the headless one Tether starts does not.
     func setClipboard(_ text: String) async throws {
+        try Self.checkClipboard(text)
         _ = try await client.unary("setClipboard", Self.clipboardRequest(text))
     }
 

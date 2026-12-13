@@ -72,14 +72,16 @@ keys (the bar says **Device**):
 
 | Device | Copy and cut to your computer | Paste |
 | --- | --- | --- |
-| Android emulator that Tether controls over gRPC | Yes | Any text |
+| Android emulator that Tether controls over gRPC | Yes, 32 KiB at most | Any text |
 | iOS or iPadOS simulator | Yes | What a US keyboard types; other text while the Mac does not sync pasteboards (below), 256 KiB at most |
 | watchOS or visionOS simulator | No | What a US keyboard types |
 | Real iPhone or iPad, real Android device, emulator without gRPC | No | What the device can type |
 
 Where copying does not work, the keys go to the device as any other and the page says once why. On a
 simulator, and on an emulator that has a window of its own, copying the text its clipboard already
-holds reads as nothing copied.
+holds reads as nothing copied; cutting it does on every emulator. An emulator's clipboard passes
+32 KiB of text at most to and from the Mac: a longer copy stays on the device, setting more is
+refused, and a longer paste goes in as several.
 
 Simulator's **Edit ▸ Automatically Sync Pasteboard**, on the Mac, keeps every simulator's
 pasteboard and the Mac's clipboard the same. A simulator's pasteboard is then the Mac's clipboard,
