@@ -23,6 +23,7 @@ import { describeState, describeSystem, unavailabilityAdvice } from '../lib/devi
 import { InputController } from '../lib/input.ts';
 import { TouchStore } from '../lib/liveStore.ts';
 import { Mirror } from '../lib/mirror.ts';
+import { heldCover } from '../lib/sessions.ts';
 import type { StreamCodecPreference } from '../lib/streamCodec.ts';
 import type { Device, MirrorStatus, Point, Protocol, Rect, Size } from '../types.ts';
 import {
@@ -32,6 +33,7 @@ import { MacTooltip } from '../ui/MacTooltip.tsx';
 import type { CanvasModel } from './canvasModel.ts';
 import { DevicePlaceholder } from './DevicePlaceholder.tsx';
 import { MediaInput, MediaNotice, useMediaImport } from './MediaImport.tsx';
+import { pageSessions, useSessionClock, useSessions } from './Sessions.tsx';
 import type { StageMode } from './Stage.tsx';
 import { TouchRings } from './Stage.tsx';
 
@@ -780,8 +782,12 @@ const CanvasDevice = memo(function CanvasDevice({
 
   useEffect(() => engineRef.current?.mirror.setShowsFrame(showsFrame), [showsFrame]);
 
+  // Someone else's device shows who has it instead of its picture.
+  const sessions = useSessions();
+  const cover = heldCover(name, sessions.byDevice.get(id), useSessionClock(sessions));
+
   // The picture runs while the device does, unless the person stopped it.
-  const streams = device.state === 'booted' && !mirrorStopped && Boolean(connection?.isConnected);
+  const streams = device.state === 'booted' && !mirrorStopped && !cover && Boolean(connection?.isConnected);
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -803,7 +809,11 @@ const CanvasDevice = memo(function CanvasDevice({
 
   const margin = stageMargin(box, showsFrame);
   const live = view.status === 'live';
-  const message = deviceMessage(device, view.status, view.reason, { booting, shuttingDown, mirrorStopped }, {
+  const message: DeviceMessage | null = cover ? {
+    title: cover.title,
+    text: cover.text,
+    button: cover.takeOver ? { label: 'Take Over…', action: () => pageSessions.askTakeOver(device) } : undefined,
+  } : deviceMessage(device, view.status, view.reason, { booting, shuttingDown, mirrorStopped }, {
     boot: () => onBoot(deviceRef.current),
     startMirroring: () => onStartMirroring(deviceRef.current),
     retry: () => engineRef.current?.restart(),

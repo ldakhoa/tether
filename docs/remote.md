@@ -88,6 +88,35 @@ canvas shows, which devices are on it and where, separately for each Mac it pair
 - The selected device streams at up to 60 frames a second and the others at 30, each sized for
   how large it is drawn; leaving the canvas or removing a device stops its stream.
 
+### One person per device
+
+A Mac joined to a [fleet hub](fleet.md#one-person-per-device), or one started with `tether serve
+--device-sessions` ([standalone](standalone.md#one-person-per-device)), keeps each device for one
+person at a time. Without either, nothing here shows and every browser can use every device.
+
+- **Each device says who has it**, in words, under its name in the sidebar: Free, Yours, In use by
+  a named person, An agent is driving it, or Waiting for a named person with the minutes left.
+  Opening a free device, running or not, makes it yours.
+- **Someone else's device** shows who has it and since when instead of its picture. While it
+  waits for its person, Take Over… asks first and then gives it to you; its person is told who
+  took it and when as soon as they come back. A person who is still connected keeps their
+  device.
+- **A device an agent drives** shows its live picture with a line above it saying so; it takes no
+  input from the page until you choose Take Control… and confirm, after which the agents' calls
+  on it are refused until your session ends.
+- **Your own device** has a line above it with End Session, which frees it at once; a simulator or
+  emulator your session started is then shut down, and one that was already running keeps
+  running.
+- **Leaving** keeps the device for you for the grace period: closing the tab, reloading, a minute
+  of sleep or a dropped network, and on the canvas each of its devices you leave alone, all only
+  start the wait. Coming back within it, from any browser you joined with or from the device's
+  own link (Open in New Window), resumes the session. When a session ended while you were away,
+  the page says once why and when.
+- **The Grid** draws only your own devices and those an agent drives, so opening it takes no
+  free device; Focus opens one.
+- Hosts and pages from before protocol version 10 do none of this: an older page is refused
+  someone else's device with a sentence saying who has it.
+
 ### Creating and managing devices
 
 The + menu makes a new iOS, iPadOS, watchOS, tvOS or visionOS simulator, or an Android emulator

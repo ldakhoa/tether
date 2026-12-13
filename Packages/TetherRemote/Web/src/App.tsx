@@ -99,6 +99,8 @@ import { canToggleKeyboard, toggleKeyboard } from './lib/keyboardToggle.ts';
 import { keyboardPlace, shortcutAvailable, shortcutFor, shortcutVerdict } from './lib/shortcuts.ts';
 import type { ShortcutAction } from './lib/shortcuts.ts';
 import { AgentSetupDialog } from './components/AgentSetupDialog.tsx';
+import { pageSessions, SessionBar, SessionLayer, useSessionClock, useSessions } from './components/Sessions.tsx';
+import { heldCover, mayShow, shownDevices } from './lib/sessions.ts';
 import type {
   AccessibilitySeverity,
   ConnectionState,
@@ -565,7 +567,8 @@ export function App() {
       || device.id === stoppedMirrorIdRef.current
       // Being restarted or erased: the page says so in place of the picture, so there is none to
       // show behind that, or to touch.
-      || cyclesRef.current.has(device.id)) {
+      || cyclesRef.current.has(device.id)
+      || !mayShow(pageSessions.book.session(device.id))) {
       if (mirror.deviceId !== null) {
         input.cancelAll();
         mirror.stop();
@@ -888,6 +891,7 @@ export function App() {
           const device = devicesRef.current.find((entry) => entry.id === deviceId);
           showToast(inputRefusedNotice(device?.name, message));
         }),
+        pageSessions.attach(connection, showToast),
         connection.on('disconnected', () => {
           toolsSession += 1;
           input.cancelAll();
@@ -958,13 +962,28 @@ export function App() {
       clearTimeout(toastTimerRef.current);
       cleanupAll();
     };
-  }, [layoutHighlight, publishMirror, syncMirror, touchStore, statisticsStore, mirrorRef]);
+  }, [layoutHighlight, publishMirror, syncMirror, touchStore, statisticsStore, mirrorRef, showToast]);
 
   const selectedDevice = useMemo(
     () => devices.find((device) => device.id === selectedId) ?? null,
     [devices, selectedId],
   );
   const connected = connectionState.name === 'connected';
+
+  // One person per device: the page shows no picture of a device someone else has, and tells the
+  // host which devices it shows (`lib/sessions.ts`).
+  const sessionsSnapshot = useSessions();
+  const sessionNow = useSessionClock(sessionsSnapshot);
+  useEffect(() => syncMirror(), [sessionsSnapshot, syncMirror]);
+  useEffect(() => {
+    pageSessions.show(shownDevices({
+      view: gridActive ? 'grid' : canvasActive ? 'canvas' : 'single',
+      selectedId,
+      canvasIds: canvas.members.map((member) => member.id),
+      gridIds: devices.map((device) => device.id),
+    }, sessionsSnapshot));
+  }, [gridActive, canvasActive, selectedId, canvas.members, devices, sessionsSnapshot]);
+
   const canShakeSelected = Boolean(selectedDevice && canShake(selectedDevice)) && toolNameSet.has('system_action');
   const canTouchFingerprintSelected =
     Boolean(selectedDevice && canTouchFingerprint(selectedDevice)) && toolNameSet.has('system_action');
@@ -1388,6 +1407,9 @@ export function App() {
     // its screen.
     let device: Device | null = null;
     let style: StageMessage['style'];
+    const cover = selectedDevice
+      ? heldCover(selectedDevice.name, sessionsSnapshot.byDevice.get(selectedDevice.id), sessionNow)
+      : null;
     if (!connected && !(selectedDevice && mirrorView.status === 'live')) {
       title = connectionState.name === 'needsPairing' ? 'Pair This Browser' : 'Not Connected';
       text = connectionState.name === 'needsPairing'
@@ -1406,6 +1428,11 @@ export function App() {
     } else if (!selectedDevice) {
       title = 'No Devices';
       text = 'Devices appear here when Tether finds simulators, emulators or connected devices.';
+    } else if (cover) {
+      device = selectedDevice;
+      title = cover.title;
+      text = cover.text;
+      if (cover.takeOver) button = { label: 'Take Over…', action: () => pageSessions.askTakeOver(selectedDevice) };
     } else if (cycles.has(selectedDevice.id)) {
       const cycle = cycles.get(selectedDevice.id)!;
       device = selectedDevice;
@@ -1458,6 +1485,7 @@ export function App() {
   }, [
     fatalError, connected, selectedDevice, mirrorView.status, mirrorView.reason,
     connectionState, devices.length, bootingIds, bootDevice, selectDevice, stoppedMirrorId, cycles, putCycle,
+    sessionsSnapshot, sessionNow,
   ]);
 
   const toggleTools = useCallback(() => {
@@ -2194,6 +2222,7 @@ export function App() {
             onOpenSettings={() => setSettingsOpen(true)}
           />
 
+          <SessionBar device={gridActive ? null : selectedDevice} />
           <Stage
             hidden={gridActive || canvasActive}
             connection={connectionRef.current}
@@ -2296,6 +2325,7 @@ export function App() {
             {toastMessage}
           </div>
           <AppInstallLayer apps={appInstall} />
+          <SessionLayer />
         </main>
 
         <ToolsPanel

@@ -27,6 +27,8 @@ import { MacContextMenu, MacMenu, MacMenuGroup, MacMenuItem, MacMenuRadioGroup, 
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { DeviceGlyph } from './DeviceGlyph.tsx';
 import { Icon } from './Icon.tsx';
+import { useSessionClock, useSessions } from './Sessions.tsx';
+import { sessionLabel } from '../lib/sessions.ts';
 
 /** Simulators listed before "Show N More", matching Mac's `DeviceSidebar.simulatorLimit`. */
 const SIMULATOR_LIMIT = 5;
@@ -104,7 +106,10 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
   const stateText = device.state === 'unavailable' && device.unavailabilityReason
     ? device.unavailabilityReason
     : describeState(device);
-  const details = [describeDevice(device), stateText, status === 'live' ? DEVICE_STATUS_LABELS.live : '']
+  // Who holds the device, on a Mac that keeps one person per device.
+  const sessions = useSessions();
+  const sessionText = sessionLabel(sessions, device.id, useSessionClock(sessions));
+  const details = [describeDevice(device), stateText, status === 'live' ? DEVICE_STATUS_LABELS.live : '', sessionText]
     .filter(Boolean)
     .join(' · ');
 
@@ -143,6 +148,11 @@ function DeviceRow({ device, selected, liveId, onSelect, onBoot, actions }: {
         >
           {describeSubtitle(device)}
         </span>
+        {sessionText && (
+          <span className="text-[11px] truncate leading-tight text-secondary" data-session-label={device.id}>
+            {sessionText}
+          </span>
+        )}
       </span>
       <span
         className="text-[11px] tabular-nums whitespace-nowrap text-secondary"
