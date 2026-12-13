@@ -8,7 +8,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ORIENTATIONS } from '../lib/deviceActions.ts';
 import { isAndroidFlip, postureAngle } from '../lib/frame.ts';
 import type { StatisticsStore } from '../lib/liveStore.ts';
-import { IDLE_NOTE, pictureActivity } from '../lib/sessionStatus.ts';
+import { IDLE_NOTE, STALL_NOTES, pictureActivity } from '../lib/sessionStatus.ts';
 import type { Decoding } from '../lib/sessionStatus.ts';
 import { SHORTCUTS } from '../lib/shortcuts.ts';
 import { formatDuration } from '../lib/tools.ts';
@@ -109,14 +109,15 @@ function StatusPill({ statistics, state, label, session, onClick }: {
   onClick: () => void;
 }) {
   const stats = useSyncExternalStore(statistics.subscribe, statistics.getSnapshot);
-  const activity = state === 'live' && stats ? pictureActivity(stats.fps) : null;
-  const details = stats && activity === 'Idle' ? `${IDLE_NOTE} ${stats.details}` : stats?.details;
+  const activity = state === 'live' && stats ? pictureActivity(stats.fps, stats.stall) : null;
+  const note = stats?.stall ? STALL_NOTES[stats.stall] : activity === 'Idle' ? IDLE_NOTE : null;
+  const details = note ? `${note} ${stats?.details}` : stats?.details;
   return (
     <div id="mirror-pill" className="capsule status-pill" data-state={state} data-activity={activity?.toLowerCase()}>
       <MacTooltip
         label={state === 'ended' ? 'Try Again' : (details ?? label)}
         side="top"
-        wrap={activity === 'Idle'}
+        wrap={note !== null}
       >
         <button
           id="mirror-state"

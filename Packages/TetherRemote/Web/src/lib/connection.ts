@@ -75,6 +75,7 @@ export class Connection {
   #nextRequestId = 1;
   #handshakeTimer: ReturnType<typeof setTimeout> | undefined = undefined;
   #tickTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+  #unansweredPings = 0;
   #retryTimer: ReturnType<typeof setTimeout> | undefined = undefined;
   #retries = 0;
   #established = false;
@@ -331,6 +332,7 @@ export class Connection {
         }
         break;
       case 'pong':
+        this.#unansweredPings = 0;
         break;
       default:
         this.#emit(event.type, event);
@@ -436,12 +438,20 @@ export class Connection {
     }
   }
 
+  /** Pings sent since the host last answered one, counted at the pace of one a second. */
+  unansweredPings(): number {
+    return this.#unansweredPings;
+  }
+
   #startTicking(): void {
     let tick = 0;
+    this.#unansweredPings = 0;
     const run = () => {
       if (!this.#established || !this.#client) return;
       try {
         this.#client.ping(nowUs());
+        // The first few go close together to set the clock, faster than a far host answers.
+        if (tick >= 5) this.#unansweredPings += 1;
         if (tick >= 5) this.#client.sendFeedback();
         this.#flush();
       } catch (error) {

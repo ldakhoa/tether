@@ -1729,6 +1729,11 @@
     box-shadow: inset 0 0 0 1.5px var(--success);
   }
 
+  .status-pill[data-activity="stalled"] .status-pill-dot {
+    background: var(--warning);
+    box-shadow: none;
+  }
+
   /* Each word keeps the same room, so nothing beside it moves when it changes. */
   .session-activity {
     display: inline-block;

@@ -35,8 +35,9 @@ A [fleet hub](fleet.md) serves the page for many Macs from one address for a tea
   holding the mouse on the lock button and letting go holds it on the device for as long (Siri, or
   the power-off sheet). A device shows only the buttons Tether can press: a real iPhone or iPad has
   no lock button here, and an Apple Watch no volume. The canvas draws no side buttons.
-- Beside the frame rate, the bar below the mirror says whether the picture is **Live** or **Idle**
-  (a still screen sends few frames), whether the keys you type go to the **Device** or stay on the
+- Beside the frame rate, the bar below the mirror says whether the picture is **Live**, **Idle**
+  (few frames arrive, as from a still screen) or **Stalled** (Tether has stopped answering, or
+  frames arrive and none is shown), whether the keys you type go to the **Device** or stay on the
   **Page**, and whether the picture is **H.264** or the **JPEG** fallback. Click JPEG for what to
   change to get H.264. Where the bar is short of room, the dot and the keyboard's icon stand for
   those words.

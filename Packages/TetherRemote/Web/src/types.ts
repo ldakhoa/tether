@@ -1,5 +1,7 @@
 
 import { forPeople } from './lib/wording.ts';
+import type { Stall } from './lib/sessionStatus.ts';
+
 export interface Device {
   id: string;
   name: string;
@@ -149,6 +151,8 @@ export interface MirrorStatisticsView {
   latencyP95Ms?: number;
   bitrateMbps: number;
   roundTripMs?: number;
+  /** A fault the page sees for itself; see `lib/sessionStatus.ts`. */
+  stall?: Stall | null;
 }
 
 export interface RemoteTool {

@@ -37,6 +37,8 @@ import type { PlacedButton } from './frameButtons.ts';
 import type { LiveStore } from './liveStore.ts';
 import type { DecodedPicture, StreamCodecPreference } from './streamCodec.ts';
 import type { Connection } from './connection.ts';
+import { stall } from './sessionStatus.ts';
+import type { Stall } from './sessionStatus.ts';
 import type {
   Device,
   DeviceCapabilities,
@@ -242,6 +244,8 @@ export class Mirror {
    */
   #foldableLongSides: Partial<Record<'cover' | 'inner', number>> = {};
   #resizeTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+  /** The first frame of a stream that has arrived since one was last drawn. */
+  #undrawn: { streamId: number; sinceMs: number } | null = null;
   #hiddenTimer: ReturnType<typeof setTimeout> | undefined = undefined;
   /** Set while the stream is given back because the page is hidden; it restarts when shown. */
   #released = false;
@@ -1003,6 +1007,7 @@ export class Mirror {
     const size = frame.data.byteLength;
     const counters = this.#counters;
     counters.received += 1;
+    if (this.#undrawn?.streamId !== frame.streamId) this.#undrawn = { streamId: frame.streamId, sinceMs: performance.now() };
     if (frame.keyframe) counters.keyframes += 1;
     if (this.#switchingToMjpeg) {
       this.#connection.frameSkipped(frame.streamId, size);
@@ -1301,6 +1306,7 @@ export class Mirror {
       }
       const counters = this.#counters;
       counters.drawn += 1;
+      this.#undrawn = null;
       bench?.frameDrawn(frame.captureUs, timestamp, delayMs);
       counters.width = width;
       counters.height = height;
@@ -1502,6 +1508,7 @@ export class Mirror {
     latencyP95Ms?: number;
     bitrateMbps: number;
     roundTripMs?: number;
+    stall: Stall | null;
   } | null {
     if (this.#streamId === null || this.status !== 'live') return null;
     const stats = this.#connection.statistics(this.#streamId);
@@ -1522,7 +1529,15 @@ export class Mirror {
       latencyP95Ms: stats.latencyP95Ms,
       bitrateMbps,
       roundTripMs: roundTrip,
+      stall: stall({ unansweredPings: this.#connection.unansweredPings(), undrawnMs: this.#undrawnMs() }),
     };
+  }
+
+  /** How long a frame of this stream has waited to be drawn. A hidden page draws nothing, which
+   *  is no fault. */
+  #undrawnMs(): number {
+    if (globalThis.document?.visibilityState === 'hidden') this.#undrawn = null;
+    return this.#undrawn?.streamId === this.#streamId ? performance.now() - this.#undrawn.sinceMs : 0;
   }
 }
 

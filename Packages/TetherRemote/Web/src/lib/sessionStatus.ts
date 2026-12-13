@@ -6,13 +6,37 @@ import type { StreamCodecPreference } from './streamCodec.ts';
 /** At most this many frames in a second is a still screen, which sends few: not a fault. */
 export const IDLE_FRAMES = 1;
 
-export type PictureActivity = 'Live' | 'Idle';
+/**
+ * A fault the page can see for itself, which would otherwise read as a still screen: `host` has
+ * stopped answering, or a `picture` has arrived and nothing has been drawn since. A capture that
+ * stops on the host while it goes on answering is not told apart from a still screen: nothing the
+ * page receives differs.
+ */
+export type Stall = 'host' | 'picture';
 
-export function pictureActivity(fps: number): PictureActivity {
+/** Pings go once a second; this many without an answer is a host that has stopped answering. */
+export const UNANSWERED_PINGS = 4;
+/** A frame that has waited this long to be drawn is not about to be. */
+export const UNDRAWN_MS = 2000;
+
+export function stall({ unansweredPings, undrawnMs }: { unansweredPings: number; undrawnMs: number }): Stall | null {
+  if (unansweredPings >= UNANSWERED_PINGS) return 'host';
+  return undrawnMs >= UNDRAWN_MS ? 'picture' : null;
+}
+
+export type PictureActivity = 'Live' | 'Idle' | 'Stalled';
+
+export function pictureActivity(fps: number, stalled: Stall | null = null): PictureActivity {
+  if (stalled) return 'Stalled';
   return Math.round(fps) <= IDLE_FRAMES ? 'Idle' : 'Live';
 }
 
-export const IDLE_NOTE = 'Idle: the screen is still, so few frames are sent. That is not a fault.';
+export const IDLE_NOTE = 'Idle: no new frames to speak of, as when the screen is still. That is not a fault.';
+
+export const STALL_NOTES: Record<Stall, string> = {
+  host: 'Stalled: Tether has stopped answering, so the picture may be old. Check the connection to it.',
+  picture: 'Stalled: frames arrive but none is being shown. Choose Reconnect in More Actions.',
+};
 
 export interface KeyboardState {
   /** A live picture of a device that takes keys, with no tool of the page's holding the screen. */

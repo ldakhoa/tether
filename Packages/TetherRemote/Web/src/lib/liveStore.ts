@@ -103,7 +103,8 @@ export type StatisticsStore = LiveStore<MirrorStatisticsView | null>;
 
 /** Compared as shown: `details` spells out every number the page displays, rounded as displayed. */
 function sameStatistics(a: MirrorStatisticsView | null, b: MirrorStatisticsView | null): boolean {
-  return a === b || Boolean(a && b && a.text === b.text && a.details === b.details);
+  return a === b || Boolean(a && b && a.text === b.text && a.details === b.details
+    && a.stall === b.stall);
 }
 
 /** The live mirror's latest statistics, or null while there are none. */
