@@ -87,6 +87,8 @@ public final class AndroidSession: DeviceSession {
     let controller: EmulatorController?
     let console: EmulatorConsole?
     let agent: AndroidAgentClient?
+    /// Set for an emulator without a hardware keyboard, whose keys go through `input` on the device.
+    let injectedKeys: AndroidInjectedKeys?
     private let pollingDisplay: AdbPollingDisplay?
     let foldableSpec: AndroidFoldableSpec?
     /// True when `cmd device_state state <id>` can switch postures on a foldable.
@@ -109,6 +111,7 @@ public final class AndroidSession: DeviceSession {
         controller: EmulatorController?,
         console: EmulatorConsole?,
         agent: AndroidAgentClient?,
+        injectedKeys: AndroidInjectedKeys? = nil,
         androidDisplay: AndroidDisplay?,
         pollingDisplay: AdbPollingDisplay?,
         pixelSize: CGSize,
@@ -132,6 +135,7 @@ public final class AndroidSession: DeviceSession {
         self.controller = controller
         self.console = console
         self.agent = agent
+        self.injectedKeys = injectedKeys
         self.pollingDisplay = pollingDisplay
         self.foldableSpec = foldableSpec
         self.supportsDeviceStateOverride = supportsDeviceStateOverride
@@ -207,11 +211,13 @@ public final class AndroidSession: DeviceSession {
 
         var controller: EmulatorController?
         var version = ""
+        var injectedKeys: AndroidInjectedKeys?
         if let port = emulator.grpcPort, let client = try? GRPCClient(port: port, bearerToken: emulator.grpcToken) {
             let candidate = EmulatorController(client: client)
             if let status = try? await candidate.status() {
                 controller = candidate
                 version = status.version
+                if !AndroidInjectedKeys.hardwareKeyboard(in: status.hardware) { injectedKeys = AndroidInjectedKeys() }
             } else {
                 client.close()
             }
@@ -312,6 +318,7 @@ public final class AndroidSession: DeviceSession {
             controller: controller,
             console: console,
             agent: agent,
+            injectedKeys: injectedKeys,
             androidDisplay: androidDisplay,
             pollingDisplay: polling,
             pixelSize: pixelSize,
@@ -1113,6 +1120,13 @@ public final class AndroidSession: DeviceSession {
     // MARK: Keys
 
     public func sendKey(_ key: HIDKey, phase: KeyPhase) async throws {
+        if let injectedKeys {
+            guard let keyCode = AndroidHIDKeyMap.androidKeyCode(for: key) else {
+                throw DeviceError.unsupported("sending key usage \(key.rawValue) on Android")
+            }
+            try await injectedKeys.send(keyCode, phase: phase, over: adb)
+            return
+        }
         if let controller {
             try await controller.sendKey(usage: key.rawValue, phase == .down ? .down : .up)
             return
@@ -1164,7 +1178,7 @@ public final class AndroidSession: DeviceSession {
 
     public func typeText(_ text: String) async throws {
         let isPrintableASCII = text.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value < 127 }
-        if let controller, isPrintableASCII {
+        if let controller, injectedKeys == nil, isPrintableASCII {
             var remaining = Substring(text)
             while !remaining.isEmpty {
                 let piece = remaining.prefix(64)
@@ -1188,8 +1202,8 @@ public final class AndroidSession: DeviceSession {
         }
         for line in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             if line.offset > 0 { try await adb.check("input keyevent 66", operation: "pressing Enter") }
-            if !line.element.isEmpty {
-                try await adb.check("input text \(AndroidParsing.shellQuoted(AndroidParsing.inputTextArgument(String(line.element))))", operation: "typing")
+            for command in AndroidInjectedKeys.textCommands(line.element) {
+                try await adb.check(command, operation: "typing")
             }
         }
     }
@@ -1224,7 +1238,7 @@ public final class AndroidSession: DeviceSession {
     }
 
     public func press(_ key: AndroidKey) async throws {
-        if let controller, let name = AndroidParsing.grpcKeyName(for: key) {
+        if let controller, injectedKeys == nil, let name = AndroidParsing.grpcKeyName(for: key) {
             try await controller.sendKey(named: name)
             return
         }
