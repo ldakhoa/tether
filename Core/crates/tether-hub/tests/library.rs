@@ -225,6 +225,101 @@ async fn session_builds_require_a_matching_download_member_platform_and_digest()
 }
 
 #[tokio::test]
+async fn immediate_deletion_preserves_the_app_and_sibling_build_and_blocks_running_flows() {
+    let mut fleet = Fleet::start("delete-build").await;
+    let admin = admin(&fleet).await;
+    add(&fleet, &admin).await;
+    add(&fleet, &admin).await;
+    let build = "/api/v1/builds/1";
+    let sibling = ok(fleet.get("/api/v1/builds/2", &admin).await);
+    let movie = ok(upload(
+        &fleet,
+        &admin,
+        "/api/v1/recordings/upload?buildId=1",
+        multipart("review.webm", b"\x1a\x45\xdf\xa3recording", &[]),
+    )
+    .await);
+    ok(upload(
+        &fleet,
+        &admin,
+        "/api/v1/comments",
+        multipart(
+            "note.png",
+            &png(),
+            &[("build_id", "1"), ("body", "First only")],
+        ),
+    )
+    .await);
+    let run = ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        "/api/v1/runs",
+        json!({"client":"test","buildId":1,"flows":[{"name":"Review"}]}),
+    )
+    .await);
+    let path = format!("/api/v1/runs/{}", run["id"].as_str().unwrap());
+    assert_eq!(
+        send(&fleet, &admin, "DELETE", build, json!({}))
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(count(&fleet), 4);
+    ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        &format!("{path}/finish"),
+        json!({"status":"failed","exitCode":1}),
+    )
+    .await);
+    ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        &format!("{build}/schedule-deletion"),
+        json!({}),
+    )
+    .await);
+    assert_eq!(
+        ok(send(&fleet, &admin, "DELETE", build, json!({})).await),
+        json!({"ok":true})
+    );
+    assert_eq!(count(&fleet), 1);
+    assert_eq!(
+        send(&fleet, &admin, "DELETE", build, json!({}))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    fleet.restart().await;
+    for route in [
+        build,
+        "/api/v1/builds/1/file",
+        &path,
+        movie["url"].as_str().unwrap(),
+    ] {
+        assert_eq!(
+            fleet.get(route, &admin).await.status,
+            StatusCode::NOT_FOUND,
+            "{route}"
+        );
+    }
+    assert_eq!(ok(fleet.get("/api/v1/builds/2", &admin).await), sibling);
+    assert_eq!(
+        ok(fleet.get("/api/v1/comments?build_id=2", &admin).await)
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    ok(send(&fleet, &admin, "DELETE", "/api/v1/builds/2", json!({})).await);
+    assert_eq!(ok(fleet.get("/api/v1/apps", &admin).await)[0]["id"], 1);
+    assert_eq!(count(&fleet), 0);
+}
+
+#[tokio::test]
 async fn reviews_overrides_filtering_and_retention_survive_a_restart() {
     let mut fleet = Fleet::start("library-reviews").await;
     let admin = admin(&fleet).await;
@@ -1056,6 +1151,18 @@ async fn only_accounts_and_scoped_api_tokens_reach_builds() {
         )
         .await);
         let bearer = format!("Bearer {}", token["token"].as_str().unwrap());
+        assert_eq!(
+            fleet
+                .send(
+                    "DELETE",
+                    "/api/v1/builds/1",
+                    &[("authorization", &bearer)],
+                    ""
+                )
+                .await
+                .status,
+            StatusCode::FORBIDDEN
+        );
         if !write {
             let denied = fleet
                 .send(
@@ -1111,6 +1218,7 @@ async fn only_accounts_and_scoped_api_tokens_reach_builds() {
     );
     for (method, path) in [
         ("PATCH", "/api/v1/builds/1"),
+        ("DELETE", "/api/v1/builds/1"),
         ("DELETE", "/api/v1/apps/1"),
         ("POST", "/api/v1/builds/1/schedule-deletion"),
     ] {

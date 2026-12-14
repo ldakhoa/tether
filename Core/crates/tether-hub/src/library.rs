@@ -510,6 +510,20 @@ pub fn edit(database: &Connection, build_id: i64, fields: &Value, now: i64) -> R
     build(database, build_id)
 }
 
+pub fn remove_build(database: &Connection, build_id: i64) -> Result<Value> {
+    if database
+        .prepare("SELECT 1 FROM flow_runs WHERE build_id=?1 AND status='running'")?
+        .exists([build_id])?
+    {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "A flow run is using this build. Wait for it to finish before deleting the build."
+                .into(),
+        ));
+    }
+    changed(database.execute("DELETE FROM builds WHERE id=?1", [build_id])?)
+}
+
 pub fn schedule(database: &Connection, build_id: i64, delete: bool, now: i64) -> Result<Value> {
     let days = setting("TETHER_BUILD_TTL_DAYS", 7).min(36500) as i64;
     let deadline = delete.then_some(now + days * 86400);

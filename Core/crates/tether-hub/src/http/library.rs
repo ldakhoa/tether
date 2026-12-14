@@ -350,6 +350,7 @@ impl Operation {
                 library::add_build(database, actor, fields, file()?, *now)?
             }
             ("PATCH", ["builds", _]) => library::edit(database, item()?, fields, *now)?,
+            ("DELETE", ["builds", _]) => library::remove_build(database, item()?)?,
             ("POST" | "DELETE", ["builds", _, "schedule-deletion"]) => {
                 library::schedule(database, item()?, method == Method::POST, *now)?
             }
